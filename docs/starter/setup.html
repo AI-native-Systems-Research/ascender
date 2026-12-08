@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ascender · First-time setup</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar"><div class="wrap">
+  <a class="brand" href="index.html">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14.5" y="1" width="3" height="30" rx="1.5" fill="#f59e0b"/><rect x="8" y="11" width="16" height="10" rx="3" fill="#0d9488"/><path d="M11 16h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+    Ascender
+  </a>
+  <nav class="nav">
+    <a href="index.html"><span class="num">1</span>What it does</a>
+    <a href="how-to-use.html"><span class="num">2</span>How to use it</a>
+    <a href="architecture.html"><span class="num">3</span>Architecture</a>
+    <a class="active" href="setup.html"><span class="num">4</span>First-time setup</a>
+    <a href="daily.html"><span class="num">5</span>Daily use</a>
+  </nav>
+</div></header>
+
+<section class="hero"><div class="wrap">
+  <span class="eyebrow">▲ Page 4 · First-time setup</span>
+  <h1>Set up once.<br><span class="glow">Then let it climb.</span></h1>
+  <p class="lead">Nineteen steps, in order. Most take a few minutes. The last one waits about a week for data to build up. There is a checklist at the bottom that remembers your progress.</p>
+  <p class="lead">Or ask your agent: <em>"Follow <code>skills/ascender-bootstrap/SKILL.md</code> in ~/git/ascender."</em> Once the skills are linked (step 3), type <code>/ascender-bootstrap</code> in Claude Code, or <code>$ascender-bootstrap</code> in Codex. It takes you through steps 1 to 15 (phases A to E), one at a time. It does what an agent may do, and waits for you on the rest: the token, the logins, which pools, the goals, the cost values, and each yes. Run <code>.venv/bin/ascender bootstrap status --workspace ~/ascender-workspaces/my-cluster</code> any time to see where setup stands: what is done, what can be done now, and what waits, and until when. Days are UTC: on a new cluster, the files step waits until the first whole UTC day has ended, and status gives that time in UTC and in your own zone. The skill stops before phase F.</p>
+</div></section>
+
+<div class="page">
+  <aside class="toc">
+    <h4>Phases</h4>
+    <a href="#a">A · Install</a>
+    <a href="#b">B · Your workspace</a>
+    <a href="#guards">C · Guard your agent</a>
+    <a href="#cluster">B · cluster.yaml and logins</a>
+    <a href="#d">D · First data</a>
+    <a href="#e">E · Onboard each pool</a>
+    <a href="#f">F · Turn on the loop</a>
+    <a href="#checklist">Checklist</a>
+  </aside>
+
+  <main class="content">
+
+    <div class="legend">
+      <span class="tag you">● you do this</span>
+      <span class="tag agent">● your agent can do this</span>
+      <span class="tag once">● touches the cluster (read-only)</span>
+    </div>
+
+    <section id="a">
+      <h2>A · Install</h2>
+      <ol class="steps">
+        <li data-step="tools">
+          <h3>Have the tools ready <span class="tag you">you</span></h3>
+          <div class="grid c3">
+            <div class="card"><b>🐍 Python 3.11+</b> and <b>git</b></div>
+            <div class="card"><b>🔑 Read-only access</b> to your Prometheus or Thanos, as a token file</div>
+            <div class="card"><b>☸️ kubectl</b> with a read-only login (optional, for config and logs)</div>
+            <div class="card"><b>🤖 Any coding agent</b> that can read files and run a shell</div>
+            <div class="card"><b>🔬 The <code>investigation</code> skill</b>, in this repo's <code>skills/investigation/</code>, for studying findings</div>
+            <div class="card"><b>📚 Local clones</b> of llm-d and vLLM, for reading code at the commit a pool runs</div>
+            <div class="card"><b>🧪 Optional: Nous, BLIS, Spotlights, sim2real</b>, for simulator runs and code ideas. List them in <code>~/.config/investigation/config.yaml</code>; <code>python -m ascender.investigation.doctor</code> shows which are ready. <a href="architecture.html#tools">Where they fit</a></div>
+          </div>
+        </li>
+        <li data-step="install">
+          <h3>Clone and make the virtual environment <span class="tag agent">agent ok</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>install</span></div><pre><span class="p">$ </span>git clone https://github.com/AI-native-Systems-Research/ascender ~/git/ascender
+<span class="p">$ </span>cd ~/git/ascender
+<span class="p">$ </span>python3 -m venv .venv
+<span class="p">$ </span>.venv/bin/pip install -e '.[test]'
+<span class="p">$ </span>.venv/bin/ascender skills link     <span class="c"># step 3: links the skills, on your yes</span>
+<span class="p">$ </span>.venv/bin/python -m pytest -q      <span class="c"># every test, one run</span></pre></div>
+          <p>After <code>skills link</code>, type <code>/ascender-bootstrap</code> in Claude Code, or <code>$ascender-bootstrap</code> in Codex, and the setup skill takes it from there.</p>
+          <div class="note warn"><p>Always use <code>.venv/bin/ascender</code> and <code>.venv/bin/python</code>. If your system Python has the <code>kubernetes</code> library installed, the detectors refuse to start there, on purpose. A git worktree needs its own <code>.venv</code>.</p></div>
+        </li>
+        <li data-step="skills">
+          <h3>Link the skills into your agents <span class="tag agent">agent shows</span> <span class="tag you">you approve</span></h3>
+          <p>Each skill is a folder in the clone's <code>skills/</code>. <code>ascender skills link</code> puts a link to each one (a symlink: a small file that points at a folder somewhere else) in the folders your agents read skills from: always <code>~/.agents/skills</code> (Codex, Gemini CLI, GitHub Copilot and OpenCode read it), and <code>~/.claude/skills</code> when <code>~/.claude</code> is there (Claude Code). It is a link, not a copy, so a <code>git pull</code> updates the skills and Ascender together.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>the links (offline)</span></div><pre><span class="p">$ </span>.venv/bin/ascender skills link     <span class="c"># shows the links and a short code</span>
+<span class="p">$ </span>.venv/bin/ascender skills link --write --digest CODE --who you --quote "yes CODE"
+<span class="p">$ </span>.venv/bin/ascender skills link --dir ~/.my-agent/skills   <span class="c"># another agent's folder</span></pre></div>
+          <ul>
+            <li>Nothing is written until you say yes with the code. At your own terminal, the command asks for the code. In an agent session, the agent shows you the plan and the code, and runs the <code>--write</code> form on your yes.</li>
+            <li>An old copy of a skill (a real folder, not a link) is moved aside to <code>~/.local/state/ascender/stale-skills/</code>, never deleted. If the npx installer keeps that copy, run <code>npx skills remove &lt;name&gt; -g</code> first.</li>
+            <li>For an agent that reads another folder, name it with <code>--dir</code>. Ascender checks it first, and remembers it on your yes. You can skip this: any agent can still follow a skill by its path.</li>
+            <li>After a <code>git pull</code> that adds or removes a skill, <code>ascender bootstrap status</code> shows this step again. Run <code>ascender skills link</code> again.</li>
+          </ul>
+        </li>
+      </ol>
+    </section>
+
+    <section id="b">
+      <h2>B · Your workspace</h2>
+      <ol class="steps" style="counter-reset: step 3">
+        <li data-step="workspace">
+          <h3>Make a private folder <span class="tag you">you</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>workspace</span></div><pre><span class="p">$ </span>mkdir -p ~/ascender-workspaces/my-cluster
+<span class="p">$ </span>export ASCENDER_WORKSPACE=~/ascender-workspaces/my-cluster  <span class="c"># optional</span></pre></div>
+          <div class="note stop"><p>This folder will hold production data and real names. Never push it. If you keep it in git, keep it local only.</p></div>
+        </li>
+      </ol>
+    </section>
+
+    <section id="guards">
+      <h2>C · Guard your agent</h2>
+      <p class="sub">This comes right after the folder, before <code>cluster.yaml</code>, so the guard is in place before any command writes into the workspace.</p>
+      <ol class="steps" style="counter-reset: step 4">
+        <li data-step="guard">
+          <h3>Block writes to the answers folder, and the risky commands <span class="tag agent">agent writes</span> <span class="tag you">you approve</span></h3>
+          <p>Do this before any agent works in the workspace. Your agent runs the guard command for your agent host. It shows the rules in that host's own form, the file they go in, and a short code. Nothing is written until you say yes with that code.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>the guard (offline)</span></div><pre><span class="p">$ </span>.venv/bin/ascender bootstrap guard --host claude-code --workspace ~/ascender-workspaces/my-cluster   <span class="c"># shows the rules and a short code</span>
+<span class="p">$ </span>.venv/bin/ascender bootstrap guard --host claude-code --workspace ~/ascender-workspaces/my-cluster --write --digest CODE --who you --quote "yes CODE"</pre></div>
+          <ul>
+            <li><strong>Claude Code</strong> (<code>--host claude-code</code>): the rules go in <code>&lt;workspace&gt;/.claude/settings.json</code>, under <code>permissions.deny</code>, as below.</li>
+            <li><strong>Codex</strong> (<code>--host codex</code>): the rules go in <code>&lt;workspace&gt;/.codex/rules/ascender.rules</code>. A Codex rule matches only the first words of a command, and it does not cover the agent's own file edits. So Codex holds only some of the rules, and most of those only in part. The command lists the rest. They are yours to set up (Codex's sandbox, or your own setup). Codex reads the folder only once you trust it, and reads rules when it starts.</li>
+            <li><strong>Another host</strong> (<code>--host other</code>): the command lists the rules in plain words, and you set them up there.</li>
+            <li>For the rules Ascender can't write, you say when they are set up, with a second short code (<code>--owner-set-up</code>). Ascender can't check those, so it takes your word.</li>
+            <li>It only adds rules. It never removes a rule, or any other setting the file holds.</li>
+          </ul>
+          <p>For Claude Code, the file then holds:</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>&lt;workspace&gt;/.claude/settings.json</span></div><pre>{
+  <span class="k">"permissions"</span>: {
+    <span class="k">"deny"</span>: [
+      <span class="s">"Edit(/inbox/answers/**)"</span>,
+      <span class="s">"Bash(*inbox/answers*)"</span>,
+      <span class="s">"Bash(gh *)"</span>,
+      <span class="s">"Bash(*ascender case file*)"</span>,
+      <span class="s">"Bash(*capture_prom*)"</span>,
+      <span class="s">"Bash(*reconcile*)"</span>,
+      <span class="s">"Bash(*ascender ui*)"</span>,
+      <span class="s">"Edit(/guide/requests/**)"</span>,
+      <span class="s">"Bash(*guide/requests*)"</span>,
+      <span class="s">"Bash(*ascender standing-rule on*)"</span>,
+      <span class="s">"Bash(*ascender standing-rule off*)"</span>,
+      <span class="s">"Bash(*refresh-prom-token*)"</span>
+    ]
+  }
+}</pre></div>
+          <ul>
+            <li>Only you write answers, only the page writes <code>guide/requests/</code>, only you turn the standing rule on or off, and only you save the Prometheus token (<code>scripts/refresh-prom-token.sh</code>), from your own terminal. These rules keep every agent session out of all four.</li>
+            <li>The answers rule applies to <strong>every</strong> session. The <code>gh</code> and <code>case file</code> rules are for <strong>scheduled</strong> sessions; if you file issues from an attended session in the same folder, keep those two in the scheduled sessions' settings only.</li>
+            <li>A session started in another folder (like the repo) doesn't read the workspace's file. Put the same rules there, or in your user settings. The setup session runs its commands from the clone, and may have started in any folder; that is fine, because you are there and there is no inbox yet. Start later sessions in the workspace.</li>
+            <li>Text rules on shell commands can be got round. For a hard guarantee, run scheduled sessions in your host's sandbox.</li>
+            <li>Once you turn the standing rule on and it covers capture, drop the capture line from the scheduled sessions' settings, so they can capture read-only telemetry for a study (the capture tool still checks the rule itself). <code>references/host-setup.md</code> shows that list. You may keep the line as a second guard.</li>
+          </ul>
+          <p>Full notes: <code>references/host-setup.md</code> in the repo.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="cluster">
+      <h2>B · cluster.yaml and logins</h2>
+      <ol class="steps" style="counter-reset: step 5">
+        <li data-step="cluster-yaml">
+          <h3>Write <code>cluster.yaml</code> <span class="tag agent">agent ok</span> <span class="tag you">you pick and confirm</span></h3>
+          <p>It says where Prometheus is, how to log in to Kubernetes, and which pools to watch. One entry per InferencePool, and every EPP with its pool and role.</p>
+          <p>You don't write it by hand. Log kubectl in (read-only), then ask your agent: <em>"Follow <code>skills/ascender-cluster-setup/SKILL.md</code> in ~/git/ascender."</em> It lists every InferencePool, looks up the Prometheus URL, and asks you which pools to watch, what to call them, and where your token file goes. Then it reads only those namespaces and drafts the file. It explains each line and says what it left out. The file is written only after your yes with the draft's short code.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>what the skill runs (read-only)</span></div><pre><span class="p">$ </span>.venv/bin/ascender cluster discover find --workspace ~/ascender-workspaces/my-cluster --confirm
+<span class="p">$ </span>.venv/bin/ascender cluster discover draft --workspace ~/ascender-workspaces/my-cluster --pick shared-serving/alpha-pool --cluster-id my-cluster --token-file ~/.prom_token --by agent --confirm
+<span class="p">$ </span>.venv/bin/ascender cluster discover approve --workspace ~/ascender-workspaces/my-cluster --digest CODE --who you --quote "yes CODE"</pre></div>
+          <ul>
+            <li><strong>What it reads:</strong> one list of InferencePools across all namespaces, the routes in <code>openshift-monitoring</code> (for the Thanos querier URL), then <code>get</code> of deployments, statefulsets, leaderworkersets and services in the namespaces you pick. No logs, no Secrets, no writes. Without <code>--confirm</code> each step only prints what it would read.</li>
+            <li><strong>What stays yours:</strong> the cluster's name, which pools, the token itself (you put it in the file), and the optional <code>guide:</code> part below.</li>
+            <li><strong>Already have a cluster.yaml?</strong> The draft goes through <code>ascender cluster change draft --file</code>, so you see the diff first.</li>
+            <li><strong>Prometheus behind the cluster's own CA?</strong> Common on OpenShift: the Thanos route is signed by a CA your machine does not trust. Then <code>prometheus.ca_bundle</code> must name that CA's file, as a full path. Without it every Prometheus read fails with <code>CERTIFICATE_VERIFY_FAILED: self-signed certificate in certificate chain</code>. <code>ascender cluster discover ca</code> fetches the CA for you (one read-only get, after your yes) and prints the next step. Before <code>cluster.yaml</code> exists, add <code>--ca-bundle PATH</code> to the draft; after, it is a cluster change (<code>--set-ca-bundle PATH</code>) on your go.</li>
+          </ul>
+          <p>The result looks like this:</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>cluster.yaml (made-up example)</span></div><pre><span class="k">cluster_id:</span> <span class="s">my-cluster</span>
+<span class="k">prometheus:</span>
+  <span class="k">url:</span> <span class="s">https://thanos-querier.example.com</span>
+  <span class="k">token_file:</span> <span class="s">~/.prom_token</span>          <span class="c"># a path, never the token itself</span>
+<span class="k">kubernetes:</span>                           <span class="c"># leave out to never run kubectl</span>
+  <span class="k">context:</span> <span class="s">my-readonly-context</span>
+  <span class="k">server:</span> <span class="s">https://api.example.com:6443</span>
+<span class="k">pools:</span>
+  - <span class="k">id:</span> <span class="s">alpha</span>
+    <span class="k">namespace:</span> <span class="s">shared-serving</span>
+    <span class="k">inference_pool:</span> <span class="s">alpha-pool</span>
+    <span class="k">server_label:</span> {<span class="k">name:</span> <span class="s">llm_d_ai_guide</span>, <span class="k">value:</span> <span class="s">alpha-guide</span>}
+    <span class="k">model:</span> <span class="s">alpha-model-7b</span>
+    <span class="k">gpu_type:</span> <span class="s">MADE-UP GPU</span>
+    <span class="k">expected_servers:</span> 4
+    <span class="k">expected_pods:</span> {<span class="k">prefill:</span> 2, <span class="k">decode:</span> 2}
+<span class="k">epps:</span>
+  - {<span class="k">name:</span> <span class="s">alpha-epp-v2</span>, <span class="k">pool:</span> <span class="s">alpha</span>, <span class="k">role:</span> <span class="s">active</span>}
+  - {<span class="k">name:</span> <span class="s">alpha-epp-v1</span>, <span class="k">pool:</span> <span class="s">alpha</span>, <span class="k">role:</span> <span class="s">spare</span>}
+<span class="k">guide:</span>                                <span class="c"># optional; leave out and every simulator run asks you</span>
+  <span class="k">free_run_limit:</span> {<span class="k">hours:</span> 1, <span class="k">dollars:</span> 5}
+  <span class="k">notify_command:</span> [<span class="s">"notify-send"</span>, <span class="s">"Ascender"</span>]</pre></div>
+          <p>The <code>guide:</code> part is optional. The skill does not write it; add it by hand if you want it. Both lines in it are yours to choose:</p>
+          <ul>
+            <li><strong>The cost limit</strong> (<code>free_run_limit</code>): with the standing rule on, a simulator run whose plan estimate is under the limit starts with no go (a part you leave out is not checked). There is no default: with no limit, every run asks you. A plan with no estimate asks, and so does a second run for the same finding. <code>ascender map --costs</code> later shows what past runs took, to help you pick one.</li>
+            <li><strong>The notify command</strong> (<code>notify_command</code>): when a decision starts waiting on you, the scheduled run runs it once, with one short line as its last argument: "2 decisions wait on you: &lt;titles&gt;". It is a list of words (the program, then its arguments), run with no shell and stopped after 30 seconds. A shell, <code>kubectl</code>, the GitHub CLI or <code>ascender</code> is refused, and so is a program that runs another one from its arguments (such as <code>env</code> or <code>nohup</code>), or a later part naming a shell, <code>kubectl</code> or the GitHub CLI. Ascender ships none; with none set, nothing runs. The example uses a desktop notice on Linux; any program that takes the line as its last argument works.</li>
+          </ul>
+          <div class="note tip"><p>Not sure of every pool yet? Pick the ones you know. A later step lists the pools the EPPs report, and the daily tick flags any namespace that carries traffic but has no pool.</p></div>
+        </li>
+        <li data-step="logins">
+          <h3>Log in, read-only <span class="tag you">you</span></h3>
+          <p>Put a Prometheus token in the file <code>token_file</code> names, from your own terminal (the agent never touches it). Keep kubectl logged in to the context <code>cluster.yaml</code> names.</p>
+          <p>The token script does it for you. Log in with <code>oc login</code> to the cluster the workspace watches, then run it. It stops, and writes nothing, if <code>oc</code> is logged in to another cluster. It saves the token so only you can read it, never prints it, and then runs Ascender's logins check. Tokens expire; when they do, the daily run says so, and you log in and run the script again.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>your own terminal (not the agent)</span></div><pre><span class="p">$ </span>oc login https://api.my-cluster.example:6443
+<span class="p">$ </span>~/git/ascender/scripts/refresh-prom-token.sh --workspace ~/ascender-workspaces/my-cluster</pre></div>
+          <div class="note warn"><p>Your <code>oc</code> login token works, but it can do anything your account can do. A read-only service-account token (for example with <code>cluster-monitoring-view</code>) is safer. Put that one in the file by hand instead if you have it (<code>chmod 600</code> the file).</p></div>
+          <div class="note stop"><p>Don't keep a write-capable credential in the shell that runs Ascender (such as <code>KUBE_TOKEN</code> or <code>OC_TOKEN_ADMIN</code>, even empty). The detectors will refuse, and that is the point.</p></div>
+        </li>
+      </ol>
+    </section>
+
+    <section id="d">
+      <h2>D · First data</h2>
+      <ol class="steps" style="counter-reset: step 7">
+        <li data-step="probe">
+          <h3>Find how far back Prometheus keeps data <span class="tag once">reads Prometheus</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>first real read</span></div><pre><span class="p">$ </span>.venv/bin/ascender record probe              <span class="c"># preview: how many requests</span>
+<span class="p">$ </span>.venv/bin/ascender record probe --confirm</pre></div>
+          <div class="note tip"><p>Fails with <code>CERTIFICATE_VERIFY_FAILED: self-signed certificate in certificate chain</code>? The Thanos route uses the cluster's own CA. Fetch it with <code>ascender cluster discover ca</code> (preview first, then <code>--confirm</code> on your yes), set <code>prometheus.ca_bundle</code> with the cluster change it prints, then preview the probe again. You do not need to run <code>oc</code> or <code>kubectl</code> for it.</p></div>
+        </li>
+        <li data-step="files">
+          <h3>Write the small config files <span class="tag agent">agent drafts</span> <span class="tag you">you approve</span></h3>
+          <p>Your agent asks you two things: is the first day right, and where are your clones? Then it drafts all three files, shows them, and gives a short code. They are written only after your yes with that code. A file that is already there is never written over; edit that one by hand.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender bootstrap files draft --workspace ~/ascender-workspaces/my-cluster --by agent --clone vllm=~/git/vllm --clone llm-d-router=~/git/llm-d-router
+<span class="p">$ </span>.venv/bin/ascender bootstrap files approve --workspace ~/ascender-workspaces/my-cluster --digest CODE --who you --quote "yes CODE"</pre></div>
+          <div class="tabs">
+            <div class="tl"><button class="on">recording.yaml</button><button>repos.yaml</button><button>collect.yaml</button></div>
+            <div class="tp on">
+              <p>The first day the daily run keeps complete. From that same day it asks the EPP for its build info, and records the EPP's per-request histograms and the flow-control metrics. The draft starts 14 finished days back (<code>--days</code> to change it, or <code>--start</code> for a day of your own), and never before the oldest day the probe says Prometheus holds. The first snapshot reads every one of those days.</p>
+              <div class="term"><div class="bar"><i></i><i></i><i></i><span>recording.yaml</span></div><pre><span class="k">start:</span> 2026-11-13
+<span class="k">epp_info_from:</span> 2026-11-13
+<span class="k">summed_from:</span> 2026-11-13
+<span class="k">flow_control_from:</span> 2026-11-13</pre></div>
+            </div>
+            <div class="tp">
+              <p>Which local clone holds each component's code, one <code>--clone</code> for each. Each path must be a git clone. The draft writes the full path, and for a clone named <code>vllm</code> it lists vLLM and its prefill and decode roles (<code>--components</code> to set them yourself). When a clone lacks the commit a pool runs, Ascender fetches it from the clone's origin by itself; with a <code>url:</code> and no clone, it makes the clone. If that fails, an item asks you.</p>
+              <div class="term"><div class="bar"><i></i><i></i><i></i><span>repos.yaml</span></div><pre><span class="k">repos:</span>
+  - <span class="k">name:</span> <span class="s">vllm</span>
+    <span class="k">clone:</span> <span class="s">/Users/you/git/vllm</span>
+    <span class="k">components:</span> [<span class="s">vllm</span>, <span class="s">prefill</span>, <span class="s">decode</span>, <span class="s">decode+prefill</span>]</pre></div>
+            </div>
+            <div class="tp">
+              <p>The env names whose <em>values</em> may be stored in a snapshot. Every other value is saved as "set, value withheld". A name that looks like a secret is refused even if listed. List tuning settings only. The draft lists none; add a name with <code>--env</code>. This example has two names added that way.</p>
+              <div class="term"><div class="bar"><i></i><i></i><i></i><span>collect.yaml</span></div><pre><span class="k">env_values:</span>
+  - <span class="s">VLLM_LOGGING_LEVEL</span>
+  - <span class="s">VLLM_ATTENTION_BACKEND</span></pre></div>
+            </div>
+          </div>
+        </li>
+        <li data-step="snapshot">
+          <h3>Take the first snapshot <span class="tag once">reads Prometheus + kubectl</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>first snapshot</span></div><pre><span class="p">$ </span>.venv/bin/ascender snapshot              <span class="c"># preview: days due, requests, kubectl calls</span>
+<span class="p">$ </span>.venv/bin/ascender snapshot --confirm    <span class="c"># can take minutes per day; let it finish</span></pre></div>
+          <p>Look in <code>snapshots/&lt;day&gt;/</code>: <code>snapshot.json</code> lists every part and its fingerprint, and <code>not_collected.json</code> lists what was missing and why.</p>
+        </li>
+        <li data-step="pools">
+          <h3>Check your pools <span class="tag agent">agent ok</span> <span class="tag you">you confirm</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender rules pools     <span class="c"># the pools the EPPs report, from the saved replies</span></pre></div>
+          <p>Compare it with <code>cluster.yaml</code>. Add a pool you missed, or fix an EPP's role. Adding a pool widens the daily read, so it is your call.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="e">
+      <h2>E · Onboard each pool</h2>
+      <p class="sub">All of it is offline. Do steps 12 and 15 once for each pool. Do steps 13 and 14 once for all the pools together. A pool is watched (its detectors run) only when its fit, its baselines file and its cost model are all there. Until then its data is recorded, but no detector runs and no finding starts.</p>
+      <ol class="steps" style="counter-reset: step 11">
+        <li data-step="fit">
+          <h3>Fit the rules <span class="tag agent">agent ok</span> <span class="tag you">you approve</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender rules onboard --pool alpha
+<span class="p">$ </span>.venv/bin/ascender rules adopt --pool alpha --draft rules/drafts/onboard-alpha-&lt;day&gt;   <span class="c"># shows the change and a short code</span>
+<span class="p">$ </span>.venv/bin/ascender rules adopt --pool alpha --draft rules/drafts/onboard-alpha-&lt;day&gt; --digest CODE --who you --quote "yes CODE"</pre></div>
+          <p>It finds which metrics are live, flat, zero or absent, and fits each rule: <strong>on</strong>, <strong>off</strong> (metric missing) or <strong>blind</strong> (there but not trustworthy). Read <code>rules/drafts/onboard-alpha-&lt;day&gt;/report.md</code>. If you agree, approve it with the <code>rules adopt</code> command: it shows what would change in <code>rules/fitted.yaml</code> and a short code, and puts <code>pools.alpha</code> in only after your yes with that code. It keeps a backup of the old file.</p>
+        </li>
+        <li data-step="baselines">
+          <h3>Write the first baselines files <span class="tag agent">agent writes</span> <span class="tag you">you approve</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender bootstrap baselines                <span class="c"># shows each pool's file and a short code</span>
+<span class="p">$ </span>.venv/bin/ascender bootstrap baselines --write --digest CODE --who you --quote "yes CODE"</pre></div>
+          <p>A new pool has no baselines yet: they are learned from about a week of its own data, after setup. So each pool's first <code>baselines/&lt;pool&gt;/rule-pack.yaml</code> says "none yet" (<code>rules: {}</code>). A rule with no baseline shows none, never 0. The command writes only a file that is not there yet; it never replaces one.</p>
+        </li>
+        <li data-step="goals">
+          <h3>Set the goals for all your pools <span class="tag agent">agent asks</span> <span class="tag you">you answer and approve</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>the objective interview</span></div><pre><span class="p">$ </span>.venv/bin/ascender objective questions               <span class="c"># 6 questions per pool, and starter goals</span>
+<span class="p">$ </span>.venv/bin/ascender objective draft --answers answers.yaml
+<span class="p">$ </span>.venv/bin/ascender objective check
+<span class="p">$ </span>.venv/bin/ascender objective confirm                 <span class="c"># reads the goals back, with a short code</span>
+<span class="p">$ </span>.venv/bin/ascender objective confirm --digest CODE --who you --quote "yes CODE"</pre></div>
+          <p>The questions: what matters most (name only the ones that matter to you, from latency, throughput, cost and reliability; the rest go after them in that order), your latency and error goals, any cost goal, and what must not change. Which changes a finding may propose is not asked: it is settings and code (<code>changes_allowed: [config, code]</code>) unless you say otherwise. If you don't know what goals to set, ask for the starter goals the command prints: time to first token p95 under 2 s, time per output token p95 under 50 ms, and under 0.5% of requests failing. Each is a starting point; you accept, edit or drop each one. Your agent can ask you these, one at a time, for each pool, and write one answers file with every pool in it. It never answers for you. This step needs only <code>cluster.yaml</code>, so on a new cluster you can do it on day one, while the files step waits for the first finished day. Then run <code>objective draft</code> once: it writes <code>objective.yaml</code> as a draft right away, with no code, and stops if a pool in <code>cluster.yaml</code> has no goals yet. Once <code>objective check</code> passes, <code>objective confirm</code> reads every pool's goals back and gives one short code; your yes with that code marks all the goals confirmed. After that, a new draft is refused; only you change the file.</p>
+        </li>
+        <li data-step="cost">
+          <h3>Fill in each pool's cost model <span class="tag agent">agent drafts</span> <span class="tag you">you give the values and approve</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender rules cost-draft --pool alpha
+<span class="p">$ </span>.venv/bin/ascender bootstrap cost --pool alpha --set cost.usd_per_gpu_hour=2.5   <span class="c"># shows the file and a short code</span>
+<span class="p">$ </span>.venv/bin/ascender bootstrap cost --pool alpha --set cost.usd_per_gpu_hour=2.5 --write --digest CODE --who you --quote "yes CODE"</pre></div>
+          <p><code>rules cost-draft</code> drafts the pool's cost model in <code>rules/drafts/onboard-alpha-&lt;day&gt;/cost-model.yaml</code>, says what the stored data gives, and marks each value you supply with <code>OWNER:</code>. <code>bootstrap cost --pool alpha</code> lists the values still empty. Your agent asks you for each one; it never gives one for you. Each value you give is one <code>--set NAME=VALUE</code>, and you may leave any of them empty. Your yes with the short code writes <code>cost-models/alpha.yaml</code>; it never replaces a file that is there. While the GPU price is empty, the pool's headroom shows tokens only, never a dollar figure.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="f">
+      <h2>F · Turn on the loop</h2>
+      <ol class="steps" style="counter-reset: step 15">
+        <li>
+          <h3>Run one tick by hand <span class="tag agent">agent ok</span></h3>
+          <p>Ask your agent: <em>"Follow <code>skills/ascender-tick/SKILL.md</code> in ~/git/ascender."</em> Or run it yourself:</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>one turn</span></div><pre><span class="p">$ </span>.venv/bin/ascender tick
+<span class="p">$ </span>.venv/bin/ascender tick --confirm
+<span class="p">$ </span>.venv/bin/ascender move-on        <span class="c"># each finding's next step</span>
+<span class="p">$ </span>.venv/bin/ascender map            <span class="c"># every finding, and what waits on you</span></pre></div>
+        </li>
+        <li>
+          <h3>Schedule it daily <span class="tag you">you</span></h3>
+          <p>Ascender has no clock. Use your agent host's scheduler to start a fresh session once a day, on your own machine, with these in its environment, and this prompt:</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>the scheduled session</span></div><pre><span class="c"># environment</span>
+ASCENDER_UNATTENDED=1
+ASCENDER_WORKSPACE=~/ascender-workspaces/my-cluster
+
+<span class="c"># prompt</span>
+First run: echo "$ASCENDER_UNATTENDED"
+If it does not print 1, stop and reply "Not set up as a scheduled run:
+ASCENDER_UNATTENDED is not 1." Do nothing else.
+Otherwise follow ~/git/ascender/skills/ascender-tick/SKILL.md, and report
+in a few lines.</pre></div>
+          <p>The prompt's first line is a safety check: if the setting is missing, the run stops instead of running as if you were there.</p>
+          <p>Start scheduled runs in a folder of their own, such as <code>~/ascender-workspaces/my-cluster-daily</code>, and set <code>ASCENDER_UNATTENDED</code> only there. Your own sessions then stay attended.</p>
+          <div class="note tip"><p>Step-by-step for Claude Code, Codex, or any agent through launchd or cron: section 3 of <a href="../getting-started.md">docs/getting-started.md</a>.</p></div>
+          <p>The session runs the tick, groups the flags, moves every finding on as far as it may, and ends with <code>ascender map --top</code> and <code>ascender move-on notify</code>. Optional: a weekly session for <code>skills/ascender-sweep/SKILL.md</code>, one pool at a time.</p>
+          <div class="note warn"><p>Never unset <code>ASCENDER_UNATTENDED</code> inside a scheduled session. It is what stops the session from recording choices that are yours. Do not set groundwork's old name for it (<code>INVESTIGATION_UNATTENDED</code>): that name is no longer read, and while it is set every <code>ascender</code> command refuses to run.</p></div>
+        </li>
+        <li>
+          <h3>Choose: the standing rule <span class="tag you">you</span></h3>
+          <p>With it off (the default), each finding stops for your go at its plan, its answer and each run. With it on, Ascender approves its own plan and answer, a read-only capture, a simulator run under your cost limit, the decision fact at a verdict, and a sweep rule with a clean replay. Rung 3, filing on GitHub, sweep facts and rule promotion still ask you.</p>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>your own terminal, not a scheduled session</span></div><pre><span class="p">$ </span>.venv/bin/ascender standing-rule show
+<span class="p">$ </span>.venv/bin/ascender standing-rule on --who NAME     <span class="c"># refused unattended</span>
+<span class="p">$ </span>.venv/bin/ascender standing-rule off --who NAME    <span class="c"># refused unattended too</span></pre></div>
+          <p>Every approval under the rule is recorded with source <code>standing-rule</code> and names the event that turned it on. <code>ascender approvals</code> lists them.</p>
+          <div class="note warn"><p>Ascender assumes each pool is always on. If your pools are often scaled to 0, leave out the <code>cluster-change</code> step (turn the rule on with <code>--only</code> for each step you want). With that step on, a pool with no server for 3 days in a row is removed from <code>cluster.yaml</code> by itself. Idle days also bring wrong flags. See section 9 of <a href="../getting-started.md">docs/getting-started.md</a>.</p></div>
+        </li>
+        <li>
+          <h3>After about a week: learn baselines <span class="tag agent">agent ok</span> <span class="tag you">you approve</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender rules baselines --pool alpha</pre></div>
+          <p>It writes drafts to <code>baselines/alpha/drafts/</code> and proposes watch-only entries for each rule with less than a week of data. When you agree, copy the entries into <code>baselines/alpha/rule-pack.yaml</code> (the file step 13 wrote).</p>
+          <div class="note you"><p>Baselines are <strong>typical</strong> values, not targets. Don't treat them as the levels the pool should hit.</p></div>
+        </li>
+      </ol>
+    </section>
+
+    <section id="checklist">
+      <h2>Checklist</h2>
+      <p class="sub">Click to tick. It is saved in this browser only. <span data-count></span></p>
+      <div class="progress"><span></span></div>
+      <!-- The ticks are saved by place under this key: give it a new name when an item is added or moved, so old ticks reset instead of landing on the wrong item. -->
+      <ul class="check" data-key="setup-steps-2">
+        <li data-step="tools">Python 3.11+ and git (and, if you want, kubectl)</li>
+        <li data-step="install">Ascender cloned, <code>.venv</code> made, Ascender runs from it</li>
+        <li data-step="skills">Every skill linked from the clone into <code>~/.agents/skills</code>, and into <code>~/.claude/skills</code> if you use Claude Code (<code>ascender skills link</code>, on your yes)</li>
+        <li data-step="workspace">Private workspace folder made</li>
+        <li data-step="guard">Agent host blocks <code>inbox/answers/</code>, <code>guide/requests/</code>, the standing rule and the risky commands (<code>ascender bootstrap guard</code>, on your yes)</li>
+        <li data-step="cluster-yaml"><code>cluster.yaml</code> drafted by the cluster setup skill and approved: Prometheus, kubernetes, pools, EPPs (and, if you want, the cost limit and a notify command, by hand)</li>
+        <li data-step="logins">A Prometheus token in its file (from the token script, or by hand a read-only service-account token, which is safer), kubectl logged in read-only; no write credential in the shell</li>
+        <li data-step="probe"><code>ascender record probe --confirm</code> ran</li>
+        <li data-step="files"><code>recording.yaml</code>, <code>repos.yaml</code>, <code>collect.yaml</code> written (<code>ascender bootstrap files approve</code>); the llm-d and vLLM clones on disk</li>
+        <li data-step="snapshot">First <code>ascender snapshot --confirm</code> ran</li>
+        <li data-step="pools"><code>ascender rules pools</code> matches <code>cluster.yaml</code></li>
+        <li data-step="fit">Each pool onboarded; its fit in <code>rules/fitted.yaml</code> (<code>ascender rules adopt</code>, on your yes)</li>
+        <li data-step="baselines">Each pool's first baselines file, "none yet" (<code>ascender bootstrap baselines</code>, on your yes)</li>
+        <li data-step="goals">Each pool's goals in <code>objective.yaml</code>; <code>objective check</code> passes; <code>ascender objective confirm</code> on your yes</li>
+        <li data-step="cost">Each pool's cost model in <code>cost-models/</code>, with your values (<code>ascender rules cost-draft --pool alpha</code> drafts it; <code>ascender bootstrap cost --pool alpha</code> writes it, on your yes)</li>
+        <li>One tick run by hand</li>
+        <li>Daily tick scheduled with <code>ASCENDER_UNATTENDED=1</code></li>
+        <li>Standing rule: turned on, or left off on purpose</li>
+        <li>After a week: baselines learned and copied in</li>
+      </ul>
+    </section>
+
+    <div class="pager">
+      <a href="architecture.html"><small>Back</small>← Architecture</a>
+      <a class="next" href="daily.html"><small>Next</small>Daily use →</a>
+    </div>
+  </main>
+</div>
+
+<footer class="site">Ascender starter docs · Examples use made-up names. Your real names live only in your private workspace.</footer>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,440 @@
+# metrics.yaml — the 12 per-pod metric definitions for the Peer-Group Analyzer.
+#
+# PromQL templating
+# -----------------
+# Cluster names never appear here. They come from cluster.yaml, for the one
+# pool this run is for (--cluster, --pool), through detectors/core/scope.py:
+#   $VLLM_SELECTOR      -> the pool's vLLM servers: its namespace, plus its
+#                          server label when the namespace holds several pools.
+#                          Every vLLM question uses it.
+#   $NAMESPACE_SELECTOR -> namespace="<the pool's namespace>"
+#   $EPP_SELECTOR       -> app_kubernetes_io_name="<the EPP(s) the traffic check
+#                          names for the pool>". When the check cannot tell
+#                          (unknown, setup_error), it has no value: every EPP
+#                          question is skipped and its input is MISSING.
+#   $DCGM_SELECTOR      -> the pool's GPUs (exported_namespace=..., plus its
+#                          server names when the namespace holds several pools)
+#   $ROLE_LABEL         -> the role label name (default llm_d_ai_role)
+#   $NAMESPACE, $EPP_ACTIVE -> the plain names, for text only
+#   $LOOKBACK           -> the observation-window lookback, rendered from
+#                          peer_group.toml window_seconds (default 86400 -> "24h").
+#                          There is no hardcoded 24h in scripts/; set window_seconds to
+#                          21600 and every counter query below becomes [6h].
+#   {SHORT_WIN}         -> the short rate window (default "30m"). A tool setting,
+#                          not a cluster name. No query uses it today (the EPP
+#                          traffic-share check moved to the shared traffic
+#                          check). Per-pod throughput uses the full window
+#                          $LOOKBACK.
+# Any other $NAME or {NAME} is an error. `validate` also refuses a query that
+# names a namespace or an EPP directly, or a vLLM or GPU query scoped only by
+# namespace.
+#
+# METRIC NAME DISCIPLINE — verified against the live 4,368-name index.
+# These spellings beat any upstream doc. Do NOT "fix" them back.
+#   * vLLM counters need the _total suffix:
+#       vllm:prefix_cache_hits_total, vllm:num_preemptions_total,
+#       vllm:prompt_tokens_total.
+#   * vllm:num_requests_waiting_by_reason is a GAUGE. It must NOT have _total.
+#     Adding _total makes the query return empty and the classifier then reads
+#     "no capacity pressure" for entirely the wrong reason.
+#   * Use vllm:kv_cache_usage_perc. vllm:gpu_cache_usage_perc DOES NOT EXIST
+#     (the V1 rename is complete); querying it returns empty, which a naive
+#     scorer reads as "no outliers".
+#   * Never emit llm_d_router_epp_*, llm_d_coordinator_*, llm_d_disagg_sidecar_*.
+#   * Never use vllm:request_success_total (double counts with P/D
+#     disaggregation); use llm_d_epp_request_total. NIXL names are
+#     vllm:nixl_num_failed_transfers_total and
+#     vllm:nixl_num_notifications_after_expiry_total (no _kv_).
+#   * Every EPP query carries $EPP_SELECTOR. Spare EPP deployments emit full
+#     metric sets at zero and poison any unscoped query.
+
+version: 1
+
+metrics:
+
+  # --- Metric 1 — KV cache usage. Validation case A. -------------------------
+  - name: vllm:kv_cache_usage_perc
+    promql_template: 'avg by (pod) (avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR}[$LOOKBACK]))'
+    kind: gauge
+    groupings: [role, role_node, role_gpu_model]
+    roles: [prefill, decode]
+    direction: lower_is_idle
+    higher_is_more_work: true
+    requires_epp_scope: false
+    eps_floor: 0.005
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    cross_role_comparable: false   # roles legitimately differ by ~30x
+    span_detector:
+      enabled: true
+      min_spread_ratio: 20.0
+      edge_percentile: 0.05
+      min_group_n: 10
+      direction: lower_is_idle
+      score_mode: absolute_span
+    note: >
+      Validation case A: a wide prefill spread (an idle pod near 0) with a
+      far tighter decode spread. Never mix prefill and decode on this metric. Gauge, so a scrape gap
+      cannot fake a low reading. Per-pod avg_over_time over the window, not an
+      instant value (CONVENTIONS.md section 6).
+
+  # --- Metric 2 — NIXL KV expired requests. Validation case B. ---------------
+  - name: vllm:nixl_num_kv_expired_reqs_total
+    promql_template: 'increase(vllm:nixl_num_kv_expired_reqs_total{$VLLM_SELECTOR}[$LOOKBACK])'
+    kind: counter
+    groupings: [role]
+    roles: [prefill, decode]
+    direction: higher_is_waste
+    higher_is_more_work: false
+    requires_epp_scope: false
+    eps_floor: 1.0
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    absolute_floor: 0
+    cross_role_comparable: true
+    # When every pod reads 0: no expiries happened. Not a feature gate.
+    zero_locked_cause: 'no NIXL KV expiries on any pod in this window: the counter did not move'
+    span_detector:
+      enabled: false
+    note: >
+      Validation case B: expiries every day despite engine_ttl: -1 (infinite),
+      on more than half of the prefill pods. Then the median is NON-ZERO and
+      naive z-scoring reports the HEALTHY pods as the outliers. Scored
+      against an absolute floor of 0 and confirmed cross-role against decode.
+
+  # --- Metric 3 — NIXL notifications after expiry ----------------------------
+  - name: vllm:nixl_num_notifications_after_expiry_total
+    promql_template: 'increase(vllm:nixl_num_notifications_after_expiry_total{$VLLM_SELECTOR}[$LOOKBACK])'
+    kind: counter
+    groupings: [role]
+    roles: [prefill, decode]
+    direction: higher_is_waste
+    higher_is_more_work: false
+    requires_epp_scope: false
+    eps_floor: 1.0
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    absolute_floor: 0
+    cross_role_comparable: true
+    zero_locked_cause: 'no NIXL notifications after expiry on any pod in this window: the counter did not move'
+    span_detector:
+      enabled: false
+    note: >
+      The notification side of the same NIXL fault, several per expiry.
+      Having both counters lets the detector confirm the pattern.
+
+  # --- Metric 4 — Prefix cache hit rate --------------------------------------
+  - name: vllm:prefix_cache_hit_rate
+    promql_template: >-
+      sum by (pod) (increase(vllm:prefix_cache_hits_total{$VLLM_SELECTOR}[$LOOKBACK]))
+      / clamp_min(sum by (pod) (increase(vllm:prefix_cache_queries_total{$VLLM_SELECTOR}[$LOOKBACK])), 1)
+    kind: ratio
+    groupings: [role, role_node]
+    roles: [prefill, decode]
+    direction: lower_is_worse
+    higher_is_more_work: false
+    requires_epp_scope: false
+    eps_floor: 0.005
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    cross_role_comparable: false
+    span_detector:
+      enabled: false
+    note: >
+      Both counters need _total. clamp_min(...,1) stops a zero-traffic pod
+      producing NaN, which would poison the group median.
+
+  # --- Metric 5 — Prompt tokens actually computed locally --------------------
+  - name: vllm:prompt_tokens_local_compute_fraction
+    promql_template: >-
+      sum by (pod) (increase(vllm:prompt_tokens_by_source_total{$VLLM_SELECTOR, source="local_compute"}[$LOOKBACK]))
+      / clamp_min(sum by (pod) (increase(vllm:prompt_tokens_by_source_total{$VLLM_SELECTOR}[$LOOKBACK])), 1)
+    kind: ratio
+    groupings: [role, role_node]
+    roles: [prefill, decode]
+    direction: higher_is_waste
+    higher_is_more_work: false
+    requires_epp_scope: false
+    eps_floor: 0.005
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    cross_role_comparable: false
+    span_detector:
+      enabled: false
+    note: >
+      Vocabulary is local_cache_hit / external_kv_transfer / local_compute. That
+      is a DIFFERENT vocabulary from vllm:prompt_tokens_cached_by_source_total
+      (device/host/p2p/disk/external_unspecified). Do not mix them.
+      Cluster-wide local_compute is only ~1.4% of prompt tokens.
+
+  # --- Metric 6 — Generation throughput -------------------------------------
+  - name: vllm:generation_tokens_rate
+    promql_template: 'sum by (pod) (rate(vllm:generation_tokens_total{$VLLM_SELECTOR}[$LOOKBACK]))'
+    kind: rate
+    groupings: [role, role_node, role_gpu_model]
+    roles: [prefill, decode]
+    direction: lower_is_idle
+    higher_is_more_work: true
+    requires_epp_scope: false
+    eps_floor: 1.0
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    cross_role_comparable: false
+    span_detector:
+      enabled: true
+      min_spread_ratio: 20.0
+      edge_percentile: 0.05
+      min_group_n: 10
+      direction: lower_is_idle
+      score_mode: absolute_span
+    note: >
+      Rate over the full window (CONVENTIONS.md section 6), so pods are compared
+      on the same 24h of work. The 30m rate is only for the EPP traffic share.
+
+  # --- Metric 7 — Prompt token throughput -----------------------------------
+  - name: vllm:prompt_tokens_rate
+    promql_template: 'sum by (pod) (rate(vllm:prompt_tokens_total{$VLLM_SELECTOR}[$LOOKBACK]))'
+    kind: rate
+    groupings: [role, role_node]
+    roles: [prefill, decode]
+    direction: lower_is_idle
+    higher_is_more_work: true
+    requires_epp_scope: false
+    eps_floor: 1.0
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    cross_role_comparable: false
+    span_detector:
+      enabled: true
+      min_spread_ratio: 20.0
+      edge_percentile: 0.05
+      min_group_n: 10
+      direction: lower_is_idle
+      score_mode: absolute_span
+    note: Paired with generation throughput. Needs _total.
+
+  # --- Metric 8 — Requests waiting, by reason (capacity) --------------------
+  - name: vllm:num_requests_waiting_by_reason_capacity
+    promql_template: 'max by (pod) (vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"})'
+    kind: gauge
+    groupings: [role]
+    roles: [prefill, decode]
+    direction: higher_is_worse
+    higher_is_more_work: false
+    requires_epp_scope: false
+    eps_floor: 1.0
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    classifier_input: true
+    retain_when_zero_locked: true
+    # One moment, not the window: all pods at 0 is "zero at this moment".
+    reading: instant
+    cross_role_comparable: true
+    span_detector:
+      enabled: false
+    note: >
+      GAUGE. NO _total — do not "fix" this suffix back to the upstream spelling.
+      Primary classifier input, not a primary detector. Observed capacity=0 and
+      deferred=17 cluster-wide; capacity 0 is what makes the KV imbalance
+      HEADROOM rather than INCIDENT.
+
+  # --- Metric 9 — Preemptions ------------------------------------------------
+  - name: vllm:num_preemptions_total
+    promql_template: 'sum by (pod) (increase(vllm:num_preemptions_total{$VLLM_SELECTOR}[$LOOKBACK]))'
+    kind: counter
+    groupings: [role]
+    roles: [prefill, decode]
+    direction: higher_is_worse
+    higher_is_more_work: false
+    requires_epp_scope: false
+    eps_floor: 1.0
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    absolute_floor: 0
+    classifier_input: true
+    retain_when_zero_locked: true
+    cross_role_comparable: true
+    span_detector:
+      enabled: false
+    note: >
+      Second classifier input. Zero across every pod is the normal reading,
+      and zero IS the signal — never drop this from the classifier just because it reads zero.
+
+  # --- Metric 10 — E2E latency tail fraction --------------------------------
+  - name: vllm:e2e_latency_under_5s_fraction
+    promql_template: >-
+      sum by (pod) (increase(vllm:e2e_request_latency_seconds_bucket{$VLLM_SELECTOR, le="5.0"}[$LOOKBACK]))
+      / clamp_min(sum by (pod) (increase(vllm:e2e_request_latency_seconds_count{$VLLM_SELECTOR}[$LOOKBACK])), 1)
+    kind: ratio
+    groupings: [role]
+    roles: [prefill, decode]
+    direction: lower_is_worse
+    higher_is_more_work: false
+    requires_epp_scope: false
+    eps_floor: 0.005
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    cross_role_comparable: false
+    bucket_le: "5.0"
+    span_detector:
+      enabled: false
+    note: >
+      The substitute numerator for all latency work, since the latency predictor
+      is absent. A bucket FRACTION, not a quantile. direction: lower_is_worse,
+      so Python flips the sign — the sign flip is data, not code.
+
+  # --- Metric 11 — Per-GPU utilization (DCGM) -------------------------------
+  - name: DCGM_FI_DEV_GPU_UTIL
+    promql_template: 'avg by (pod) (label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}, "pod", "$1", "exported_pod", "(.+)"), "node", "$1", "Hostname", "(.+)"))'
+    per_gpu_promql_template: 'avg by (pod, gpu) (label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}, "pod", "$1", "exported_pod", "(.+)"), "node", "$1", "Hostname", "(.+)"))'
+    kind: gauge
+    groupings: [role, role_node, role_gpu_model, pod_gpus]
+    roles: [prefill, decode]
+    direction: lower_is_idle
+    higher_is_more_work: true
+    requires_epp_scope: false
+    eps_floor: 1.0
+    z_full: 3.5
+    z_small: 4.5
+    alertable: true
+    cross_role_comparable: false
+    span_detector:
+      enabled: true
+      min_spread_ratio: 20.0
+      edge_percentile: 0.05
+      min_group_n: 10
+      direction: lower_is_idle
+      score_mode: absolute_span
+    note: >
+      DCGM is often deployed and unread. With several GPUs per pod, every pod
+      is its own small peer group (pod_gpus grouping). Scoped by
+      exported_namespace there is one GPU_UTIL series per GPU (pods x GPUs per
+      pod; unscoped, other workloads' GPUs too). Still record the ACTUAL
+      per-pod GPU count, never assume one. A pod reporting fewer GPUs than its peers is
+      itself a missing_series finding.
+
+  # --- Metric 12 — Cluster-wide dispersion cross-check (NOT per-pod) --------
+  - name: llm_d_epp_kv_cache_dispersion
+    promql_template: 'llm_d_epp_std_dev_kv_cache_utilization{$NAMESPACE_SELECTOR, $EPP_SELECTOR}'
+    secondary_promql_template: 'llm_d_epp_average_kv_cache_utilization{$NAMESPACE_SELECTOR, $EPP_SELECTOR}'
+    kind: gauge
+    groupings: []
+    roles: []
+    direction: none
+    higher_is_more_work: false
+    requires_epp_scope: true
+    eps_floor: 0.005
+    z_full: 3.5
+    z_small: 4.5
+    alertable: false
+    per_pod: false
+    cross_role_comparable: false
+    span_detector:
+      enabled: false
+    note: >
+      Labeled only by InferencePool name, so NOT per-pod. Used as a sanity check
+      on our own MAD (within a factor of 3) and as a cheap cluster-wide fallback.
+      Observed std_dev 0.10 against average 0.18.
+
+# Context-only metrics. Restricted by role, sampled, and never alertable.
+# A metric with `sampled` set and alertable:false can appear as context but can
+# never produce a finding on its own.
+context_metrics:
+  - name: vllm:kv_block_reuse_gap_seconds
+    promql_template: >-
+      histogram_quantile(0.5, sum by (pod, le)
+        (rate(vllm:kv_block_reuse_gap_seconds_bucket{$VLLM_SELECTOR}[$LOOKBACK])))
+    roles: [prefill]              # HARD restriction
+    sampled: 0.01
+    # Histogram: only _bucket/_count/_sum exist. Probe _count, like the other
+    # trust checks. Expected: one series per prefill pod.
+    absent_template: 'absent_over_time(vllm:kv_block_reuse_gap_seconds_count{$VLLM_SELECTOR}[$LOOKBACK])'
+    liveness_template: 'sum by (pod) (increase(vllm:kv_block_reuse_gap_seconds_count{$VLLM_SELECTOR}[$LOOKBACK]))'
+    alertable: false
+    note: >
+      --kv-cache-metrics --kv-cache-metrics-sample 0.01 is set on PREFILL ONLY.
+      Looks absent on decode. Not a bug. 1% sampled: directional only.
+
+# Presence/liveness probes. absent_over_time alone is NOT sufficient: the MFU
+# family is scraped (one series per server) but frozen (zero increase over 7 days) because
+# --enable-mfu-metrics is unset, so a presence check passes it as healthy. The
+# second liveness probe is what catches that.
+liveness_probes:
+  - metric: vllm:estimated_flops_per_gpu_total
+    absent_template: 'absent_over_time(vllm:estimated_flops_per_gpu_total{$VLLM_SELECTOR}[$LOOKBACK])'
+    liveness_template: 'max(increase(vllm:estimated_flops_per_gpu_total{$VLLM_SELECTOR}[7d]))'
+    likely_cause: '--enable-mfu-metrics not set on prefill or decode'
+    impact: >-
+      MFU, MBU, and roofline analysis are unavailable. Series exist and return a
+      confident 0, so any such query would report zero utilization on a cluster
+      doing 16,378 tok/s.
+  - metric: llm_d_epp_request_outcome_total
+    absent_template: 'absent_over_time(llm_d_epp_request_outcome_total{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])'
+    liveness_template: 'max(increase(llm_d_epp_request_outcome_total{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[7d]))'
+    requires_epp_scope: true
+    likely_cause: 'metric not present on this build'
+    impact: >-
+      evicted/cancelled request waste cannot be measured directly; use
+      llm_d_epp_request_total for request counts (the vLLM success counter
+      double counts under P/D disaggregation and is not used)
+
+# Classifier inputs, fetched once per run at the pinned window timestamp.
+#
+# Sustained, not spike (CONVENTIONS.md section 6). Saturation and capacity
+# waiting decide the band, and the band can block or allow HEADROOM, so they
+# are read over the whole window, not at one instant: each value is the level
+# held for the busiest 1% of the window (0.99 quantile of 1m steps, about
+# 15 min per 24h). One spike does not move it; one quiet minute cannot hide a
+# busy day. Same form as the rule pack's DEFAULT_SATURATION_QUERY.
+classifier_queries:
+  saturation_effective: 'quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{$NAMESPACE_SELECTOR, $EPP_SELECTOR, stage="effective"})[$LOOKBACK:1m])'
+  saturation_by_role: 'quantile_over_time(0.99, max by (stage) (llm_d_epp_flow_control_pool_saturation{$NAMESPACE_SELECTOR, $EPP_SELECTOR, stage=~"prefill|decode"})[$LOOKBACK:1m])'
+  waiting_capacity: 'quantile_over_time(0.99, max by (pod) (vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"})[$LOOKBACK:1m])'
+  waiting_deferred: 'max by (pod) (vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="deferred"})'
+  preemptions: 'sum by (pod) (increase(vllm:num_preemptions_total{$VLLM_SELECTOR}[$LOOKBACK]))'
+  stale_endpoints: 'max(llm_d_epp_flow_control_stale_endpoints{$NAMESPACE_SELECTOR, $EPP_SELECTOR})'
+  epp_std_dev: 'llm_d_epp_std_dev_kv_cache_utilization{$NAMESPACE_SELECTOR, $EPP_SELECTOR}'
+  epp_average: 'llm_d_epp_average_kv_cache_utilization{$NAMESPACE_SELECTOR, $EPP_SELECTOR}'
+  # Which EPP is live is NOT a question here. The shared traffic check
+  # (detectors/core/traffic.py) asks it once, for every pool, by request
+  # share within the pool's own EPPs. Spare EPPs emit full metric sets at
+  # zero on purpose, so series existence says nothing. $EPP_SELECTOR is
+  # filled from the EPPs that check names.
+
+# Evidence-only questions. They add a line of evidence to findings and a
+# field to `saturation`; they never feed a verdict or a band.
+#
+# waiting_capacity_share: the share of the window's minutes in which ANY
+# request in the pool waited for capacity. The per-pod busiest-1% reading
+# above can be 0 on a day the pool waited for capacity 6% of the time. The
+# text is the rule pack's recorded question, so every stored snapshot
+# answers it: `lookback: days` renders $LOOKBACK as "1d" (the rule pack's
+# spelling), not "24h". The metric guards (forbidden names, banned prefixes,
+# the _total rules) check these questions too.
+evidence_queries:
+  waiting_capacity_share:
+    template: 'avg_over_time((sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"}) > bool 0)[$LOOKBACK:1m])'
+    lookback: days
+
+# Discovery queries (spec 4.2). Never hardcode pod lists.
+discovery_queries:
+  pods: 'count by (pod, node, instance) (label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}, "pod", "$1", "exported_pod", "(.+)"), "node", "$1", "Hostname", "(.+)"))'
+  gpu_model: 'count by (pod, modelName) (label_replace(label_replace(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}, "pod", "$1", "exported_pod", "(.+)"), "node", "$1", "Hostname", "(.+)"))'
+  # Role join. Discovery is DCGM-based (no role label there), so the role comes
+  # from llm_d_ai_role on a vLLM series; pod-name fallback covers pods missing it.
+  roles: 'count by (pod, $ROLE_LABEL) (vllm:num_requests_running{$VLLM_SELECTOR})'
+  # $VLLM_SELECTOR, not the namespace alone: in a namespace that holds
+  # several pools it adds the pool's server label, so only this pool's
+  # targets are read. With one pool it is the namespace, as before.
+  scrape_coverage: 'avg_over_time(up{$VLLM_SELECTOR}[$LOOKBACK])'
+  scrape_coverage_fallback: 'count_over_time(vllm:num_requests_running{$VLLM_SELECTOR}[$LOOKBACK])'

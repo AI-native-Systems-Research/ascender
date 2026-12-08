@@ -1,0 +1,2437 @@
+"""Running a case, one stage at a time (plan Phase 4).
+
+    Open -> Plan -> Plan review -> Run -> Draft answer -> Verdict
+         -> Action -> Follow-up -> Close
+
+Action and Follow-up are in ascender.cases.action and ascender.cases.followup
+(Phase 6). A case closes after Verdict for "nothing to do" and "can't
+tell", after Action for an issue or question (once filed) or a rejected
+action, and after Follow-up for a shipped change.
+
+Each step is a fresh agent session: it reads the case, does one thing,
+writes back and stops. Every step here is safe to run twice: a step that
+already ran does nothing. Every human choice names who, when and where it
+came from (chat or the inbox), and is an event.
+
+Who writes each ledger field:
+
+    goal                                Open (Phase 3 already sets it)
+    predicted gain, side effects        Plan; frozen when the owner approves it
+    each approval                       when given; launch approvals copied
+                                        from the runtime after every step
+    time and cost per launch, by rung   after each launch; cost is the plan's
+                                        estimate, marked "not measured"
+    conditions, evidence links,
+    workaround flag                     Verdict
+    measured gains                      Phase 6 (production, the follow-up)
+                                        and Phase 7 (sim2real)
+
+A case can't reach Verdict with one of these empty unless a reason is
+recorded for it.
+
+**Open.** The case's component picks the repo (`repos.yaml`). A checkout is
+made at the commit the pool runs, in `worktrees/<case>/<repo>`, and the
+study in `cases/<case>/studies/<case id>`. A commit that was not recorded,
+or was only inferred, is a blind spot: an inbox item asks the owner and
+Open waits. A commit the local clone lacks is fetched by its sha from the
+clone's `origin` (a read from the code host: it adds objects only, moves no
+branch and changes no setting; ascender.checkouts), and a repo with no
+clone but a `url:` in repos.yaml is cloned into Ascender's own folder
+(ascender.cases.versions). Both may run unattended. Only when that fails
+(no network, no access, the code host has no such commit, no url) does an
+inbox item ask the owner, and Open waits.
+
+**Plan.** The investigation skill writes the study's `plan.md`. Its
+section `## Case ledger` holds one YAML block, read here:
+
+    rung: 1 | 2 | 3
+    rung_why: why this rung, in plain words
+    predicted_gain: what the change should gain (or "none: <why>")
+    side_effects_to_watch: [metric or behaviour, ...]
+    cost_estimate: what each launch costs, and the time ("none" at rung 1)
+    sim_check:              # rung 2: each setting, and the simulator check's answer
+      - {setting: <name>, answer: "yes"}
+    rung3_case:             # rung 3, config-only cases: G6's case (ascender.cases.rung3)
+      kind: config
+      problem: {measured: true, summary: ..., evidence: [<file in the study>]}
+      setting: {name: ..., link: ..., evidence: [<file in the study>]}
+      goal: {pool: <pool id>, id: <goal id>, predicted_gain: ...}
+      side_effects: [...]
+      cost: {estimate: ..., amount: <number>, unit: GPU-hours}
+      measure: {metric: ttft | tpot | e2e, stat: p50 | p90 | p95 | p99 | mean}
+      algorithm: {name: <sim2real name>, image: <the shipped EPP image>}
+    gain_check:             # optional: how the follow-up measures the gain
+      {goal: <goal id>, change: "-10%", holds_if: "-5%"}
+
+Drafting a plan may run unattended; it launches nothing. The plan's go
+card goes to the inbox.
+
+**Used once.** A go that is not a launch is checked by groundwork, then a
+`go-used` event is written before it is acted on; a second use is refused
+(ascender.seams.approvals).
+
+**Under the owner's standing rule** (findings guide design, owner
+2026-11-25; ascender/standing_rule.py decides what qualifies, nothing here
+does). With the rule on:
+
+- Plan: the plan is approved by Ascender itself, with no go card and no
+  inbox item (record_plan). Its approval is used once (the study's runtime
+  database, `rule_goes`), and recorded on the case (plan.approved and
+  approvals[]), and as a `plan-approved` event, each with source
+  `standing-rule`, who `ascender`, and the event that turned the rule on. A
+  plan carded before the rule was on is approved the same way the next time
+  record_plan runs, and its old item is marked superseded.
+- Draft answer: the same, then the draft is copied to final (draft_ready).
+- The owner's say comes first (_owner_said): bytes the owner sent back
+  (plan rework or deny, a draft returned), or an item they answered whose
+  answer waits for `ascender inbox apply`, are never approved under the
+  rule; they ask as before, and apply acts on the answer.
+- A simulator run under the cost limit (cluster.yaml `guide.free_run_limit`)
+  is approved by the runtime under the rule (ask_launch), then launched;
+  one simulator run at a time still holds, so a busy machine leaves it
+  approved and not launched yet, for `ascender approvals --start-approved`.
+  launch() re-checks the rule before it starts one: turned off, or the run
+  no longer under the limit, refuses it (prepare again, and ask the owner).
+  The rule starts one simulator run per finding; a second one asks
+  (standing_rule.py, "One run per finding").
+- Anything else asks the owner as before: a launch over the limit, with no
+  estimate or no limit set, a launch that is not a simulator run, rung 3,
+  filing an issue. A launch's go card now says what the run costs, why it
+  asks, and the past runs' costs in one line (also with the rule off).
+
+With the rule off (the default), every step is exactly as before.
+review_plan and finalize are the owner's path and still take only chat,
+inbox or ui.
+
+**"Change the plan" at the run's go** (findings guide design, owner
+2026-11-25: "Change the plan takes a note; Ascender redrafts the plan on
+the next run"; owner question bc). The owner may send an approved plan back
+(review_plan, rework) while no run was approved or started under it
+(plan_changeable). The approval moves into the plan's history, the study
+goes back to planning, the finding's open launch items are marked
+superseded, and the finding goes back to Plan with a `plan-reworked` event
+(after_approval true). Only someone present sends it back (chat or the
+page, never unattended); approve, edit and deny still need Plan review.
+Those very bytes are never approved under the rule again (_owner_said),
+and a run prepared before the send-back is never asked for, approved or
+started (not_from_an_old_plan).
+
+**"Can't tell" asks the owner.** A "can't tell" result always asks the
+owner what would answer it and whether to try again (findings guide
+design, owner 2026-11-25). So an unattended session may not give the
+verdict "cant-tell": verdict() refuses it (unattended.Refused) before
+any verdict is written, asks the owner itself (_ask_cant_tell: a try-again
+item, once), and the finding stays at Verdict until the owner answers. The
+try-again item (ask_try_again; owner, 2026-12-02: a blind spot asks only for
+a fact, so a yes/no had no way to be answered) offers supply (the fact; the
+verdict is given again with it), try-again (the round is set aside, as a
+reopen does, and the finding goes back to Open; the new plan asks for its
+own go) and end (closed as "can't tell from here"). Every other level, and
+"cant-tell" with the owner there, is as before, with the rule on or off.
+
+**The cost record.** sync() is the run's collect step on Ascender's side:
+the runtime knows no case and no plan estimate. For each finished simulator
+run (completed, failed or cancelled) it adds one line to
+guide/run-costs.jsonl (ascender.guide.append_run_cost: one line per case and
+run, so running it twice adds nothing), with the dollars the run's collect
+reported (the runtime's status `spend`), else "not known". The skill's flow
+syncs right after a launch, while the run still runs, so draft_ready (the
+step after the investigation collects the run) syncs first too: a finished
+run gets its line before its answer is drafted (step 2 review).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+import yaml
+
+from ascender import (checkouts, study_tools as tools_mod, inbox, ledger, standing_rule,
+                      unattended)
+from ascender.cases import store, versions
+from ascender.seams import approvals as approvals_mod
+from detectors.core import files, scope
+
+#: The ten verdict levels (design, "Verdicts and actions"): where the fix
+#: belongs, and who it goes to.
+LEVELS = {
+    "deployment-config": "operators", "infrastructure": "operators",
+    "workload-policy": "operators", "docs-usability": "operators, then llm-d docs",
+    "project-bug": "llm-d developers", "project-feature": "llm-d developers",
+    "project-architecture": "llm-d developers, as a question",
+    "project-direction": "maintainers, as a question",
+    "nothing-to-do": "the ledger", "cant-tell": "the owner",
+}
+#: Levels that close the case right after the verdict. The rest rest at
+#: Verdict until Phase 6's Action.
+CLOSE_AFTER_VERDICT = ("nothing-to-do", "cant-tell")
+VERDICT_FILE = "verdict.json"
+VERDICT_SCHEMA = "verdict/1"
+STUDIES = "studies"
+WORKTREES = "worktrees"
+LEDGER_HEADING = "## Case ledger"
+#: The capabilities that run the simulator: one at a time on this machine.
+SIM_CAPABILITIES = ("nous",)
+IN_FLIGHT = ("accepted", "running", "cancel_requested", "recovery_required")
+#: Fields a verdict needs, set or with a reason.
+LEDGER_FIELDS = ("goal", "predicted_gain", "side_effects_to_watch", "approvals",
+                 "launches", "conditions", "evidence_links", "workaround")
+REVIEWS = ("approve", "edit", "rework", "deny")
+
+
+class StageError(ValueError):
+    pass
+
+
+def _q(ws: Path) -> store.LocalWorkQueue:
+    return store.LocalWorkQueue(ws)
+
+
+def _ev(kind: str, case: Mapping[str, Any], *, who: str, source: str, detail: Mapping,
+        key: Any = None, at: Optional[str] = None) -> dict[str, Any]:
+    return ledger.make(kind, who=who, source=source, cluster_id=case["cluster_id"],
+                       pool_id=case["pool_id"], case_id=case["case_id"], detail=detail,
+                       key=key, at=at)
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _stage(ws: Path, case: dict[str, Any], to: str, *, by: str, why: str,
+           source: str = "agent", at: Optional[str] = None) -> Optional[dict]:
+    if case["stage"] == to:
+        return None
+    ev = _ev("stage", case, who=by, source=source, at=at,
+             key=[case["stage"], to, why, at or ledger.now_text()],
+             detail={"from": case["stage"], "to": to, "why": why})
+    case["stage"] = to
+    return ev
+
+
+def not_paused(case: Mapping[str, Any]) -> None:
+    """A case paused as stale (Phase 5, ascender.changes.stale) moves on only
+    after the owner's choice."""
+    if case.get("waiting") != store.PAUSED_STALE:
+        return
+    from ascender.changes import stale as stale_mod
+    st = case.get("stale") or {}
+    days = ", ".join(st.get("days") or []) or "a later day"
+    raise StageError(
+        f"{case['case_id']} is paused: a change on {days} may have made its evidence stale. "
+        f"The owner chooses first: answer inbox item {st.get('item_id')}, or in chat "
+        f"`ascender case stale {case['case_id']} --choice "
+        f"{'|'.join(stale_mod.choices_at(case.get('stage')))} --who <name>`")
+
+
+def not_waiting_rung3(case: Mapping[str, Any]) -> None:
+    """A case waiting at rung 3 (Phase 7) moves on only through its own steps:
+    the owner's rung 3 go, then its results (or the owner giving up on them)."""
+    if case.get("waiting") != store.WAITING[0]:
+        return
+    r3 = case.get("rung3") or {}
+    cid = case["case_id"]
+    if r3.get("approved"):
+        nxt = (f"for its results from the owner's test cluster (item "
+               f"{r3.get('results_item')}). Next: `ascender case rung3-import {cid} "
+               "--results DIR --who <name>`, or the owner gives up on them with "
+               f"`ascender case rung3-abandon {cid} --who <name>`")
+    else:
+        nxt = (f"for the owner's rung 3 go (item {r3.get('item_id')}). Next: the owner "
+               f"answers it, or says no with `ascender case rung3-abandon {cid} --who <name>`")
+    raise StageError(f"{cid} waits at rung 3, " + nxt)
+
+
+def _need(case: Mapping[str, Any], *stages: str) -> None:
+    if case["status"] != "open":
+        raise StageError(f"finding {case['case_id']} is done ({store.ended_words(case)})")
+    not_paused(case)
+    not_waiting_rung3(case)
+    if case["stage"] not in stages:
+        raise StageError(f"{case['case_id']} is at {case['stage']}, not {' or '.join(stages)}")
+
+
+def _human(source: str, who: Optional[str], what: str,
+           environ: Optional[Mapping[str, str]]) -> None:
+    if source not in ledger.HUMAN_SOURCES:
+        raise StageError(f"{what}: source must be chat, inbox or ui")
+    if source in ledger.LIVE_SOURCES:
+        unattended.refuse_if_set(what, environ)
+        if not str(who or "").strip():
+            raise StageError(f"{what}: say who chose (--who)")
+
+
+def _supersede(ws: Path, iid: str, *, by: str, result: str) -> None:
+    """Mark an old go item spent, unless an answer to it was already acted on
+    (a rework or a returned draft): that record stays as it is."""
+    if iid not in inbox.handled(ws):
+        inbox.mark_handled(ws, iid, by=by, result=result, answer_digest=None)
+
+
+def _spend_card(ws: Path, iid: Optional[str], facts: Mapping[str, Any], *, what: str,
+                answering: Optional[str]) -> None:
+    """After the owner's go on a plan or a draft is used, mark its inbox
+    card handled. A go given in chat names no item (`item_id` None), so
+    without this the card stayed open: the page still offered its button,
+    and a click was refused because the finding had moved on. The card the
+    caller is answering (`answering`: apply.answer, the page or chat) is
+    left for the caller, which records it with the answer's digest."""
+    if iid and iid not in (facts.get("item_id"), answering):
+        _supersede(ws, iid, by=f"ascender case ({facts.get('source')}, {facts.get('who')})",
+                   result=f"{what} approved by {facts.get('who')} in {facts.get('source')} "
+                          f"with code {facts.get('short_code')}")
+
+
+#: The owner's own say that sends a plan or a draft back (review_plan,
+#: return_draft). The standing rule never approves those bytes again.
+SENT_BACK = {"plan": ("plan-reworked", "plan-denied"), "draft": ("draft-returned",)}
+
+
+def _owner_said(ws: Path, case: Mapping[str, Any], kind: str, digest: str) -> Optional[str]:
+    """Why the owner's own say about this plan or draft comes before the
+    standing rule, or None (findings guide design, owner 2026-11-25: the rule
+    approves Ascender's own plan and draft; sending one back is the owner's
+    undo). They sent these very bytes back, or they answered the item that
+    asks about this case's plan or draft and the answer waits to be acted on
+    (`ascender inbox apply`). As for facts and sweep rules (progress note x).
+    This says nothing about what qualifies; standing_rule.py does that."""
+    for e in _q(ws).events(case["case_id"]):
+        if e.get("kind") in SENT_BACK[kind] and e.get("source") in ledger.HUMAN_SOURCES \
+                and (e.get("detail") or {}).get("sha256") == digest:
+            return (f"you sent this {'plan' if kind == 'plan' else 'draft answer'} back "
+                    f"({e.get('event_id')}), so the standing rule does not approve it")
+    iid = (case.get(kind) or {}).get("item_id")
+    if iid and inbox.status(ws, {"item_id": iid}) == "answered":
+        return (f"your answer to item {iid} waits to be acted on (`ascender inbox apply`), "
+                "so the choice is yours")
+    return None
+
+
+def _own_item(ws: Path, case: Mapping[str, Any], iid: str, what: str) -> None:
+    """A go card's item is named by the file's bytes alone (groundwork G3). If
+    the same bytes were already carded for another case, refuse: one go must
+    never stand for two cases."""
+    other = inbox.find_item(ws, iid).get("case_id")
+    if other not in (None, case["case_id"]):
+        raise StageError(f"this {what} is byte for byte the one finding {other} put in the "
+                         f"inbox ({iid}); make it name this finding ({case['case_id']}) so "
+                         "its go is its own")
+
+
+def _git(*args: str):
+    return checkouts.git(*args)
+
+
+def study_path(ws: Path, case: Mapping[str, Any], study: Optional[str] = None) -> Path:
+    rows = case.get("studies") or []
+    if not rows:
+        raise StageError(f"{case['case_id']} has no study yet; open it first")
+    if study is None:
+        # A rung 3 results study (Phase 7) is a follow-up of the case's study,
+        # never the one a stage means by default.
+        rows = [r for r in rows if r.get("role") != "sim2real"] or rows
+        if len(rows) != 1:
+            raise StageError(f"{case['case_id']} has {len(rows)} studies; say which (--study)")
+        return Path(ws) / rows[0]["path"]
+    for r in rows:
+        if study in (r["slug"], r["path"], r.get("repo")):
+            return Path(ws) / r["path"]
+    raise StageError(f"{case['case_id']} has no study {study!r}")
+
+
+# --------------------------------------------------------------------------- #
+# Blind spots: a value the case needs that was not collected, or was inferred
+# --------------------------------------------------------------------------- #
+
+
+CANT_TELL_KEY = "cant-tell"
+
+
+def _ask_cant_tell(ws: Path, case_id: str, *, reason: Optional[str],
+                   missing: Optional[Sequence[str]], by: str) -> Optional[str]:
+    """An unattended "can't tell" is refused, and the code asks the owner
+    itself, so the question never rests on the agent remembering to
+    (findings guide design, owner 2026-11-25, "Your input": "A result that
+    says 'can't tell': always asked: what would answer it, and whether to
+    try again"). It is a blind-spot item at the verdict: "supply" gives a
+    value and Ascender tries again; "unknown" leaves the finding for a
+    session with the owner, who ends it as "can't tell" or sends it back.
+    Asked once: nothing is written when a question at the verdict is still
+    open or was answered "unknown", or the finding is not open at its
+    verdict. The item's ID, or None."""
+    ws = Path(ws)
+    q = _q(ws)
+    try:
+        case = q.get(case_id)
+    except (OSError, ValueError, KeyError):
+        return None
+    if case.get("status") != "open" or case.get("stage") != "verdict" or case.get("waiting"):
+        return None
+    at_verdict = [b for b in case.get("blind_spots") or []
+                  if isinstance(b, Mapping) and b.get("stage") == "verdict"]
+    if any(not b.get("answered") or (b.get("answered") or {}).get("choice") == "unknown"
+           for b in at_verdict):
+        return None
+    key = CANT_TELL_KEY if not at_verdict else f"{CANT_TELL_KEY}-{len(at_verdict) + 1}"
+    what = ", ".join(str(m) for m in missing or [] if str(m).strip()) or "not named"
+    why_text = " ".join(str(reason or "").split()) or "no reason given"
+    path, evs = ask_try_again(
+        ws, case, key=key,
+        question=(f"The answer can't tell: {why_text}. What is missing: {what}. If you know "
+                  "it, give it, and Ascender gives the verdict again with it. Or Ascender "
+                  "tries again another way, or the finding ends here as \"can't tell\"."),
+        why="a \"can't tell\" always asks you what would answer it, and whether to try "
+            f"again ({standing_rule.DECIDED})", by=by)
+    q.save(case)
+    q.add_events(case_id, evs)
+    return path.stem
+
+
+def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: str,
+              by: str, day: Optional[str] = None,
+              evidence: Optional[Mapping[str, Any]] = None) -> tuple[Path, list[dict]]:
+    """Write a blind-spot item; the owner answers `choice: supply` with
+    `value: ...`, or `choice: unknown`. `evidence` is what the question
+    rests on (versions.question_evidence): an "unknown" keeps it, and
+    holds until it changes (versions.held_now). Returns (item, new events)."""
+    day = day or ledger.now_text()[:10]
+    if evidence:
+        if_unknown = ("If nobody can tell, answer `choice: unknown`: the finding is parked, "
+                      "and nobody is asked this again while it rests on "
+                      f"{versions.evidence_text(evidence)}. Once that changes, Ascender "
+                      "looks again by itself.")
+    else:
+        if_unknown = ("If nobody can tell, answer `choice: unknown`; the finding may then "
+                      "end as done, \"can't tell from here\", naming what is missing.")
+    path, written = inbox.write_item(
+        ws, day=day, kind="blind-spot", key=[case["case_id"], key],
+        title=f"A value this finding needs: {key}",
+        body=f"{question}\n\nWhy it is asked: {why}\n\nIf you know it, answer "
+             "`choice: supply` and add a line `value: <the value>`. It is kept as a dated "
+             f"fact you supplied, for this finding. {if_unknown}\n\n"
+             f"In chat, the command is `ascender case supply {case['case_id']} --key {key} "
+             "--value <the value> --who <your name>` (or `--unknown` in place of `--value`).",
+        choices=[{"choice": "supply", "means": "here is the value (add `value:`)"},
+                 {"choice": "unknown", "means": "nobody can tell; record it as missing"}],
+        cluster_id=case["cluster_id"], pool_id=case["pool_id"], case_id=case["case_id"],
+        created_by=f"ascender case ({by})")
+    iid = path.stem
+    evs = []
+    if not any(b.get("item_id") == iid for b in case.get("blind_spots") or []):
+        # The stage it was asked at: a value asked at the verdict is a "can't
+        # tell" asked of the owner (ascender/moving_on.py, findings guide
+        # design, owner 2026-11-25, "Your input").
+        case.setdefault("blind_spots", []).append(
+            {"key": key, "item_id": iid, "asked_at": ledger.now_text(), "question": question,
+             "why": why, "answered": None, "stage": case.get("stage"),
+             **({"evidence": dict(evidence)} if evidence else {})})
+        evs.append(_ev("blind-spot", case, who=by, source="agent", key=["asked", key, iid],
+                       detail={"key": key, "item_id": iid, "why": why}))
+    return path, evs
+
+
+#: The "can't tell" question at the verdict (owner, 2026-12-02: a blind spot
+#: asks only for a fact, so "should Ascender look again or close this?" had
+#: no way to be answered). One item, three choices: the fact, try again, or
+#: end. Each choice is the owner's; the new round's plan, and any capture or
+#: run in it, still asks for its own go.
+TRY_AGAIN_KIND = "try-again"
+TRY_AGAIN_CHOICES = (
+    ("supply", "I know what is missing: here it is (add `value:`); Ascender gives the "
+               "verdict again with it"),
+    ("try-again", "try again: Ascender sets this round aside and studies it again (say how "
+                  "in `note:`, if you like); the new plan, and any capture or run in it, "
+                  "asks for its own go"),
+    ("end", "stop here: the finding ends as done, \"can't tell from here\""),
+)
+
+
+def ask_try_again(ws: Path, case: dict[str, Any], *, key: str, question: str, why: str,
+                  by: str, day: Optional[str] = None) -> tuple[Path, list[dict]]:
+    """At the verdict, when the answer can't tell: ask the owner whether
+    they know what is missing, whether to try again, or to end it. Kept
+    with the finding's blind spots (kind try-again, stage verdict). Returns
+    (item, new events)."""
+    cid = case["case_id"]
+    if case.get("stage") != "verdict" or case.get("status") != "open":
+        raise StageError(f"{cid} is at {case.get('stage')}: whether to try again is asked "
+                         "only at the verdict, when the answer can't tell. For a fact the "
+                         f"finding needs, use `ascender case ask-value {cid}`")
+    day = day or ledger.now_text()[:10]
+    path, _written = inbox.write_item(
+        ws, day=day, kind=TRY_AGAIN_KIND, key=[cid, key],
+        title=f"The answer can't tell: try again? ({key})",
+        body=f"{question}\n\nWhy it is asked: {why}\n\n"
+             "Answer `choice: supply` with a line `value: <what you know>` if you know what "
+             "is missing; `choice: try-again` (a `note:` may say how) to study it again; or "
+             "`choice: end` to end the finding as \"can't tell from here\".\n\n"
+             f"In chat: `ascender case try-again {cid} --key {key} --choice "
+             "supply|try-again|end [--value V] [--note N] --who <your name>`.",
+        choices=[{"choice": c, "means": m} for c, m in TRY_AGAIN_CHOICES],
+        cluster_id=case["cluster_id"], pool_id=case["pool_id"], case_id=cid,
+        created_by=f"ascender case ({by})")
+    iid = path.stem
+    evs = []
+    if not any(b.get("item_id") == iid for b in case.get("blind_spots") or []):
+        case.setdefault("blind_spots", []).append(
+            {"key": key, "item_id": iid, "asked_at": ledger.now_text(), "question": question,
+             "why": why, "answered": None, "stage": "verdict", "kind": TRY_AGAIN_KIND})
+        evs.append(_ev("blind-spot", case, who=by, source="agent", key=["asked", key, iid],
+                       detail={"key": key, "item_id": iid, "why": why,
+                               "kind": TRY_AGAIN_KIND}))
+    return path, evs
+
+
+def try_again(ws: Path, case_id: str, *, key: str, choice: str, who: str, source: str,
+              value: Optional[str] = None, note: Optional[str] = None,
+              item_id: Optional[str] = None, tools: Optional[tools_mod.StudyTools] = None,
+              environ: Optional[Mapping[str, str]] = None,
+              at: Optional[str] = None) -> dict[str, Any]:
+    """The owner's answer to a try-again question: supply (a dated fact, as
+    for a blind spot), try-again (this round is set aside and the finding
+    goes back to Open, as a reopen does), or end (closed as "can't tell").
+    Returns {state, case}."""
+    _human(source, who, "a choice on a \"can't tell\" answer", environ)
+    names = [c for c, _m in TRY_AGAIN_CHOICES]
+    if choice not in names:
+        raise StageError(f"choice is one of {', '.join(names)}")
+    q = _q(ws)
+    case = q.get(case_id)
+    if case["status"] != "open":
+        raise StageError(f"finding {case_id} is done ({store.ended_words(case)})")
+    b = next((x for x in case.get("blind_spots") or [] if x.get("key") == key
+              and x.get("kind") == TRY_AGAIN_KIND
+              and (item_id is None or x.get("item_id") == item_id)), None)
+    if b is None:
+        raise StageError(f"{case_id} asked no try-again question {key!r}"
+                         + (f" in item {item_id}" if item_id else ""))
+    if b.get("answered"):
+        raise StageError(f"{case_id}'s question {key} is answered already "
+                         f"({b['answered'].get('choice')})")
+    not_paused(case)
+    if case.get("stage") != "verdict":
+        raise StageError(f"{case_id} is at {case.get('stage')}, no longer at its verdict")
+    if choice == "supply":
+        case = supply_value(ws, case_id, key=key, choice="supply", who=who, source=source,
+                            value=value, note=note, item_id=item_id, environ=environ, at=at)
+        return {"state": "supplied", "case": case}
+    busy = [str(l.get("inv_id")) for l in case.get("launches") or []
+            if isinstance(l, Mapping) and l.get("state") in IN_FLIGHT]
+    if busy:
+        raise StageError(f"{case_id} has a launch in flight ({', '.join(busy)}); choose "
+                         "after it ends (`ascender case sync`)")
+    at = at or ledger.now_text()
+    note = " ".join(str(note or "").split()) or None
+    b["answered"] = {"choice": choice, "who": who, "source": source, "at": at, "note": note}
+    ev = _ev("try-again-choice", case, who=who, source=source, at=at,
+             key=["try-again", key, choice, b.get("item_id")],
+             detail={"key": key, "choice": choice, "item_id": b.get("item_id"), "note": note})
+    if item_id is None and inbox.status(ws, {"item_id": b["item_id"]}) == "open":
+        inbox.mark_handled(ws, b["item_id"], by=f"ascender case try-again ({source}, {who})",
+                           result=choice, answer_digest=None, at=at)
+    tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
+    if choice == "end":
+        q.add_events(case_id, [ev])
+        reason = (f"can't tell from here: {who} chose to end it ({key})"
+                  + (f": {note}" if note else ""))
+        notes = _close(ws, case, as_="cant-tell", reason=reason, who=who, source=source,
+                       tools=tools, at=at)
+        return {"state": "ended", "case": q.get(case_id), "checkouts": notes}
+    why = f"{who} chose to try again ({key})" + (f": {note}" if note else "")
+    case["questions"] = list(case.get("questions") or []) + [{
+        "text": f"Try again: {note or b.get('question')}", "who": who, "source": source,
+        "at": at}]
+    evs = [ev] + set_aside_round(ws, case, why=why, who=who, source=source, at=at,
+                                 tools=tools)
+    st = _stage(ws, case, "open", by=who, source=source, at=at,
+                why="tried again: check out the code and plan again")
+    q.save(case)
+    q.add_events(case_id, evs + ([st] if st else []))
+    return {"state": "trying-again", "case": case, "round": case["rounds"][-1]["round"]
+            if case.get("rounds") else None}
+
+
+def supply_value(ws: Path, case_id: str, *, key: str, choice: str, who: str, source: str,
+                 value: Optional[str] = None, note: Optional[str] = None,
+                 item_id: Optional[str] = None, environ: Optional[Mapping[str, str]] = None,
+                 at: Optional[str] = None) -> dict[str, Any]:
+    """The owner's answer to a blind spot: a dated fact they supplied, or
+    "unknown"."""
+    _human(source, who, "supplying a value", environ)
+    if choice not in ("supply", "unknown"):
+        raise StageError("choice is supply or unknown")
+    if choice == "supply" and not str(value or "").strip():
+        raise StageError("supplying a value needs the value")
+    if key.startswith("commit:") and choice == "supply" \
+            and not versions.COMMIT.match(str(value).strip().lower()):
+        raise StageError(f"{value!r} is not a commit (7 to 40 hex digits)")
+    q = _q(ws)
+    case = q.get(case_id)
+    at = at or ledger.now_text()
+    fact = {"key": key, "value": str(value).strip().lower() if key.startswith("commit:")
+            and value else (str(value).strip() if value else None),
+            "choice": choice, "who": who, "source": source, "at": at, "day": at[:10],
+            "item_id": item_id, "note": note, "supplied_by_owner": True}
+    ev = versions.answer_evidence(ws, case, key, item_id)
+    if ev:
+        fact["evidence"] = ev
+    if not any(all(f.get(k) == fact[k] for k in ("key", "value", "choice", "item_id"))
+               for f in case.get("supplied_facts") or []):
+        case.setdefault("supplied_facts", []).append(fact)
+    answered_ids: set[str] = set()
+    for b in case.get("blind_spots") or []:
+        if (b.get("answered") or {}).get("choice") == "same-question":
+            continue          # closed as another finding's question; that one is answered
+        if b["key"] == key and (item_id is None or b["item_id"] == item_id):
+            b["answered"] = {"choice": choice, "who": who, "source": source, "at": at}
+            answered_ids.add(b["item_id"])
+            # Answered in chat (no item named): its inbox item waits no more.
+            # One the owner also wrote an answer file for is left for `inbox
+            # apply`, which records that answer as usual (as _not_needed).
+            if item_id is None and inbox.status(ws, {"item_id": b["item_id"]}) == "open":
+                inbox.mark_handled(ws, b["item_id"], by=f"ascender case supply ({source}, "
+                                   f"{who})", result=f"{key}: {choice}" + (
+                                       f" {fact['value']}" if fact["value"] else ""),
+                                   answer_digest=None, at=at)
+    if case.get("waiting") == "blind-spot" and not open_blind_spots(ws, case):
+        case["waiting"] = None
+    held_keys = [h.get("key") for h in (case.get("parked") or {}).get("held") or []]
+    more = _unpark(case, by=who, why=f"you gave {key}") \
+        if choice == "supply" and key in held_keys else []
+    q.save(case)
+    q.add_events(case_id, more + [_ev("fact-supplied", case, who=who, source=source, at=at,
+                               key=["fact", key, choice, fact["value"], item_id],
+                               detail={k: fact[k] for k in ("key", "value", "choice",
+                                                            "item_id", "note")})])
+    # Other findings of the pool that share this question are answered too.
+    _answer_shared(ws, case, answered_ids, choice=choice, who=who, source=source, at=at)
+    return case
+
+
+def open_blind_spots(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [b for b in case.get("blind_spots") or [] if not b.get("answered")]
+
+
+# --------------------------------------------------------------------------- #
+# One commit question per pool and baseline day
+# --------------------------------------------------------------------------- #
+#
+# Every finding of a pool with the same baseline day ran the same code, so
+# "which commit of vllm did the pool run that day?" is one question, not one
+# per finding (owner, 2026-12-03). The first finding to ask writes the item;
+# the others share it (their blind spot names the same item and
+# `shared_with`, the finding that asked). An answer to it, from any of them,
+# is the answer for all; versions.commit_for finds the value through the
+# other findings too.
+
+
+def _first_asker(ws: Path, case: Mapping[str, Any], key: str
+                 ) -> Optional[tuple[str, dict[str, Any]]]:
+    """The finding of the same pool and baseline day that asked `key` first
+    and still waits (its item not yet acted on): (its ID, its blind spot)."""
+    best: Optional[tuple[str, dict[str, Any]]] = None
+    for other in _q(ws).open_cases():
+        if not versions.same_pool_and_day(case, other):
+            continue
+        for b in open_blind_spots(ws, other):
+            if b.get("key") != key or b.get("shared_with") or b.get("kind"):
+                continue
+            if inbox.status(ws, {"item_id": b["item_id"]}) == "handled":
+                continue
+            if best is None or (str(b.get("asked_at")), b["item_id"]) < \
+                    (str(best[1].get("asked_at")), best[1]["item_id"]):
+                best = (other["case_id"], b)
+    return best
+
+
+def _share_question(ws: Path, case: dict[str, Any], *, key: str, other: str,
+                    asked: Mapping[str, Any], by: str, why: str,
+                    evidence: Optional[Mapping[str, Any]] = None) -> list[dict]:
+    """This finding waits on the item `other` asked; no new item."""
+    iid = asked["item_id"]
+    if any(b.get("item_id") == iid and not b.get("answered")
+           for b in case.get("blind_spots") or []):
+        return []
+    ev = evidence or asked.get("evidence")
+    case.setdefault("blind_spots", []).append(
+        {"key": key, "item_id": iid, "asked_at": ledger.now_text(),
+         "question": asked.get("question"), "why": why, "answered": None,
+         "stage": case.get("stage"), "shared_with": other,
+         **({"evidence": dict(ev)} if ev else {})})
+    return [_ev("blind-spot", case, who=by, source="agent", key=["shared", key, iid],
+                detail={"key": key, "item_id": iid, "shared_with": other, "why": why})]
+
+
+def ask_commit(ws: Path, case: dict[str, Any], *, key: str, question: str, why: str,
+               by: str, evidence: Optional[Mapping[str, Any]] = None
+               ) -> tuple[Path, list[dict]]:
+    """Ask for a `commit:<repo>`, once per pool and baseline day: share the
+    question another finding asked, or write the item. (item, new events)."""
+    for b in open_blind_spots(ws, case):
+        if b.get("key") == key and b.get("shared_with") \
+                and inbox.status(ws, {"item_id": b["item_id"]}) != "handled":
+            return inbox.inbox_dir(ws) / f"{b['item_id']}.md", []
+    first = _first_asker(ws, case, key)
+    if first is not None:
+        other, asked = first
+        return (inbox.inbox_dir(ws) / f"{asked['item_id']}.md",
+                _share_question(ws, case, key=key, other=other, asked=asked, by=by, why=why,
+                                evidence=evidence))
+    return ask_value(ws, case, key=key, question=question, why=why, by=by, evidence=evidence)
+
+
+def _answer_shared(ws: Path, case: Mapping[str, Any], item_ids: set[str], *, choice: str,
+                   who: str, source: str, at: str) -> None:
+    """The owner answered a question other findings share: theirs is
+    answered too, and they wait no more for it."""
+    if not item_ids:
+        return
+    q = _q(ws)
+    for other in q.open_cases():
+        if other["case_id"] == case["case_id"]:
+            continue
+        hit = [b for b in open_blind_spots(ws, other) if b.get("item_id") in item_ids]
+        if not hit:
+            continue
+        for b in hit:
+            b["answered"] = {"choice": choice, "who": who, "source": source, "at": at,
+                             "via": case["case_id"]}
+        if other.get("waiting") == "blind-spot" and not open_blind_spots(ws, other):
+            other["waiting"] = None
+        q.save(other)
+        q.add_events(other["case_id"], [
+            _ev("blind-spot", other, who=who, source=source, at=at,
+                key=["shared-answer", b["key"], b["item_id"], choice],
+                detail={"key": b["key"], "item_id": b["item_id"], "choice": choice,
+                        "via": case["case_id"]}) for b in hit])
+
+
+def _fold_into_first(ws: Path, case: dict[str, Any], b: dict[str, Any], *, by: str
+                     ) -> list[dict]:
+    """An older finding of the same pool and baseline day asked the same
+    commit question: this finding's own item is closed as the same
+    question, and it waits on the first one instead. Only an item nobody
+    has answered yet; never the first asker's own."""
+    if b.get("shared_with") or inbox.status(ws, {"item_id": b["item_id"]}) != "open":
+        return []
+    first = _first_asker(ws, case, b["key"])
+    if first is None:
+        return []
+    other, asked = first
+    if (str(asked.get("asked_at")), asked["item_id"]) >= (str(b.get("asked_at")), b["item_id"]):
+        return []
+    result = (f"the same question as item {asked['item_id']} (finding {other}, same pool and "
+              "baseline day); one answer there fills both")
+    inbox.mark_handled(ws, b["item_id"], by=by, result=result, answer_digest=None)
+    b["answered"] = {"choice": "same-question", "who": by, "source": "agent",
+                     "at": ledger.now_text(), "result": result, "item": asked["item_id"]}
+    evs = [_ev("blind-spot", case, who=by, source="agent",
+               key=["same-question", b["key"], b["item_id"], asked["item_id"]],
+               detail={"key": b["key"], "item_id": b["item_id"], "result": result})]
+    return evs + _share_question(ws, case, key=b["key"], other=other, asked=asked, by=by,
+                                 why=b.get("why") or result)
+
+
+def _not_needed(ws: Path, case: dict[str, Any], key: str, *, by: str, result: str,
+                choice: str = "not-needed") -> list[dict]:
+    """A fetch or clone question Ascender asked earlier, and has now done
+    itself: the item is marked handled (unless the owner already wrote an
+    answer, which `inbox apply` then records as usual), so nobody is asked
+    for what is no longer missing. With `choice` "unknown-held": the owner
+    already said nobody can tell, on the same evidence (versions.held_now)."""
+    evs = []
+    for b in case.get("blind_spots") or []:
+        if b["key"] != key or b.get("answered"):
+            continue
+        state = inbox.status(ws, {"item_id": b["item_id"]})
+        # A shared question (another finding's item) that finding already
+        # closed: this finding's blind spot closes with it.
+        if not (state == "handled" and b.get("shared_with")):
+            if state != "open":
+                continue
+            inbox.mark_handled(ws, b["item_id"], by=by, result=result, answer_digest=None)
+        b["answered"] = {"choice": choice, "who": by, "source": "agent",
+                         "at": ledger.now_text(), "result": result}
+        evs.append(_ev("blind-spot", case, who=by, source="agent",
+                       key=[choice, key, b["item_id"]],
+                       detail={"key": key, "item_id": b["item_id"], "result": result}))
+    return evs
+
+
+def _fetch_keys(case: Mapping[str, Any], repo: str, full: str) -> list[str]:
+    """The keys of the finding's `fetch:<repo>:<commit>` questions for the
+    commit `full`. The key holds the commit as it was when asked (a short
+    sha, say), so a commit that `full` starts with is the same commit."""
+    pre = f"fetch:{repo}:"
+    out = []
+    for b in case.get("blind_spots") or []:
+        key = str(b.get("key", ""))
+        sha = key[len(pre):].lower() if key.startswith(pre) else ""
+        if versions.COMMIT.match(sha) and full.lower().startswith(sha) and key not in out:
+            out.append(key)
+    return out
+
+
+def close_settled(ws: Path, case_id: str, *, by: str) -> list[str]:
+    """Mark handled the finding's open blind-spot items that wait on nobody:
+    the case's blind spot is answered already (in chat, say), or it asked to
+    fetch a commit the finding's checkout is at. An item the owner wrote an
+    answer file for is left for `inbox apply`. Safe to run twice."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    out: list[str] = []
+    for b in case.get("blind_spots") or []:
+        a = b.get("answered")
+        if a and inbox.status(ws, {"item_id": b["item_id"]}) == "open":
+            result = (f"{b['key']}: {a.get('choice')}, answered by {a.get('who')} in "
+                      f"{a.get('source')} at {a.get('at')}")
+            inbox.mark_handled(ws, b["item_id"], by=by, result=result, answer_digest=None)
+            out.append(f"{b['item_id']}: {result}")
+    evs: list[dict] = []
+    for co in case.get("checkouts") or []:
+        if co.get("removed") or not co.get("commit"):
+            continue
+        for key in _fetch_keys(case, co["repo"], co["commit"]):
+            more = _not_needed(ws, case, key, by=by,
+                               result=f"the checkout {co['path']} is at {co['commit']}")
+            evs += more
+            out += [f"{e['detail']['item_id']}: {key} not needed ({e['detail']['result']})"
+                    for e in more]
+    if evs:
+        if case.get("waiting") == "blind-spot" and not open_blind_spots(ws, case):
+            case["waiting"] = None
+        q.save(case)
+        q.add_events(case_id, evs)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# "Nobody can tell", held until the evidence changes (owner, 2026-12-04)
+# --------------------------------------------------------------------------- #
+#
+# The questions Open asks (`commit:<repo>`, `clone:<repo>`,
+# `fetch:<repo>:<commit>`) each rest on evidence (versions.question_evidence).
+# The owner's "unknown" keeps it (supply_value). While the evidence is the
+# same, that "unknown" holds, for every finding it fits (versions.held_now):
+# Open asks nothing and parks the finding (store.PARKED). Each run, move-on
+# checks a parked finding (versions.park_check); once the evidence changes,
+# Open runs again: it finds the value itself, or asks once more.
+
+
+def _park(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], held: list[dict],
+          evs: list[dict], *, by: str) -> dict[str, Any]:
+    """Nothing to ask and something held: the finding waits quietly."""
+    keys = [h["key"] for h in held]
+    was = case.get("parked") or {}
+    case["waiting"] = store.PARKED
+    case["parked"] = {"since": was.get("since") or ledger.now_text(), "held": held}
+    evs.append(_ev("blind-spot", case, who=by, source="agent",
+                   key=["parked", keys, [h["evidence"] for h in held]],
+                   detail={"parked": keys,
+                           "why": "; ".join(versions.held_text(h) for h in held)}))
+    q.save(case)
+    q.add_events(case["case_id"], evs)
+    return {"state": "parked", "why": [versions.held_text(h) for h in held], "case": case}
+
+
+def _unpark(case: dict[str, Any], *, by: str, why: str) -> list[dict]:
+    """A parked finding goes on (or asks): it is parked no more."""
+    if case.get("waiting") != store.PARKED and not case.get("parked"):
+        return []
+    keys = [h.get("key") for h in (case.get("parked") or {}).get("held") or []]
+    case["parked"] = None
+    if case.get("waiting") == store.PARKED:
+        case["waiting"] = None
+    return [_ev("blind-spot", case, who=by, source="agent", key=["unparked", keys, why],
+                detail={"unparked": keys, "why": why})]
+
+
+def commit_questions(case: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The finding's open `commit:<repo>` questions, asked at Open."""
+    return [b for b in open_blind_spots(None, case)
+            if str(b.get("key", "")).startswith("commit:") and b.get("stage") in (None, "open")]
+
+
+def recheck_commits(ws: Path, case_id: str, *, by: str) -> dict[str, Any]:
+    """Look again for each commit this finding asked the owner for: when
+    recorded data now names it, measured (a new snapshot recorded the vLLM
+    version, say), or the owner gave it for another finding of the same pool
+    and baseline day, the question is marked handled as not needed, and the
+    finding waits no more for it. When the owner already said nobody can
+    tell, on the same evidence (versions.held_now), it is closed as not
+    asked again, and the next Open parks the finding. An inferred or
+    missing commit stays asked; when an older finding of the same pool and baseline day asked it too,
+    this finding's item is closed as the same question and it waits on that
+    one (one question per pool and day). Changes no stage; the next Open
+    makes the checkout. Safe to run twice."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    out: dict[str, Any] = {"state": "nothing", "found": [], "still": [], "case": case}
+    if case["status"] != "open" or case.get("stage") != "open":
+        return out
+    asked = commit_questions(case)
+    if not asked:
+        return out
+    repos = {r["name"]: r for r in versions.load_repos(ws)}
+    evs: list[dict] = []
+    for b in asked:
+        name = str(b["key"]).split(":", 1)[1]
+        repo = repos.get(name)
+        if repo is None or not repo["components"]:
+            out["still"].append(f"{b['key']}: no repo {name} in {versions.REPOS_FILE}")
+            continue
+        got = versions.commit_for(ws, case, repo, repo["components"][0])
+        if got["how"] not in ("measured", "supplied") or not got["commit"]:
+            h = versions.held_now(ws, case, b["key"])
+            if h is not None:
+                more = _not_needed(ws, case, b["key"], by=by, choice="unknown-held",
+                                   result=f"not asked again: {versions.held_text(h)}")
+                evs += more
+                if more:
+                    out.setdefault("held", []).append(f"{b['key']}: {versions.held_text(h)}")
+                continue
+            folded = _fold_into_first(ws, case, b, by=by)
+            if folded:
+                evs += folded
+                out.setdefault("folded", []).append(
+                    f"{b['key']}: {b['item_id']} is the same question as "
+                    f"{folded[-1]['detail']['item_id']}")
+                continue
+            out["still"].append(f"{b['key']}: {got['how']} ({got['note'] or got['source']})")
+            continue
+        found = _not_needed(ws, case, b["key"], by=by,
+                            result=(f"Ascender found it in recorded data: {got['commit']} "
+                                    if got["how"] == "measured" else
+                                    f"the owner gave it: {got['commit']} ")
+                                   + f"({got['source']})")
+        if found:
+            evs += found
+            out["found"].append(f"{b['key']}: {got['commit']} ({got['source']})")
+    if evs:
+        if case.get("waiting") == "blind-spot" and not open_blind_spots(ws, case):
+            case["waiting"] = None
+        q.save(case)
+        q.add_events(case_id, evs)
+    out["state"] = ("found" if out["found"] else "held" if out.get("held")
+                    else "folded" if out.get("folded")
+                    else "still-asked" if out["still"] else "nothing")
+    return dict(out, case=case)
+
+
+# --------------------------------------------------------------------------- #
+# Open
+# --------------------------------------------------------------------------- #
+
+
+def _question(case: Mapping[str, Any]) -> str:
+    q = f"{case['title']} (finding {case['case_id']}, pool {case['pool_id']}"
+    q += f", goal {(case.get('goal') or {}).get('goal_id')})" if \
+        (case.get("goal") or {}).get("goal_id") else ")"
+    for x in case.get("questions") or []:
+        q += f" Asked: {x['text']}"
+    return q
+
+
+def _has_commit(clone: str, commit: str) -> Optional[str]:
+    """The full commit when the clone holds it, else None."""
+    r = _git("-C", clone, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = None,
+              tools: Optional[tools_mod.StudyTools] = None) -> dict[str, Any]:
+    """Open: a checkout per repo at the pool's commit, and a study in the case
+    folder. Returns {state: opened|waiting|already, ...}. A reopened finding
+    that still holds its old round (a change's reopen leaves it) has that
+    round set aside first (finish_reopen), so the new round gets its own
+    study and plan whichever step a session runs first."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    if case["status"] != "open":
+        raise StageError(f"finding {case_id} is done ({store.ended_words(case)})")
+    not_paused(case)
+    if _holds_reopened_round(q, case):
+        finish_reopen(ws, case_id, by=by, tools=tools)
+        case = q.get(case_id)
+    if case["stage"] != "open":
+        return {"state": "already", "stage": case["stage"], "case": case}
+    comps = [component] if component else versions.case_components(case)
+    if not comps:
+        raise StageError(f"{case_id}: no flag names a component; say which one "
+                         "(--component, as repos.yaml names it)")
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    evs: list[dict] = []
+    waits: list[str] = []
+    plan: list[tuple[dict, str]] = []
+    seen_repos: set[str] = set()
+    held: list[dict[str, Any]] = []
+
+    def is_held(key: str) -> bool:
+        # The owner said nobody can tell, on the same evidence: not asked
+        # again (an open question for it closes), and the finding parks.
+        h = versions.held_now(ws, case, key)
+        if h is None:
+            return False
+        held.append(h)
+        evs.extend(_not_needed(ws, case, key, by=by, choice="unknown-held",
+                               result=f"not asked again: {versions.held_text(h)}"))
+        return True
+
+    for comp in comps:
+        repo = versions.repo_for(ws, comp)
+        if repo is None:
+            raise StageError(f"no repo in {versions.REPOS_FILE} holds component {comp!r}")
+        if repo["name"] in seen_repos:
+            continue
+        seen_repos.add(repo["name"])
+        got = versions.commit_for(ws, case, repo, comp)
+        if got["how"] in ("inferred", "missing"):
+            key = f"commit:{repo['name']}"
+            if is_held(key):
+                continue
+            text = (f"Which commit of {repo['name']} did pool {case['pool_id']} run on "
+                    f"{(case.get('baseline') or {}).get('snapshot_id')} (the finding's baseline "
+                    f"day)?")
+            if got["commit"]:
+                text += f" Recorded data suggests {got['commit']} ({got['source']}). " \
+                        "If that is right, supply it."
+            text += (" One answer covers every finding of this pool with this baseline day: "
+                     "they ran the same code.")
+            path, more = ask_commit(ws, case, key=key, question=text, why=got["note"], by=by,
+                                    evidence=versions.question_evidence(ws, case, key))
+            evs += more
+            waits.append(f"{repo['name']}: the commit is {got['how']}; asked in {path.name}")
+            continue
+        # The commit is known: now the clone (made when repos.yaml gives a url).
+        have = versions.ensure_clone(ws, repo)
+        if have["clone"] is None:
+            if is_held(f"clone:{repo['name']}"):
+                continue
+            path, more = ask_value(
+                ws, case, key=f"clone:{repo['name']}",
+                question=(f"Finding {case['case_id']} needs the code of {repo['name']}, and there "
+                          f"is no clone to read it from: {have['why']}. Ascender clones a repo "
+                          f"itself when {versions.REPOS_FILE} gives its `url:`. Please add the "
+                          "url, or make a clone yourself and name it as `clone:` in "
+                          f"{versions.REPOS_FILE}; then answer `choice: supply` with `value: "
+                          "cloned`; or `unknown` if it can't be had."),
+                why="the checkout is made from a local clone", by=by,
+                evidence=versions.question_evidence(ws, case, f"clone:{repo['name']}"))
+            evs += more
+            waits.append(f"{repo['name']}: no clone ({have['why']}); asked in {path.name}")
+            continue
+        repo = dict(repo, clone=have["clone"])
+        if have["made"] or got.get("clone_made"):
+            evs.append(_ev("cloned", case, who=by, source="agent",
+                           key=["cloned", repo["name"], repo["clone"]],
+                           detail={"repo": repo["name"], "url": repo.get("url"),
+                                   "clone": repo["clone"], "note": have["note"]}))
+        evs += _not_needed(ws, case, f"clone:{repo['name']}", by=by,
+                           result=f"there is a clone now: {repo['clone']}")
+        if _git("-C", repo["clone"], "remote", "get-url", "origin").returncode != 0:
+            raise StageError(f"the clone {repo['clone']} has no `origin` remote; the study "
+                             "needs one (set-up rule)")
+        full = _has_commit(repo["clone"], got["commit"])
+        fetched: dict[str, Any] = {}
+        if full is None:
+            fetched = checkouts.fetch_commit(repo["clone"], got["commit"])
+            full = fetched["full"]
+            if full is not None:
+                evs.append(_ev("fetched", case, who=by, source="agent",
+                               key=["fetched", repo["name"], full],
+                               detail={"repo": repo["name"], "clone": repo["clone"],
+                                       "commit": full, "asked_for": got["commit"],
+                                       "origin": fetched["origin"]}))
+        if full is None:
+            fetch_key = f"fetch:{repo['name']}:{got['commit']}"
+            if is_held(fetch_key):
+                continue
+            wrong = ("If the commit itself may be wrong, supply the right one instead: "
+                     f"`ascender case supply {case['case_id']} --key commit:{repo['name']} "
+                     "--value <commit> --who <your name>`."
+                     if fetched["why"] == "the code host has no such commit" else "")
+            path, more = ask_value(
+                ws, case, key=fetch_key,
+                question=(f"The local clone {repo['clone']} does not hold commit "
+                          f"{got['commit']} of {repo['name']} ({got['how']}: {got['source']}). "
+                          "Ascender tried to fetch it from the clone's origin "
+                          f"({fetched['origin'] or 'none'}) and could not: {fetched['why']}. "
+                          "Please fetch it yourself (for example "
+                          f"`git -C {repo['clone']} fetch origin {got['commit']}`), then "
+                          "answer `choice: supply` with `value: fetched`; or `unknown` if it "
+                          f"can't be had. {wrong}").rstrip(),
+                why="the checkout must be at the commit the pool runs", by=by,
+                evidence=versions.question_evidence(ws, case, fetch_key))
+            evs += more
+            waits.append(f"{repo['name']}: commit {got['commit']} is not in the clone and the "
+                         f"fetch failed ({fetched['why']}); asked in {path.name}")
+            continue
+        for key in _fetch_keys(case, repo["name"], full):
+            evs += _not_needed(ws, case, key, by=by,
+                               result=("Ascender fetched the commit itself" if fetched else
+                                       "the clone holds the commit now"))
+        plan.append((dict(repo, commit=full, how=got["how"], source=got["source"]), comp))
+    if waits:
+        evs += _unpark(case, by=by, why="Open asks again: the evidence changed")
+        case["waiting"] = "blind-spot"
+        q.save(case)
+        q.add_events(case_id, evs)
+        return {"state": "waiting", "why": waits, "case": case}
+    if held:
+        return _park(ws, q, case, held, evs, by=by)
+    many = len(plan) > 1
+    for repo, comp in plan:
+        wt = ws / WORKTREES / case_id / repo["name"]
+        if wt.exists():
+            head = _git("-C", str(wt), "rev-parse", "HEAD").stdout.strip()
+            if head != repo["commit"]:
+                raise StageError(f"{wt} exists at {head}, not {repo['commit']}; it was not "
+                                 "made by this step")
+        else:
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            r = _git("-C", repo["clone"], "worktree", "add", "--detach", str(wt),
+                     repo["commit"])
+            if r.returncode != 0:
+                raise StageError(f"git worktree add failed: {r.stderr.strip()}")
+        rel_wt = str(wt.relative_to(ws))
+        # A removed checkout made again (a reopened finding) is a new row.
+        if not any(c["path"] == rel_wt and not c.get("removed")
+                   for c in case.get("checkouts") or []):
+            case["checkouts"].append({"repo": repo["name"], "component": comp, "path": rel_wt,
+                                      "clone": repo["clone"], "commit": repo["commit"],
+                                      "commit_how": repo["how"],
+                                      "commit_source": repo["source"],
+                                      "created_at": ledger.now_text(), "removed": None})
+            evs.append(_ev("checkout", case, who=by, source="agent",
+                           key=["created", rel_wt, repo["commit"]],
+                           detail={"action": "created", "repo": repo["name"], "path": rel_wt,
+                                   "commit": repo["commit"], "how": repo["how"],
+                                   "source": repo["source"]}))
+        slug = f"{case_id}-{repo['name']}" if many else case_id
+        slug = re.sub(r"[^a-z0-9._-]", "-", slug.lower())
+        loc = store.case_dir(ws, case_id) / STUDIES
+        # A study set aside at a reopen has ended: the new round's study is a
+        # follow-up of it (<slug>-round-N, its parent named).
+        aside = {s["path"] for r in case.get("rounds") or [] for s in r.get("studies") or []}
+        name, parent, n = slug, None, 1
+        while str((loc / name).relative_to(ws)) in aside:
+            parent, n = loc / name, n + 1
+            name = f"{slug}-round-{n}"
+        slug = name
+        study = tools.new_study(slug=slug, location=loc, target=wt, question=_question(case),
+                                **({"parent": parent} if parent else {}))
+        rel = str(study.relative_to(ws))
+        if not any(s["path"] == rel for s in case.get("studies") or []):
+            case["studies"].append({"slug": slug, "path": rel, "repo": repo["name"],
+                                    "checkout": rel_wt, "created_at": ledger.now_text()})
+            evs.append(_ev("study", case, who=by, source="agent", key=["created", rel],
+                           detail={"action": "created", "path": rel, "repo": repo["name"],
+                                   "checkout": rel_wt}))
+    evs += _unpark(case, by=by, why="the evidence changed, and Ascender found what it needed")
+    case["waiting"] = None
+    ev = _stage(ws, case, "plan", by=by, why="checkout and study made")
+    q.save(case)
+    q.add_events(case_id, evs + ([ev] if ev else []))
+    return {"state": "opened", "case": case}
+
+
+# --------------------------------------------------------------------------- #
+# Plan and plan review
+# --------------------------------------------------------------------------- #
+
+
+def read_ledger_block(plan_md: Path) -> dict[str, Any]:
+    text = Path(plan_md).read_text(encoding="utf-8")
+    i = text.find(LEDGER_HEADING)
+    if i < 0:
+        raise StageError(f"{plan_md} has no `{LEDGER_HEADING}` section")
+    m = re.search(r"```ya?ml\n(.*?)\n```", text[i:], re.S)
+    if not m:
+        raise StageError(f"{plan_md}: `{LEDGER_HEADING}` has no ```yaml block")
+    doc = yaml.safe_load(m.group(1)) or {}
+    if not isinstance(doc, Mapping):
+        raise StageError(f"{plan_md}: the `{LEDGER_HEADING}` block is not a mapping")
+    return dict(doc)
+
+
+def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyTools] = None
+                      ) -> list[str]:
+    errs = []
+    rung = doc.get("rung")
+    if rung not in (1, 2, 3):
+        errs.append("rung: 1, 2 or 3")
+    for k in ("rung_why", "predicted_gain", "cost_estimate"):
+        if not str(doc.get(k) or "").strip():
+            errs.append(f"{k}: say it, or \"none: <why>\"")
+    se = doc.get("side_effects_to_watch")
+    if not (isinstance(se, list) and se) and not str(se or "").startswith("none:"):
+        errs.append("side_effects_to_watch: a list, or \"none: <why>\"")
+    if rung == 2:
+        sc = doc.get("sim_check")
+        if not isinstance(sc, list) or not sc:
+            errs.append("rung 2: sim_check must list each setting and the simulator check's "
+                        "answer (ask it before picking rung 2)")
+        else:
+            for x in sc:
+                s, a = str((x or {}).get("setting") or ""), str((x or {}).get("answer") or "")
+                if a != "yes":
+                    errs.append(f"rung 2: the simulator can't model {s!r} ({a or 'no answer'});"
+                                " drop to rung 1 and say so, or wait for the owner")
+                elif tools is not None:
+                    got = tools.sim_check(s).get("answer")
+                    if got != "yes":
+                        errs.append(f"rung 2: sim_check says {got!r} for {s!r}, not yes")
+    from ascender.cases import followup
+    errs += followup.check_fields(doc.get("gain_check"))
+    if rung == 3:
+        from ascender.cases import rung3
+        errs += rung3.check_case_fields(doc.get("rung3_case"))
+    return errs
+
+
+def shared_nodes(ws: Path, snapshot_id: Optional[str], pool_id: str) -> dict[str, Any]:
+    """Other declared pools whose servers ran on the same nodes as this
+    pool's, on the snapshot day. A pool whose namespace was not collected is
+    "not known", never "shares nothing"."""
+    ws = Path(ws)
+    cluster = scope.load_cluster(ws / "cluster.yaml")
+    folder = ws / "snapshots" / str(snapshot_id) / "cluster-config"
+
+    def nodes(pool: scope.Pool) -> Optional[set[str]]:
+        p = folder / pool.namespace / "pods.json"
+        if not p.is_file():
+            return None
+        out = set()
+        for pod in (json.loads(p.read_text(encoding="utf-8")).get("items") or []):
+            labels = {re.sub(r"[^A-Za-z0-9_]", "_", k): v
+                      for k, v in ((pod.get("metadata") or {}).get("labels") or {}).items()}
+            if pool.server_label is not None and \
+                    labels.get(pool.server_label.name) != pool.server_label.value:
+                continue
+            n = (pod.get("spec") or {}).get("nodeName")
+            if n:
+                out.add(n)
+        return out
+
+    me = nodes(cluster.pool(pool_id))
+    if me is None:
+        return {"shares": [], "not_known": [{"pool_id": pool_id, "why": "its own pods were "
+                                             "not collected that day"}]}
+    shares, unknown = [], []
+    for other in cluster.pools:
+        if other.id == pool_id:
+            continue
+        theirs = nodes(other)
+        if theirs is None:
+            unknown.append({"pool_id": other.id, "why": f"namespace {other.namespace} was not "
+                            f"collected on {snapshot_id}"})
+        elif me & theirs:
+            shares.append({"pool_id": other.id, "nodes": sorted(me & theirs)})
+    return {"shares": shares, "not_known": unknown}
+
+
+def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.StudyTools] = None,
+                study: Optional[str] = None,
+                appr: Optional[approvals_mod.LocalApprovals] = None) -> dict[str, Any]:
+    """Read the plan the investigation skill wrote, record its ledger fields,
+    and put its go card in the inbox. May run unattended."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "plan", "plan-review")
+    if _holds_reopened_round(q, case):
+        raise StageError(f"{case_id} was reopened and still holds its old round (its plan is "
+                         "still approved); set it aside first: `ascender case open "
+                         f"{case_id}` (or `ascender case finish-reopen {case_id}`) makes the "
+                         "new round's study, then write its plan there")
+    if (case.get("plan") or {}).get("approved"):
+        raise StageError(f"{case_id}'s plan is approved and frozen")
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    appr = appr or approvals_mod.local(ws, tools)
+    sp = study_path(ws, case, study)
+    plan_md = sp / "plan.md"
+    doc = read_ledger_block(plan_md)
+    errs = check_plan_fields(doc, tools)
+    if errs:
+        raise StageError(f"{plan_md}: " + "; ".join(errs))
+    if case_id not in plan_md.read_text(encoding="utf-8"):
+        raise StageError(f"{plan_md} does not name its finding ({case_id}); a plan names its "
+                         "finding, so its go can never be taken for another finding's")
+    digest = _sha(plan_md)
+    old = case.get("plan") or {}
+    dropped = [h for h in old.get("history") or []
+               if h.get("dropped") and h.get("sha256") == digest]
+    if dropped and dropped[0].get("round"):
+        raise StageError(f"{plan_md} is the plan set aside when the finding was reopened "
+                         f"({dropped[0]['dropped']}); draft it again")
+    if dropped:
+        raise StageError(f"{plan_md} is the plan made on the old evidence "
+                         f"({dropped[0]['dropped']}); draft it again from the new baseline "
+                         "snapshot")
+    rule = standing_rule.check_plan(ws)
+    said = _owner_said(ws, case, "plan", digest) if rule.ok else None
+    if old.get("sha256") == digest and case["stage"] == "plan-review":
+        if said:
+            return {"state": "already", "item_id": old.get("item_id"), "case": case,
+                    "why": [f"asks you: {said}"]}
+        if not rule.ok:
+            return {"state": "already", "item_id": old.get("item_id"), "case": case}
+        # Carded before the rule was on: the rule approves it now.
+        try:
+            used = appr.use_rule_go(case, sp, "plan", plan_md,
+                                    for_what=f"plan approval of {case_id}")
+        except approvals_mod.ApprovalError as exc:
+            return {"state": "already", "item_id": old.get("item_id"), "case": case,
+                    "why": [f"asks you: {exc}"]}
+        case = q.get(case_id)
+        evs = []
+        if old.get("item_id"):
+            _supersede(ws, old["item_id"], by=f"ascender case plan ({by})",
+                       result=RULE_SUPERSEDED)
+        return _plan_approved_under_rule(ws, q, case, sp, used, evs, by=by, tools=tools)
+    shared = shared_nodes(ws, (case.get("baseline") or {}).get("snapshot_id"),
+                          case["pool_id"])
+    used = None
+    asks: list[str] = []
+    if said:
+        asks.append(f"asks you: {said}")         # the owner's say first: as before
+    elif rule.ok:
+        try:
+            used = appr.use_rule_go(case, sp, "plan", plan_md,
+                                    for_what=f"plan approval of {case_id}")
+        except approvals_mod.ApprovalError as exc:
+            asks.append(f"asks you: {exc}")      # not approved under the rule: as before
+        else:
+            case = q.get(case_id)
+    if used is None:
+        card = appr.ask_go(case, sp, "plan", plan_md)
+        iid = Path(card["item_path"]).stem
+        _own_item(ws, case, iid, "plan")
+        if old.get("item_id") and old["item_id"] != iid:
+            _supersede(ws, old["item_id"], by=f"ascender case plan ({by})",
+                       result=f"superseded: the plan changed (now {iid})")
+    else:
+        card, iid = {}, None
+        if old.get("item_id"):
+            _supersede(ws, old["item_id"], by=f"ascender case plan ({by})",
+                       result=RULE_SUPERSEDED)
+    side = doc.get("side_effects_to_watch")
+    side = list(side) if isinstance(side, list) else [str(side)]
+    for s in shared["shares"]:
+        line = f"pool {s['pool_id']}, which shares {len(s['nodes'])} node(s) with this pool"
+        if line not in side:
+            side.append(line)
+    case["plan"] = {"study": str(sp.relative_to(ws)), "file": str(plan_md.relative_to(ws)),
+                    "sha256": digest, "fields": doc, "shared": shared,
+                    "drafted_at": ledger.now_text(), "drafted_by": by, "item_id": iid,
+                    "short_code": card.get("short_code"), "approved": None,
+                    "history": list(old.get("history") or [])
+                    + ([{"sha256": old["sha256"], "item_id": old.get("item_id")}]
+                       if old.get("sha256") else [])}
+    case["rung"] = doc["rung"]
+    case["predicted_gain"] = doc["predicted_gain"]
+    case["side_effects_to_watch"] = side
+    evs = [_ev("plan-drafted", case, who=by, source="agent", key=["plan", digest],
+               detail={"sha256": digest, "rung": doc["rung"], "item_id": iid,
+                       "short_code": card.get("short_code"),
+                       **({"under_standing_rule": True} if used is not None else {})})]
+    if used is not None:
+        return _plan_approved_under_rule(ws, q, case, sp, used, evs, by=by, tools=tools)
+    ev = _stage(ws, case, "plan-review", by=by, why="plan drafted; its go is in the inbox")
+    q.save(case)
+    q.add_events(case_id, evs + ([ev] if ev else []))
+    return {"state": "drafted", "item_id": iid, "case": case, "why": asks}
+
+
+RULE_SUPERSEDED = "superseded: approved under the standing rule"
+
+
+def _rule_rec(kind: str, used: Mapping[str, Any], at: str) -> dict[str, Any]:
+    """The case's record of an approval under the standing rule: who
+    `ascender`, source `standing-rule`, and the event that turned it on."""
+    d = used["detail"]
+    return {"kind": kind, "who": standing_rule.WHO, "at": at, "source": standing_rule.SOURCE,
+            "rule_event": d["rule_event"], "rule_by": d["rule_by"],
+            "rule_on_at": d["rule_on_at"], "why": d["why"],
+            "subject_digest": d["subject_digest"], "go_id": d["go_id"]}
+
+
+def _rule_detail(rec: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: rec[k] for k in ("rule_event", "rule_by", "rule_on_at", "why", "go_id")}
+
+
+def _plan_approved_under_rule(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any],
+                              sp: Path, used: Mapping[str, Any], evs: list[dict], *, by: str,
+                              tools: tools_mod.StudyTools) -> dict[str, Any]:
+    """The plan in case["plan"], approved under the standing rule (its
+    approval just used): recorded as the owner's go is, with the rule's
+    record in place of the owner's name, and the case moves on to Run."""
+    at = ledger.now_text()
+    plan = case["plan"]
+    rec = _rule_rec("plan", used, at)
+    plan["item_id"], plan["short_code"] = None, None
+    plan["approved"] = dict(rec, sha256=plan["sha256"], frozen=["predicted_gain",
+                                                                 "side_effects_to_watch",
+                                                                 "rung"])
+    case["approvals"].append(rec)
+    tools.set_study_state(sp, "running", by=standing_rule.WHO)
+    evs = list(evs) + [_ev("plan-approved", case, who=standing_rule.WHO,
+                           source=standing_rule.SOURCE, at=at,
+                           detail={"sha256": plan["sha256"], "short_code": None,
+                                   "item_id": None, "rung": case.get("rung"),
+                                   "launches_approved": 0,
+                                   "note": "approved under the standing rule; it approves "
+                                           "no launch", **_rule_detail(rec)})]
+    ev = _stage(ws, case, "run", by=standing_rule.WHO, source=standing_rule.SOURCE, at=at,
+                why="plan approved under the standing rule")
+    q.save(case)
+    q.add_events(case["case_id"], evs + ([ev] if ev else []))
+    return {"state": "approved-under-rule", "case": case,
+            "why": [f"by Ascender, under the standing rule {rec['rule_by']} turned on on "
+                    f"{str(rec['rule_on_at'])[:10]} (event {rec['rule_event']}): "
+                    f"{rec['why']}"]}
+
+
+#: Why the plan can't be sent back once a run rests on it.
+UNDER_A_RUN = "a run was approved or started under this plan; the plan can't change under it"
+
+
+def plan_changeable(case: Mapping[str, Any]) -> tuple[bool, str]:
+    """(ok, why): at the run's go, the plan may still change (findings guide
+    design, owner 2026-11-25: "Change the plan" at the run's go; owner
+    question bc). It is approved, and no run was approved or started under
+    it: no launch, no launch or rung 3 approval, no rung 3 go. The same rule
+    as ascender.guide._plan_changeable, which offers the button; a test
+    holds the two equal."""
+    if case.get("stage") != "run":
+        return False, f"it is at {case.get('stage')}, not at the run's go"
+    if not (case.get("plan") or {}).get("approved"):
+        return False, "its plan is not approved"
+    if case.get("launches") or (case.get("rung3") or {}).get("approved"):
+        return False, UNDER_A_RUN
+    if any(isinstance(a, Mapping) and a.get("kind") in ("launch", "rung3")
+           for a in case.get("approvals") or []):
+        return False, UNDER_A_RUN
+    return True, "no run was approved or started under the plan yet"
+
+
+def _exact_now() -> str:
+    """Now, to the microsecond, as the runtime writes its times."""
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _sent_back(case: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+    """The plan's newest send-back at the run's go (plan history), or None."""
+    rows = [h for h in (case.get("plan") or {}).get("history") or []
+            if isinstance(h, Mapping) and h.get("sent_back_at")]
+    return rows[-1] if rows else None
+
+
+def _time(text: Any) -> Optional[dt.datetime]:
+    try:
+        t = dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t.astimezone(dt.timezone.utc) if t.tzinfo is not None else None
+
+
+def not_from_an_old_plan(ws: Path, case: Mapping[str, Any], sp: Path, prep_id: str,
+                         appr: approvals_mod.LocalApprovals) -> None:
+    """A run prepared before the plan was sent back was made for the old
+    plan: it is never asked for, approved or started (findings guide design,
+    owner 2026-11-25; owner question bc). Only a finding whose plan was sent
+    back at the run's go is checked, so every other launch is as before. A
+    preparation whose time can't be read is refused too."""
+    back = _sent_back(case)
+    if back is None:
+        return
+    # The exact time (microseconds, as the runtime's) when it was recorded;
+    # else the seconds one, and a preparation in that second counts as before.
+    sent = _time(back.get("sent_back_exact") or back.get("sent_back_at"))
+    try:
+        made = _time((appr.show(sp, prep_id) or {}).get("created_at"))
+    except (tools_mod.ToolError, approvals_mod.ApprovalError, OSError, ValueError):
+        made = None
+    if sent is not None and made is not None and not back.get("sent_back_exact"):
+        made = made.replace(microsecond=0)
+    if sent is None or made is None or made <= sent:
+        raise StageError(
+            f"{prep_id} was prepared before the plan was sent back on "
+            f"{back.get('sent_back_at')} (or its time can't be read), so it is for the old "
+            "plan; prepare the run again from the new plan")
+
+
+def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
+                who: Optional[str] = None, quote: Optional[str] = None,
+                item: Optional[str] = None, note: Optional[str] = None,
+                tools: Optional[tools_mod.StudyTools] = None,
+                appr: Optional[approvals_mod.LocalApprovals] = None,
+                environ: Optional[Mapping[str, str]] = None,
+                answer_digest: Optional[str] = None,
+                answering: Optional[str] = None) -> dict[str, Any]:
+    """The owner's plan review: approve (needs a go, used once), edit,
+    rework or deny. Each is an event. Rework also works at the run's go,
+    while no run was approved or started under the plan (plan_changeable;
+    findings guide design, owner 2026-11-25, "Change the plan")."""
+    if decision not in REVIEWS:
+        raise StageError(f"decision is one of {REVIEWS}")
+    _human(source, who, f"a plan review ({decision})", environ)
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    if decision == "rework" and case.get("stage") == "run":
+        return _send_back_at_run(ws, q, case, source=source, who=who, item=item, note=note,
+                                 tools=tools, appr=appr, environ=environ)
+    _need(case, "plan-review")
+    tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
+    appr = appr or approvals_mod.local(ws, tools, environ)
+    plan = case["plan"]
+    plan_md = ws / plan["file"]
+    now_sha = _sha(plan_md)
+    at = ledger.now_text()
+    if decision == "approve":
+        if now_sha != plan["sha256"]:
+            raise StageError("plan.md changed since its card was made; record the owner's edit "
+                             "(`--decision edit`) or draft it again")
+        facts = appr.check_go(case, ws / plan["study"], "plan", plan_md, item=item,
+                              quote=quote, who=who, source=source)
+        appr.use_go(case, facts, for_what=f"plan approval of {case_id}")
+        case = q.get(case_id)
+        rec = {"kind": "plan", "who": facts["who"], "at": at, "source": facts["source"],
+               "short_code": facts["short_code"], "item_id": facts.get("item_id"),
+               "subject_digest": facts.get("subject_digest")}
+        case["plan"]["approved"] = dict(rec, sha256=now_sha, frozen=["predicted_gain",
+                                                                     "side_effects_to_watch",
+                                                                     "rung"])
+        case["approvals"].append(rec)
+        tools.set_study_state(ws / plan["study"], "running", by=facts["who"])
+        evs = [_ev("plan-approved", case, who=facts["who"], source=facts["source"], at=at,
+                   detail={"sha256": now_sha, "short_code": facts["short_code"],
+                           "item_id": facts.get("item_id"), "rung": case.get("rung"),
+                           "launches_approved": 0,
+                           "note": "a plan's go approves no launch"})]
+        ev = _stage(ws, case, "run", by=facts["who"], source=facts["source"], at=at,
+                    why="plan approved")
+        q.save(case)
+        q.add_events(case_id, evs + ([ev] if ev else []))
+        _spend_card(ws, plan.get("item_id"), facts, what="plan", answering=answering)
+        return {"state": "approved", "case": case}
+    who = str(who or "").strip()
+    if not who:
+        raise StageError("say who chose")
+    if decision == "edit":
+        if now_sha == plan["sha256"]:
+            raise StageError("plan.md is unchanged; edit it first, then record the edit")
+        q.add_events(case_id, [_ev("plan-edited", case, who=who, source=source, at=at,
+                                   detail={"from": plan["sha256"], "to": now_sha,
+                                           "note": note, "item_id": item})])
+        if item:
+            inbox.mark_handled(ws, item, by="ascender case review", result="plan edited",
+                               answer_digest=answer_digest)
+        out = record_plan(ws, case_id, by=f"after {who}'s edit", tools=tools, appr=appr)
+        return {"state": "edited", "item_id": out.get("item_id"), "case": out["case"]}
+    if decision == "rework":
+        ev = _stage(ws, case, "plan", by=who, source=source, at=at, why="plan sent back")
+        q.save(case)
+        q.add_events(case_id, [_ev("plan-reworked", case, who=who, source=source, at=at,
+                                   detail={"sha256": plan["sha256"], "note": note,
+                                           "item_id": item})] + ([ev] if ev else []))
+        return {"state": "reworked", "case": case}
+    # deny
+    reason = note or "the owner denied the plan"
+    tools.set_study_state(ws / plan["study"], "denied", reason=reason, by=who)
+    q.add_events(case_id, [_ev("plan-denied", case, who=who, source=source, at=at,
+                               detail={"sha256": plan["sha256"], "note": note,
+                                       "item_id": item})])
+    case = q.get(case_id)
+    _close(ws, case, as_="denied", reason=reason, who=who, source=source, tools=tools, at=at)
+    return {"state": "denied", "case": q.get(case_id)}
+
+
+#: The inbox kind of a launch's go card (the runtime names it so; ascender.inbox).
+LAUNCH_ITEM = "launch-approval"
+
+
+def _send_back_at_run(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], *, source: str,
+                      who: Optional[str], item: Optional[str], note: Optional[str],
+                      tools: Optional[tools_mod.StudyTools],
+                      appr: Optional[approvals_mod.LocalApprovals],
+                      environ: Optional[Mapping[str, str]]) -> dict[str, Any]:
+    """The owner sends an approved plan back at the run's go (the module
+    docstring, "Change the plan at the run's go"). review_plan already
+    checked the source (_human). Every check runs before the first write."""
+    cid = case["case_id"]
+    _need(case, "run")                       # open, not paused, not waiting at rung 3
+    if source not in ledger.LIVE_SOURCES or item is not None:
+        raise StageError("at the run's go, a plan is sent back in chat or on the page, by "
+                         "someone present, not from an inbox item")
+    who = str(who or "").strip()
+    if not who or who.startswith("<") or "\n" in who:
+        raise StageError("say who chose: the person's name")
+    if who.lower() in ledger.NOT_A_PERSON:
+        raise StageError(f"`{who}` is not a person: only the owner sends a plan back")
+    ok, why = plan_changeable(case)
+    if not ok:
+        raise StageError(f"{cid}'s plan can't be sent back: {why}")
+    tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
+    appr = appr or approvals_mod.local(ws, tools, environ)
+    # The runtime's own records too: an approval not copied into case.json
+    # yet still counts as a run approved under this plan.
+    for s in case.get("studies") or []:
+        if appr.launch_approvals(ws / s["path"]):
+            raise StageError(f"{cid}'s plan can't be sent back: {UNDER_A_RUN} (the runtime "
+                             f"records a launch approval in {s['path']})")
+    plan = case["plan"]
+    at = ledger.now_text()
+    tools.set_study_state(ws / plan["study"], "planning", by=who)
+    exact = _exact_now()          # a run prepared up to now was for the old plan
+    plan["history"] = list(plan.get("history") or []) + [{
+        "sha256": plan["sha256"], "approved": plan["approved"], "sent_back_at": at,
+        "sent_back_exact": exact, "sent_back_by": who, "note": note}]
+    plan["approved"] = None
+    ev = _stage(ws, case, "plan", by=who, source=source, at=at,
+                why="plan sent back at the run's go, before any run")
+    q.save(case)
+    q.add_events(cid, [_ev("plan-reworked", case, who=who, source=source, at=at,
+                           detail={"sha256": plan["sha256"], "note": note, "item_id": None,
+                                   "after_approval": True})] + ([ev] if ev else []))
+    # Its open launch cards were for the old plan (also one answered and not
+    # acted on yet: the send-back is the newer choice).
+    for it in inbox.items(ws):
+        if it.get("kind") == LAUNCH_ITEM and it.get("case_id") == cid \
+                and inbox.status(ws, it) != "handled":
+            _supersede(ws, str(it["item_id"]), by=f"ascender case review ({who})",
+                       result=f"superseded: {who} sent the plan back")
+    return {"state": "reworked", "case": case, "after_approval": True}
+
+
+# --------------------------------------------------------------------------- #
+# Run: launches go through the runtime, each with its own go
+# --------------------------------------------------------------------------- #
+
+
+def _all_studies(ws: Path) -> list[tuple[dict[str, Any], Path]]:
+    out = []
+    for c in _q(ws).all():
+        for s in c.get("studies") or []:
+            out.append((c, Path(ws) / s["path"]))
+    return out
+
+
+def simulator_busy(ws: Path, appr: approvals_mod.LocalApprovals) -> list[str]:
+    """Simulator runs in flight in any case on this machine."""
+    busy = []
+    for c, sp in _all_studies(ws):
+        if not (sp / "study.json").is_file():
+            continue
+        for a in appr.launch_approvals(sp):
+            if a.get("capability") in SIM_CAPABILITIES and a.get("invocation") \
+                    and a.get("state") not in (None, "completed", "failed", "cancelled",
+                                               "rejected"):
+                st = appr.status(sp, a["invocation"]).get("state")
+                if st in IN_FLIGHT:
+                    busy.append(f"{c['case_id']}: {a['invocation']} ({st})")
+    return busy
+
+
+def _estimate(case: Mapping[str, Any]) -> Any:
+    """The plan's cost estimate, as written (the standing rule's limit check
+    and the cost record read it)."""
+    return ((case.get("plan") or {}).get("fields") or {}).get("cost_estimate")
+
+
+def _capability(prep: Mapping[str, Any]) -> Any:
+    return (prep.get("record") or {}).get("capability") or prep.get("capability")
+
+
+def _rule_runs_before(ws: Path, case: Mapping[str, Any], appr: approvals_mod.LocalApprovals,
+                      prep_id: str) -> int:
+    """How many of this finding's launches, other than `prep_id`, were
+    approved under the standing rule: every study's runtime record, and the
+    case's own copy (one run per finding, standing_rule.py). Each approval
+    is counted once, by its ID."""
+    seen = set()
+    for s in case.get("studies") or []:
+        for a in appr.launch_approvals(Path(ws) / s["path"]):
+            if a.get("source") == standing_rule.SOURCE and a.get("prep_id") != prep_id:
+                seen.add(a.get("approval_id") or ("prep", a.get("prep_id")))
+    for a in case.get("approvals") or []:
+        if a.get("kind") == "launch" and a.get("source") == standing_rule.SOURCE \
+                and a.get("prep_id") != prep_id:
+            seen.add(a.get("approval_id") or ("prep", a.get("prep_id")))
+    return len(seen)
+
+
+def _launch_grant(ws: Path, case: Mapping[str, Any], sp: Path, prep_id: str,
+                  appr: approvals_mod.LocalApprovals) -> standing_rule.Grant:
+    """The standing rule's answer for this launch (standing_rule.check_launch
+    decides). With the rule off, the preparation is not even read."""
+    est = _estimate(case)
+    if not standing_rule.covers(ws, standing_rule.LAUNCH).ok:
+        return standing_rule.check_launch(ws, capability=None, estimate_text=est,
+                                          runs_before=0)
+    return standing_rule.check_launch(ws, capability=_capability(appr.show(sp, prep_id)),
+                                      estimate_text=est,
+                                      runs_before=_rule_runs_before(ws, case, appr, prep_id))
+
+
+def cost_note(ws: Path, case: Mapping[str, Any], why: str) -> str:
+    """What a launch's go card says about cost (findings guide design, owner
+    2026-11-25): the plan's estimate, why it asks, and the past runs' costs
+    in one line (ascender.guide)."""
+    from ascender import guide
+    est = _cut(" ".join(str(_estimate(case) or "").split()) or "none given", 400)
+    return "\n".join([
+        "### What this run costs", "",
+        f"- the plan's estimate: {est}",
+        f"- why this asks you: {_cut(' '.join(str(why).split()), 900)}",
+        f"- {_cut(guide.cost_history_line(guide.read_run_costs(ws)), 400)}", ""])
+
+
+def _cut(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` bytes (UTF-8), saying so. The runtime
+    refuses a card note over 2000 bytes; a long plan estimate must never stop
+    the owner's card from being written (step 2 review). The plan file holds
+    the whole text."""
+    b = text.encode("utf-8")
+    if len(b) <= limit:
+        return text
+    mark = " ... (cut; the plan has all of it)"
+    return b[:limit - len(mark.encode("utf-8"))].decode("utf-8", "ignore") + mark
+
+
+def ask_launch(ws: Path, case_id: str, prep_id: str, *, study: Optional[str] = None,
+               appr: Optional[approvals_mod.LocalApprovals] = None,
+               by: str = "ascender case ask-launch") -> dict[str, Any]:
+    """A prepared launch: approved under the standing rule and started, when
+    the rule approves it (a simulator run under the cost limit); otherwise its
+    card goes in the inbox (the runtime writes it), with what it costs and
+    why it asks."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "run")
+    appr = appr or approvals_mod.local(ws)
+    sp = study_path(ws, case, study)
+    not_from_an_old_plan(ws, case, sp, prep_id, appr)
+    grant = _launch_grant(ws, case, sp, prep_id, appr)
+    why = grant.why
+    if grant.ok:
+        try:
+            res = appr.approve_launch_under_rule(sp, prep_id, estimate_text=_estimate(case))
+        except approvals_mod.ApprovalError as exc:
+            why = str(exc)                       # not approved under the rule: as before
+        else:
+            sync(ws, case_id, appr=appr, by=by)
+            out = dict(res, state="approved-under-rule", launched=None,
+                       why=[grant.text()])
+            try:
+                out["launched"] = launch(ws, case_id, prep_id, by=by, study=study, appr=appr)
+            except StageError as exc:
+                out["why"].append(f"approved under the standing rule; not launched yet: {exc}")
+            return out
+    return appr.ask_launch(case, sp, prep_id, note=cost_note(ws, case, why))
+
+
+def approve_launch(ws: Path, case_id: str, prep_id: str, *, source: str,
+                   code: Optional[str] = None, quote: Optional[str] = None,
+                   who: Optional[str] = None, study: Optional[str] = None,
+                   appr: Optional[approvals_mod.LocalApprovals] = None,
+                   environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """The owner's go for one launch, recorded by the runtime (single use)."""
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "run")
+    appr = appr or approvals_mod.local(ws, environ=environ)
+    sp = study_path(ws, case, study)
+    not_from_an_old_plan(Path(ws), case, sp, prep_id, appr)
+    res = appr.approve_launch(sp, prep_id, source=source, code=code, quote=quote, who=who)
+    sync(ws, case_id, appr=appr)
+    return res
+
+
+def launch(ws: Path, case_id: str, prep_id: str, *, by: str, study: Optional[str] = None,
+           appr: Optional[approvals_mod.LocalApprovals] = None) -> dict[str, Any]:
+    """Start a launch the owner approved (chat or inbox), or one approved
+    under the standing rule while the rule still approves it. One simulator
+    run at a time on this machine, across all cases."""
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "run")
+    appr = appr or approvals_mod.local(ws)
+    sp = study_path(ws, case, study)
+    not_from_an_old_plan(Path(ws), case, sp, prep_id, appr)
+    prep = appr.show(sp, prep_id)
+    cap = _capability(prep)
+    if (prep.get("approval") or {}).get("source") == standing_rule.SOURCE:
+        # Approved under the standing rule: it starts only while the rule
+        # still approves it (on, and the run still under the limit).
+        g = standing_rule.check_launch(Path(ws), capability=cap, estimate_text=_estimate(case),
+                                       runs_before=_rule_runs_before(ws, case, appr, prep_id))
+        if not g.ok:
+            raise StageError(f"{prep_id} was approved under the standing rule, which does not "
+                             f"approve it now: {g.why}. Prepare it again and ask for the "
+                             f"owner's go (`ascender case ask-launch {case_id} --prep <new "
+                             "prep>`).")
+    if cap in SIM_CAPABILITIES:
+        busy = simulator_busy(ws, appr)
+        if busy:
+            raise StageError("a simulator run is already going on this machine, so this one "
+                             "waits: " + "; ".join(busy))
+    res = appr.launch(sp, prep_id)
+    sync(ws, case_id, appr=appr, by=by)
+    return res
+
+
+def sync(ws: Path, case_id: str, *, appr: Optional[approvals_mod.LocalApprovals] = None,
+         by: str = "ascender case sync") -> dict[str, Any]:
+    """Copy every launch approval and launch from the runtime into the case.
+    Cost is the plan's estimate, marked "not measured". Each finished
+    simulator run adds its line to guide/run-costs.jsonl (module docstring:
+    this is the run's collect step; once per run)."""
+    from ascender import guide
+    q = _q(ws)
+    case = q.get(case_id)
+    appr = appr or approvals_mod.local(ws)
+    estimate = _estimate(case)
+    evs = []
+    finished = []
+    for s in case.get("studies") or []:
+        sp = Path(ws) / s["path"]
+        for a in appr.launch_approvals(sp):
+            rec = {"kind": "launch", "approval_id": a["approval_id"], "who": a["who"],
+                   "at": a["approved_at"], "source": a["source"],
+                   "short_code": a["short_code"], "prep_id": a["prep_id"],
+                   "item_id": a.get("inbox_item"), "study": s["path"]}
+            rule = a["source"] == standing_rule.SOURCE
+            if rule:
+                rec.update(rule_event=a.get("rule_event"), rule_by=a.get("rule_by"),
+                           rule_on_at=a.get("rule_on_at"), why=a.get("rule_why"))
+            if not any(x.get("approval_id") == a["approval_id"] for x in case["approvals"]):
+                case["approvals"].append(rec)
+                evs.append(_ev("launch-approved", case, who=str(a["who"]),
+                               source=a["source"] if a["source"] in ledger.HUMAN_SOURCES
+                               or rule else "agent", key=["approval", a["approval_id"]],
+                               detail={k: rec[k] for k in ("approval_id", "prep_id",
+                                                           "short_code", "item_id")
+                                       + (("rule_event", "rule_by", "rule_on_at")
+                                          if rule else ())}))
+            if not a.get("invocation"):
+                continue
+            st = appr.status(sp, a["invocation"])
+            secs = (st.get("time") or {}).get("elapsed_s") if st.get("terminal") else None
+            spend = st.get("spend") if isinstance(st.get("spend"), Mapping) else {}
+            row = {"inv_id": a["invocation"], "prep_id": a["prep_id"],
+                   "capability": a.get("capability"), "rung": case.get("rung"),
+                   "state": st.get("state"), "started_at": st.get("created_at"),
+                   "ended_at": st.get("ended_at"), "seconds": secs,
+                   "cost": None, "cost_estimate": estimate,
+                   "cost_note": "not measured: the runtime records no cost; this is the "
+                                "plan's estimate",
+                   "approved_by": a["who"], "approval_source": a["source"],
+                   "launched_unattended": a.get("launched_unattended"), "study": s["path"],
+                   "reported_dollars": spend.get("reported_usd"),
+                   "reported_completeness": spend.get("completeness")}
+            old = next((x for x in case["launches"] if x.get("inv_id") == row["inv_id"]), None)
+            if old is None:
+                case["launches"].append(row)
+                evs.append(_ev("launch", case, who=by, source="agent",
+                               key=["launch", row["inv_id"]],
+                               detail={k: row[k] for k in ("inv_id", "prep_id", "capability",
+                                                           "rung", "approved_by",
+                                                           "approval_source",
+                                                           "launched_unattended",
+                                                           "cost_estimate", "cost_note")}))
+            else:
+                old.update(row)
+            if row["capability"] in SIM_CAPABILITIES and st.get("terminal") \
+                    and row["state"] in RUN_FINISHED:
+                finished.append(row)
+    q.save(case)
+    q.add_events(case_id, evs)
+    for row in finished:
+        try:
+            guide.append_run_cost(ws, guide.run_cost_line(
+                case_id=case_id, kind=str(row["capability"]), inv_id=row["inv_id"],
+                state=str(row["state"]), estimate_text=estimate,
+                started_at=row["started_at"], ended_at=row["ended_at"],
+                dollars=row.get("reported_dollars"), recorded_by=by))
+        except guide.GuideError as exc:
+            raise StageError(f"{case_id}: the cost of {row['inv_id']} is not recorded: "
+                             f"{exc}") from None
+    return case
+
+
+#: A simulator run that ran and ended: its cost is recorded. One that never
+#: started (not_launched, rejected) costs nothing and is not a run.
+RUN_FINISHED = ("completed", "failed", "cancelled")
+
+
+# --------------------------------------------------------------------------- #
+# Draft answer, final answer
+# --------------------------------------------------------------------------- #
+
+
+def draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str] = None,
+                tools: Optional[tools_mod.StudyTools] = None,
+                appr: Optional[approvals_mod.LocalApprovals] = None) -> dict[str, Any]:
+    """The study's draft answer goes to the inbox; it becomes final only after
+    the owner's go. Under the standing rule, Ascender approves it itself (no
+    item) and it becomes final now (module docstring)."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "run", "draft-answer")
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    appr = appr or approvals_mod.local(ws, tools)
+    sp = study_path(ws, case, study)
+    draft = sp / "draft" / "answer.json"
+    if not draft.is_file():
+        raise StageError(f"no draft answer at {draft}")
+    # The run was collected before its answer was drafted: copy it in now,
+    # so its cost line is written (module docstring, "The cost record").
+    case = sync(ws, case_id, appr=appr, by=f"ascender case draft ({by})")
+    digest = _sha(draft)
+    for r in case.get("rounds") or []:
+        if (r.get("draft") or {}).get("sha256") == digest:
+            raise StageError(f"{draft} is the draft answer set aside when the finding was "
+                             f"reopened (round {r.get('round')}); its go was used then, so "
+                             "draft it again")
+    old = case.get("draft") or {}
+    rule = standing_rule.check_draft(ws)
+    said = _owner_said(ws, case, "draft", digest) if rule.ok else None
+    same = old.get("sha256") == digest and case["stage"] == "draft-answer"
+    if same and said:
+        return {"state": "already", "item_id": old.get("item_id"), "case": case,
+                "why": [f"asks you: {said}"]}
+    if same and not rule.ok:
+        return {"state": "already", "item_id": old.get("item_id"), "case": case}
+    asks: list[str] = []
+    if said:
+        asks.append(f"asks you: {said}")         # the owner's say first: as before
+    elif rule.ok:
+        try:
+            used = appr.use_rule_go(case, sp, "draft", draft,
+                                    for_what=f"draft answer of {case_id}")
+        except approvals_mod.ApprovalError as exc:
+            if same:
+                return {"state": "already", "item_id": old.get("item_id"), "case": case,
+                        "why": [f"asks you: {exc}"]}
+            asks.append(f"asks you: {exc}")      # not approved under the rule: as before
+        else:
+            return _draft_approved_under_rule(ws, q, case_id, sp, draft, digest, used,
+                                              by=by, tools=tools)
+    card = appr.ask_go(case, sp, "draft", draft)
+    iid = Path(card["item_path"]).stem
+    _own_item(ws, case, iid, "draft answer")
+    tools.set_study_state(sp, "draft_review", by=by)
+    if old.get("item_id") and old["item_id"] != iid:
+        _supersede(ws, old["item_id"], by=f"ascender case draft ({by})",
+                   result=f"superseded: the draft changed (now {iid})")
+    case["draft"] = {"study": str(sp.relative_to(ws)), "file": str(draft.relative_to(ws)),
+                     "sha256": digest, "item_id": iid, "short_code": card.get("short_code"),
+                     "at": ledger.now_text()}
+    ev = _stage(ws, case, "draft-answer", by=by, why="draft answer in the inbox")
+    q.save(case)
+    q.add_events(case_id, [ev] if ev else [])
+    return {"state": "drafted", "item_id": iid, "case": case, "why": asks}
+
+
+def _draft_approved_under_rule(ws: Path, q: store.LocalWorkQueue, case_id: str, sp: Path,
+                               draft: Path, digest: str, used: Mapping[str, Any], *, by: str,
+                               tools: tools_mod.StudyTools) -> dict[str, Any]:
+    """The draft, approved under the standing rule (its approval just used),
+    becomes the final answer: copied by finalize_answer, which checks that
+    approval again first. Recorded as the owner's go is, with the rule's
+    record in place of the owner's name; the case moves on to Verdict."""
+    tools.set_study_state(sp, "draft_review", by=by)
+    fin = tools.finalize(sp, go_id=str(used["detail"]["go_id"]))
+    case = q.get(case_id)
+    old = case.get("draft") or {}
+    if old.get("item_id"):
+        _supersede(ws, old["item_id"], by=f"ascender case draft ({by})", result=RULE_SUPERSEDED)
+    at = ledger.now_text()
+    rec = _rule_rec("draft", used, at)
+    review = dict(fin["go"])
+    case["draft"] = {"study": str(sp.relative_to(ws)), "file": str(draft.relative_to(ws)),
+                     "sha256": digest, "item_id": None, "short_code": None, "at": at,
+                     "under_standing_rule": True}
+    final = Path(fin["final"])
+    case["answer"] = {"study": str(sp.relative_to(ws)), "file": str(final.relative_to(ws)),
+                      "sha256": fin["sha256"], "review": review}
+    case["approvals"].append(rec)
+    ev = _stage(ws, case, "verdict", by=standing_rule.WHO, source=standing_rule.SOURCE, at=at,
+                why="draft answer approved under the standing rule")
+    q.save(case)
+    q.add_events(case_id, [_ev("draft-approved", case, who=standing_rule.WHO,
+                               source=standing_rule.SOURCE, at=at,
+                               key=["draft", fin["sha256"]],
+                               detail={"sha256": fin["sha256"], "review": review,
+                                       "short_code": None, **_rule_detail(rec)})]
+                 + ([ev] if ev else []))
+    return {"state": "approved-under-rule", "case": case,
+            "why": [f"by Ascender, under the standing rule {rec['rule_by']} turned on on "
+                    f"{str(rec['rule_on_at'])[:10]} (event {rec['rule_event']}): "
+                    f"{rec['why']}"]}
+
+
+def return_draft(ws: Path, case_id: str, *, who: str, source: str, note: Optional[str],
+                 item: Optional[str] = None, tools: Optional[tools_mod.StudyTools] = None,
+                 environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """The owner sends the draft answer back: the study runs again."""
+    _human(source, who, "sending a draft back", environ)
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "draft-answer")
+    tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
+    tools.set_study_state(ws / case["draft"]["study"], "running", by=who)
+    ev = _stage(ws, case, "run", by=who, source=source, why="draft sent back")
+    q.save(case)
+    q.add_events(case_id, [_ev("draft-returned", case, who=who, source=source,
+                               detail={"sha256": case["draft"]["sha256"], "note": note,
+                                       "item_id": item})] + ([ev] if ev else []))
+    return {"state": "returned", "case": case}
+
+
+def finalize(ws: Path, case_id: str, *, source: str, item: Optional[str] = None,
+             quote: Optional[str] = None, who: Optional[str] = None,
+             tools: Optional[tools_mod.StudyTools] = None,
+             appr: Optional[approvals_mod.LocalApprovals] = None,
+             environ: Optional[Mapping[str, str]] = None,
+             answering: Optional[str] = None) -> dict[str, Any]:
+    """The owner's go on the draft answer: checked, used once (its row in
+    the study's runtime database), then the draft is copied to final and
+    the go's record goes into the case."""
+    _human(source, who, "a draft answer's go", environ)
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "draft-answer")
+    tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
+    appr = appr or approvals_mod.local(ws, tools, environ)
+    d = case["draft"]
+    sp, draft = ws / d["study"], ws / d["file"]
+    if _sha(draft) != d["sha256"]:
+        raise StageError("the draft changed since its card was made; send it to the inbox "
+                         "again (`ascender case draft`)")
+    facts = appr.check_go(case, sp, "draft", draft, item=item, quote=quote, who=who,
+                          source=source)
+    used = appr.use_go(case, facts, for_what=f"draft answer of {case_id}")
+    # The copy rests on the go just used, checked before anything is copied.
+    fin = tools.finalize(sp, go_id=str(used["detail"]["go_id"]))
+    review = dict(fin["go"])
+    case = q.get(case_id)
+    at = ledger.now_text()
+    final = Path(fin["final"])
+    case["answer"] = {"study": d["study"], "file": str(final.relative_to(ws)),
+                      "sha256": fin["sha256"], "review": review}
+    case["approvals"].append({"kind": "draft", "who": facts["who"], "at": at,
+                              "source": facts["source"], "short_code": facts["short_code"],
+                              "item_id": facts.get("item_id")})
+    ev = _stage(ws, case, "verdict", by=facts["who"], source=facts["source"], at=at,
+                why="draft answer approved")
+    q.save(case)
+    q.add_events(case_id, [_ev("draft-approved", case, who=facts["who"],
+                               source=facts["source"], at=at,
+                               key=["draft", fin["sha256"]],
+                               detail={"sha256": fin["sha256"], "review": review,
+                                       "short_code": facts["short_code"]})]
+                 + ([ev] if ev else []))
+    _spend_card(ws, d.get("item_id"), facts, what="draft", answering=answering)
+    return {"state": "final", "case": case}
+
+
+# --------------------------------------------------------------------------- #
+# Verdict and close
+# --------------------------------------------------------------------------- #
+
+
+def _study_state(tools: tools_mod.StudyTools, sp: Path) -> dict[str, Any]:
+    try:
+        return tools.study_state(sp)
+    except tools_mod.ToolError as exc:
+        return {"state": "unknown", "reason": str(exc)}
+
+
+def verdict(ws: Path, case_id: str, *, level: str, reason: str, by: str,
+            conditions: Optional[Mapping[str, Any]] = None,
+            evidence_links: Optional[Sequence[str]] = None,
+            workaround: Optional[bool] = None, missing: Optional[Sequence[str]] = None,
+            reasons: Optional[Mapping[str, str]] = None, study: Optional[str] = None,
+            tools: Optional[tools_mod.StudyTools] = None,
+            environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """Write verdict.json with one of the ten levels. It points at the final
+    answer.json and its fingerprint, or stands alone with the reason from the
+    study's status (pushback, no answer, denied). Unattended, "cant-tell" is
+    refused before any verdict is written, and the owner is asked instead
+    (_ask_cant_tell; module docstring)."""
+    ws = Path(ws)
+    if level not in LEVELS:
+        raise StageError(f"level is one of {', '.join(LEVELS)}")
+    if level == "cant-tell":
+        name = unattended.which(environ)
+        if name:
+            asked = _ask_cant_tell(ws, case_id, reason=reason, missing=missing, by=by)
+            raise unattended.Refused(
+                f"a \"can't tell\" verdict always asks the owner what would answer it and "
+                f"whether to try again ({standing_rule.DECIDED}), and this session runs "
+                f"unattended ({name} is set), so it is refused. No verdict was written; "
+                + (f"the owner is asked instead (item {asked}), and " if asked else "")
+                + f"finding {case_id} stays at its verdict for a session with the owner.")
+    if not str(reason or "").strip():
+        raise StageError("a verdict says why (--reason)")
+    q = _q(ws)
+    case = q.get(case_id)
+    if case["status"] != "open":
+        raise StageError(f"finding {case_id} is done ({store.ended_words(case)})")
+    not_paused(case)
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    vpath = store.case_dir(ws, case_id) / VERDICT_FILE
+    answer = case.get("answer")
+    stands_alone = None
+    if answer is None:
+        if not case.get("studies"):
+            raise StageError(f"{case_id} has no study, so no answer and no study status")
+        sp = study_path(ws, case, study)
+        st = _study_state(tools, sp)
+        if st.get("state") not in ("pushback", "no_answer", "denied"):
+            raise StageError(f"{case_id} has no final answer, and its study is "
+                             f"{st.get('state')}: a verdict needs one or the other")
+        stands_alone = {"study": str(sp.relative_to(ws)), "study_state": st["state"],
+                        "reason": st.get("reason")}
+    elif case["stage"] != "verdict":
+        raise StageError(f"{case_id} is at {case['stage']}, not verdict")
+    if level == "cant-tell":
+        if not missing:
+            raise StageError("\"can't tell from here\" names what is missing (--missing)")
+        unanswered = [b for b in case.get("blind_spots") or []
+                      if not b.get("answered") or b["answered"].get("choice") == "unknown"]
+        if not unanswered and not (stands_alone and stands_alone["study_state"] in
+                                   ("pushback", "no_answer")):
+            raise StageError("\"can't tell from here\" is used only when the owner was asked "
+                             "for what is missing and it went unanswered (ask first: "
+                             "`ascender case ask-value`)")
+    reasons = dict(reasons or {})
+    side = list(case.get("side_effects_to_watch") or [])
+    shared = shared_nodes(ws, (case.get("baseline") or {}).get("snapshot_id"),
+                          case["pool_id"])
+    for s in shared["shares"]:
+        line = f"pool {s['pool_id']}, which shares {len(s['nodes'])} node(s) with this pool"
+        if line not in side:
+            side.append(line)
+    links = list(evidence_links or [])
+    if answer is not None:
+        links = [answer["file"]] + [x for x in links if x != answer["file"]]
+    if not (case.get("launches") or []) and "launches" not in reasons:
+        if case.get("rung") == 1:
+            reasons["launches"] = "rung 1: the plan needs no launch"
+        elif stands_alone:
+            reasons["launches"] = f"the study ended ({stands_alone['study_state']}) before " \
+                                  "any launch"
+    if not case.get("approvals") and "approvals" not in reasons and stands_alone:
+        reasons["approvals"] = f"the study ended ({stands_alone['study_state']}) before any " \
+                               "go was given"
+    values = {"goal": (case.get("goal") or {}).get("goal_id"),
+              "predicted_gain": case.get("predicted_gain"), "side_effects_to_watch": side,
+              "approvals": case.get("approvals"), "launches": case.get("launches"),
+              "conditions": dict(conditions or {}), "evidence_links": links,
+              "workaround": workaround}
+    empty = [k for k in LEDGER_FIELDS if values[k] in (None, [], {}, "") and k not in reasons]
+    if empty:
+        raise StageError("these ledger fields are empty and have no reason: "
+                         + ", ".join(empty) + " (give each, or --why FIELD=REASON)")
+    doc = {"schema": VERDICT_SCHEMA, "case_id": case_id, "cluster_id": case["cluster_id"],
+           "pool_id": case["pool_id"], "level": level, "goes_to": LEVELS[level],
+           "reason": reason, "answer": ({"file": answer["file"], "sha256": answer["sha256"]}
+                                        if answer else None),
+           "stands_alone": stands_alone, "missing": list(missing or []),
+           "shares_with": shared, **values, "ledger_reasons": reasons,
+           "rung": case.get("rung"), "written_by": by}
+    text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
+    if vpath.is_file():
+        if vpath.read_text(encoding="utf-8") == text:
+            return {"state": "already", "case": q.get(case_id),
+                    "decision_fact": _decision_fact(ws, case_id, doc, by=by)}
+        raise StageError(f"{vpath} already holds another verdict; a verdict is not rewritten")
+    files.atomic_write_text(vpath, text)
+    at = ledger.now_text()
+    case["verdict"] = {"level": level, "reason": reason, "file": str(vpath.relative_to(ws)),
+                       "sha256": _sha(vpath), "at": at, "by": by}
+    case["side_effects_to_watch"] = side
+    case["conditions"], case["evidence_links"] = values["conditions"], links
+    case["workaround"] = workaround
+    ev = _stage(ws, case, "verdict", by=by, why="verdict written")
+    q.save(case)
+    q.add_events(case_id, [_ev("verdict", case, who=by, source="agent", at=at,
+                               key=["verdict", case["verdict"]["sha256"]],
+                               detail={"level": level, "reason": reason,
+                                       "stands_alone": stands_alone, "missing": doc["missing"],
+                                       "file": case["verdict"]["file"]})]
+                 + ([ev] if ev else []))
+    out: dict[str, Any] = {"state": "written", "file": str(vpath)}
+    out["decision_fact"] = _decision_fact(ws, case_id, doc, by=by)
+    if answer is not None:
+        # Under the standing rule, a step writes no inbox item; only gos and
+        # truly unclear questions do (findings guide design, owner
+        # 2026-11-25, "Where each check changes": apply.py's row). The
+        # hand-score is neither, so with the rule covering the answer it is
+        # not asked; the owner may still score by hand (`ascender case
+        # hand-score ID`, after filling hand-score.md). With the rule off,
+        # it is asked as before.
+        rule = standing_rule.covers(ws, standing_rule.DRAFT)
+        if rule.ok:
+            out["hand_score_item"] = None
+            out["hand_score"] = (f"not asked: under the standing rule (event "
+                                 f"{rule.rule_event}), a step writes no inbox item; score "
+                                 f"it by hand with `ascender case hand-score {case_id} --who "
+                                 "NAME` if you want")
+        else:
+            out["hand_score_item"] = str(ask_hand_score(ws, case_id, by=by))
+    if level in CLOSE_AFTER_VERDICT:
+        case = q.get(case_id)
+        out["close"] = _close(ws, case, as_=level, reason=reason, who=by, source="agent",
+                              tools=tools, at=at)
+    out["case"] = q.get(case_id)
+    return out
+
+
+def _decision_fact(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str
+                   ) -> dict[str, Any]:
+    """Draft the case's `decision` fact with its conditions (Phase 8), and
+    note it on the case. A draft reaches no agent until the owner approves
+    it, or the standing rule does (knowledge.draft_decision asks it; then
+    "item" is None and the row names the approval event, findings guide
+    design, owner 2026-11-25). Safe to run twice."""
+    from ascender import knowledge
+    q = _q(ws)
+    case = q.get(case_id)
+    vsha = _sha(store.case_dir(ws, case_id) / VERDICT_FILE)
+    try:
+        res = knowledge.draft_decision(ws, case, doc, by=by, verdict_sha256=vsha)
+    except knowledge.KnowledgeError as exc:
+        raise StageError(f"the verdict is written; its decision fact is not: {exc}") from None
+    row = {"path": res["path"], "item": res["item"], "sha256": res["sha256"]}
+    if res.get("approved_under_rule"):
+        row.update(approved_under_rule=res["approved_under_rule"],
+                   source=standing_rule.SOURCE)
+    if (case.get("verdict") or {}).get("decision_fact") != row:
+        case["verdict"] = dict(case.get("verdict") or {}, decision_fact=row)
+        q.save(case)
+    return row
+
+
+def remove_checkouts(ws: Path, case: dict[str, Any], *, tools: tools_mod.StudyTools, by: str
+                     ) -> tuple[list[str], list[dict]]:
+    """Remove each checkout that groundwork says is safe to remove (A19)."""
+    notes, evs = [], []
+    studies = [Path(ws) / s["path"] for s in case.get("studies") or []]
+    for c in case.get("checkouts") or []:
+        if c.get("removed"):
+            continue
+        path = Path(ws) / c["path"]
+        res = tools.safe_to_remove(path, studies)
+        if not res.get("safe"):
+            notes.append(f"{c['path']} kept: " + "; ".join(res.get("reasons") or ["not safe"]))
+            continue
+        if path.exists():
+            r = _git("-C", c["clone"], "worktree", "remove", str(path))
+            if r.returncode != 0:
+                notes.append(f"{c['path']} kept: {r.stderr.strip()}")
+                continue
+        c["removed"] = {"at": ledger.now_text(), "by": by}
+        evs.append(_ev("checkout", case, who=by, source="agent", key=["removed", c["path"]],
+                       detail={"action": "removed", "path": c["path"], "repo": c["repo"]}))
+        notes.append(f"{c['path']} removed")
+    return notes, evs
+
+
+def _close(ws: Path, case: dict[str, Any], *, as_: str, reason: str, who: str, source: str,
+           tools: tools_mod.StudyTools, at: Optional[str] = None) -> list[str]:
+    at = at or ledger.now_text()
+    notes, evs = remove_checkouts(ws, case, tools=tools, by=who)
+    store.mark_closed(case, {"as": as_, "reason": reason, "who": who, "source": source,
+                             "at": at})
+    q = _q(ws)
+    q.save(case)
+    q.add_events(case["case_id"], evs + [_ev("closed", case, who=who, source=source, at=at,
+                                             key=["closed", as_, at],
+                                             detail={"as": as_, "reason": reason,
+                                                     "checkouts": notes})])
+    from ascender.cases import merge_offers
+    merge_offers.end_settled(ws, by=f"{who} (finding closed)", at=at)
+    return notes
+
+
+# --------------------------------------------------------------------------- #
+# Reopen: the old round is set aside, and the finding runs again
+# --------------------------------------------------------------------------- #
+
+#: What one round of the path leaves on a finding, from the plan to the work
+#: item. A reopen moves each into the finding's `rounds` (kept, never
+#: deleted), so the finding runs again like a new one: a new plan, run,
+#: draft answer and verdict.
+ROUND_FIELDS = ("draft", "answer", "verdict", "rung3", "hand_score", "action", "follow_up")
+ROUND_LISTS = ("approvals", "launches")
+#: A study in these states has ended (investigation/study_status.py): nothing
+#: moves out of them, so a reopened finding gets a follow-up study.
+STUDY_ENDED = ("answered", "pushback", "no_answer", "denied")
+
+
+def set_aside_round(ws: Path, case: dict[str, Any], *, why: str, who: str, source: str,
+                    at: str, tools: Optional[tools_mod.StudyTools] = None) -> list[dict]:
+    """Move a reopened finding's last round out of the way, into
+    case["rounds"]: its plan (its approval too), draft and final answer,
+    verdict, rung 3 hand-off, hand-score, work item, approvals, launches,
+    and its studies that ended. verdict.json becomes verdict-round-N.json;
+    the old study folders stay. The plan goes into plan.history marked
+    dropped, so the same plan bytes are refused (record_plan), as after a
+    re-baseline. The round's open go cards are spent. A study that has not
+    ended goes back to planning and is used again. Changes `case` (the caller
+    saves it); returns the events. Nothing to set aside: no event."""
+    ws = Path(ws)
+    cid = case["case_id"]
+    plan = dict(case.get("plan") or {})
+    held: dict[str, Any] = {k: case[k] for k in ROUND_FIELDS if case.get(k)}
+    if plan.get("sha256"):
+        held["plan"] = dict(plan)            # as it was, before its dropped entry
+    held.update({k: list(case[k]) for k in ROUND_LISTS if case.get(k)})
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    ended, kept = [], []
+    for s in case.get("studies") or []:
+        st = _study_state(tools, ws / s["path"]).get("state")
+        (ended if st in STUDY_ENDED else kept).append((s, st))
+    if not held and not ended:
+        return []
+    n = len(case.get("rounds") or []) + 1
+    # The round's go cards not handled yet: spent, as after a re-baseline.
+    done = inbox.handled(ws)
+    spent = [i for i in (plan.get("item_id"), (case.get("draft") or {}).get("item_id"),
+                         (case.get("rung3") or {}).get("item_id"),
+                         (case.get("rung3") or {}).get("results_item"),
+                         ((case.get("verdict") or {}).get("decision_fact") or {}).get("item"))
+             if i and i not in done]
+    spent += [str(it["item_id"]) for it in inbox.items(ws)
+              if it.get("case_id") == cid and it.get("kind") in (LAUNCH_ITEM, "hand-score")
+              and inbox.status(ws, it) != "handled" and str(it["item_id"]) not in spent]
+    for iid in spent:
+        _supersede(ws, iid, by=f"ascender case reopen ({who})",
+                   result=f"spent: the finding was reopened ({why})")
+    # The verdict file: a new verdict is written beside it, never over it.
+    vpath = store.case_dir(ws, cid) / VERDICT_FILE
+    moved = vpath.with_name(f"verdict-round-{n}.json")
+    if vpath.is_file():
+        if moved.exists():
+            raise StageError(f"{moved} already exists; the old verdict is not moved over it")
+        vpath.replace(moved)
+    if held.get("verdict") and moved.is_file():
+        held["verdict"] = dict(held["verdict"], file=str(moved.relative_to(ws)),
+                               moved_from=str(vpath.relative_to(ws)))
+    if plan.get("sha256"):
+        plan["history"] = list(plan.get("history") or []) + [{
+            "sha256": plan["sha256"], "item_id": plan.get("item_id"),
+            "approved": plan.get("approved"), "round": n,
+            "dropped": f"reopened at {at}: {why}"}]
+    case["plan"] = {"history": plan["history"]} if plan.get("history") else None
+    for k in held:
+        if k in ROUND_LISTS:
+            case[k] = []
+        elif k != "plan":
+            case[k] = None
+    for s, st in kept:
+        if st in ("running", "draft_review"):
+            tools.set_study_state(ws / s["path"], "planning", by=who,
+                                  reason="the finding was reopened: plan again")
+    case["studies"] = [s for s, _ in kept]
+    case.setdefault("rounds", []).append(dict(
+        held, round=n, set_aside_at=at, by=who, source=source, why=why,
+        studies=[s for s, _ in ended], items_spent=spent))
+    return [_ev("set-aside", case, who=who, source=source, at=at, key=["set-aside", n],
+                detail={"round": n, "why": why, "plan_sha256": plan.get("sha256"),
+                        "verdict_file": (held.get("verdict") or {}).get("file"),
+                        "studies": [s["path"] for s, _ in ended], "items_spent": spent})]
+
+
+def _holds_reopened_round(q: Any, case: Mapping[str, Any]) -> bool:
+    """A reopened finding back at Open or Plan that still holds its old round."""
+    return store.held_round(case) and any(e.get("kind") == "reopened"
+                                          for e in q.events(case["case_id"]))
+
+
+def finish_reopen(ws: Path, case_id: str, *, by: str,
+                  tools: Optional[tools_mod.StudyTools] = None) -> dict[str, Any]:
+    """A finding reopened before reopens set the old round aside: back at
+    Open or Plan with its old plan approved, or its old answer or verdict,
+    still on it (store.held_round), so `ascender case plan` refused it. Set
+    that round aside now (set_aside_round), and send it back to Open, so
+    `ascender case open` makes the follow-up study. Records no choice of the
+    owner's; any session may run it. Refused when there is nothing to set
+    aside, so a second run changes nothing."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    if not _holds_reopened_round(q, case):
+        raise StageError(f"{case_id} has nothing to set aside: it is not a reopened finding "
+                         "that still holds its old round")
+    at = ledger.now_text()
+    evs = set_aside_round(ws, case, why="the reopen kept its old round; set aside later",
+                          who=by, source="agent", at=at, tools=tools)
+    ev = _stage(ws, case, "open", by=by, at=at,
+                why="the old round is set aside; check out the code and plan again")
+    q.save(case)
+    q.add_events(case_id, evs + ([ev] if ev else []))
+    return {"state": "set-aside", "case": case, "round": case["rounds"][-1]["round"]}
+
+
+# --------------------------------------------------------------------------- #
+# Hand-score
+# --------------------------------------------------------------------------- #
+
+HAND_SCORE_ROWS = ("question", "grounding", "baseline", "apparatus", "guards", "claims",
+                   "evidence", "repro", "negatives", "caveats", "method_plan")
+
+
+def ask_hand_score(ws: Path, case_id: str, *, by: str) -> Path:
+    case = _q(ws).get(case_id)
+    sp = Path(ws) / (case.get("answer") or {}).get("study", case["studies"][0]["path"])
+    hs = sp / "hand-score.md"
+    path, _ = inbox.write_item(
+        ws, day=ledger.now_text()[:10], kind="hand-score", key=[case_id, "hand-score"],
+        title="Hand-score its answer",
+        body=(f"Score the study's answer on the eleven rows ({', '.join(HAND_SCORE_ROWS)}) "
+              f"in its table, `{hs.relative_to(ws)}`: 0, 1 or 2 each, or N/A with a reason, "
+              "and a one-line note per row. A blank row is never counted as 0. Then answer "
+              "`choice: scored` with your name; the total is stored with the finding."),
+        choices=[{"choice": "scored", "means": "I filled the table in hand-score.md"}],
+        cluster_id=case["cluster_id"], pool_id=case["pool_id"], case_id=case_id,
+        created_by=f"ascender case ({by})")
+    return path
+
+
+def record_hand_score(ws: Path, case_id: str, *, who: str, source: str,
+                      item: Optional[str] = None, tools: Optional[tools_mod.StudyTools] = None,
+                      environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    _human(source, who, "a hand-score", environ)
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
+    sp = ws / ((case.get("answer") or {}).get("study") or case["studies"][0]["path"])
+    tools.hand_score(sp, by=who)
+    doc = json.loads((sp / "hand-score.json").read_text(encoding="utf-8"))
+    case["hand_score"] = {"total": doc["total"], "max": doc["max"], "n_na": doc.get("n_na"),
+                          "by": who, "source": source, "at": doc.get("at"), "item_id": item,
+                          "file": str((sp / "hand-score.json").relative_to(ws))}
+    q.save(case)
+    q.add_events(case_id, [_ev("hand-score", case, who=who, source=source,
+                               key=["hand-score", doc["total"], doc["max"], who],
+                               detail={"total": doc["total"], "max": doc["max"],
+                                       "n_na": doc.get("n_na"), "item_id": item})])
+    return case

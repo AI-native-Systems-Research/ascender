@@ -1,0 +1,438 @@
+{
+  "_doc": "Which serving settings (vLLM flags, EPP parameters) the BLIS simulator can model, and under which BLIS name. sim_check.py's default map (schema sim-setting-map/1; the lookup rules and format are in method-plan.md, 'Can the simulator model this setting?'). The runtime's refused words in blis.json not_representable always win over this file, and a yes also needs every blis[].knob to be in blis.json representable_knobs. A setting in no entry is 'not established', never 'no'. Generic only: nothing here names a cluster; a cluster keeps its own names and evidence in its workspace. Citations are repo@commit:path:line. BLIS citations are at the locked stock binaries' sources (lock.json upstreams.blis: inference-sim be78af83, the same lines at 762f1605 = v0.15.0 for the flags; its engine module blis-vllm v0.32.0-blis.1 and router fork inference-sim/llm-d-router v1.0.0-blis.2, from inference-sim@be78af83:go.mod:9,133). vLLM citations are at the vllm lock (2f1cba79). EPP-side names are cited at llm-d/llm-d-router tag v1.0.0 (b9393d1a), which is not a groundwork lock; the BLIS fork of the same code is.",
+  "_doc_verified_against": "The lock ids of the upstreams these citations were read at (upstreams.settings_map() refuses the file when any differs). A change to the blis or vllm lock entry makes it stale: re-check every entry, then update these ids (README.md).",
+  "schema": "sim-setting-map/1",
+  "status": "accepted",
+  "accepted_by": "owner",
+  "accepted_on": "2026-11-23",
+  "drafted_on": "2026-11-23",
+  "verified_against": {
+    "blis": "blis@6772055d92a6",
+    "vllm": "vllm@ac2f3bc75141"
+  },
+  "verified_on": "2026-11-23",
+  "entries": [
+    {
+      "id": "kv-offload-cpu-bytes",
+      "kind": "KV cache offload",
+      "answer": "yes",
+      "names": [
+        "cpu_bytes_to_use",
+        "kv_connector_extra_config.cpu_bytes_to_use",
+        "OffloadingConnector.cpu_bytes_to_use",
+        "--kv-offloading-size",
+        "kv_offloading_size",
+        "--kv-offload-config",
+        "kv_offload.cpu_bytes_to_use",
+        "KV cache offload",
+        "KV offload"
+      ],
+      "serving": [
+        {
+          "name": "--kv-transfer-config  (JSON; OffloadingConnector inside it)",
+          "defined_at": "vllm@2f1cba79:vllm/engine/arg_utils.py:1659"
+        },
+        {
+          "name": "kv_connector, kv_role, kv_connector_extra_config",
+          "defined_at": "vllm@2f1cba79:vllm/config/kv_transfer.py:26,41,59"
+        },
+        {
+          "name": "kv_connector_extra_config.spec_name  (default CPUOffloadingSpec)",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/factory.py:31; vllm/v1/kv_offload/tiering/spec.py:84"
+        },
+        {
+          "name": "kv_connector_extra_config.cpu_bytes_to_use  (bytes, required)",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/cpu/spec.py:80-84; vllm/v1/kv_offload/tiering/spec.py:10"
+        },
+        {
+          "name": "--kv-offloading-size  (GiB; the short way to turn on native offload)",
+          "defined_at": "vllm@2f1cba79:vllm/engine/arg_utils.py:1279; vllm/config/cache.py:241-245"
+        }
+      ],
+      "blis": [
+        {
+          "name": "--kv-offload-config FILE, key kv_offload.cpu_bytes_to_use  (bytes)",
+          "knob": "--kv-offload-config",
+          "defined_at": "inference-sim@be78af83:cmd/root.go:779; blis-vllm@v0.32.0-blis.1:compat/build/offload.go:37,121"
+        },
+        {
+          "name": "--kv-cpu-blocks  (legacy single CPU tier, in blocks)",
+          "knob": "--kv-cpu-blocks",
+          "defined_at": "inference-sim@be78af83:cmd/root.go:736"
+        }
+      ],
+      "units": "vLLM: bytes. --kv-offloading-size: GiB. BLIS kv_offload.cpu_bytes_to_use: bytes. BLIS --kv-cpu-blocks: blocks.",
+      "conversion": "GiB to bytes: x 2^30, as vLLM does (vllm@2f1cba79:vllm/config/vllm.py:962). To --kv-cpu-blocks: bytes / bytes-per-block, which depends on the model; prefer --kv-offload-config, which takes bytes.",
+      "caveats": [
+        "Per GPU or per engine? Not settled. BLIS says cpu_bytes_to_use is per GPU and \"matches vLLM\" (inference-sim@be78af83:docs/guide/kv-cache.md:213-217). At the vLLM pin, CPUOffloadingSpec divides it across world_size copies unless the layout is replicated (vllm@2f1cba79:vllm/v1/kv_offload/cpu/spec.py:86-103), and --kv-offloading-size is \"summed across all TP ranks\" (vllm/config/cache.py:242-243). Check at the vLLM the servers really run before converting.",
+        "Only an OffloadingConnector maps here. Inside a MultiConnector (for example with NixlConnector for P/D transfer), the P/D transfer part is a separate topic.",
+        "BLIS's --kv-offload-config and --kv-cpu-blocks are mutually exclusive (inference-sim@be78af83:docs/guide/kv-cache.md:192-193).",
+        "A CPU tier under a p2p secondary tier can't be simulated: BLIS refuses p2p tiers. See kv-offload-tier-p2p."
+      ]
+    },
+    {
+      "id": "kv-offload-block-size",
+      "kind": "KV cache offload",
+      "answer": "yes",
+      "names": [
+        "kv_offload.block_size",
+        "kv_offload.blocks_per_chunk",
+        "blocks_per_chunk",
+        "offload block_size"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector_extra_config.block_size  (tokens; default the GPU block size)",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/tiering/spec.py:11; vllm/v1/kv_offload/base.py:601"
+        }
+      ],
+      "blis": [
+        {
+          "name": "kv_offload.block_size or kv_offload.blocks_per_chunk",
+          "knob": "--kv-offload-config",
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:38-39,139-157"
+        }
+      ],
+      "units": "tokens (block_size); count of GPU blocks (blocks_per_chunk)",
+      "conversion": "block_size = blocks_per_chunk x GPU block size. Set one, not both (offload.go:139).",
+      "caveats": [
+        "block_size must be a positive multiple of the GPU block size (offload.go:145)."
+      ]
+    },
+    {
+      "id": "kv-offload-eviction-policy",
+      "kind": "KV cache offload",
+      "answer": "yes",
+      "names": [
+        "eviction_policy",
+        "kv_offload.eviction_policy"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector_extra_config.eviction_policy  (default lru)",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/cpu/spec.py:118"
+        }
+      ],
+      "blis": [
+        {
+          "name": "kv_offload.eviction_policy",
+          "knob": "--kv-offload-config",
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:41,176-184"
+        }
+      ],
+      "units": "a policy name",
+      "caveats": [
+        "Only lru is modelled. arc is refused by name (offload.go:180-184). So: yes for lru, no for arc."
+      ]
+    },
+    {
+      "id": "kv-offload-prompt-only",
+      "kind": "KV cache offload",
+      "answer": "yes",
+      "names": [
+        "offload_prompt_only",
+        "kv_offload.offload_prompt_only"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector_extra_config.offload_prompt_only  (default true)",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/base.py:595-596"
+        }
+      ],
+      "blis": [
+        {
+          "name": "kv_offload.offload_prompt_only",
+          "knob": "--kv-offload-config",
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:42,190"
+        }
+      ],
+      "units": "true or false"
+    },
+    {
+      "id": "kv-offload-self-describing-events",
+      "kind": "KV cache offload",
+      "answer": "yes",
+      "names": [
+        "self_describing_kv_events",
+        "kv_offload.self_describing_kv_events"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector_extra_config.self_describing_kv_events  (default false)",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/base.py:586-587"
+        }
+      ],
+      "blis": [
+        {
+          "name": "kv_offload.self_describing_kv_events",
+          "knob": "--kv-offload-config",
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:43,193-196"
+        }
+      ],
+      "units": "true or false"
+    },
+    {
+      "id": "kv-offload-tier-fs",
+      "kind": "KV cache offload",
+      "answer": "yes",
+      "names": [
+        "secondary_tiers type fs",
+        "secondary_tiers[].type=fs"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector_extra_config.secondary_tiers[].type = fs",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/tiering/spec.py:19-22,244"
+        }
+      ],
+      "blis": [
+        {
+          "name": "kv_offload.secondary_tiers[].type = fs, with device_class and direct_io: true",
+          "knob": "--kv-offload-config",
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:45,223-234,267-269"
+        }
+      ],
+      "units": "tier config; BLIS prices transfers from a catalog device_class, not from stated bandwidths",
+      "caveats": [
+        "direct_io: false (buffered) is refused (offload.go:267-269; inference-sim@be78af83:docs/guide/kv-cache.md:150-152).",
+        "A tier that states its own read/write bandwidth is refused (inference-sim@be78af83:cmd/root.go:779)."
+      ]
+    },
+    {
+      "id": "kv-offload-tier-p2p",
+      "kind": "KV cache offload",
+      "answer": "no",
+      "names": [
+        "secondary_tiers type p2p",
+        "secondary_tiers[].type=p2p",
+        "p2p tier",
+        "secondary_tiers type obj",
+        "secondary_tiers[].type=obj",
+        "p2p-source-producer"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector_extra_config.secondary_tiers[].type = p2p (or obj)",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/tiering/spec.py:21-22; vllm/v1/kv_offload/tiering/p2p/manager.py"
+        },
+        {
+          "name": "EPP plugin p2p-source-producer (picks the peer to pull from)",
+          "defined_at": "not checked in llm-d-router v1.0.0 source"
+        }
+      ],
+      "blis": [
+        {
+          "name": "refused: only fs tiers are representable",
+          "knob": null,
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:223-229"
+        },
+        {
+          "name": "refused: p2p-source-producer, \"peer KV pulls are not modeled by the simulated engines\"",
+          "knob": null,
+          "defined_at": "inference-sim@be78af83:sim/llmd/support.go:103"
+        }
+      ],
+      "caveats": [
+        "A setup with a p2p tier can't be simulated as configured. Only a CPU-tier-only version can, and that is a different system. Using it is an approximation and must be said out loud (the simulator is never quietly approximated)."
+      ]
+    },
+    {
+      "id": "kv-offload-store-threshold",
+      "kind": "KV cache offload",
+      "answer": "no",
+      "names": [
+        "store_threshold",
+        "kv_offload.store_threshold"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector_extra_config.store_threshold",
+          "defined_at": "vllm@2f1cba79:vllm/v1/kv_offload/cpu/spec.py:65-66,126-130; refused for tiering at vllm/v1/kv_offload/tiering/spec.py:290-292"
+        }
+      ],
+      "blis": [
+        {
+          "name": "kv_offload.store_threshold: 0 and 1 are no-ops, >= 2 refused",
+          "knob": null,
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:32-35,125-132"
+        }
+      ],
+      "caveats": [
+        "Values 0 and 1 do nothing in either. So there is nothing to vary: 'no'."
+      ]
+    },
+    {
+      "id": "kv-offload-simple-connector",
+      "kind": "KV cache offload",
+      "answer": "yes",
+      "names": [
+        "SimpleCPUOffloadConnector",
+        "simple_cpu_offload",
+        "lazy_offload"
+      ],
+      "serving": [
+        {
+          "name": "kv_connector = SimpleCPUOffloadConnector (or VLLM_USE_SIMPLE_KV_OFFLOAD with --kv-offloading-size)",
+          "defined_at": "vllm@2f1cba79:vllm/config/vllm.py:955-959; vllm/distributed/kv_transfer/kv_connector/v1/simple_cpu_offload_connector.py"
+        }
+      ],
+      "blis": [
+        {
+          "name": "kv_offload.simple_cpu_offload, kv_offload.lazy_offload",
+          "knob": "--kv-offload-config",
+          "defined_at": "blis-vllm@v0.32.0-blis.1:compat/build/offload.go:46-48"
+        }
+      ]
+    },
+    {
+      "id": "kv-offload-backend",
+      "kind": "KV cache offload",
+      "answer": "not established",
+      "names": [
+        "--kv-offloading-backend",
+        "kv_offloading_backend",
+        "lmcache",
+        "LMCacheMPConnector"
+      ],
+      "serving": [
+        {
+          "name": "--kv-offloading-backend  (native | lmcache)",
+          "defined_at": "vllm@2f1cba79:vllm/engine/arg_utils.py:1282; vllm/config/cache.py:247-250"
+        }
+      ],
+      "blis": [
+        {
+          "name": "native maps to the entries above. lmcache: no BLIS name was found; not searched further.",
+          "knob": null,
+          "defined_at": null
+        }
+      ],
+      "caveats": [
+        "native = OffloadingConnector, which is covered above. lmcache stays not established."
+      ]
+    },
+    {
+      "id": "kv-event-delay",
+      "kind": "KV event delay",
+      "answer": "yes",
+      "names": [
+        "--kv-event-delay",
+        "kv-event-delay",
+        "kv event delay",
+        "KV-event delay",
+        "kv events delay"
+      ],
+      "serving": [
+        {
+          "name": "none. No vLLM or EPP setting sets this delay. It is how long KV events take from a vLLM step to the EPP index.",
+          "defined_at": null
+        }
+      ],
+      "blis": [
+        {
+          "name": "--kv-event-delay  (an environment input, not a deployment setting)",
+          "knob": "--kv-event-delay",
+          "defined_at": "inference-sim@be78af83:cmd/router.go:43,69; docs/guide/routing.md:99,162-163"
+        }
+      ],
+      "units": "BLIS: microseconds, integer, >= 0, default 0 (cmd/router.go:43; docs/reference/configuration.md:196).",
+      "conversion": "None from a setting. The value has to be measured on the real system. At llm-d-router v1.0.0 the EPP exports no event-lag metric, only a message count (llm-d-router@v1.0.0:pkg/kvcache/metrics/collector.go:145). So the delay to put in is not established from metrics today.",
+      "caveats": [
+        "A study that varies --kv-event-delay asks 'what if events were slower or faster', not 'what if we changed setting X'.",
+        "Settings that shape the delay are listed in kv-events-transport, and they do not map."
+      ]
+    },
+    {
+      "id": "kv-events-transport",
+      "kind": "KV event delay (related settings)",
+      "answer": "not established",
+      "names": [
+        "--kv-events-config",
+        "kv_events_config",
+        "kvEventsConfig",
+        "kvEventsConfig.concurrency",
+        "buffer_steps",
+        "hwm",
+        "max_queue_size"
+      ],
+      "serving": [
+        {
+          "name": "vLLM --kv-events-config (enable_kv_cache_events, publisher, endpoint, buffer_steps, hwm, max_queue_size, topic)",
+          "defined_at": "vllm@2f1cba79:vllm/engine/arg_utils.py:1661; vllm/config/kv_events.py:11-45"
+        },
+        {
+          "name": "EPP precise-prefix-cache-producer kvEventsConfig (topicFilter, concurrency, ...)",
+          "defined_at": "llm-d-router@v1.0.0:pkg/kvevents/pool.go:108,110"
+        }
+      ],
+      "blis": [
+        {
+          "name": "none. BLIS delivers events in order after --kv-event-delay, with no ZMQ subscriber (inference-sim@be78af83:docs/guide/routing.md:162-164).",
+          "knob": null,
+          "defined_at": null
+        }
+      ],
+      "caveats": [
+        "These set queue sizes and worker counts, not a delay. How they turn into delay is not known."
+      ]
+    },
+    {
+      "id": "speculative-indexing",
+      "kind": "Speculative indexing",
+      "answer": "yes",
+      "names": [
+        "speculativeIndexing",
+        "precise-prefix-cache-producer.speculativeIndexing",
+        "epp:precise-prefix-cache-producer.speculativeIndexing",
+        "speculative indexing"
+      ],
+      "serving": [
+        {
+          "name": "EPP plugin precise-prefix-cache-producer, parameter speculativeIndexing (bool)",
+          "defined_at": "llm-d-router@v1.0.0:pkg/epp/framework/plugins/requestcontrol/dataproducer/preciseprefixcache/producer.go:52,58-62"
+        }
+      ],
+      "blis": [
+        {
+          "name": "the same parameter, set in the scenario's EndpointPickerConfig",
+          "knob": "epp:precise-prefix-cache-producer.speculativeIndexing",
+          "defined_at": "inference-sim/llm-d-router@v1.0.0-blis.2:pkg/epp/framework/plugins/requestcontrol/dataproducer/preciseprefixcache/producer.go:62; hosted.go:120-126"
+        }
+      ],
+      "units": "true or false. Same name on both sides.",
+      "caveats": [
+        "The knob names the plugin type. An EPP config may run more than one producer of that type, under different names; a study must say which one it changes.",
+        "BLIS's own docs disagree. kv-cache.md:40-41 says the precise producer \"is refused\"; routing.md:159-166 says it runs, fed by simulated events. groundwork's blis.json (verified 2026-11-10) treats it as representable. Check with the binary before relying on it.",
+        "Some EPP plugins are refused by BLIS, so a config that uses them does not load as is: p2p-source-producer (inference-sim@be78af83:sim/llmd/support.go:103) and disaggregatedset-rollout-screener (inference-sim/llm-d-router@v1.0.0-blis.2:pkg/embed/support.go:133). A study then needs a reduced config, and must say what it removed.",
+        "The hosted producer refuses Redis and cost-aware index backends (hosted.go:67-68). inMemoryConfig is allowed."
+      ]
+    },
+    {
+      "id": "speculative-ttl",
+      "kind": "Speculative indexing",
+      "answer": "yes",
+      "names": [
+        "speculativeTTL",
+        "precise-prefix-cache-producer.speculativeTTL",
+        "epp:precise-prefix-cache-producer.speculativeTTL"
+      ],
+      "serving": [
+        {
+          "name": "precise-prefix-cache-producer parameter speculativeTTL (Go duration; default 2s)",
+          "defined_at": "llm-d-router@v1.0.0:pkg/epp/framework/plugins/requestcontrol/dataproducer/preciseprefixcache/producer.go:63-66; prerequest.go:43"
+        }
+      ],
+      "blis": [
+        {
+          "name": "the same parameter; it expires on simulated time",
+          "knob": "epp:precise-prefix-cache-producer.speculativeTTL",
+          "defined_at": "inference-sim/llm-d-router@v1.0.0-blis.2:pkg/epp/framework/plugins/requestcontrol/dataproducer/preciseprefixcache/producer.go:66; hosted.go:171-177; prerequest.go:43"
+        }
+      ],
+      "units": "Go duration string, for example 2s. Same on both sides.",
+      "caveats": [
+        "Only matters when speculativeIndexing is true. The plugin-instance and reduced-config caveats of speculative-indexing apply."
+      ]
+    }
+  ]
+}

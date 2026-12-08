@@ -1,0 +1,290 @@
+# 00-sanity.yaml — is the telemetry trustworthy today?
+# Some rules in 10/20/30 depend on one of these via `requires`. Whether the
+# pool's EPP can be named is not one of them: the shared traffic check
+# decides that, by reading each rule's questions (Phase 1 step 7).
+#
+# This file says what each rule asks and how it computes. How a pool judges
+# a rule (on, off or blind, its alert levels and where they came from) is in
+# the workspace's rules/fitted.yaml. What is normal for the pool (baselines)
+# is in baselines/<pool>/rule-pack.yaml. Neither is ever written here.
+
+- id: prom-reachable
+  title: "Prometheus answered a trivial query"
+  family: sanity
+  query: 'vector(1)'
+  unit: count
+  confidence: high
+  explain: "Prometheus responded. Value {value}."
+  tags: [telemetry-health]
+
+- id: epp-ready-endpoints
+  title: "EPP sees the expected endpoint count"
+  family: sanity
+  query: |
+    max(llm_d_epp_ready_endpoints{
+      $NAMESPACE_SELECTOR,
+      $EPP_SELECTOR
+    })
+  unit: count
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_ready_endpoints{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "llm_d_epp_ready_endpoints not scraped in 1d."
+  confidence: high
+  explain: >
+    EPP reports {value} ready endpoints. Baseline {baseline}
+    (the pool's prefill plus decode pods). Drift {drift_pct}%.
+    A drop here invalidates per-pod spread rules below.
+  tags: [telemetry-health]
+
+- id: prefill-pod-scrape-coverage
+  title: "Every prefill pod is reporting KV usage"
+  family: sanity
+  query: |
+    count(
+      vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"}
+    )
+  unit: count
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:kv_cache_usage_perc not scraped in 1d. NOTE: vllm:gpu_cache_usage_perc is the name before the V1 rename; do not query it."
+  confidence: high
+  explain: >
+    {value} of {baseline} prefill pods reporting KV usage.
+    A partial scrape makes the min-to-max spread rule meaningless,
+    because the idle pod may simply be the one that went missing.
+  tags: [telemetry-health, scoping]
+
+- id: decode-pod-scrape-coverage
+  title: "Every decode pod is reporting KV usage"
+  family: sanity
+  query: |
+    count(
+      vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="decode"}
+    )
+  unit: count
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:kv_cache_usage_perc not scraped in 1d."
+  confidence: high
+  explain: "{value} of {baseline} decode pods reporting KV usage."
+  tags: [telemetry-health, scoping]
+
+- id: mfu-metrics-structurally-dead
+  title: "MFU counters are scraped but frozen (--enable-mfu-metrics unset)"
+  family: sanity
+  query: |
+    max(increase(vllm:estimated_flops_per_gpu_total{$VLLM_SELECTOR}[7d]))
+  unit: count
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:estimated_flops_per_gpu_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:estimated_flops_per_gpu_total is no longer scraped at all."
+  confidence: high
+  explain: >
+    7d increase on vllm:estimated_flops_per_gpu_total is {value}.
+    Baseline {baseline} — the counter is scraped (one series per GPU) but
+    increases by EXACTLY zero while --enable-mfu-metrics is unset.
+    Any MFU / MBU / roofline query would then return a confident 0 on a
+    busy cluster. If this ever goes non-zero, the flag was enabled and
+    MFU rules can finally be written. Until then: do not compute MFU.
+    This rule intentionally reports warn forever. It is a standing reminder
+    that a whole analysis family is unavailable, not a cluster fault.
+  tags: [telemetry-health, absent-vs-zero, standing-known]
+
+- id: latency-predictor-absent
+  title: "Latency predictor is not enabled (SLO numerator must be substituted)"
+  family: sanity
+  query: |
+    count(llm_d_epp_request_slo_violation_total{
+      $NAMESPACE_SELECTOR,
+      $EPP_SELECTOR
+    })
+  unit: count
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_request_slo_violation_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: >
+        llm_d_epp_request_slo_violation_total is absent, as expected.
+        The latency predictor is not deployed. Also absent:
+        ..._request_predicted_ttft_seconds, ..._predicted_tpot_seconds,
+        ..._prediction_failures_total, ..._request_outcome_total.
+        Burn-rate alerting uses the bucket-fraction substitute on
+        vllm:e2e_request_latency_seconds (rule e2e-latency-under-10s-fraction).
+  confidence: high
+  explain_absent: >
+    Latency predictor metrics absent, as expected. SLO work uses the
+    bucket-fraction substitute. This is the documented steady state, not a
+    regression.
+  explain: >
+    Unexpected: {value} llm_d_epp_request_slo_violation_total series now exist.
+    The latency predictor may have been deployed. Revisit the SLO substitute
+    and the request-outcome fallback in 30-waste.yaml.
+  notes: >
+    Scoped to the pool's active EPP even where the metric is absent on every
+    EPP, so it satisfies lint L1 and stays correct if the predictor is later
+    deployed to only some EPPs. If it ever appears on a shadow EPP but not the
+    active one, this rule correctly
+    stays absent — a shadow-only predictor would give us no usable numerator.
+  tags: [telemetry-health, standing-known]
+
+- id: flow-control-stale-endpoints
+  title: "Flow control stale endpoints (telemetry scraping health)"
+  family: sanity
+  query: |
+    max(
+      llm_d_epp_flow_control_stale_endpoints{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }
+    )
+  unit: count
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_flow_control_stale_endpoints{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "flow_control_stale_endpoints absent — the flowControl feature gate may have been turned off, which also empties pool_saturation and the downgrade cross-check."
+  confidence: high
+  explain: >
+    Stale endpoints {value} (baseline {baseline}).
+    IMPORTANT: non-zero here means telemetry SCRAPING problems, NOT real
+    overload. EPP is working from stale endpoint metrics, so every routing
+    and saturation number today is suspect. Fix the scrape before reading
+    anything else in this note as a performance signal.
+  tags: [telemetry-health]
+
+- id: pool-saturation-present
+  title: "Pool saturation is available for the headroom cross-check"
+  family: sanity
+  # The level held for the busiest 1% of the window (1m steps), not an
+  # instant: CONVENTIONS.md section 6 ("sustained vs spike"). Same query the
+  # downgrade gate uses (DEFAULT_SATURATION_QUERY in scripts/run_rules.py).
+  query: |
+    quantile_over_time(0.99,
+      max(
+        llm_d_epp_flow_control_pool_saturation{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR,
+          stage="effective"
+        }
+      )[$LOOKBACK:1m]
+    )
+  unit: ratio
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_flow_control_pool_saturation{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "pool_saturation absent — severity downgrade cannot run, so headroom-vs-incident classification is unavailable today."
+  confidence: high
+  explain: >
+    Effective pool saturation {value}: the level it stayed at or above for
+    the busiest 1% of the {lookback} window (about 15 minutes per day), read
+    in 1-minute steps. A single spike does not move this number. Bands: LOW < 0.40 <= MEDIUM < 0.60 <= HIGH (warn) < 0.85 <=
+    CRITICAL (crit). Below 0.60 (LOW or MEDIUM) the headroom classification
+    on the imbalance rules is allowed; HIGH or above blocks it.
+  notes: >
+    Decode-stage saturation can read 0 on every EPP but the active one —
+    another shadow artifact. Do not add a decode-stage threshold without
+    scoping it to the active EPP.
+  tags: [telemetry-health, headroom]
+
+- id: precise-prefix-producer-confirmed
+  title: "Prefix producer is the precise type (required for gpu_miss_tokens)"
+  family: sanity
+  query: |
+    count(
+      count by(plugin_type) (
+        llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR,
+          plugin_type="precise-prefix-cache-producer"
+        }
+      )
+    )
+  unit: count
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "gpu_miss_tokens absent — reason attribution unavailable. This metric is PRECISE-PRODUCER ONLY."
+  confidence: high
+  explain: >
+    Found {value} precise-producer series for gpu_miss_tokens (baseline
+    {baseline}). This confirms reason attribution is valid.
+    TRAP: the plugin is NAMED approx-prefix-cache-producer but is DECLARED
+    type precise-prefix-cache-producer. Always match on plugin_type, never on
+    plugin_name.
+  tags: [telemetry-health, scoping]
+
+- id: kv-block-histograms-prefill-only
+  title: "kv_block_* histograms exist on prefill only (expected)"
+  family: sanity
+  query: |
+    count(vllm:kv_block_lifetime_seconds_count{$VLLM_SELECTOR})
+  unit: count
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:kv_block_lifetime_seconds_count{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "kv_block_lifetime_seconds absent — the --kv-cache-metrics flag may have been dropped from prefill."
+  confidence: medium
+  confidence_note: >
+    Sampled at 1% (--kv-cache-metrics-sample 0.01). Directional only.
+    Never alert on the histogram values themselves.
+  explain: >
+    {value} series (baseline {baseline}). These histograms are PREFILL-ONLY
+    by design: --kv-cache-metrics --kv-cache-metrics-sample 0.01 is set on the
+    prefill command line and not on decode. Their absence from decode is not a
+    bug. A count above the pool's prefill pod count means the flag was added
+    to decode; a count below it means it was removed from some prefill pods.
+  tags: [telemetry-health, standing-known]
+
+- id: dcgm-available
+  title: "DCGM GPU metrics are available (and currently unused)"
+  family: sanity
+  # DCGM's `namespace` label is the exporter's (nvidia-gpu-operator). The
+  # workload namespace is in `exported_namespace`. Unscoped, the count takes
+  # in other workloads' GPUs too; scoped, it is the pool's pods x their GPUs.
+  query: |
+    count(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR})
+  unit: count
+  guards:
+    - kind: presence
+      query: 'absent_over_time(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "DCGM_FI_DEV_GPU_UTIL absent for $NAMESPACE — the DCGM exporter stopped reporting, or exported_namespace changed."
+  confidence: high
+  explain: >
+    {value} DCGM_FI_DEV_GPU_UTIL series in $NAMESPACE (baseline
+    {baseline}: the pool's pods x their GPUs).
+    DCGM exports more than utilization (XID_ERRORS, ROW_REMAP_FAILURE,
+    PCIE_REPLAY_COUNTER, SM_CLOCK, POWER_USAGE, NVLINK_BANDWIDTH_TOTAL, ...),
+    and this pack reads only utilization. Free data; see the upgrade path.
+  tags: [telemetry-health, headroom]

@@ -1,0 +1,10 @@
+# Peer-Group Analyzer runtime dependencies.
+# Deliberately minimal: stdlib plus these two. No numpy, no scipy, no pandas.
+# The robust z-score is 15 lines of stdlib; pulling in numpy would also make it
+# one import away for someone to substitute numpy.std for the MAD, which is the
+# exact bug this package's masking test exists to catch.
+requests>=2.31
+PyYAML>=6.0
+
+# Test-only (not imported by the package code):
+#   pytest>=8.0

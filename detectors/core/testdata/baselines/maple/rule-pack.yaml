@@ -1,0 +1,114 @@
+# The test pool's baselines/<pool>/rule-pack.yaml, invented for tests: what
+# is normal for pool maple, per rule. No value here comes from a real
+# cluster (owner, 2026-12-04). Counts follow cluster-test.yaml (40 servers:
+# 24 prefill, 16 decode; 4 GPUs each, 160 in all).
+#
+# A rule with no entry has no baseline for this pool: shown as "-", never 0.
+# A rule whose fitting checks drift (baseline_drift_warn_pct) needs an entry
+# here: with no entry its drift is unknown. `baseline: null` says on purpose
+# that no baseline was recorded.
+#
+# In baseline_by_label, `$EPP_ACTIVE` stands for the EPPs the pool uses today
+# and `_other_declared_epps` for every other EPP cluster.yaml lists for the
+# pool. Their names come from cluster.yaml's roles, never from here.
+schema: baselines/1
+pool: maple
+rules:
+  prom-reachable:
+    baseline: 1
+    baseline_date: '2026-10-01'
+  epp-ready-endpoints:
+    baseline: 40
+    baseline_date: '2026-10-01'
+  prefill-pod-scrape-coverage:
+    baseline: 24
+    baseline_date: '2026-10-01'
+  decode-pod-scrape-coverage:
+    baseline: 16
+    baseline_date: '2026-10-01'
+  mfu-metrics-structurally-dead:
+    baseline: 0
+    baseline_date: '2026-10-01'
+  latency-predictor-absent:
+    baseline: 0
+    baseline_date: '2026-10-01'
+  flow-control-stale-endpoints:
+    baseline: 0
+    baseline_date: '2026-10-01'
+  precise-prefix-producer-confirmed:
+    baseline: 1
+    baseline_date: '2026-10-01'
+  kv-block-histograms-prefill-only:
+    baseline: 24
+    baseline_date: '2026-10-01'
+  dcgm-available:
+    baseline: 160
+    baseline_date: '2026-10-01'
+  prefix-gap-a-picking-loss:
+    baseline: 0.97
+    baseline_date: '2026-10-01'
+  prefix-reuse-availability:
+    baseline: 95.0
+    baseline_date: '2026-10-01'
+  prefix-cohort-consistency:
+    baseline: 1.0
+    baseline_date: '2026-10-01'
+  local-compute-share:
+    baseline: 2.0
+    baseline_date: '2026-10-01'
+  cached-by-source-tier-mix:
+    baseline_by_label:
+      device: 70.0
+      host: 20.0
+      p2p: 10.0
+      disk: 0.0
+      external_unspecified: 0.0
+    baseline_date: '2026-10-01'
+  vllm-prefix-cache-hit-rate:
+    baseline: 0.9
+    baseline_date: '2026-10-01'
+  affinity-load-override-share:
+    baseline: 1.0
+    baseline_date: '2026-10-01'
+  prefill-kv-imbalance:
+    # On per-pod 24h averages: the busiest prefill pod over the least busy.
+    baseline: 2.0
+    baseline_date: '2026-10-01'
+  prefill-kv-imbalance-absolute:
+    baseline: 0.05
+    baseline_date: '2026-10-01'
+  decode-kv-imbalance:
+    baseline: 1.4
+    baseline_date: '2026-10-01'
+  kv-utilization-cv:
+    # Above the warn level (0.5) on purpose: this rule warns on a normal day.
+    baseline: 0.6
+    baseline_date: '2026-10-01'
+  queue-size-cv:
+    baseline: 2.5
+    baseline_date: '2026-10-01'
+  running-requests-cv:
+    # No baseline recorded, though the fitting checks drift.
+    baseline: null
+  nixl-kv-expired-reqs:
+    baseline: 100
+    baseline_date: '2026-10-01'
+  nixl-notifications-after-expiry:
+    baseline: 1000
+    baseline_date: '2026-10-01'
+  nixl-failed-transfers:
+    baseline: 0
+    baseline_date: '2026-10-01'
+  request-error-rate-fallback:
+    baseline: 0.0
+    baseline_date: '2026-10-01'
+  e2e-latency-under-10s-fraction:
+    # No baseline recorded, though the fitting checks drift.
+    baseline: null
+  preemptions:
+    baseline: 0
+    baseline_date: '2026-10-01'
+  capacity-vs-deferred-waiting:
+    baseline: 0.0
+    baseline_date: '2026-10-01'
+  # pool-saturation-present: no baseline.

@@ -1,0 +1,95 @@
+"""One CLI: `ascender <command>`."""
+from __future__ import annotations
+
+import argparse
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    # groundwork's old unattended flag name stops every command, before
+    # anything else, whether or not the command reads the flag.
+    from ascender import unattended
+    unattended.refuse_old_name()
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "record":
+        from ascender.recorder import cli as recorder_cli
+        if not recorder_cli.resolve_workspace(args):
+            return 2
+    return int(args.func(args) or 0)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Every command's parser, built and run nothing. Tests use it to check
+    that the commands a skill or `ascender move-on` names really exist."""
+    parser = argparse.ArgumentParser(prog="ascender")
+    sub = parser.add_subparsers(dest="command", required=True)
+    # Phase 0a: the stand-alone recorder. Its subcommands are added by
+    # ascender.recorder.cli.add_parser.
+    from ascender.recorder import cli as recorder_cli
+    recorder_cli.add_parser(sub)
+    # Phase 1 step 6: run each detector once per pool.
+    from ascender import detect
+    detect.add_parser(sub)
+    # Phase 2: the snapshot-first daily run.
+    from ascender.snapshot import daily as snapshot_daily
+    snapshot_daily.add_parser(sub)
+    from ascender import objective
+    objective.add_parser(sub)
+    # Phase 3: the goal check, the tick, and cases.
+    from ascender import goals, tick
+    from ascender.cases import cli as cases_cli
+    goals.add_parser(sub)
+    # The workload shape alert, and the replay of it and the SLO check.
+    from ascender import shape
+    shape.add_parser(sub)
+    # The tier check: the router's flow control per pool (offline).
+    from ascender import flow_control_cli
+    flow_control_cli.add_parser(sub)
+    # The tier check: each priority tier at busy moments, and its replay.
+    from ascender import tiers
+    tiers.add_parser(sub)
+    tick.add_parser(sub)
+    cases_cli.add_parser(sub)
+    # Phase 5: change signals, and the owner's EPP rollout command.
+    from ascender.changes import cli as changes_cli
+    changes_cli.add_parser(sub)
+    # cluster.yaml changed only with the owner's go (owner, 2026-12-02).
+    from ascender import cluster_change
+    cluster_change.add_parser(sub)
+    # Later: the metrics report (read-only).
+    from ascender import report
+    report.add_parser(sub)
+    # Phase 8: rules (library, onboarding, baselines, replay, health).
+    from ascender.rules import cli as rules_cli
+    rules_cli.add_parser(sub)
+    # Phase 8: knowledge facts (check, draft, the owner's approval).
+    from ascender import knowledge
+    knowledge.add_parser(sub)
+    # The local case page (owner only).
+    from ascender.ui import server as ui_server
+    ui_server.add_parser(sub)
+    # The findings guide: each finding's path, and the run-cost record
+    # (findings guide design, owner 2026-11-25). Read-only.
+    from ascender import guide
+    guide.add_parser(sub)
+    # The standing rule: the steps Ascender may approve itself, turned on
+    # or off by the owner (findings guide design, owner 2026-11-25).
+    from ascender import standing_rule
+    standing_rule.add_parser(sub)
+    # The scheduled run's moving-on step after the tick, and the page's
+    # request queue (findings guide design, owner 2026-11-25).
+    from ascender import moving_on
+    moving_on.add_parser(sub)
+    # First-time setup, phases A to E: where it stands.
+    from ascender.bootstrap import cli as bootstrap_cli
+    bootstrap_cli.add_parser(sub)
+    # The skills linked from this clone into each agent's skills folder, on
+    # the owner's yes. Attended only.
+    from ascender import skill_links
+    skill_links.add_parser(sub)
+    return parser
+
+
+if __name__ == "__main__":
+    sys.exit(main())

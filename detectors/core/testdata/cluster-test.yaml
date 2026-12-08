@@ -1,0 +1,23 @@
+# The test cluster: one pool, invented for tests. No value here comes from a
+# real cluster (owner, 2026-12-04): the names, the shape, the EPPs, the GPU
+# and the model are made up.
+#
+# The shape: 24 prefill and 16 decode servers (40), three EPP pods (one per
+# EPP) and one proxy. One EPP routes (v7); two older ones are spare.
+# The pool's other facts are beside it, as in a workspace:
+# rules/fitted.yaml, baselines/maple/rule-pack.yaml, cost-models/maple.yaml.
+cluster_id: maple
+
+pools:
+  - id: maple
+    namespace: maple-serving
+    server_label: {name: llm_d_ai_guide, value: maple-production}
+    model: madeup-org/maple-lm-4
+    gpu_type: Madeup GPU M70 48GB          # as DCGM's modelName label would say it
+    expected_servers: 40
+    expected_pods: {prefill: 24, decode: 16, epp: 3, proxy: 1}
+
+epps:
+  - {name: maple-production-epp-v7, pool: maple, role: active, since: null}
+  - {name: maple-production-epp-v6, pool: maple, role: spare,  since: null}
+  - {name: maple-production-epp-v5, pool: maple, role: spare,  since: null}

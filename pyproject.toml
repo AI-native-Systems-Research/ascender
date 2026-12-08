@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ascender"
+version = "0.0.1"
+description = "A loop that watches llm-d pools, records evidence, and runs cases."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["requests>=2.31", "PyYAML>=6.0"]
+
+[project.optional-dependencies]
+# coverage 7.10+ for `patch = subprocess` (.coveragerc): it measures the
+# programs the tests start, too.
+test = ["pytest>=8.0", "coverage>=7.10"]
+
+[project.scripts]
+ascender = "ascender.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["ascender*", "detectors*"]
+
+# The detectors read their rules, settings, schemas and docs from their own
+# package folder, so an installed copy carries them too.
+[tool.setuptools.package-data]
+"detectors.rule_pack" = ["rules/*.yaml", "config/*.yaml", "*.md", "requirements.txt"]
+"detectors.peer_group" = ["config/*", "schemas/*.json", "*.md", "requirements.txt"]
+"detectors.headroom" = ["*.yaml", "*.sql", "*.md", "requirements.txt"]
+"detectors" = ["*.md"]
+"detectors.core" = ["*.md"]
+"ascender.ui" = ["static/*"]
+
+[tool.pytest.ini_options]
+# One run for everything: the runner and recorder tests, the shared core, and
+# the three tools (each tool's tests/ is a package under detectors/).
+testpaths = ["tests", "detectors"]
+addopts = "-p no:cacheprovider"
+# A warning is a failure, as the rule pack's own suite always had it.
+filterwarnings = ["error"]

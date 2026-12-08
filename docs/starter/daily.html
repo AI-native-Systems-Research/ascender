@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ascender · Daily use</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar"><div class="wrap">
+  <a class="brand" href="index.html">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14.5" y="1" width="3" height="30" rx="1.5" fill="#f59e0b"/><rect x="8" y="11" width="16" height="10" rx="3" fill="#0d9488"/><path d="M11 16h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+    Ascender
+  </a>
+  <nav class="nav">
+    <a href="index.html"><span class="num">1</span>What it does</a>
+    <a href="how-to-use.html"><span class="num">2</span>How to use it</a>
+    <a href="architecture.html"><span class="num">3</span>Architecture</a>
+    <a href="setup.html"><span class="num">4</span>First-time setup</a>
+    <a class="active" href="daily.html"><span class="num">5</span>Daily use</a>
+  </nav>
+</div></header>
+
+<section class="hero"><div class="wrap">
+  <span class="eyebrow">▲ Page 5 · Daily use</span>
+  <h1>It works while you're away.<br><span class="glow">You decide when you're back.</span></h1>
+  <p class="lead">The scheduled run flags things and moves each finding on as far as it can. Your part is short: see what waits on you, and answer it.</p>
+</div></section>
+
+<div class="page">
+  <aside class="toc">
+    <h4>On this page</h4>
+    <a href="#day">A day with Ascender</a>
+    <a href="#report">Reading the report</a>
+    <a href="#inbox">What waits on you</a>
+    <a href="#case">Moving a finding on</a>
+    <a href="#weekly">Each week</a>
+    <a href="#changes">When the cluster changes</a>
+    <a href="#trouble">When something goes wrong</a>
+    <a href="#cheat">Cheat sheet</a>
+  </aside>
+
+  <main class="content">
+
+    <section id="day">
+      <h2>A day with Ascender</h2>
+      <div class="day">
+        <div class="time">Overnight</div>
+        <div class="slot"><div class="card">
+          <span class="tag auto">scheduled · no one there</span>
+          <h3>The tick, then the moving-on run</h3>
+          <p>Your agent host starts a session with <code>ASCENDER_UNATTENDED=1</code>. It follows the tick skill: records every day due, checks each pool's goals, flags what looks off, attaches flags to findings in progress, runs the change check, groups new flags into findings, and writes questions to the inbox.</p>
+          <p>Then it moves every finding on as far as it can: it acts on answers you wrote, starts a run you already approved, checks out code, plans, and (under the standing rule) runs the study, small simulator runs, the answer and the verdict, and drafts the work item. It ends with the map's top part and your notify command, if you set one.</p>
+          <p>It never gives your go, files an issue, or records a choice for you.</p>
+        </div></div>
+
+        <div class="time">Morning</div>
+        <div class="slot"><div class="card">
+          <span class="tag you">you · a minute</span>
+          <h3>See what waits on you</h3>
+          <p>The report starts with "N decisions wait on you". The same is at the top of <code>views/&lt;day&gt;.md</code>, on the page, and in <code>ascender map --top</code>. If you set a notify command, it told you already. "No decision waits on you" means you can stop here.</p>
+        </div></div>
+
+        <div class="time">Then</div>
+        <div class="slot"><div class="card">
+          <span class="tag you">you · a few minutes</span>
+          <h3>Answer it</h3>
+          <p>Open the page (<code>ascender ui</code>): a go is one click, then Confirm. Or ask your agent: <em>"Walk me through my findings."</em> It explains each one, gives Ascender's recommendation, and records your answer.</p>
+        </div></div>
+
+        <div class="time">When you want</div>
+        <div class="slot"><div class="card">
+          <span class="tag agent">agent · optional</span>
+          <h3>Push a finding on now</h3>
+          <p>Press "Do this now" on the page: the next scheduled run does that step first. Or ask your agent to move the finding on now, in chat. It still stops at a go or a question.</p>
+        </div></div>
+      </div>
+    </section>
+
+    <section id="report">
+      <h2>Reading the report</h2>
+      <p class="sub">The agent passes some lines on word for word. Here is what each one asks of you.</p>
+      <table>
+        <tr><th style="width:240px">If you see…</th><th>It means</th><th>Do this</th></tr>
+        <tr><td><code>N decisions wait on you</code></td><td>A go waits for you: a costly run, a rung 3 hand-off, or filing an issue.</td><td>Open the page, or ask the guide to walk you through.</td></tr>
+        <tr><td><code>N questions wait on you</code></td><td>Something only you can answer.</td><td>The same. Each question says what happens after each answer.</td></tr>
+        <tr><td><code>by Ascender, under the standing rule</code></td><td>Ascender approved a step itself (a plan, an answer, a small run).</td><td>Nothing. <code>ascender approvals</code> lists each one, if you want to check.</td></tr>
+        <tr><td><code>To confirm …</code></td><td>Something needs your yes before it goes on.</td><td>Read it; answer on the page or in chat.</td></tr>
+        <tr><td><code>Question for the owner …</code></td><td>The loop isn't sure, and won't guess.</td><td>Answer the item it names.</td></tr>
+        <tr><td><code>TOKEN FOUND</code></td><td>A snapshot scan found something that looks like a secret.</td><td>Look now. Find where it came from.</td></tr>
+        <tr><td><code>problem …</code></td><td>A step could not finish.</td><td>Read the reason; the next run picks up where this stopped.</td></tr>
+        <tr><td>Login token looks expired</td><td>Prometheus or kubectl said 401 / 403.</td><td>Refresh your token or log in again. Metrics catch up later; config and logs for a day older than a day are lost.</td></tr>
+        <tr><td>Goal missed / not known</td><td>A pool missed a goal, or the data can't say.</td><td>"Not known" is not "fine". It often becomes a finding.</td></tr>
+        <tr><td><code>follow-up ID: …</code></td><td>A shipped change was checked against its predicted gain.</td><td>Held: done. Not held: a new finding. Can't tell: a question for you.</td></tr>
+      </table>
+    </section>
+
+    <section id="inbox">
+      <h2>What waits on you</h2>
+      <ol class="steps">
+        <li><h3>See what waits</h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>step 1</span></div><pre><span class="p">$ </span>.venv/bin/ascender map --top</pre></div>
+          <p>The decisions (gos) first, then the questions, then the findings in progress and done. The "Findings" page shows the same.</p></li>
+        <li><h3>See every go and launch</h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>step 2</span></div><pre><span class="p">$ </span>.venv/bin/ascender approvals</pre></div>
+          <p>Anything started while you were away is marked <code>WHILE UNATTENDED</code>; anything Ascender approved itself says it was under the standing rule. If you don't recognise one, stop and say so.</p></li>
+        <li><h3>Answer, wherever suits you</h3>
+          <ul>
+            <li><strong>On the page</strong> (<code>ascender ui</code>): a go is one click, then Confirm, with no code to type. A question is a short form. "Not worth it" ends a finding; "Change the plan" sends the plan back with your note. To undo what Ascender did by itself: "Reject the decision fact", "Reject the work item" (until it is filed), or "Reopen it" on a finding that ended.</li>
+            <li><strong>In chat</strong>: <em>"Walk me through my findings."</em> The <code>ascender-guide</code> skill takes each finding that needs you, top 3 first. A go needs your reply with the item's short code.</li>
+            <li><strong>In your editor</strong>: write <code>inbox/answers/&lt;item&gt;.yaml</code> as the item's "How to answer" part shows. A question takes <code>choice:</code>, <code>who:</code>, and any <code>value:</code> or <code>note:</code>. A go takes <code>item:</code>, <code>choice: go</code>, <code>code:</code> (the card's short code) and <code>who:</code>, and nothing else: a note in a go answer is refused. The agent never writes that file for you.</li>
+          </ul></li>
+        <li><h3>Let it act</h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>step 4</span></div><pre><span class="p">$ </span>.venv/bin/ascender inbox apply     <span class="c"># acts on each answer file once, says what it did</span></pre></div>
+          <p>Answers on the page and in chat are acted on at once. Answer files wait for <code>ascender inbox apply</code>, which the scheduled run also runs first.</p></li>
+      </ol>
+    </section>
+
+    <section id="case">
+      <h2>Moving a finding on</h2>
+      <p class="sub">You don't have to: the scheduled run does it. Here is what happens at each step, and when it stops for you. At each step Ascender reads only the approved facts for that finding.</p>
+      <table>
+        <tr><th style="width:150px">Step</th><th>Ascender</th><th>You</th></tr>
+        <tr><td>Seen, grouped</td><td>Groups flags with one cause, and writes down why.</td><td>Only if the grouping is unclear.</td></tr>
+        <tr><td>Code checked out</td><td>Checks out the code at the commit the pool runs.</td><td>Supply the commit, if it can't find it.</td></tr>
+        <tr><td>Test plan</td><td>Writes <code>plan.md</code>: method, rung, predicted gain, side effects, cost.</td><td>Under the standing rule: nothing. With it off: <span class="tag you">approve · edit · rework · deny</span></td></tr>
+        <tr><td>Test run</td><td>A plan with no simulator goes straight on. A simulator run under your cost limit starts by itself, under the standing rule.</td><td><span class="tag you">go</span> for a run over the limit (or with no estimate or no limit), and for rung 3</td></tr>
+        <tr><td>Answer</td><td>Writes <code>answer.json</code>; every claim cites a file.</td><td>If it says "can't tell": whether to try again. With the rule off: finalize or send back.</td></tr>
+        <tr><td>Verdict</td><td>Records the level, reason and conditions. Drafts the decision fact (approved under the standing rule).</td><td>—</td></tr>
+        <tr><td>Work item</td><td>Drafts <code>handoff.md</code> for operators, or <code>issue.md</code>. Files nothing.</td><td>Hand it to the operators, or <span class="tag you">File it</span></td></tr>
+        <tr><td>Follow-up</td><td>The tick checks about a week after a hand-off ships.</td><td>Judge it only if it can't tell.</td></tr>
+      </table>
+      <div class="note tip"><p>Before any issue is filed, ask to see the dry run: <code>ascender case file ID --dry-run</code>. If it says the text names your cluster, fix it first; the repo may be public.</p></div>
+
+      <h3>Fixing a finding yourself</h3>
+      <div class="grid c2">
+        <div class="card"><h3>Wrong grouping?</h3><p><code>ascender case merge</code> or <code>split</code>, or the same on the page. Every choice is an event in each finding it touches.</p></div>
+        <div class="card"><h3>Not worth it?</h3><p>Press "Not worth it" on the page, or <code>ascender case close ID --as nothing-to-do --reason R --who NAME --end-items</code>. Use <code>cant-tell</code> when data is missing.</p></div>
+        <div class="card"><h3>Your own question?</h3><p><code>ascender ask "Why is TTFT higher on alpha at night?" --pool alpha --who NAME</code> opens a finding.</p></div>
+        <div class="card"><h3>Finding paused as stale?</h3><p>A change touched it. Before its verdict, choose <code>close-resolved</code>, <code>re-baseline</code> or <code>keep-going</code>; from its verdict on (the answer is final), <code>keep-going</code>, <code>close-resolved</code> or <code>new-finding</code>. On the page or with <code>ascender case stale</code>.</p></div>
+      </div>
+    </section>
+
+    <section id="weekly">
+      <h2>Each week</h2>
+      <div class="grid c3">
+        <div class="card accent-top"><div class="icon i-agent">🧹</div><h3>Run the sweep</h3><p><em>"Run the Ascender sweep on pool alpha."</em> It reads quiet days and drafts facts or rules for what the rules miss.</p></div>
+        <div class="card accent-top"><div class="icon i-you">✅</div><h3>Review drafts</h3><p>A sweep rule whose replay is clean is approved under the standing rule. Sweep facts and rule promotions wait for you. An approved rule runs from the next tick.</p></div>
+        <div class="card accent-top"><div class="icon i-safe">📊</div><h3>Check the loop's health</h3><p><code>ascender rules health --pool alpha</code> for noisy or silent rules. <code>ascender report</code> for the nine loop metrics. <code>ascender map --costs</code> for what simulator runs really took.</p></div>
+      </div>
+    </section>
+
+    <section id="changes">
+      <h2>When the cluster changes</h2>
+      <p class="sub">The tick notices on its own and puts an item in your inbox. Here is what each one wants.</p>
+      <div class="grid c2">
+        <div class="card"><div class="icon i-rope">🔀</div><h3>A new EPP takes traffic</h3><p>An EPP rollout item. Confirm it with <code>ascender pool confirm-epp --pool alpha --epp &lt;new&gt; --since &lt;day&gt; --who you</code>. The old one becomes a spare unless you say retired.</p></div>
+        <div class="card"><div class="icon i-agent">🆕</div><h3>A new llm-d or vLLM image</h3><p>The tick says <code>code-diff review due</code>. Ask the agent to run it: it reads the code between the two commits against the pool's findings, and posts a review for you.</p></div>
+        <div class="card"><div class="icon i-safe">📉</div><h3>A metric came or went</h3><p>Discovery and rule fitting re-run as a draft in <code>rules/drafts/</code>. Nothing in use changes until you copy it into <code>rules/fitted.yaml</code>.</p></div>
+        <div class="card"><div class="icon i-you">🧭</div><h3>Traffic in a namespace with no pool</h3><p>An item asks if you want to watch it. Add the pool to <code>cluster.yaml</code> and onboard it (setup steps 11–14).</p></div>
+      </div>
+    </section>
+
+    <section id="trouble">
+      <h2>When something goes wrong</h2>
+      <table>
+        <tr><th style="width:260px">What you see</th><th>What to do</th></tr>
+        <tr><td>A detector exits 3 and names a credential or library</td><td>Run from a clean shell with <code>.venv</code>. Don't unset a credential just to get past it; use a shell that never had it.</td></tr>
+        <tr><td>"Can't tell which workspace"</td><td>Pass <code>--workspace PATH</code> or set <code>$ASCENDER_WORKSPACE</code>.</td></tr>
+        <tr><td>A day was missed</td><td>Just run the tick again. It catches up on every day due while Prometheus still holds it. Missed recordings are listed in <code>snapshots/missed.jsonl</code>.</td></tr>
+        <tr><td>A finding waits for a commit</td><td>The local clone lacks it, and Ascender could not fetch it from the clone's origin (it tries by itself). The item says why. Fix what it names (a wrong origin, say), or fetch the commit as the item shows, then answer it.</td></tr>
+        <tr><td>A command refuses with "unattended"</td><td>That command records your choice. Run it in an attended session.</td></tr>
+        <tr><td>Your notify command didn't run</td><td><code>ascender move-on notify --dry-run</code> says what would run, or why not. A decision is told only once, even when the command failed.</td></tr>
+        <tr><td>A simulator run asked you though it looked small</td><td>No cost limit is set, its plan has no estimate, or it is the finding's second run. <code>ascender standing-rule show</code> shows the rule and your limit.</td></tr>
+        <tr><td>You want to replay a saved day</td><td><code>ascender tick --snapshot YYYY-MM-DD</code>. No reads at all.</td></tr>
+      </table>
+    </section>
+
+    <section id="cheat">
+      <h2>Cheat sheet</h2>
+      <div class="grid c2">
+        <div class="term" style="margin:0"><div class="bar"><i></i><i></i><i></i><span>every day</span></div><pre><span class="c"># the loop (usually scheduled)</span>
+<span class="p">$ </span>ascender tick --confirm
+<span class="p">$ </span>ascender move-on
+<span class="c"># what waits on you</span>
+<span class="p">$ </span>ascender map --top
+<span class="p">$ </span>ascender map
+<span class="p">$ </span>ascender ui
+<span class="p">$ </span>ascender approvals
+<span class="c"># after you write an answer file</span>
+<span class="p">$ </span>ascender inbox apply</pre></div>
+        <div class="term" style="margin:0"><div class="bar"><i></i><i></i><i></i><span>now and then</span></div><pre><span class="p">$ </span>ascender map --case ID
+<span class="p">$ </span>ascender map --costs
+<span class="p">$ </span>ascender standing-rule show
+<span class="p">$ </span>ascender ask "…" --pool P --who NAME
+<span class="p">$ </span>ascender rules health --pool P
+<span class="p">$ </span>ascender rules drafts
+<span class="p">$ </span>ascender knowledge check
+<span class="p">$ </span>ascender report</pre></div>
+      </div>
+      <p style="margin-top:14px">All of these are <code>&lt;repo&gt;/.venv/bin/ascender</code>. Add <code>--help</code> to any of them.</p>
+    </section>
+
+    <div class="pager">
+      <a href="setup.html"><small>Back</small>← First-time setup</a>
+      <a class="next" href="index.html"><small>Start over</small>What it does ↺</a>
+    </div>
+  </main>
+</div>
+
+<footer class="site">Ascender starter docs · Examples use made-up names. Your real names live only in your private workspace.</footer>
+<script src="app.js"></script>
+</body>
+</html>

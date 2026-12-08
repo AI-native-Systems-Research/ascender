@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://llm-d.local/peer-group/findings.schema.json",
+  "title": "Peer-Group Analyzer findings.json",
+  "description": "Every number a consumer needs is already in here. A consumer that does arithmetic on this document is doing something the design forbids.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "run",
+    "cluster",
+    "coverage",
+    "saturation",
+    "groups",
+    "findings",
+    "watch_candidates",
+    "coverage_blocked_candidates",
+    "skipped_groups",
+    "trust",
+    "cross_checks",
+    "blind_spots",
+    "header"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+
+    "run": {
+      "type": "object",
+      "required": [
+        "run_id", "window_id", "window_seconds", "window_start", "window_end",
+        "query_ts", "status", "window_outcome", "windows_with_data",
+        "windows_gap", "package_version", "mode"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "run_id": { "type": ["integer", "null"] },
+        "window_id": { "type": "string", "pattern": "^W[0-9]+s?-[0-9]{8}(T[0-9]{2,4})?$" },
+        "window_seconds": { "type": "integer", "minimum": 1 },
+        "window_start": { "type": "string" },
+        "window_end": { "type": "string" },
+        "query_ts": { "type": "integer" },
+        "status": { "enum": ["ok", "partial", "failed"] },
+        "window_outcome": {
+          "enum": ["claimed", "duplicate", "forced", "failed"]
+        },
+        "windows_with_data": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "windows_gap": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "mode": {
+          "enum": ["WARMUP_W1", "WARMUP_W2", "WARMUP_PARTIAL", "STEADY"]
+        },
+        "window_length_changed": {
+          "type": ["object", "null"],
+          "properties": {
+            "from": { "type": "integer" },
+            "to": { "type": "integer" }
+          }
+        },
+        "prom_url": { "type": "string" },
+        "invoked_by": { "type": ["string", "null"] },
+        "started_at": { "type": "string" },
+        "finished_at": { "type": "string" },
+        "duration_seconds": { "type": "number", "minimum": 0 },
+        "package_version": { "type": "string" }
+      }
+    },
+
+    "cluster": { "type": "object" },
+
+    "coverage": {
+      "type": "object",
+      "required": ["lookback_windows", "windows", "coverage_text"],
+      "properties": {
+        "lookback_windows": { "type": "integer", "minimum": 1 },
+        "coverage_text": { "type": "string" },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["window_id", "status"],
+            "properties": {
+              "window_id": { "type": "string" },
+              "status": { "enum": ["data", "gap"] }
+            }
+          }
+        }
+      }
+    },
+
+    "saturation": { "type": "object" },
+
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["metric", "group_key", "group_n", "score_mode"],
+        "properties": {
+          "metric": { "type": "string" },
+          "group_key": { "type": "string" },
+          "group_n": { "type": "integer", "minimum": 0 },
+          "score_mode": {
+            "enum": ["robust_z", "mad_zero_absolute", "all_zeros", "no_data",
+                     "absolute_floor", "absolute_span", "not_scored"]
+          },
+          "median": { "type": ["number", "null"] },
+          "mad": { "type": ["number", "null"] },
+          "sigma_hat": { "type": ["number", "null"] },
+          "spread_ratio": { "type": ["number", "null"] }
+        }
+      }
+    },
+
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "watch_candidates": {
+      "type": "array", "items": { "$ref": "#/$defs/finding" }
+    },
+    "coverage_blocked_candidates": {
+      "type": "array", "items": { "$ref": "#/$defs/finding" }
+    },
+
+    "skipped_groups": { "type": "array" },
+    "peer_scoring": {
+      "description": "Whether the pool is big enough to peer-score (C7). A role with fewer than min_group_n servers gets no peer finding; `reasons` says so in plain words, so an empty result is never read as 'no outliers'.",
+      "type": "object",
+      "required": ["min_group_n", "possible", "too_small", "servers_without_role", "reasons"],
+      "properties": {
+        "possible": { "type": "boolean" },
+        "too_small": { "type": "array" },
+        "reasons": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "unclassified_pods": { "type": "array" },
+    "cross_checks": { "type": ["array", "object"] },
+    "blind_spots": { "type": "array", "items": { "type": "string" } },
+
+    "header": {
+      "description": "The shared output header (detectors/core/timing.py, schema detector-header/1): cluster, pool, the one moment asked about, run kind, versions, and this pool's traffic block. Ascender reads the traffic block, not the exit code.",
+      "type": "object",
+      "required": ["schema", "cluster_id", "pool_id", "moment", "data_day", "run_kind",
+                   "counts_for_history", "snapshot_id", "tool", "versions", "traffic"],
+      "properties": {
+        "schema": { "const": "detector-header/1" },
+        "cluster_id": { "type": "string" },
+        "pool_id": { "type": "string" },
+        "moment": { "type": "string" },
+        "data_day": { "type": "string" },
+        "run_kind": { "enum": ["live", "snapshot", "whatif"] },
+        "counts_for_history": { "type": "boolean" },
+        "snapshot_id": { "type": ["string", "null"] },
+        "tool": { "const": "peer_group" },
+        "versions": { "type": "object" },
+        "traffic": {
+          "description": "This pool's traffic block from the shared traffic check (detectors/core/traffic.py, schema traffic/1): which EPPs this run used, what changed, what to confirm, and why. epp_rules_stopped true means no EPP question was sent.",
+          "type": ["object", "null"],
+          "required": ["schema", "pool_id", "status", "epp_rules_stopped", "epps", "changes",
+                       "to_confirm", "reasons"],
+          "properties": {
+            "schema": { "const": "traffic/1" },
+            "status": { "enum": ["ok", "adapted", "mixed", "unknown", "setup_error"] },
+            "epp_rules_stopped": { "type": "boolean" },
+            "epps": { "type": "array", "items": { "type": "string" } },
+            "changes": { "type": "array", "items": { "type": "string" } },
+            "to_confirm": { "type": "array", "items": { "type": "string" } },
+            "reasons": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "trust": {
+      "type": "object",
+      "required": ["telemetry_suspect", "data_gaps", "stale_endpoints"],
+      "properties": {
+        "telemetry_suspect": { "type": "boolean" },
+        "stale_endpoints": { "type": ["number", "null"] },
+        "epp_scope_applied": {
+          "description": "The EPP selector every EPP question carried. null when the pool's EPP rules are stopped: no EPP question was sent.",
+          "type": ["string", "null"]
+        },
+        "epp_rules_stopped": { "type": "boolean" },
+        "replies_not_recorded": {
+          "description": "From a snapshot: questions with no saved reply. Each one is missing (never 0, never empty); the run is partial.",
+          "type": "array",
+          "items": { "type": "object", "required": ["label", "query", "reason"] }
+        },
+        "skipped_queries": {
+          "description": "Questions not sent in this run, with the reason (e.g. the EPP rules are stopped). Their inputs are missing, never zero.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["label", "variable", "reason"]
+          }
+        },
+        "shadow_epps_seen": { "type": "array" },
+        "pods_excluded_scrape": { "type": "array" },
+        "missing_series": { "type": "array" },
+        "data_gaps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["metric", "status", "impact"],
+            "properties": {
+              "metric": { "type": "string" },
+              "status": {
+                "description": "The absent-vs-zero decision. `zero_locked` means a confident-looking 0 that is really 'cannot measure'. `unknown` means the liveness probe itself returned nothing. `not_asked` means the question was not sent in this run (e.g. the pool's EPP rules are stopped). `reply_not_recorded` means a run from a snapshot found no saved reply for the question. `zero_at_moment` means every pod read 0 for a one-moment reading: it says nothing about the rest of the window. None may be reported as a healthy zero.",
+                "enum": ["absent", "zero_locked", "zero_at_moment", "live", "unknown", "not_asked", "reply_not_recorded"]
+              },
+              "impact": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  },
+
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": [
+        "fingerprint", "metric", "group_key", "group_n", "finding_type",
+        "verdict", "report_section", "score_mode", "score_modes",
+        "persistence", "flags", "rank_score", "confidence", "evidence"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "fingerprint": { "type": "string" },
+        "pod": { "type": ["string", "null"] },
+        "pods": { "type": "array", "items": { "type": "string" } },
+        "unaffected_pods": { "type": "array", "items": { "type": "string" } },
+        "metric": { "type": "string" },
+        "group_key": { "type": "string" },
+        "group_n": { "type": "integer", "minimum": 0 },
+        "finding_type": {
+          "enum": ["peer_outlier", "span_outlier", "absolute_floor_breach",
+                   "majority_affected", "group_anomaly"]
+        },
+        "verdict": {
+          "enum": ["HEADROOM", "WATCH", "INCIDENT", "DATA_SUSPECT",
+                   "RECORD_ONLY"]
+        },
+        "report_section": {
+          "enum": ["incidents", "headroom", "watch", "data_trust",
+                   "blind_spots"]
+        },
+        "score_mode": { "type": "string" },
+        "score_modes": {
+          "type": "array", "items": { "type": "string" }, "minItems": 1
+        },
+
+        "value": { "type": ["number", "null"] },
+        "group_median": { "type": ["number", "null"] },
+        "group_mad": { "type": ["number", "null"] },
+        "sigma_hat": { "type": ["number", "null"] },
+
+        "z_robust": {
+          "description": "null means NO z-score exists. Never infinity, never a stand-in zero.",
+          "type": ["number", "null"]
+        },
+        "z_threshold_fired": { "type": "boolean" },
+        "threshold_used": { "type": ["number", "null"] },
+        "spread_ratio": { "type": ["number", "null"] },
+        "absolute_span": { "type": ["number", "null"] },
+        "abs_deviation": { "type": ["number", "null"] },
+
+        "affected_fraction": { "type": ["number", "null"] },
+        "peer_comparison_valid": { "type": "boolean" },
+        "baseline": { "type": "string" },
+        "direction": { "type": "string" },
+
+        "persistence": {
+          "type": "object",
+          "required": ["verdict", "windows_outlying", "windows_with_data",
+                       "windows_gap", "coverage_text"],
+          "properties": {
+            "verdict": {
+              "enum": ["PERSISTENT", "NOT_PERSISTENT",
+                       "INSUFFICIENT_COVERAGE"]
+            },
+            "windows_outlying": { "type": "integer", "minimum": 0 },
+            "windows_with_data": { "type": "integer", "minimum": 0 },
+            "windows_gap": { "type": "integer", "minimum": 0 },
+            "coverage_text": { "type": "string" },
+            "first_seen_window": { "type": ["string", "null"] }
+          }
+        },
+
+        "flags": {
+          "type": "object",
+          "required": ["majority_affected", "scrape_gap_suspected",
+                       "sampled_metric", "small_group", "alertable"],
+          "properties": {
+            "majority_affected": { "type": "boolean" },
+            "scrape_gap_suspected": { "type": "boolean" },
+            "sampled_metric": { "type": "boolean" },
+            "small_group": { "type": "boolean" },
+            "alertable": { "type": "boolean" }
+          }
+        },
+
+        "classifier": { "type": "object" },
+        "modes": { "type": ["object", "null"] },
+        "rank_score": { "type": "number", "minimum": 0, "maximum": 100 },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "note": { "type": ["string", "null"] },
+
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["description", "observed"],
+            "properties": {
+              "description": { "type": "string" },
+              "observed": { "type": "string" },
+              "promql": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

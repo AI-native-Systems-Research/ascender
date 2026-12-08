@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://llm-d.local/peer-group/status.schema.json",
+  "title": "Peer-Group Analyzer status.json",
+  "description": "Advisory readiness check. ran_collection and wrote_rows are const false because status must never do the real work. `recommend` is written here and read by nobody in this package.",
+  "type": "object",
+  "required": [
+    "schema_version", "generated_at", "package_version", "advisory",
+    "advisory_note", "ran_collection", "wrote_rows", "recommend", "reason",
+    "window", "coverage", "warmup", "state", "prometheus"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": { "type": "integer", "minimum": 1 },
+    "generated_at": { "type": "string" },
+    "package_version": { "type": "string" },
+
+    "advisory": { "const": true },
+    "advisory_note": { "type": "string" },
+    "ran_collection": {
+      "description": "Always false. status does no collection, ever.",
+      "const": false
+    },
+    "wrote_rows": {
+      "description": "Always false. status opens the state file read-only.",
+      "const": false
+    },
+
+    "recommend": {
+      "description": "A hint for the caller. Nothing in this package reads it.",
+      "enum": ["run", "no_new_data", "blocked"]
+    },
+    "reason": { "type": "string" },
+    "error": { "type": ["string", "null"] },
+
+    "window": {
+      "type": "object",
+      "required": ["window_seconds", "current_window_id", "current_has_data"],
+      "properties": {
+        "window_seconds": { "type": "integer", "minimum": 1 },
+        "current_window_id": {
+          "type": "string", "pattern": "^W[0-9]+s?-[0-9]{8}(T[0-9]{2,4})?$"
+        },
+        "current_window_start": { "type": "string" },
+        "current_window_end": { "type": "string" },
+        "current_has_data": { "type": "boolean" },
+        "current_run_id": { "type": ["integer", "null"] }
+      }
+    },
+
+    "coverage": {
+      "type": "object",
+      "required": ["lookback_windows", "windows_with_data", "windows_gap",
+                   "coverage_text", "windows"],
+      "properties": {
+        "lookback_windows": { "type": "integer", "minimum": 1 },
+        "windows_with_data": { "type": "integer", "minimum": 0 },
+        "windows_gap": { "type": "integer", "minimum": 0 },
+        "coverage_text": { "type": "string" },
+        "windows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["window_id", "status"],
+            "properties": {
+              "window_id": { "type": "string" },
+              "status": { "enum": ["data", "gap"] }
+            }
+          }
+        }
+      }
+    },
+
+    "warmup": {
+      "type": "object",
+      "required": ["mode", "in_warmup"],
+      "properties": {
+        "mode": {
+          "enum": ["WARMUP_W1", "WARMUP_W2", "WARMUP_PARTIAL", "STEADY"]
+        },
+        "in_warmup": { "type": "boolean" }
+      }
+    },
+
+    "near_threshold": {
+      "type": "object",
+      "required": ["count", "entries"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "entries": { "type": "array" }
+      }
+    },
+
+    "state": {
+      "type": "object",
+      "required": ["db_path", "writable"],
+      "properties": {
+        "db_path": { "type": "string" },
+        "db_size_bytes": { "type": ["integer", "null"] },
+        "schema_version": { "type": ["integer", "string", "null"] },
+        "writable": { "type": "boolean" }
+      }
+    },
+
+    "prometheus": {
+      "type": "object",
+      "required": ["check", "reachable"],
+      "properties": {
+        "check": {
+          "description": "The single up{} probe. status issues at most one HTTP call and this is it.",
+          "type": "string"
+        },
+        "reachable": { "type": ["boolean", "null"] },
+        "latency_ms": { "type": ["number", "null"] },
+        "newest_sample_age_s": { "type": ["number", "null"] },
+        "error": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

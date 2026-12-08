@@ -1,0 +1,336 @@
+"""Detected cluster changes picked up by Ascender itself (ascender.cluster_pickup;
+owner, 2026-12-03: "I want all detected cluster changes picked up
+automatically -- i don't want to be prompted for it").
+
+Under the standing rule's `cluster-change` step, `ascender cluster pick-up`
+makes each edit it can tell (with a dated copy of the old file), marks the
+item handled and logs it under the rule, also unattended. What it can't
+tell stays open for the owner. A pool with no servers is retired only on
+the third stored day in a row. With the rule off, nothing changes. Every
+workspace here is a scratch folder: nothing under the owner's workspaces is
+read or written."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ascender import cluster_change as cc, cluster_pickup as cp, inbox, ledger, standing_rule
+from ascender import unattended
+from ascender.changes import rollout
+from detectors.core import scope
+
+WHO = "Avery"
+DAY = "2026-11-28"
+UNATTENDED = {unattended.NAMES[0]: "1"}
+
+CLUSTER = """\
+# Cluster facts. Private. The owner's comments stay.
+cluster_id: c1
+prometheus:
+  url: https://prom.example
+pools:
+  - id: main
+    namespace: main-serving
+    server_label: {name: llm_d_ai_guide, value: main-prod}
+    inference_pool: main-prod      # confirmed by the owner
+    expected_servers: 4
+
+  - id: other
+    namespace: other-serving
+    inference_pool: other-ip
+
+epps:
+  - {name: main-epp-v1, pool: main, role: spare, since: null}
+  - {name: main-epp-v2, pool: main, role: active, since: '2026-11-20'}
+  - {name: other-epp, pool: other, role: active, since: null}
+"""
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+    w = tmp_path / "ws"
+    w.mkdir()
+    (w / "cluster.yaml").write_text(CLUSTER)
+    return w
+
+
+def _rule_on(ws, **kw):
+    standing_rule.turn_on(ws, who=WHO, environ={}, **kw)
+
+
+def _events(ws, kind):
+    return [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == kind]
+
+
+def _summary(ws, day, *, epps=(), pools=None, servers=None):
+    p = ws / "snapshots" / day / "verdict" / "summary.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    checks = {"traffic": {"cluster": {"epps": list(epps)}, "pools": pools or {}}}
+    if servers is not None:
+        checks["servers"] = servers
+    p.write_text(json.dumps({"cluster_checks": checks}))
+
+
+def _item(ws, thing, *, day=DAY, kind="pool-change", choices=("declare", "not-watched", "say")):
+    key = ([thing["kind"], *thing["key"]] if kind == "pool-change" else list(thing["key"]))
+    path, _ = inbox.write_item(
+        ws, day=day, kind=kind, key=key, title=f"{thing['kind']} ({day})", body="(test)",
+        choices=[{"choice": c, "means": c} for c in choices], cluster_id="c1",
+        pool_id=thing.get("pool_id", "_cluster"), refs=[f"changes/{day}.json"],
+        created_by="ascender changes")
+    iid = path.stem
+    ch = ws / "changes" / f"{day}.json"
+    ch.parent.mkdir(exist_ok=True)
+    doc = json.loads(ch.read_text()) if ch.is_file() else {"inbox": [], "pools": {"new": []}}
+    doc["inbox"].append({"item_id": iid, "key": key})
+    doc["pools"]["new"].append(dict(thing))
+    ch.write_text(json.dumps(doc))
+    return iid
+
+
+def _pick(ws, environ=None, **kw):
+    import os
+    old = dict(os.environ)
+    try:
+        os.environ.update(environ or {})
+        return cp.pick_up(ws, out=lambda s: None, **kw)
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+
+
+def _state(ws, iid):
+    return inbox.status(ws, inbox.find_item(ws, iid))
+
+
+def _cluster(ws):
+    return scope.load_cluster(ws / "cluster.yaml")
+
+
+def _new_router(ip="main-prod-decode", ns="main-serving", epps=("main-epp-decode",)):
+    return {"kind": "possible-new-pool", "key": [ns, ip], "pool_id": "_cluster",
+            "namespace": ns, "inference_pool": ip, "epps": list(epps)}
+
+
+# --------------------------------------------------------------------------- #
+# The rule
+# --------------------------------------------------------------------------- #
+
+
+def test_with_the_rule_off_nothing_changes_and_the_items_wait(ws):
+    iid = _item(ws, _new_router())
+    doc = _pick(ws)
+    assert not doc["covered"] and doc["asked"] == [{"item": iid, "why": doc["asked"][0]["why"]}]
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and _state(ws, iid) == "open"
+
+
+def test_a_rule_turned_on_without_the_step_changes_nothing(ws):
+    _rule_on(ws, only=[standing_rule.PLAN])
+    iid = _item(ws, _new_router())
+    assert not _pick(ws)["covered"]
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and _state(ws, iid) == "open"
+
+
+# --------------------------------------------------------------------------- #
+# What it picks up
+# --------------------------------------------------------------------------- #
+
+
+def test_a_second_router_of_a_pool_is_added_to_it_unattended(ws):
+    """maple's case (2026-11-28): InferencePool <ip>-decode beside <ip>."""
+    _rule_on(ws)
+    iid = _item(ws, _new_router())
+    doc = _pick(ws, environ=UNATTENDED)
+    assert [d["item"] for d in doc["done"]] == [iid] and not doc["asked"]
+    c = _cluster(ws)
+    assert c.pool("main").inference_pools == ("main-prod", "main-prod-decode")
+    assert c.epp("main-epp-decode", "main-serving").role == "active"
+    assert "# Cluster facts. Private. The owner's comments stay." in \
+        (ws / "cluster.yaml").read_text()
+    [ev] = _events(ws, cc.CHANGED)
+    assert ev["source"] == standing_rule.SOURCE and ev["who"] == standing_rule.WHO
+    assert ev["detail"]["standing_rule"]["rule_by"] == WHO
+    assert (ws / ev["detail"]["backup"]).read_text() == CLUSTER
+    [pick] = _events(ws, cp.PICKED)
+    assert pick["detail"]["item"] == iid and pick["detail"]["do"] == cp.EDIT
+    assert _state(ws, iid) == "handled"
+    assert not [i for i in inbox.items(ws) if i["kind"] == cc.ITEM_KIND]   # no go card
+
+
+def test_an_inference_pool_in_a_new_namespace_is_a_new_pool(ws):
+    _rule_on(ws)
+    _item(ws, _new_router(ip="batch-ip", ns="batch-serving", epps=("batch-epp",)))
+    _pick(ws)
+    c = _cluster(ws)
+    assert c.pool("batch-ip").namespace == "batch-serving"
+    assert c.epp("batch-epp", "batch-serving").pool == "batch-ip"
+
+
+def test_a_router_that_could_be_two_pools_asks(ws):
+    two = CLUSTER.replace("""  - id: other
+    namespace: other-serving
+    inference_pool: other-ip""", """  - id: other
+    namespace: main-serving
+    server_label: {name: llm_d_ai_guide, value: other}
+    inference_pool: main-prod-p""")
+    (ws / "cluster.yaml").write_text(two)
+    _rule_on(ws)
+    iid = _item(ws, _new_router(ip="main-prod-d"))
+    doc = _pick(ws)
+    assert [a["item"] for a in doc["asked"]] == [iid] and "main, other" in doc["asked"][0]["why"]
+    assert (ws / "cluster.yaml").read_text() == two and _state(ws, iid) == "open"
+
+
+def test_an_epp_reporting_a_pools_ip_and_a_new_one_adds_the_new_one(ws):
+    """oakwood's case (2026-12-02): an EPP reports g1 (declared) and g2."""
+    _rule_on(ws)
+    display = "other-serving/other-ip|other-ip-g2"
+    _summary(ws, DAY, epps=[{"namespace": "other-serving", "name": "", "display": display,
+                             "inference_pools": ["other-ip", "other-ip-g2"], "pool": None}])
+    iid = _item(ws, {"kind": "unmapped-epp", "key": ["other-serving", display],
+                     "pool_id": "_cluster", "namespace": "other-serving", "epp": display},
+                choices=("fix", "not-watched", "say"))
+    _pick(ws)
+    assert _cluster(ws).pool("other").inference_pools == ("other-ip", "other-ip-g2")
+    assert _state(ws, iid) == "handled"
+
+
+def test_a_new_active_epp_is_confirmed_and_the_day_marked_mixed(ws):
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "active-epp-changed", "key": ["main", "main-epp-v3"],
+                     "pool_id": "main", "epp": "main-epp-v3"},
+                kind="epp-rollout", choices=("confirm-epp", "wait", "say"))
+    _pick(ws, environ=UNATTENDED)
+    c = _cluster(ws)
+    assert [e.name for e in c.active_epps("main")] == ["main-epp-v3"]
+    assert c.epp("main-epp-v2", "main-serving").role == "spare"
+    assert DAY in rollout.marked_mixed(ws)["main"]
+    [ev] = _events(ws, "epp-confirmed")
+    assert ev["source"] == standing_rule.SOURCE and ev["detail"]["standing_rule"]
+    assert _state(ws, iid) == "handled"
+
+
+def test_an_epp_already_active_changes_nothing_and_asks_nothing(ws):
+    """maple's prefill and decode routers, both active in cluster.yaml."""
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "active-epp-changed", "key": ["main", "main-epp-v2"],
+                     "pool_id": "main", "epp": "main-epp-v2"},
+                kind="epp-rollout", choices=("confirm-epp", "wait", "say"))
+    doc = _pick(ws)
+    assert doc["done"][0]["do"] == cp.NONE
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and _state(ws, iid) == "handled"
+
+
+def test_a_split_across_two_new_epps_asks(ws):
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "epps-split", "key": ["main", "a+b"], "pool_id": "main",
+                     "epps": ["a", "b"]},
+                kind="epp-rollout", choices=("confirm-epp", "wait", "say"))
+    assert [a["item"] for a in _pick(ws)["asked"]] == [iid]
+    assert _state(ws, iid) == "open"
+
+
+def test_servers_two_pools_claim_ask(ws):
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "server-in-two-pools", "key": ["main-serving", "x"],
+                     "pool_id": "_cluster", "namespace": "main-serving"},
+                choices=("fix", "wait", "say"))
+    assert [a["item"] for a in _pick(ws)["asked"]] == [iid]
+
+
+# --------------------------------------------------------------------------- #
+# A pool with no servers: 3 days in a row
+# --------------------------------------------------------------------------- #
+
+
+def _quiet_day(ws, day, *, loose=False):
+    _summary(ws, day, servers={"inputs": {"by_label": "ok"},
+                               "pools": {"other": {"servers_counted": 0,
+                                                   "namespace": "other-serving"},
+                                         "main": {"servers_counted": 4,
+                                                  "namespace": "main-serving"}},
+                               "unassigned": ([{"namespace": "other-serving", "pod": "p1",
+                                                "message": "m", "servers": 1}]
+                                              if loose else [])})
+
+
+def test_a_pool_with_no_servers_is_retired_on_the_third_day(ws):
+    _rule_on(ws)
+    _quiet_day(ws, "2026-11-26")
+    iid = _item(ws, {"kind": "pool-no-servers", "key": ["other"], "pool_id": "other",
+                     "namespace": "other-serving"}, day="2026-11-26",
+                choices=("retire", "fix", "wait", "say"))
+    doc = _pick(ws)
+    assert doc["done"][0]["do"] == cp.WAIT and _state(ws, iid) == "handled"
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    _quiet_day(ws, "2026-11-27")
+    _pick(ws)
+    assert "other" in _cluster(ws).pool_ids()
+    _quiet_day(ws, "2026-11-28")
+    doc = _pick(ws, environ=UNATTENDED)
+    assert doc["done"][0]["ref"] == "quiet-other-2026-11-28"
+    assert "other" not in _cluster(ws).pool_ids()
+    assert "# - id: other" in (ws / "cluster.yaml").read_text().replace("#   ", "# ")
+    assert not _pick(ws)["done"]                                    # safe twice
+
+
+def test_a_quiet_pool_whose_namespace_has_loose_servers_is_not_retired(ws):
+    _rule_on(ws)
+    for d in ("2026-11-26", "2026-11-27", "2026-11-28"):
+        _quiet_day(ws, d, loose=True)
+    iid = _item(ws, {"kind": "pool-no-servers", "key": ["other"], "pool_id": "other",
+                     "namespace": "other-serving"}, choices=("retire", "fix", "wait", "say"))
+    doc = _pick(ws)
+    assert [a["item"] for a in doc["asked"]] == [iid] and "label" in doc["asked"][0]["why"]
+    assert "other" in _cluster(ws).pool_ids()
+
+
+# --------------------------------------------------------------------------- #
+# Safe twice, dry run, the page
+# --------------------------------------------------------------------------- #
+
+
+def test_safe_twice_and_a_dry_run_writes_nothing(ws):
+    _rule_on(ws)
+    iid = _item(ws, _new_router())
+    before = sorted(p.name for p in ws.rglob("*"))
+    doc = _pick(ws, dry_run=True)
+    assert doc["done"] and sorted(p.name for p in ws.rglob("*")) == before
+    assert _state(ws, iid) == "open"
+    _pick(ws)
+    text = (ws / "cluster.yaml").read_text()
+    assert not _pick(ws)["done"] and (ws / "cluster.yaml").read_text() == text
+    assert len(_events(ws, cc.CHANGED)) == 1
+
+
+def test_an_undone_change_is_not_made_again(ws):
+    """The owner puts the old file back by hand: the item is handled, so
+    the same change is not picked up again."""
+    _rule_on(ws)
+    _item(ws, _new_router())
+    _pick(ws)
+    (ws / "cluster.yaml").write_text(CLUSTER)
+    _pick(ws)
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+
+
+def test_the_page_and_the_session_name_the_same_command():
+    from ascender import moving_on
+    from ascender.ui import pages
+    assert pages.PICKUP_BY == cp.BY
+    assert moving_on.COMMANDS["pickup"] == "ascender cluster pick-up"
+    assert standing_rule.SESSION_STEPS["pickup"] == standing_rule.CLUSTER_CHANGE
+
+
+def test_the_inbox_page_says_what_ascender_handled_by_itself(ws):
+    from ascender.ui import data, pages
+    _rule_on(ws)
+    _item(ws, _new_router())
+    _pick(ws)
+    ctx = pages.Ctx(workspace=str(ws), cluster_id="c1", token="t", fingerprint="f",
+                    loaded_at="10:00:00")
+    page = pages.inbox_page(ctx, data.inbox_view(ws), today=ledger.now_text()[:10])
+    assert "Ascender handled 1 cluster change by itself this week" in page

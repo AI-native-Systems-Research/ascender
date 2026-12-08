@@ -1,0 +1,217 @@
+"""Draft a pool's cost model: what can be worked out, and what the owner supplies. Offline.
+
+    ascender rules cost-draft --pool P [--day D]
+
+Headroom prices a pool with its own cost-models/<pool>.yaml (Phase 1 step 8);
+nothing is borrowed from another pool. For a new pool this writes a DRAFT
+with every key headroom reads (detectors/headroom: `ctx.const(...)`), in
+the same layout as an existing cost model:
+
+- a value worked out from the stored snapshots, with where it came from
+  (`tier: measured`, `provenance` naming the file and question);
+- `null`, with an `OWNER:` note saying exactly what to supply, for every
+  value no stored data gives: the GPU price, the prefill throughput, the
+  per-opportunity judgment constants, the pinned config values kubectl
+  cannot read. Never a guessed number.
+
+`output.default_mode` is `tokens_only` while the price is not supplied, so
+the pool's headroom never shows a dollar figure built on a missing price.
+
+Written to rules/drafts/onboard-<pool>-<day>/cost-model.yaml (temp +
+rename; the same inputs give the same bytes). Nothing in use is written:
+the owner fills the OWNER values and copies it to cost-models/<pool>.yaml.
+"""
+from __future__ import annotations
+
+import gzip
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Mapping, Optional
+
+import yaml
+
+from ascender.rules import discover
+from detectors.core import files, scope, traffic
+
+SCHEMA = "cost-draft/1"
+DRAFTS = Path("rules") / "drafts"
+
+
+class CostDraftError(RuntimeError):
+    pass
+
+
+def _owner(what: str) -> dict[str, Any]:
+    return {"value": None, "OWNER": what}
+
+
+def _rows(reply: Any) -> Optional[list]:
+    rows, _why = traffic.read_rows(reply)
+    return rows
+
+
+def _gpu_facts(snap: Path, ns: str) -> dict[str, Any]:
+    """From the day's raw DCGM data, when stored: the GPU model and GPUs per pod."""
+    folder = snap / "series" / "DCGM_FI_DEV_GPU_UTIL"
+    models: set[str] = set()
+    per_pod: dict[str, set[str]] = defaultdict(set)
+    for f in sorted(folder.glob("*.json.gz")) if folder.is_dir() else []:
+        doc = json.loads(gzip.decompress(f.read_bytes()))
+        body = doc.get("body", doc)
+        for r in ((body or {}).get("data") or {}).get("result") or []:
+            lab = r.get("metric") or {}
+            if lab.get("exported_namespace") != ns:
+                continue
+            if lab.get("modelName"):
+                models.add(lab["modelName"])
+            if lab.get("exported_pod"):
+                per_pod[lab["exported_pod"]].add(str(lab.get("gpu") or lab.get("UUID") or ""))
+    counts = sorted({len(v) for v in per_pod.values()})
+    return {"models": sorted(models), "gpus_per_pod": counts, "pods": len(per_pod)}
+
+
+def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
+          cluster: Optional[scope.Cluster] = None) -> dict[str, Any]:
+    """Write the draft and return {"path", "inferred": [...], "owner": [...]}."""
+    ws = Path(workspace).resolve()
+    cluster = cluster or scope.load_cluster(ws / "cluster.yaml")
+    if pool_id not in cluster.pool_ids():
+        raise CostDraftError(f"pool {pool_id!r} is not in cluster.yaml")
+    pool = cluster.pool(pool_id)
+    days = discover.stored_days(ws, upto=day, need="replies/replies.jsonl")
+    if not days:
+        raise CostDraftError("no stored snapshot with saved replies")
+    day = day or days[-1]
+    snap = ws / "snapshots" / day
+    ns = pool.namespace
+    inferred: list[str] = []
+    owner: list[str] = []
+    src = f"snapshots/{day}/replies/replies.jsonl"
+
+    # requests per second: the shared traffic question, the pool's namespace
+    req = None
+    rows = _rows(discover._reply(snap, traffic.TRAFFIC_QUERY))
+    if rows is not None:
+        vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns]
+        if vals and all(v is not None for v in vals):
+            req = round(sum(vals) / 86400.0, 3)
+    # servers and EPP pods
+    servers = None
+    rows = _rows(discover._reply(snap, traffic.SERVERS_BY_LABEL_QUERY))
+    if rows is not None:
+        vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns and v is not None]
+        servers = int(sum(vals)) if vals else None
+    epp_pods = None
+    rows = _rows(discover._reply(snap, traffic.EPP_POOL_FALLBACK_QUERY))
+    if rows is not None:
+        pods = {lab.get("pod") for lab, _v in rows
+                if (lab.get("namespace") or "") == ns and lab.get("pod")
+                and (not pool.inference_pools or lab.get("name") in pool.inference_pools)}
+        epp_pods = len(pods) if pods else None
+    gpu = _gpu_facts(snap, ns) if ns in discover.pool_days(ws, ns, upto=day) else None
+
+    fleet: dict[str, Any] = {}
+    if gpu and len(gpu["models"]) == 1:
+        fleet["gpu_model"] = gpu["models"][0]
+        inferred.append(f"fleet.gpu_model {gpu['models'][0]!r}: DCGM modelName in "
+                        f"snapshots/{day}/series")
+    elif pool.gpu_type:
+        fleet["gpu_model"] = pool.gpu_type
+        inferred.append(f"fleet.gpu_model {pool.gpu_type!r}: cluster.yaml gpu_type")
+    else:
+        fleet["gpu_model"] = None
+        owner.append("fleet.gpu_model: the GPU type (DCGM's modelName); recorded raw data "
+                     "shows it once the pool's DCGM series are stored, or put gpu_type in "
+                     "cluster.yaml")
+    if gpu and len(gpu["gpus_per_pod"]) == 1 and gpu["gpus_per_pod"][0]:
+        fleet["gpus_per_pod"] = gpu["gpus_per_pod"][0]
+        inferred.append(f"fleet.gpus_per_pod {gpu['gpus_per_pod'][0]}: DCGM series per pod")
+    else:
+        fleet["gpus_per_pod"] = None
+        owner.append("fleet.gpus_per_pod: GPUs per server pod (the raw DCGM data shows it "
+                     "once stored; headroom also re-measures it each run)")
+    fleet["servers"] = servers
+    fleet["epp_pods"] = epp_pods
+    if servers is not None:
+        inferred.append(f"fleet.servers {servers}: vllm_servers.by_pool_label in {src}")
+    if epp_pods is not None:
+        inferred.append(f"fleet.epp_pods {epp_pods}: epp_pool.ready_endpoints in {src}")
+    for role, n in (pool.expected_pods or {}).items():
+        fleet[f"{role}_pods"] = n
+    if not pool.expected_pods:
+        owner.append("fleet roles: prefill/decode pod counts, or say it is one aggregated "
+                     "role (cluster.yaml expected_pods)")
+    fleet.update(provenance=f"Worked out by `ascender rules cost-draft` from {src}.",
+                 verified_on=day, tier="measured")
+
+    tr: dict[str, Any] = {"requests_per_second": req,
+                          "generated_tokens_per_second": None, "ttft_p50_seconds": None,
+                          "ttft_p99_seconds": None, "tpot_p50_ms": None,
+                          "provenance": f"requests_per_second: traffic_check.request_total "
+                                        f"in {src}, over 86,400 s. The rest: from raw data "
+                                        "once stored (rate context only).",
+                          "verified_on": day, "tier": "measured"}
+    if req is not None:
+        inferred.append(f"traffic.requests_per_second {req}: traffic_check.request_total")
+
+    owner += [
+        "cost.usd_per_gpu_hour: the price of one GPU-hour of this pool's GPU type. Until "
+        "then the pool is tokens_only",
+        "throughput.prefill_tokens_per_gpu_second: prefill tokens per GPU-second for this "
+        "model and GPU (a literature figure or a benchmark; not measurable without "
+        "inference requests)",
+        "throughput.decode_tokens_per_gpu_second: worked out from generated tokens over "
+        "decode GPUs once raw data is stored; confirm it",
+        "prefix_placement.filtered_inflation_haircut, prefill_kv_imbalance.*_gate_*, "
+        "request_waste.wasted_prefill_fraction, nixl_expiry.reprefills_per_expiry: "
+        "judgment constants; confirm each for this pool",
+        "pinned_config.values (engine_ttl, enable_mfu_metrics, kv_cache_metrics_sample, "
+        "latency_predictor_enabled): kubectl cannot read them (Forbidden); give each, with "
+        "the date",
+    ]
+    doc = {
+        "schema_version": 1,
+        "cluster": ns,
+        "fleet": fleet,
+        "traffic": tr,
+        "throughput": {"prefill_tokens_per_gpu_second": None, "weakest_link": True,
+                       "tier": "speculative",
+                       "OWNER": "prefill tokens per GPU-second for this model and GPU",
+                       "decode_tokens_per_gpu_second": None,
+                       "decode_OWNER": "generated tok/s over decode GPUs, from raw data"},
+        "cost": {"usd_per_gpu_hour": None, "weakest_link": True, "tier": "speculative",
+                 "OWNER": "this pool's GPU-hour price"},
+        "prefix_placement": {"filtered_inflation_haircut": None,
+                             "OWNER": "judgment constant; confirm for this pool"},
+        "prefill_kv_imbalance": {"saturation_gate_max_util": None,
+                                 "pool_saturation_gate_max": None,
+                                 "OWNER": "gates; confirm for this pool"},
+        "request_waste": {"wasted_prefill_fraction": None,
+                          "OWNER": "judgment constant; confirm for this pool"},
+        "nixl_expiry": {"reprefills_per_expiry": None,
+                        "OWNER": "judgment constant; confirm for this pool"},
+        "pinned_config": {"stale_after_days": None, "values": {
+            k: _owner("kubectl cannot read it; give the value and the date")
+            for k in ("engine_ttl", "enable_mfu_metrics", "kv_cache_metrics_sample",
+                      "latency_predictor_enabled")}},
+        "windows": {"window_hours": None, "epoch_utc": "1970-01-01T00:00:00Z",
+                    "lookback_hours": None, "guard_window_days": None,
+                    "absent_window_hours": None,
+                    "OWNER": "the headroom tool's windows; give the same as the other pools "
+                             "unless this pool needs others"},
+        "output": {"default_mode": "tokens_only",
+                   "why": "no price is supplied yet, so no dollar figure"},
+    }
+    owner.append("windows.*: the observation windows (a tool setting; usually the same as "
+                 "the other pools)")
+    text = (f"# DRAFT cost model for pool {pool_id} (namespace {ns}), from {src}.\n"
+            "# Not in use. Fill every null (each says OWNER: what to give), then copy this\n"
+            f"# file to cost-models/{pool_id}.yaml. Values here were worked out from stored\n"
+            "# data; nothing was borrowed from another pool and no number was guessed.\n"
+            + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+    folder = ws / DRAFTS / f"onboard-{pool_id}-{day}"
+    path = folder / "cost-model.yaml"
+    files.atomic_write_text(path, text)
+    return {"schema": SCHEMA, "pool_id": pool_id, "day": day, "path": str(path),
+            "inferred": inferred, "owner": owner}

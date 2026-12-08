@@ -1,0 +1,597 @@
+# Ascender reference
+
+How each part of Ascender works, in detail. Paths are from the root of
+the checkout.
+
+New here? Read [getting-started.md](getting-started.md) first, and see
+[architecture.md](architecture.md) for how the parts fit together.
+
+## What you do
+
+1. **The daily tick flags things.** Once a day it reads each pool (read
+   only) and flags what looks off: a rule that warns, an odd server,
+   wasted capacity, a missed goal.
+2. **Ascender groups the flags into findings** (one suspected cause each)
+   and **moves each finding on by itself**. The scheduled run
+   (`ascender move-on`) checks out the code, plans a test, runs it, writes
+   the answer, gives the verdict and drafts the work item.
+3. **You show up only for a go or a question.** A go is your yes to
+   something costly, such as a long simulator run. A question is one only
+   you can answer, such as a fact Ascender can't find.
+4. **Each finding ends** as a drafted work item (a hand-off for operators,
+   or an issue for llm-d) or as "nothing to do".
+
+Where you see it:
+
+- **`ascender map`** in a terminal.
+- **The page** (`ascender ui`) in your browser.
+- **Chat**: ask your agent to follow the `ascender-guide` skill and say
+  "walk me through my findings" or "what's waiting on me".
+
+All three show the same map, built by one command.
+
+### Words
+
+| Word | What it means |
+| --- | --- |
+| flag | one thing the daily tick saw that is worth a look |
+| finding | one suspected cause, built from one or more flags |
+| in progress | a finding Ascender is still working on; it may need nothing from you |
+| done | a finding that ended, and how: a work item, "nothing to do", "can't tell" |
+| waiting on you | an inbox item that needs your answer or your go |
+
+The files and the JSON keep their old names, so nothing that reads them
+breaks: a finding lives in `cases/<id>/case.json` and has a `case_id`,
+flags are in `signals/`. The commands keep their names too:
+`ascender cases`, `ascender case show ID`, `--case ID`.
+
+## The map (`ascender map`)
+
+`ascender map` reads the files and writes nothing. Its top part says what
+waits on you now:
+
+```
+Now (latest data: 2026-11-25):
+  1 decision waits on you: run a test for "Slow first replies on chat-a".
+  4 findings in progress: 1 waits on you, 1 running a test (since 10:02),
+    2 moving on by themselves.
+  2 findings have an answer: 1 work item ready, 1 nothing to do.
+  Latest flags: 5 were repeats of findings already done, 2 only for
+  watching. Nothing new there.
+```
+
+Then each finding, with its path to an answer: seen, grouped, code
+checked out, test plan, test run, answer, verdict, work item. Each step
+says who did it, and what waits on you, if anything. Findings that need
+you come first (a go, then a question), then the rest, then the done ones,
+newest first.
+
+- `ascender map --top`: the top part only.
+- `ascender map --case ID`: one finding, with the full card of any go it
+  waits on.
+- `ascender map --json`: the same, as data (the skill and the page use it).
+- `ascender map --costs`: the cost record (see "The cost limit").
+
+## The page (`ascender ui`)
+
+A small web page on your own machine.
+
+```
+$ ascender ui
+Ascender UI for workspace ~/ascender-workspaces/<cluster>
+Open: http://127.0.0.1:53817/?t=...
+Ctrl-C to stop.
+```
+
+- **"Findings"** (`/`): one line on what waits on you, then a "Waiting on
+  you" table, one row per finding, each ask a link to where you answer it.
+  Below it, every finding, in progress and done, with filters, 25 rows a
+  page. Each finding has its own page with its full map and its buttons
+  at the top. The inbox is at `/inbox`.
+- **"Goals and rules"** (`/rules`): each pool's goals, with their error
+  budget, then a card each for the SLO check, the traffic shape alert
+  and the tier check: that they run, what the newest day they checked
+  found (for the tier check: each tier held up, flagged or not judged,
+  and each flag in words), and a link to any finding their flags are on.
+  The detail stays in `ascender goals --day D`, `ascender shape check
+  --day D` and `ascender tiers check --day D`.
+- **A go is one click, then Confirm.** No code to type: only you can open
+  the page (your machine, its secret link). The go is used once and
+  recorded with `source: ui`. Before you confirm, the page shows the go's
+  card: the finding, what it's worth, the plan, the cost, and what
+  Ascender recommends (from its notes, when it wrote one).
+- **"Not worth it"** ends the finding as "nothing to do", with your
+  reason. It is not offered while a test runs.
+- **"Change the plan"** takes a note. Ascender redrafts the plan on the
+  next scheduled run.
+- **"Do this now"** queues the finding's next step for the next scheduled
+  run (in `guide/requests/`). It grants nothing: it only puts that finding
+  first.
+- A question has a short form: pick a choice, say who, add a value or a
+  note if it asks for one.
+- You can still close, reopen, merge or split a finding, or ask a new
+  question. Each choice shows the command that does the same, then waits
+  for Confirm, and its events say `source: ui`.
+
+How it runs:
+
+- It finds the workspace the same way every other command does
+  (`--workspace`, then `$ASCENDER_WORKSPACE`, then the one folder under
+  `~/ascender-workspaces`). `--port N` picks the port; `--no-open` does
+  not open the browser.
+- Every page reads the files again, and reloads by itself when a file
+  changes (not while you are typing in a form).
+- It listens on 127.0.0.1 only. Each start makes a new secret token, shown
+  once in the link; a request without it is refused. It refuses to start
+  in an unattended session, and the host block list names it. The page
+  never writes in `inbox/answers/`.
+
+## In chat: the `ascender-guide` skill
+
+Start the skill (in Claude Code, type `/ascender-guide`; in Codex,
+`$ascender-guide`; in any agent, ask it to follow
+`~/git/ascender/skills/ascender-guide/SKILL.md`) and say "walk me through
+my findings" or "what's waiting on me". The agent:
+
+1. opens with "N decisions wait on you" and the map's top part;
+2. takes each finding that needs you, top 3 first: it explains what was
+   found and what it means, gives Ascender's recommendation and why, and
+   records your answer;
+3. if you ask, does a finding's next steps now, instead of waiting for
+   the scheduled run;
+4. ends with what changed and what still waits.
+
+**In chat, a go still needs the item's short code** in your reply. The
+agent writes text too, so the code is what proves the "yes" came from
+you. The agent passes your exact words with `--quote` and your name with
+`--who`. It never makes up either:
+
+```
+ascender inbox answer ITEM --choice go --who NAME --quote "go 0123456789ab"
+```
+
+The `ascender-inbox` and `ascender-case` skills are the steps the guide
+follows. You can still use them by themselves.
+
+## Telling you
+
+Nothing here depends on an operating system. When a decision waits on
+you, you see it in:
+
+- the first lines of the tick's output;
+- the top of the daily view (`views/<day>.md`);
+- the map's top part (`ascender map --top`);
+- the start of your next agent session: the `ascender-guide` and
+  `ascender-case` skills open with "N decisions wait on you".
+
+You can also have Ascender run **a command of your choice**. In
+`cluster.yaml`:
+
+```yaml
+guide:
+  notify_command: ["notify-send", "Ascender"]
+```
+
+The scheduled run ends with `ascender move-on notify`. When a decision
+starts waiting, it runs your command once, with one short line as its last
+argument: "2 decisions wait on you: <titles>". The line holds finding
+titles only, never numbers from the cluster.
+
+- It is a list of words (the program, then its arguments), run with no
+  shell, no input, in the workspace folder, and stopped after 30 seconds.
+- A shell, `kubectl`, the GitHub CLI or `ascender` itself is refused as
+  the program, and so is a program that runs another one from its
+  arguments (such as `env` or `nohup`), or a later part naming a shell,
+  `kubectl` or the GitHub CLI.
+- Each run is recorded in `guide/notified.jsonl`, so the same decision is
+  never told twice, even when the command failed.
+- Nothing runs when `notify_command` is not set. Ascender ships none.
+  Nothing leaves your machine unless your command sends it.
+- `ascender move-on notify --dry-run` says what would run, and runs
+  nothing.
+
+## The standing rule
+
+With the standing rule on, Ascender approves these steps by itself, so a
+finding does not stop for you at each one:
+
+- its own test plan (a plan launches nothing);
+- the draft answer, so it becomes the final answer;
+- a read-only telemetry capture for a study;
+- a simulator run under the cost limit;
+- the decision fact drafted at each verdict (it only restates the
+  verdict);
+- a rule drafted by the sweep, once its replay ran on every stored day
+  with none left out.
+
+It is off by default. With it off, every go is exactly as before: each
+plan, draft answer and launch waits for you.
+
+Turn it on once, yourself, in a session with you there (it is refused in
+an unattended session):
+
+```
+ascender standing-rule on --who NAME
+ascender standing-rule off --who NAME
+ascender standing-rule show
+```
+
+`on` writes an event with your name and the date. Every approval under
+the rule is recorded with source `standing-rule` and names that event;
+`ascender approvals` lists them beside your own gos. Each is used once.
+`ascender standing-rule show` says whether it is on, since when, the list
+and your cost limit.
+
+## The cost limit
+
+A simulator run (Nous, BLIS) under the limit starts with no go. The limit
+is yours, in `cluster.yaml`:
+
+```yaml
+guide:
+  free_run_limit: {hours: 1, dollars: 5}
+```
+
+- There is no default. With no limit set, every simulator run asks you.
+- The check uses the plan's own cost estimate. A plan with no estimate
+  asks. A run over either part asks.
+- A second run for the same finding asks: the plan's estimate is for one
+  run.
+- One simulator run at a time still holds.
+
+Every finished simulator run adds one line to `guide/run-costs.jsonl`: the
+finding, the kind of run, the plan's estimate, and what it really took.
+`ascender map --costs` shows them: how many runs, the typical time and
+cost, and how far estimates were off. With a limit to try, it also says
+what that limit would have let through:
+
+```
+ascender map --costs --limit-hours H --limit-dollars D
+```
+
+It never sets a limit. Only you do, in `cluster.yaml`: by hand, or with your
+go through `ascender cluster change`.
+
+## What still needs you
+
+Whatever the standing rule says, these still wait for you:
+
+- a simulator run over the cost limit, with no estimate, or with no limit
+  set (and any launch that is not a simulator run);
+- a sim2real hand-off (rung 3): it needs your test cluster and your
+  people, and someone present;
+- filing an issue on GitHub ("File it"): it is public and can't be taken
+  back, so it needs your go and someone present;
+- a fact the sweep drafts, or one drafted by hand (the facts with no
+  finding wait as one card; each is approved or rejected on its own);
+- promoting a rule to the shared library;
+- a change to `cluster.yaml` that Ascender can't tell how to make, or one
+  drafted by hand (owner, 2026-12-02: "the agent should be able to change
+  cluster.yaml with my permission"). The changes the daily check detects
+  (a new pool or router, a new active EPP, a pool with no servers 3 days
+  in a row) are put in by `ascender cluster pick-up` while the standing
+  rule's `cluster-change` step is on (owner, 2026-12-03), with a dated copy
+  of the old file; they never wait on you. One it can't tell (servers two
+  pools claim, say) stays in the inbox: your `declare`, `retire` or `fix`
+  there, on the page or in chat, makes the edit at once. An agent drafts
+  any other change with `ascender cluster change draft`: a proposed file
+  beside yours, a plain diff, what it widens (a new namespace means new
+  daily reads, A6) and a go card with a short code; it changes only with
+  your go on that card. You may still edit the file by hand; the next run
+  reads it. A pool with several routers (prefill and decode, each with its
+  own InferencePool) lists them all: `inference_pool: [a, b]`;
+- a result that says "can't tell": Ascender asks you what would answer it,
+  and whether to try again;
+- a fact only you know, such as the commit a pool runs when Ascender
+  can't find it;
+- a grouping Ascender can't decide;
+- a finding paused by a change: you choose whether to close it, start
+  again from the newest data, or go on. Ascender re-checks it on the newest
+  data and writes its best guess in its notes, but the choice is still
+  yours: no step of the rule makes it yet;
+- with the standing rule off, every step the rule would cover, and the
+  hand-score of each answer. With the rule off, a step a scheduled session
+  may not do (a study, a draft answer, a verdict) needs a session with you:
+  the map says so ("needs a session with you").
+
+You can undo what Ascender did by itself, from the map (the page's
+buttons, or the command each one names in chat): reject a decision fact
+it approved under the rule, reject a work item it drafted (until it is
+filed), or reopen a finding that ended. Sending back an answer Ascender
+made final is not built: a final answer is never overwritten, so reopen
+the finding instead. A sweep rule it approved can't be taken back from the
+map yet either.
+
+Ascender never changes the cluster.
+
+## The detectors
+
+The three detectors are Python packages that share `detectors/core`:
+
+- `detectors.rule_pack`: a fixed set of read-only Prometheus rules.
+- `detectors.peer_group`: each vLLM server against its peers.
+- `detectors.headroom`: wasted capacity, in tokens, GPU-hours and dollars.
+
+`ascender detect` runs each of them once per pool. To run one by hand, from
+the root of the checkout: `.venv/bin/python -m detectors.<tool> <command> ...`.
+
+## Starting a detector from an agent's shell
+
+An agent starts a detector the same way a person does: from a plain shell,
+at the root of the checkout, with the clone's own Python,
+`.venv/bin/python`. It already has what the tools need, so there is
+nothing to install. Each detector's skill (`skills/llm-d-*/SKILL.md`)
+runs the same command.
+
+```
+cd <checkout root>
+export PROM_URL=https://<your Prometheus or Thanos querier>
+export PROM_TOKEN_FILE=<path to a read-only token file>
+.venv/bin/python -m detectors.rule_pack run --cluster <workspace>/cluster.yaml --pool <pool id>
+```
+
+Don't use another Python, such as the system `python3`. If it has the
+`kubernetes` package, the detectors refuse to start.
+
+The same goes for `detectors.peer_group` and `detectors.headroom`. To run
+from a recorded day with no network and no token, add
+`--from-snapshot <workspace>/snapshots/<day>`.
+
+- No wrapper, no `PYTHONPATH` and no install of this repo are needed. Start
+  from the checkout root, so Python finds this checkout's `detectors/`.
+  A tool started by file path refuses and says to use `python -m`.
+- The settings an agent host keeps for itself (model API keys and base
+  URLs, session settings) do not stop a detector (decision A4).
+- A detector still refuses (exit 3) when the shell holds a write-capable
+  cluster credential (`KUBE_TOKEN`, `KUBECONFIG_WRITE`, `OC_TOKEN_ADMIN`,
+  even empty), a setting that points at a model endpoint (such as
+  `MODEL_ENDPOINT` or `INFERENCE_URL`), or a Kubernetes client library.
+  The message names what it found. Never unset a credential to get past it.
+  The snapshot recorder (`ascender record`, the daily snapshot) and the
+  investigation's capture tool refuse on the same names, even empty (not
+  the library check).
+
+`tests/test_agent_shell.py` starts each detector this way, from
+`bash --norc -c`, in a shell that holds an agent host's settings.
+
+## Snapshots and the daily run
+
+`ascender snapshot` is the daily run. Without `--confirm` it only prints
+what it would do. With it, in order:
+
+1. It records every day due (the same Prometheus requests as
+   `ascender record daily`, no more).
+2. For the newest finished day, when it is less than a day old, it reads
+   the cluster's config, a few capped log tails and the image versions with
+   `kubectl`: only `get` and `logs`, only on a fixed list of resource
+   types, only in declared pools' namespaces, never Secrets. That needs a
+   `kubernetes: {context, server}` block in `cluster.yaml`; without one,
+   kubectl is never run.
+3. It runs every detector from each new day's saved replies into the real
+   state, oldest first. That run is the verdict of record. Its outputs and
+   the state after it are kept in the snapshot.
+4. It writes `snapshot.json` (every part, every file's fingerprint, a token
+   scan) and `not_collected.json` (every missing part, and why).
+
+**Summed exports.** The EPP's per-request histograms (time to first
+token, request time, time per output token, prompt, answer and cached
+tokens) carry `fairness_id`, one value per caller, which makes them about
+8 times the rest of the recording. They are saved summed over that one
+label (`sum without (fairness_id)`), every other label kept, pod included,
+so counter resets stay clean and no caller's ID is stored. vLLM's queue
+time per request (`vllm:request_queue_time_seconds`) rides along, asked
+as it is (it has no per-caller label). From the day
+`summed_from` in `recording.yaml` names, the daily run asks them and a day
+is complete only with them; days before it stay as they were.
+`ascender record backfill-summed --from D --to D` adds them to those days
+(`--counts-only` first, so the preview is exact; then `--confirm`). The
+list is in `ascender/recorder/summed.py`.
+
+**Flow-control exports.** Where an EPP has flow control on, the daily run
+also asks the flow-control metrics (queue time and size summed over
+`fairness_id`; request outcomes, detector saturation and capacity use as
+they are), from the day `flow_control_from` in `recording.yaml` names.
+Each day's `flow-control.json` says which namespaces were asked, and why.
+`ascender record backfill-summed --group flow-control --from D --to D`
+adds them to earlier days, with the same preview, `--counts-only` and
+`--confirm` steps; above 20,000 series on a day it stops to ask you.
+
+**What a day left out.** A day's question list is built once, from
+`cluster.yaml` as it was that day. When `cluster.yaml` was wrong then (a
+namespace counted as holding several pools, so a pool's GPU questions
+could not be scoped), the day is complete without that data, and the
+daily run never asks it again. `ascender record left-out --pool P --from D
+[--to D]` builds the pool's list twice, with today's `cluster.yaml` and
+with the day's own, and shows what the day left out and why (offline; it
+sends nothing). With `--confirm --who <owner>` it fetches only that: new
+reads on past days, so the owner's go (A6), refused unattended and never
+under the standing rule. Nothing the day holds changes; the added replies
+go in `snapshots/<day>/left-out/` (not `replies/`, so the day's verdict
+reruns as it was), the raw series beside the day's others, and
+`left-out/record.json` and an event say who, when, with which
+`cluster.yaml`, and what. `ascender snapshot check --day D` still passes on the day
+and still catches a real change. Those days are not judged again (the
+owner's choice, 2026-12-02): their verdicts of record stay as they were.
+See `ascender/recorder/leftout.py`.
+
+**Reading a day by window.** `ascender/windows.py` turns a stored day's
+series into numbers per group (such as `priority`) and per window (such as
+each hour from 00:00 UTC): a counter's increase, a histogram's buckets,
+the share of requests over a threshold, and a quantile. It is offline and
+holds no targets. A window it cannot read is "not known", with why (no
+series, no points, or a gap), never zero. The goal check reads its
+series through it.
+
+Running it twice does nothing new. Other commands, all offline:
+`ascender snapshot wrap` (describe the Phase 0 days as snapshots),
+`ascender snapshot seed list` (and `seed capture`, `show`, `verify` and `use`;
+seeds, below),
+`ascender snapshot check --day D` (fingerprints, and a rerun of the verdict
+on a scratch copy), `ascender snapshot labels --day D`, and
+`ascender objective questions|draft|check` (each pool's goals).
+
+**Seeds: where a pool's memory starts.** The detectors remember past
+windows per pool (`tool-state/<pool>/`). A seed is that memory as of the
+end of one day, frozen and named: `tool-state/_seeds/<pool>/<seed-id>/`,
+read only, with a `seed.json` record (how it was made, a digest of each
+tool's copy, and five checks: same pool, ends at the through day, same
+definitions, good data, unchanged). `ascender snapshot seed capture --pool P
+--kind chain|rebuild|import|empty` makes one: a copy of a day's
+`state-after/`, a replay of the saved days through today's detectors
+(offline, in a scratch folder), a copy of a folder in Ascender's layout, or
+a record of an empty start. It prints the plan and writes only with
+`--confirm`; a failed check writes nothing. `seed verify SEED` runs the
+checks again. `seed use --pool P SEED --confirm` starts a pool that has no
+state yet from a seed; it never replaces a pool's state. A pool with no
+state and no seed starts empty at its first verdict, and that empty seed is
+written down too. `tool-state/_cluster/seed.json` keeps each pool's start
+(`pools`), and `ascender snapshot check --day D` reruns a pool's first day
+from its seed. See `ascender/snapshot/seeds.py`.
+
+The kubectl code lives in `ascender/collect/`, outside `detectors/`: the
+detectors never start a program.
+
+## The tick: flags, findings and the inbox
+
+`ascender tick` is one turn of the loop, and the only clock: a scheduled
+agent session runs it through `skills/ascender-tick/SKILL.md`. Its first
+lines say what waits on you. Without `--confirm` it only prints what it
+would do. With it: the daily snapshot (above), then for each new day,
+offline:
+
+1. **The goal check** (`verdict/goals.json` in the snapshot): each goal in
+   `objective.yaml` is met, missed, or not known (with why), from the
+   snapshot's raw data and the detectors' outputs. `ascender goals --day D`
+   runs it alone. Each goal is also judged **per window and against an
+   error budget** (its `slo` block, `ascender/slo.py`): "p95 under 5 s"
+   means at most 5% of requests over 5 s, in each hour from 00:00 UTC
+   and over a rolling 7 days. A goal on EPP metrics is judged per tier
+   (the `priority` label). An hour with too few requests is not known,
+   never met. Settings per goal, or per pool under `slo:`: `window`,
+   `budget_days`, `min_requests`, and `tiers` (a target per tier). A goal
+   may also name an EPP histogram, such as
+   `llm_d_epp_request_ttft_seconds{streaming="true"} p95` (judge time to
+   first token on streaming requests only: for the others it is the whole
+   request time). When two EPPs see the same requests (prefill and decode
+   split), the numbers come from the one with the user's side
+   (`ascender/epp_twins.py`); `goals.json` lists the swap.
+   **The shape check** (`verdict/shape.json`, `ascender/shape.py`) then
+   compares each pool's traffic with the median of the 7 days before:
+   request rate (mean, busiest hour), prompt and answer size per tier, the
+   tier, model and API-type mix, and the cached share of prompt tokens. A
+   number fires when it is outside its band 2 days in a row; a tier or
+   model newly over 1% of requests fires too. Bands are yours to set, in
+   `shape.yaml` (see `ascender/shape.py`); a number with no band fires
+   nothing. `ascender shape check --day D` runs it alone.
+   `ascender shape replay [--from D --to D] [--bands F] [--out F]` shows
+   what both checks would have fired on every stored day, and how far each
+   number moved from its normal, so you can choose bands. It writes
+   nothing.
+   **The tier check** (`verdict/tiers.json`, `ascender/tiers.py`) then asks,
+   per pool, whether each priority tier was served as its priority says
+   when the pool was busy. It reads the flow-control saturation per 30 s
+   step, cuts it into levels at each tier's holdback ceiling (read from the
+   EPP's stored config: `ascender flow-control show --day D`), and compares
+   each tier's p95 at each level with its own calm level. A higher tier
+   that slowed more than the tier below it is "squeezed"; one over its own
+   target at a busy level is "unprotected"; each says whose traffic rose.
+   Settings in `tiers.yaml`; targets only from `objective.yaml` (a goal may
+   say `side: prefill` to judge the prefill EPP's time on a split pool).
+   `ascender tiers check --day D` runs it alone; `ascender tiers replay
+   [--from D --to D] [--settings F] [--objective F] [--out DIR]` shows what
+   it would have said on every stored day, and writes nothing.
+2. **Flags** (`signals/<day>.json`): every rule that warns, every odd
+   server the peer group finds, every headroom entry and every missed goal,
+   each with a fingerprint that names no pod, so one cause stays one flag.
+   The SLO check adds a flag per goal and tier with a missed hour, and per
+   goal and tier over its budget; the shape check, one per number that
+   fires; the tier check, one per tier squeezed or unprotected. These are
+   only for watching (they open no finding) until you turn them on:
+   `turned_on: [slo, shape, tiers]` in `rules/watch-only.yaml`.
+3. **Sorting.** A flag that belongs to a finding in progress is attached
+   to it. One that belongs to a finding done as "nothing to do" or "can't
+   tell" is a repeat; nothing reopens. The rest wait for grouping
+   (`signals/pending.json`).
+4. **The inbox** (`inbox/<item>.md`): a traffic stop, a merge offer, a
+   question the loop is not sure of. An item about a finding names it in
+   its first line. You answer on the page (`ascender ui`), in chat (the
+   `ascender-guide` skill, which follows the `ascender-inbox` skill and runs
+   `ascender inbox answer`), or in `inbox/answers/<item>.yaml` from your
+   own editor. No code and no agent writes in that folder.
+5. **The daily view** (`views/<day>.md`): what waits on you at the top,
+   then each pool side by side, grouped by namespace, with the traffic
+   split between pools as context only.
+
+The agent then groups the waiting flags into findings, as the grouping
+playbook says (`references/grouping.md`): `ascender group draft`, edit,
+`ascender group apply --file F`. `ascender cases` lists the findings in
+progress, most important goal first (`--all` adds the done ones);
+`ascender ask "QUESTION" --who NAME` opens one from your own question.
+
+Your choices on a finding are `ascender case merge|split|close|reopen` and
+`ascender ask`. Each names who, is an event in every finding it touches,
+and refuses when `ASCENDER_UNATTENDED` is set, as it is in a scheduled
+session. The host's own guards are in `references/host-setup.md`.
+
+## The scheduled run
+
+After the tick and the grouping, the same scheduled session runs the
+moving-on step (step 4 of `skills/ascender-tick/SKILL.md`):
+
+1. `ascender inbox apply` acts on the answers you wrote, and
+   `ascender approvals --start-approved` starts a run you already
+   approved.
+2. `ascender move-on` lists each finding in progress, with its next step
+   and whether this session may do it. The session does it, lists again,
+   and goes on until the finding reaches a go, a question, a running test
+   or its end. Steps you queued with "Do this now" come first.
+3. `ascender move-on notes ID` writes Ascender's notes on each finding
+   ("what it means", and what Ascender recommends at a go).
+4. It ends with `ascender move-on requests --close` (word for word as the
+   list gives it), `ascender map --top` and `ascender move-on notify`.
+
+It never gives your go and never launches without one (yours, or the
+standing rule's under the cost limit). It runs one simulator run at a
+time, files nothing on GitHub, and changes nothing in the cluster. With
+the standing rule off, a scheduled session still drafts plans, hand-offs
+and work items and acts on your answers; the study, a simulator run, the
+answer and the verdict then wait for a session with you there.
+
+## Tests
+
+One run, from the root of the checkout, runs every test: the runner and
+the recorder, the shared core, and the three detectors.
+
+```
+python -m pytest -q
+```
+
+## Where the design and the plan are
+
+The starter pages, for a first read, are in `docs/starter/` (open
+`index.html`).
+
+The overall design (`AscenderDesign.md`) and the implementation plan
+(`AscenderImplementationPlan.md`) name the real cluster, so they are not in
+this repo. They live in the cluster's private workspace, in its `docs/`
+folder.
+
+The workspace is the folder that holds `cluster.yaml`. Ascender finds it
+through configuration: `--workspace PATH`, else `$ASCENDER_WORKSPACE`, else
+the one folder under `~/ascender-workspaces` that holds a `cluster.yaml`.
+
+## Names
+
+No file in this repo names a real cluster. The test data uses made-up
+names. The link to the real names is the workspace's `name-map.yaml`;
+`scripts/swap_names.py` swaps names either way and checks that a swap
+changes nothing else.
+
+No real value goes into the repo either: not the cluster's shape, its
+measurements or the dates of its checks, and not a digest of any of them.
+So that check is local. `scripts/check_no_real_values.py` reads the real
+values from the workspace and searches the files given, or every tracked
+file; it prints only the file, the line and the kind of value. Install it
+once per clone as git's pre-push hook:
+
+    .venv/bin/python scripts/check_no_real_values.py --install-hook

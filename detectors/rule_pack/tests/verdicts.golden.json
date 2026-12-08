@@ -1,0 +1,2496 @@
+{
+  "header": {
+    "schema": "detector-header/1",
+    "cluster_id": "maple",
+    "pool_id": "maple",
+    "moment": "2026-11-12T23:59:59Z",
+    "data_day": "2026-11-12",
+    "run_kind": "live",
+    "counts_for_history": true,
+    "snapshot_id": null,
+    "tool": "rule_pack",
+    "versions": {
+      "core": "1.0.0",
+      "tool": "1.0.0"
+    },
+    "traffic": {
+      "schema": "traffic/1",
+      "pool_id": "maple",
+      "namespace": "maple-serving",
+      "status": "ok",
+      "epp_rules_stopped": false,
+      "epps": [
+        "maple-production-epp-v7"
+      ],
+      "expected_epps": [
+        "maple-production-epp-v7"
+      ],
+      "expected_from": "cluster.yaml",
+      "declared_active": [
+        "maple-production-epp-v7"
+      ],
+      "min_share": 0.9,
+      "pool_traffic": 1728000.0,
+      "pool_share_of_cluster": 0.9971148297749567,
+      "previous_pool_share_of_cluster": null,
+      "top_epp": "maple-production-epp-v7",
+      "top_share": 1.0,
+      "shares": {
+        "maple-production-epp-v5": 0.0,
+        "maple-production-epp-v6": 0.0,
+        "maple-production-epp-v7": 1.0
+      },
+      "traffic": {
+        "maple-production-epp-v5": 0.0,
+        "maple-production-epp-v6": 0.0,
+        "maple-production-epp-v7": 1728000.0
+      },
+      "roles": {
+        "maple-production-epp-v5": "spare",
+        "maple-production-epp-v6": "spare",
+        "maple-production-epp-v7": "active"
+      },
+      "inference_pools": [
+        {
+          "name": "maple-production",
+          "source": "inferred",
+          "confirmed": false
+        }
+      ],
+      "other_inference_pools": [],
+      "changes": [],
+      "to_confirm": [],
+      "reasons": [
+        "maple-production-epp-v7 carries 100.0% of pool maple's EPP traffic (limit 90.0%)"
+      ]
+    }
+  },
+  "schema_version": "1.0",
+  "run_complete": true,
+  "run": {
+    "prom_build": "fixture",
+    "evaluated_at": "2026-11-12T23:59:59Z",
+    "default_lookback": "1d",
+    "script_version": "1.0.0",
+    "cluster": {
+      "namespace": "maple-serving",
+      "model": "madeup-org/maple-lm-4",
+      "epp_scope": "maple-production-epp-v7",
+      "cluster_id": "maple",
+      "pool_id": "maple"
+    }
+  },
+  "traffic_discovery": {
+    "schema": "traffic-discovery/1",
+    "active_epps": {
+      "maple": [
+        "maple-production-epp-v7"
+      ]
+    },
+    "inference_pools": {
+      "maple-serving/maple-production": "maple"
+    },
+    "epp_pools": {
+      "maple-serving/maple-production-epp-v5": "maple",
+      "maple-serving/maple-production-epp-v6": "maple",
+      "maple-serving/maple-production-epp-v7": "maple"
+    },
+    "pool_share": {
+      "maple": 0.9971148297749567
+    }
+  },
+  "counts": {
+    "total": 39,
+    "ok": 29,
+    "warn": 7,
+    "crit": 0,
+    "info": 0,
+    "absent": 3,
+    "skipped": 0,
+    "stopped": 0,
+    "not_recorded": 0,
+    "error": 0,
+    "drift_exceeded": 4
+  },
+  "replies_not_recorded": [],
+  "verdicts": [
+    {
+      "id": "prom-reachable",
+      "title": "Prometheus answered a trivial query",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 1.0,
+      "value_fmt": "1",
+      "baseline": 1.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {},
+      "threshold_source": "structural",
+      "threshold_note": null,
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "vector(1)",
+          "sample_count": 1,
+          "value": 1.0,
+          "value_fmt": "1"
+        }
+      },
+      "corroborate": {},
+      "guards": [],
+      "tripped_guards": [],
+      "explain": "Prometheus responded. Value 1.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health"
+      ],
+      "error": null
+    },
+    {
+      "id": "epp-ready-endpoints",
+      "title": "EPP sees the expected endpoint count",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 40.0,
+      "value_fmt": "40",
+      "baseline": 40.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 38.0,
+        "crit_below": 30.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "The test pool has 40 endpoints: warn when two are gone, critical below 30.",
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "max(llm_d_epp_ready_endpoints{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "sample_count": 1,
+          "value": 40.0,
+          "value_fmt": "40"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_ready_endpoints{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "EPP reports 40 ready endpoints. Baseline 40 (the pool's prefill plus decode pods). Drift 0.0%. A drop here invalidates per-pod spread rules below.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health"
+      ],
+      "error": null
+    },
+    {
+      "id": "prefill-pod-scrape-coverage",
+      "title": "Every prefill pod is reporting KV usage",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 24.0,
+      "value_fmt": "24",
+      "baseline": 24.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 24.0,
+        "crit_below": 20.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "Warn is the test pool's 24 prefill pods, so any missing pod warns. Critical below 20.",
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "count(\n  vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"}\n)",
+          "sample_count": 1,
+          "value": 24.0,
+          "value_fmt": "24"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "24 of 24 prefill pods reporting KV usage. A partial scrape makes the min-to-max spread rule meaningless, because the idle pod may simply be the one that went missing.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "scoping"
+      ],
+      "error": null
+    },
+    {
+      "id": "decode-pod-scrape-coverage",
+      "title": "Every decode pod is reporting KV usage",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 16.0,
+      "value_fmt": "16",
+      "baseline": 16.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 16.0,
+        "crit_below": 13.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "Warn is the test pool's 16 decode pods, so any missing pod warns. Critical below 13.",
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "count(\n  vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"decode\"}\n)",
+          "sample_count": 1,
+          "value": 16.0,
+          "value_fmt": "16"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "16 of 16 decode pods reporting KV usage.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "scoping"
+      ],
+      "error": null
+    },
+    {
+      "id": "mfu-metrics-structurally-dead",
+      "title": "MFU counters are scraped but frozen (--enable-mfu-metrics unset)",
+      "family": "sanity",
+      "verdict": "warn",
+      "raw_verdict": "warn",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 0.0,
+      "value_fmt": "0",
+      "baseline": 0.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {},
+      "threshold_source": "structural",
+      "threshold_note": null,
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "max(increase(vllm:estimated_flops_per_gpu_total{namespace=\"maple-serving\"}[7d]))",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:estimated_flops_per_gpu_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "7d increase on vllm:estimated_flops_per_gpu_total is 0. Baseline 0 — the counter is scraped (one series per GPU) but increases by EXACTLY zero while --enable-mfu-metrics is unset. Any MFU / MBU / roofline query would then return a confident 0 on a busy cluster. If this ever goes non-zero, the flag was enabled and MFU rules can finally be written. Until then: do not compute MFU. This rule intentionally reports warn forever. It is a standing reminder that a whole analysis family is unavailable, not a cluster fault.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "absent-vs-zero",
+        "standing-known"
+      ],
+      "error": null
+    },
+    {
+      "id": "latency-predictor-absent",
+      "title": "Latency predictor is not enabled (SLO numerator must be substituted)",
+      "family": "sanity",
+      "verdict": "absent",
+      "raw_verdict": "absent",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": null,
+      "value_fmt": "not collected",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {},
+      "threshold_source": null,
+      "threshold_note": null,
+      "compute": null,
+      "queries": {},
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": true,
+          "query": "absent_over_time(llm_d_epp_request_slo_violation_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "1 sample, value 1"
+        }
+      ],
+      "tripped_guards": [
+        {
+          "kind": "presence",
+          "query": "absent_over_time(llm_d_epp_request_slo_violation_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "message": "llm_d_epp_request_slo_violation_total is absent, as expected. The latency predictor is not deployed. Also absent: ..._request_predicted_ttft_seconds, ..._predicted_tpot_seconds, ..._prediction_failures_total, ..._request_outcome_total. Burn-rate alerting uses the bucket-fraction substitute on vllm:e2e_request_latency_seconds (rule e2e-latency-under-10s-fraction).",
+          "observed": "1 sample, value 1"
+        }
+      ],
+      "explain": "Latency predictor metrics absent, as expected. SLO work uses the bucket-fraction substitute. This is the documented steady state, not a regression. Tripped guards: llm_d_epp_request_slo_violation_total is absent, as expected. The latency predictor is not deployed. Also absent: ..._request_predicted_ttft_seconds, ..._predicted_tpot_seconds, ..._prediction_failures_total, ..._request_outcome_total. Burn-rate alerting uses the bucket-fraction substitute on vllm:e2e_request_latency_seconds (rule e2e-latency-under-10s-fraction).",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "standing-known"
+      ],
+      "error": null
+    },
+    {
+      "id": "flow-control-stale-endpoints",
+      "title": "Flow control stale endpoints (telemetry scraping health)",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 0.0,
+      "value_fmt": "0",
+      "baseline": 0.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.0
+      },
+      "threshold_source": "any_occurrence",
+      "threshold_note": null,
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "max(\n  llm_d_epp_flow_control_stale_endpoints{\n    namespace=\"maple-serving\",\n    app_kubernetes_io_name=\"maple-production-epp-v7\"\n  }\n)",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_flow_control_stale_endpoints{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Stale endpoints 0 (baseline 0). IMPORTANT: non-zero here means telemetry SCRAPING problems, NOT real overload. EPP is working from stale endpoint metrics, so every routing and saturation number today is suspect. Fix the scrape before reading anything else in this note as a performance signal.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health"
+      ],
+      "error": null
+    },
+    {
+      "id": "pool-saturation-present",
+      "title": "Pool saturation is available for the headroom cross-check",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "ratio",
+      "value": 0.2,
+      "value_fmt": "0.200",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.6,
+        "crit_above": 0.85
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.60 and 0.85 are judgment calls, not derived from data.",
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "quantile_over_time(0.99,\n  max(\n    llm_d_epp_flow_control_pool_saturation{\n      namespace=\"maple-serving\",\n      app_kubernetes_io_name=\"maple-production-epp-v7\",\n      stage=\"effective\"\n    }\n  )[1d:1m]\n)",
+          "sample_count": 1,
+          "value": 0.2,
+          "value_fmt": "0.2"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Effective pool saturation 0.200: the level it stayed at or above for the busiest 1% of the 1d window (about 15 minutes per day), read in 1-minute steps. A single spike does not move this number. Bands: LOW < 0.40 <= MEDIUM < 0.60 <= HIGH (warn) < 0.85 <= CRITICAL (crit). Below 0.60 (LOW or MEDIUM) the headroom classification on the imbalance rules is allowed; HIGH or above blocks it.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "headroom"
+      ],
+      "error": null
+    },
+    {
+      "id": "precise-prefix-producer-confirmed",
+      "title": "Prefix producer is the precise type (required for gpu_miss_tokens)",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 1.0,
+      "value_fmt": "1",
+      "baseline": 1.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {},
+      "threshold_source": "structural",
+      "threshold_note": null,
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "count(\n  count by(plugin_type) (\n    llm_d_epp_prefix_gpu_miss_tokens_total{\n      namespace=\"maple-serving\",\n      app_kubernetes_io_name=\"maple-production-epp-v7\",\n      plugin_type=\"precise-prefix-cache-producer\"\n    }\n  )\n)",
+          "sample_count": 1,
+          "value": 1.0,
+          "value_fmt": "1"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Found 1 precise-producer series for gpu_miss_tokens (baseline 1). This confirms reason attribution is valid. TRAP: the plugin is NAMED approx-prefix-cache-producer but is DECLARED type precise-prefix-cache-producer. Always match on plugin_type, never on plugin_name.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "scoping"
+      ],
+      "error": null
+    },
+    {
+      "id": "kv-block-histograms-prefill-only",
+      "title": "kv_block_* histograms exist on prefill only (expected)",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Sampled at 1% (--kv-cache-metrics-sample 0.01). Directional only. Never alert on the histogram values themselves.",
+      "unit": "count",
+      "value": 24.0,
+      "value_fmt": "24",
+      "baseline": 24.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 24.0,
+        "warn_below": 24.0
+      },
+      "threshold_source": "measured",
+      "threshold_note": "Both levels equal the test pool's 24 prefill pods. Any change in either direction means the sampling flag moved.",
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "count(vllm:kv_block_lifetime_seconds_count{namespace=\"maple-serving\"})",
+          "sample_count": 1,
+          "value": 24.0,
+          "value_fmt": "24"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:kv_block_lifetime_seconds_count{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "24 series (baseline 24). These histograms are PREFILL-ONLY by design: --kv-cache-metrics --kv-cache-metrics-sample 0.01 is set on the prefill command line and not on decode. Their absence from decode is not a bug. A count above the pool's prefill pod count means the flag was added to decode; a count below it means it was removed from some prefill pods.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "standing-known"
+      ],
+      "error": null
+    },
+    {
+      "id": "dcgm-available",
+      "title": "DCGM GPU metrics are available (and currently unused)",
+      "family": "sanity",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 160.0,
+      "value_fmt": "160",
+      "baseline": 160.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 140.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "The test pool has 160 GPUs (40 servers, 4 each). Warn below 140.",
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "count(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"})",
+          "sample_count": 1,
+          "value": 160.0,
+          "value_fmt": "160"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "160 DCGM_FI_DEV_GPU_UTIL series in maple-serving (baseline 160: the pool's pods x their GPUs). DCGM exports more than utilization (XID_ERRORS, ROW_REMAP_FAILURE, PCIE_REPLAY_COUNTER, SM_CLOCK, POWER_USAGE, NVLINK_BANDWIDTH_TOTAL, ...), and this pack reads only utilization. Free data; see the upgrade path.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "headroom"
+      ],
+      "error": null
+    },
+    {
+      "id": "prefix-gap-a-picking-loss",
+      "title": "Gap A — reuse captured by picking/scoring",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "ratio",
+      "value": 0.98,
+      "value_fmt": "0.980",
+      "baseline": 0.97,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 1.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 0.95,
+        "crit_below": 0.85
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.95 and 0.85 are judgment calls.",
+      "compute": "ratio",
+      "queries": {
+        "numerator": {
+          "promql": "sum(rate(llm_d_epp_prefix_predicted_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 1960000.0,
+          "value_fmt": "1,960,000"
+        },
+        "denominator": {
+          "promql": "sum(rate(llm_d_epp_prefix_best_predicted_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 2000000.0,
+          "value_fmt": "2,000,000"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_predicted_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_best_predicted_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Gap A = 0.980 (predicted 1,960,000 tok/s / best_predicted 2,000,000 tok/s). Baseline 0.970 on 2026-10-01; drift 1.0%. Near 1.0 the picker captures nearly all reachable reuse, so there is little to win from scoring changes and routing quality is not the problem.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "cache-ladder"
+      ],
+      "error": null
+    },
+    {
+      "id": "prefix-gap-b-filtering-loss",
+      "title": "Gap B — reuse surviving the filter stage (each producer on its own role)",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Read only for producers whose index holds the role of the pick, so role filtering is no longer counted. What is left mixes every filter in the profile (load guards and the affinity filter); the metric cannot split them.",
+      "unit": "ratio",
+      "value": 0.9499999999999998,
+      "value_fmt": "0.950",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 0.45,
+        "crit_below": 0.3
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.45 and 0.30 are judgment calls.",
+      "compute": "ratio",
+      "queries": {
+        "numerator": {
+          "promql": "sum(\n  rate(llm_d_epp_prefix_best_predicted_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_best_predicted_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
+          "sample_count": 1,
+          "value": 2000000.0,
+          "value_fmt": "2,000,000"
+        },
+        "denominator": {
+          "promql": "sum(\n  rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
+          "sample_count": 1,
+          "value": 2105263.157894737,
+          "value_fmt": "2.105e+06"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_best_available_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_best_available_cached_tokens_sum{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n}[24h])\nand on()\nabsent_over_time(llm_d_epp_prefix_best_available_cached_tokens_sum{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Gap B = 0.950 (best_predicted 2,000,000 tok/s / best_available 2.105e+06 tok/s, each prefix producer read on the picks of the role its index holds). Baseline — on None; drift —%. Below 1.0, a filter removed a pod that held more of the prompt in GPU memory than any pod that reached the picker.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "cache-ladder"
+      ],
+      "error": null
+    },
+    {
+      "id": "prefix-reuse-availability",
+      "title": "Share of prompt tokens cached somewhere in the fleet",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "percent",
+      "value": 96.0,
+      "value_fmt": "96.0%",
+      "baseline": 95.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 1.1,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 90.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "90% is a judgment call.",
+      "compute": "share",
+      "queries": {
+        "part": {
+          "promql": "sum(rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 4000000.0,
+          "value_fmt": "4,000,000"
+        },
+        "whole": {
+          "promql": "sum(rate(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 4166666.666666667,
+          "value_fmt": "4.167e+06"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "96.0% of prompt tokens are cached somewhere in the fleet (best_available 4,000,000 tok/s vs prompt 4.167e+06 tok/s). Baseline 95.0%; drift 1.1%. The raw material for reuse is there — the loss is downstream, in filtering.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "cache-ladder"
+      ],
+      "error": null
+    },
+    {
+      "id": "prefix-cohort-consistency",
+      "title": "All four ladder rungs share one request cohort",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "factor",
+      "value": 1.0,
+      "value_fmt": "1.0x",
+      "baseline": 1.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 0.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 1.02,
+        "crit_above": 1.1
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "The expected value, 1.0, is structural: all four counters come from one call per request. The tolerance (warn above 1.02, critical above 1.1) is a judgment call.",
+      "compute": "spread",
+      "queries": {
+        "max": {
+          "promql": "max(\n  label_replace(sum(rate(llm_d_epp_prefix_prompt_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"prompt_tokens\", \"\", \"\")\n  or label_replace(sum(rate(llm_d_epp_prefix_best_available_cached_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"best_available_cached_tokens\", \"\", \"\")\n  or label_replace(sum(rate(llm_d_epp_prefix_best_predicted_cached_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"best_predicted_cached_tokens\", \"\", \"\")\n  or label_replace(sum(rate(llm_d_epp_prefix_predicted_cached_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"predicted_cached_tokens\", \"\", \"\")\n)",
+          "sample_count": 1,
+          "value": 40.0,
+          "value_fmt": "40"
+        },
+        "min": {
+          "promql": "min(\n  label_replace(sum(rate(llm_d_epp_prefix_prompt_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"prompt_tokens\", \"\", \"\")\n  or label_replace(sum(rate(llm_d_epp_prefix_best_available_cached_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"best_available_cached_tokens\", \"\", \"\")\n  or label_replace(sum(rate(llm_d_epp_prefix_best_predicted_cached_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"best_predicted_cached_tokens\", \"\", \"\")\n  or label_replace(sum(rate(llm_d_epp_prefix_predicted_cached_tokens_count{namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\"}[1d])), \"rung\", \"predicted_cached_tokens\", \"\", \"\")\n)",
+          "sample_count": 1,
+          "value": 40.0,
+          "value_fmt": "40"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_prompt_tokens_count{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Ladder _count rates span 1.0x (max 40/s, min 40/s). Baseline 1.0x: equal rates on all four rungs confirm the single-call cohort property. If this exceeds 1.02, the rungs are no longer recorded together and Gap A / Gap B stop being valid comparisons. Treat them as unreliable until this returns to 1.0.",
+      "lookback": "1d",
+      "tags": [
+        "telemetry-health",
+        "cache-ladder"
+      ],
+      "error": null
+    },
+    {
+      "id": "gpu-miss-reason-shares",
+      "title": "GPU cache-miss attribution by reason (each producer on its own role)",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Each producer is read only on the picks of the role its index holds, so `filtered` no longer counts role filtering. It still mixes every filter in the profile (load guards and the affinity filter); the metric cannot split them.",
+      "unit": "percent",
+      "value": null,
+      "value_fmt": "see sub_verdicts",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {},
+      "threshold_source": null,
+      "threshold_note": null,
+      "compute": "share_by_label",
+      "queries": {
+        "parts": {
+          "promql": "sum by(reason) (\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
+          "sample_count": 5,
+          "value": null,
+          "value_fmt": "see sub_verdicts"
+        },
+        "whole": {
+          "promql": "sum(\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
+          "sample_count": 1,
+          "value": 200000.0,
+          "value_fmt": "200,000"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n}[24h])\nand on()\nabsent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "reason=lower_tier: 70.0% of GPU cache misses (140,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit. reason=not_picked: 15.0% of GPU cache misses (30,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit. reason=uncached: 8.0% of GPU cache misses (16,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit. reason=peer_lower_tier: 5.0% of GPU cache misses (10,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit. reason=filtered: 2.0% of GPU cache misses (4,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "cache-ladder"
+      ],
+      "error": null,
+      "by_label": "reason",
+      "sub_verdicts": [
+        {
+          "label": "lower_tier",
+          "value": 70.0,
+          "value_fmt": "70.0%",
+          "baseline": null,
+          "drift_pct": null,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "reason=lower_tier: 70.0% of GPU cache misses (140,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit."
+        },
+        {
+          "label": "not_picked",
+          "value": 15.0,
+          "value_fmt": "15.0%",
+          "baseline": null,
+          "drift_pct": null,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "reason=not_picked: 15.0% of GPU cache misses (30,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit."
+        },
+        {
+          "label": "uncached",
+          "value": 8.0,
+          "value_fmt": "8.0%",
+          "baseline": null,
+          "drift_pct": null,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "reason=uncached: 8.0% of GPU cache misses (16,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit."
+        },
+        {
+          "label": "peer_lower_tier",
+          "value": 5.0,
+          "value_fmt": "5.0%",
+          "baseline": null,
+          "drift_pct": null,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "reason=peer_lower_tier: 5.0% of GPU cache misses (10,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit."
+        },
+        {
+          "label": "filtered",
+          "value": 2.0,
+          "value_fmt": "2.0%",
+          "baseline": null,
+          "drift_pct": null,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "reason=filtered: 2.0% of GPU cache misses (4,000 tok/s of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. Reason groups: filtered + not_picked = PLACEMENT (fixable in routing config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY; uncached = genuinely new text (zero headroom). Reasons sum to prompt tokens minus GPU hit."
+        }
+      ],
+      "missing_labels": [],
+      "unexpected_labels": []
+    },
+    {
+      "id": "gpu-miss-placement-share",
+      "title": "Placement-attributable cache miss (filtered + not_picked, each producer on its own role)",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Read only for producers whose index holds the role of the pick. `filtered` still mixes every filter in the profile; not_picked is unambiguous.",
+      "unit": "percent",
+      "value": 17.0,
+      "value_fmt": "17.0%",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 85.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "85% is a judgment call.",
+      "compute": "share",
+      "queries": {
+        "part": {
+          "promql": "sum(\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\",\n    reason=~\"filtered|not_picked\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\",\n    reason=~\"filtered|not_picked\"\n  }[1d])\n)",
+          "sample_count": 1,
+          "value": 34000.0,
+          "value_fmt": "34,000"
+        },
+        "whole": {
+          "promql": "sum(\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_gpu_miss_tokens_total{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
+          "sample_count": 1,
+          "value": 200000.0,
+          "value_fmt": "200,000"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n}[24h])\nand on()\nabsent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Placement-attributable misses are 17.0% (34,000 of 200,000 tok/s, each prefix producer read on the picks of the role its index holds). Baseline —; drift —%. This is the only slice routing config could in principle recover. Compare Gap A (the picker) and the affinity filter's load_override share before acting. If the pool's EPP config routes by plugin ORDERING (the max-score picker decides), routing has no knob to turn here either.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "cache-ladder"
+      ],
+      "error": null
+    },
+    {
+      "id": "local-compute-share",
+      "title": "Prompt tokens actually computed (local_compute share)",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "percent",
+      "value": 2.1999999999999997,
+      "value_fmt": "2.2%",
+      "baseline": 2.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 10.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 5.0,
+        "crit_above": 15.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "5% and 15% are judgment calls.",
+      "compute": "share",
+      "queries": {
+        "part": {
+          "promql": "sum(rate(vllm:prompt_tokens_by_source_total{\n  namespace=\"maple-serving\", source=\"local_compute\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 88000.0,
+          "value_fmt": "88,000"
+        },
+        "whole": {
+          "promql": "sum(rate(vllm:prompt_tokens_by_source_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 4000000.0,
+          "value_fmt": "4,000,000"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:prompt_tokens_by_source_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "liveness",
+          "tripped": false,
+          "query": "max(increase(vllm:prompt_tokens_by_source_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "observed": "1 sample, value 345,600,000,000"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "local_compute is 2.2% of prompt tokens (88,000 of 4,000,000 tok/s). Baseline 2.0%; drift 10.0%. source vocabulary: local_cache_hit, external_kv_transfer, local_compute. This is the cleanest single statement of cache effectiveness, and it appears in no shipped dashboard. A small share means most prompt tokens are reused, not computed — rising here means reuse is degrading.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "cache-effectiveness"
+      ],
+      "error": null
+    },
+    {
+      "id": "cached-by-source-tier-mix",
+      "title": "Cache tier mix for cached prompt tokens",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "percent",
+      "value": null,
+      "value_fmt": "see sub_verdicts",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": true,
+      "thresholds": {},
+      "threshold_source": null,
+      "threshold_note": null,
+      "compute": "share_by_label",
+      "queries": {
+        "parts": {
+          "promql": "sum by(source) (rate(vllm:prompt_tokens_cached_by_source_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "sample_count": 5,
+          "value": null,
+          "value_fmt": "see sub_verdicts"
+        },
+        "whole": {
+          "promql": "sum(rate(vllm:prompt_tokens_cached_by_source_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 4000000.0,
+          "value_fmt": "4,000,000"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:prompt_tokens_cached_by_source_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "source=device: 75.0% of cached prompt tokens (3,000,000 tok/s). Baseline 70.0%; drift 7.1%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure. source=host: 18.0% of cached prompt tokens (720,000 tok/s). Baseline 20.0%; drift -10.0%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure. source=p2p: 7.0% of cached prompt tokens (280,000 tok/s). Baseline 10.0%; drift -30.0%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure. source=disk: 0.0% of cached prompt tokens (0 tok/s). Baseline 0.0%; drift —%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure. source=external_unspecified: 0.0% of cached prompt tokens (0 tok/s). Baseline 0.0%; drift —%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "cache-effectiveness"
+      ],
+      "error": null,
+      "by_label": "source",
+      "sub_verdicts": [
+        {
+          "label": "device",
+          "value": 75.0,
+          "value_fmt": "75.0%",
+          "baseline": 70.0,
+          "drift_pct": 7.1,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "source=device: 75.0% of cached prompt tokens (3,000,000 tok/s). Baseline 70.0%; drift 7.1%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure."
+        },
+        {
+          "label": "host",
+          "value": 18.0,
+          "value_fmt": "18.0%",
+          "baseline": 20.0,
+          "drift_pct": -10.0,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "source=host: 18.0% of cached prompt tokens (720,000 tok/s). Baseline 20.0%; drift -10.0%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure."
+        },
+        {
+          "label": "p2p",
+          "value": 7.000000000000001,
+          "value_fmt": "7.0%",
+          "baseline": 10.0,
+          "drift_pct": -30.0,
+          "drift_exceeded": true,
+          "verdict": "info",
+          "explain": "source=p2p: 7.0% of cached prompt tokens (280,000 tok/s). Baseline 10.0%; drift -30.0%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure."
+        },
+        {
+          "label": "disk",
+          "value": 0.0,
+          "value_fmt": "0.0%",
+          "baseline": 0.0,
+          "drift_pct": null,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "source=disk: 0.0% of cached prompt tokens (0 tok/s). Baseline 0.0%; drift —%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure."
+        },
+        {
+          "label": "external_unspecified",
+          "value": 0.0,
+          "value_fmt": "0.0%",
+          "baseline": 0.0,
+          "drift_pct": null,
+          "drift_exceeded": false,
+          "verdict": "info",
+          "explain": "source=external_unspecified: 0.0% of cached prompt tokens (0 tok/s). Baseline 0.0%; drift —%. Vocabulary note: the value is external_unspecified, NOT external. disk and external_unspecified can be present and zero — present-but-zero, so do not read them as missing. A high device-served share is good: a fall in device with a rise in host or p2p means tier pressure."
+        }
+      ],
+      "missing_labels": [],
+      "unexpected_labels": []
+    },
+    {
+      "id": "vllm-prefix-cache-hit-rate",
+      "title": "vLLM engine-level prefix cache hit rate",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Engine-level block hit rate, a different cohort from the EPP ladder. Do not divide this against any EPP ladder number.",
+      "unit": "ratio",
+      "value": 0.92,
+      "value_fmt": "0.920",
+      "baseline": 0.9,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 2.2,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 0.7,
+        "crit_below": 0.5
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.70 and 0.50 are judgment calls.",
+      "compute": "ratio",
+      "queries": {
+        "numerator": {
+          "promql": "sum(rate(vllm:prefix_cache_hits_total{namespace=\"maple-serving\"}[1d]))",
+          "sample_count": 1,
+          "value": 92000.0,
+          "value_fmt": "92,000"
+        },
+        "denominator": {
+          "promql": "sum(rate(vllm:prefix_cache_queries_total{namespace=\"maple-serving\"}[1d]))",
+          "sample_count": 1,
+          "value": 100000.0,
+          "value_fmt": "100,000"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:prefix_cache_queries_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "liveness",
+          "tripped": false,
+          "query": "max(increase(vllm:prefix_cache_queries_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "observed": "1 sample, value 500,000,000"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Engine prefix-cache hit rate 0.920 (hits 92,000/s, queries 100,000/s). Baseline 0.900; drift 2.2%.",
+      "lookback": "1d",
+      "tags": [
+        "cache-effectiveness"
+      ],
+      "error": null
+    },
+    {
+      "id": "affinity-load-override-share",
+      "title": "Affinity filter load_override share",
+      "family": "cache",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "percent",
+      "value": 0.8,
+      "value_fmt": "0.8%",
+      "baseline": 1.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": -20.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 5.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "5% is a judgment call.",
+      "compute": "share",
+      "queries": {
+        "part": {
+          "promql": "sum(rate(llm_d_epp_prefix_cache_affinity_filter_decisions_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  outcome=\"load_override\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 0.16,
+          "value_fmt": "0.16"
+        },
+        "whole": {
+          "promql": "sum(rate(llm_d_epp_prefix_cache_affinity_filter_decisions_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 20.0,
+          "value_fmt": "20"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_cache_affinity_filter_decisions_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "load_override is 0.8% of affinity decisions (0.16 of 20 /s). Baseline 1.0%; drift -20.0%. outcome vocabulary: sticky, no_match, load_override. A share under 1% means the affinity filter almost never overrides on load grounds; with Gap A near 1.0 that rules out routing quality as the bottleneck. A sharp rise would mean load pressure has started fighting cache affinity — a real change worth chasing.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "routing"
+      ],
+      "error": null
+    },
+    {
+      "id": "prefill-kv-imbalance",
+      "title": "Prefill KV-cache min-to-max spread",
+      "family": "imbalance",
+      "verdict": "warn",
+      "raw_verdict": "crit",
+      "classification": "headroom",
+      "downgrade_applied": true,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "factor",
+      "value": 120.0,
+      "value_fmt": "120.0x",
+      "baseline": 2.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 5900.0,
+      "drift_exceeded": true,
+      "thresholds": {
+        "warn_above": 20.0,
+        "crit_above": 100.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "20x and 100x are judgment calls, far above the test pool's baseline, so they almost never fire.",
+      "compute": "spread",
+      "queries": {
+        "max": {
+          "promql": "max(avg_over_time(vllm:kv_cache_usage_perc{\n  namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 0.36,
+          "value_fmt": "0.36"
+        },
+        "min": {
+          "promql": "min(avg_over_time(vllm:kv_cache_usage_perc{\n  namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 0.003,
+          "value_fmt": "0.003"
+        }
+      },
+      "corroborate": {
+        "pool_saturation": {
+          "promql": "quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  stage=\"effective\"\n})[1d:1m])",
+          "value": 0.2,
+          "value_fmt": "0.2",
+          "sample_count": 1
+        },
+        "capacity_waiting": {
+          "promql": "avg_over_time((\n  sum(vllm:num_requests_waiting_by_reason{\n    namespace=\"maple-serving\", reason=\"capacity\"\n  }) > bool 0\n)[1d:1m])",
+          "value": 0.0,
+          "value_fmt": "0",
+          "sample_count": 1
+        },
+        "deferred_waiting": {
+          "promql": "sum(vllm:num_requests_waiting_by_reason{\n  namespace=\"maple-serving\", reason=\"deferred\"\n})",
+          "value": 12.0,
+          "value_fmt": "12",
+          "sample_count": 1
+        },
+        "preemptions": {
+          "promql": "sum(increase(vllm:num_preemptions_total{namespace=\"maple-serving\"}[1d]))",
+          "value": 0.0,
+          "value_fmt": "0",
+          "sample_count": 1
+        },
+        "prefill_mean": {
+          "promql": "avg(avg_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"}[1d]))",
+          "value": 0.15,
+          "value_fmt": "0.15",
+          "sample_count": 1
+        },
+        "prefill_p50": {
+          "promql": "quantile(0.5, avg_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"}[1d]))",
+          "value": 0.14,
+          "value_fmt": "0.14",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "below",
+          "tripped": false,
+          "query": "count(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"})",
+          "observed": "1 sample, value 24",
+          "threshold": 24.0
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Prefill KV spread is 120.0x across per-pod 1d averages (max 0.36, min 0.003; mean 0.15, p50 0.14). Baseline 2.0x; drift 5900.0%. Cross-checks: pool saturation 0.2, capacity-waiting share of window 0 (sustained above 0.01), deferred-waiting 12, preemptions 0. Classified headroom. Reading: with saturation below 0.60, capacity-waiting not sustained, and zero preemptions anywhere, a large spread is HEADROOM — idle prefill capacity — not an outage. Caveat: prefix-cache-aware routing INTENDS uneven KV use, so calibrate per role.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "known-anomaly"
+      ],
+      "error": null,
+      "downgrade_reason": "pool saturation (busiest 1% of window) 0.200 < 0.60"
+    },
+    {
+      "id": "prefill-kv-imbalance-absolute",
+      "title": "Prefill KV-cache absolute min-to-max gap",
+      "family": "imbalance",
+      "verdict": "warn",
+      "raw_verdict": "warn",
+      "classification": "headroom",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "ratio",
+      "value": 0.357,
+      "value_fmt": "0.357",
+      "baseline": 0.05,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 614.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.2
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.20 is a judgment call, far above the test pool's baseline.",
+      "compute": "delta_spread",
+      "queries": {
+        "max": {
+          "promql": "max(avg_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"}[1d]))",
+          "sample_count": 1,
+          "value": 0.36,
+          "value_fmt": "0.36"
+        },
+        "min": {
+          "promql": "min(avg_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"}[1d]))",
+          "sample_count": 1,
+          "value": 0.003,
+          "value_fmt": "0.003"
+        }
+      },
+      "corroborate": {
+        "pool_saturation": {
+          "promql": "quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  stage=\"effective\"\n})[1d:1m])",
+          "value": 0.2,
+          "value_fmt": "0.2",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Absolute prefill KV gap 0.357 across per-pod 1d averages (max 0.36 - min 0.003). Baseline 0.050; drift 614.0%. Ratio-free companion to prefill-kv-imbalance; survives a true zero in the minimum. Classified headroom.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "known-anomaly"
+      ],
+      "error": null,
+      "downgrade_reason": "pool saturation (busiest 1% of window) 0.200 < 0.60"
+    },
+    {
+      "id": "decode-kv-imbalance",
+      "title": "Decode KV-cache min-to-max spread",
+      "family": "imbalance",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "factor",
+      "value": 5.0,
+      "value_fmt": "5.0x",
+      "baseline": 1.4,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 257.1,
+      "drift_exceeded": true,
+      "thresholds": {
+        "warn_above": 10.0,
+        "crit_above": 30.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "10x and 30x are judgment calls, far above the test pool's baseline.",
+      "compute": "spread",
+      "queries": {
+        "max": {
+          "promql": "max(avg_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"decode\"}[1d]))",
+          "sample_count": 1,
+          "value": 0.45,
+          "value_fmt": "0.45"
+        },
+        "min": {
+          "promql": "min(avg_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"decode\"}[1d]))",
+          "sample_count": 1,
+          "value": 0.09,
+          "value_fmt": "0.09"
+        }
+      },
+      "corroborate": {
+        "pool_saturation": {
+          "promql": "quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  stage=\"effective\"\n})[1d:1m])",
+          "value": 0.2,
+          "value_fmt": "0.2",
+          "sample_count": 1
+        },
+        "decode_mean": {
+          "promql": "avg(avg_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"decode\"}[1d]))",
+          "value": 0.22,
+          "value_fmt": "0.22",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:kv_cache_usage_perc{namespace=\"maple-serving\", llm_d_ai_role=\"decode\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Decode KV spread is 5.0x across per-pod 1d averages (max 0.45, min 0.09, mean 0.22). Baseline 1.4x; drift 257.1%. Decode is far tighter than prefill by design. Classified n/a. Watch the prefill-to-decode CONTRAST: if decode converges on prefill's spread, the imbalance has moved roles.",
+      "lookback": "1d",
+      "tags": [
+        "headroom"
+      ],
+      "error": null
+    },
+    {
+      "id": "kv-utilization-cv",
+      "title": "KV utilization coefficient of variation (dispersion at a healthy mean)",
+      "family": "imbalance",
+      "verdict": "warn",
+      "raw_verdict": "warn",
+      "classification": "headroom",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "ratio",
+      "value": 0.5499999999999999,
+      "value_fmt": "0.550",
+      "baseline": 0.6,
+      "baseline_date": "2026-10-01",
+      "drift_pct": -8.3,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.5,
+        "crit_above": 0.9
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.5 and 0.9 are judgment calls. The test pool's baseline is above warn, so this rule warns on a normal day.",
+      "compute": "cv",
+      "queries": {
+        "std_dev": {
+          "promql": "avg(llm_d_epp_std_dev_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "sample_count": 1,
+          "value": 0.11,
+          "value_fmt": "0.11"
+        },
+        "mean": {
+          "promql": "avg(llm_d_epp_average_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "sample_count": 1,
+          "value": 0.2,
+          "value_fmt": "0.2"
+        }
+      },
+      "corroborate": {
+        "pool_saturation": {
+          "promql": "quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  stage=\"effective\"\n})[1d:1m])",
+          "value": 0.2,
+          "value_fmt": "0.2",
+          "sample_count": 1
+        },
+        "capacity_waiting": {
+          "promql": "avg_over_time((sum(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\", reason=\"capacity\"}) > bool 0)[1d:1m])",
+          "value": 0.0,
+          "value_fmt": "0",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_std_dev_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_average_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "KV utilization CV is 0.550 (std_dev 0.11 / mean 0.2). Baseline 0.600; drift -8.3%. This is the \"dispersion at a healthy mean\" signal: the average looks fine, the spread does not. These std_dev gauges ship on by default and cost one query. Classified headroom.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "known-anomaly"
+      ],
+      "error": null,
+      "downgrade_reason": "pool saturation (busiest 1% of window) 0.200 < 0.60"
+    },
+    {
+      "id": "queue-size-cv",
+      "title": "Queue size coefficient of variation",
+      "family": "imbalance",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "CV is unstable when the mean is near zero, as a queue's often is. Read the raw std_dev and mean, not just the ratio.",
+      "unit": "ratio",
+      "value": 2.9999999999999996,
+      "value_fmt": "3.000",
+      "baseline": 2.5,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 20.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 4.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "4.0 is a judgment call.",
+      "compute": "cv",
+      "queries": {
+        "std_dev": {
+          "promql": "avg(llm_d_epp_std_dev_queue_size{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "sample_count": 1,
+          "value": 0.3,
+          "value_fmt": "0.3"
+        },
+        "mean": {
+          "promql": "avg(llm_d_epp_average_queue_size{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "sample_count": 1,
+          "value": 0.1,
+          "value_fmt": "0.1"
+        }
+      },
+      "corroborate": {
+        "pool_saturation": {
+          "promql": "quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  stage=\"effective\"\n})[1d:1m])",
+          "value": 0.2,
+          "value_fmt": "0.2",
+          "sample_count": 1
+        },
+        "capacity_waiting": {
+          "promql": "avg_over_time((sum(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\", reason=\"capacity\"}) > bool 0)[1d:1m])",
+          "value": 0.0,
+          "value_fmt": "0",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_std_dev_queue_size{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Queue size CV is 3.000 (std_dev 0.3 / mean 0.1). Baseline 2.500; drift 20.0%. A high CV on a tiny mean is normal: most pods have an empty queue and one briefly does not. Only worry if capacity-waiting is sustained (share of window 0 above 0.01) at the same time. Classified n/a.",
+      "lookback": "1d",
+      "tags": [
+        "headroom"
+      ],
+      "error": null
+    },
+    {
+      "id": "running-requests-cv",
+      "title": "Running requests coefficient of variation",
+      "family": "imbalance",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "A pool may have no CV baseline recorded; then the raw std_dev is the only reference.",
+      "unit": "ratio",
+      "value": 1.2,
+      "value_fmt": "1.200",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 1.5
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "1.5 is a judgment call. No baseline, so drift has nothing to compare against.",
+      "compute": "cv",
+      "queries": {
+        "std_dev": {
+          "promql": "avg(llm_d_epp_std_dev_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "sample_count": 1,
+          "value": 2.4,
+          "value_fmt": "2.4"
+        },
+        "mean": {
+          "promql": "avg(llm_d_epp_average_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "sample_count": 1,
+          "value": 2.0,
+          "value_fmt": "2"
+        }
+      },
+      "corroborate": {
+        "pool_saturation": {
+          "promql": "quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  stage=\"effective\"\n})[1d:1m])",
+          "value": 0.2,
+          "value_fmt": "0.2",
+          "sample_count": 1
+        },
+        "raw_std_dev": {
+          "promql": "avg(llm_d_epp_std_dev_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "value": 2.4,
+          "value_fmt": "2.4",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_std_dev_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Running-requests CV is 1.200 (std_dev 2.4 / mean 2). Baseline —. Classified n/a.",
+      "lookback": "1d",
+      "tags": [
+        "headroom"
+      ],
+      "error": null
+    },
+    {
+      "id": "gpu-util-spread-dcgm",
+      "title": "DCGM GPU utilization spread across the maple-serving fleet",
+      "family": "imbalance",
+      "verdict": "warn",
+      "raw_verdict": "warn",
+      "classification": "headroom",
+      "downgrade_applied": false,
+      "confidence": "low",
+      "confidence_note": "Scoped to maple-serving via exported_namespace (one series per GPU). Instant max/min, so one idle GPU at the query instant sets the minimum. A pool may have no baseline recorded. Treat as directional.",
+      "unit": "percent",
+      "value": 94.0,
+      "value_fmt": "94.0%",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 80.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "80 points is a judgment call. No baseline.",
+      "compute": "delta_spread",
+      "queries": {
+        "max": {
+          "promql": "max(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"})",
+          "sample_count": 1,
+          "value": 98.0,
+          "value_fmt": "98"
+        },
+        "min": {
+          "promql": "min(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"})",
+          "sample_count": 1,
+          "value": 4.0,
+          "value_fmt": "4"
+        }
+      },
+      "corroborate": {
+        "gpu_mean": {
+          "promql": "avg(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"})",
+          "value": 75.0,
+          "value_fmt": "75",
+          "sample_count": 1
+        },
+        "pool_saturation": {
+          "promql": "quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\",\n  stage=\"effective\"\n})[1d:1m])",
+          "value": 0.2,
+          "value_fmt": "0.2",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "DCGM GPU utilization spans 94.0% points (max 98, min 4, mean 75). With no baseline recorded, today's value starts one. This rule exists to start the series where DCGM is deployed but unread. Classified headroom.",
+      "lookback": "1d",
+      "tags": [
+        "headroom",
+        "new-coverage"
+      ],
+      "error": null,
+      "downgrade_reason": "pool saturation (busiest 1% of window) 0.200 < 0.60"
+    },
+    {
+      "id": "nixl-kv-expired-reqs",
+      "title": "NIXL KV expiries despite infinite TTL",
+      "family": "waste",
+      "verdict": "warn",
+      "raw_verdict": "warn",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 150.0,
+      "value_fmt": "150",
+      "baseline": 100.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 50.0,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.0,
+        "crit_above": 500.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "Warn above 0: any expiry is reported. Critical above 500/day is a judgment call.",
+      "compute": "passthrough",
+      "queries": {
+        "value": {
+          "promql": "sum(increase(vllm:nixl_num_kv_expired_reqs_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 150.0,
+          "value_fmt": "150"
+        }
+      },
+      "corroborate": {
+        "notifications_after_expiry": {
+          "promql": "sum(increase(vllm:nixl_num_notifications_after_expiry_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "value": 2500.0,
+          "value_fmt": "2,500",
+          "sample_count": 1
+        },
+        "expired_7d": {
+          "promql": "sum(increase(vllm:nixl_num_kv_expired_reqs_total{\n  namespace=\"maple-serving\"\n}[7d]))",
+          "value": 150.0,
+          "value_fmt": "150",
+          "sample_count": 1
+        },
+        "affected_prefill_pods": {
+          "promql": "count(\n  increase(vllm:nixl_num_kv_expired_reqs_total{\n    namespace=\"maple-serving\", llm_d_ai_role=\"prefill\"\n  }[1d]) > 0\n)",
+          "value": 10.0,
+          "value_fmt": "10",
+          "sample_count": 1
+        },
+        "decode_expiries": {
+          "promql": "sum(increase(vllm:nixl_num_kv_expired_reqs_total{\n  namespace=\"maple-serving\", llm_d_ai_role=\"decode\"\n}[1d]))",
+          "value": 150.0,
+          "value_fmt": "150",
+          "sample_count": 1
+        },
+        "epp_per_endpoint_expired": {
+          "promql": "sum(increase(llm_d_epp_per_endpoint_nixl_kv_expired_requests_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "value": 1500.0,
+          "value_fmt": "1,500",
+          "sample_count": 1
+        },
+        "failed_transfers": {
+          "promql": "sum(increase(vllm:nixl_num_failed_transfers_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "value": 0.0,
+          "value_fmt": "0",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:nixl_num_kv_expired_reqs_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "NIXL KV expiries: 150 in 1d (baseline 100; drift 50.0%). 7d 150. Notifications after expiry 2,500. Affected prefill pods 10. Decode expiries 150. EPP corroboration 1,500. Failed transfers 0. Why this matters: with engine_ttl -1 on both connectors (INFINITE TTL), leases should never expire, so any expiry at all is unexpected. Expiries on prefill only, spread across many pods, point to a systemic timing effect, not one bad link. Where the logs hold no matching lines (expir*, lease, invalid, abort), this is counter-only visibility: the counters alone cannot tell a real bug from a benign accounting artifact. Decode expiries or failed transfers moving off 0 would be a genuine escalation.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "known-anomaly",
+        "counter-only"
+      ],
+      "error": null
+    },
+    {
+      "id": "nixl-notifications-after-expiry",
+      "title": "NIXL notifications arriving after expiry",
+      "family": "waste",
+      "verdict": "warn",
+      "raw_verdict": "warn",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 2500.0,
+      "value_fmt": "2,500",
+      "baseline": 1000.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": 150.0,
+      "drift_exceeded": true,
+      "thresholds": {
+        "warn_above": 0.0,
+        "crit_above": 5000.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "Warn above 0: any event is reported. Critical above 5000/day is a judgment call.",
+      "compute": "passthrough",
+      "queries": {
+        "value": {
+          "promql": "sum(increase(vllm:nixl_num_notifications_after_expiry_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 2500.0,
+          "value_fmt": "2,500"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:nixl_num_notifications_after_expiry_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Notifications after expiry: 2,500 in 1d (baseline 1,000; drift 150.0%). A count several times the expiry count means each expiry generates several late notifications.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "known-anomaly",
+        "counter-only"
+      ],
+      "error": null
+    },
+    {
+      "id": "nixl-failed-transfers",
+      "title": "NIXL failed transfers and notifications",
+      "family": "waste",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 0.0,
+      "value_fmt": "0",
+      "baseline": 0.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.0,
+        "crit_above": 10.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "Warn above 0: any failure is reported. Critical above 10 is a judgment call.",
+      "compute": "passthrough",
+      "queries": {
+        "value": {
+          "promql": "sum(increase(vllm:nixl_num_failed_transfers_total{\n  namespace=\"maple-serving\"\n}[1d]))\n+\nsum(increase(vllm:nixl_num_failed_notifications_total{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:nixl_num_failed_transfers_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "NIXL failures 0 in 1d (baseline 0). Fleet-wide zero is the healthy state and has held. The detection metric IS scraped, so this failure class would be caught if it occurred — that is a real coverage win, not an assumption.",
+      "lookback": "1d",
+      "tags": [
+        "waste"
+      ],
+      "error": null
+    },
+    {
+      "id": "request-outcome-waste",
+      "title": "Evicted and cancelled requests (waste that reads as 0% error rate)",
+      "family": "waste",
+      "verdict": "absent",
+      "raw_verdict": "absent",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "percent",
+      "value": null,
+      "value_fmt": "not collected",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 1.0,
+        "crit_above": 5.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "1% and 5% are judgment calls. The test pool lacks the metric.",
+      "compute": "share",
+      "queries": {},
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": true,
+          "query": "absent_over_time(llm_d_epp_request_outcome_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "1 sample, value 1"
+        }
+      ],
+      "tripped_guards": [
+        {
+          "kind": "presence",
+          "query": "absent_over_time(llm_d_epp_request_outcome_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "message": "llm_d_epp_request_outcome_total is ABSENT — expected where the latency predictor is not deployed, since this metric ships with it. Fall back to rule request-error-rate-fallback plus e2e-latency-under-10s-fraction. Do NOT report 0% waste: we do not know.",
+          "observed": "1 sample, value 1"
+        }
+      ],
+      "explain": "request_outcome_total is not collected for this pool, so evicted and cancelled requests CANNOT be measured. This is the honest answer, not 0%. Fallbacks in use: request-error-rate-fallback (error share) and e2e-latency-under-10s-fraction (latency SLO). Enabling the latency predictor, or whatever component registers this counter, would unlock the waste view — outcome values are completed, rejected, evicted, cancelled, failed, and evicted plus cancelled are pure waste that register as a 0% error rate. Tripped guards: llm_d_epp_request_outcome_total is ABSENT — expected where the latency predictor is not deployed, since this metric ships with it. Fall back to rule request-error-rate-fallback plus e2e-latency-under-10s-fraction. Do NOT report 0% waste: we do not know.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "absent-vs-zero",
+        "fallback-required"
+      ],
+      "error": null
+    },
+    {
+      "id": "request-error-rate-fallback",
+      "title": "EPP error rate (fallback for the absent outcome counter)",
+      "family": "waste",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Error counters only materialize after a real error, so a zero here can mean \"no errors\" or \"counter never created\". It cannot distinguish them, and we will NOT send test traffic to find out.",
+      "unit": "ratio",
+      "value": 0.0,
+      "value_fmt": "0.000",
+      "baseline": 0.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.005,
+        "crit_above": 0.02
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.5% and 2% are common error-budget defaults, not agreed targets.",
+      "compute": "ratio",
+      "queries": {
+        "numerator": {
+          "promql": "sum(rate(llm_d_epp_request_error_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        },
+        "denominator": {
+          "promql": "sum(rate(llm_d_epp_request_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 20.0,
+          "value_fmt": "20"
+        }
+      },
+      "corroborate": {
+        "epp_request_rate": {
+          "promql": "sum(rate(llm_d_epp_request_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "value": 20.0,
+          "value_fmt": "20",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_request_total{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "EPP error rate 0.000 (errors 0/s of 20/s; request rate 20). IMPORTANT counter choice: vllm:request_success_total reads 2x llm_d_epp_request_total because P/D counts each request once at prefill and once at decode. Always use the EPP counter for client-facing rate. This rule is a partial stand-in only: it cannot see evicted or cancelled requests, which is precisely the waste we care about.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "fallback"
+      ],
+      "error": null
+    },
+    {
+      "id": "e2e-latency-under-10s-fraction",
+      "title": "Requests finished within 10s, end to end (substitute for the absent predictor)",
+      "family": "waste",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Bucket fractions are preferred over quantiles for SLOs, but only COMPLETED requests populate these histograms. Read alongside preemptions and rejections, never alone. Also: only the le boundaries the exporter actually publishes can be used.",
+      "unit": "ratio",
+      "value": 0.9949999999999999,
+      "value_fmt": "0.995",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_below": 0.99,
+        "crit_below": 0.95
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "99% and 95% are common latency-target defaults, not agreed targets.",
+      "compute": "bucket_fraction",
+      "queries": {
+        "le_bucket": {
+          "promql": "sum(rate(vllm:e2e_request_latency_seconds_bucket{\n  namespace=\"maple-serving\", le=\"10.0\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 39.8,
+          "value_fmt": "39.8"
+        },
+        "total_count": {
+          "promql": "sum(rate(vllm:e2e_request_latency_seconds_count{\n  namespace=\"maple-serving\"\n}[1d]))",
+          "sample_count": 1,
+          "value": 40.0,
+          "value_fmt": "40"
+        }
+      },
+      "corroborate": {
+        "ttft_p99": {
+          "promql": "histogram_quantile(0.99, sum by(le) (\n  rate(vllm:time_to_first_token_seconds_bucket{namespace=\"maple-serving\"}[1d])\n))",
+          "value": 4.0,
+          "value_fmt": "4",
+          "sample_count": 1
+        },
+        "tpot_p50": {
+          "promql": "histogram_quantile(0.5, sum by(le) (\n  rate(vllm:request_time_per_output_token_seconds_bucket{namespace=\"maple-serving\"}[1d])\n))",
+          "value": 0.02,
+          "value_fmt": "0.02",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:e2e_request_latency_seconds_count{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        },
+        {
+          "kind": "empty",
+          "tripped": false,
+          "query": "vllm:e2e_request_latency_seconds_bucket{namespace=\"maple-serving\", le=\"10.0\"}",
+          "observed": "1 sample, value 39.8"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "0.995 of requests finished within 10s (bucket 39.8/s of 40/s). Reference points: TTFT p99 4s, TPOT p50 0.02s. This is the SUBSTITUTE SLO numerator. The real one, llm_d_epp_request_slo_violation_total, is absent while the latency predictor is not deployed. Bucket fraction is the recommended replacement.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "fallback",
+        "slo"
+      ],
+      "error": null
+    },
+    {
+      "id": "preemptions",
+      "title": "Preemptions (recomputed work after eviction)",
+      "family": "waste",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "count",
+      "value": 0.0,
+      "value_fmt": "0",
+      "baseline": 0.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.0,
+        "crit_above": 100.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "Warn above 0: any preemption is reported. Critical above 100 is a judgment call.",
+      "compute": "passthrough",
+      "queries": {
+        "value": {
+          "promql": "sum(increase(vllm:num_preemptions_total{namespace=\"maple-serving\"}[1d]))",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:num_preemptions_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Preemptions 0 in 1d (baseline 0). Present-and-zero, not absent — the presence guard proves the series are scraped, so a zero is real. Zero preemptions plus capacity-waiting at zero is what licenses calling the KV imbalance headroom rather than overload. Any non-zero value here weakens that classification and should be read next to the imbalance rules.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "headroom-crosscheck"
+      ],
+      "error": null
+    },
+    {
+      "id": "capacity-vs-deferred-waiting",
+      "title": "Queueing split at one moment: real capacity pressure vs policy deferral",
+      "family": "waste",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "percent",
+      "value": 0.0,
+      "value_fmt": "0.0%",
+      "baseline": 0.0,
+      "baseline_date": "2026-10-01",
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 5.0,
+        "crit_above": 25.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "5% and 25% are judgment calls.",
+      "compute": "share",
+      "queries": {
+        "part": {
+          "promql": "sum(vllm:num_requests_waiting_by_reason{\n  namespace=\"maple-serving\", reason=\"capacity\"\n})",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        },
+        "whole": {
+          "promql": "sum(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\"})",
+          "sample_count": 1,
+          "value": 12.0,
+          "value_fmt": "12"
+        }
+      },
+      "corroborate": {
+        "capacity_abs": {
+          "promql": "sum(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\", reason=\"capacity\"})",
+          "value": 0.0,
+          "value_fmt": "0",
+          "sample_count": 1
+        },
+        "deferred_abs": {
+          "promql": "sum(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\", reason=\"deferred\"})",
+          "value": 12.0,
+          "value_fmt": "12",
+          "sample_count": 1
+        }
+      },
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "At the run's moment, capacity-attributed waiting is 0.0% of all waiting (capacity 0, deferred 12). Capacity 0 with deferred above 0 means all queueing is POLICY DEFERRAL, not capacity saturation, as with flow control's enableEviction: false. This reads one moment, not the day: a quiet minute here says nothing about the busy hours. The whole-day reading is capacity-waiting-share-of-day.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "headroom-crosscheck"
+      ],
+      "error": null
+    },
+    {
+      "id": "capacity-waiting-share-of-day",
+      "title": "Share of the day with requests waiting for capacity",
+      "family": "waste",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "high",
+      "confidence_note": null,
+      "unit": "ratio",
+      "value": 0.0,
+      "value_fmt": "0.000",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.01
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "0.01 (1% of the day's minutes, about 15 minutes) is the \"sustained\" line every tool uses for capacity waiting. A judgment call.",
+      "compute": null,
+      "queries": {
+        "value": {
+          "promql": "avg_over_time((sum(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\", reason=\"capacity\"}) > bool 0)[1d:1m])",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:num_requests_waiting_by_reason{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Requests waited for capacity in 0.000 of the 1d window's 1-minute steps (warn above 0.01). Above that line the pressure is sustained, not a spike: the headroom story is ending, and the imbalance rules' headroom reading should be read with care.",
+      "lookback": "1d",
+      "tags": [
+        "waste",
+        "headroom-crosscheck",
+        "capacity"
+      ],
+      "error": null
+    },
+    {
+      "id": "admission-rejections",
+      "title": "Admission rejections",
+      "family": "waste",
+      "verdict": "absent",
+      "raw_verdict": "absent",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "Name present in the metric index; a populated baseline was not recorded. First non-absent run sets the baseline.",
+      "unit": "count",
+      "value": null,
+      "value_fmt": "not collected",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.0
+      },
+      "threshold_source": "any_occurrence",
+      "threshold_note": null,
+      "compute": "passthrough",
+      "queries": {},
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": true,
+          "query": "absent_over_time(vllm:admission_rejections_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "1 sample, value 1"
+        }
+      ],
+      "tripped_guards": [
+        {
+          "kind": "presence",
+          "query": "absent_over_time(vllm:admission_rejections_total{namespace=\"maple-serving\"}[24h])",
+          "message": "vllm:admission_rejections_total absent — the metric name exists in the vLLM metric index but may not be registered on this build.",
+          "observed": "1 sample, value 1"
+        }
+      ],
+      "explain": "Admission rejections — metric not collected. A guard tripped, so no value is reported: this means we do not know, not that there is no problem. Tripped guards: vllm:admission_rejections_total absent — the metric name exists in the vLLM metric index but may not be registered on this build.",
+      "lookback": "1d",
+      "tags": [
+        "waste"
+      ],
+      "error": null
+    },
+    {
+      "id": "corrupted-requests",
+      "title": "Corrupted requests",
+      "family": "waste",
+      "verdict": "ok",
+      "raw_verdict": "ok",
+      "classification": "n/a",
+      "downgrade_applied": false,
+      "confidence": "medium",
+      "confidence_note": "No recorded baseline; first non-absent run sets it.",
+      "unit": "count",
+      "value": 0.0,
+      "value_fmt": "0",
+      "baseline": null,
+      "baseline_date": null,
+      "drift_pct": null,
+      "drift_exceeded": false,
+      "thresholds": {
+        "warn_above": 0.0,
+        "crit_above": 10.0
+      },
+      "threshold_source": "hand_picked",
+      "threshold_note": "Warn above 0: any corrupted request is reported. Critical above 10 is a judgment call.",
+      "compute": "passthrough",
+      "queries": {
+        "value": {
+          "promql": "sum(increase(vllm:corrupted_requests_total{namespace=\"maple-serving\"}[1d]))",
+          "sample_count": 1,
+          "value": 0.0,
+          "value_fmt": "0"
+        }
+      },
+      "corroborate": {},
+      "guards": [
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(vllm:corrupted_requests_total{namespace=\"maple-serving\"}[24h])",
+          "observed": "0 samples"
+        }
+      ],
+      "tripped_guards": [],
+      "explain": "Corrupted requests 0 in 1d. Any non-zero value is worth a look.",
+      "lookback": "1d",
+      "tags": [
+        "waste"
+      ],
+      "error": null
+    }
+  ]
+}

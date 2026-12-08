@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ascender · How to use it</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar"><div class="wrap">
+  <a class="brand" href="index.html">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14.5" y="1" width="3" height="30" rx="1.5" fill="#f59e0b"/><rect x="8" y="11" width="16" height="10" rx="3" fill="#0d9488"/><path d="M11 16h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+    Ascender
+  </a>
+  <nav class="nav">
+    <a href="index.html"><span class="num">1</span>What it does</a>
+    <a class="active" href="how-to-use.html"><span class="num">2</span>How to use it</a>
+    <a href="architecture.html"><span class="num">3</span>Architecture</a>
+    <a href="setup.html"><span class="num">4</span>First-time setup</a>
+    <a href="daily.html"><span class="num">5</span>Daily use</a>
+  </nav>
+</div></header>
+
+<section class="hero"><div class="wrap">
+  <span class="eyebrow">▲ Page 2 · How to use it</span>
+  <h1>Ascender moves your findings on.<br>You open <span class="glow">the map</span>.<br>You answer what waits on you.</h1>
+  <p class="lead">That is most of it. This page shows where you see your findings, how to give a go, the standing rule and the cost limit, and what still needs you.</p>
+</div></section>
+
+<div class="page">
+  <aside class="toc">
+    <h4>On this page</h4>
+    <a href="#three">Three ways in</a>
+    <a href="#skills">The skills</a>
+    <a href="#say">What to say</a>
+    <a href="#rules">Rules every command keeps</a>
+    <a href="#commands">Command map</a>
+    <a href="#inbox">The inbox</a>
+    <a href="#go">Giving a go</a>
+    <a href="#rule">The standing rule</a>
+    <a href="#limit">The cost limit</a>
+    <a href="#needs">What still needs you</a>
+    <a href="#modes">Attended vs scheduled</a>
+  </aside>
+
+  <main class="content">
+
+    <section id="three">
+      <h2>Three ways in</h2>
+      <p class="sub">All three show the same map, built by one command. Use whichever suits you.</p>
+      <div class="grid c3">
+        <div class="card accent-top"><div class="icon i-you">🖥️</div><h3>1 · The page</h3><p><code>ascender ui</code> opens a small page on your own machine. The "Findings" page shows what waits on you, then every finding and where it is. A go is one click, then Confirm, on the finding's page.</p></div>
+        <div class="card accent-top"><div class="icon i-agent">🤖</div><h3>2 · Through an agent</h3><p>Ask any coding agent to follow the <code>ascender-guide</code> skill: "walk me through my findings". It explains each one, gives Ascender's recommendation, and records your answer.</p></div>
+        <div class="card accent-top"><div class="icon i-safe">⌨️</div><h3>3 · By command</h3><p><code>ascender map</code> prints the same map in a terminal. Every step is an <code>ascender</code> command you can run yourself, from the repo's <code>.venv</code>.</p></div>
+      </div>
+      <div class="note tip"><p>You can also answer an item in your own editor: write the answer file it names, in <code>inbox/answers/</code>. No agent may write there. Skills are plain <code>SKILL.md</code> files; they work with any agent that can read a file and run a shell.</p></div>
+    </section>
+
+    <section id="skills">
+      <h2>The skills</h2>
+      <p class="sub">They live in the clone, in <code>~/git/ascender/skills/</code>. <code>ascender skills link</code> puts a link to each one in your agents' skills folders, so a <code>git pull</code> updates them all.</p>
+      <p>Call a skill by its name. In Claude Code, type <code>/ascender-guide</code>. In Codex, type <code>$ascender-guide</code>. In any agent, linked or not, say "follow <code>~/git/ascender/skills/ascender-guide/SKILL.md</code>".</p>
+      <table>
+        <tr><th>Skill</th><th>Use it to…</th><th>Safe unattended?</th></tr>
+        <tr><td><code>ascender-guide</code></td><td>Walk you through your findings: "N decisions wait on you", then each finding that needs you, top 3 first, with Ascender's recommendation. Records your answers. Can move a finding on now, if you ask.</td><td><span class="tag once">partly</span> unattended it only shows the map's top part and records nothing</td></tr>
+        <tr><td><code>ascender-tick</code></td><td>Run one turn of the loop (snapshot, goals, flags, change check, inbox), group the waiting flags into findings, then move every finding on as far as it can without you.</td><td><span class="tag auto">yes</span></td></tr>
+        <tr><td><code>ascender-case</code></td><td>Move one finding on, step after step (<code>ascender move-on --case ID</code> names the next one). Uses the <code>investigation</code> skill for the study itself. The guide follows it.</td><td><span class="tag once">partly</span> it never gives your go</td></tr>
+        <tr><td><code>ascender-inbox</code></td><td>Go through the inbox one item at a time. The guide follows it for each item.</td><td><span class="tag you">no</span> attended only</td></tr>
+        <tr><td><code>ascender-sweep</code></td><td>Read quiet days (no rule fired) and look for what the rules miss. Writes drafts only.</td><td><span class="tag auto">yes</span></td></tr>
+        <tr><td><code>ascender-record-daily</code></td><td>Only the daily snapshot, without the rest of the loop.</td><td><span class="tag auto">yes</span></td></tr>
+        <tr><td><code>llm-d-rule-pack</code><br><code>llm-d-peer-group</code><br><code>llm-d-headroom</code></td><td>Run one detector by hand, for one pool, live or from a saved day.</td><td><span class="tag auto">yes</span> read-only</td></tr>
+      </table>
+    </section>
+
+    <section id="say">
+      <h2>What to say to your agent</h2>
+      <p class="sub">Plain requests work once the skills are linked. If your agent can't find a skill, name its path: "follow <code>~/git/ascender/skills/&lt;name&gt;/SKILL.md</code>".</p>
+      <div class="grid c2">
+        <div class="card"><h3>“Walk me through my findings.”</h3><p>Follows <code>ascender-guide</code>. It opens with "N decisions wait on you", then takes each finding that needs you, and asks whether to go on after three.</p></div>
+        <div class="card"><h3>“What's waiting on me?”</h3><p>The same skill. It shows the map's top part and what each waiting item asks.</p></div>
+        <div class="card"><h3>“Run the Ascender tick.”</h3><p>Follows <code>ascender-tick</code>: the tick, the grouping, then the moving-on step. The report starts with what waits on you.</p></div>
+        <div class="card"><h3>“Move finding &lt;id&gt; on now.”</h3><p>Does its next steps in this session, instead of waiting for the scheduled run. It still stops at a go or a question.</p></div>
+        <div class="card"><h3>“Run the sweep on pool alpha.”</h3><p>Follows <code>ascender-sweep</code>. Anything it sees comes back as a draft fact or draft rule.</p></div>
+        <div class="card"><h3>“Go through the Ascender inbox with me.”</h3><p>Follows <code>ascender-inbox</code>: every item waiting on you, one at a time.</p></div>
+      </div>
+    </section>
+
+    <section id="rules">
+      <h2>Rules every command keeps</h2>
+
+      <h3>Preview first, then <code>--confirm</code></h3>
+      <p>Commands that reach the cluster only print a plan unless you add <code>--confirm</code>. The preview sends nothing.</p>
+      <div class="term"><div class="bar"><i></i><i></i><i></i><span>preview, then run</span></div><pre><span class="p">$ </span>.venv/bin/ascender tick            <span class="c"># prints what it would do, exits 2</span>
+<span class="p">$ </span>.venv/bin/ascender tick --confirm  <span class="c"># does it</span></pre></div>
+
+      <h3>Exit codes</h3>
+      <div class="grid c3">
+        <div class="card"><h3 style="color:var(--safe)">0 · done</h3><p>Every day is recorded, has its verdict, and went through the loop.</p></div>
+        <div class="card"><h3 style="color:var(--warn)">1 · incomplete</h3><p>Something is missing. The lines above it say what.</p></div>
+        <div class="card"><h3 style="color:var(--ink-soft)">2 · nothing done</h3><p>A preview, or a refusal. Read the message.</p></div>
+      </div>
+
+      <h3>How it finds your workspace</h3>
+      <p>In this order: <code>--workspace PATH</code>, then <code>$ASCENDER_WORKSPACE</code>, then the one folder under <code>~/ascender-workspaces</code> that holds a <code>cluster.yaml</code>. If it can't tell, it stops and says so.</p>
+
+      <h3>Running twice is safe</h3>
+      <p>A second run does nothing new. If a run stops part way, the next one picks up where it left off. Don't stop a long run on purpose, though.</p>
+    </section>
+
+    <section id="commands">
+      <h2>Command map</h2>
+      <p class="sub">You won't need most of these on day one. Add <code>--help</code> to any of them for the details. Command names keep their old words (<code>ascender cases</code>, <code>--case</code>): only the words you read changed.</p>
+      <div class="tabs">
+        <div class="tl"><button class="on">👀 Look</button><button>🔁 Loop</button><button>🧑 Decide</button><button>🌱 Learn</button></div>
+        <div class="tp on">
+          <table>
+            <tr><th>Command</th><th>Shows</th></tr>
+            <tr><td><code>ascender map</code></td><td>Every finding's path: what was found, what is done, what is left, what waits on you. Writes nothing.</td></tr>
+            <tr><td><code>ascender map --top</code></td><td>The top part only: "N decisions wait on you", and the counts.</td></tr>
+            <tr><td><code>ascender map --case ID</code></td><td>One finding, with the full card of any go it waits on. <code>--json</code> gives the same as data.</td></tr>
+            <tr><td><code>ascender map --costs</code></td><td>The simulator runs so far: how many, typical time and cost, how far estimates were off.</td></tr>
+            <tr><td><code>ascender ui</code></td><td>The page: the "Findings" page (what waits on you, then every finding), the inbox.</td></tr>
+            <tr><td><code>ascender cases</code></td><td>The findings in progress, most important goal first. <code>--all</code> adds the done ones.</td></tr>
+            <tr><td><code>ascender case show ID</code></td><td>One finding's record: its step, flags, events.</td></tr>
+            <tr><td><code>ascender inbox</code></td><td>Items waiting on you. <code>--all</code> adds handled ones.</td></tr>
+            <tr><td><code>ascender approvals</code></td><td>Every go and launch: who, when, from chat, the inbox, the page, or under the standing rule.</td></tr>
+            <tr><td><code>ascender standing-rule show</code></td><td>Is the standing rule on, since when, what it covers, and your cost limit.</td></tr>
+            <tr><td><code>ascender memory facts --case ID</code></td><td>Approved facts that hold for a finding.</td></tr>
+            <tr><td><code>ascender report</code></td><td>The design's nine health metrics for the loop itself.</td></tr>
+          </table>
+        </div>
+        <div class="tp">
+          <table>
+            <tr><th>Command</th><th>Does</th></tr>
+            <tr><td><code>ascender tick</code></td><td>One full turn of the loop. The daily run. Its first lines say what waits on you.</td></tr>
+            <tr><td><code>ascender move-on</code></td><td>Each finding's next step, and whether this session may do it. Reads only. <code>--case ID</code> for one.</td></tr>
+            <tr><td><code>ascender inbox apply</code></td><td>Act on every answer you wrote in <code>inbox/answers/</code>, once each. The answers are your choices, already made, so this records none of its own: the scheduled run runs it first.</td></tr>
+            <tr><td><code>ascender move-on notify</code></td><td>The scheduled run's last step: the daily view's top again, and your notify command, if you set one.</td></tr>
+            <tr><td><code>ascender snapshot</code></td><td>Only the daily snapshot and each new day's verdict.</td></tr>
+            <tr><td><code>ascender goals --day D</code></td><td>Check each pool's goals against one saved day. Offline.</td></tr>
+            <tr><td><code>ascender detect</code></td><td>Run each detector once per pool. <code>--from-snapshot</code> runs from a saved day with no network.</td></tr>
+            <tr><td><code>ascender group draft|check|apply</code></td><td>The agent's grouping step: flags into findings.</td></tr>
+            <tr><td><code>ascender changes code-review</code></td><td>Material for reviewing a new llm-d or vLLM version against a pool's findings.</td></tr>
+          </table>
+        </div>
+        <div class="tp">
+          <p>These record <strong>your</strong> choice. Each needs <code>--who</code>, and each refuses in a scheduled session.</p>
+          <table>
+            <tr><th>Command</th><th>Your choice</th></tr>
+            <tr><td><code>ascender inbox answer ITEM --choice C --who NAME</code></td><td>Answer one item in chat. A go also needs <code>--quote</code>: your reply, word for word, with the item's short code.</td></tr>
+            <tr><td><code>ascender ask "QUESTION" --who NAME</code></td><td>Open a finding from your own question.</td></tr>
+            <tr><td><code>ascender case merge|split|close|reopen</code></td><td>Fix how flags were grouped, or end a finding.</td></tr>
+            <tr><td><code>ascender case close ID --as nothing-to-do --reason R --who NAME --end-items</code></td><td>"Not worth it": end a finding as nothing to do, and mark what it waited on as not needed.</td></tr>
+            <tr><td><code>ascender case review ID --decision rework --note N --who NAME</code></td><td>"Change the plan": send the plan back with your note.</td></tr>
+            <tr><td><code>ascender case act ID --choice rejected --note N --who NAME</code></td><td>"Reject the work item": undo a work item Ascender drafted, before it is filed. The finding ends as rejected.</td></tr>
+            <tr><td><code>ascender case reopen ID --reason R --who NAME</code></td><td>"Reopen it": a finding that ended goes back in progress.</td></tr>
+            <tr><td><code>ascender knowledge reject PATH --digest D --note N --who NAME</code></td><td>"Reject the decision fact": undo a decision fact Ascender approved under the standing rule.</td></tr>
+            <tr><td><code>ascender standing-rule on --who NAME</code></td><td>Turn the standing rule on. <code>off</code> turns it off.</td></tr>
+            <tr><td><code>ascender knowledge approve</code> · <code>rules approve</code></td><td>Let a draft fact reach agents, or a draft rule run.</td></tr>
+          </table>
+        </div>
+        <div class="tp">
+          <table>
+            <tr><th>Command</th><th>Does</th></tr>
+            <tr><td><code>ascender rules onboard --pool P</code></td><td>Fit every rule for one pool: on, off, or blind. Writes a draft.</td></tr>
+            <tr><td><code>ascender rules baselines --pool P</code></td><td>Learn typical values from stored days. Writes a draft.</td></tr>
+            <tr><td><code>ascender rules propose NAME --by NAME</code></td><td>Check a draft rule and replay it on every stored day. With the standing rule on and a clean replay, Ascender approves it; else it asks you.</td></tr>
+            <tr><td><code>ascender rules health --pool P</code></td><td>Rules that always fire, never fire, or lead to nothing.</td></tr>
+            <tr><td><code>ascender rules sweep prepare --pool P --by NAME</code></td><td>The open-ended sweep: material in. <code>finish</code> runs a drafts-only check on what came out.</td></tr>
+            <tr><td><code>ascender knowledge draft</code></td><td>Write a lesson as a draft fact and ask you.</td></tr>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="inbox">
+      <h2>The inbox</h2>
+      <p class="sub">Each item waiting on you is a markdown file in <code>inbox/</code>. An item about a finding names it in its first line. It says what it asks, the choices, and the exact answer file to write.</p>
+      <div class="grid c2">
+        <div>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>inbox/2026-11-24-blind-spot-1a2b3c4d.md (shortened)</span></div><pre><span class="k">kind:</span> blind-spot
+<span class="k">pool_id:</span> alpha
+<span class="k">case_id:</span> alpha-1a2b
+<span class="k">choices:</span> [supply, unknown]
+<span class="k">answer_file:</span> inbox/answers/2026-11-24-blind-spot-1a2b3c4d.yaml
+---
+# Finding "Slow first replies on alpha" (alpha-1a2b):
+#   A value this finding needs: commit:vllm
+
+Which commit of vllm did pool alpha run
+on 2026-11-21?</pre></div>
+        </div>
+        <div>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>inbox/answers/2026-11-24-blind-spot-1a2b3c4d.yaml — you write this</span></div><pre><span class="k">choice:</span> <span class="s">supply</span>
+<span class="k">value:</span> <span class="s">0123abcd…</span>
+<span class="k">who:</span> <span class="s">your-name</span>
+<span class="k">note:</span> <span class="s">from the release notes</span></pre></div>
+          <p>Then run <code>ascender inbox apply</code>, or leave it for the scheduled run. It acts on each answer once and says what it did. On the page or in chat, your answer is acted on at once.</p>
+        </div>
+      </div>
+      <p>With the standing rule on, fewer items come: Ascender approves its own plans, answers and small runs. What stays is a go for something costly, or a question that is truly unclear.</p>
+      <h3>Kinds of items you will see</h3>
+      <div class="pill-row">
+        <span class="tag you">launch go</span><span class="tag you">rung 3 go</span><span class="tag you">issue go ("File it")</span><span class="tag you">plan go (rule off)</span><span class="tag you">draft answer go (rule off)</span>
+        <span class="tag agent">blind-spot value</span><span class="tag agent">grouping question</span><span class="tag agent">finding paused as stale</span>
+        <span class="tag once">EPP rollout</span><span class="tag once">metric change</span><span class="tag once">new namespace with traffic</span>
+        <span class="tag auto">fact approval</span><span class="tag auto">rule approval</span><span class="tag auto">rule promotion</span><span class="tag auto">code-diff review</span>
+      </div>
+    </section>
+
+    <section id="go">
+      <h2>Giving a go</h2>
+      <p>A go is your yes to one exact thing. It is recorded with who, when, and where it came from, and it is used once. Each go comes with a card: the finding, what it's worth, the plan in a few lines, the cost, and what Ascender recommends.</p>
+      <div class="grid c3">
+        <div class="card"><div class="icon i-you">🖥️</div><h3>On the page</h3><p>One click, then Confirm. No code to type: only you can open the page (your machine, its secret link). Recorded with <code>source: ui</code>.</p></div>
+        <div class="card"><div class="icon i-agent">💬</div><h3>In chat</h3><p>Reply with the item's short code. The agent writes text too, so the code is what proves the yes came from you. It passes your exact words with <code>--quote</code> and your name with <code>--who</code>, and may never make up either.</p></div>
+        <div class="card"><div class="icon i-safe">📥</div><h3>In the answer file</h3><p>Write the answer file the item names, with the choice it offers. This works while you are away: a scheduled run may start a run you already approved.</p></div>
+      </div>
+      <div class="note warn"><p>Approving a plan approves <strong>no</strong> launch. Each launch gets its own go, from you or, under the cost limit, from the standing rule.</p></div>
+    </section>
+
+    <section id="rule">
+      <h2>The standing rule</h2>
+      <p class="sub">Your one-time yes that lets Ascender approve some steps itself. It is off until you turn it on.</p>
+      <p>With it on, Ascender approves by itself:</p>
+      <ul>
+        <li>its own test plan (a plan launches nothing);</li>
+        <li>the draft answer, so it becomes the final answer;</li>
+        <li>a read-only telemetry capture for a study;</li>
+        <li>a simulator run under your cost limit;</li>
+        <li>the decision fact drafted at each verdict (it only restates the verdict);</li>
+        <li>a rule drafted by the sweep, once its replay ran on every stored day with none left out.</li>
+      </ul>
+      <p>Turn it on once, yourself, in a session with you there. It is refused in an unattended session.</p>
+      <div class="term"><div class="bar"><i></i><i></i><i></i><span>your own terminal</span></div><pre><span class="p">$ </span>.venv/bin/ascender standing-rule show               <span class="c"># is it on, what it covers, your cost limit</span>
+<span class="p">$ </span>.venv/bin/ascender standing-rule on --who NAME
+<span class="p">$ </span>.venv/bin/ascender standing-rule off --who NAME</pre></div>
+      <p><code>on</code> writes an event with your name and the date. Every approval under the rule is recorded with source <code>standing-rule</code> and names that event. <code>ascender approvals</code> lists them beside your own gos.</p>
+      <div class="note tip"><p>With the rule off, every go is exactly as before: each plan, draft answer and launch waits for you.</p></div>
+    </section>
+
+    <section id="limit">
+      <h2>The cost limit</h2>
+      <p>A simulator run under the limit starts with no go, under the standing rule. You set the limit in <code>cluster.yaml</code>:</p>
+      <div class="term"><div class="bar"><i></i><i></i><i></i><span>cluster.yaml</span></div><pre><span class="k">guide:</span>
+  <span class="k">free_run_limit:</span> {<span class="k">hours:</span> 1, <span class="k">dollars:</span> 5}</pre></div>
+      <ul>
+        <li>There is no default. With no limit set, every simulator run asks you.</li>
+        <li>The check uses the plan's own cost estimate. A plan with no estimate asks. A run over either part asks.</li>
+        <li>A second run for the same finding asks: the estimate is for one run.</li>
+        <li>One simulator run at a time still holds.</li>
+      </ul>
+      <p>Each finished run adds a line to <code>guide/run-costs.jsonl</code>. To pick a limit, look at the past:</p>
+      <div class="term"><div class="bar"><i></i><i></i><i></i><span>reads only</span></div><pre><span class="p">$ </span>.venv/bin/ascender map --costs
+<span class="p">$ </span>.venv/bin/ascender map --costs --limit-hours 1 --limit-dollars 5   <span class="c"># what this limit would have let through</span></pre></div>
+      <p>It never sets a limit. Only you do.</p>
+    </section>
+
+    <section id="needs">
+      <h2>What still needs you</h2>
+      <p class="sub">Whatever the standing rule says.</p>
+      <div class="grid c2">
+        <div class="card"><div class="icon i-you">💸</div><h3>A costly run</h3><p>A simulator run over the cost limit, with no estimate, or with no limit set. Any launch that is not a simulator run.</p></div>
+        <div class="card"><div class="icon i-you">🧪</div><h3>Rung 3</h3><p>A sim2real hand-off to your test cluster. It needs your cluster and your people, and someone present.</p></div>
+        <div class="card"><div class="icon i-you">📣</div><h3>Filing on GitHub</h3><p>"File it" on a drafted issue. It is public and can't be taken back, so it needs your go, with you there.</p></div>
+        <div class="card"><div class="icon i-you">📚</div><h3>Facts and the shared library</h3><p>A fact the sweep drafts (every later finding trusts it), and promoting a rule to the shared library.</p></div>
+        <div class="card"><div class="icon i-agent">❔</div><h3>"Can't tell"</h3><p>A result that can't say. You choose whether to try again, and what would answer it.</p></div>
+        <div class="card"><div class="icon i-agent">🧩</div><h3>What only you know</h3><p>A fact Ascender can't find (the commit a pool runs, the day a hand-off shipped), or a grouping it can't decide.</p></div>
+      </div>
+      <p>Ascender never changes the cluster.</p>
+    </section>
+
+    <section id="modes">
+      <h2>Attended vs scheduled</h2>
+      <table>
+        <tr><th></th><th>Attended (you are there)</th><th>Scheduled (<code>ASCENDER_UNATTENDED=1</code>)</th></tr>
+        <tr><td>Tick, snapshot, grouping</td><td>✅</td><td>✅</td></tr>
+        <tr><td>Act on your answers; start a run you already approved</td><td>✅</td><td>✅ marked <code>WHILE UNATTENDED</code></td></tr>
+        <tr><td>Check out the code, draft the plan, a rung 3 hand-off, the work item, Ascender's notes</td><td>✅</td><td>✅ files only</td></tr>
+        <tr><td>Do the study, give the verdict</td><td>✅</td><td>✅ only under the standing rule</td></tr>
+        <tr><td>Make the draft answer final</td><td>✅ after your go, or under the standing rule</td><td>✅ only under the standing rule</td></tr>
+        <tr><td>A simulator run under the cost limit</td><td>✅ under the standing rule</td><td>✅ only under the standing rule</td></tr>
+        <tr><td>A "can't tell" verdict</td><td>✅</td><td>❌ asks you</td></tr>
+        <tr><td>Give a go; a rung 3 go</td><td>✅ yours only</td><td>❌ never</td></tr>
+        <tr><td>Merge, split, close, reopen, ask</td><td>✅ with your <code>--who</code></td><td>❌ refused</td></tr>
+        <tr><td>Turn the standing rule on or off</td><td>✅ you, yourself</td><td>❌ refused</td></tr>
+        <tr><td>File a GitHub issue</td><td>✅ after your go</td><td>❌ never</td></tr>
+      </table>
+      <div class="note tip"><p>At the start of every attended session the guide and <code>ascender-case</code> skills open with "N decisions wait on you" and show <code>ascender approvals</code>, so anything started while you were away is in front of you. If you don't recognise one, stop and say so.</p></div>
+    </section>
+
+    <div class="pager">
+      <a href="index.html"><small>Back</small>← What it does</a>
+      <a class="next" href="architecture.html"><small>Next</small>Architecture →</a>
+    </div>
+  </main>
+</div>
+
+<footer class="site">Ascender starter docs · Examples use made-up names. Your real names live only in your private workspace.</footer>
+<script src="app.js"></script>
+</body>
+</html>

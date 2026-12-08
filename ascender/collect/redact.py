@@ -1,0 +1,244 @@
+"""Secret handling for what kubectl returns (plan Phase 2).
+
+- Every env name is kept. A value is kept only when its name is on the
+  reviewed list (`collect.yaml` in the workspace: `env_values:`). Every
+  other value becomes "set, value withheld". A value that points at a
+  Secret keeps only the Secret's name and key; it was never in the reply.
+- Container args and commands: a value after a flag whose name says token,
+  password, secret, key or credential is withheld.
+- The `kubectl.kubernetes.io/last-applied-configuration` annotation repeats
+  the whole spec, env values too: it is withheld. `managedFields` is dropped.
+- ConfigMaps: a key whose name says token, password, secret, key or
+  credential is withheld, and so is `binaryData`.
+- Then every string left, in objects and in log lines, has known token
+  patterns removed. That last step is best effort; the plan does not claim
+  more.
+"""
+from __future__ import annotations
+
+import copy
+import re
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional
+
+WITHHELD = "set, value withheld"
+REMOVED = "[removed: looks like a token]"
+
+#: Known token shapes. These are what the "no token in any snapshot file"
+#: check looks for: each matches only a real-looking token.
+TOKEN_PATTERNS = (
+    re.compile(r"sha256~[A-Za-z0-9_\-]{20,}"),                       # OpenShift tokens
+    re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}(?:\.[A-Za-z0-9_\-]*)?"),  # JWTs
+    re.compile(r"(?i)(bearer\s+)(?!\[removed|\*\*\*)[A-Za-z0-9._~+/\-]{20,}=*"),
+    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),                       # GitHub
+    re.compile(r"hf_[A-Za-z0-9]{20,}"),                              # Hugging Face
+    re.compile(r"sk-[A-Za-z0-9_\-]{20,}"),                           # API keys of that shape
+    re.compile(r"AKIA[0-9A-Z]{16}"),                                 # AWS key IDs
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
+)
+#: Also removed when cleaning text, but too loose to check for: it matches
+#: ordinary code (`token = ...`) too.
+LOOSE_PATTERN = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)"
+                           r"(?!\[removed)[^\s,;\"']{4,}")
+#: One pattern over bytes for the fast check of big files.
+_FAST = re.compile(rb"sha256~|eyJ|[Bb][Ee][Aa][Rr][Ee][Rr]\s|gh[pousr]_|hf_|sk-|AKIA|-----BEGIN ")
+
+#: Name parts that say a value is a secret. A name is split at "-", "_"
+#: and "." and each part is compared whole, so `--hf-token` and `HF_TOKEN`
+#: are secrets but `--tokenizer` and `--max-num-batched-tokens` are not.
+SECRET_PARTS = frozenset({"token", "password", "passwd", "pass", "pwd", "secret", "secrets",
+                          "key", "apikey", "credential", "credentials", "auth", "bearer"})
+
+
+def is_secret_name(name: str) -> bool:
+    parts = [p for p in re.split(r"[-_.]+", name.lower().lstrip("-")) if p]
+    return any(p in SECRET_PARTS for p in parts)
+LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
+
+
+class ReviewedListError(ValueError):
+    pass
+
+
+def load_reviewed(workspace: Path) -> frozenset[str]:
+    """The env names whose values may be stored (`collect.yaml`,
+    `env_values:`). Missing file: none. A name that says it holds a secret
+    is refused even when listed."""
+    import yaml
+    p = Path(workspace) / "collect.yaml"
+    if not p.is_file():
+        return frozenset()
+    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    names = doc.get("env_values") or []
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ReviewedListError(f"{p}: env_values must be a list of names")
+    bad = [n for n in names if is_secret_name(n)]
+    if bad:
+        raise ReviewedListError(f"{p}: these names look like secrets and are never stored: "
+                                f"{', '.join(bad)}")
+    return frozenset(names)
+
+
+def scrub_text(text: str) -> str:
+    out = text
+    for pat in TOKEN_PATTERNS:
+        if pat.pattern.startswith("(?i)(bearer"):
+            out = pat.sub(lambda m: m.group(1) + REMOVED, out)
+        else:
+            out = pat.sub(REMOVED, out)
+    return LOOSE_PATTERN.sub(lambda m: m.group(1) + m.group(2) + REMOVED, out)
+
+
+def scrub_all(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return scrub_text(obj)
+    if isinstance(obj, list):
+        return [scrub_all(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: scrub_all(v) for k, v in obj.items()}
+    return obj
+
+
+def _env(env: Iterable[Any], reviewed: frozenset[str]) -> list[Any]:
+    out = []
+    for e in env or []:
+        if not isinstance(e, Mapping):
+            continue
+        name = str(e.get("name", ""))
+        item: dict[str, Any] = {"name": name}
+        if "value" in e:
+            item["value"] = e["value"] if name in reviewed else WITHHELD
+        vf = e.get("valueFrom")
+        if isinstance(vf, Mapping):
+            ref: dict[str, Any] = {}
+            for kind in ("secretKeyRef", "configMapKeyRef"):
+                if isinstance(vf.get(kind), Mapping):
+                    ref[kind] = {k: vf[kind][k] for k in ("name", "key") if k in vf[kind]}
+            for kind in ("fieldRef", "resourceFieldRef"):
+                if kind in vf:
+                    ref[kind] = vf[kind]
+            item["valueFrom"] = ref
+        out.append(item)
+    return out
+
+
+def _args(args: Iterable[Any]) -> list[Any]:
+    """Withhold the value of a flag whose name says secret: `--hf-token=x`
+    or `--hf-token x`."""
+    out: list[Any] = []
+    hide_next = False
+    for a in args or []:
+        if not isinstance(a, str):
+            out.append(a)
+            continue
+        if hide_next:
+            out.append(WITHHELD)
+            hide_next = False
+            continue
+        if a.startswith("-"):
+            flag, eq, _val = a.partition("=")
+            if is_secret_name(flag):
+                if eq:
+                    out.append(f"{flag}={WITHHELD}")
+                else:
+                    out.append(a)
+                    hide_next = True
+                continue
+        out.append(a)
+    return out
+
+
+def _containers(spec: Mapping[str, Any], reviewed: frozenset[str]) -> None:
+    for key in ("containers", "initContainers", "ephemeralContainers"):
+        for c in spec.get(key) or []:
+            if not isinstance(c, dict):
+                continue
+            if "env" in c:
+                c["env"] = _env(c["env"], reviewed)
+            for k in ("args", "command"):
+                if k in c:
+                    c[k] = _args(c[k])
+
+
+def _pod_specs(obj: Any) -> Iterable[dict[str, Any]]:
+    """Every PodSpec-like mapping inside a workload object (one that has
+    `containers`)."""
+    if isinstance(obj, dict):
+        if isinstance(obj.get("containers"), list):
+            yield obj
+        for v in obj.values():
+            yield from _pod_specs(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _pod_specs(v)
+
+
+def _metadata(meta: Any) -> None:
+    if not isinstance(meta, dict):
+        return
+    meta.pop("managedFields", None)
+    ann = meta.get("annotations")
+    if isinstance(ann, dict) and LAST_APPLIED in ann:
+        ann[LAST_APPLIED] = WITHHELD
+
+
+def redact_object(obj: Mapping[str, Any], reviewed: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """One Kubernetes object (or a List of them), ready to store."""
+    doc = copy.deepcopy(dict(obj))
+    items = doc.get("items") if isinstance(doc.get("items"), list) else [doc]
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        _metadata(it.get("metadata"))
+        for spec in _pod_specs(it):
+            _containers(spec, reviewed)
+        if it.get("kind") == "ConfigMap":
+            data = it.get("data")
+            if isinstance(data, dict):
+                it["data"] = {k: (WITHHELD if is_secret_name(k) else v)
+                              for k, v in data.items()}
+            if "binaryData" in it:
+                it["binaryData"] = {k: WITHHELD for k in (it["binaryData"] or {})}
+        if it.get("kind") == "Secret":         # never asked for; never kept if it comes
+            for k in ("data", "stringData"):
+                if k in it:
+                    it[k] = {x: WITHHELD for x in (it[k] or {})}
+    return scrub_all(doc)
+
+
+def env_values_kept(obj: Any) -> list[tuple[str, str]]:
+    """(name, value) for every env value an object still holds; for tests."""
+    out = []
+    for spec in _pod_specs(obj):
+        for key in ("containers", "initContainers", "ephemeralContainers"):
+            for c in spec.get(key) or []:
+                for e in (c.get("env") or []) if isinstance(c, dict) else []:
+                    if isinstance(e, Mapping) and "value" in e and e["value"] != WITHHELD:
+                        out.append((str(e.get("name")), str(e["value"])))
+    return out
+
+
+def find_tokens(text: str) -> list[str]:
+    """Token shapes still in a text (for tests and the snapshot check)."""
+    hits = []
+    for pat in TOKEN_PATTERNS:
+        for m in pat.finditer(text):
+            if REMOVED not in m.group(0):
+                hits.append(pat.pattern)
+    return hits
+
+
+def find_tokens_in_file(path: Path) -> list[str]:
+    """find_tokens over one file (.gz unzipped). Big files are first checked
+    with one quick pattern over the bytes; only a file that has a token's
+    first letters is read as text."""
+    import gzip
+    data = path.read_bytes()
+    if path.suffix == ".gz":
+        try:
+            data = gzip.decompress(data)
+        except (OSError, EOFError):
+            pass                     # not really gzip: scan the bytes as they are
+    if not _FAST.search(data):
+        return []
+    return find_tokens(data.decode("utf-8", errors="replace"))

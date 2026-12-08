@@ -1,0 +1,322 @@
+"""`ascender bootstrap cost`: a pool's cost model, put in use on the owner's
+yes (setup step E).
+
+    ascender bootstrap cost --workspace W --pool P [--set KEY=VALUE ...]
+    ascender bootstrap cost --workspace W --pool P [--set KEY=VALUE ...]
+                            --write --digest CODE --who NAME --quote "..."
+
+A pool is watched (ascender/pool_state.py) only when its fit, its
+baselines file and its cost model are all there. `ascender rules
+cost-draft --pool P` drafts the cost model in
+rules/drafts/onboard-<pool>-<day>/cost-model.yaml: what the stored data
+gives, and an empty value for each thing only the owner can give (the GPU
+price, and the rest).
+
+This command reads the newest of those drafts. Each `--set KEY=VALUE`
+fills in one value, with the owner's answer: KEY is the value's dotted
+path in the draft, such as `cost.usd_per_gpu_hour`. A value left empty
+stays empty: while the price is empty, the pool's headroom shows tokens
+only, never a dollar figure built on a missing price.
+
+The first form changes nothing: it shows the file that would be written,
+the values still empty, and a short code, the first 12 characters of a
+sha256 over the pool, the file's place and its text. The second form, with
+the same --set values, writes cost-models/<pool>.yaml. It never replaces a
+file that is there: that one is the owner's to edit by hand.
+
+Refused unattended and for anyone but a person. Writes one
+`bootstrap-cost-written` event with who and their words.
+
+Nothing here reads the cluster or Prometheus.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shlex
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+import yaml
+
+from ascender import ledger, unattended
+from ascender.bootstrap import files as bfiles
+from detectors.core import facts, scope
+
+WRITTEN = "bootstrap-cost-written"
+CODE_LEN = 12
+DRAFTS = Path("rules") / "drafts"
+DRAFT_FILE = "cost-model.yaml"
+
+
+class CostError(ValueError):
+    pass
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def drafts(ws: Path, pool_id: str) -> list[str]:
+    """The onboarding draft folders that hold a cost draft, oldest first."""
+    root = Path(ws) / DRAFTS
+    pat = re.compile(rf"^onboard-{re.escape(pool_id)}-\d{{4}}-\d\d-\d\d$")
+    if not root.is_dir():
+        return []
+    return sorted(d.name for d in root.iterdir()
+                  if d.is_dir() and pat.match(d.name) and (d / DRAFT_FILE).is_file())
+
+
+def _is_note(key: str) -> bool:
+    return key == "OWNER" or key.endswith("_OWNER")
+
+
+def empty_values(doc: Any, at: str = "") -> list[str]:
+    """The dotted path of each value a cost model still leaves empty (null).
+    A `{value: null, OWNER: ...}` pair is one value, named by its key."""
+    if isinstance(doc, Mapping):
+        if "OWNER" in doc and "value" in doc:
+            return [at] if doc.get("value") is None else []
+        out: list[str] = []
+        for k, v in doc.items():
+            if _is_note(str(k)):
+                continue
+            path = f"{at}.{k}" if at else str(k)
+            out += [path] if v is None else empty_values(v, path)
+        return out
+    if isinstance(doc, list):
+        return [p for i, v in enumerate(doc) for p in empty_values(v, f"{at}[{i}]")]
+    return []
+
+
+def _parse(key: str, raw: str) -> Any:
+    raw = raw.strip()
+    if not raw:
+        raise CostError(f"--set {key}=: give a value after the =")
+    try:
+        val = yaml.safe_load(raw)
+    except yaml.YAMLError:
+        val = raw
+    if isinstance(val, (date, datetime)):
+        val = raw
+    if val is None or not isinstance(val, (bool, int, float, str)):
+        raise CostError(f"--set {key}={raw}: give one value (a number, true or false, or "
+                        "words), not a list, a group or null")
+    return val
+
+
+def _set(doc: dict, item: str) -> str:
+    """Fill in one value. Returns the key."""
+    key, sep, raw = item.partition("=")
+    key = key.strip()
+    if not sep or not key:
+        raise CostError(f"--set {item}: write it as KEY=VALUE, such as "
+                        "cost.usd_per_gpu_hour=2.5")
+    parts = key.split(".")
+    if any(not p for p in parts) or any(_is_note(p) for p in parts):
+        raise CostError(f"--set {key}: name a value in the draft, not a note")
+    node: Any = doc
+    for part in parts[:-1]:
+        if not isinstance(node, dict) or part not in node:
+            raise CostError(f"--set {key}: the draft has no {key}; the values still empty are "
+                            "listed in the preview")
+        node = node[part]
+    last = parts[-1]
+    if not isinstance(node, dict) or last not in node:
+        raise CostError(f"--set {key}: the draft has no {key}; the values still empty are "
+                        "listed in the preview")
+    val = _parse(key, raw)
+    here = node[last]
+    if isinstance(here, dict):
+        if "OWNER" in here and "value" in here:
+            here["value"] = val
+            return key
+        raise CostError(f"--set {key}: {key} is a group of values; name one value in it")
+    if isinstance(here, list):
+        raise CostError(f"--set {key}: {key} is a list; edit it by hand")
+    node[last] = val
+    return key
+
+
+def _cluster_id(ws: Path, pool_id: str) -> str:
+    try:
+        cluster = scope.load_cluster(ws / "cluster.yaml")
+    except scope.ScopeError as exc:
+        raise CostError(f"cluster.yaml first ({exc}); nothing was written") from None
+    except ValueError:                         # not UTF-8
+        raise CostError("cluster.yaml first (it is not UTF-8 text); nothing was "
+                        "written") from None
+    if pool_id not in cluster.pool_ids():
+        raise CostError(f"pool {pool_id!r} is not in cluster.yaml; nothing was written")
+    return cluster.cluster_id
+
+
+def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
+    """What `write` would do. `state`: `there` (the pool has its cost model
+    already) or `todo` (with the text to write)."""
+    ws = Path(ws)
+    cluster_id = _cluster_id(ws, pool_id)
+    target = ws / facts.COST_MODELS_DIR / f"{pool_id}.yaml"
+    rel = str(target.relative_to(ws))
+    if target.exists() or target.is_symlink():
+        return {"state": "there", "cluster_id": cluster_id, "file": rel}
+    found = drafts(ws, pool_id)
+    if not found:
+        raise CostError(f"no cost draft for pool {pool_id} yet; run `ascender rules "
+                        f"cost-draft --pool {pool_id}` first")
+    src = DRAFTS / found[-1] / DRAFT_FILE
+    try:
+        doc = yaml.safe_load((ws / src).read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        raise CostError(f"{src} does not load as YAML; run `ascender rules cost-draft --pool "
+                        f"{pool_id}` again") from None
+    if not isinstance(doc, dict):
+        raise CostError(f"{src} must be a mapping; run `ascender rules cost-draft --pool "
+                        f"{pool_id}` again")
+    given = [_set(doc, item) for item in sets]
+    if len(set(given)) != len(given):
+        raise CostError("--set names the same value twice; give each value once")
+    empty = empty_values(doc)
+    body = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
+    text = (f"# Cost model for pool {pool_id}, from {src}.\n"
+            "# Put in use by `ascender bootstrap cost` on the owner's yes. "
+            + (f"{len(empty)} value(s) still empty.\n" if empty else "Every value is filled in.\n")
+            + body)
+    yaml.safe_load(text)                       # it must load as written
+    sha = _sha(json.dumps({"pool": pool_id, "file": rel, "text": _sha(text.encode("utf-8"))},
+                          sort_keys=True).encode("utf-8"))
+    return {"state": "todo", "cluster_id": cluster_id, "file": rel, "draft": str(src),
+            "text": text, "set": given, "empty": empty, "doc": doc,
+            "sha256": sha, "code": sha[:CODE_LEN]}
+
+
+def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: str, who: str,
+          quote: str, environ: Optional[Mapping[str, str]] = None,
+          at: Optional[str] = None) -> dict[str, Any]:
+    """The owner's yes: write cost-models/<pool>.yaml, only when it is not
+    there yet."""
+    from ascender import cluster_change
+    unattended.refuse_if_set("writing a cost model", environ)
+    try:
+        who = cluster_change._person(who, "writing a cost model")
+    except cluster_change.ClusterChangeError as exc:
+        raise CostError(str(exc)) from None
+    ws = Path(ws)
+    p = plan(ws, pool_id, sets)
+    if p["state"] == "there":
+        return {"state": "already", "plan": p}
+    want = str(digest or "").strip().lower()
+    if len(want) < CODE_LEN or not p["sha256"].startswith(want):
+        raise CostError(f"the short code of what would be written is {p['code']}, the answer "
+                        f"names {want or 'none'}; nothing was written. Show the owner the file "
+                        "now (`ascender bootstrap cost`, with the same --set values)")
+    if p["code"] not in str(quote or ""):
+        raise CostError(f"the owner's words do not hold the short code ({p['code']}); a yes "
+                        "names it")
+    if not bfiles._create(ws / p["file"], p["text"].encode("utf-8")):
+        return {"state": "already", "plan": p}
+    at = at or ledger.now_text()
+    ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=p["cluster_id"],
+                     pool_id=pool_id, at=at,
+                     detail={"sha256": p["sha256"], "short_code": p["code"],
+                             "quote": str(quote), "file": p["file"], "draft": p["draft"],
+                             "set": p["set"], "still_empty": p["empty"]})
+    ledger.append(ledger.workspace_events(ws), [ev])
+    return {"state": "written", "plan": p, "event": ev["event_id"]}
+
+
+# --------------------------------------------------------------------------- #
+# The command
+# --------------------------------------------------------------------------- #
+
+
+def _price_note(doc: Mapping[str, Any]) -> list[str]:
+    price = (doc.get("cost") or {}).get("usd_per_gpu_hour")
+    mode = (doc.get("output") or {}).get("default_mode")
+    if price is not None and mode == "tokens_only":
+        return ["The price is given, but output.default_mode is still tokens_only, so "
+                "headroom shows no dollar figure. To show them, also "
+                "--set output.default_mode=tokens_and_dollars."]
+    return []
+
+
+def run(args: Any) -> int:
+    ws = bfiles._workspace(args)
+    if ws is None:
+        return 2
+    yes = (args.digest, args.who, args.quote)
+    if not args.write and any(x is not None for x in yes):
+        print("STOPPED: --digest, --who and --quote go with --write (the owner's yes)")
+        return 2
+    if args.write and any(x is None for x in yes):
+        print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
+              "and --quote (their words, with the code)")
+        return 2
+    sets = list(args.set or [])
+    try:
+        if args.write:
+            res = write(ws, args.pool, sets, digest=args.digest, who=args.who,
+                        quote=args.quote)
+            if res["state"] == "already":
+                print(f"{res['plan']['file']} is there already; nothing was written. It is "
+                      "yours to edit by hand")
+                return 0
+            p = res["plan"]
+            print(f"written: {p['file']}, from {p['draft']} (event {res['event']})")
+            if p["empty"]:
+                print(f"{len(p['empty'])} value(s) still empty: {', '.join(p['empty'])}")
+            return 0
+        p = plan(ws, args.pool, sets)
+        if p["state"] == "there":
+            print(f"{p['file']} is there already; nothing to write. It is yours to edit by "
+                  "hand")
+            return 0
+        print(f"A pool is watched only when its fit, its baselines file and its cost model "
+              f"are there. This puts the draft {p['draft']} in use as {p['file']}.")
+        if p["set"]:
+            print(f"filled in from your answers: {', '.join(p['set'])}")
+        if p["empty"]:
+            print(f"{len(p['empty'])} value(s) still empty: {', '.join(p['empty'])}. Each "
+                  "is yours to give (--set KEY=VALUE), or to leave empty. While the price is "
+                  "empty, headroom shows tokens only.")
+        else:
+            print("every value is filled in")
+        for line in _price_note(p["doc"]):
+            print(line)
+        print()
+        print(f"--- {p['file']}")
+        print(p["text"], end="")
+        print()
+        print(f"short code: {p['code']}")
+        flags = "".join(f" --set {shlex.quote(s)}" for s in sets)
+        print(f"nothing is written until the owner says yes with the code {p['code']}; then:")
+        print(f"  ascender bootstrap cost {bfiles.ws_arg(ws)} --pool "
+              f"{shlex.quote(args.pool)}{flags} --write --digest {p['code']} "
+              "--who <name> --quote \"<their words>\"")
+        return 0
+    except unattended.Refused as exc:
+        print(f"REFUSED: {exc}")
+        return 2
+    except (CostError, facts.FactsError, ledger.EventError, OSError) as exc:
+        print(f"STOPPED: {exc}")
+        return 1
+
+
+def add_parser(sub: Any) -> None:
+    c = sub.add_parser("cost", help="setup step E: a pool's cost model, from its draft, "
+                                    "with your values, written on your yes")
+    c.add_argument("--workspace", default=None,
+                   help="the workspace folder (default: $ASCENDER_WORKSPACE)")
+    c.add_argument("--pool", required=True)
+    c.add_argument("--set", action="append", default=None, metavar="KEY=VALUE",
+                   help="fill in one value of the draft, such as cost.usd_per_gpu_hour=2.5 "
+                        "(again for each value; give the same ones with --write)")
+    c.add_argument("--write", action="store_true",
+                   help="the owner's yes: write cost-models/<pool>.yaml")
+    c.add_argument("--digest", default=None, help="the short code (12+ characters)")
+    c.add_argument("--who", default=None, help="the owner's name")
+    c.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
+                                                 "short code")
+    c.set_defaults(func=run)

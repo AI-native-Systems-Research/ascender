@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ascender · Start here</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar"><div class="wrap">
+  <a class="brand" href="index.html">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14.5" y="1" width="3" height="30" rx="1.5" fill="#f59e0b"/><rect x="8" y="11" width="16" height="10" rx="3" fill="#0d9488"/><path d="M11 16h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+    Ascender
+  </a>
+  <nav class="nav">
+    <a class="active" href="index.html"><span class="num">1</span>What it does</a>
+    <a href="how-to-use.html"><span class="num">2</span>How to use it</a>
+    <a href="architecture.html"><span class="num">3</span>Architecture</a>
+    <a href="setup.html"><span class="num">4</span>First-time setup</a>
+    <a href="daily.html"><span class="num">5</span>Daily use</a>
+  </nav>
+</div></header>
+
+<section class="hero"><div class="wrap">
+  <svg class="rope" viewBox="0 0 200 400" aria-hidden="true">
+    <path d="M100 0 C 70 80, 130 160, 100 240 S 80 360, 100 400" stroke="#f59e0b" stroke-width="4" fill="none" stroke-dasharray="2 10" stroke-linecap="round"/>
+    <rect x="76" y="150" width="48" height="34" rx="9" fill="#0d9488"/>
+    <path d="M88 167h24" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+  </svg>
+  <span class="eyebrow">▲ Start here</span>
+  <h1>Ascender finds the speed and money<br>your <span class="glow">llm-d pools</span> leave on the table.</h1>
+  <p class="lead">It watches each inference pool every day, only reads, never changes the cluster, and backs every finding with evidence you can check. It moves each finding on by itself. You show up only for something costly, or something only you can answer.</p>
+  <div class="hero-cta">
+    <a class="btn primary" href="setup.html">Set it up →</a>
+    <a class="btn ghost" href="architecture.html">See how it works</a>
+    <a class="btn ghost" href="../getting-started.md">Quick start guide</a>
+  </div>
+</div></section>
+
+<div class="page">
+  <aside class="toc">
+    <h4>On this page</h4>
+    <a href="#breath">In one breath</a>
+    <a href="#loop">The loop</a>
+    <a href="#ends">How a finding ends</a>
+    <a href="#never">What it never does</a>
+    <a href="#who">Who it helps</a>
+    <a href="#words">Words to know</a>
+    <a href="#next">Where to go next</a>
+  </aside>
+
+  <main class="content">
+
+    <section id="breath">
+      <h2>In one breath</h2>
+      <p class="big-quote">Take a snapshot of each pool. Flag what looks off. Group the flags into findings. Move each finding on by itself: plan a test, run it, write the answer, give the verdict, draft the work item. Stop for you only before something costly, or when only you can answer.</p>
+      <p>The name comes from a climber's <strong>ascender</strong>: a clamp that slides up a rope and locks under load. Progress never slips back. Every day Ascender learns a little more about your pools, and what it learned stays on disk.</p>
+
+      <div class="grid c3" style="margin-top:22px">
+        <div class="card accent-top">
+          <div class="icon i-safe">👁️</div>
+          <h3>It watches</h3>
+          <p>Once a day it saves each pool's metrics from Prometheus, plus its config, image versions and a few log lines. That saved copy is a <strong>snapshot</strong>.</p>
+        </div>
+        <div class="card accent-top">
+          <div class="icon i-rope">🔎</div>
+          <h3>It flags</h3>
+          <p>Three <strong>detectors</strong> read the snapshot: a set of rules, a check of each server against its peers, and a count of wasted capacity. Each thing worth a look is a <strong>flag</strong>.</p>
+        </div>
+        <div class="card accent-top">
+          <div class="icon i-you">⚖️</div>
+          <h3>It proves</h3>
+          <p>Related flags become one <strong>finding</strong>. Ascender moves it on step by step, by itself, to a <strong>verdict</strong> that says where the fix belongs, with evidence for every claim.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="loop">
+      <h2>The loop</h2>
+      <p class="sub">Each day's tick flags things. Then each finding walks the same path. Ascender does every step itself; one may wait for your go.</p>
+      <div class="legend">
+        <span class="tag auto">● runs by itself</span>
+        <span class="tag agent">● an agent does the thinking</span>
+        <span class="tag you">● may wait for your go</span>
+      </div>
+      <figure class="figure">
+        <svg viewBox="0 0 640 480" role="img" aria-label="The Ascender loop: snapshot, flags, group, test plan, test run, answer, verdict, work item">
+          <defs>
+            <marker id="ar" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#f59e0b"/></marker>
+            <style>
+              .ring { stroke-dasharray: 6 8; animation: spin 18s linear infinite; }
+              @keyframes spin { to { stroke-dashoffset: -280; } }
+              .nd text { font: 600 14px -apple-system, Segoe UI, sans-serif; }
+              .nd .n { font: 800 12px -apple-system, Segoe UI, sans-serif; }
+            </style>
+          </defs>
+          <circle class="ring" cx="320" cy="240" r="175" fill="none" stroke="#f59e0b" stroke-width="3"/>
+          <circle cx="320" cy="240" r="92" fill="#0b1220"/>
+          <text x="320" y="232" text-anchor="middle" fill="#fff" style="font:800 22px -apple-system,Segoe UI,sans-serif">Ascender</text>
+          <text x="320" y="256" text-anchor="middle" fill="#9fb0c9" style="font:500 13px -apple-system,Segoe UI,sans-serif">one turn = one "tick"</text>
+          <text x="320" y="274" text-anchor="middle" fill="#9fb0c9" style="font:500 13px -apple-system,Segoe UI,sans-serif">all state lives on disk</text>
+
+          <!-- nodes: teal auto, blue agent, violet may wait for you -->
+          <g class="nd" transform="translate(320,65)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/><text y="5" text-anchor="middle" fill="#0b4f49">📸 Snapshot</text></g>
+          <g class="nd" transform="translate(444,116)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/><text y="5" text-anchor="middle" fill="#0b4f49">🚩 Flags</text></g>
+          <g class="nd" transform="translate(500,240)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#e8effd" stroke="#2563eb" stroke-width="2"/><text y="5" text-anchor="middle" fill="#1e3a8a">🧩 Group</text></g>
+          <g class="nd" transform="translate(444,364)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#e8effd" stroke="#2563eb" stroke-width="2"/><text y="5" text-anchor="middle" fill="#1e3a8a">📝 Test plan</text></g>
+          <g class="nd" transform="translate(320,415)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#f1ebfe" stroke="#7c3aed" stroke-width="2"/><text y="5" text-anchor="middle" fill="#4c1d95">🚀 Test run 🔒</text></g>
+          <g class="nd" transform="translate(196,364)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#e8effd" stroke="#2563eb" stroke-width="2"/><text y="5" text-anchor="middle" fill="#1e3a8a">✍️ Answer</text></g>
+          <g class="nd" transform="translate(140,240)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#e8effd" stroke="#2563eb" stroke-width="2"/><text y="5" text-anchor="middle" fill="#1e3a8a">⚖️ Verdict</text></g>
+          <g class="nd" transform="translate(196,116)"><rect x="-64" y="-22" width="128" height="44" rx="22" fill="#e8effd" stroke="#2563eb" stroke-width="2"/><text y="5" text-anchor="middle" fill="#1e3a8a">📤 Work item</text></g>
+        </svg>
+        <figcaption>🔒 = may wait for your go: a simulator run over your cost limit (or with no limit set), or a hand-off to your test cluster (rung 3). Under the cost limit, with the standing rule on, the run starts by itself.</figcaption>
+      </figure>
+
+      <table>
+        <tr><th style="width:150px">Step</th><th>What happens</th><th style="width:190px">Needs you when</th></tr>
+        <tr><td>📸 Snapshot</td><td>Save the day's metrics, config, image versions and a few log tails. Record what could not be collected, and why.</td><td><span class="tag auto">never</span></td></tr>
+        <tr><td>🚩 Flags</td><td>The three detectors run on the saved data. Each pool's goals are checked: met, missed, or not known. Each thing worth a look is a flag.</td><td><span class="tag auto">never</span></td></tr>
+        <tr><td>🧩 Group</td><td>Flags that share one cause go into one finding. The agent writes down why, so a wrong grouping is easy to spot.</td><td><span class="tag agent">the grouping is unclear</span></td></tr>
+        <tr><td>📝 Test plan</td><td>Ascender checks out the code at the commit the pool runs, then picks how to test the finding (code reading, telemetry, Spotlights, or a Nous run in the BLIS simulator) and estimates the cost. See <a href="architecture.html#tools">where these tools fit</a>.</td><td><span class="tag agent">the commit can't be found</span></td></tr>
+        <tr><td>🚀 Test run</td><td>A simulator run under your cost limit starts by itself, under the standing rule. A plan that needs no simulator goes straight on to the answer.</td><td><span class="tag you">a costly run, or rung 3</span></td></tr>
+        <tr><td>✍️ Answer</td><td>Ascender writes up what the test showed. Every claim points at a file.</td><td><span class="tag agent">the result says "can't tell"</span></td></tr>
+        <tr><td>⚖️ Verdict</td><td>Where does the fix belong? A setting, a bug, a feature, or nothing at all.</td><td><span class="tag auto">never</span></td></tr>
+        <tr><td>📤 Work item</td><td>Draft a hand-off for operators, or an issue for llm-d developers. Nothing is filed until you say "File it".</td><td><span class="tag auto">never</span> (filing comes after, with your go)</td></tr>
+      </table>
+      <div class="note tip"><p>The standing rule is what lets Ascender approve its own plan, answer and small runs. It is off until you turn it on. With it off, each plan, answer and run waits for your go, as before. See <a href="how-to-use.html#rule">the standing rule</a>.</p></div>
+      <p>After a hand-off ships, the tick checks about a week later that the predicted gain really showed up, and that nothing else got worse (the follow-up).</p>
+    </section>
+
+    <section id="ends">
+      <h2>How a finding ends</h2>
+      <p class="sub">Every finding ends as a drafted work item, or as "nothing to do". "Nothing to do" is a real answer, and is recorded with its reason so the loop does not look again.</p>
+      <div class="grid c4">
+        <div class="card"><div class="icon i-safe">🛠️</div><h3>Config or infra</h3><p>A vLLM flag, an EPP setting, replica placement. A <strong>hand-off</strong> for operators, drafted and ready.</p></div>
+        <div class="card"><div class="icon i-agent">🐞</div><h3>Project bug or feature</h3><p>Points at code. An <strong>issue</strong> for llm-d developers, drafted. It is filed on GitHub only after your go.</p></div>
+        <div class="card"><div class="icon i-you">❓</div><h3>Architecture or direction</h3><p>Bigger ideas. Raised as a <strong>question with evidence</strong>, not a demand.</p></div>
+        <div class="card"><div class="icon i-rope">🟰</div><h3>Nothing to do / can't tell</h3><p>Kept in the ledger with the reason, or with what is missing. A later change can reopen it.</p></div>
+      </div>
+    </section>
+
+    <section id="never">
+      <h2>What it never does</h2>
+      <p class="sub">These rules are why it is safe to point at production.</p>
+      <div class="grid c3">
+        <div class="card"><div class="icon i-stop">✋</div><h3>Never changes the cluster</h3><p>It only reads: Prometheus queries, and <code>kubectl get</code> and <code>logs</code> on a fixed list. Never Secrets.</p></div>
+        <div class="card"><div class="icon i-stop">💸</div><h3>Never spends past your limit</h3><p>A simulator run over your cost limit, or any run when you set no limit, waits for your go. One go is used once, for one exact request.</p></div>
+        <div class="card"><div class="icon i-stop">🕳️</div><h3>Never reads "missing" as zero</h3><p>Absent, dark or not collected means "we do not know". It is never called healthy.</p></div>
+        <div class="card"><div class="icon i-stop">🔑</div><h3>Never writes down secrets</h3><p>Tokens come from a file and are never copied. Each snapshot is scanned for tokens.</p></div>
+        <div class="card"><div class="icon i-stop">🚚</div><h3>Never deploys, never files by itself</h3><p>It creates no cluster and deploys nothing. Test clusters are yours to set up. Nothing goes to GitHub without your go.</p></div>
+        <div class="card"><div class="icon i-stop">🗣️</div><h3>Never answers for you</h3><p>Only you write inbox answers. A scheduled run never gives your go and never records a choice that is yours.</p></div>
+      </div>
+    </section>
+
+    <section id="who">
+      <h2>Who it helps</h2>
+      <div class="grid c3">
+        <div class="card"><div class="icon i-you">🧑‍💼</div><h3>You, the owner</h3><p>You set each pool's goals and the cost limit, choose whether to turn on the standing rule, and answer what waits on you. Ascender is built for one person on one laptop first.</p></div>
+        <div class="card"><div class="icon i-safe">🧑‍🔧</div><h3>Cluster operators</h3><p>Get config changes with the evidence, the predicted gain and the side effects to watch.</p></div>
+        <div class="card"><div class="icon i-agent">🧑‍💻</div><h3>llm-d developers</h3><p>Get issues pinned to the exact commit the pool runs, when the evidence points at code.</p></div>
+      </div>
+    </section>
+
+    <section id="words">
+      <h2>Words to know</h2>
+      <p class="sub">You will see these on every page.</p>
+      <dl class="gloss">
+        <div><dt>Pool</dt><dd>One llm-d InferencePool: its vLLM servers and its active EPP. This is the unit Ascender watches. Several pools can share a namespace.</dd></div>
+        <div><dt>EPP</dt><dd>The endpoint picker: llm-d's router that sends each request to a server in the pool. A pool has one active EPP, and may have spares.</dd></div>
+        <div><dt>Workspace</dt><dd>A private folder for one cluster. It holds the config, the snapshots, the findings and the inbox. Never pushed anywhere.</dd></div>
+        <div><dt>Snapshot</dt><dd>A frozen copy of one day: saved metric replies, raw data, config, versions, logs, and a list of what was not collected.</dd></div>
+        <div><dt>Detector</dt><dd>A read-only tool that scores a snapshot. There are three: the rule pack, the peer group, and headroom.</dd></div>
+        <div><dt>Flag</dt><dd>One thing worth a look: a rule that warns, an odd server, wasted capacity, or a missed goal. The files keep the old name: <code>signals/</code>.</dd></div>
+        <div><dt>Finding</dt><dd>One suspected cause, built from one or more flags. Ascender moves it on by itself, step by step, to a work item or "nothing to do". The files keep the old name: <code>cases/&lt;id&gt;/</code>, <code>case_id</code>.</dd></div>
+        <div><dt>In progress</dt><dd>A finding Ascender is still working on. It may need nothing from you right now.</dd></div>
+        <div><dt>Done</dt><dd>A finding that ended, and how: a work item, "nothing to do", or "can't tell".</dd></div>
+        <div><dt>Waiting on you</dt><dd>An inbox item that needs your answer: a go, or a question only you can answer. The map shows each one once.</dd></div>
+        <div><dt>Go</dt><dd>Your yes to one exact costly thing, such as a simulator run. It is recorded, and used once.</dd></div>
+        <div><dt>Standing rule</dt><dd>Your one-time yes that lets Ascender approve its own plan, answer and small runs, so a finding does not stop for you at each step. Off until you turn it on.</dd></div>
+        <div><dt>Cost limit</dt><dd>The most a simulator run may cost to start with no go: hours and dollars, in <code>cluster.yaml</code>. No limit set means every run asks you.</dd></div>
+        <div><dt>The map</dt><dd>Each finding's path: what was found, what is done, what is left, and what waits on you. <code>ascender map</code>, the page (<code>ascender ui</code>) and the chat guide all show it.</dd></div>
+        <div><dt>Tick</dt><dd>One turn of the loop: <code>ascender tick</code>. Ascender has no clock of its own; your agent host schedules it.</dd></div>
+        <div><dt>Inbox</dt><dd>Questions and go cards for you, as files in <code>inbox/</code>. You answer on the page, in chat, or in <code>inbox/answers/</code> from your own editor.</dd></div>
+        <div><dt>Objective</dt><dd>Each pool's goals, in <code>objective.yaml</code>: what matters most, the latency and error targets, and what may change.</dd></div>
+        <div><dt>Spotlights</dt><dd>An outside tool that reads code and lists ideas to improve it, each with a file and line. Ideas are leads, not proof. Each run needs your go.</dd></div>
+        <div><dt>BLIS</dt><dd>An outside simulator of llm-d serving. It measures what a setting would do, with no real GPUs. It only models some settings; the rest are never faked.</dd></div>
+        <div><dt>Nous</dt><dd>An outside experiment runner. It tests hypotheses as BLIS runs and keeps what it learned. A Nous campaign is what Ascender calls "a simulator run".</dd></div>
+        <div><dt>Fact</dt><dd>A lesson in plain words, like a metric that lies. Agents only see approved facts.</dd></div>
+        <div><dt>Skill</dt><dd>A <code>SKILL.md</code> file any agent can follow. Skills tell the agent which commands to run and what never to do.</dd></div>
+      </dl>
+    </section>
+
+    <section id="next">
+      <h2>Where to go next</h2>
+      <div class="grid c2">
+        <a class="card" href="how-to-use.html"><div class="icon i-agent">🧭</div><h3>2 · How to use it</h3><p>Where you see your findings (the map, the page, chat), how to give a go, the standing rule and the cost limit.</p><span class="go">Read →</span></a>
+        <a class="card" href="architecture.html"><div class="icon i-safe">🏗️</div><h3>3 · Architecture</h3><p>Where the code, the data and the study tools live, and how a day's data turns into a finding.</p><span class="go">Read →</span></a>
+        <a class="card" href="setup.html"><div class="icon i-rope">🧰</div><h3>4 · First-time setup</h3><p>Install, make your workspace, point it at your cluster, and onboard each pool. Done once.</p><span class="go">Read →</span></a>
+        <a class="card" href="daily.html"><div class="icon i-you">☀️</div><h3>5 · Daily use</h3><p>What runs while you are away, and your short part each day: look at the map, answer what waits on you.</p><span class="go">Read →</span></a>
+      </div>
+    </section>
+
+    <div class="pager">
+      <span></span>
+      <a class="next" href="how-to-use.html"><small>Next</small>How to use it →</a>
+    </div>
+  </main>
+</div>
+
+<footer class="site">Ascender starter docs · Examples use made-up names (<code>alpha</code>, <code>shared-serving</code>). Your real names live only in your private workspace.</footer>
+<script src="app.js"></script>
+</body>
+</html>

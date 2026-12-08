@@ -1,0 +1,245 @@
+"""`ascender record daily`: the one fixed command the scheduled run calls.
+
+For every finished data day from the recording start (workspace
+`recording.yaml`) to yesterday that is not complete yet, oldest first:
+ask the shared traffic questions, build the question list (its EPP
+questions follow that day's traffic, as the tools do), record the replies,
+export the raw data. Then refresh the retention probe.
+
+A day is complete when its replies have no failures and its export has no
+missing chunks. A day left incomplete (for example, the login token expired)
+is listed in `snapshots/missed.jsonl` and picked up by the next run while
+Prometheus still holds it. Decision A6: back-filling a missed scheduled day
+counts as that day's approved daily read. Reading any other window needs a go.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from ascender.recorder import lists, rawdata, record
+from ascender.recorder.model import CLUSTER, Question
+from ascender.recorder.prom import SafetyError, buildinfo_question
+
+DETECTORS = Path(__file__).resolve().parents[2] / "detectors"
+#: The owner's script that saves a new Prometheus token (they run it, never a session).
+TOKEN_SCRIPT = DETECTORS.parent / "scripts" / "refresh-prom-token.sh"
+
+
+def recording_start(workspace: Path) -> date:
+    import yaml
+    path = workspace / "recording.yaml"
+    if not path.is_file():
+        raise SystemExit(f"{path} not found; it sets the first day the daily run records")
+    cfg = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return date.fromisoformat(str(cfg["start"]))
+
+
+def day_complete(workspace: Path, day: date, pools: Optional[list[str]] = None) -> bool:
+    """Every question of the day has an ok reply and its export has nothing
+    left. With `pools`, only those pools' part of the day (and the
+    cluster-wide questions) counts: the verdicts wait for the watched pools
+    only, so an onboarding pool's missing data never holds them back."""
+    folder = workspace / "snapshots" / day.isoformat()
+    if not (folder / "questions.jsonl").is_file() or not (folder / "manifest.json").is_file():
+        return False
+    if lists.list_was_reused(folder):
+        return False        # recorded from another day's list; build the real one
+    try:
+        qs = record.day_questions(day.isoformat(), workspace)
+    except FileNotFoundError:
+        return False
+    if pools is not None:
+        mine = set(pools)
+        qs = [q for q in qs if q.pool in mine or q.pool in (None, "", CLUSTER)]
+    if record.pending(qs, folder / "replies" / "replies.jsonl"):
+        return False
+    if pools is None:
+        return rawdata.preview_export(workspace, day) == 0
+    rows = [r for r in rawdata.export_preview(workspace, day) if set(r["pools"]) & set(pools)]
+    return all(r["left"] == 0 for r in rows)
+
+
+def days_due(workspace: Path, today: Optional[date] = None) -> list[date]:
+    today = today or datetime.now(timezone.utc).date()
+    start, last = recording_start(workspace), today - timedelta(days=1)
+    out = []
+    d = start
+    while d <= last:
+        if not day_complete(workspace, d):
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def _note_missed(workspace: Path, day: date, why: str) -> None:
+    path = workspace / "snapshots" / "missed.jsonl"
+    line = {"day": day.isoformat(), "noted_at": record._fmt(datetime.now(timezone.utc)), "why": why}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(line, sort_keys=True) + "\n")
+
+
+def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 0.5,
+              out=print) -> int:
+    due = days_due(workspace)
+    if not due:
+        out("Nothing due: every day up to yesterday is complete.")
+        return 0
+    out(f"Days due: {', '.join(d.isoformat() for d in due)}")
+    bad = 0
+    for d in due:  # oldest first
+        try:
+            # The list follows the EPPs the day's traffic names (C2/C4), so
+            # the shared traffic questions are asked first.
+            record.ask_traffic_first(d.isoformat(), workspace, pause_s=pause_s, out=out)
+            try:
+                lists.write_snapshot(d, workspace, detectors)
+            except (SafetyError, rawdata.StopExport):
+                raise
+            except Exception as exc:  # noqa: BLE001 - a list that cannot be built must not stop the recording
+                why = f"{type(exc).__name__}: {exc}"
+                out(f"The question list for {d} could not be built: {why}")
+                used = lists.write_fallback_snapshot(d, workspace, why)
+                if used is None:
+                    _note_missed(workspace, d, f"question list not built: {why}")
+                    out(f"  no other day's list to reuse; {d} is not recorded. Fix it and the "
+                        "next run catches up.")
+                    bad += 1
+                    continue
+                out(f"  recording {d} with {used}'s list, re-timed. The day stays due: once "
+                    "the list builds again, the next run asks only what is still missing.")
+            m = record.record_day(d.isoformat(), workspace, pause_s=pause_s, out=out)
+            failed = [x for x in m.not_collected if x["what"] not in ("retention probe",)]
+            rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
+            if rc or failed or not day_complete(workspace, d):
+                why = "export stopped" if rc else f"{len(failed)} items not collected"
+                _note_missed(workspace, d, why)
+                bad += 1
+                if _auth_failed(workspace, d):
+                    out("The login token looks expired (HTTP 401/403). Stopping. To renew "
+                        "it, from your own terminal: log in with `oc login` to this cluster, "
+                        f"then run `{shlex.quote(str(TOKEN_SCRIPT))} --workspace "
+                        f"{shlex.quote(str(workspace))}`. It saves the token in the file "
+                        "prometheus.token_file names, readable only by you, and never prints "
+                        "it. (Your `oc` login token works. A read-only service-account token, "
+                        "for example with cluster-monitoring-view, is safer: put that one in "
+                        "the file by hand instead if you have it.) Then run the daily "
+                        "recording again. The next run catches up.")
+                    break
+        except (SafetyError, rawdata.StopExport) as exc:
+            _note_missed(workspace, d, str(exc))
+            out(f"STOPPED on {d}: {exc}")
+            return 1
+    try:
+        # With the server-label check, so this run's probe.json keeps it (and
+        # does not wipe out the one `ascender record probe` saved today).
+        record.probe_retention(workspace, pause_s=pause_s, server_labels=True)
+    except SafetyError as exc:
+        out(f"probe skipped: {exc}")
+    return 1 if bad else 0
+
+
+def _auth_failed(workspace: Path, day: date) -> bool:
+    folder = workspace / "snapshots" / day.isoformat()
+    for p in (folder / "replies" / "replies.jsonl", folder / "export.jsonl"):
+        if p.is_file():
+            for line in p.read_text(encoding="utf-8").splitlines()[-20:]:
+                d = json.loads(line)
+                if d.get("http_status") in (401, 403):
+                    return True
+    return False
+
+
+def preview_requests(ws: Path, due: list[date]) -> int:
+    """How many GET requests a run for these due days sends, the retention
+    probe included. Sends nothing. Prints why a list cannot be built."""
+    return preview_plan(ws, due)["total"]
+
+
+def preview_plan(ws: Path, due: list[date], *, say=print) -> dict[str, Any]:
+    """What a run for these due days sends, per pool. Sends nothing.
+
+    {"total": n, "days": {day: {"pools": {pool: {"questions", "export",
+    "export_how"}}, "_cluster": n, "unlisted": {pool: why}}}, "probe": n}.
+    "_cluster" holds the questions that cover every namespace (buildinfo,
+    the shared traffic questions). Export rows are per namespace, under the
+    namespace's first pool."""
+    total = 0
+    days: dict[str, Any] = {}
+    for d in due:
+        day = d.isoformat()
+        built: Optional[list[Question]] = None
+        unlisted: dict[str, str] = {}
+        if not (ws / "snapshots" / day / "questions.jsonl").is_file():
+            try:
+                b = lists._build(d, DETECTORS, ws)
+                built, unlisted = b.questions, dict(b.unlisted)
+            except Exception as exc:  # noqa: BLE001 - the preview says so and goes on
+                say(f"The question list for {d} cannot be built: {type(exc).__name__}: "
+                    f"{exc}. The run would reuse another day's list.")
+        try:
+            todo = record.pending(record.day_questions(day, ws),
+                                  ws / "snapshots" / day / "replies" / "replies.jsonl")
+        except FileNotFoundError:
+            # buildinfo, then the list, then the recorder's extras for the day
+            # (the shared traffic questions, and each namespace's EPP build info).
+            todo = [buildinfo_question()] + list(built or []) + record.extra_questions(day, ws)
+        pools: dict[str, dict[str, Any]] = {}
+        cluster_n = 0
+        for q in todo:
+            if q.pool in (None, "", CLUSTER):
+                cluster_n += 1
+            else:
+                pools.setdefault(q.pool, {"questions": 0, "export": 0})["questions"] += 1
+        n_x, _b, rows = rawdata.requests_left(ws, d)
+        for r in rows:
+            e = pools.setdefault(r["pools"][0], {"questions": 0, "export": 0})
+            e["export"] += r["requests"]
+            e["export_how"] = ("left to fetch" if r["left"] is not None
+                               else (r.get("estimate") or {}).get("how"))
+        days[day] = {"pools": pools, CLUSTER: cluster_n, "unlisted": unlisted}
+        total += len(todo) + n_x
+    # The same list run_daily asks: the points and the server-label checks.
+    probe = len(record.probe_questions(datetime.now(timezone.utc).date(), workspace=ws))
+    return {"total": total + probe, "days": days, "probe": probe}
+
+
+def plan_lines(plan: dict[str, Any]) -> list[str]:
+    """The per-pool part of a preview, in plain words."""
+    out = []
+    for day, info in plan["days"].items():
+        out.append(f"   {day}: {info[CLUSTER]} cluster-wide (every namespace at once)")
+        for pid, e in info["pools"].items():
+            how = f" ({e['export_how']})" if e.get("export_how") and e["export"] else ""
+            out.append(f"   {day}: pool {pid}: {e['questions']} questions, {e['export']} raw "
+                       f"data requests{how}")
+        for pid, why in info["unlisted"].items():
+            out.append(f"   {day}: pool {pid}: no detector questions: {why}")
+    out.append(f"   retention probe: {plan['probe']}")
+    return out
+
+
+def _cmd_daily(args: argparse.Namespace) -> int:
+    ws = Path(os.path.expanduser(args.workspace))
+    if not args.confirm:
+        due = days_due(ws)
+        print(f"Days due: {', '.join(d.isoformat() for d in due) or 'none'}.")
+        if not due:
+            print("Nothing to send.")
+            return 2
+        plan = preview_plan(ws, due)
+        if len(record.load_cluster(ws).get("pools") or []) > 1:
+            print("\n".join(plan_lines(plan)))
+        return record._refuse(plan["total"], ws)
+    return run_daily(ws, pause_s=args.pause)
+
+
+def register(sub: "argparse._SubParsersAction") -> None:
+    p = sub.add_parser("daily", help="the scheduled run: record and export every day due")
+    record._common(p)
+    p.set_defaults(func=_cmd_daily)

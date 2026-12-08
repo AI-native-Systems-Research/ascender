@@ -1,0 +1,64 @@
+# peer_group.toml — window length, thresholds, paths.
+#
+# There is no schedule here, and there is nowhere to put one. This package does
+# not decide when it runs; the calling agent does. One invocation does one
+# window's work and exits.
+
+[package]
+version = "1.0.0"
+schema_version = 1
+
+# The pool's names and facts come from cluster.yaml (--cluster, --pool),
+# never from here (Phase 1 step 8): its model, its GPU model (gpu_type) and
+# its expected census (expected_pods). More than census_drift_tolerance pods
+# out in either role sets census_drift and raises every z threshold by
+# census_drift_z_bump; so does a census cluster.yaml does not declare.
+
+[window]
+# The observation window: a fixed-length bucket of DATA time. The window id is
+# derived from the pinned Prometheus evaluation timestamp, never from process
+# start time. Epoch-aligned (a 24h window starts at UTC midnight), so no
+# timezone and no DST hole. Id format: W24-YYYYMMDD (W<hours>-YYYYMMDDTHH for
+# other lengths).
+window_seconds = 86400
+# Short rate window. Used ONLY for the EPP traffic-share check ("where is
+# traffic right now"). Per-pod throughput uses the full window
+# (CONVENTIONS.md section 6).
+short_rate_window = "30m"
+
+[gate]
+coverage_windows = 7        # the lookback, in windows
+min_outlying_windows = 3    # "outlier in >= 3 of the last 7 windows WITH DATA"
+min_windows_to_judge = 3    # below this, INSUFFICIENT_COVERAGE, never "not persistent"
+
+[thresholds]
+z_full = 3.5                # n >= 10
+z_small = 4.5               # 5 <= n <= 9
+z_watch = 2.5               # counted, never reported as a finding
+z_cap = 50.0                # display cap; the true value is still stored
+min_score_n = 5             # below this, no scoring
+min_full_n = 10             # below this, raise the z threshold
+census_drift_tolerance = 2
+census_drift_z_bump = 1.0
+majority_affected_fraction = 0.5
+group_coverage_min = 0.90   # a group missing >10% on a metric is not scored
+scrape_coverage_min = 0.98  # per-pod avg_over_time(up[WIN]) floor
+membership_change_size_pct = 0.20
+mad_vs_epp_std_dev_factor = 3.0
+
+[retention]
+detail_windows = 35         # scores
+archive_windows = 400       # group_stats, findings, runs, window_coverage
+max_runs_per_window = 20    # drop oldest 'duplicate' rows first, never claimed/forced
+vacuum_growth_factor = 1.5
+size_alarm_bytes = 104857600
+
+[emit]
+float_precision = 6
+
+[paths]
+# State lives outside the package so the package stays copyable and read-only
+# on disk. PEER_GROUP_STATE_DIR defaults to $XDG_STATE_HOME/llm-d-peer-group,
+# falling back to ~/.local/state/llm-d-peer-group.
+state_filename = "peer_state.db"
+reports_dirname = "reports"

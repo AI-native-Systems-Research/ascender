@@ -1,0 +1,312 @@
+"""The staleness check: every open case, on every new snapshot (plan Phase 5).
+
+A case's evidence stays frozen on its baseline snapshot, so its analysis
+can be repeated. Each new snapshot day runs a cheap check on every open
+case:
+
+1. **Did config or code change in a way that touches it?** The same
+   "touches" rule as the re-check of closed cases (recheck.touched): same
+   pool, and the settings, versions or components the case depends on.
+   "After the evidence" means after the case's baseline day: a change the
+   frozen snapshot already holds touches nothing.
+2. **Are the original symptoms still there?** For each of the case's
+   signals: seen on this day; not seen (the tool's output for the pool was
+   read and does not hold it); or not known (no signals file for the day,
+   the tool's output is missing, or the pool is still onboarding). Missing
+   is never "gone".
+
+Nothing touches it: nothing happens. Something does: the case **pauses at
+its next stage**. Its `waiting` becomes `paused-stale`, its `stale` field
+records why, a `paused-stale` event is written (source `change`, who
+"ascender changes"), and an inbox item (kind `staleness`) offers the
+choices its stage allows (`choices_at`). Before the study's answer is final
+(open, plan, plan review, run, draft answer):
+
+    close-resolved   the change fixed it: close the case as "resolved"
+    re-baseline      freeze the evidence again on the new snapshot; a plan
+                     made on the old one is drafted again
+    keep-going       the change does not matter here; go on from where it
+                     paused
+
+From verdict on, the study's answer is final and a re-baseline would not
+run it again (owner, 2026-12-02: "It makes no sense that I have inbox items
+for studies that have a final answer"), so the item offers instead:
+
+    keep-going       the answer still holds: go on from where it paused
+    close-resolved   the change fixed it: close the case as "resolved"
+    new-finding      end this finding and open a new one on the newest
+                     snapshot, with its question, a pointer to this one's
+                     final answer and approved facts, linked both ways
+
+The owner chooses in chat or through the item; each choice is an event
+(ascender.cases.staleness, which this module does not import). Here the
+loop only pauses: it makes no choice, starts nothing, and stops nothing
+already running. A launch in flight goes on and its results are still
+copied into the case; every step that would move the case on (open, plan,
+plan review, launch go, draft, verdict) refuses until the owner chooses.
+
+The symptoms are shown, not acted on: a touching change pauses the case
+whether or not they are still there.
+
+The frozen evidence is never changed here: no snapshot file and no
+baseline is written, only the case's `waiting` and `stale` fields, the
+event and the item.
+
+Safe to run twice. The event's ID comes from the case and the day, and it
+keeps the check it was written for, so a second run for the same day reads
+that back (`paused_on`). A case paused on an earlier day and not answered
+yet keeps that item: a later touching change is added to the same pause
+(an event; no second item).
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional
+
+from ascender import inbox, ledger, signals as sigmod
+from ascender.cases import store
+from ascender.changes import recheck
+
+WHO = "ascender changes"
+SOURCE = "change"
+PAUSED = store.PAUSED_STALE
+EVENT = "paused-stale"
+KIND = "staleness"
+CHOICES = (
+    ("close-resolved", "the change fixed it: the finding is done, \"resolved\" (if the "
+                       "symptoms come back, a new finding starts)"),
+    ("re-baseline", "freeze the evidence again on the new snapshot; a plan made on the old one "
+                    "is drafted again"),
+    ("keep-going", "the change does not matter for this finding: go on from where it paused"),
+    ("new-finding", "end this finding and open a new one on the newest snapshot: it asks the "
+                    "same question again, points at this finding's final answer and approved "
+                    "facts, and the two are linked"),
+)
+#: Stages a re-baseline sends back to Plan (the plan was made on the old
+#: evidence), and stages it leaves as they are. From verdict on the study's
+#: answer is final: a re-baseline is refused there (ascender.cases.staleness).
+BACK_TO_PLAN = ("plan-review", "run", "draft-answer")
+STAY = ("open", "plan")
+#: The choices at each kind of stage, in the order the item lists them.
+EARLY_CHOICES = ("close-resolved", "re-baseline", "keep-going")
+FINAL_CHOICES = ("keep-going", "close-resolved", "new-finding")
+#: What a choice means once the study's answer is final.
+_FINAL_MEANS = {"keep-going": "the answer still holds: go on from where it paused"}
+
+
+def answer_final(stage: Any) -> bool:
+    """True from verdict on: the study's answer is final, so a re-baseline
+    would not run it again."""
+    return stage not in STAY + BACK_TO_PLAN
+
+
+def choices_at(stage: Any) -> tuple[str, ...]:
+    """The choices a finding paused at this stage may take."""
+    return FINAL_CHOICES if answer_final(stage) else EARLY_CHOICES
+
+
+def choice_rows(stage: Any) -> list[dict[str, str]]:
+    """The item's choices for this stage: [{choice, means}]."""
+    means = dict(CHOICES)
+    if answer_final(stage):
+        means.update(_FINAL_MEANS)
+    return [{"choice": c, "means": means[c]} for c in choices_at(stage)]
+
+
+#: A signal's source -> the input in signals/<day>.json that holds it.
+_INPUT = {"rule_pack": "rule_pack", "peer_group": "peer_group", "headroom": "headroom",
+          "goal": "goals"}
+
+
+def baseline_day(case: Mapping[str, Any]) -> Optional[str]:
+    return str((case.get("baseline") or {}).get("snapshot_id") or "") or None
+
+
+# --------------------------------------------------------------------------- #
+# Symptoms
+# --------------------------------------------------------------------------- #
+
+
+def symptoms(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
+    """{summary, signals: [{fingerprint, title, seen: True|False|None, why}]}."""
+    doc = sigmod.read(ws, day)
+    fps = {s.get("fingerprint") for s in (doc or {}).get("signals") or []}
+    rows = []
+    for s in case.get("signals") or []:
+        fp = s.get("fingerprint")
+        src = str((s.get("key") or {}).get("source") or s.get("source") or "")
+        pid = s.get("pool_id") or case.get("pool_id")
+        row = {"fingerprint": fp, "title": s.get("title") or s.get("key_text"),
+               "seen": None, "why": None}
+        if doc is None:
+            row["why"] = f"no flags file for {day} (signals/{day}.json)"
+        elif fp in fps:
+            row["seen"] = True
+        else:
+            pinfo = (doc.get("pools") or {}).get(pid)
+            inp = ((pinfo or {}).get("inputs") or {}).get(_INPUT.get(src, ""))
+            if pinfo is None:
+                row["why"] = f"pool {pid} is not in signals/{day}.json"
+            elif pinfo.get("onboarding"):
+                row["why"] = f"pool {pid} is onboarding: {pinfo['onboarding']}"
+            elif src not in _INPUT:
+                row["why"] = f"a {src or 'typed'} flag is not read from a tool's output"
+            elif not inp or inp.get("missing"):
+                row["why"] = f"the {src} output for pool {pid} is missing on {day}"
+            else:
+                row["seen"] = False
+                row["why"] = f"read {inp.get('file')}; it does not hold this flag"
+        rows.append(row)
+    seen = [r["seen"] for r in rows]
+    if not rows:
+        summary = "the finding has no flags to look for (a typed question)"
+    elif all(x is True for x in seen):
+        summary = "still there"
+    elif all(x is False for x in seen):
+        summary = "gone"
+    elif all(x is None for x in seen):
+        summary = "not known"
+    elif True in seen:
+        summary = "some still there"
+    else:
+        summary = "some gone, the rest not known"
+    return {"summary": summary, "day": day, "signals": rows}
+
+
+# --------------------------------------------------------------------------- #
+# Finding and pausing
+# --------------------------------------------------------------------------- #
+
+
+def find(ws: Path, cases: Iterable[Mapping[str, Any]], changes: Iterable[Mapping[str, Any]],
+         *, day: str) -> list[dict[str, Any]]:
+    """One entry per open case that today's changes touch."""
+    changes = list(changes)
+    out = []
+    for c in cases:
+        if c.get("status") != "open":
+            continue
+        base = baseline_day(c)
+        if base is not None and base >= day:
+            continue
+        hits = recheck.hits_for(c, changes)
+        if not hits:
+            continue
+        out.append({"case_id": c["case_id"], "pool_id": c["pool_id"],
+                    "cluster_id": c.get("cluster_id"), "title": c.get("title"),
+                    "stage": c.get("stage"), "baseline_day": base,
+                    "conditions": dict(c.get("conditions") or {}), "changes": hits,
+                    "symptoms": symptoms(ws, c, day),
+                    "item_id": inbox.item_id(day, KIND, [c["case_id"]])})
+    return out
+
+
+def _events(q: store.LocalWorkQueue, case_id: str, day: str) -> list[dict[str, Any]]:
+    return [e for e in q.events(case_id) if e.get("kind") == EVENT
+            and e.get("source") == SOURCE and e.get("snapshot_id") == day]
+
+
+def _covered(case: Mapping[str, Any], day: str) -> bool:
+    """True when the case's pause record (current or past) holds `day`."""
+    recs = [case.get("stale") or {}] + list(case.get("stale_history") or [])
+    return any(day in (r.get("days") or []) for r in recs)
+
+
+def paused_on(workspace: Path, day: str) -> dict[str, dict[str, Any]]:
+    """case ID -> the check a change on `day` paused it for. A half-done
+    pause (the event written, the case not marked) is finished here."""
+    q = store.LocalWorkQueue(workspace)
+    out: dict[str, dict[str, Any]] = {}
+    for c in q.all():
+        evs = _events(q, c["case_id"], day)
+        if not evs:
+            continue
+        entry = dict((evs[0].get("detail") or {}).get("check") or {})
+        out[c["case_id"]] = entry
+        if c["status"] == "open" and not _covered(c, day):
+            _mark(q, c, entry, day, at=evs[0].get("at"))
+    return out
+
+
+def _mark(q: store.LocalWorkQueue, case: dict[str, Any], entry: Mapping[str, Any], day: str,
+          at: Optional[str]) -> None:
+    rec = case.get("stale") or {}
+    if rec and rec.get("choice") is None and case.get("waiting") == PAUSED:
+        rec["days"] = sorted(set(rec.get("days") or []) | {day})
+        rec.setdefault("checks", []).append(dict(entry, day=day))
+    else:
+        case["stale"] = {"days": [day], "item_id": entry.get("item_id"),
+                         "paused_at": at, "stage": case.get("stage"),
+                         "was_waiting": case.get("waiting"),
+                         "baseline_day": baseline_day(case),
+                         "checks": [dict(entry, day=day)], "choice": None}
+    case["waiting"] = PAUSED
+    q.save(case)
+
+
+def pause(workspace: Path, entry: Mapping[str, Any], *, day: str, at: Optional[str] = None
+          ) -> Optional[dict[str, Any]]:
+    """Pause the open case a check found. Returns the check as recorded (its
+    `item` says whether a new inbox item is wanted), or None when the case
+    is no longer open."""
+    q = store.LocalWorkQueue(workspace)
+    case = q.get(entry["case_id"])
+    if case["status"] != "open":
+        return None
+    rec = case.get("stale") or {}
+    still = rec.get("choice") is None and case.get("waiting") == PAUSED and bool(rec)
+    check = dict(entry, still_paused_from=rec.get("days", [None])[0] if still else None)
+    if still:
+        check["item_id"] = rec.get("item_id")
+    # The event first: if the case save is cut short, paused_on finishes it.
+    q.add_events(case["case_id"], [ledger.make(
+        "paused-stale", who=WHO, source=SOURCE, cluster_id=case["cluster_id"], pool_id=case["pool_id"],
+        case_id=case["case_id"], key=["stale", day], snapshot_id=day, at=at,
+        detail={"stage": case.get("stage"), "was_waiting": case.get("waiting"),
+                "check": check})])
+    _mark(q, case, check, day, at=at)
+    return check
+
+
+# --------------------------------------------------------------------------- #
+# The inbox item
+# --------------------------------------------------------------------------- #
+
+
+def _seen_word(x: Optional[bool]) -> str:
+    return {True: "still seen", False: "not seen", None: "not known"}[x]
+
+
+def item(check: Mapping[str, Any], day: str) -> dict[str, Any]:
+    cid = check["case_id"]
+    sy = check.get("symptoms") or {}
+    lines = [f"This finding is in progress, at stage **{check.get('stage')}**. "
+             f"Its evidence is frozen on {check.get('baseline_day') or 'an unknown day'}.",
+             "", f"On {day} these changes were seen, and they touch it:", ""]
+    lines += [f"- {c.get('title')} (`{c['fingerprint']}`): {c['why']}"
+              for c in check.get("changes") or []]
+    lines += ["", f"Are the original symptoms still there on {day}? **{sy.get('summary')}**.",
+              ""]
+    lines += [f"- {r.get('title') or r['fingerprint']}: {_seen_word(r.get('seen'))}"
+              + (f" ({r['why']})" if r.get("why") and r.get("seen") is not True else "")
+              for r in sy.get("signals") or []]
+    lines += ["", "So the finding is paused at its next stage (`paused-stale`). Nothing was "
+              "stopped and nothing was started; the frozen evidence was not changed."]
+    stage = check.get("stage")
+    if answer_final(stage):
+        lines += ["", f"Its study's answer is final (stage {stage}), so it is not studied "
+                  "again here: keep going if the answer still holds, close it if the change "
+                  "fixed it, or end it and open a new finding on the newest snapshot."]
+    lines += ["", f"In chat: `ascender case stale {cid} --choice "
+              f"{'|'.join(choices_at(stage))} --who <your name>`. "
+              f"See changes/{day}.json for each change."]
+    return {"kind": KIND, "key": [cid], "title": f"Paused: a change on {day} may have "
+            "made its evidence stale", "body": "\n".join(lines),
+            "choices": choice_rows(stage),
+            "cluster_id": check.get("cluster_id") or "", "pool_id": check["pool_id"],
+            "case_id": cid, "refs": [f"changes/{day}.json", f"cases/{cid}/case.json"]}
+
+
+def reason(check: Mapping[str, Any], day: str) -> str:
+    titles = "; ".join(str(c.get("title") or c["fingerprint"]) for c in check["changes"])
+    return f"a change on {day} may make this finding's evidence stale: {titles}"

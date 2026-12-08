@@ -1,0 +1,288 @@
+# metrics_manifest.yaml
+# Every metric the ledger reads. Name traps are encoded here, once.
+#
+# Spec reference: §2.5.
+#
+# guard: required   -> a GuardResult MUST appear for this metric in every
+#                      opportunity that reads it, and the run-level guard sweep
+#                      must classify it.
+# guard: optional   -> swept, but a missing series does not block anything.
+# expected_state    -> what the pool is expected to look like. A mismatch is a
+#                      warning, never a silent substitution.
+
+schema_version: 1
+
+metrics:
+  # ---- Prefix cache ladder (all four rungs, one call per request) ----
+  - name: llm_d_epp_prefix_predicted_cached_tokens
+    type: histogram
+    scope: epp
+    guard: required
+  - name: llm_d_epp_prefix_best_predicted_cached_tokens
+    type: histogram
+    scope: epp
+    guard: required
+  - name: llm_d_epp_prefix_best_available_cached_tokens
+    type: histogram
+    scope: epp
+    guard: required
+  - name: llm_d_epp_prefix_prompt_tokens
+    type: histogram
+    scope: epp
+    guard: required
+  - name: llm_d_epp_prefix_gpu_miss_tokens_total
+    type: counter
+    scope: epp
+    guard: required
+    note: >
+      Precise-producer only. Labels plugin_name, plugin_type, endpoint_role, reason.
+      Every producer has the same plugin_type, so it cannot tell them apart. Read
+      each producer only on the picks of the role its index holds (decision R3):
+      $PREFILL_INDEX_PRODUCERS / $DECODE_INDEX_PRODUCERS, which give endpoint_role
+      and plugin_name from the pool's rules/fitted.yaml (prefix_producers). A
+      producer whose index holds the other role counts every token on those pods
+      as reason="filtered".
+
+  # ---- Dispersion pairs (on by default, almost never dashboarded) ----
+  - name: llm_d_epp_std_dev_kv_cache_utilization
+    type: gauge
+    scope: epp
+    guard: required
+  - name: llm_d_epp_average_kv_cache_utilization
+    type: gauge
+    scope: epp
+    guard: required
+
+  # ---- The load-override share (HL-001 Q7) ----------------------------------
+  # One counter, labelled by outcome in {sticky, no_match, load_override}.
+  # Load-override share = outcome="load_override" / all outcomes. This is how
+  # the model distinguishes "the picker chose badly" from "the picker never
+  # got to choose".
+  # guard: optional — a cluster with the affinity filter disabled emits none,
+  # and that is a legitimate configuration, not a blind spot.
+  - name: llm_d_epp_prefix_cache_affinity_filter_decisions_total
+    type: counter
+    scope: epp
+    guard: optional
+    note: "Label outcome in {sticky, no_match, load_override}."
+
+  # ---- Client-facing request rate. Use THIS, not the vLLM success counter ----
+  - name: llm_d_epp_request_total
+    type: counter
+    scope: epp
+    guard: required
+    note: >
+      The vLLM engine-side success counter is 2x this because P/D double-counts.
+      Getting this wrong halves or doubles every per-request ledger figure.
+
+  # ---- Request outcome: ABSENT while the latency predictor is off. Expected dark. ----
+  - name: llm_d_epp_request_outcome_total
+    type: counter
+    scope: epp
+    guard: required
+    expected_state: absent
+    note: >
+      Latency predictor not enabled; this name is among the absent set.
+      Model MUST degrade to dark-instrumentation or documented fallback.
+
+  # ---- The rest of the latency-predictor family. All ABSENT. ----
+  # Declared individually rather than as a wildcard because "all five absent"
+  # is a stronger, checkable claim than "the family looks missing", and
+  # because a PARTIAL recovery is worth noticing: if one of these starts
+  # returning series the predictor may have been enabled, and the
+  # request-waste entry may be able to leave the dark category.
+  - name: llm_d_epp_predicted_ttft_seconds
+    type: histogram
+    scope: epp
+    guard: required
+    expected_state: absent
+  - name: llm_d_epp_predicted_tpot_seconds
+    type: histogram
+    scope: epp
+    guard: required
+    expected_state: absent
+  - name: llm_d_epp_prediction_failures_total
+    type: counter
+    scope: epp
+    guard: required
+    expected_state: absent
+  - name: llm_d_epp_request_slo_violation_total
+    type: counter
+    scope: epp
+    guard: required
+    expected_state: absent
+    note: >
+      The missing burn-rate numerator. Its absence is why the documented
+      substitute is a bucket fraction on vllm:e2e_request_latency_seconds,
+      which is a latency proxy and NOT an SLO measurement.
+
+  # ---- Run-level data trust probe ----
+  - name: llm_d_epp_flow_control_stale_endpoints
+    type: gauge
+    scope: epp
+    guard: optional
+    note: >
+      Non-zero means telemetry SCRAPING problems, not overload. Drives the
+      run-level data_trust field. See §9.5 and §9.6.
+
+  # ---- HL-002 saturation gate, fourth input (tool problem #11) ----
+  - name: llm_d_epp_flow_control_pool_saturation
+    type: gauge
+    scope: epp
+    guard: optional
+    note: >
+      p99 of the "effective" stage over the lookback. Above the hand-picked
+      level in cost_model.yaml (0.60, the peer group's HIGH band) the pool
+      is under high load and HL-002 is suppressed. Missing is "unknown",
+      never a pass. Asked with the peer group's exact question text.
+
+  # ---- vLLM. Counters REQUIRE the _total suffix. Docs omit it. ----
+  - name: vllm:kv_cache_usage_perc
+    type: gauge
+    guard: required
+    note: "Breaking rename from the old gpu_cache_usage_perc name. Old name is wrong."
+  - name: vllm:prompt_tokens_total
+    type: counter
+    guard: required
+  - name: vllm:generation_tokens_total
+    type: counter
+    guard: required
+  - name: vllm:prompt_tokens_by_source_total
+    type: counter
+    guard: required
+    note: "Best single cache metric. local_compute ~1.4% of prompt tokens."
+  - name: vllm:num_preemptions_total
+    type: counter
+    guard: required
+    zero_is_healthy: true
+  - name: vllm:num_requests_waiting
+    type: gauge
+    guard: required
+  - name: vllm:num_requests_waiting_by_reason
+    type: gauge
+    guard: optional
+    note: >
+      NAME TRAP, inverted. This one is a GAUGE and must NOT carry _total.
+      Do not "fix" this name by adding the suffix.
+  - name: vllm:e2e_request_latency_seconds
+    type: histogram
+    guard: required
+    note: "Substitute numerator for burn rate, since SLO-violation metric is absent."
+
+  # ---- NIXL ----
+  - name: vllm:nixl_num_kv_expired_reqs_total
+    type: counter
+    guard: required
+    note: >
+      llm-d PromQL docs write this WITHOUT _total. vLLM exports the _total
+      form. What the exporter serves wins over docs. Do not "fix" this
+      suffix back to the upstream spelling.
+    zero_is_healthy: true
+  - name: vllm:nixl_num_notifications_after_expiry_total
+    type: counter
+    guard: required
+    zero_is_healthy: true
+    note: >
+      NAME TRAP: there is no "_kv_" in this name, unlike its sibling
+      nixl_num_kv_expired_reqs_total.
+  - name: vllm:nixl_num_failed_transfers_total
+    type: counter
+    guard: optional
+    zero_is_healthy: true
+    note: >
+      Has _total too. Optional: a pool with no exposure to upstream issue
+      #3104 reads 0 here, and that does not block anything.
+
+  # ---- MFU: scraped but FLAT. The absent-vs-zero trap, live. ----
+  - name: vllm:estimated_flops_per_gpu_total
+    type: counter
+    guard: required
+    expected_state: scraped_but_flat
+    note: "One series per server, increase EXACTLY 0 over 7d while --enable-mfu-metrics is unset."
+  - name: vllm:estimated_bytes_transferred_per_gpu_total
+    type: counter
+    guard: required
+    expected_state: scraped_but_flat
+    note: "Same trap, same cause: zero increase over 7d."
+  - name: vllm:estimated_bytes_loaded_per_gpu_total
+    type: counter
+    guard: required
+    expected_state: scraped_but_flat
+    note: "Same trap, same cause: zero increase over 7d."
+
+  # ---- Sampled KV-block histograms. Real data, 1% of it. ----
+  # Declared here as well as under sampled_metrics below, because the two
+  # lists answer different questions. `metrics:` records type and scope, which
+  # the guard needs in order to classify at all; `sampled_metrics:` records
+  # the rate, which the tier cap needs.
+  #
+  # guard: optional. These are configured prefill-only on purpose
+  # (--kv-cache-metrics-sample 0.01), so absence on decode pods is a recorded
+  # configuration decision rather than a gap. See expected_absent_not_dark.
+  # Histograms: only _bucket/_count/_sum exist; the guard probes _count.
+  - name: vllm:kv_block_reuse_gap_seconds
+    type: histogram
+    guard: optional
+    note: "1% sample, prefill only. Any count read must be scaled by 1/0.01."
+  - name: vllm:kv_block_lifetime_seconds
+    type: histogram
+    guard: optional
+    note: "1% sample, prefill only. Any count read must be scaled by 1/0.01."
+  - name: vllm:kv_block_idle_before_evict_seconds
+    type: histogram
+    guard: optional
+    note: "1% sample, prefill only. Any count read must be scaled by 1/0.01."
+
+  # ---- DCGM: deployed, unused, free. ----
+  - name: DCGM_FI_DEV_GPU_UTIL
+    type: gauge
+    scope: dcgm
+    guard: required
+    note: >
+      Scoped to the pool's exported_namespace: one series per GPU (the
+      pool's pods x their GPUs); unscoped, other workloads' GPUs too. Often
+      read by no dashboard. Free data source.
+
+# Metrics recorded at less than 1.0 sample rate. Any count read from these
+# must be scaled, and any entry depending on them is capped at tier 'modeled'.
+# See §4.2.7 and §9.6.
+sampled_metrics:
+  vllm:kv_block_reuse_gap_seconds: 0.01
+  vllm:kv_block_lifetime_seconds: 0.01
+  vllm:kv_block_idle_before_evict_seconds: 0.01
+
+# Metrics whose absence is EXPECTED and is not a blind spot. §9.6.
+expected_absent_not_dark:
+  - metric: vllm:kv_block_reuse_gap_seconds
+    scope_hint: 'llm_d_ai_role="prefill"'
+    reason: &kv_block_reason >
+      --kv-cache-metrics-sample 0.01 is set on prefill only, by design.
+      Absence on decode pods is configuration, not a gap.
+  - metric: vllm:kv_block_lifetime_seconds
+    scope_hint: 'llm_d_ai_role="prefill"'
+    reason: *kv_block_reason
+  - metric: vllm:kv_block_idle_before_evict_seconds
+    scope_hint: 'llm_d_ai_role="prefill"'
+    reason: *kv_block_reason
+
+# Names that LOOK right and are NOT. A test asserts none of these appear
+# anywhere in the codebase.
+forbidden_names:
+  - llm_d_router_epp_*          # zero series; debris from a dead pod elsewhere
+  - llm_d_coordinator_*         # does not exist
+  - llm_d_disagg_sidecar_*      # does not exist
+  - vllm:gpu_cache_usage_perc   # renamed to kv_cache_usage_perc
+  - vllm:prefix_cache_hits      # needs _total
+  - vllm:prompt_tokens          # needs _total
+  - vllm:num_preemptions        # needs _total
+  - vllm:request_success_total  # 2x double-count; use llm_d_epp_request_total
+  - vllm:nixl_num_kv_notifications_after_expiry_total  # no such name; no "_kv_"
+  - vllm:kv_block_hit_rate          # does not exist; use the kv_block_*_seconds histograms
+  - vllm:kv_block_lookup_total      # does not exist
+  - vllm:kv_block_hits_total        # does not exist
+  - llm_d_epp_prefix_affinity_decisions_total  # does not exist; use llm_d_epp_prefix_cache_affinity_filter_decisions_total
+  - llm_d_epp_prefix_load_override_total       # does not exist; outcome="load_override" on the filter-decisions counter
+
+# The pool's EPP deployments, active and spare, are listed in cluster.yaml,
+# not here. Spares emit FULL metric sets at zero and would poison any
+# unscoped query. They are correctly idle, not broken. §4.5.5, §9.6.

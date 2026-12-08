@@ -1,0 +1,478 @@
+"""The kubectl collector (Phase 2): the allow-list, secrets, logs, inferred values.
+
+A fake kubectl answers from canned JSON; it records every argv it gets, so
+the tests prove that a refused call never reaches it. No network, and the
+real kubectl is never started.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import detect_fakes as fk
+from ascender.collect import collect, infer, kube, redact
+from detectors.core import scope
+
+CTX = "made-up/api-solo:6443/me"
+SERVER = "https://api.solo.example.test:6443"
+NS = "main-serving"
+SETTINGS = kube.KubeSettings(context=CTX, server=SERVER, namespaces=(NS,))
+FAKE_TOKEN = "sha256~CollectTestTokenAbCdEfGhIjKlMnOpQr0123"
+HF = "hf_" + "A" * 30
+
+
+# --------------------------------------------------------------------------- #
+# The allow-list
+# --------------------------------------------------------------------------- #
+
+
+def base(verb: str, *rest: str, ns: str = NS, ctx: str = CTX) -> list[str]:
+    return ["kubectl", "--context", ctx, "--namespace", ns, verb, *rest]
+
+
+GOOD_GET = base("get", "pods", "--output", "json", "--request-timeout", "30s")
+GOOD_LOGS = base("logs", "p-0", "--container", "vllm", "--tail", "2000", "--limit-bytes",
+                 "1000000", "--timestamps", "--request-timeout", "30s")
+
+
+def test_the_two_shapes_are_allowed():
+    kube.check_argv(GOOD_GET, SETTINGS)
+    kube.check_argv(GOOD_LOGS, SETTINGS)
+    for t in kube.RESOURCE_TYPES:
+        kube.get_argv(SETTINGS, NS, t)
+
+
+BAD = {
+    "verb apply": base("apply", "-f", "x.yaml"),
+    "verb delete": base("delete", "pods", "--output", "json", "--request-timeout", "30s"),
+    "verb edit": base("edit", "deployments.apps", "x"),
+    "verb exec": base("exec", "p-0", "--", "sh"),
+    "verb patch": base("patch", "pods", "p-0", "-p", "{}"),
+    "verb scale": base("scale", "deployments.apps", "--replicas", "0"),
+    "verb auth": base("auth", "can-i", "--list"),
+    "verb config": base("config", "view", "--raw"),
+    "verb port-forward": base("port-forward", "p-0", "8000"),
+    "verb cp": base("cp", "p-0:/etc", "/tmp/x"),
+    "verb describe": base("describe", "pods"),
+    "secrets": base("get", "secrets", "--output", "json", "--request-timeout", "30s"),
+    "secret": base("get", "secret", "--output", "json", "--request-timeout", "30s"),
+    "Secrets": base("get", "Secrets", "--output", "json", "--request-timeout", "30s"),
+    "secrets.v1": base("get", "secrets.v1", "--output", "json", "--request-timeout", "30s"),
+    "pods,secrets": base("get", "pods,secrets", "--output", "json", "--request-timeout", "30s"),
+    "serviceaccounts": base("get", "serviceaccounts", "--output", "json",
+                            "--request-timeout", "30s"),
+    "type nodes": base("get", "nodes", "--output", "json", "--request-timeout", "30s"),
+    "type roles": base("get", "roles", "--output", "json", "--request-timeout", "30s"),
+    "type all": base("get", "all", "--output", "json", "--request-timeout", "30s"),
+    "namespace not declared": base("get", "pods", "--output", "json", "--request-timeout",
+                                   "30s", ns="other-serving"),
+    "another context": base("get", "pods", "--output", "json", "--request-timeout", "30s",
+                            ctx="admin"),
+    "all namespaces": base("get", "pods", "--output", "json", "--request-timeout", "30s",
+                           "--all-namespaces"),
+    "-A": base("get", "pods", "-A", "--output", "json", "--request-timeout", "30s"),
+    "a selector": base("get", "pods", "-l", "a=b", "--output", "json",
+                       "--request-timeout", "30s"),
+    "yaml output": base("get", "pods", "--output", "yaml", "--request-timeout", "30s"),
+    "a name": base("get", "pods", "p-0", "--output", "json", "--request-timeout", "30s"),
+    "another kubeconfig": base("get", "pods", "--output", "json", "--request-timeout", "30s",
+                               "--kubeconfig", "/tmp/x"),
+    "not kubectl": ["oc", "--context", CTX, "--namespace", NS, "get", "pods", "--output",
+                    "json", "--request-timeout", "30s"],
+    "a shell": ["sh", "-c", "kubectl get pods"],
+    "logs tail too long": base("logs", "p-0", "--container", "vllm", "--tail", "100000",
+                               "--limit-bytes", "1000000", "--timestamps",
+                               "--request-timeout", "30s"),
+    "logs too many bytes": base("logs", "p-0", "--container", "vllm", "--tail", "2000",
+                                "--limit-bytes", "99000000", "--timestamps",
+                                "--request-timeout", "30s"),
+    "logs follow": base("logs", "p-0", "--container", "vllm", "--tail", "2000",
+                        "--limit-bytes", "1000000", "--follow", "--request-timeout", "30s"),
+    "logs bad pod name": base("logs", "../etc", "--container", "vllm", "--tail", "2000",
+                              "--limit-bytes", "1000000", "--timestamps",
+                              "--request-timeout", "30s"),
+    "logs all containers": base("logs", "p-0", "--all-containers", "--tail", "2000",
+                                "--limit-bytes", "1000000", "--timestamps",
+                                "--request-timeout", "30s"),
+    "logs previous": base("logs", "p-0", "--container", "vllm", "--tail", "2000",
+                          "--limit-bytes", "1000000", "--previous", "--request-timeout", "30s"),
+}
+
+
+class FakeKubectl:
+    def __init__(self, answers: dict[tuple[str, ...], Any] | None = None):
+        self.calls: list[list[str]] = []
+        self.envs: list[dict[str, str]] = []
+        self.answers = answers or {}
+
+    def __call__(self, argv, env, timeout):
+        self.calls.append(list(argv))
+        self.envs.append(dict(env))
+        verb = argv[5]
+        key = (verb, argv[6]) if verb == "get" else (verb, argv[6], argv[8])
+        a = self.answers.get(key, self.answers.get((verb, "*"), None))
+        if callable(a):
+            a = a(argv)
+        if a is None:
+            return kube.Result(tuple(argv), 1, "", "error: not in the fake", None)
+        if isinstance(a, kube.Result):
+            return a
+        text = a if isinstance(a, str) else json.dumps(a)
+        return kube.Result(tuple(argv), 0, text, "", None, 0.01)
+
+
+@pytest.mark.parametrize("name", sorted(BAD))
+def test_anything_else_is_refused_and_never_started(name):
+    fake = FakeKubectl({("get", "*"): {"items": [{}]}})
+    with pytest.raises(kube.NotAllowed):
+        kube.run_kubectl(BAD[name], SETTINGS, runner=fake, environ={})
+    assert fake.calls == []
+
+
+def test_get_and_logs_builders_refuse_too():
+    with pytest.raises(kube.NotAllowed):
+        kube.get_argv(SETTINGS, NS, "secrets")
+    with pytest.raises(kube.NotAllowed):
+        kube.get_argv(SETTINGS, "kube-system", "pods")
+    with pytest.raises(kube.NotAllowed):
+        kube.logs_argv(SETTINGS, NS, "p-0", "vllm", tail=5000)
+
+
+def test_the_list_never_names_secrets_and_is_the_one_agreed():
+    assert not any(kube.NEVER.search(t) for t in kube.RESOURCE_TYPES)
+    assert kube.RESOURCE_TYPES == (
+        "pods", "deployments.apps", "statefulsets.apps",
+        "leaderworkersets.leaderworkerset.x-k8s.io", "configmaps", "services",
+        "httproutes.gateway.networking.k8s.io", "events", "inferencepools",
+        "inferenceobjectives")
+    assert kube.VERBS == ("get", "logs")
+
+
+def test_the_child_gets_only_home_path_and_kubeconfig():
+    fake = FakeKubectl({("get", "pods"): {"items": [{}]}})
+    kube.run_kubectl(GOOD_GET, SETTINGS, runner=fake,
+                     environ={"HOME": "/h", "PATH": "/bin", "KUBECONFIG": "/k",
+                              "PROM_TOKEN": FAKE_TOKEN, "PROM_TOKEN_FILE": "/t"})
+    assert fake.envs == [{"HOME": "/h", "PATH": "/bin", "KUBECONFIG": "/k"}]
+
+
+def test_settings_need_a_kubernetes_block():
+    with pytest.raises(kube.KubeSetupError, match="kubernetes"):
+        kube.settings_from({"cluster_id": "x"}, [NS])
+    s = kube.settings_from({"kubernetes": {"context": CTX, "server": SERVER + "/"}}, [NS, NS])
+    assert s == SETTINGS
+
+
+def _kubeconfig(tmp_path: Path, server: str = SERVER) -> dict[str, str]:
+    p = tmp_path / "kubeconfig"
+    p.write_text(json.dumps({
+        "contexts": [{"name": CTX, "context": {"cluster": "c1", "user": "u1"}}],
+        "clusters": [{"name": "c1", "cluster": {"server": server}}],
+        "users": [{"name": "u1", "user": {"token": FAKE_TOKEN}}]}))
+    return {"KUBECONFIG": str(p), "HOME": str(tmp_path), "PATH": "/bin"}
+
+
+def test_a_context_pointing_elsewhere_reads_nothing(tmp_path, ws_cluster):
+    env = _kubeconfig(tmp_path, server="https://api.other.example.test:6443")
+    fake = FakeKubectl({("get", "*"): {"items": [{}]}})
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    out = collect.collect(snap, ws_cluster, SETTINGS, active_epps={}, runner=fake, environ=env)
+    assert fake.calls == []
+    assert {e["what"] for e in out.not_collected} == {"cluster-config", "logs", "versions"}
+    assert all("points at" in e["why"] for e in out.not_collected)
+    assert not (snap / "cluster-config").exists()
+
+
+# --------------------------------------------------------------------------- #
+# A full collection against the fake
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def ws_cluster(tmp_path):
+    return scope.load_cluster(fk.write_cluster(tmp_path / "c" / "cluster.yaml", fk.SINGLE))
+
+
+def pod(name, role=None, epp=None, ready=True, containers=("vllm",), env=None):
+    labels = {"llm-d.ai/guide": "main-prod"}
+    if role:
+        labels["llm-d.ai/role"] = role
+    if epp:
+        labels = {"app.kubernetes.io/name": epp}
+    return {
+        "kind": "Pod",
+        "metadata": {"name": name, "labels": labels, "managedFields": [{"x": 1}],
+                     "annotations": {redact.LAST_APPLIED: json.dumps({"env": FAKE_TOKEN})}},
+        "spec": {"containers": [{"name": c, "image": f"reg.example.test/{c}:v1",
+                                 "args": ["--hf-token", HF, "--tokenizer", "m",
+                                          f"--api-key={FAKE_TOKEN}", "--max-num-batched-tokens",
+                                          "8192"],
+                                 "env": env or [
+                                     {"name": "VLLM_LOGGING_LEVEL", "value": "INFO"},
+                                     {"name": "HF_TOKEN", "value": HF},
+                                     {"name": "SOME_SETTING", "value": "42"},
+                                     {"name": "FROM_SECRET", "valueFrom": {"secretKeyRef": {
+                                         "name": "s1", "key": "k1"}}}]}
+                                for c in containers]},
+        "status": {"phase": "Running",
+                   "conditions": [{"type": "Ready", "status": "True" if ready else "False"}],
+                   "containerStatuses": [{"name": c, "imageID": f"reg.example.test/{c}@sha256:"
+                                          + "ab" * 32} for c in containers]},
+    }
+
+
+PODS = {"kind": "List", "items": [
+    pod("main-decode-1", role="decode"), pod("main-decode-0", role="decode", ready=False),
+    pod("main-prefill-0", role="prefill", containers=("vllm", "sidecar")),
+    pod("main-epp-v4-abc", epp="main-epp-v4", containers=("epp",)),
+    pod("main-epp-v3-abc", epp="main-epp-v3", containers=("epp",)),
+]}
+DEPLOYS = {"kind": "List", "items": [
+    {"kind": "Deployment", "metadata": {"name": "main-epp-v4",
+                                        "labels": {"app.kubernetes.io/name": "main-epp-v4"}},
+     "spec": {"template": {"spec": {"containers": [{"name": "epp", "args": [
+         "--pool-name", "main-prod", "--v", "4"]}]}}}},
+    {"kind": "Deployment", "metadata": {"name": "main-epp-v99"},
+     "spec": {"template": {"spec": {"containers": [{"name": "epp", "args": [
+         "--pool-name=main-prod"]}]}}}},
+]}
+CMS = {"kind": "List", "items": [{"kind": "ConfigMap", "metadata": {"name": "epp-config"},
+                                  "data": {"config.yaml": f"plugins: []\napiKey: {HF}\n",
+                                           "auth-token": "abc12345"},
+                                  "binaryData": {"blob": "AAAA"}}]}
+
+
+def answers():
+    log = (f"2026-11-17T23:00:00Z INFO started\n2026-11-17T23:00:01Z Authorization: Bearer "
+           f"{FAKE_TOKEN}\n2026-11-17T23:00:02Z token={HF}\n")
+    return {
+        ("get", "pods"): PODS,
+        ("get", "deployments.apps"): DEPLOYS,
+        ("get", "configmaps"): CMS,
+        ("get", "services"): {"items": []},                       # empty: not collected
+        ("get", "inferencepools"): kube.Result((), 1, "", 'Error from server (Forbidden): '
+                                               'inferencepools is forbidden', None),
+        ("get", "inferenceobjectives"): kube.Result((), 1, "", "Error from server (Forbidden)",
+                                                    None),
+        ("get", "leaderworkersets.leaderworkerset.x-k8s.io"): kube.Result(
+            (), 1, "", 'error: the server doesn\'t have a resource type "leaderworkersets"', None),
+        ("get", "*"): {"kind": "List", "items": [{"kind": "Thing", "metadata": {"name": "t"}}]},
+        ("logs", "*"): log,
+        **{("logs", p, c): log for p in ("main-decode-1", "main-prefill-0", "main-epp-v4-abc")
+           for c in ("vllm", "sidecar", "epp")},
+    }
+
+
+@pytest.fixture
+def collected(tmp_path, ws_cluster):
+    env = _kubeconfig(tmp_path)
+    fake = FakeKubectl(answers())
+    snap = tmp_path / "snap"
+    (snap / "replies").mkdir(parents=True)
+    (snap / "replies" / "replies.jsonl").write_text("")
+    out = collect.collect(snap, ws_cluster, SETTINGS, active_epps={"main": ["main-epp-v4"]},
+                          reviewed=frozenset({"VLLM_LOGGING_LEVEL"}), runner=fake, environ=env,
+                          now=lambda: "2026-11-18T00:10:00Z")
+    return snap, out, fake
+
+
+def test_every_get_on_the_list_is_made_once_then_logs(collected):
+    snap, out, fake = collected
+    gets = [c[6] for c in fake.calls if c[5] == "get"]
+    assert gets == list(kube.RESOURCE_TYPES)
+    logs = sorted((c[6], c[8]) for c in fake.calls if c[5] == "logs")
+    # one sample per component: the ready decode pod, the prefill pod (both
+    # containers), the active EPP. Not the spare EPP, not the unready pod.
+    assert logs == [("main-decode-1", "vllm"), ("main-epp-v4-abc", "epp"),
+                    ("main-prefill-0", "sidecar"), ("main-prefill-0", "vllm")]
+    assert len(fake.calls) == len(kube.RESOURCE_TYPES) + 4
+
+
+def test_empty_and_forbidden_are_not_collected_never_zero(collected):
+    snap, out, _ = collected
+    why = {e["what"]: e["why"] for e in out.not_collected}
+    assert why[f"cluster-config:{NS}/services"] == "empty reply"
+    assert why[f"cluster-config:{NS}/leaderworkersets"] == "no such resource type on this cluster"
+    assert out.forbidden == {"inferencepools": "Forbidden", "inferenceobjectives": "Forbidden"}
+    assert not (snap / "cluster-config" / NS / "services.json").exists()
+    assert (snap / "cluster-config" / NS / "pods.json").is_file()
+
+
+def test_env_names_kept_values_withheld_unless_reviewed(collected):
+    snap, _, _ = collected
+    pods = json.loads((snap / "cluster-config" / NS / "pods.json").read_text())
+    kept = redact.env_values_kept(pods)
+    assert {n for n, _ in kept} == {"VLLM_LOGGING_LEVEL"}
+    env = pods["items"][0]["spec"]["containers"][0]["env"]
+    assert [e["name"] for e in env] == ["VLLM_LOGGING_LEVEL", "HF_TOKEN", "SOME_SETTING",
+                                        "FROM_SECRET"]
+    assert env[1]["value"] == env[2]["value"] == redact.WITHHELD
+    assert env[3]["valueFrom"] == {"secretKeyRef": {"name": "s1", "key": "k1"}}
+    args = pods["items"][0]["spec"]["containers"][0]["args"]
+    assert args == ["--hf-token", redact.WITHHELD, "--tokenizer", "m",
+                    f"--api-key={redact.WITHHELD}", "--max-num-batched-tokens", "8192"]
+    meta = pods["items"][0]["metadata"]
+    assert "managedFields" not in meta
+    assert meta["annotations"][redact.LAST_APPLIED] == redact.WITHHELD
+    cm = json.loads((snap / "cluster-config" / NS / "configmaps.json").read_text())["items"][0]
+    assert cm["data"]["auth-token"] == redact.WITHHELD
+    assert cm["binaryData"] == {"blob": redact.WITHHELD}
+    assert HF not in cm["data"]["config.yaml"]
+
+
+def test_no_token_pattern_in_any_file_written(collected):
+    snap, _, _ = collected
+    written = [p for p in snap.rglob("*") if p.is_file()]
+    assert len(written) >= 8
+    for p in written:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        assert FAKE_TOKEN not in text and HF not in text, p
+        assert redact.find_tokens(text) == [], p
+
+
+def test_logs_are_capped_scrubbed_and_indexed(collected):
+    snap, _, _ = collected
+    index = json.loads((snap / "logs" / "index.json").read_text())
+    assert {(e["component"], e["pod"], e["container"]) for e in index} == {
+        ("decode", "main-decode-1", "vllm"), ("epp", "main-epp-v4-abc", "epp"),
+        ("prefill", "main-prefill-0", "vllm"), ("prefill", "main-prefill-0", "sidecar")}
+    assert all(e["collected"] and e["sample"] == collect.LOG_SAMPLE for e in index)
+    text = (snap / "logs" / "main" / "decode" / "main-decode-1.vllm.log").read_text()
+    assert "INFO started" in text and redact.REMOVED in text
+
+
+def test_inferred_values_and_changes(collected):
+    _, out, _ = collected
+    by = {(x["what"], x.get("epp") or x.get("pool")): x for x in out.inferred}
+    assert by[("epp_pool_name", "main-epp-v4")]["value"] == "main-prod"
+    assert by[("pool_pods", "main")]["from"] == "namespace (one pool in it)"
+    assert "main-decode-1" in by[("pool_pods", "main")]["value"]
+    kinds = {c["kind"]: c for c in out.changes}
+    assert "main-epp-v99" in kinds["undeclared_epp"]["message"]
+
+
+def test_versions_hold_images_and_digests_and_say_what_is_missing(collected):
+    snap, _, _ = collected
+    v = json.loads((snap / "versions.json").read_text())
+    dec = v["pools"]["main"]["decode"]
+    assert dec == [{"container": "vllm", "image": "reg.example.test/vllm:v1",
+                    "image_id": "reg.example.test/vllm@sha256:" + "ab" * 32}]
+    assert "epp-spare" in v["pools"]["main"]
+    assert v["epp_info"].startswith("not collected")
+    assert v["build_labels"].startswith("not collected")
+
+
+def test_the_call_log_holds_argv_and_outcome_never_output(collected):
+    snap, out, fake = collected
+    log = json.loads((snap / "collect.json").read_text())
+    assert [c["argv"] for c in log["calls"]] == fake.calls
+    assert "PodList" not in json.dumps(log) and "INFO started" not in json.dumps(log)
+
+
+def test_an_expired_login_stops_every_later_call(tmp_path, ws_cluster):
+    env = _kubeconfig(tmp_path)
+    a = answers()
+    a[("get", "deployments.apps")] = kube.Result((), 1, "", "error: You must be logged in to "
+                                                 "the server (Unauthorized)", None)
+    fake = FakeKubectl(a)
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    out = collect.collect(snap, ws_cluster, SETTINGS, active_epps={}, runner=fake, environ=env)
+    assert [c[6] for c in fake.calls] == ["pods", "deployments.apps"]
+    assert out.login_expired
+    why = {e["what"]: e["why"] for e in out.not_collected}
+    assert why[f"cluster-config:{NS}/configmaps"] == kube.LOGIN_EXPIRED
+    assert why[f"cluster-config:{NS}/deployments"] == kube.LOGIN_EXPIRED
+
+
+def test_a_reviewed_name_that_looks_secret_is_refused(tmp_path):
+    (tmp_path / "collect.yaml").write_text("env_values: [VLLM_LOGGING_LEVEL, HF_TOKEN]\n")
+    with pytest.raises(redact.ReviewedListError, match="HF_TOKEN"):
+        redact.load_reviewed(tmp_path)
+    (tmp_path / "collect.yaml").write_text("env_values: [VLLM_LOGGING_LEVEL]\n")
+    assert redact.load_reviewed(tmp_path) == {"VLLM_LOGGING_LEVEL"}
+    assert redact.load_reviewed(tmp_path / "none") == frozenset()
+
+
+@pytest.mark.parametrize("name,secret", [
+    ("HF_TOKEN", True), ("--hf-token", True), ("API_KEY", True), ("db.password", True),
+    ("--tokenizer", False), ("--max-num-batched-tokens", False), ("VLLM_LOGGING_LEVEL", False),
+    ("kv-transfer-config", False)])
+def test_secret_names(name, secret):
+    assert redact.is_secret_name(name) is secret
+
+
+def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
+    c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
+    pods = {"items": [
+        {"metadata": {"name": "a0", "labels": {"llm-d.ai/guide": "alpha-prod"}}},
+        {"metadata": {"name": "x0", "labels": {}}}]}
+    got = infer.pod_pools(pods, c, "shared-serving")
+    assert got["alpha"] == ["a0"] and got[""] == ["x0"] and got["beta"] == []
+
+
+def test_the_kubernetes_block_never_reaches_the_snapshot_copy(tmp_path):
+    from ascender.recorder import lists
+    p = tmp_path / "cluster.yaml"
+    p.write_text(json.dumps({"cluster_id": "solo", "prometheus": {"url": "https://p.example.test"},
+                             "kubernetes": {"context": CTX, "server": SERVER},
+                             "pools": [{"id": "main", "namespace": NS}]}))
+    text = lists.cluster_names_text(p)
+    assert "kubernetes" not in text and SERVER not in text and CTX not in text
+    assert "main-serving" in text
+
+
+# --------------------------------------------------------------------------- #
+# The EPP's build info (decision R7)
+# --------------------------------------------------------------------------- #
+
+
+def _epp_info_reply(rows, ok=True):
+    q = {"tool": "extra", "label": "versions.epp_info", "kind": "instant",
+         "query": 'max by (namespace, pod, commit, build_ref) '
+                  f'(llm_d_epp_info{{namespace="{NS}"}})'}
+    body = {"status": "success", "data": {"resultType": "vector", "result": [
+        {"metric": m, "value": [0, "1"]} for m in rows]}}
+    return json.dumps({"question": q, "ok": ok, "body": body if ok else None,
+                       "error": None if ok else "HTTP 503"}) + "\n"
+
+
+def _collect_with(tmp_path, ws_cluster, replies_text):
+    snap = tmp_path / "snap"
+    (snap / "replies").mkdir(parents=True)
+    (snap / "replies" / "replies.jsonl").write_text(replies_text)
+    collect.collect(snap, ws_cluster, SETTINGS, active_epps={"main": ["main-epp-v4"]},
+                    runner=FakeKubectl(answers()), environ=_kubeconfig(tmp_path),
+                    now=lambda: "2026-11-18T00:10:00Z")
+    return json.loads((snap / "versions.json").read_text())
+
+
+def test_versions_show_each_epp_pods_build_info_beside_its_image(tmp_path, ws_cluster):
+    v = _collect_with(tmp_path, ws_cluster, _epp_info_reply([
+        {"namespace": NS, "pod": "main-epp-v4-abc", "commit": "c0ffee1", "build_ref": "v0.7.1"},
+        {"namespace": NS, "pod": "main-epp-v3-abc", "commit": "0ld0ld0", "build_ref": "v0.6.0"},
+        {"namespace": NS, "pod": "stray-epp-xyz", "commit": "1234567", "build_ref": "dev"}]))
+    by = {r["pod"]: r for r in v["epp_info"]}
+    assert by["main-epp-v4-abc"] == {"namespace": NS, "pod": "main-epp-v4-abc",
+                                      "commit": "c0ffee1", "build_ref": "v0.7.1",
+                                      "pool": "main", "component": "epp"}
+    assert (by["main-epp-v3-abc"]["pool"], by["main-epp-v3-abc"]["component"]) == \
+        ("main", "epp-spare")
+    assert (by["stray-epp-xyz"]["pool"], by["stray-epp-xyz"]["component"]) == (None, None)
+    assert v["pools"]["main"]["epp"][0]["image_id"].endswith("ab" * 32)   # the digest beside it
+
+
+@pytest.mark.parametrize("text,why", [
+    ("", "no saved reply asked"),
+    (None, "failed"),
+    ("empty", "came back empty"),
+])
+def test_missing_build_info_says_why_never_empty(tmp_path, ws_cluster, text, why):
+    replies = {"": "", None: _epp_info_reply([], ok=False), "empty": _epp_info_reply([])}[text]
+    v = _collect_with(tmp_path, ws_cluster, replies)
+    assert isinstance(v["epp_info"], str) and v["epp_info"].startswith("not collected")
+    assert why in v["epp_info"]

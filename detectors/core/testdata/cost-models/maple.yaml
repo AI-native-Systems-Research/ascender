@@ -1,0 +1,200 @@
+# The test pool's cost model, invented for tests. No value here comes from a
+# real cluster (owner, 2026-12-04). The fleet follows cluster-test.yaml.
+#
+# EVERY constant the ledger uses. Each one carries provenance and a tier.
+# The two flagged `weakest_link: true` constants drive every dollar figure.
+# No constant may be inlined in any model. ctx.const() reads only from this
+# file and raises on a missing key.
+
+schema_version: 1
+cluster: maple-serving
+
+# ─── Hardware and fleet. ──────────────────────────────────────────────────
+fleet:
+  gpu_model: "Madeup GPU M70 48GB"   # as DCGM's modelName label would say it
+  gpus_per_pod: 4   # pinned for dollars; each run re-measures it from DCGM and warns on a mismatch
+  nodes: 44
+  prefill_pods: 24
+  decode_pods: 16
+  epp_pods: 3
+  proxy_pods: 1
+  provenance: "Invented for tests."
+  verified_on: "2026-10-01"
+  tier: measured
+
+# ─── Traffic. Used for rate context only. ─────────────────────────────────
+traffic:
+  requests_per_second: 10
+  generated_tokens_per_second: 5000
+  ttft_p50_seconds: 0.5
+  ttft_p99_seconds: 3.0
+  tpot_p50_ms: 20.0
+  provenance: "Invented for tests."
+  verified_on: "2026-10-01"
+  tier: measured
+  note: >
+    requests_per_second comes from llm_d_epp_request_total, NOT the
+    engine-side vLLM success counter, which is 2x because P/D double-counts.
+
+# ─── THE WEAKEST LINK #1: throughput. ─────────────────────────────────────
+throughput:
+  prefill_tokens_per_gpu_second: 1000
+  weakest_link: true
+  tier: speculative
+  provenance: >
+    Invented for tests: a round guess, not a measurement.
+  uncertainty: "±50%. Plausible range 500–1,500 tokens/GPU-second."
+  sensitivity: >
+    Linear and inverse. Every tokens-based recoverable figure scales as
+    1/this. At 500 all token entries are 2x larger in GPU-seconds; at 1,500
+    they are 0.67x. HL-001 and HL-004 both depend on it.
+  how_to_improve: >
+    Would require --enable-mfu-metrics (unset, see HL-005-mfu-dark) or a
+    controlled benchmark. A benchmark is FORBIDDEN by the
+    no-inference-requests constraint.
+  verified_on: "2026-10-01"
+
+  decode_tokens_per_gpu_second: 80
+  decode_provenance: >
+    Invented for tests, from the invented traffic: 5,000 generated tok/s
+    over 16 decode pods x 4 GPUs = 5000 / 64 = 78.1, rounded to 80.
+  decode_tier: modeled
+  decode_note: >
+    Includes any speculative-decoding speedup already, since it is taken
+    from actual output. Do not apply a separate factor.
+
+# ─── THE WEAKEST LINK #2: price. ──────────────────────────────────────────
+cost:
+  usd_per_gpu_hour: 2.00
+  weakest_link: true
+  tier: speculative
+  provenance: >
+    Invented for tests: a round price, not a billing figure.
+  uncertainty: "±50%. Plausible range $1.00-$3.00/GPU-hour."
+  sensitivity: "Perfectly linear. Every dollar figure scales directly."
+  how_to_improve: "Ask finance. One number, one conversation, large payoff."
+  verified_on: "2026-10-01"
+
+# ─── Per-opportunity model constants. ─────────────────────────────────────
+prefix_placement:
+  filtered_inflation_haircut: 0
+  tier: speculative
+  provenance: >
+    0 (decision R17): HL-001 reads each prefix producer only on the picks of
+    the role its index holds (R3), so role-blindness is no longer in
+    `filtered`, and nothing is discounted. `filtered` still mixes every
+    filter in the profile.
+  sensitivity: >
+    At 1.0 HL-001 falls to the not_picked floor; at 0 it is filtered +
+    not_picked, capped by the engine-side ceiling.
+  verified_on: "2026-10-01"
+
+prefill_kv_imbalance:
+  saturation_gate_max_util: 0.80
+  saturation_gate_tier: modeled
+  saturation_gate_provenance: >
+    If any prefill pod exceeds 0.80 KV usage, the "perfectly balanced
+    fleet" counterfactual is no longer physically available and the
+    effective-pods model is suppressed.
+  verified_on: "2026-10-01"
+  pool_saturation_gate_max: 0.60
+  pool_saturation_gate_tier: modeled
+  pool_saturation_gate_provenance: >
+    HAND-PICKED. The fourth saturation gate input: the p99 of
+    llm_d_epp_flow_control_pool_saturation (stage "effective") over the
+    lookback. At or above 0.60, the peer group's HIGH band (which starts
+    at 0.60, inclusive), the pool is under high load, so a routing-change
+    recommendation must not be acted on and the entry is suppressed. A
+    missing reading is "unknown", never a pass.
+
+request_waste:
+  wasted_prefill_fraction: 0.50
+  tier: speculative
+  provenance: >
+    A request cancelled at a uniformly random point during prefill has
+    completed half its prefill on average. Unused while
+    llm_d_epp_request_outcome_total is absent (HL-003 dark). Declared in
+    advance so the live path is reviewed before it is ever used.
+  verified_on: "2026-10-01"
+
+nixl_expiry:
+  reprefills_per_expiry: 1.0
+  tier: speculative
+  provenance: >
+    Assumes each expired KV transfer forces exactly one full re-prefill.
+    Unverified: it could be a partial re-prefill, a silent retry, or a
+    dropped request.
+  verified_on: "2026-10-01"
+
+# ─── PINNED CONFIG CONSTANTS. Cannot be re-derived. ───────────────────────
+# Settings the tool cannot read (no access), so they are RECORDED, not
+# READ. A stale value here silently poisons the model that uses it. The
+# report flags any entry older than stale_after_days.
+pinned_config:
+  stale_after_days: 90
+  values:
+    engine_ttl:
+      value: -1
+      meaning: "infinite; nothing should ever expire"
+      used_by: ["HL-004-nixl-expiry"]
+      provenance: "Invented for tests."
+      verified_on: "2026-10-01"
+      tier: modeled
+      note: >
+        The test case of HL-004: expiry is happening despite an infinite
+        TTL. If someone changed this setting, HL-004's premise evaporates
+        and the ledger would NOT notice.
+    enable_mfu_metrics:
+      value: false
+      used_by: ["HL-005-mfu-dark"]
+      provenance: >
+        Invented for tests: inferred, not read (no metric name matches *mfu*,
+        and the FLOPs counter is flat over 7 days).
+      verified_on: "2026-10-01"
+      tier: measured
+    kv_cache_metrics_sample:
+      value: 0.05
+      scope: "prefill pods only"
+      used_by: []
+      provenance: "Invented for tests: --kv-cache-metrics-sample 0.05, prefill only."
+      verified_on: "2026-10-01"
+      tier: modeled
+      note: >
+        Why the two kv_block_* histograms look absent from decode. NOT a
+        bug. Any future model using them must divide by the sample rate.
+    latency_predictor_enabled:
+      value: false
+      used_by: ["HL-003-request-waste", "HL-005-predictor-dark"]
+      provenance: "Invented for tests: the predictor metric names are absent."
+      verified_on: "2026-10-01"
+      tier: measured
+    # No EPP name is pinned here. Which EPP routes for the pool is worked
+    # out on every run by the traffic check (header.traffic: the EPPs in
+    # use, what changed, what to confirm in cluster.yaml).
+
+# ─── Observation windows. ─────────────────────────────────────────────────
+windows:
+  window_hours: 24            # the bucket length. Configurable.
+  epoch_utc: "1970-01-01T00:00:00Z"   # bucket boundaries are anchored here
+
+  # How far back each run's QUERIES look, ending at the pinned query_end.
+  # Separate from window_hours on purpose: the window is how the ledger buckets
+  # observations, the lookback is how much data one observation is made of.
+  # They are equal by default and nothing requires them to be.
+  lookback_hours: 24
+
+  # The guard sweep's FLAT-counter window. Longer than the lookback because the
+  # question it answers is different: "has this counter EVER moved recently?"
+  # needs more history than "what happened today". A counter that has not
+  # budged in a week is not waiting for traffic.
+  guard_window_days: 7
+
+  # The guard sweep's ABSENT window: absent_over_time(m[24h]). Same in all
+  # three llm-d tools.
+  absent_window_hours: 24
+
+# ─── Output modes. ────────────────────────────────────────────────────────
+output:
+  default_mode: tokens_and_dollars   # tokens_only | tokens_and_dollars
+  dollar_column_label: >
+    $/day (assumption-heavy: 2 speculative constants, see §5)

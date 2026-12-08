@@ -1,0 +1,344 @@
+---
+name: ascender-case
+description: Work on Ascender's findings (kept in the workspace's `cases/`). At the start it lists every go and launch (including any started while nobody was there, and any approved under the owner's standing rule) and walks the owner through the inbox items that wait. Then it moves a finding on, step after step (open, plan, plan review, run, draft answer, verdict, action, follow-up), with `ascender move-on --case ID` naming the next step, and the investigation skill for the study itself. Use when asked to work a finding or case, go through the inbox, act on the owner's inbox answers, draft a verdict's hand-off or issue, or file an issue the owner approved. Under the owner's standing rule, Ascender's own commands approve a test plan, a draft answer, a simulator run under the cost limit, the decision fact at a verdict and a read-only capture, also unattended. It never gives the owner's go, never accepts a rung 3 go unattended, never reconciles, and never files unattended.
+---
+
+# Working a finding
+
+This skill runs `ascender` commands and, for the study itself, the
+`investigation` skill. The commands keep their own safety rules. Any agent
+can follow it, by hand or on a schedule.
+
+`<repo>` is the Ascender clone this skill sits in. To find it, run
+`cd -P <this skill's folder>/../.. && pwd`, which follows links
+and goes up two folders. It must hold a `pyproject.toml` with
+`name = "ascender"`. If you can't tell which folder this file was read
+from, try `~/git/ascender`. If neither holds that file, this skill is a
+copy, not a link into a clone: stop, and tell the owner to run
+`ascender skills link` from their clone. Each `ascender` command below
+means `<repo>/.venv/bin/ascender`, run from `<repo>`.
+
+The workspace is found as for every `ascender` command:
+`--workspace PATH`, else `$ASCENDER_WORKSPACE`, else the one folder under
+`~/ascender-workspaces` that holds a `cluster.yaml`.
+Short paths in this file such as `rules/`, `cases/`, `snapshots/` and
+`inbox/` are in the workspace, not in `<repo>`: read and write them
+there.
+
+In text you write for a person, say "finding", not "case". Commands,
+files, stages and keys keep their names (`ascender case ...`, `cases/`,
+`case_id`).
+
+## At the start of every session
+
+If the owner wants to be walked through every finding that needs them,
+the `ascender-guide` skill does that, and follows these steps for each.
+
+1. `ascender map --top`: the map's top part (findings guide design, owner
+   2026-11-25). Open with "N decisions wait on you", the count on its
+   second line. When none wait, it says "No decision waits on you".
+2. `ascender approvals`: every go and every launch, in every finding, with
+   who gave it, when, and from where (chat, inbox, the page, or the
+   standing rule). Show the whole list to the owner. Launches started while
+   nobody was there are marked `WHILE UNATTENDED`; say so plainly. Say which
+   ones Ascender approved under the standing rule. If the owner does not
+   recognise one, stop and say so.
+3. `ascender inbox`: the items that wait. Walk the owner through each open
+   one, as the `ascender-inbox` skill says: explain it, ask, and record the
+   owner's answer with `ascender inbox answer` (a go needs their reply with
+   the short code, as `--quote`). The owner may instead answer on the page
+   (`ascender ui`) or in the answer file. Never write the answer file for
+   them.
+4. If any item is answered: `ascender inbox apply`. It acts on each answer
+   once and says what it did and what it left.
+
+## Step after step
+
+A finding moves on step after step, in one session, until it reaches a go,
+a question, a running test, or the end (findings guide design, owner
+2026-11-25). Pick a finding (`ascender map`, `ascender cases`, or
+`ascender case show ID`). Then:
+
+1. `ascender move-on --case ID` (reads only; `--json` gives the same as
+   data). It names the finding's next step, what you do first, the command
+   that records it, and whether this session may do it now. If not, it
+   says where the finding stops (go, question, running, busy, session,
+   parked, stuck, waiting-data, end, unclear) and why. Parked: the owner
+   said nobody can tell a value the checkout needs, on the same evidence;
+   ask nobody about it. Stuck: its step refused when last tried (the step
+   command records that itself) and nothing has changed since; it is tried
+   again once the finding, `repos.yaml` or the newest snapshot day changes.
+   Waiting-data: it waits for a day's snapshot (`ascender case wait-for ID --day YYYY-MM-DD --why W`);
+   it goes on by itself once that day is saved. Neither asks the owner.
+2. Run `ascender memory facts --case ID`. These are the approved facts for
+   this finding: its cluster, its components and its conditions. Read them,
+   and use only these: a draft fact, or one not on the list, is not yet
+   trusted. A fact marked "unchecked" names a condition the finding does not
+   state; check it before you lean on it. `--why` says why each other fact
+   is left out.
+3. Do the step, as the table below says, and run its command.
+4. List the finding again. Go on until it stops. If the step's command
+   refused, it says "recorded: ... stuck"; if the refusal was a mistake in
+   the command (a missing or wrong option), fix it and run it again, else
+   stop and say what it said. If the same step comes back after its
+   command ran without a refusal, nothing moved: stop and say so. When the
+   plan or the owner says to wait for a day's data and that day is not
+   saved yet, record it: `ascender case wait-for ID --day YYYY-MM-DD --why
+   W` (more `--day` for more days; `--clear --why W` ends it sooner). It
+   records a wait, not the owner's choice, so it is fine unattended.
+5. After it stops, write Ascender's notes on what the finding means:
+   `ascender move-on notes ID`, with the text on stdin, in plain words as
+   the `ascender-tick` skill's `plain-words.md` says. Start with the
+   `In short:` and `What it affects:` lines; then the cost (or what it is
+   worth), how sure we are, and what is still unknown. Never a state or a
+   step: the map says that. If it stopped at a go, add the one
+   `Ascender recommends: <what>, because <why>` line, as the
+   `ascender-tick` skill's notes step says (the go card shows it; leave it
+   out if you can't say). For each question or go that waits on the owner,
+   add an `In plain words (ITEM ID): ...` line and an `In a few words
+   (ITEM ID): ...` line (the question in under 10 words, for the inbox list).
+
+Attended, the owner may ask you to stop after any step, or to do one step
+only. The table is the reference for each step.
+
+| Stage | What to do |
+| --- | --- |
+| open | `ascender case open ID`. It makes a checkout at the commit the pool runs and a study in the finding's folder. If the local clone lacks the commit, Open fetches it from the clone's `origin` itself (objects only; no branch or setting changes). If repos.yaml gives a repo's `url:` and no clone, Open makes its own clone under the workspace's `clones/`. It writes a blind-spot item and waits only when the commit is not known, or the fetch or clone failed: pass that question on. Never guess a commit, and never fetch or clone by hand. |
+| plan | Follow the investigation skill, steps 0 to 2, in the finding's study: read `question.md`, ask `<repo>/.venv/bin/python -m ascender.investigation.sim_check` before rung 2, write `plan.md`. The plan names the finding's ID, and ends with a `## Case ledger` section holding a `yaml` block: `rung`, `rung_why`, `predicted_gain`, `side_effects_to_watch`, `cost_estimate`, and when the plan predicts a change to one goal, `gain_check: {goal: G, change: "-10%"}` (optional `holds_if`; half the change if not given), so the follow-up can check it. At rung 3 (sim2real on a test cluster), the block also holds `rung3_case` (see "Rung 3" below). Then `ascender case plan ID`: it records the ledger fields. With the standing rule on and covering plans, Ascender approves the plan under the rule, with no item; otherwise the plan's go goes to the inbox. Drafting a plan launches nothing. Give a cost estimate: a simulator run with none always asks the owner. |
+| plan-review | The owner approves, edits, reworks or denies: in the inbox, or in chat with `ascender case review ID --decision D --who W --quote "<their reply with the code>"`. Approving the plan approves no launch. A plan whose go card was written before the rule was on is recorded again with `ascender case plan ID`, and the rule approves it then, unless the owner already answered its item or sent these same bytes back. |
+| run | At rung 1, the study needs no simulator: do it (code reading, or recorded telemetry; the investigation skill, steps 3 and 6), write `draft/answer.json`, and go on to the draft answer. At rung 2, follow the investigation skill, step 4: write the request, then `<repo>/.venv/bin/python -m ascender.investigation.runtime --study <study> submit`, then the same with `prepare`. Then `ascender case ask-launch ID --prep P`. With the standing rule on and covering launches, and the plan's estimate under the cost limit, Ascender approves the run under the rule and starts it (or leaves it for `ascender approvals --start-approved` while another run goes). Otherwise it puts the go card in the inbox, with what the run costs. Attended, the owner may instead give the go in chat after seeing the card (`ascender case approve-launch ID --prep P --code C --quote Q --who W`), then `ascender case launch ID --prep P`. Then `ascender case sync ID`. Only one simulator run goes at a time, across all findings. When it ended, collect it with the investigation skill, step 5, and write `draft/answer.json`. At rung 3, see "Rung 3" below. |
+| draft-answer | Draft `draft/answer.json` (investigation skill, step 6), then `ascender case draft ID`. With the standing rule on and covering the draft answer, Ascender approves it under the rule and it becomes final now, with no item. Otherwise the draft's go goes to the inbox. The owner answers there, or in chat (`ascender case finalize ID --quote Q --who W`), or sends it back (`ascender case return-draft ID --who W --note N`). |
+| verdict | `ascender case verdict ID --level L --reason R`, with `--condition K=V`, `--evidence F`, `--workaround yes|no`, and `--why FIELD=REASON` for any ledger field left empty. "Nothing to do" and "can't tell" end the finding. A pushback or no-answer study gives a verdict that stands alone, with the study's reason. The verdict also drafts a `decision` fact with the finding's conditions (`knowledge/cluster/decision-ID.md`). With the standing rule on and covering decision facts, Ascender approves it under the rule; otherwise the owner is asked in the inbox. Name every condition the finding holds under, so the fact reaches the right agents later. "Can't tell" is always asked: the owner decides whether to try again. Unattended, `--level cant-tell` is refused: ask the owner instead, with `ascender case ask-try-again ID --key K --question Q --why W` (what is missing, and what trying again would do; its item offers supply, try-again and end; the tick skill's "Can't tell is always asked" says how), write in the notes what would answer it, and say so in the report. |
+| action | `ascender case action ID` drafts what the level calls for, in `cases/ID/action/`, and files nothing. A config, infrastructure, workload or docs level gets `handoff.md` for the operators (the change, the evidence, the predicted gain, the side effects); its inbox item asks the owner: shipped (with the day), approved (passed on) or rejected. A project bug gets `issue.md`; a feature, architecture or direction level gets a question with evidence, filed the same way. Its go card goes to the inbox. Show the owner the exact text: `ascender case file ID --dry-run`. You may edit `issue.md` (keep its header and the last line, the hidden marker) and run `ascender case action ID` again: that makes a new card. After the owner's `issue` go, in the inbox (`ascender inbox apply`) or in chat (`ascender case file ID --quote "<their reply with the code>" --who W`), it searches for the marker first and files only if it is not there. Then the finding is done. Chat choices on a hand-off: `ascender case act ID --choice shipped --day YYYY-MM-DD --who W`, or `--choice approved`, or `--choice rejected --note N`. |
+| follow-up | The tick does it, about a week after the day it shipped: it compares the goal's values before and after with the predicted gain, and checks the side effects on the pool and the pools that share its nodes. Held: the finding is done ("shipped"; the reason says the gain held). Not held: a new finding starts, linked to this one, and this one is done ("shipped" too; the reason names the new finding). Can't tell: an inbox item asks the owner, or in chat `ascender case follow-up ID --judge held|not-held|check-again [--day YYYY-MM-DD] --who W`. A finding the tick ended keeps its checkouts: `ascender case tidy ID` removes the ones that are safe to remove. |
+
+A finding paused as maybe stale (`waiting: paused-stale`; a change after
+its evidence touches it) moves on no step until the owner chooses, in the
+inbox or in chat: `ascender case stale ID --choice C --who W [--note N]`,
+with C one of:
+
+- `close-resolved`: the change fixed it; the finding is done, as "resolved".
+- `re-baseline` (before verdict only): freeze its evidence again on the
+  newest snapshot. Refused at verdict and later, and while a launch is in
+  flight. A plan made on the old evidence is set aside: draft the plan again
+  from the new snapshot.
+- `keep-going`: the change does not matter here (from verdict on: the
+  answer still holds); go on from where it paused.
+- `new-finding` (verdict and later only): end this finding as "replaced"
+  and open a new one on the newest snapshot. The new one keeps the old
+  question and flags, points at the old final answer and approved facts,
+  and the two are linked both ways. Refused while a launch is in flight.
+
+The item offers only the choices the finding's stage allows, and the
+commands refuse the others.
+
+Before the owner chooses, Ascender looks and recommends (owner,
+2026-11-30): `ascender case stale-recommend ID --choice C --because B
+[--evidence F ...]`. Read the changes the pause names and the finding's
+flags on the newest day first (`ascender move-on --case ID` gives the work
+for the `stale` step). The call shows on the map and the page beside the
+question. It chooses nothing, with one exception: with the standing rule
+covering `stale-keep-going`, a keep-going call is applied by Ascender when
+every change touched the finding only by its part of the cluster and every
+one of its flags is still seen. close-resolved, re-baseline and new-finding
+are always the owner's choice. Recommend only a choice the stage allows:
+never re-baseline at verdict or later (recommend new-finding there when the
+change bears on the answer, or you can't tell). A sync of a launch already in flight still works while
+paused. When a verdict names its conditions, use
+keys of the kinds the change check reads: `flag:`, `env:`, `setting:`,
+`version:`, `component:`, `goal:`, `workload:`, `pool:`. A plain key (such
+as `pd`) is a label for the knowledge facts only; the change check leaves
+it out. A done finding is watched after a change only when the change
+names one of its `flag:`, `env:`, `setting:` or `version:` conditions, and
+it is reopened only if its own flags come back or get worse after that.
+So name every setting and version the lesson depends on.
+
+## Telemetry capture
+
+Capture only through the investigation skill (its step 3 and its capture
+tool). Unattended, only when `ascender standing-rule show` lists capture:
+the tool then checks the rule itself, and refuses a study outside the
+workspace. Attended, with the rule not covering capture, the owner's go
+comes first, as the investigation skill says. Data already in a snapshot
+needs no capture: cite the file in the workspace's `snapshots/<day>/`
+(the investigation skill's `references/telemetry.md`).
+
+## Rung 3: the hand-off to a test cluster
+
+Only a config-only finding goes to rung 3. A finding that changes code
+stays at rung 1 (A16): a `rung3_case` whose kind is not `config` is refused
+at Plan, and a checkout that differs from the commit the pool runs is
+refused at the hand-off. Ascender never creates, sets up or deploys a
+cluster, never runs sim2real, never builds an image and never contacts a
+registry.
+
+1. At Plan, the ledger block holds `rung3_case`, with evidence files that
+   are in the study:
+
+   ```yaml
+   rung3_case:
+     kind: config
+     problem: {measured: true, summary: "...", evidence: [evidence/x.json]}
+     setting: {name: "...", link: "how the setting causes it", evidence: [evidence/y.txt]}
+     goal: {pool: P, id: GOAL, predicted_gain: "..."}
+     side_effects: ["...", "..."]
+     cost: {estimate: "...", amount: 24, unit: GPU-hours}
+     measure: {metric: ttft, stat: p95}      # ttft, tpot or e2e; p50, p90, p95, p99 or mean
+     algorithm: {name: NAME, image: "<the EPP image the pool ships>"}
+   ```
+
+2. After the plan's approval, write the bundle in the study:
+   `sim2real/baseline.yaml` and `sim2real/overlays/NAME.yaml` (the
+   investigation skill's `references/sim2real.md`). Then
+   `ascender case rung3 ID`. The investigation evidence check must pass
+   (measured problem, linked setting, a goal in `objective.yaml` whose pool
+   allows config changes, side effects, a cost); if not, it says which check
+   failed. Then it writes `sim2real/HANDOFF.md` and puts a rung 3 go card in
+   the inbox: "Run this on a test cluster?", with the cost and the evidence.
+   The finding waits as `waiting-rung3`. Nothing times out; no step moves
+   until the owner answers.
+3. The plan's approval never approves rung 3, and the standing rule never
+   does. The owner gives its own go: in the inbox, or in chat with
+   `ascender case rung3-go ID --quote "<their reply with the code>" --who W`.
+   Only an attended session accepts it: rung 3 needs someone present. It is
+   used once, and records who, when, the cost approved, and that the owner
+   sets up the test cluster. The register step contacts the image registry:
+   it needs its own go, which the owner gives to sim2real, not here.
+4. The owner runs the hand-off on their own test cluster, never the watched
+   one. When the results are ready, they answer the `rung3-results` item
+   (`choice: ready`, `value: <the run folder>`), or in chat:
+   `ascender case rung3-import ID --results DIR --who W`. The results are
+   imported as a follow-up study linked to the finding, and the sim2real
+   gain (the baseline arm against the algorithm's arm) fills
+   `measured_gain.sim2real`. Results that name the watched cluster, its
+   namespaces or its pools (from `cluster.yaml`) are refused. Then go on
+   to the draft answer.
+5. The owner may say no, before or after the go: `choice: no` on the go
+   item, `choice: abandon` on the results item, or
+   `ascender case rung3-abandon ID --who W --note N`. The finding goes on
+   without a sim2real gain, and says why.
+
+## What a finding teaches
+
+Anything you learn that a later agent should know (a gotcha in a tool, a
+metric that lies, a setting that matters) is a draft fact:
+`ascender knowledge draft --folder generic|cluster --slug S --title T
+--type gotcha --source "case ID" --author <you> --by <you> --case ID`,
+with the body on stdin. A generic fact names nothing of this cluster. If a
+finding shows a rule is missing, draft one in `rules/drafts/rule-<name>/`
+and run `ascender rules propose <name> --by <you>` (the sweep skill,
+`<repo>/skills/ascender-sweep/SKILL.md`, step 5, says how). If a rule keeps
+leading to "nothing to do", `ascender rules health --pool P` lists it; say
+so in your report. Never change a rule's levels yourself: levels wait on
+the owner (and learned baselines are typical, not targets). Only the owner
+approves a fact you draft. A rule you propose is approved by the owner, or
+by `ascender rules propose` itself under the standing rule once its replay
+is complete and clean. If the owner asks to change an existing rule, use
+the ascender-rule-change skill. Do not edit `rules/fitted.yaml`. If a rule
+looks wrong (it measures the wrong thing, keeps firing for nothing, misses
+something), leave a note:
+`ascender rules note add --pool P --rule R --why "R" --by <you> --evidence F`.
+It changes nothing else; the sweep reads it.
+
+When a finding needs a value nobody recorded: `ascender case ask-value ID
+--key K --question Q --why W`. The owner answers in the inbox, or in chat
+with `ascender case supply ID --key K (--value V | --unknown) --who W`.
+A blind spot asks only for a fact the owner may know (supply or unknown):
+never a yes/no decision or a permission. An "unknown" for a question Open asks
+(the commit, the clone, a fetch) holds while the evidence is the same,
+for every finding it fits: Open then parks the finding and asks nobody. Whether to try again at the
+verdict is `ask-try-again`; the owner answers in the inbox, or in chat with
+`ascender case try-again ID --key K --choice supply|try-again|end [--value
+V] [--note N] --who W`. Collecting logs or metrics is a capture, through
+the investigation skill's capture step (see "Telemetry capture").
+After the verdict, `ascender case hand-score ID --who W` stores the owner's
+hand-score. With the standing rule off, the verdict asks for it with a
+hand-score item. With the rule on, no item asks (under the rule a step
+writes no inbox item but a go or an unclear question); the owner may still
+score by hand with the same command.
+
+## Unattended sessions
+
+A scheduled session is started with `ASCENDER_UNATTENDED=1` already set.
+Don't unset it. (The old name `INVESTIGATION_UNATTENDED` stops every
+command; if you see that error, tell the owner, don't work around it.) With
+it set, every chat choice refuses. The `ascender-tick` skill runs the
+moving-on step; `ascender move-on` says, for each finding, whether this
+session may do its next step:
+
+- Always, also with the standing rule off: `ascender inbox apply` (act on
+  answers the owner wrote), `ascender approvals --start-approved` (start a
+  run already approved, in chat, the inbox, the page or under the rule),
+  `ascender case sync ID`, open a finding, draft its plan, write a rung 3
+  hand-off (`ascender case rung3 ID`; files only), draft the work item
+  (`ascender case action ID`; files nothing), and write Ascender's notes.
+- Only while the standing rule covers the draft answer: a rung 1 study and
+  its answer, collecting a finished run and drafting its answer,
+  `ascender case draft ID` (which makes it final), and the verdict.
+- Only while the standing rule covers launches: prepare a simulator run
+  and `ascender case ask-launch ID --prep P`. Under the cost limit it is
+  approved under the rule and started; otherwise its go card waits in the
+  inbox.
+- Capture: only as "Telemetry capture" above says.
+
+What the standing rule approves, Ascender's code approves inside these
+commands, recorded with source `standing-rule` and the event that turned
+the rule on. You never run an approve command yourself, and you never give
+the owner's go: no `ascender inbox answer`, no `--who` or `--quote`. A run
+over the cost limit, or with no estimate, waits for the owner's go.
+
+Rung 3 needs someone present. A rung 3 go is never accepted unattended,
+typed in chat or written in the inbox: `ascender inbox apply` leaves the
+go item answered and unused, for the next attended session to accept. Leave
+it there; don't mark it or answer it. A `no` on that item is still acted
+on. Writing the hand-off may run unattended (above). Importing rung 3
+results, or giving them up, is the owner's choice: unattended, only their
+inbox answer does it.
+
+It never files an issue, even when the owner's go is in the inbox: `ascender
+inbox apply` leaves that item for the next attended session (decision Q4).
+
+A staleness choice is the owner's: unattended, only an answer they wrote in
+the inbox acts on it. The one exception is a keep-going that the standing
+rule's own check passes (the stale-recommend command, above).
+
+The next attended session lists what was started and approved (step 1
+above). The host's block list for scheduled sessions is in
+`<repo>/references/host-setup.md`.
+
+## Rules
+
+- Never write any file in the workspace's `inbox/answers/` or
+  `guide/requests/`. Only the owner writes there, from their own editor or
+  their page.
+- Never approve a fact, a rule or a promotion yourself (`ascender knowledge
+  approve`, `ascender rules approve`, `ascender rules promotion approve`).
+  Those are the owner's. Approvals under the standing rule happen inside
+  the steps' own commands (`ascender case plan`, `draft`, `ask-launch`,
+  `verdict`, `ascender rules propose`), never by you running an approve
+  command.
+- Never give a go yourself. `--who` and `--quote` always come from the owner,
+  word for word, in this chat.
+- Never edit `cluster.yaml` by hand. Detected changes go in through
+  `ascender cluster pick-up` (the standing rule, owner 2026-12-03); any
+  other change only with the owner's go, through `ascender cluster change`
+  (owner, 2026-12-02), or by the owner's hand. If
+  a finding shows `cluster.yaml` is wrong (a pool, an InferencePool, an EPP
+  or a server label), draft the edit with `ascender cluster change draft
+  ... --why "R" --by <you>`: it writes a proposed file beside it and a go
+  card for the owner, and changes nothing. A pool with several routers
+  (prefill and decode, each with its own InferencePool) lists them all in
+  its `inference_pool` (`--add-inference-pool POOL=IP`).
+- Never turn the standing rule on or off yourself. Only the owner does,
+  attended, with their own name (`ascender standing-rule on --who NAME`).
+- Never reconcile. Capture only as "Telemetry capture" above says. Cite
+  recorded data where it is.
+- Never run the GitHub CLI (`gh`) yourself, and never open a pull request
+  or push. Only `ascender case file` files, after the owner's go, attended.
+- Before a go on an issue, show the owner the dry run. If it says the text
+  names this cluster, say so: the repo may be public.
+- Never run git that changes a clone yourself (`fetch`, `pull`, `clone`,
+  `checkout`, `push`): Ascender fetches and clones what it needs. Never move
+  a checkout off the commit Open made it at.
+- Don't edit `case.json`, `events.jsonl`, `signals/` or snapshot files by
+  hand. Don't commit or push anything.

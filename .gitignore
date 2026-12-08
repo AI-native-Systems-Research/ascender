@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+# State and reports never live in the repo; they live in the workspace.
+detectors/*/state/
+detectors/*/reports/
+detectors/*/state.db*
+# Claude Code settings for this clone (permissions, worktrees) stay local.
+.claude/
+# coverage data (.coveragerc is tracked)
+.coverage
+.coverage.*
+htmlcov/

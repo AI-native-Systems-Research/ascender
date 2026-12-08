@@ -1,0 +1,1001 @@
+"""What the case pages show, read fresh from the workspace on every call.
+
+No HTML here (ascender.ui.pages turns this into pages) and no writes. Cases
+are read with the same reader as `ascender cases` (store.LocalWorkQueue),
+inbox items with ascender.inbox, goal priorities with store.goal_priorities,
+so there is one way to read a case.
+
+Each finding's path, its buttons and its go cards come from the map
+(`guide.build_map`, the same data as `ascender map --json`), never from a
+second copy of its logic here (findings guide design, owner 2026-11-25).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import os
+import re
+import stat
+from pathlib import Path
+from typing import Any, Mapping, Optional
+
+from ascender import guide, inbox, plain
+from ascender.cases import store
+
+#: A case ID as it may appear in a link. Anything else is refused before a
+#: path is built from it.
+CASE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
+#: Fields later stages fill, in the order the Ledger section shows them.
+LEDGER_FIELDS = ("plan", "rung", "approvals", "launches", "cost", "predicted_gain",
+                 "side_effects_to_watch", "measured_gain", "side_effects_seen", "verdict",
+                 "conditions", "evidence_links", "workaround", "hand_score", "draft",
+                 "answer", "supplied_facts", "blind_spots", "checkouts", "due", "stale",
+                 "stale_history", "baseline_history", "rung3", "rung3_history")
+MAX_VIEW_BYTES = 512 * 1024
+#: The folders whose file names, sizes and times make the page's change
+#: fingerprint (`fingerprint`).
+FINGERPRINT_DIRS = ("cases", "inbox", "guide/requests")
+
+
+class NotFound(LookupError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# Change fingerprints
+# --------------------------------------------------------------------------- #
+
+
+def fingerprint(workspace: Path) -> str:
+    """The names, sizes and times of every file under cases/, inbox/ and
+    guide/requests/. No file is opened; a change to any of them changes the
+    value. guide/requests/ is in it so a "Do this now" queued from another
+    tab reloads the page (findings guide design, owner 2026-11-25)."""
+    h = hashlib.sha256()
+    ws = Path(workspace)
+    for top in FINGERPRINT_DIRS:
+        root = ws / top
+        rows = []
+        if top == "guide/requests" and (os.path.islink(ws / "guide") or os.path.islink(root)):
+            # guide_requests never follows a link there, so neither does this.
+            h.update(f"{top}\0link\n".encode())
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames.sort()
+            for name in filenames:
+                p = Path(dirpath) / name
+                try:
+                    st = os.lstat(p)
+                except FileNotFoundError:
+                    continue
+                rows.append(f"{p.relative_to(ws)}\0{st.st_size}\0{st.st_mtime_ns}")
+        for r in sorted(rows):
+            h.update(r.encode("utf-8", errors="replace") + b"\n")
+    return h.hexdigest()[:16]
+
+
+def case_digest(workspace: Path, case_id: str) -> str:
+    """The sha256 of case.json as it is now: an action carries it from the
+    page, so a case that changed in between is not acted on."""
+    p = store.case_dir(workspace, check_case_id(workspace, case_id)) / store.CASE_FILE
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def item_digest(workspace: Path, iid: str) -> str:
+    """The sha256 of an inbox item's file as it is now: an answer carries it
+    from the page, so an item that was carded again in between is not
+    answered."""
+    return hashlib.sha256(Path(check_item(workspace, iid)["path"]).read_bytes()).hexdigest()
+
+
+def check_item(workspace: Path, iid: str) -> dict[str, Any]:
+    """The inbox item an ID in a link names; NotFound for anything else."""
+    if not CASE_ID.match(iid or "") or ".." in iid:
+        raise NotFound(f"no inbox item {iid!r}")
+    try:
+        return inbox.find_item(workspace, iid)
+    except inbox.InboxError as exc:
+        raise NotFound(str(exc)) from None
+
+
+#: An item's "## Choices" lines: "- `choice`: what it means".
+_CHOICE_LINE = re.compile(r"^- `([^`]+)`: (.+)$")
+#: Fixed words for a go item's choices (its card lists only the go).
+GO_WORDS = {"go": "Go: approve it", "rework": "Send it back for rework",
+            "deny": "Deny: end it", "no": "No"}
+#: Kinds whose choice may need a value (a fact, a day, a results folder).
+#: A pool-change answer may name a pool (`declare` onto a declared pool) or
+#: the edit a `fix` makes (ascender.cluster_change.ops_for_pool_change). A
+#: refit's `approve` may name the one pool to write into rules/fitted.yaml.
+#: A traffic stop's `confirm-epp` names the router (owner, 2026-12-03).
+VALUE_KINDS = ("blind-spot", "try-again", "handoff", "follow-up", "rung3-results",
+               "pool-change", "metric-change", "objective-change", "traffic-stop")
+#: A code review's question (a commit it can't find) takes a value only
+#: for this choice: the commit.
+CODE_REVIEW_VALUE = "supplied"
+
+
+def _choice_words(kind: Any, words: str, choices: list[str]) -> list[dict[str, str]]:
+    means = {}
+    for line in words.splitlines():
+        m = _CHOICE_LINE.match(line.strip())
+        if m:
+            means.setdefault(m.group(1), m.group(2).strip())
+    return [{"choice": c, "means": GO_WORDS.get(c, c) if kind in inbox.GO_KINDS
+             else means.get(c, ""), "plain": plain.choice_words(kind, c)} for c in choices]
+
+
+
+
+
+def check_case_id(workspace: Path, case_id: str) -> str:
+    """The case ID when it names a case folder right under cases/; NotFound
+    otherwise (also for '..', a symlink, or a file)."""
+    if not CASE_ID.match(case_id or "") or case_id in (".", ".."):
+        raise NotFound(f"no finding {case_id!r}")
+    d = store.case_dir(workspace, case_id)
+    try:
+        st = os.lstat(d)
+    except FileNotFoundError:
+        raise NotFound(f"no finding {case_id!r}") from None
+    if not stat.S_ISDIR(st.st_mode) or not (d / store.CASE_FILE).is_file():
+        raise NotFound(f"no finding {case_id!r}")
+    return case_id
+
+
+# --------------------------------------------------------------------------- #
+# The workspace
+# --------------------------------------------------------------------------- #
+
+
+def cluster_info(workspace: Path) -> dict[str, Any]:
+    """Cluster ID, pools and their namespaces, from cluster.yaml."""
+    from detectors.core import scope
+    c = scope.load_cluster(Path(workspace) / "cluster.yaml")
+    return {"cluster_id": c.cluster_id,
+            "pools": [{"id": p.id, "namespace": p.namespace} for p in c.pools]}
+
+
+def _inbox_rows(workspace: Path) -> list[dict[str, Any]]:
+    try:
+        return inbox.walk(workspace)
+    except OSError:
+        return []
+
+
+def _goal(case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]]
+          ) -> tuple[Optional[str], Optional[int]]:
+    gid = (case.get("goal") or {}).get("goal_id")
+    pr = (goals.get(case["pool_id"]) or {}).get(gid) if gid else None
+    return gid, pr
+
+
+def _row(case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]],
+         open_items: Mapping[str, int]) -> dict[str, Any]:
+    gid, pr = _goal(case, goals)
+    sigs = case.get("signals") or []
+    last = max((s.get("last_seen") or "" for s in sigs), default="") or None
+    closed = case.get("closed") or {}
+    waits_me = open_items.get(case["case_id"], 0)
+    return {
+        "case_id": case["case_id"], "title": case.get("title") or case["case_id"],
+        "pool_id": case["pool_id"], "also_pools": list(case.get("also_pools") or []),
+        "namespace": case.get("namespace"), "status": case["status"],
+        "stage": case.get("stage"), "waiting": case.get("waiting"),
+        "goal_id": gid, "priority": pr, "goal_why": (case.get("goal") or {}).get("why"),
+        "signals": len(sigs), "last_seen": last, "cause_label": case.get("cause_label"),
+        "closed_as": closed.get("as"), "closed_at": closed.get("at"),
+        "closed_by": closed.get("who"),
+        "inbox_open": waits_me,
+        "waiting_on_me": bool(waits_me) or case.get("waiting") == "blind-spot",
+        "search": " ".join([case["case_id"], case.get("title") or "",
+                            case.get("cause_label") or ""]
+                           + [" ".join(str(s.get(k) or "") for k in
+                                       ("key_text", "what", "title", "source"))
+                              for s in sigs]).lower(),
+    }
+
+
+def case_rows(workspace: Path) -> dict[str, Any]:
+    """Every case as a list row: open ones in `ascender cases` order, closed
+    ones newest closed first, and the counts the top bar shows."""
+    q = store.LocalWorkQueue(workspace)
+    goals = store.goal_priorities(workspace)
+    items = _inbox_rows(workspace)
+    open_items: dict[str, int] = {}
+    for it in items:
+        if it["state"] != "handled" and it.get("case_id"):
+            open_items[str(it["case_id"])] = open_items.get(str(it["case_id"]), 0) + 1
+    opened = [_row(c, goals, open_items) for c in q.ordered(goals)]
+    closed = sorted((_row(c, goals, open_items) for c in q.closed_cases()),
+                    key=lambda r: (r["closed_at"] or "", r["case_id"]), reverse=True)
+    week = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "open": opened, "closed": closed,
+        "counts": {"open": len(opened),
+                   "waiting": sum(1 for r in opened if r["waiting_on_me"]),
+                   "closed": len(closed),
+                   "closed_week": sum(1 for r in closed if (r["closed_at"] or "") >= week),
+                   "inbox_open": sum(1 for it in items if it["state"] != "handled")},
+    }
+
+
+def filter_rows(rows: dict[str, Any], f: Mapping[str, str]) -> dict[str, list]:
+    """Apply the Findings page's filters: show (default all), pool, ns,
+    stage, closed_as, mine, q. Returns {"open": [...], "closed": [...]}
+    with what to show."""
+    show = f.get("show") if f.get("show") in ("open", "closed", "all") else "all"
+    out = {"open": rows["open"] if show in ("open", "all") else [],
+           "closed": rows["closed"] if show in ("closed", "all") else []}
+    text = (f.get("q") or "").strip().lower()
+
+    def keep(r: Mapping[str, Any]) -> bool:
+        if f.get("pool") and f["pool"] != r["pool_id"] and f["pool"] not in r["also_pools"]:
+            return False
+        if f.get("ns") and f["ns"] != (r["namespace"] or ""):
+            return False
+        if f.get("stage") and r["status"] == "open" and f["stage"] != r["stage"]:
+            return False
+        if f.get("stage") and r["status"] == "closed" and f["stage"] != "closed":
+            return False
+        if f.get("closed_as") and f["closed_as"] != (r["closed_as"] or ""):
+            return False
+        if f.get("mine") and not r["waiting_on_me"]:
+            return False
+        return not text or all(w in r["search"] for w in text.split())
+    return {k: [r for r in v if keep(r)] for k, v in out.items()}
+
+
+# --------------------------------------------------------------------------- #
+# One case
+# --------------------------------------------------------------------------- #
+
+
+def _days(first: str, last: str) -> list[str]:
+    try:
+        a, b = dt.date.fromisoformat(first), dt.date.fromisoformat(last)
+    except ValueError:
+        return []
+    if (b - a).days > 400:
+        a = b - dt.timedelta(days=400)
+    return [(a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1)]
+
+
+def signal_grid(case: Mapping[str, Any]) -> dict[str, Any]:
+    """One row per signal, one column per day from the first day any was
+    seen to the newest. A cell is the level that day, or None (not seen)."""
+    sigs = case.get("signals") or []
+    seen = sorted({d for s in sigs for d in s.get("days") or []})
+    days = _days(seen[0], seen[-1]) if seen else []
+    if seen and not days:      # day names that are not dates: list the ones seen
+        days = seen
+    rows = []
+    for s in sigs:
+        levels = s.get("levels") or {}
+        rows.append({"fingerprint": s["fingerprint"], "source": s.get("source"),
+                     "label": s.get("key_text") or s.get("what") or s["fingerprint"],
+                     "title": s.get("title"), "key": s.get("key"),
+                     "pool_id": s.get("pool_id"),
+                     "cells": [(levels.get(d) or "seen") if d in (s.get("days") or [])
+                               else None for d in days]})
+    return {"days": days, "rows": rows, "repeats": list(case.get("repeats") or [])}
+
+
+def _files_under(root: Path, base: Path) -> list[dict[str, Any]]:
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames.sort()
+        for name in sorted(filenames):
+            p = Path(dirpath) / name
+            st = os.lstat(p)
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            out.append({"path": str(p.relative_to(base)), "size": st.st_size,
+                        "mtime": dt.datetime.fromtimestamp(st.st_mtime, dt.timezone.utc)
+                        .strftime("%Y-%m-%d %H:%M")})
+    return out
+
+
+def study_files(workspace: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The files under each of the case's study folders (inside the case's
+    own folder only), with size and time. Paths are relative to the case
+    folder."""
+    base = store.case_dir(workspace, case["case_id"]).resolve()
+    out = []
+    for s in case.get("studies") or []:
+        root = (Path(workspace) / str(s.get("path") or "")).resolve()
+        if root != base and base not in root.parents:
+            out.append({"study": s.get("slug") or s.get("path"), "files": [],
+                        "note": "outside the finding's folder; not shown"})
+            continue
+        out.append({"study": s.get("slug") or s.get("path"), "repo": s.get("repo"),
+                    "files": _files_under(root, base) if root.is_dir() else [],
+                    "note": None if root.is_dir() else "the folder is not there yet"})
+    return out
+
+
+def case_file(workspace: Path, case_id: str, rel: str) -> tuple[str, str]:
+    """(path shown, text) of a file inside cases/<case_id>/. Refused when the
+    path leaves the folder, or any part of it is a symlink, or it is not a
+    regular file."""
+    case_id = check_case_id(workspace, case_id)
+    base = store.case_dir(workspace, case_id)
+    parts = [x for x in str(rel or "").split("/") if x]
+    if not parts or any(x in (".", "..") or "\\" in x or "\0" in x for x in parts):
+        raise NotFound("no such file in the finding's folder")
+    p = base
+    for x in parts:
+        p = p / x
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            raise NotFound("no such file in the finding's folder") from None
+        if stat.S_ISLNK(st.st_mode):
+            raise NotFound("that file is a link; it is not opened")
+    if not stat.S_ISREG(os.lstat(p).st_mode):
+        raise NotFound("not a file")
+    r, b = p.resolve(), base.resolve()
+    if b not in r.parents:
+        raise NotFound("no such file in the finding's folder")
+    with open(p, "rb") as fh:
+        data = fh.read(MAX_VIEW_BYTES + 1)
+    text = data[:MAX_VIEW_BYTES].decode("utf-8", errors="replace")
+    if len(data) > MAX_VIEW_BYTES:
+        text += f"\n\n[cut: the file is over {MAX_VIEW_BYTES} bytes]"
+    return f"cases/{case_id}/" + "/".join(parts), text
+
+
+def _answered_at(workspace: Path, iid: str) -> Optional[str]:
+    """When the item's answer file was last written (UTC), or None."""
+    try:
+        t = inbox.answer_path(workspace, iid).stat().st_mtime
+    except (OSError, ValueError, inbox.InboxError):
+        return None
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _finding_brief(workspace: Path, case_id: Any) -> dict[str, Any]:
+    """A finding's title and when it last changed (its newest event), for
+    the inbox list. Empty when there is no such finding."""
+    if not case_id or not CASE_ID.match(str(case_id)):
+        return {}
+    q = store.LocalWorkQueue(workspace)
+    try:
+        case = q.get(str(case_id))
+        events = q.events(str(case_id))
+    except (OSError, ValueError, LookupError):
+        return {}
+    last = max((str(ev.get("at") or "") for ev in events), default="") or None
+    return {"title": case.get("title") or str(case_id), "status": case.get("status"),
+            "changed_at": last}
+
+
+def _item_view(workspace: Path, it: Mapping[str, Any],
+               handled: Mapping[str, Mapping[str, Any]],
+               finding: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    iid = str(it["item_id"])
+    try:
+        words = inbox.item_text(it)
+    except OSError:
+        words = ""
+    title = next((l[2:].strip() for l in words.splitlines() if l.startswith("# ")), iid)
+    answer, answer_error = None, None
+    if it["state"] != "open":
+        try:
+            answer = inbox.answer_text(workspace, iid)
+        except inbox.InboxError as exc:
+            answer_error = str(exc)
+    from ascender.cases import apply as apply_mod
+    choices = apply_mod.choices_for(it)
+    is_go = it.get("kind") in inbox.GO_KINDS
+    ready = None
+    if not is_go and choices:
+        ready = (f"choice: {choices[0]}    # one of: {', '.join(choices)}\n"
+                 "who: <your name>\nnote: \n")
+    finding = finding or {}
+    answered_at = _answered_at(workspace, iid) if it["state"] != "open" else None
+    opened_at = str(it.get("created_at") or it.get("day") or "") or None
+    # Last changed (owner, 2026-12-02): the latest of the item made,
+    # answered or handled, and the newest event on its finding.
+    changed_at = max((str(x) for x in (opened_at, answered_at,
+                                        (handled.get(iid) or {}).get("at"),
+                                        finding.get("changed_at")) if x),
+                     default=None)
+    return {"item_id": iid, "kind": it.get("kind"), "day": it.get("day"),
+            "opened_at": opened_at, "changed_at": changed_at, "answered_at": answered_at,
+            "finding_title": finding.get("title"),
+            "case_id": it.get("case_id"), "pool_id": it.get("pool_id"),
+            "state": it["state"], "title": title, "words": words, "choices": choices,
+            "is_go": is_go,
+            "answer_file": str(Path(workspace) / str(it.get("answer_file") or "")),
+            "ready_answer": ready, "answer": answer, "answer_error": answer_error,
+            "handled": handled.get(iid),
+            "answerable": it["state"] == "open" and it.get("kind") in apply_mod.ANSWERABLE,
+            "choice_words": _choice_words(it.get("kind"), words, choices),
+            "plain": guide.item_plain_for(workspace, it, words),
+            "short_code": it.get("short_code"), "wants_value": it.get("kind") in VALUE_KINDS
+            or (it.get("kind") == "code-review" and CODE_REVIEW_VALUE in choices),
+            "digest": hashlib.sha256(Path(str(it["path"])).read_bytes()).hexdigest()
+            if it["state"] == "open" else None}
+
+
+def inbox_view(workspace: Path, case_id: Optional[str] = None) -> list[dict[str, Any]]:
+    """Every inbox item (or a case's), open ones first, with its words, how
+    to answer it, and the answer and what came of it."""
+    hd = inbox.handled(workspace) if (inbox.inbox_dir(workspace) / inbox.HANDLED).is_file() \
+        else {}
+    rows = [it for it in _inbox_rows(workspace)
+            if case_id is None or it.get("case_id") == case_id]
+    briefs: dict[Any, dict[str, Any]] = {}
+    for it in rows:
+        cid = it.get("case_id")
+        if cid not in briefs:
+            briefs[cid] = _finding_brief(workspace, cid)
+    return [_item_view(workspace, it, hd, briefs[it.get("case_id")]) for it in rows]
+
+
+def case_view(workspace: Path, case_id: str) -> dict[str, Any]:
+    case_id = check_case_id(workspace, case_id)
+    q = store.LocalWorkQueue(workspace)
+    case = q.get(case_id)
+    goals = store.goal_priorities(workspace)
+    gid, pr = _goal(case, goals)
+    gp = store.case_dir(workspace, case_id) / store.GROUPING_FILE
+    grouping = gp.read_text(encoding="utf-8", errors="replace") \
+        if gp.is_file() and not gp.is_symlink() else None
+    others = [{"case_id": c["case_id"], "title": c.get("title"), "pool_id": c["pool_id"]}
+              for c in q.ordered(goals) if c["case_id"] != case_id]
+    return {"case": case, "digest": case_digest(workspace, case_id),
+            "finding": finding_map(workspace, case_id)["finding"],
+            "goal_id": gid, "priority": pr, "events": q.events(case_id),
+            "items": inbox_view(workspace, case_id), "grouping": grouping,
+            "grid": signal_grid(case), "studies": study_files(workspace, case),
+            "ledger": [(k, case.get(k)) for k in LEDGER_FIELDS],
+            "open_others": others,
+            "pool_goals": sorted((goals.get(case["pool_id"]) or {}).items(),
+                                 key=lambda kv: kv[1])}
+
+
+# --------------------------------------------------------------------------- #
+# The findings guide's map (build step 4)
+# --------------------------------------------------------------------------- #
+
+
+def findings_view(workspace: Path, f: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """The Findings page (owner 2026-12-02: "Your findings" and "All
+    findings" made one page): {"map": guide.build_map(ws), "rows":
+    case_rows(ws), "shown": filter_rows(rows, f), "pools": the cluster's
+    pools, "pool_goals": each pool's goals and priorities}."""
+    doc = guide.build_map(workspace)
+    rows = case_rows(workspace)
+    return {"map": doc, "rows": rows, "shown": filter_rows(rows, f or {}),
+            "pools": cluster_info(workspace)["pools"],
+            "pool_goals": store.goal_priorities(workspace)}
+
+
+def finding_map(workspace: Path, case_id: str) -> dict[str, Any]:
+    """One finding's map, for the top of its page: {"map": the --case map,
+    "finding": that finding (in progress or done) | None}."""
+    doc = guide.build_map(workspace, case_id=check_case_id(workspace, case_id))
+    both = list(doc["findings"]) + list(doc["done"])
+    return {"map": doc, "finding": both[0] if both else None}
+
+
+# --------------------------------------------------------------------------- #
+# The goals and rules page: each pool's goals and every rule, with the
+# newest stored day's numbers
+# --------------------------------------------------------------------------- #
+
+#: The kinds of goal a rule serves (the library's `serves`), in words, in the
+#: library's order. A rule is shown under the first kind it lists.
+OTHER = "other"
+KIND_WORDS = {"reliability": "Reliability", "latency": "Latency", "cost": "Cost",
+              "throughput": "Throughput", "telemetry": "Can the numbers be trusted",
+              OTHER: "Other rules"}
+KIND_HINTS = {"reliability": "requests that fail or are lost",
+              "latency": "how long users wait",
+              "cost": "GPU time spent well, or wasted",
+              "throughput": "how much the pool can serve",
+              "telemetry": "the metrics the other rules read",
+              OTHER: "not in the rule library, such as your cluster's own rules"}
+#: Where a pool's alert levels came from (fitted.yaml's threshold_source).
+SOURCE_WORDS = {"hand_picked": "picked by hand", "structural": "set by what the rule checks",
+                "any_occurrence": "any time it happens", "measured": "measured from data"}
+#: A rule's result for one pool on the day shown, worst first. The page puts
+#: rules in this order inside each group, so problems come first.
+OUTCOMES = ("crit", "warn", "error", "info", "ok", "no data", "no result", "not judged")
+#: The rule pack's verdicts, as one of OUTCOMES.
+_VERDICT_OUTCOME = {"crit": "crit", "warn": "warn", "info": "info", "ok": "ok",
+                    "error": "error", "stopped": "error", "absent": "no data",
+                    "skipped": "no data", "not_recorded": "no data"}
+#: The alert levels that are numbers on a scale: the bar's zone edges.
+EDGES = ("warn_above", "crit_above", "warn_below", "crit_below")
+#: Where a pool's rule results and goal results are, under snapshots/<day>/.
+_RULES_FILE = ("verdict", "{pool}", "rule_pack", "verdicts.json")
+_GOALS_FILE = ("verdict", "goals.json")
+
+
+def _num(v: Any) -> str:
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def level_words(levels: Mapping[str, Any]) -> list[str]:
+    """A pool's alert levels for one rule, one short phrase each."""
+    out = []
+    for key, v in levels.items():
+        if key == "warn_above":
+            out.append(f"warn above {_num(v)}")
+        elif key == "crit_above":
+            out.append(f"critical above {_num(v)}")
+        elif key == "warn_below":
+            out.append(f"warn below {_num(v)}")
+        elif key == "crit_below":
+            out.append(f"critical below {_num(v)}")
+        elif key == "expect_zero":
+            out.append("should be 0" if v else "may be above 0")
+        elif key == "expect_nonzero":
+            out.append("should not be 0" if v else "may be 0")
+        elif key == "baseline_drift_warn_pct":
+            out.append(f"warn if it moves {_num(v)}% from normal")
+        elif key == "saturation_threshold":
+            out.append(f"a real problem only when the pool is over {_num(v)} busy")
+        else:
+            out.append(f"{key}: {_num(v)}")
+    return out
+
+
+def _number(v: Any) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    return float(v) if v == v and abs(v) != float("inf") else None
+
+
+def _fit_cell(fit: Any) -> dict[str, Any]:
+    """One pool's setup of one rule, for a table cell."""
+    if fit is None:
+        return {"state": "not set up", "levels": [], "edges": {}, "why": None, "source": None,
+                "note": None, "problem": None}
+    problem = None
+    if fit.state == "on" and not fit.levels_given:
+        problem = "on, but no alert levels are written, so it is not run"
+    return {"state": fit.state, "levels": level_words(fit.levels),
+            "edges": {k: float(x) for k, x in fit.levels.items()
+                      if k in EDGES and _number(x) is not None},
+            "why": (fit.why or "").strip() or None,
+            "source": SOURCE_WORDS.get(fit.threshold_source or "", fit.threshold_source),
+            "note": (fit.threshold_note or "").strip() or None, "problem": problem}
+
+
+def _day_cell(v: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """What one rule said about one pool on the day shown (its verdicts.json
+    row), or None when the day has no row for it."""
+    if v is None:
+        return None
+    th = {k: float(x) for k, x in (v.get("thresholds") or {}).items()
+          if k in EDGES and _number(x) is not None}
+    return {"verdict": str(v.get("verdict")), "value": _number(v.get("value")),
+            "value_fmt": v.get("value_fmt"), "unit": v.get("unit"), "thresholds": th,
+            "judged_with": level_words(v.get("thresholds") or {}),
+            "baseline": _number(v.get("baseline")), "baseline_date": v.get("baseline_date"),
+            "drift_pct": _number(v.get("drift_pct")),
+            "drift_exceeded": bool(v.get("drift_exceeded")),
+            "explain": (str(v.get("explain") or "").strip() or None),
+            "error": (str(v.get("error") or "").strip() or None)}
+
+
+def outcome(cell: Mapping[str, Any]) -> str:
+    """One of OUTCOMES for a pool's cell: a rule that is not on (or is on
+    with no levels) is "not judged", whatever an older day said."""
+    if cell["state"] != "on" or cell.get("problem"):
+        return "not judged"
+    d = cell.get("day")
+    if d is None:
+        return "no result"
+    return _VERDICT_OUTCOME.get(d["verdict"], "no data")
+
+
+def _iso_days(ws: Path) -> list[str]:
+    """Every stored day under snapshots/, newest first."""
+    root = ws / "snapshots"
+    out = []
+    for p in root.iterdir() if root.is_dir() else []:
+        try:
+            dt.date.fromisoformat(p.name)
+        except ValueError:
+            continue
+        if p.is_dir():
+            out.append(p.name)
+    return sorted(out, reverse=True)
+
+
+def _newest(ws: Path, days: list[str], parts: tuple[str, ...], pool: str
+            ) -> tuple[Optional[str], Optional[Path]]:
+    for day in days:
+        p = ws.joinpath("snapshots", day, *(x.format(pool=pool) for x in parts))
+        if p.is_file():
+            return day, p
+    return None, None
+
+
+def _rule_results(ws: Path, days: list[str], pool: str, problems: list[str]
+                  ) -> tuple[Optional[str], dict[str, Mapping[str, Any]]]:
+    """The newest day with rule results for the pool, and its rows by rule ID."""
+    import json
+    day, p = _newest(ws, days, _RULES_FILE, pool)
+    if p is None:
+        return None, {}
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        return day, {str(v["id"]): v for v in doc.get("verdicts") or [] if v.get("id")}
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
+        problems.append(f"{pool}'s rule results for {day} cannot be read ({p}): {exc}")
+        return day, {}
+
+
+def _budget(slo: Any) -> Optional[dict[str, Any]]:
+    """A goal row's `slo` block, short: per tier, the share of the error
+    budget used over the rolling period, and the windows missed that day.
+    None when the day has no SLO check."""
+    if not isinstance(slo, Mapping):
+        return None
+    out: dict[str, Any] = {"days": slo.get("budget_days"), "window": slo.get("window"),
+                           "why": None, "tiers": []}
+    tiers = slo.get("tiers") or {}
+    if not tiers:
+        out["why"] = str(slo.get("why") or "not known")
+    for tier, t in sorted(tiers.items()):
+        p = t.get("period") or {}
+        known = p.get("result") in ("over", "within")
+        out["tiers"].append({
+            "tier": str(tier), "used": _number(p.get("budget_used")) if known else None,
+            "over": p.get("result") == "over",
+            "missed": t.get("windows_missed"), "windows": len(t.get("windows") or []),
+            "why": None if known else str(p.get("why") or t.get("why") or "not known")})
+    return out
+
+
+def _goal_rows(listed: list[Any], res: Mapping[str, Any]) -> list[dict[str, Any]]:
+    from ascender import goals as goals_mod
+    by_id = {str(g.get("id")): g for g in res.get("goals") or [] if isinstance(g, Mapping)}
+    rows = []
+    for g in listed:
+        if not isinstance(g, Mapping):
+            continue
+        gid = str(g.get("id"))
+        r = by_id.get(gid)
+        try:
+            op, target, _unit = goals_mod.parse_target(g.get("target"))
+        except goals_mod.GoalError:
+            op, target = None, None
+        result = r.get("result") if r else "not checked"
+        rows.append({
+            "id": gid, "what": g.get("what"), "priority": g.get("priority"),
+            "target": str(g.get("target") or ""), "op": op, "target_num": target,
+            "result": result, "value": _number(r.get("value")) if r else None,
+            "value_text": r.get("value_text") if r else None,
+            "why": (r.get("why") if r else
+                    "the day shown has no result for it (the goal may be newer)"),
+            "budget": _budget(r.get("slo")) if r else None})
+    return sorted(rows, key=lambda x: (x["priority"] if isinstance(x["priority"], int)
+                                       else 10 ** 6, x["id"]))
+
+
+def _goals(ws: Path, days: list[str], pools: list[str], problems: list[str]
+           ) -> tuple[dict[str, dict[str, Any]], Optional[str]]:
+    """Each pool's goals (objective.yaml), with the newest goals.json that
+    checked the pool, and the file's status (draft or confirmed)."""
+    import json
+    from ascender import goals as goals_mod
+    import yaml
+    try:
+        doc, _sha = goals_mod.objective_doc(ws)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        problems.append(f"objective.yaml cannot be read, so no goal is shown: {exc}")
+        doc = None
+    doc = doc if isinstance(doc, Mapping) else {}
+    found: dict[str, tuple[str, Mapping[str, Any]]] = {}
+    for day in days:
+        if len(found) == len(pools):
+            break
+        p = ws.joinpath("snapshots", day, *_GOALS_FILE)
+        if not p.is_file():
+            continue
+        try:
+            got = json.loads(p.read_text(encoding="utf-8")).get("pools") or {}
+        except (OSError, ValueError, AttributeError) as exc:
+            problems.append(f"The goal results for {day} cannot be read ({p}): {exc}")
+            continue
+        for pid in pools:
+            if pid not in found and isinstance(got.get(pid), Mapping) and got[pid].get("goals"):
+                found[pid] = (day, got[pid])
+    out = {}
+    for pid in pools:
+        pdoc = (doc.get("pools") or {}).get(pid) or {}
+        listed = (pdoc.get("goals") or []) if isinstance(pdoc, Mapping) else []
+        day, res = found.get(pid, (None, {}))
+        prio = pdoc.get("priorities") if isinstance(pdoc, Mapping) else None
+        out[pid] = {"day": day, "rows": _goal_rows(list(listed), res),
+                    "priorities": [str(x) for x in prio or [] if str(x) in KIND_WORDS]}
+    status = doc.get("status")
+    return out, (str(status) if status else None)
+
+
+#: The shape alert's numbers, in words (ascender/shape.py DIMENSIONS).
+SHAPE_WORDS = {
+    "request_rate_mean": "request rate", "request_rate_peak": "busiest hour's rate",
+    "peak_to_mean": "busiest hour against the day", "prompt_tokens_p50": "typical prompt size",
+    "prompt_tokens_p95": "large prompt size", "answer_tokens_p50": "typical answer size",
+    "answer_tokens_p95": "long answer size", "tier_mix": "tier mix", "model_mix": "model mix",
+    "api_mix": "API-type mix", "cached_share": "cached share of prompt tokens",
+    "new_tier": "a new tier", "new_model": "a new model"}
+
+
+def _day_flags(ws: Path, day: Optional[str], problems: list[str]) -> list[Mapping[str, Any]]:
+    """The day's flags (signals/<day>.json), [] when there is none."""
+    import json
+    if not day:
+        return []
+    p = ws / "signals" / f"{day}.json"
+    if not p.is_file():
+        return []
+    try:
+        return list(json.loads(p.read_text(encoding="utf-8")).get("signals") or [])
+    except (OSError, ValueError, AttributeError) as exc:
+        problems.append(f"The flags of {day} cannot be read ({p}): {exc}")
+        return []
+
+
+def _findings_for(cases: list[tuple[Mapping[str, Any], set]], flags: list[Mapping[str, Any]]
+                  ) -> list[dict[str, Any]]:
+    """The findings these flags are on (in progress first), each once.
+    `cases`: every finding with its fingerprints."""
+    out: dict[str, dict[str, Any]] = {}
+    fps = {f.get("fingerprint") for f in flags if f.get("fingerprint")}
+    for c, have in cases:
+        if have & fps:
+            cid = str(c["case_id"])
+            out.setdefault(cid, {"id": cid, "title": c.get("title") or cid,
+                                 "open": c.get("status") == "open"})
+    return sorted(out.values(), key=lambda x: (not x["open"], x["id"]))
+
+
+def _slo_status(ws: Path, pid: str, g: Mapping[str, Any], q: Any, flags: list,
+                on: bool) -> dict[str, Any]:
+    tracked = [r for r in g.get("rows") or [] if (r.get("budget") or {}).get("tiers")]
+    out: dict[str, Any] = {"day": g.get("day"), "on": on, "goals": len(tracked),
+                           "listed": len(g.get("rows") or []),
+                           "daily_only": [r["id"] for r in g.get("rows") or []
+                                          if r.get("budget") is not None
+                                          and not r["budget"].get("tiers")],
+                           "missed": [], "over": [], "not_known": 0, "findings": []}
+    if not tracked:
+        return out
+    out["window"] = tracked[0]["budget"].get("window")
+    out["budget_days"] = tracked[0]["budget"].get("days")
+    out["per_tier"] = [r["id"] for r in tracked
+                       if any(t["tier"] != "all" for t in r["budget"]["tiers"])]
+    for r in tracked:
+        for t in r["budget"]["tiers"]:
+            if t.get("missed"):
+                out["missed"].append({"goal": r["id"], "tier": t["tier"], "hours": t["missed"]})
+            if t.get("over"):
+                out["over"].append({"goal": r["id"], "tier": t["tier"], "used": t["used"]})
+            elif t.get("used") is None:
+                out["not_known"] += 1
+    mine = [f for f in flags if f.get("source") == "slo" and f.get("pool_id") == pid]
+    out["findings"] = _findings_for(q, mine)
+    return out
+
+
+def _shape_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str],
+                  on: bool) -> dict[str, Any]:
+    import json
+    from ascender import shape as shape_mod
+    out: dict[str, Any] = {"day": None, "on": on, "changes": [], "findings": [],
+                           "missing_days": 0, "bands": 0, "why": None}
+    for day in days:
+        p = shape_mod.path_for(ws, day)
+        if not p.is_file():
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"The traffic shape of {day} cannot be read ({p}): {exc}")
+            continue
+        pool = (doc.get("pools") or {}).get(pid)
+        if not isinstance(pool, Mapping):
+            continue
+        out["day"] = day
+        out["bands"] = len(((pool.get("settings") or {}).get("bands") or {}))
+        comp = pool.get("compare") or {}
+        out["missing_days"] = len(comp.get("missing_days") or [])
+        vals = pool.get("values") or {}
+        if vals and all("parts" not in d for d in vals.values()):
+            out["why"] = str(next(iter(vals.values())).get("why") or "not known")
+        out["changes"] = [{"what": SHAPE_WORDS.get(f["dimension"], f["dimension"]),
+                           "dimension": f["dimension"], "part": f["part"]}
+                          for f in shape_mod.fires(doc) if f["pool"] == pid]
+        mine = [f for f in _day_flags(ws, day, problems)
+                if f.get("source") == "shape" and f.get("pool_id") == pid]
+        out["findings"] = _findings_for(q, mine)
+        break
+    return out
+
+
+def _tier_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str],
+                 on: bool) -> dict[str, Any]:
+    """The newest day's tier check for one pool (verdict/tiers.json): its
+    flags in words, each tier's state, the busy moments, and the findings
+    its flags are on."""
+    import json
+    from ascender import tiers as tiers_mod
+    out: dict[str, Any] = {"day": None, "on": on, "why": None, "flow_control": None,
+                           "edges": [], "flags": [], "tiers": [], "moments": 0,
+                           "busy_minutes": 0.0, "findings": []}
+    for day in days:
+        p = tiers_mod.path_for(ws, day)
+        if not p.is_file():
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"The tier check of {day} cannot be read ({p}): {exc}")
+            continue
+        pool = (doc.get("pools") or {}).get(pid)
+        if not isinstance(pool, Mapping):
+            continue
+        out["day"] = day
+        out["flow_control"] = (pool.get("flow_control") or {}).get("summary")
+        if pool.get("result") == "not known" and not pool.get("checks"):
+            out["why"] = str(pool.get("why") or "not known")
+            break
+        out["edges"] = list((pool.get("levels") or {}).get("edges") or [])
+        moments = pool.get("moments") or []
+        out["moments"] = len(moments)
+        out["busy_minutes"] = round(sum(m.get("steps") or 0 for m in moments) * 0.5, 1)
+        hits = [h for h in tiers_mod.fires(doc) if h["pool"] == pid]
+        out["flags"] = [{"kind": h["finding"]["kind"], "tier": h["finding"]["tier"],
+                         "measure": h["finding"]["measure"],
+                         "text": tiers_mod.finding_text(h["finding"], h["moment"])} for h in hits]
+        checks = pool.get("checks") or {}
+        judged = {str(c.get("higher") or c.get("tier")) for c in
+                  (checks.get("pairs") or []) + (checks.get("targets") or [])
+                  if c.get("result") in ("protected", "within", "squeezed", "unprotected")}
+        flagged = {f["tier"]: f["kind"] for f in out["flags"]}
+        for t in pool.get("tiers") or []:
+            state = (flagged[t] if t in flagged else "ok" if t in judged else "not judged")
+            out["tiers"].append({"tier": t, "state": state})
+        mine = [f for f in _day_flags(ws, day, problems)
+                if f.get("source") == "tiers" and f.get("pool_id") == pid]
+        out["findings"] = _findings_for(q, mine)
+        break
+    return out
+
+
+def _watching(ws: Path, days: list[str], pools: list[str], goals: Mapping[str, Any],
+              turned_on: set, problems: list[str]) -> dict[str, dict[str, Any]]:
+    """Per pool, a short status of the SLO check, the traffic shape alert and
+    the tier check:
+    that they run, what the newest day they checked found, and the findings
+    their flags are on. Read only."""
+    q = [(c, set(store.fingerprints(c))) for c in store.LocalWorkQueue(ws).all()]
+    out = {}
+    for pid in pools:
+        g = goals.get(pid) or {}
+        out[pid] = {"slo": _slo_status(ws, pid, g, q, _day_flags(ws, g.get("day"), problems),
+                                       "slo" in turned_on),
+                    "shape": _shape_status(ws, pid, days, q, problems, "shape" in turned_on),
+                    "tiers": _tier_status(ws, pid, days, q, problems, "tiers" in turned_on)}
+    return out
+
+
+def kinds_for(priorities: list[str]) -> list[str]:
+    """The rule groups in a pool's order: the kinds its goals rank, then the
+    others in the library's order, then telemetry, then rules with no kind."""
+    rest = [k for k in KIND_WORDS if k not in priorities and k not in ("telemetry", OTHER)]
+    return [*priorities, *rest, "telemetry", OTHER]
+
+
+def rules_view(workspace: Path) -> dict[str, Any]:
+    """Each pool's goals (objective.yaml) and every rule the next tick runs
+    (the rule pack's, then the workspace's approved cluster rules in
+    rules/approved/), with the numbers of the newest stored day that has
+    them. For each pool in cluster.yaml: how rules/fitted.yaml sets each
+    rule up (on, off, blind or not set up, with its alert levels in words)
+    and what the rule said that day; each goal's value against its target
+    and its error budget. Rules are grouped by the kind of goal they serve.
+    Read only. A file that cannot be read is named in "problems"; the rest
+    still shows."""
+    from ascender import signals
+    from ascender.rules import library
+    from detectors.core import facts
+    from detectors.rule_pack import run_rules
+    ws = Path(workspace)
+    pools = [p["id"] for p in cluster_info(ws)["pools"]]
+    problems: list[str] = []
+    days = _iso_days(ws)
+    goals, goals_status = _goals(ws, days, pools, problems)
+    base = {"pools": pools, "goals": goals, "goals_status": goals_status,
+            "newest_day": days[0] if days else None,
+            "fitted_file": str(facts.fitted_path(ws))}
+
+    approved = ws / facts.APPROVED_RULES_DIR
+    try:
+        pack = run_rules.load_rules(library.RULES_DIR)
+    except run_rules.LintError as exc:
+        return dict(base, groups=[], pool_info={}, counts={}, total=0, cluster_rules=0,
+                    problems=problems + [f"The rule pack cannot be read: {exc}"])
+    rules = list(pack)
+    pack_ids = {r.id for r in pack}
+    if approved.is_dir() and any(p.suffix in (".yaml", ".yml") for p in approved.iterdir()):
+        try:
+            rules = run_rules.load_rules(library.RULES_DIR, extra_dir=approved)
+        except run_rules.LintError as exc:
+            problems.append(f"Your approved cluster rules ({approved}) cannot be read, so "
+                            f"they are not shown: {exc}")
+    try:
+        lib = library.load()
+    except (library.LibraryError, OSError) as exc:
+        lib = None
+        problems.append(f"The rule library cannot be read, so “what it measures” and the "
+                        f"kind of goal each rule serves are missing: {exc}")
+
+    fittings: dict[str, Any] = {}
+    pool_info: dict[str, dict[str, Any]] = {}
+    results: dict[str, dict[str, Mapping[str, Any]]] = {}
+    for pid in pools:
+        day, results[pid] = _rule_results(ws, days, pid, problems)
+        info: dict[str, Any] = {"day": day, "fitted_on": None, "fitted_by": None,
+                                "problem": None, "kinds": kinds_for(goals[pid]["priorities"])}
+        try:
+            fittings[pid] = facts.load_fitting(ws, pid)
+            info.update(fitted_on=fittings[pid].fitted_on, fitted_by=fittings[pid].fitted_by)
+        except facts.FactsError as exc:
+            info["problem"] = str(exc)
+        pool_info[pid] = info
+    try:
+        watch = signals.load_watch_only(ws)
+        turned_on = signals.load_turned_on(ws)
+    except (signals.SignalError, OSError, ValueError) as exc:
+        watch, turned_on = {}, set()
+        problems.append(f"rules/watch-only.yaml cannot be read: {exc}")
+    slo_on = "slo" in turned_on
+
+    counts = {pid: {"on": 0, "off": 0, "blind": 0, "not set up": 0} for pid in pools}
+    outcomes = {pid: {o: 0 for o in OUTCOMES} for pid in pools}
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in rules:
+        cells, watched = {}, {}
+        ids = (r.id, *r.old_ids)
+        for pid in pools:
+            fit = None
+            if pid in fittings:
+                for rid in ids:
+                    fit = fit or fittings[pid].rule(rid)
+            cells[pid] = _fit_cell(fit)
+            cells[pid]["day"] = _day_cell(next((results[pid][i] for i in ids
+                                                if i in results[pid]), None))
+            cells[pid]["outcome"] = outcome(cells[pid])
+            counts[pid][cells[pid]["state"]] = counts[pid].get(cells[pid]["state"], 0) + 1
+            outcomes[pid][cells[pid]["outcome"]] += 1
+            why = next((str(w["why"]) for w in watch.get(pid) or []
+                        if w["source"] == "rule_pack" and str(w["id"]) in ids), None)
+            if why:
+                watched[pid] = why
+        lr = lib.rule(r.id) if lib else None
+        serves = list(lr.serves) if lr else []
+        kind = serves[0] if serves and serves[0] in KIND_WORDS else OTHER
+        groups.setdefault(kind, []).append({
+            "id": r.id, "title": r.title, "family": r.family, "cluster_rule": r.id not in pack_ids,
+            "file": r.source_file, "measures": lr.measures if lr else None,
+            "serves": serves, "kind": kind, "also": serves[1:], "fits": cells,
+            "watch_only": watched})
+    return dict(base, pool_info=pool_info, counts=counts, outcomes=outcomes, slo_on=slo_on,
+                watching=_watching(ws, days, pools, goals, turned_on, problems),
+                problems=problems, total=len(rules),
+                cluster_rules=sum(1 for r in rules if r.id not in pack_ids),
+                groups=[{"kind": k, "words": KIND_WORDS[k], "hint": KIND_HINTS[k],
+                         "rules": groups[k]} for k in KIND_WORDS if k in groups])

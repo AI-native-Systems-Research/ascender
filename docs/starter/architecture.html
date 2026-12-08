@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ascender · Architecture</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar"><div class="wrap">
+  <a class="brand" href="index.html">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14.5" y="1" width="3" height="30" rx="1.5" fill="#f59e0b"/><rect x="8" y="11" width="16" height="10" rx="3" fill="#0d9488"/><path d="M11 16h10" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+    Ascender
+  </a>
+  <nav class="nav">
+    <a href="index.html"><span class="num">1</span>What it does</a>
+    <a href="how-to-use.html"><span class="num">2</span>How to use it</a>
+    <a class="active" href="architecture.html"><span class="num">3</span>Architecture</a>
+    <a href="setup.html"><span class="num">4</span>First-time setup</a>
+    <a href="daily.html"><span class="num">5</span>Daily use</a>
+  </nav>
+</div></header>
+
+<section class="hero"><div class="wrap">
+  <span class="eyebrow">▲ Page 3 · Architecture</span>
+  <h1>Shared code. <span class="glow">Private data.</span><br>Every step on disk.</h1>
+  <p class="lead">Ascender has no server and no clock. It is a command, some skills, and a folder of files. Each run is a fresh agent session that reads the files, moves things on, writes the result back, and stops.</p>
+</div></section>
+
+<div class="page">
+  <aside class="toc">
+    <h4>On this page</h4>
+    <a href="#places">The big picture</a>
+    <a href="#flow">From data to a finding</a>
+    <a href="#detectors">The three detectors</a>
+    <a href="#case">Inside a finding</a>
+    <a href="#tools">Nous, BLIS, Spotlights</a>
+    <a href="#rules">How rules grow</a>
+    <a href="#memory">Memory</a>
+    <a href="#repo">The repo</a>
+    <a href="#workspace">The workspace</a>
+    <a href="#guards">Safety layers</a>
+  </aside>
+
+  <main class="content">
+
+    <section id="places">
+      <h2>The big picture</h2>
+      <p class="sub">Four places, kept apart on purpose. The code can be shared. Everything that names your cluster stays in the workspace.</p>
+      <figure class="figure">
+        <svg viewBox="0 0 1000 420" role="img" aria-label="Ascender's parts: cluster, repo, workspace, study tools, agent host and owner">
+          <defs>
+            <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#64748b"/></marker>
+            <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0d9488"/></marker>
+            <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7c3aed"/></marker>
+            <style>
+              .t { font: 700 16px -apple-system, Segoe UI, sans-serif; }
+              .s { font: 500 13.5px -apple-system, Segoe UI, sans-serif; fill: #334155; }
+              .l { font: 600 12.5px -apple-system, Segoe UI, sans-serif; }
+              .flow { stroke-dasharray: 5 6; animation: mv 1.6s linear infinite; }
+              @keyframes mv { to { stroke-dashoffset: -22; } }
+            </style>
+          </defs>
+
+          <!-- cluster -->
+          <rect x="330" y="8" width="340" height="66" rx="14" fill="#0b1220"/>
+          <text x="500" y="36" text-anchor="middle" class="t" fill="#fff">☁️ Your llm-d cluster</text>
+          <text x="500" y="58" text-anchor="middle" class="s" fill="#9fb0c9" style="fill:#9fb0c9">Prometheus / Thanos · Kubernetes API</text>
+
+          <!-- repo -->
+          <rect x="20" y="130" width="290" height="170" rx="16" fill="#e8effd" stroke="#2563eb" stroke-width="2"/>
+          <text x="40" y="160" class="t" fill="#1e3a8a">📦 Ascender repo</text>
+          <text x="40" y="180" class="l" fill="#2563eb">shareable · names no cluster</text>
+          <text x="40" y="208" class="s">• the ascender command</text>
+          <text x="40" y="230" class="s">• 3 read-only detectors</text>
+          <text x="40" y="252" class="s">• skills (SKILL.md files)</text>
+          <text x="40" y="274" class="s">• generic rule library</text>
+
+          <!-- workspace -->
+          <rect x="355" y="130" width="290" height="170" rx="16" fill="#fff4e0" stroke="#f59e0b" stroke-width="2.5"/>
+          <text x="375" y="160" class="t" fill="#7c2d12">🔒 Workspace</text>
+          <text x="375" y="180" class="l" fill="#b45309">private · one per cluster · never pushed</text>
+          <text x="375" y="208" class="s">• cluster.yaml, objective.yaml</text>
+          <text x="375" y="230" class="s">• snapshots, flags, views</text>
+          <text x="375" y="252" class="s">• findings, inbox, events</text>
+          <text x="375" y="274" class="s">• fitted rules, baselines, facts</text>
+
+          <!-- study tools -->
+          <rect x="690" y="130" width="290" height="170" rx="16" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/>
+          <text x="710" y="160" class="t" fill="#0b4f49">🔬 Study tools</text>
+          <text x="710" y="180" class="l" fill="#0d9488">skill here · engines you install</text>
+          <text x="710" y="204" class="s">• the investigation skill + runtime</text>
+          <text x="710" y="226" class="s">• Spotlights: ideas from code</text>
+          <text x="710" y="248" class="s">• Nous in BLIS: simulator runs</text>
+          <text x="710" y="270" class="s">• sim2real: test-cluster prep</text>
+          <text x="710" y="292" class="s">• llm-d and vLLM clones</text>
+
+          <!-- agent + you -->
+          <rect x="90" y="345" width="300" height="62" rx="14" fill="#fff" stroke="#cbd5e1" stroke-width="2"/>
+          <text x="240" y="372" text-anchor="middle" class="t" fill="#0f172a">🤖 Your agent host</text>
+          <text x="240" y="393" text-anchor="middle" class="s">schedules and runs sessions</text>
+          <rect x="610" y="345" width="300" height="62" rx="14" fill="#f1ebfe" stroke="#7c3aed" stroke-width="2"/>
+          <text x="760" y="372" text-anchor="middle" class="t" fill="#4c1d95">🧑 You, the owner</text>
+          <text x="760" y="393" text-anchor="middle" class="s">goals, answers, the costly gos</text>
+
+          <!-- arrows -->
+          <path class="flow" d="M380 74 C 300 90, 220 100, 170 128" stroke="#0d9488" stroke-width="2.5" fill="none" marker-end="url(#a2)"/>
+          <text x="196" y="98" class="l" fill="#0d9488">read-only</text>
+          <path class="flow" d="M310 215 L 353 215" stroke="#64748b" stroke-width="2.5" fill="none" marker-end="url(#a1)"/>
+          <text x="314" y="205" class="l" fill="#64748b">writes</text>
+          <path class="flow" d="M645 215 L 688 215" stroke="#64748b" stroke-width="2.5" fill="none" marker-end="url(#a1)" marker-start="url(#a1)"/>
+          <text x="647" y="205" class="l" fill="#64748b">a study</text>
+          <path d="M200 345 L 170 302" stroke="#64748b" stroke-width="2" fill="none" marker-end="url(#a1)"/>
+          <text x="80" y="330" class="l" fill="#64748b">follows a skill</text>
+          <path d="M700 345 L 560 302" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#a3)"/>
+          <text x="560" y="335" class="l" fill="#7c3aed">inbox/answers/</text>
+        </svg>
+        <figcaption>The arrow from the cluster only reads. Nothing in Ascender writes to the cluster. Spotlights, Nous, BLIS and sim2real are outside tools; see <a href="#tools">where they fit</a>.</figcaption>
+      </figure>
+    </section>
+
+    <section id="flow">
+      <h2>From data to a finding</h2>
+      <p class="sub">What one tick does, in order. Everything after the snapshot is offline: it reads saved files only.</p>
+      <figure class="figure">
+        <svg viewBox="0 0 1000 410" role="img" aria-label="Data flow of one tick">
+          <defs>
+            <marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ef6c2f"/></marker>
+            <style>
+              .bt { font: 700 15px -apple-system, Segoe UI, sans-serif; }
+              .bs { font: 500 12.5px -apple-system, Segoe UI, sans-serif; fill: #475569; }
+              .ln { stroke: #ef6c2f; stroke-width: 2.5; fill: none; stroke-dasharray: 6 6; animation: mv2 1.4s linear infinite; }
+              @keyframes mv2 { to { stroke-dashoffset: -24; } }
+            </style>
+          </defs>
+          <!-- row 1 -->
+          <rect x="20" y="30" width="200" height="96" rx="14" fill="#0b1220"/>
+          <text x="120" y="62" text-anchor="middle" class="bt" fill="#fff">☁️ The cluster</text>
+          <text x="120" y="84" text-anchor="middle" class="bs" style="fill:#9fb0c9">Prometheus queries</text>
+          <text x="120" y="103" text-anchor="middle" class="bs" style="fill:#9fb0c9">kubectl get, logs</text>
+
+          <rect x="270" y="30" width="200" height="96" rx="14" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/>
+          <text x="370" y="62" text-anchor="middle" class="bt" fill="#0b4f49">📸 Snapshot</text>
+          <text x="370" y="84" text-anchor="middle" class="bs">replies, raw data, config,</text>
+          <text x="370" y="103" text-anchor="middle" class="bs">versions, what's missing</text>
+
+          <rect x="520" y="30" width="200" height="96" rx="14" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/>
+          <text x="620" y="62" text-anchor="middle" class="bt" fill="#0b4f49">📏 Detectors + goals</text>
+          <text x="620" y="84" text-anchor="middle" class="bs">rule pack · peer group ·</text>
+          <text x="620" y="103" text-anchor="middle" class="bs">headroom · goal check</text>
+
+          <rect x="770" y="30" width="200" height="96" rx="14" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/>
+          <text x="870" y="62" text-anchor="middle" class="bt" fill="#0b4f49">🚩 Flags</text>
+          <text x="870" y="84" text-anchor="middle" class="bs">one per thing worth a look,</text>
+          <text x="870" y="103" text-anchor="middle" class="bs">fingerprinted</text>
+
+          <!-- row 2 -->
+          <rect x="770" y="220" width="200" height="96" rx="14" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/>
+          <text x="870" y="252" text-anchor="middle" class="bt" fill="#0b4f49">🧭 Triage</text>
+          <text x="870" y="274" text-anchor="middle" class="bs">seen before? attach it.</text>
+          <text x="870" y="293" text-anchor="middle" class="bs">new? wait for grouping.</text>
+
+          <rect x="520" y="220" width="200" height="96" rx="14" fill="#e8effd" stroke="#2563eb" stroke-width="2"/>
+          <text x="620" y="252" text-anchor="middle" class="bt" fill="#1e3a8a">🧩 Agent groups</text>
+          <text x="620" y="274" text-anchor="middle" class="bs">one cause per finding,</text>
+          <text x="620" y="293" text-anchor="middle" class="bs">with the reason written</text>
+
+          <rect x="270" y="220" width="200" height="96" rx="14" fill="#e8effd" stroke="#2563eb" stroke-width="2"/>
+          <text x="370" y="252" text-anchor="middle" class="bt" fill="#1e3a8a">📂 Findings</text>
+          <text x="370" y="274" text-anchor="middle" class="bs">moved on by themselves</text>
+          <text x="370" y="293" text-anchor="middle" class="bs">in the scheduled run</text>
+
+          <rect x="20" y="220" width="200" height="96" rx="14" fill="#f1ebfe" stroke="#7c3aed" stroke-width="2"/>
+          <text x="120" y="252" text-anchor="middle" class="bt" fill="#4c1d95">📥 Inbox</text>
+          <text x="120" y="274" text-anchor="middle" class="bs">only a costly go, or</text>
+          <text x="120" y="293" text-anchor="middle" class="bs">a question only you know</text>
+
+          <path class="ln" d="M220 78 L 266 78" marker-end="url(#b1)"/>
+          <path class="ln" d="M470 78 L 516 78" marker-end="url(#b1)"/>
+          <path class="ln" d="M720 78 L 766 78" marker-end="url(#b1)"/>
+          <path class="ln" d="M870 126 L 870 216" marker-end="url(#b1)"/>
+          <path class="ln" d="M770 268 L 724 268" marker-end="url(#b1)"/>
+          <path class="ln" d="M520 268 L 474 268" marker-end="url(#b1)"/>
+          <path class="ln" d="M270 268 L 224 268" marker-end="url(#b1)"/>
+          <path class="ln" d="M870 316 C 870 380, 400 380, 380 320" marker-end="url(#b1)"/>
+          <text x="625" y="400" text-anchor="middle" class="bs" style="fill:#b45309;font-weight:600">part of a finding in progress → attached, no new finding</text>
+        </svg>
+        <figcaption>Also each tick: a change check (new config or image version) can reopen a done finding or pause one in progress, and every day gets a view in <code>views/&lt;day&gt;.md</code>, with what waits on you at its top.</figcaption>
+      </figure>
+    </section>
+
+    <section id="detectors">
+      <h2>The three detectors</h2>
+      <p class="sub">Python packages in <code>detectors/</code> that share <code>detectors/core</code>. They only read from Prometheus, and never start another program.</p>
+      <div class="grid c3">
+        <div class="card accent-top"><div class="icon i-safe">📏</div><h3>Rule pack</h3><p>A fixed set of read-only Prometheus rules. Each rule is fitted per pool: on, off (metric missing), or blind (metric there but not trustworthy).</p></div>
+        <div class="card accent-top"><div class="icon i-agent">👥</div><h3>Peer group</h3><p>Compares each vLLM server with its peers in the pool, to find the one that behaves oddly.</p></div>
+        <div class="card accent-top"><div class="icon i-rope">⛽</div><h3>Headroom</h3><p>Counts wasted capacity in tokens, GPU-hours and dollars. Every dollar figure is marked speculative.</p></div>
+      </div>
+      <div class="note tip"><p>A detector refuses to start (exit 3) if the shell holds a write-capable cluster credential, a model endpoint setting, or a Kubernetes client library. The message names what it found. Never unset a credential to get past it.</p></div>
+    </section>
+
+    <section id="case">
+      <h2>Inside a finding</h2>
+      <p class="sub">A finding can take days. After each tick the scheduled run moves it on, step after step, until it reaches a go, a question, a running test, or its end. The map shows the same steps.</p>
+      <div class="track">
+        <div class="st auto"><div class="dot">👁️</div><b>Seen</b><small>the days its flags showed up</small></div>
+        <div class="st agent"><div class="dot">🧩</div><b>Grouped</b><small>flags with one cause, and why</small></div>
+        <div class="st auto"><div class="dot">📂</div><b>Code checked out</b><small>at the commit the pool runs</small></div>
+        <div class="st agent"><div class="dot">📝</div><b>Test plan</b><small>methods, rung, cost estimate</small></div>
+        <div class="st you"><div class="dot">🚀</div><b>Test run</b><small>your go if costly, or rung 3</small></div>
+        <div class="st agent"><div class="dot">✍️</div><b>Answer</b><small>every claim cites a file</small></div>
+        <div class="st agent"><div class="dot">⚖️</div><b>Verdict</b><small>where the fix belongs</small></div>
+        <div class="st agent"><div class="dot">📤</div><b>Work item</b><small>hand-off or issue, drafted</small></div>
+      </div>
+      <p>The files keep their old names, so nothing that reads them breaks: each finding is a folder <code>cases/&lt;id&gt;/</code> with its <code>case.json</code>, and its ID is its <code>case_id</code>. Inside, the steps are called stages (<code>open</code>, <code>plan</code>, <code>plan-review</code>, <code>run</code>, <code>draft-answer</code>, <code>verdict</code>, <code>action</code>, <code>follow-up</code>).</p>
+      <p>Ascender's notes on a finding ("what it means": the cost, how sure we are, what is still unknown) are in <code>cases/&lt;id&gt;/guide-notes.md</code>. The map and the page show them, marked as Ascender's. They never hold a state: only the map says that.</p>
+
+      <h3>The evidence ladder</h3>
+      <p>Bigger changes need stronger evidence. The plan says which rung a finding needs, and why.</p>
+      <div class="grid c3">
+        <div class="card"><span class="tag auto">Rung 1</span><h3>Reasoning</h3><p>Code reading and saved telemetry. For cheap, low-risk changes, and for any finding that changes code. No simulator, so no stop at the run.</p></div>
+        <div class="card"><span class="tag agent">Rung 2</span><h3>Simulation</h3><p>A simulator run (a Nous campaign in BLIS), when it can model the setting. Under your cost limit it starts by itself, under the standing rule; over it, it waits for your go. If the simulator can't model it, the finding says so and does not fake it.</p></div>
+        <div class="card"><span class="tag you">Rung 3</span><h3>Test cluster</h3><p>Config-only findings. Ascender writes a hand-off; you run it on your own test cluster, never the watched one. It always needs your go, with you there.</p></div>
+      </div>
+
+      <h3>When the world changes under a finding</h3>
+      <p>Evidence is frozen, so a study can be redone. But each tick checks: did a config or version change touch this finding? If so, one in progress pauses and asks you (close as resolved, start again from the newest data, or keep going), and a done "nothing to do" finding reopens with a note why.</p>
+    </section>
+
+    <section id="tools">
+      <h2>Where Nous, BLIS and Spotlights fit</h2>
+      <p class="sub">They are used at one step only: the test run. They are outside tools that you install. Ascender does not include them. The finding's test plan picks which ones to use, and the answer cites what they found.</p>
+      <figure class="figure">
+        <svg viewBox="0 0 1000 400" role="img" aria-label="The test plan picks methods: code reading, telemetry, Spotlights, or Nous in BLIS. Each feeds the answer. A Nous win can lead to sim2real prep and a test on your own cluster.">
+          <defs>
+            <marker id="d1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker>
+            <marker id="d2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7c3aed"/></marker>
+            <style>
+              .dt { font: 700 15px -apple-system, Segoe UI, sans-serif; }
+              .ds { font: 500 12.5px -apple-system, Segoe UI, sans-serif; fill: #475569; }
+            </style>
+          </defs>
+          <!-- test plan -->
+          <rect x="20" y="140" width="170" height="70" rx="14" fill="#e8effd" stroke="#2563eb" stroke-width="2"/>
+          <text x="105" y="171" text-anchor="middle" class="dt" fill="#1e3a8a">📝 Test plan</text>
+          <text x="105" y="192" text-anchor="middle" class="ds">picks the methods</text>
+
+          <!-- built in -->
+          <rect x="260" y="20" width="310" height="60" rx="12" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/>
+          <text x="280" y="45" class="dt" fill="#0b4f49">📖 Code reading</text>
+          <text x="280" y="66" class="ds">built in · code at the commit the pool runs</text>
+          <rect x="260" y="100" width="310" height="60" rx="12" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/>
+          <text x="280" y="125" class="dt" fill="#0b4f49">📈 Telemetry</text>
+          <text x="280" y="146" class="ds">built in · saved data, or a read-only capture</text>
+
+          <!-- outside engines -->
+          <rect x="260" y="180" width="310" height="60" rx="12" fill="#fff4e0" stroke="#f59e0b" stroke-width="2"/>
+          <text x="280" y="205" class="dt" fill="#7c2d12">🔦 Spotlights</text>
+          <text x="280" y="226" class="ds">outside tool · reads code, lists ideas to try</text>
+          <rect x="260" y="260" width="310" height="60" rx="12" fill="#fff4e0" stroke="#f59e0b" stroke-width="2"/>
+          <text x="280" y="285" class="dt" fill="#7c2d12">🧪 Nous in BLIS</text>
+          <text x="280" y="306" class="ds">outside tool · runs experiments in a simulator</text>
+
+          <!-- answer -->
+          <rect x="810" y="140" width="170" height="70" rx="14" fill="#e8effd" stroke="#2563eb" stroke-width="2"/>
+          <text x="895" y="171" text-anchor="middle" class="dt" fill="#1e3a8a">✍️ Answer</text>
+          <text x="895" y="192" text-anchor="middle" class="ds">cites each result</text>
+
+          <!-- sim2real and rung 3 -->
+          <rect x="560" y="340" width="190" height="50" rx="12" fill="#fff4e0" stroke="#f59e0b" stroke-width="2"/>
+          <text x="655" y="362" text-anchor="middle" class="dt" fill="#7c2d12">🌉 sim2real prep</text>
+          <text x="655" y="381" text-anchor="middle" class="ds">never deploys</text>
+          <rect x="790" y="340" width="190" height="50" rx="12" fill="#f1ebfe" stroke="#7c3aed" stroke-width="2"/>
+          <text x="885" y="362" text-anchor="middle" class="dt" fill="#4c1d95">🧑 Your test cluster</text>
+          <text x="885" y="381" text-anchor="middle" class="ds">rung 3 · you run it</text>
+
+          <!-- arrows: plan to methods -->
+          <path d="M190 175 C 225 175, 225 50, 256 50" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <path d="M190 175 C 225 175, 225 130, 256 130" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <path d="M190 175 C 225 175, 225 210, 256 210" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <path d="M190 175 C 225 175, 225 290, 256 290" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <!-- methods to answer -->
+          <path d="M570 50 C 700 50, 720 175, 806 175" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <path d="M570 130 C 700 130, 720 175, 806 175" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <path d="M570 210 C 700 210, 720 175, 806 175" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <path d="M570 290 C 700 290, 720 175, 806 175" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <!-- Nous win to sim2real to test cluster -->
+          <path d="M500 320 C 500 365, 530 365, 556 365" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
+          <text x="420" y="350" class="ds" style="font-weight:600">a Nous win</text>
+          <path d="M750 365 L 786 365" stroke="#7c3aed" stroke-width="2.5" fill="none" marker-end="url(#d2)"/>
+        </svg>
+        <figcaption>Teal is built into Ascender. Amber is an outside tool you install. Violet is you. A plan can use one method or several, in order: for example, telemetry points at a module, Spotlights reads that module, and Nous tests the best idea in BLIS.</figcaption>
+      </figure>
+
+      <table>
+        <tr><th style="width:140px">Tool</th><th>What it is</th><th style="width:210px">Good for</th><th style="width:190px">Needs your go</th></tr>
+        <tr><td>🔦 <b>Spotlights</b></td><td>An engine that reads one or more code modules, at the commit the pool runs, and lists ideas to improve them. Each idea has a file and line, and a guess at how much it helps. About $3–5 and an hour per module.</td><td>"What in this code could make X better?" It gives leads, not proof. Its guess is never used as a number in the answer.</td><td><span class="tag you">always</span> The standing rule does not cover it.</td></tr>
+        <tr><td>🧪 <b>BLIS</b></td><td>A simulator of llm-d serving (from inference-sim). It runs a workload against a model of the servers and the EPP, and measures latency and throughput. No real GPUs.</td><td>Settings it can model. Before a plan uses it, a check asks "can BLIS model this setting?" If not, the plan leaves it out and says why. It is never faked.</td><td>Runs only through Nous, so Nous's rule applies.</td></tr>
+        <tr><td>🧪 <b>Nous</b></td><td>An experiment runner. It turns a question into hypotheses, runs each one as BLIS runs, compares them, and writes down what it learned (its "principles"). One Nous campaign is one simulator run, in Ascender's words.</td><td>"Does setting X beat setting Y?" with measured numbers. This is rung 2. Hours of run time, and tens of GB on disk.</td><td><span class="tag agent">over your cost limit</span> Under it, with the standing rule on, it starts by itself.</td></tr>
+        <tr><td>🌉 <b>sim2real</b></td><td>A tool that turns a simulator win into a real llm-d deployment. Ascender only prepares its input bundle. It never deploys.</td><td>After a Nous win, or a config-only finding, that is worth a real test. This is rung 3: you run it on your own test cluster.</td><td><span class="tag you">always, with you there</span></td></tr>
+      </table>
+
+      <div class="grid c2" style="margin-top:22px">
+        <div class="card"><div class="icon i-safe">🧰</div><h3>Optional</h3><p>All four are optional. Without them, findings are still studied by code reading and telemetry (rung 1). You list the ones you have in <code>~/.config/investigation/config.yaml</code>. <code>python -m ascender.investigation.doctor</code> shows which are ready. A plan only uses tools the doctor reports ready.</p></div>
+        <div class="card"><div class="icon i-stop">🚦</div><h3>One way to launch</h3><p>Nous and Spotlights start only through the study runtime (<code>python -m ascender.investigation.runtime</code>). It writes the request, shows the go card, and launches only after the approval. Nothing calls <code>nous run</code> or <code>spotlights-engine</code> directly.</p></div>
+        <div class="card"><div class="icon i-rope">📁</div><h3>Where results go</h3><p>Run output goes to <code>runs/&lt;repo&gt;/&lt;study&gt;/</code> in your workspace, never into a repo. The finding's study keeps only the parts its answer cites. Engine output is never edited, and a run is never redone to "fix" a result.</p></div>
+        <div class="card"><div class="icon i-agent">⏸️</div><h3>Turned off for now</h3><p>Spotlights has a second mode that looks for hot spots in live telemetry. It has no checked launch path yet, so it is off. Plans use the code-reading mode instead.</p></div>
+      </div>
+    </section>
+
+    <section id="rules">
+      <h2>How rules grow</h2>
+      <p class="sub">Rules start generic, get fitted to each pool, and change as the evidence changes. Every change starts as a draft. A sweep rule whose replay is clean is approved under the standing rule; the rest wait for you.</p>
+      <figure class="figure">
+        <svg viewBox="0 0 1000 150" role="img" aria-label="Rule lifecycle">
+          <defs><marker id="c1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker>
+          <style>.rt{font:700 14px -apple-system,Segoe UI,sans-serif}.rs{font:500 12px -apple-system,Segoe UI,sans-serif;fill:#475569}</style></defs>
+          <g><rect x="10" y="30" width="150" height="80" rx="40" fill="#e8effd" stroke="#2563eb" stroke-width="2"/><text x="85" y="65" text-anchor="middle" class="rt" fill="#1e3a8a">Generic library</text><text x="85" y="85" text-anchor="middle" class="rs">rules/generic/</text></g>
+          <g><rect x="208" y="30" width="150" height="80" rx="40" fill="#e6f6f4" stroke="#0d9488" stroke-width="2"/><text x="283" y="65" text-anchor="middle" class="rt" fill="#0b4f49">Onboard a pool</text><text x="283" y="85" text-anchor="middle" class="rs">on · off · blind</text></g>
+          <g><rect x="406" y="30" width="150" height="80" rx="40" fill="#fff4e0" stroke="#f59e0b" stroke-width="2"/><text x="481" y="65" text-anchor="middle" class="rt" fill="#7c2d12">Baselines</text><text x="481" y="85" text-anchor="middle" class="rs">watch-only for a week</text></g>
+          <g><rect x="604" y="30" width="150" height="80" rx="40" fill="#e8effd" stroke="#2563eb" stroke-width="2"/><text x="679" y="65" text-anchor="middle" class="rt" fill="#1e3a8a">Draft &amp; replay</text><text x="679" y="85" text-anchor="middle" class="rs">sweeps and findings</text></g>
+          <g><rect x="802" y="30" width="180" height="80" rx="40" fill="#f1ebfe" stroke="#7c3aed" stroke-width="2"/><text x="892" y="65" text-anchor="middle" class="rt" fill="#4c1d95">Approved</text><text x="892" y="85" text-anchor="middle" class="rs">runs next tick · you promote</text></g>
+          <path d="M160 70 L 204 70" stroke="#94a3b8" stroke-width="2.5" marker-end="url(#c1)"/>
+          <path d="M358 70 L 402 70" stroke="#94a3b8" stroke-width="2.5" marker-end="url(#c1)"/>
+          <path d="M556 70 L 600 70" stroke="#94a3b8" stroke-width="2.5" marker-end="url(#c1)"/>
+          <path d="M754 70 L 798 70" stroke="#94a3b8" stroke-width="2.5" marker-end="url(#c1)"/>
+        </svg>
+        <figcaption>Learned baselines are <em>typical</em> values, not targets. Better levels wait on a separate "what is optimal" step.</figcaption>
+      </figure>
+    </section>
+
+    <section id="memory">
+      <h2>Memory</h2>
+      <div class="grid c2">
+        <div class="card"><div class="icon i-agent">📒</div><h3>The ledger</h3><p>Exact records: every finding's step, flags, cause label, goal, plan, every approval (yours, or under the standing rule), cost, verdict, predicted and measured gain. It answers "have we looked at this before?" Lives in <code>cases/</code> and <code>events.jsonl</code>.</p></div>
+        <div class="card"><div class="icon i-you">📚</div><h3>Knowledge facts</h3><p>Lessons in plain words, one markdown file each, under <code>knowledge/generic/</code> or <code>knowledge/cluster/</code>. Agents only get approved facts that match the finding's cluster, parts and conditions. A decision fact at a verdict is approved under the standing rule; any other fact waits for you.</p></div>
+      </div>
+    </section>
+
+    <section id="repo">
+      <h2>The repo</h2>
+      <div class="tree">
+<span class="d">ascender/</span><span class="x">this checkout</span>
+├─ <span class="d">ascender/</span><span class="x">the ascender command: tick, snapshot, findings, the map, inbox, rules…</span>
+│  ├─ <span class="d">collect/</span><span class="x">the only kubectl code (get and logs, fixed list)</span>
+│  ├─ <span class="d">ui/</span><span class="x">the page (ascender ui)</span>
+│  ├─ <span class="d">recorder/</span><span class="x">saves each day's Prometheus replies and raw data</span>
+│  └─ <span class="d">rules/</span><span class="x">onboarding, baselines, replay, health, sweep</span>
+├─ <span class="d">detectors/</span><span class="x">rule_pack, peer_group, headroom, and their shared core</span>
+├─ <span class="d">skills/</span><span class="x">SKILL.md files any agent can follow</span>
+├─ <span class="d">references/</span><span class="x">grouping playbook, host setup</span>
+├─ <span class="d">docs/</span><span class="x">the findings guide design, these starter pages</span>
+├─ <span class="d">rules/generic/</span><span class="x">the generic rule library</span>
+├─ <span class="d">scripts/</span><span class="x">swap_names.py: swap made-up and real names</span>
+└─ <span class="d">tests/</span><span class="x">one run: python -m pytest -q</span>
+      </div>
+    </section>
+
+    <section id="workspace">
+      <h2>The workspace</h2>
+      <p class="sub">One private folder per cluster, usually <code>~/ascender-workspaces/&lt;name&gt;/</code>. Ascender writes most of it. You write the config and the answers.</p>
+      <div class="tree">
+<span class="d">~/ascender-workspaces/my-cluster/</span>
+├─ cluster.yaml<span class="x">you · Prometheus, kubectl context, pools, EPPs, cost limit, notify command</span>
+├─ objective.yaml<span class="x">you · each pool's goals (drafted from an interview)</span>
+├─ recording.yaml · repos.yaml · collect.yaml<span class="x">agent drafts, you approve · first day, code clones, allowed env values</span>
+├─ <span class="d">snapshots/&lt;day&gt;/</span><span class="x">one frozen day, with its verdicts</span>
+├─ <span class="d">signals/</span> · <span class="d">views/</span> · <span class="d">changes/</span><span class="x">each day's flags, its view (what waits on you on top), change check</span>
+├─ <span class="d">cases/&lt;id&gt;/</span><span class="x">one per finding: case.json, events.jsonl, grouping.md, guide-notes.md, the study</span>
+├─ <span class="d">inbox/</span><span class="x">items waiting on you</span>
+│  └─ <span class="d">answers/</span> <span class="lock">🔒 only you write here</span>
+├─ <span class="d">guide/</span><span class="x">the findings guide's own records</span>
+│  ├─ run-costs.jsonl<span class="x">one line per finished simulator run: estimate and what it took</span>
+│  ├─ <span class="d">requests/</span><span class="x">steps the page queued ("Do this now"); only the page writes here</span>
+│  └─ notified.jsonl<span class="x">what your notify command was told, so nothing is told twice</span>
+├─ <span class="d">rules/</span><span class="x">fitted.yaml, approved/, drafts/</span>
+├─ <span class="d">baselines/&lt;pool&gt;/</span><span class="x">learned typical values</span>
+├─ <span class="d">knowledge/</span><span class="x">generic/ and cluster/ facts</span>
+├─ <span class="d">tool-state/</span><span class="x">detector state, per pool</span>
+└─ events.jsonl<span class="x">every approval and choice, in order (also the standing rule's on and off)</span>
+      </div>
+    </section>
+
+    <section id="guards">
+      <h2>Safety layers</h2>
+      <p class="sub">No single guard makes a forged choice impossible, because an agent runs as you. Together they make one deliberate and visible.</p>
+      <div class="grid c2">
+        <div class="card"><div class="icon i-safe">🧱</div><h3>In the commands</h3><p>Read-only queries, preview before <code>--confirm</code>, token scans, one go per launch, used once, detectors that refuse a write credential.</p></div>
+        <div class="card"><div class="icon i-agent">🚩</div><h3>The unattended flag</h3><p>Scheduled sessions start with <code>ASCENDER_UNATTENDED=1</code>. Every command that records your choice then refuses.</p></div>
+        <div class="card"><div class="icon i-you">🔒</div><h3>The answers folder</h3><p>Your agent host blocks every session from writing in <code>inbox/answers/</code>. Only you write there.</p></div>
+        <div class="card"><div class="icon i-stop">⛔</div><h3>The block list</h3><p>Scheduled sessions may not run <code>gh</code>, <code>ascender case file</code>, the capture script, <code>reconcile</code> or <code>ascender ui</code>, write in <code>guide/requests/</code>, or turn the standing rule on or off.</p></div>
+        <div class="card"><div class="icon i-you">📜</div><h3>The standing rule's record</h3><p>Only you turn it on, with your name, with you there. Every approval under it names that event, and <code>ascender approvals</code> lists it. Off by default; then every go is as before.</p></div>
+        <div class="card"><div class="icon i-you">💵</div><h3>The cost limit</h3><p>Yours, in <code>cluster.yaml</code>. No limit means every simulator run asks. Ascender reports past costs but never sets a limit.</p></div>
+      </div>
+      <p>Setup steps for these are on the <a href="setup.html#guards">setup page</a>.</p>
+    </section>
+
+    <div class="pager">
+      <a href="how-to-use.html"><small>Back</small>← How to use it</a>
+      <a class="next" href="setup.html"><small>Next</small>First-time setup →</a>
+    </div>
+  </main>
+</div>
+
+<footer class="site">Ascender starter docs · Examples use made-up names. Your real names live only in your private workspace.</footer>
+<script src="app.js"></script>
+</body>
+</html>

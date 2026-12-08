@@ -1,0 +1,583 @@
+"""Signals: detector findings and missed goals, each with an exact fingerprint
+(plan Phase 3).
+
+A signal is one thing worth a look. It is built from one day's outputs:
+
+    rule pack   each rule whose verdict is warn, crit or absent
+    peer group  each finding and each watch candidate
+    headroom    each open opportunity and each dark (unmeasurable) entry
+    goal check  each missed goal (verdict/goals.json)
+    slo         each goal tier with a missed window, and each over its error
+                budget (the `slo` block of verdict/goals.json)
+    shape       each workload shape change that fires (verdict/shape.json)
+    tiers       each priority tier squeezed or unprotected at a busy level
+                (verdict/tiers.json)
+
+The fingerprint says "we have seen this before". It is built from what the
+finding is about, never from a pod name, so one cause stays one signal
+across rollouts:
+
+    rule pack   rule ID + the role or component the rule names + pool + cluster
+    peer group  finding type + its direction + metric + the group compared
+                + pool + cluster
+    headroom    opportunity ID + pool + cluster
+    goal        goal ID + pool + cluster
+    slo         goal ID + tier + kind (window or budget) + pool + cluster
+    shape       dimension + part (tier, model or API type) + pool + cluster
+    tiers       kind (squeezed or unprotected) + higher tier + measure + pool
+                + cluster (no hour, no level: one cause stays one flag)
+
+A renamed rule keeps its fingerprint: its old IDs (`old_ids` in the rule
+file) map to the current one. The level (warn or crit, watch or headroom)
+is not in the fingerprint: the same finding can change level from day to
+day.
+
+Several findings with one fingerprint (for example six decode pods below
+their peers) are one signal; the pods are listed as evidence.
+
+A signal opens no case when it is only for watching: a peer-group watch
+candidate, or anything listed in the workspace's `rules/watch-only.yaml`.
+It is still recorded.
+
+A new flag source starts watch-only, every signal of it, until the owner
+turns it on by naming it in that file (NEW_SOURCES):
+
+    turned_on: [slo, shape]
+
+`signals/<snap-id>.json` holds no clock time, so the same day always gives
+the same file.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional
+
+import yaml
+
+from detectors.core import files, scope
+from detectors.headroom import state_names
+
+SCHEMA = "signals/1"
+SIGNALS_DIR = "signals"
+WATCH_ONLY = Path("rules") / "watch-only.yaml"
+RULES_DIR = Path(__file__).resolve().parents[1] / "detectors" / "rule_pack" / "rules"
+RULE_LEVELS = ("warn", "crit", "absent")
+SOURCES = ("rule_pack", "peer_group", "headroom", "goal", "slo", "shape", "tiers")
+#: Watch-only until the owner names them under `turned_on` in watch-only.yaml.
+NEW_SOURCES = {"slo": "the SLO check is new: its flags are only for watching until the owner "
+                      "turns it on (turned_on: [slo] in rules/watch-only.yaml)",
+               "shape": "the workload shape alert is new: its flags are only for watching "
+                        "until the owner turns it on (turned_on: [shape] in "
+                        "rules/watch-only.yaml)",
+               "tiers": "the tier check is new: its flags are only for watching until the "
+                        "owner turns it on (turned_on: [tiers] in rules/watch-only.yaml)"}
+TOOLS = ("rule_pack", "peer_group", "headroom")
+
+
+class SignalError(RuntimeError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# Fingerprints
+# --------------------------------------------------------------------------- #
+
+
+def key_text(key: Mapping[str, Any]) -> str:
+    """The key as one readable line, in a fixed order."""
+    order = ("source", "rule", "component", "finding", "direction", "metric", "group",
+             "entry", "goal", "tier", "kind", "measure", "dimension", "part", "pool", "cluster")
+    return " ".join(f"{k}={key[k]}" for k in order if k in key)
+
+
+def fingerprint(key: Mapping[str, Any]) -> str:
+    text = json.dumps(dict(key), sort_keys=True, separators=(",", ":"))
+    return "sig-" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _catalog_of(paths: Iterable[Path]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for f in paths:
+        for rule in yaml.safe_load(f.read_text(encoding="utf-8")) or []:
+            if not isinstance(rule, Mapping) or "id" not in rule:
+                continue
+            entry = {"id": str(rule["id"]), "component": component_of(rule),
+                     "title": rule.get("title")}
+            out[str(rule["id"])] = entry
+            for old in rule.get("old_ids") or ():
+                out[str(old)] = entry
+    return out
+
+
+@lru_cache(maxsize=4)
+def _pack_catalog(rules_dir: str) -> dict[str, dict[str, Any]]:
+    return _catalog_of(sorted(Path(rules_dir).glob("*.yaml")))
+
+
+def rule_catalog(rules_dir: str = str(RULES_DIR), extra_dir: Optional[Path] = None
+                 ) -> dict[str, dict[str, Any]]:
+    """rule ID (current or old) -> {"id": current ID, "component": ...}.
+
+    `extra_dir`: a workspace's approved cluster rules (rules/approved/,
+    decision Q9), read after the pack, as the rule pack reads them. Not
+    there or empty: the pack's rules only. A pack rule keeps its entry."""
+    out = dict(_pack_catalog(str(rules_dir)))
+    extra = Path(extra_dir) if extra_dir is not None else None
+    if extra is not None and extra.is_dir():
+        paths = sorted(p for p in extra.iterdir() if p.suffix in (".yaml", ".yml"))
+        for k, v in _catalog_of(paths).items():
+            out.setdefault(k, v)
+    return out
+
+
+def approved_dir_for(ws: Path, snap_id: str) -> Path:
+    """The approved rules a stored day's verdict ran with: the copy saved
+    with the verdict (verdict/config/) when there is one, else the
+    workspace's own."""
+    from detectors.core import facts
+    saved = Path(ws) / "snapshots" / snap_id / "verdict" / "config"
+    base = saved if (saved / "cluster.yaml").is_file() else Path(ws)
+    return base / facts.APPROVED_RULES_DIR
+
+
+_ROLE = re.compile(r'\$ROLE_LABEL\s*=\s*"([A-Za-z0-9_-]+)"')
+
+
+def component_of(rule: Mapping[str, Any]) -> str:
+    """The role or component a rule's own question names (not its guards
+    or cross-checks): a role (prefill, decode), else gpu, epp, vllm or pool."""
+    texts = [str(rule.get("query") or "")]
+    texts += [str(v) for v in (rule.get("queries") or {}).values()]
+    text = "\n".join(texts)
+    roles = sorted(set(_ROLE.findall(text)))
+    if roles:
+        return "+".join(roles)
+    if "DCGM_" in text:
+        return "gpu"
+    if "llm_d_epp_" in text:
+        return "epp"
+    if "vllm:" in text:
+        return "vllm"
+    return "pool"
+
+
+# --------------------------------------------------------------------------- #
+# Watch-only
+# --------------------------------------------------------------------------- #
+
+
+def load_watch_only(workspace: Path) -> dict[str, list[dict[str, Any]]]:
+    """pool -> [{source, id, why}]. No file: nothing is watch-only."""
+    p = Path(workspace) / WATCH_ONLY
+    if not p.is_file():
+        return {}
+    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    pools = doc.get("pools") or {}
+    if not isinstance(pools, Mapping):
+        raise SignalError(f"{p}: pools must be a mapping of pool id to a list")
+    out: dict[str, list[dict[str, Any]]] = {}
+    for pid, entries in pools.items():
+        rows = []
+        for i, e in enumerate(entries or []):
+            if not isinstance(e, Mapping) or e.get("source") not in SOURCES or not e.get("id") \
+                    or not e.get("why"):
+                raise SignalError(f"{p}: pools.{pid}[{i}] needs source (one of {SOURCES}), "
+                                  "id and why")
+            rows.append(dict(e))
+        out[str(pid)] = rows
+    return out
+
+
+def load_turned_on(workspace: Path) -> set[str]:
+    """The new flag sources the owner turned on (`turned_on` in watch-only.yaml)."""
+    p = Path(workspace) / WATCH_ONLY
+    if not p.is_file():
+        return set()
+    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    on = doc.get("turned_on") or []
+    if not isinstance(on, list) or any(x not in NEW_SOURCES for x in on):
+        raise SignalError(f"{p}: turned_on must be a list of {sorted(NEW_SOURCES)}")
+    return {str(x) for x in on}
+
+
+def _watch_reason(watch: Mapping[str, list[dict[str, Any]]], pool: str, source: str,
+                  what: str) -> Optional[str]:
+    for e in watch.get(pool) or []:
+        if e["source"] == source and str(e["id"]) == what:
+            return str(e["why"])
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Reading one day's outputs
+# --------------------------------------------------------------------------- #
+
+
+def _rel(workspace: Path, path: Path) -> str:
+    try:
+        return Path(path).resolve().relative_to(Path(workspace).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def verdict_inputs(workspace: Path, snap_id: str, pool_id: str) -> dict[str, Path]:
+    base = Path(workspace) / "snapshots" / snap_id / "verdict" / pool_id
+    return {"rule_pack": base / "rule_pack" / "verdicts.json",
+            "peer_group": base / "peer_group" / "findings.json",
+            "headroom": state_names.output_file(base / "headroom")}
+
+
+def _load(path: Path) -> Optional[Any]:
+    if not Path(path).is_file():
+        return None
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def _signal(*, key: dict[str, Any], what: str, title: Optional[str], level: str,
+            snap_id: str, evidence: list[dict[str, str]], watch_why: Optional[str],
+            **extra: Any) -> dict[str, Any]:
+    watch = level == "watch" or watch_why is not None
+    sig = {"fingerprint": fingerprint(key), "key": key, "key_text": key_text(key),
+           "source": key["source"], "pool_id": key["pool"], "cluster_id": key["cluster"],
+           "snapshot_id": snap_id, "what": what, "title": title, "level": level,
+           "watch_only": watch,
+           "watch_why": (watch_why if watch_why is not None
+                         else "a peer-group watch candidate" if level == "watch" else None),
+           "evidence": evidence}
+    sig.update(extra)
+    return sig
+
+
+def rule_pack_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                      cluster_id: str, pool_id: str, watch: Mapping[str, Any]
+                      ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(signals, rules not judged: stopped, skipped, not recorded or error)."""
+    cat = rule_catalog(extra_dir=approved_dir_for(ws, snap_id))
+    out, not_judged = [], []
+    for v in doc.get("verdicts") or []:
+        level = str(v.get("verdict"))
+        rid = str(v.get("id"))
+        info = cat.get(rid)
+        current = info["id"] if info else rid
+        if level not in RULE_LEVELS:
+            if level not in ("ok", "info"):
+                not_judged.append({"rule": current, "verdict": level,
+                                   "why": v.get("error") or v.get("explain")})
+            continue
+        key = {"source": "rule_pack", "rule": current,
+               "component": info["component"] if info else "unknown-rule",
+               "pool": pool_id, "cluster": cluster_id}
+        tags = list(v.get("tags") or [])
+        out.append(_signal(
+            key=key, what=current, title=v.get("title"), level=level, snap_id=snap_id,
+            evidence=[{"file": _rel(ws, path), "at": f"verdicts[id={rid}]"}],
+            watch_why=_watch_reason(watch, pool_id, "rule_pack", current),
+            confidence=v.get("confidence"), value=v.get("value_fmt"),
+            summary=v.get("explain"), tags=tags, standing_known="standing-known" in tags,
+            downgraded=bool(v.get("downgrade_applied")),
+            note=(None if info else "this rule is not in the current rule pack"),
+            was_named=(rid if rid != current else None)))
+    return out, not_judged
+
+
+def peer_group_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                       cluster_id: str, pool_id: str, watch: Mapping[str, Any]
+                       ) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    rows = [("findings", f) for f in doc.get("findings") or []]
+    rows += [("watch_candidates", f) for f in doc.get("watch_candidates") or []]
+    for listname, f in rows:
+        level = str(f.get("verdict") or "").lower() or "unknown"
+        if listname == "watch_candidates":
+            level = "watch"
+        metric = str(f.get("metric"))
+        key = {"source": "peer_group", "finding": str(f.get("finding_type")),
+               "direction": str(f.get("direction")), "metric": metric,
+               "group": str(f.get("group_key")), "pool": pool_id, "cluster": cluster_id}
+        fp = fingerprint(key)
+        pods = [f["pod"]] if f.get("pod") else list(f.get("pods") or [])
+        observed = [e.get("observed") for e in f.get("evidence") or [] if e.get("observed")]
+        if fp not in merged:
+            merged[fp] = _signal(
+                key=key, what=f"{key['finding']} {metric} {key['group']}",
+                title=f"{key['finding']} on {metric}, {key['group']} ({key['direction']})",
+                level=level, snap_id=snap_id, evidence=[], watch_why=None,
+                confidence=f.get("confidence"), summary=observed[0] if observed else None,
+                pods=[], findings=0)
+        s = merged[fp]
+        if _PEER_RANK.get(level, 1) > _PEER_RANK.get(s["level"], 1):
+            s["level"] = level      # the strongest level among the merged findings
+        s["pods"] = sorted(set(s["pods"]) | set(pods))
+        s["findings"] += 1
+        s["evidence"].append({"file": _rel(ws, path),
+                              "at": f"{listname}[fingerprint={f.get('fingerprint')}]"})
+    out = []
+    for s in merged.values():
+        configured = _watch_reason(watch, pool_id, "peer_group", s["key"]["metric"])
+        s["watch_only"] = s["level"] == "watch" or configured is not None
+        s["watch_why"] = configured or ("a peer-group watch candidate"
+                                        if s["level"] == "watch" else None)
+        out.append(s)
+    return out
+
+
+_PEER_RANK = {"watch": 0, "headroom": 1, "incident": 2}
+
+
+def headroom_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                     cluster_id: str, pool_id: str, watch: Mapping[str, Any]
+                     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(signals, context: suppressed entries, which open no signal)."""
+    out = []
+    for listname, level in (("entries", "open"), ("dark", "dark")):
+        for e in doc.get(listname) or []:
+            eid = str(e.get("entry_id"))
+            key = {"source": "headroom", "entry": eid, "pool": pool_id, "cluster": cluster_id}
+            headline = e.get("headline_unit")
+            rec = (e.get("recoverable") or {}).get(headline) if headline else None
+            out.append(_signal(
+                key=key, what=eid, title=e.get("title"), level=level, snap_id=snap_id,
+                evidence=[{"file": _rel(ws, path), "at": f"{listname}[entry_id={eid}]"}],
+                watch_why=_watch_reason(watch, pool_id, "headroom", eid),
+                tier=e.get("tier"), status=e.get("status"),
+                value=({"unit": headline, **rec} if isinstance(rec, Mapping) else None),
+                summary=e.get("detection") or e.get("tier_reason")))
+    context = [{"entry": str(e.get("entry_id")), "status": e.get("status"),
+                "why": e.get("suppressed_reason"),
+                "evidence": {"file": _rel(ws, path), "at": f"suppressed[entry_id={e.get('entry_id')}]"}}
+               for e in doc.get("suppressed") or []]
+    return out, context
+
+
+def goal_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                 cluster_id: str, pool_id: str, watch: Mapping[str, Any]
+                 ) -> list[dict[str, Any]]:
+    out = []
+    for g in ((doc.get("pools") or {}).get(pool_id) or {}).get("goals") or []:
+        if g.get("result") != "missed":
+            continue
+        key = {"source": "goal", "goal": str(g["id"]), "pool": pool_id, "cluster": cluster_id}
+        out.append(_signal(
+            key=key, what=str(g["id"]), title=g.get("what"), level="missed", snap_id=snap_id,
+            evidence=[{"file": _rel(ws, path), "at": f"pools.{pool_id}.goals[id={g['id']}]"}],
+            watch_why=_watch_reason(watch, pool_id, "goal", str(g["id"])),
+            goal=str(g["id"]), value=g.get("value"), target=g.get("target"),
+            summary=f"{g.get('value_text')} against a target of {g.get('target')}"))
+    return out
+
+
+def slo_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                cluster_id: str, pool_id: str, watch: Mapping[str, Any],
+                turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One signal per goal tier with a missed window (kind window) and per
+    goal tier over its error budget (kind budget)."""
+    out = []
+    new_why = None if "slo" in set(turned_on) else NEW_SOURCES["slo"]
+    for g in ((doc.get("pools") or {}).get(pool_id) or {}).get("goals") or []:
+        block = g.get("slo") or {}
+        for tier, t in sorted((block.get("tiers") or {}).items()):
+            name = "the pool" if tier == "all" else f"tier {tier}"
+            at = f"pools.{pool_id}.goals[id={g['id']}].slo.tiers.{tier}"
+            found = []
+            if t.get("result") == "missed":
+                w = t.get("worst") or {}
+                found.append(("window", t.get("windows_missed"),
+                              f"{t.get('windows_missed')} of {len(t.get('windows') or [])} "
+                              f"{block.get('window')} windows missed for {name} (worst "
+                              f"{w.get('start')} UTC: {(w.get('share') or 0):.2%} of "
+                              f"{(w.get('requests') or 0):g} requests over target "
+                              f"{t.get('target')}, "
+                              f"burn {(w.get('burn') or 0):.2f})"))
+            p = t.get("period") or {}
+            if p.get("result") == "over":
+                found.append(("budget", p.get("budget_used"),
+                              f"{name} used {p.get('budget_used'):.0%} of its "
+                              f"{block.get('budget_days')}-day error budget ({p.get('from')} "
+                              f"to {p.get('to')}, target {t.get('target')})"))
+            for kind, value, summary in found:
+                key = {"source": "slo", "goal": str(g["id"]), "tier": str(tier), "kind": kind,
+                       "pool": pool_id, "cluster": cluster_id}
+                out.append(_signal(
+                    key=key, what=f"{g['id']} {tier} {kind}", title=g.get("what"),
+                    level="missed", snap_id=snap_id,
+                    evidence=[{"file": _rel(ws, path), "at": at}],
+                    watch_why=_watch_reason(watch, pool_id, "slo", str(g["id"])) or new_why,
+                    goal=str(g["id"]), tier=str(tier), kind=kind, value=value,
+                    target=t.get("target"), summary=summary))
+    return out
+
+
+def shape_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                  cluster_id: str, pool_id: str, watch: Mapping[str, Any],
+                  turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One signal per shape change that fires (2 days in a row outside its band)."""
+    from ascender import shape
+    new_why = None if "shape" in set(turned_on) else NEW_SOURCES["shape"]
+    out = []
+    for f in shape.fires(doc):
+        if f["pool"] != pool_id:
+            continue
+        key = {"source": "shape", "dimension": f["dimension"], "part": f["part"],
+               "pool": pool_id, "cluster": cluster_id}
+        name = f"{f['dimension']} {f['part']}"
+        out.append(_signal(
+            key=key, what=name, title=f"The workload's {name} moved away from its normal",
+            level="changed", snap_id=snap_id,
+            evidence=[{"file": _rel(ws, path),
+                       "at": f"pools.{pool_id}.compare.dimensions.{f['dimension']}.parts."
+                             f"{f['part']}"}],
+            watch_why=_watch_reason(watch, pool_id, "shape", f["dimension"]) or new_why,
+            dimension=f["dimension"], part=f["part"], value=f["row"].get("value"),
+            normal=f["row"].get("normal"), summary=shape._row_text(f)))
+    return out
+
+
+def tier_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                 cluster_id: str, pool_id: str, watch: Mapping[str, Any],
+                 turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One signal per kind + higher tier + measure that the tier check flags."""
+    from ascender import tiers
+    new_why = None if "tiers" in set(turned_on) else NEW_SOURCES["tiers"]
+    out = []
+    for h in tiers.fires(doc):
+        if h["pool"] != pool_id:
+            continue
+        f = h["finding"]
+        key = {"source": "tiers", "kind": f["kind"], "tier": f["tier"], "measure": f["measure"],
+               "pool": pool_id, "cluster": cluster_id}
+        words = tiers.WORDS.get(f["measure"], f["measure"])
+        title = (f"Priority tier {f['tier']} was squeezed at busy moments ({words})"
+                 if f["kind"] == "squeezed" else
+                 f"Priority tier {f['tier']} was over its {words} target at busy moments")
+        value = ((f.get("slowdown") or {}).get(f["tier"]) if f["kind"] == "squeezed"
+                 else f.get("share_over"))
+        out.append(_signal(
+            key=key, what=f"tier {f['tier']} {f['kind']} ({words})", title=title,
+            level="changed" if f["kind"] == "squeezed" else "missed", snap_id=snap_id,
+            evidence=[{"file": _rel(ws, path), "at": f"pools.{pool_id}.findings"}],
+            watch_why=_watch_reason(watch, pool_id, "tiers", f["kind"]) or new_why,
+            kind=f["kind"], tier=f["tier"], measure=f["measure"], value=value,
+            levels=f.get("levels"), cause=(f.get("cause") or {}).get("kind"),
+            summary=tiers.finding_text(f, h["moment"])))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# One day
+# --------------------------------------------------------------------------- #
+
+
+def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = None
+          ) -> dict[str, Any]:
+    """Every signal of one day, from its verdict of record. A day with no
+    verdict of record has no signals: SignalError."""
+    ws = Path(workspace).resolve()
+    cluster = cluster or scope.load_cluster(ws / "cluster.yaml")
+    watch = load_watch_only(ws)
+    turned_on = load_turned_on(ws)
+    doc: dict[str, Any] = {"schema": SCHEMA, "snapshot_id": snap_id,
+                           "cluster_id": cluster.cluster_id,
+                           "read_from": "verdict",
+                           "inputs": {}, "pools": {}, "signals": [], "context": []}
+    summary = _load(ws / "snapshots" / snap_id / "verdict" / "summary.json")
+    if summary is None:
+        raise SignalError(f"{snap_id} has no verdict of record "
+                          f"(snapshots/{snap_id}/verdict/summary.json)")
+    goals_path = ws / "snapshots" / snap_id / "verdict" / "goals.json"
+    goals_doc = _load(goals_path)
+    shape_path = ws / "snapshots" / snap_id / "verdict" / "shape.json"
+    shape_doc = _load(shape_path)
+    tiers_path = ws / "snapshots" / snap_id / "verdict" / "tiers.json"
+    tiers_doc = _load(tiers_path)
+    signals: list[dict[str, Any]] = []
+    for pid in cluster.pool_ids():
+        paths = verdict_inputs(ws, snap_id, pid)
+        pinfo: dict[str, Any] = {"inputs": {}, "not_judged": []}
+        p = (summary.get("pools") or {}).get(pid) or {}
+        pinfo["traffic_status"] = p.get("traffic_status")
+        pinfo["epp_rules_stopped"] = p.get("epp_rules_stopped")
+        pinfo["epps_in_use"] = p.get("epps_in_use")
+        if p.get("onboarding"):
+            # No detector ran for a pool still onboarding (ascender.pool_state):
+            # nothing to read, and nothing of it may open a case.
+            pinfo["onboarding"] = (p["onboarding"] or {}).get("why") or "onboarding"
+            doc["pools"][pid] = pinfo
+            continue
+        for tool in TOOLS:
+            path = paths[tool]
+            body = _load(path)
+            if body is None:
+                pinfo["inputs"][tool] = {"file": _rel(ws, path), "missing": True}
+                pinfo["not_judged"].append({"tool": tool, "why": f"no output at {_rel(ws, path)}"})
+                continue
+            pinfo["inputs"][tool] = {"file": _rel(ws, path), "sha256": _sha256(path)}
+            kw = dict(ws=ws, path=path, snap_id=snap_id, cluster_id=cluster.cluster_id,
+                      pool_id=pid, watch=watch)
+            if tool == "rule_pack":
+                got, nj = rule_pack_signals(body, **kw)
+                pinfo["not_judged"] += nj
+            elif tool == "peer_group":
+                got = peer_group_signals(body, **kw)
+            else:
+                got, ctx = headroom_signals(body, **kw)
+                doc["context"] += [dict(c, pool_id=pid) for c in ctx]
+            signals += got
+        if goals_doc is not None:
+            pinfo["inputs"]["goals"] = {"file": _rel(ws, goals_path), "sha256": _sha256(goals_path)}
+            signals += goal_signals(goals_doc, ws=ws, path=goals_path, snap_id=snap_id,
+                                    cluster_id=cluster.cluster_id, pool_id=pid, watch=watch)
+            signals += slo_signals(goals_doc, ws=ws, path=goals_path, snap_id=snap_id,
+                                   cluster_id=cluster.cluster_id, pool_id=pid, watch=watch,
+                                   turned_on=turned_on)
+        else:
+            pinfo["inputs"]["goals"] = {"file": _rel(ws, goals_path), "missing": True}
+        if shape_doc is not None:
+            pinfo["inputs"]["shape"] = {"file": _rel(ws, shape_path), "sha256": _sha256(shape_path)}
+            signals += shape_signals(shape_doc, ws=ws, path=shape_path, snap_id=snap_id,
+                                     cluster_id=cluster.cluster_id, pool_id=pid, watch=watch,
+                                     turned_on=turned_on)
+        else:
+            pinfo["inputs"]["shape"] = {"file": _rel(ws, shape_path), "missing": True}
+        if tiers_doc is not None:
+            pinfo["inputs"]["tiers"] = {"file": _rel(ws, tiers_path), "sha256": _sha256(tiers_path)}
+            signals += tier_signals(tiers_doc, ws=ws, path=tiers_path, snap_id=snap_id,
+                                    cluster_id=cluster.cluster_id, pool_id=pid, watch=watch,
+                                    turned_on=turned_on)
+        else:
+            pinfo["inputs"]["tiers"] = {"file": _rel(ws, tiers_path), "missing": True}
+        doc["pools"][pid] = pinfo
+    doc["signals"] = sorted(signals, key=lambda s: (s["pool_id"], s["source"], s["fingerprint"]))
+    return doc
+
+
+def path_for(workspace: Path, snap_id: str) -> Path:
+    return Path(workspace) / SIGNALS_DIR / f"{snap_id}.json"
+
+
+def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
+    """signals/<snap-id>.json. The same content leaves the file as it is."""
+    path = path_for(workspace, str(doc["snapshot_id"]))
+    text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
+    if path.is_file() and path.read_text(encoding="utf-8") == text:
+        return path
+    return files.atomic_write_text(path, text)
+
+
+def read(workspace: Path, snap_id: str) -> Optional[dict[str, Any]]:
+    return _load(path_for(workspace, snap_id))
+
+
+def opens_case(sig: Mapping[str, Any]) -> bool:
+    return not sig.get("watch_only")
+
+
+def by_fingerprint(signals: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    return {s["fingerprint"]: s for s in signals}

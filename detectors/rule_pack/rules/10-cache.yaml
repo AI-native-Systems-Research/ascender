@@ -1,0 +1,506 @@
+# 10-cache.yaml — prefix-cache ladder, miss attribution, cache effectiveness.
+#
+# LADDER VALIDITY NOTE (do not remove):
+# All four rungs are recorded in ONE call per request. Their _count rates are
+# identical (rule prefix-cohort-consistency checks it), so every ratio below
+# divides counts taken over
+# the SAME request cohort. That is what makes the comparison statistically
+# valid. The three histograms nest strictly inward:
+#   predicted  (chosen endpoint)
+#     subset of  best_predicted  (best that reached the picker)
+#       subset of  best_available (best pre-filter)
+# Denominator for absolute reuse: llm_d_epp_prefix_prompt_tokens.
+# Do NOT divide across the predicted and delivered cohorts
+# (llm_d_epp_request_cached_tokens): the docs warn those cohorts differ.
+#
+# PREFIX PRODUCERS (decision R3): gpu-miss-reason-shares, gpu-miss-placement-share
+# and prefix-gap-b-filtering-loss read each prefix producer only on the picks of
+# the role its index holds ($PREFILL_INDEX_PRODUCERS, $DECODE_INDEX_PRODUCERS,
+# from the pool's rules/fitted.yaml prefix_producers). A producer whose index
+# holds the other role counts every token those pods hold as `filtered`.
+#
+# This file says what each rule asks and how it computes. How a pool judges
+# a rule (on, off or blind, its alert levels and where they came from) is in
+# the workspace's rules/fitted.yaml. What is normal for the pool (baselines)
+# is in baselines/<pool>/rule-pack.yaml. Neither is ever written here.
+
+- id: prefix-gap-a-picking-loss
+  title: "Gap A — reuse captured by picking/scoring"
+  family: cache
+  requires: [precise-prefix-producer-confirmed]
+  queries:
+    numerator: |
+      sum(rate(llm_d_epp_prefix_predicted_cached_tokens_sum{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+    denominator: |
+      sum(rate(llm_d_epp_prefix_best_predicted_cached_tokens_sum{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+  compute: ratio
+  unit: ratio
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_predicted_cached_tokens_sum{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "prefix_predicted_cached_tokens absent — ladder rung 1 missing."
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_best_predicted_cached_tokens_sum{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "prefix_best_predicted_cached_tokens absent — the DENOMINATOR of Gap A is missing. An absent denominator makes this ratio empty, so it would never alert. Reported as not-collected."
+  confidence: high
+  explain: >
+    Gap A = {value} (predicted {q.numerator} tok/s / best_predicted
+    {q.denominator} tok/s). Baseline {baseline} on {baseline_date};
+    drift {drift_pct}%. Near 1.0 the picker captures nearly all reachable
+    reuse, so there is little to win from scoring changes and routing
+    quality is not the problem.
+  tags: [headroom, cache-ladder]
+
+- id: prefix-gap-b-filtering-loss
+  title: "Gap B — reuse surviving the filter stage (each producer on its own role)"
+  family: cache
+  queries:
+    numerator: |
+      sum(
+        rate(llm_d_epp_prefix_best_predicted_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_best_predicted_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[$LOOKBACK])
+      )
+    denominator: |
+      sum(
+        rate(llm_d_epp_prefix_best_available_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_best_available_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[$LOOKBACK])
+      )
+  compute: ratio
+  unit: ratio
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_best_available_cached_tokens_sum{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "prefix_best_available_cached_tokens absent — Gap B denominator missing."
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_best_available_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[24h])
+        and on()
+        absent_over_time(llm_d_epp_prefix_best_available_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[24h])
+      trips_when: nonempty
+      message: >
+        No prefix_best_available_cached_tokens series from a producer whose index
+        holds the role of the pick. The other producers' series are there but are
+        not read: their best_available counts pods the pick can never use. Check
+        prefix_producers in rules/fitted.yaml against the EPP config.
+  confidence: medium
+  confidence_note: >
+    Read only for producers whose index holds the role of the pick, so role
+    filtering is no longer counted. What is left mixes every filter in the
+    profile (load guards and the affinity filter); the metric cannot split them.
+  explain: >
+    Gap B = {value} (best_predicted {q.numerator} tok/s / best_available
+    {q.denominator} tok/s, each prefix producer read on the picks of the role
+    its index holds). Baseline {baseline} on {baseline_date}; drift
+    {drift_pct}%. Below 1.0, a filter removed a pod that held more of the
+    prompt in GPU memory than any pod that reached the picker.
+  tags: [headroom, cache-ladder]
+
+- id: prefix-reuse-availability
+  title: "Share of prompt tokens cached somewhere in the fleet"
+  family: cache
+  queries:
+    part: |
+      sum(rate(llm_d_epp_prefix_best_available_cached_tokens_sum{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+    whole: |
+      sum(rate(llm_d_epp_prefix_prompt_tokens_sum{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+  compute: share
+  unit: percent
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "prefix_prompt_tokens absent — the ladder denominator is missing."
+  confidence: high
+  explain: >
+    {value} of prompt tokens are cached somewhere in the fleet
+    (best_available {q.part} tok/s vs prompt {q.whole} tok/s).
+    Baseline {baseline}; drift {drift_pct}%. The raw material for reuse is
+    there — the loss is downstream, in filtering.
+  tags: [headroom, cache-ladder]
+
+- id: prefix-cohort-consistency
+  title: "All four ladder rungs share one request cohort"
+  family: cache
+  queries:
+    max: |
+      max(
+        label_replace(sum(rate(llm_d_epp_prefix_prompt_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "prompt_tokens", "", "")
+        or label_replace(sum(rate(llm_d_epp_prefix_best_available_cached_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "best_available_cached_tokens", "", "")
+        or label_replace(sum(rate(llm_d_epp_prefix_best_predicted_cached_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "best_predicted_cached_tokens", "", "")
+        or label_replace(sum(rate(llm_d_epp_prefix_predicted_cached_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "predicted_cached_tokens", "", "")
+      )
+    min: |
+      min(
+        label_replace(sum(rate(llm_d_epp_prefix_prompt_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "prompt_tokens", "", "")
+        or label_replace(sum(rate(llm_d_epp_prefix_best_available_cached_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "best_available_cached_tokens", "", "")
+        or label_replace(sum(rate(llm_d_epp_prefix_best_predicted_cached_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "best_predicted_cached_tokens", "", "")
+        or label_replace(sum(rate(llm_d_epp_prefix_predicted_cached_tokens_count{$NAMESPACE_SELECTOR, $EPP_SELECTOR}[$LOOKBACK])), "rung", "predicted_cached_tokens", "", "")
+      )
+  compute: spread
+  unit: factor
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_prompt_tokens_count{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "ladder _count series absent — cohort consistency cannot be verified."
+  confidence: high
+  explain: >
+    Ladder _count rates span {value} (max {q.max}/s, min {q.min}/s).
+    Baseline {baseline}: equal rates on all four rungs confirm the
+    single-call cohort property.
+    If this exceeds 1.02, the rungs are no longer recorded together and
+    Gap A / Gap B stop being valid comparisons. Treat them as unreliable
+    until this returns to 1.0.
+  notes: >
+    This is the statistical-validity guard for the whole cache family.
+    Each rung is its own sum, tagged with a distinct `rung` label and joined
+    with `or`. The older `sum by(__name__) (rate({__name__=~...}))` form fails
+    on Prometheus 3.x / Thanos with "vector cannot contain metrics with the
+    same labelset", because rate() drops __name__ before the sum runs.
+  tags: [telemetry-health, cache-ladder]
+
+- id: gpu-miss-reason-shares
+  title: "GPU cache-miss attribution by reason (each producer on its own role)"
+  family: cache
+  requires: [precise-prefix-producer-confirmed]
+  by_label: reason
+  queries:
+    parts: |
+      sum by(reason) (
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[$LOOKBACK])
+      )
+    whole: |
+      sum(
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[$LOOKBACK])
+      )
+  compute: share_by_label
+  unit: percent
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "gpu_miss_tokens absent. This metric is PRECISE-PRODUCER ONLY; if the producer type changed, reason attribution is gone."
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[24h])
+        and on()
+        absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[24h])
+      trips_when: nonempty
+      message: >
+        No gpu_miss_tokens series from a producer whose index holds the role of
+        the pick. The other producers' series are there but are not read: their
+        `filtered` counts pods the pick can never use. Check prefix_producers in
+        rules/fitted.yaml against the EPP config.
+  confidence: medium
+  confidence_note: >
+    Each producer is read only on the picks of the role its index holds, so
+    `filtered` no longer counts role filtering. It still mixes every filter in
+    the profile (load guards and the affinity filter); the metric cannot split
+    them.
+  explain: >
+    reason={label}: {value} of GPU cache misses ({q.parts} tok/s of
+    {q.whole} tok/s, each prefix producer read on the picks of the role its
+    index holds). Baseline {baseline}; drift {drift_pct}%.
+    Reason groups: filtered + not_picked = PLACEMENT (fixable in routing
+    config); lower_tier + peer_lower_tier = CAPACITY/TOPOLOGY;
+    uncached = genuinely new text (zero headroom).
+    Reasons sum to prompt tokens minus GPU hit.
+  tags: [headroom, cache-ladder]
+
+- id: gpu-miss-placement-share
+  title: "Placement-attributable cache miss (filtered + not_picked, each producer on its own role)"
+  family: cache
+  requires: [precise-prefix-producer-confirmed]
+  queries:
+    part: |
+      sum(
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS,
+          reason=~"filtered|not_picked"
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS,
+          reason=~"filtered|not_picked"
+        }[$LOOKBACK])
+      )
+    whole: |
+      sum(
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[$LOOKBACK])
+      )
+  compute: share
+  unit: percent
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "gpu_miss_tokens absent."
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[24h])
+        and on()
+        absent_over_time(llm_d_epp_prefix_gpu_miss_tokens_total{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[24h])
+      trips_when: nonempty
+      message: >
+        No gpu_miss_tokens series from a producer whose index holds the role of
+        the pick; the other producers' series are not read.
+  confidence: medium
+  confidence_note: >
+    Read only for producers whose index holds the role of the pick. `filtered`
+    still mixes every filter in the profile; not_picked is unambiguous.
+  explain: >
+    Placement-attributable misses are {value} ({q.part} of {q.whole} tok/s,
+    each prefix producer read on the picks of the role its index holds).
+    Baseline {baseline}; drift {drift_pct}%. This is the only slice routing
+    config could in principle recover. Compare Gap A (the picker) and the
+    affinity filter's load_override share before acting.
+    If the pool's EPP config routes by plugin ORDERING (the max-score picker
+    decides), routing has no knob to turn here either.
+  tags: [headroom, cache-ladder]
+
+- id: local-compute-share
+  title: "Prompt tokens actually computed (local_compute share)"
+  family: cache
+  queries:
+    # NOTE: the _total suffix is REQUIRED on this counter. The upstream PromQL
+    # reference writes the bare name. Do not "fix" this suffix back to the
+    # upstream spelling — the bare name returns nothing.
+    part: |
+      sum(rate(vllm:prompt_tokens_by_source_total{
+        $VLLM_SELECTOR, source="local_compute"
+      }[$LOOKBACK]))
+    whole: |
+      sum(rate(vllm:prompt_tokens_by_source_total{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+  compute: share
+  unit: percent
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:prompt_tokens_by_source_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:prompt_tokens_by_source_total absent. NOTE the _total suffix is REQUIRED; docs list the bare name."
+    # LIVENESS guard — the frozen-counter detector. A presence check alone does
+    # NOT catch a registered-but-never-incremented counter: that is exactly how
+    # vllm:estimated_flops_per_gpu_total fools absent_over_time: scraped, with
+    # an increase of exactly 0 over 7 days. If this denominator ever
+    # freezes, the share below would be a confident, meaningless number.
+    - kind: liveness
+      query: |
+        max(increase(vllm:prompt_tokens_by_source_total{
+          $VLLM_SELECTOR
+        }[$LOOKBACK]))
+      trips_when: zero
+      message: >
+        vllm:prompt_tokens_by_source_total is scraped but increased 0 over the
+        lookback window. The counter is registered and never incremented, so
+        every share computed from it is structurally dead, not real. Reported
+        as not-collected rather than as a number.
+  confidence: high
+  explain: >
+    local_compute is {value} of prompt tokens ({q.part} of {q.whole} tok/s).
+    Baseline {baseline}; drift {drift_pct}%.
+    source vocabulary: local_cache_hit, external_kv_transfer, local_compute.
+    This is the cleanest single statement of cache effectiveness, and it
+    appears in no shipped dashboard. A small share means most prompt tokens
+    are reused, not computed — rising here means reuse is degrading.
+  tags: [headroom, cache-effectiveness]
+
+- id: cached-by-source-tier-mix
+  title: "Cache tier mix for cached prompt tokens"
+  family: cache
+  by_label: source
+  queries:
+    # _total suffix REQUIRED here too. Do not "fix" it back to the doc spelling.
+    parts: |
+      sum by(source) (rate(vllm:prompt_tokens_cached_by_source_total{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+    whole: |
+      sum(rate(vllm:prompt_tokens_cached_by_source_total{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+  compute: share_by_label
+  unit: percent
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:prompt_tokens_cached_by_source_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:prompt_tokens_cached_by_source_total absent (_total suffix required)."
+  confidence: high
+  explain: >
+    source={label}: {value} of cached prompt tokens ({q.parts} tok/s).
+    Baseline {baseline}; drift {drift_pct}%.
+    Vocabulary note: the value is external_unspecified, NOT external.
+    disk and external_unspecified can be present and zero — present-but-zero,
+    so do not read them as missing. A high device-served share is good:
+    a fall in device with a rise in host or p2p means tier pressure.
+  tags: [headroom, cache-effectiveness]
+
+- id: vllm-prefix-cache-hit-rate
+  title: "vLLM engine-level prefix cache hit rate"
+  family: cache
+  queries:
+    # _total REQUIRED on both. The llm-d PromQL reference page writes
+    # vllm:prefix_cache_hits / vllm:prefix_cache_queries without it; the
+    # metric index vLLM exports has the _total form. Do not "fix" this.
+    numerator: |
+      sum(rate(vllm:prefix_cache_hits_total{$VLLM_SELECTOR}[$LOOKBACK]))
+    denominator: |
+      sum(rate(vllm:prefix_cache_queries_total{$VLLM_SELECTOR}[$LOOKBACK]))
+  compute: ratio
+  unit: ratio
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:prefix_cache_queries_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:prefix_cache_queries_total absent (_total suffix required; docs list the bare name)."
+    # LIVENESS guard on the denominator. See local-compute-share for why a
+    # presence check is not enough on a counter.
+    - kind: liveness
+      query: |
+        max(increase(vllm:prefix_cache_queries_total{
+          $VLLM_SELECTOR
+        }[$LOOKBACK]))
+      trips_when: zero
+      message: >
+        vllm:prefix_cache_queries_total is scraped but increased 0 over the
+        lookback window — a frozen counter. hits/queries would return a
+        confident but meaningless ratio. Reported as not-collected.
+  confidence: medium
+  confidence_note: >
+    Engine-level block hit rate, a different cohort from the EPP ladder.
+    Do not divide this against any EPP ladder number.
+  explain: >
+    Engine prefix-cache hit rate {value} (hits {q.numerator}/s, queries
+    {q.denominator}/s). Baseline {baseline}; drift {drift_pct}%.
+  tags: [cache-effectiveness]
+
+- id: affinity-load-override-share
+  title: "Affinity filter load_override share"
+  family: cache
+  queries:
+    part: |
+      sum(rate(llm_d_epp_prefix_cache_affinity_filter_decisions_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        outcome="load_override"
+      }[$LOOKBACK]))
+    whole: |
+      sum(rate(llm_d_epp_prefix_cache_affinity_filter_decisions_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+  compute: share
+  unit: percent
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_cache_affinity_filter_decisions_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "affinity_filter_decisions_total absent."
+  confidence: high
+  explain: >
+    load_override is {value} of affinity decisions ({q.part} of {q.whole} /s).
+    Baseline {baseline}; drift {drift_pct}%. outcome vocabulary:
+    sticky, no_match, load_override. A share under 1% means the affinity
+    filter almost never overrides on load grounds; with Gap A near 1.0 that
+    rules out routing quality as the bottleneck. A sharp rise would mean load pressure
+    has started fighting cache affinity — a real change worth chasing.
+  tags: [headroom, routing]

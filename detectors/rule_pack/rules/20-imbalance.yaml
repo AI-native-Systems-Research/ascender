@@ -1,0 +1,335 @@
+# 20-imbalance.yaml — dispersion-vs-mean pairs and per-pod spread.
+#
+# These are the rules most likely to fire, and they are the reason the
+# severity-downgrade mechanism exists. A huge spread on an unsaturated cluster
+# is HEADROOM, not an incident. Every rule here cross-checks saturation,
+# capacity-waiting, and preemptions before it is allowed to sound alarming.
+#
+# This file says what each rule asks and how it computes. How a pool judges
+# a rule (on, off or blind, its alert levels and where they came from) is in
+# the workspace's rules/fitted.yaml. What is normal for the pool (baselines)
+# is in baselines/<pool>/rule-pack.yaml. Neither is ever written here.
+
+- id: prefill-kv-imbalance
+  title: "Prefill KV-cache min-to-max spread"
+  family: imbalance
+  requires: [prefill-pod-scrape-coverage]
+  queries:
+    max: |
+      max(avg_over_time(vllm:kv_cache_usage_perc{
+        $VLLM_SELECTOR, $ROLE_LABEL="prefill"
+      }[$LOOKBACK]))
+    min: |
+      min(avg_over_time(vllm:kv_cache_usage_perc{
+        $VLLM_SELECTOR, $ROLE_LABEL="prefill"
+      }[$LOOKBACK]))
+  compute: spread
+  unit: factor
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"}[24h])'
+      trips_when: nonempty
+      message: "vllm:kv_cache_usage_perc absent for prefill. Do NOT fall back to vllm:gpu_cache_usage_perc — that is the name before the V1 rename."
+    - kind: below
+      query: 'count(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"})'
+      # The pool's own expected count (cluster.yaml expected_pods.prefill).
+      # A fixed number here would be one cluster's shape, and wrong on every
+      # other pool.
+      threshold: "$PREFILL_PODS"
+      message: "Fewer than the pool's $PREFILL_PODS prefill pods reporting — a missing pod can hide or fake the spread."
+  severity_if_saturated_below: downgrade
+  corroborate:
+    pool_saturation: |
+      quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        stage="effective"
+      })[$LOOKBACK:1m])
+    # vllm:num_requests_waiting_by_reason is a GAUGE with NO _total suffix.
+    # Adding _total here is a lint error. Do not "fix" it.
+    #
+    # Share of the window (1m steps) with any capacity-waiting request. The
+    # gate is "sustained": > 0.01 (about 15 min per 24h). One spike does not
+    # trip it. Only reason="capacity" is pressure; "deferred" is policy.
+    capacity_waiting: |
+      avg_over_time((
+        sum(vllm:num_requests_waiting_by_reason{
+          $VLLM_SELECTOR, reason="capacity"
+        }) > bool 0
+      )[$LOOKBACK:1m])
+    deferred_waiting: |
+      sum(vllm:num_requests_waiting_by_reason{
+        $VLLM_SELECTOR, reason="deferred"
+      })
+    preemptions: |
+      sum(increase(vllm:num_preemptions_total{$VLLM_SELECTOR}[$LOOKBACK]))
+    prefill_mean: |
+      avg(avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"}[$LOOKBACK]))
+    prefill_p50: |
+      quantile(0.5, avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"}[$LOOKBACK]))
+  confidence: high
+  explain: >
+    Prefill KV spread is {value} across per-pod {lookback} averages (max
+    {q.max}, min {q.min}; mean {c.prefill_mean}, p50 {c.prefill_p50}).
+    Baseline {baseline}; drift {drift_pct}%.
+    Cross-checks: pool saturation {c.pool_saturation},
+    capacity-waiting share of window {c.capacity_waiting} (sustained above
+    0.01), deferred-waiting {c.deferred_waiting}, preemptions {c.preemptions}.
+    Classified {classification}.
+    Reading: with saturation below 0.60, capacity-waiting not sustained, and
+    zero preemptions anywhere, a large spread is HEADROOM — idle prefill
+    capacity — not an outage. Caveat: prefix-cache-aware routing INTENDS
+    uneven KV use, so calibrate per role.
+  notes: >
+    If min is exactly 0 the spread reducer returns an error rather than inf.
+    That is correct: a truly zero pod needs a human, and delta_spread
+    (prefill-kv-imbalance-absolute) covers the numeric case.
+  tags: [headroom, known-anomaly]
+
+- id: prefill-kv-imbalance-absolute
+  title: "Prefill KV-cache absolute min-to-max gap"
+  family: imbalance
+  requires: [prefill-pod-scrape-coverage]
+  queries:
+    max: 'max(avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"}[$LOOKBACK]))'
+    min: 'min(avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"}[$LOOKBACK]))'
+  compute: delta_spread
+  unit: ratio
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="prefill"}[24h])'
+      trips_when: nonempty
+      message: "kv_cache_usage_perc absent for prefill."
+  severity_if_saturated_below: downgrade
+  corroborate:
+    pool_saturation: |
+      quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        stage="effective"
+      })[$LOOKBACK:1m])
+  confidence: high
+  explain: >
+    Absolute prefill KV gap {value} across per-pod {lookback} averages (max
+    {q.max} - min {q.min}).
+    Baseline {baseline}; drift {drift_pct}%. Ratio-free companion to
+    prefill-kv-imbalance; survives a true zero in the minimum.
+    Classified {classification}.
+  tags: [headroom, known-anomaly]
+
+- id: decode-kv-imbalance
+  title: "Decode KV-cache min-to-max spread"
+  family: imbalance
+  requires: [decode-pod-scrape-coverage]
+  queries:
+    max: 'max(avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="decode"}[$LOOKBACK]))'
+    min: 'min(avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="decode"}[$LOOKBACK]))'
+  compute: spread
+  unit: factor
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="decode"}[24h])'
+      trips_when: nonempty
+      message: "kv_cache_usage_perc absent for decode."
+  severity_if_saturated_below: downgrade
+  corroborate:
+    pool_saturation: |
+      quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        stage="effective"
+      })[$LOOKBACK:1m])
+    decode_mean: 'avg(avg_over_time(vllm:kv_cache_usage_perc{$VLLM_SELECTOR, $ROLE_LABEL="decode"}[$LOOKBACK]))'
+  confidence: high
+  explain: >
+    Decode KV spread is {value} across per-pod {lookback} averages (max
+    {q.max}, min {q.min}, mean {c.decode_mean}). Baseline {baseline};
+    drift {drift_pct}%. Decode is far tighter than prefill by design.
+    Classified {classification}. Watch the prefill-to-decode CONTRAST: if
+    decode converges on prefill's spread, the imbalance has moved roles.
+  tags: [headroom]
+
+- id: kv-utilization-cv
+  title: "KV utilization coefficient of variation (dispersion at a healthy mean)"
+  family: imbalance
+  queries:
+    std_dev: |
+      avg(llm_d_epp_std_dev_kv_cache_utilization{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      })
+    mean: |
+      avg(llm_d_epp_average_kv_cache_utilization{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      })
+  compute: cv
+  unit: ratio
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_std_dev_kv_cache_utilization{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "std_dev_kv_cache_utilization absent. These gauges are on by default; absence means the EPP build or scoping changed."
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_average_kv_cache_utilization{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "average_kv_cache_utilization absent — CV denominator missing."
+  severity_if_saturated_below: downgrade
+  corroborate:
+    pool_saturation: |
+      quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        stage="effective"
+      })[$LOOKBACK:1m])
+    # Share of the window (1m steps) with capacity waiting > 0. Sustained
+    # pressure means > 0.01. See prefill-kv-imbalance.
+    capacity_waiting: |
+      avg_over_time((sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"}) > bool 0)[$LOOKBACK:1m])
+  confidence: high
+  explain: >
+    KV utilization CV is {value} (std_dev {q.std_dev} / mean {q.mean}).
+    Baseline {baseline}; drift {drift_pct}%.
+    This is the "dispersion at a healthy mean" signal: the average looks fine,
+    the spread does not. These std_dev gauges ship on by default and cost one
+    query. Classified {classification}.
+  tags: [headroom, known-anomaly]
+
+- id: queue-size-cv
+  title: "Queue size coefficient of variation"
+  family: imbalance
+  queries:
+    std_dev: |
+      avg(llm_d_epp_std_dev_queue_size{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      })
+    mean: |
+      avg(llm_d_epp_average_queue_size{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      })
+  compute: cv
+  unit: ratio
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_std_dev_queue_size{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "std_dev_queue_size absent."
+  severity_if_saturated_below: downgrade
+  corroborate:
+    pool_saturation: |
+      quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        stage="effective"
+      })[$LOOKBACK:1m])
+    # Share of the window (1m steps) with capacity waiting > 0. Sustained
+    # pressure means > 0.01. See prefill-kv-imbalance.
+    capacity_waiting: |
+      avg_over_time((sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"}) > bool 0)[$LOOKBACK:1m])
+  confidence: medium
+  confidence_note: >
+    CV is unstable when the mean is near zero, as a queue's often is. Read
+    the raw std_dev and mean, not just the ratio.
+  explain: >
+    Queue size CV is {value} (std_dev {q.std_dev} / mean {q.mean}).
+    Baseline {baseline}; drift {drift_pct}%.
+    A high CV on a tiny mean is normal: most pods have an empty queue and one
+    briefly does not. Only worry if capacity-waiting is sustained (share of
+    window {c.capacity_waiting} above 0.01) at the same time. Classified {classification}.
+  tags: [headroom]
+
+- id: running-requests-cv
+  title: "Running requests coefficient of variation"
+  family: imbalance
+  queries:
+    std_dev: |
+      avg(llm_d_epp_std_dev_running_requests{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      })
+    mean: |
+      avg(llm_d_epp_average_running_requests{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      })
+  compute: cv
+  unit: ratio
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_std_dev_running_requests{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "std_dev_running_requests absent."
+  severity_if_saturated_below: downgrade
+  corroborate:
+    pool_saturation: |
+      quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        stage="effective"
+      })[$LOOKBACK:1m])
+    raw_std_dev: |
+      avg(llm_d_epp_std_dev_running_requests{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      })
+  confidence: medium
+  confidence_note: "A pool may have no CV baseline recorded; then the raw std_dev is the only reference."
+  explain: >
+    Running-requests CV is {value} (std_dev {q.std_dev} / mean {q.mean}).
+    Baseline {baseline}. Classified {classification}.
+  tags: [headroom]
+
+- id: gpu-util-spread-dcgm
+  title: "DCGM GPU utilization spread across the $NAMESPACE fleet"
+  family: imbalance
+  requires: [dcgm-available]
+  # Scoped by exported_namespace, not namespace: DCGM's `namespace` label is
+  # the exporter's. Fleet-wide max/min, so no pod/node grouping is needed.
+  queries:
+    max: 'max(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR})'
+    min: 'min(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR})'
+  compute: delta_spread
+  unit: percent
+  guards:
+    - kind: presence
+      query: 'absent_over_time(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "DCGM_FI_DEV_GPU_UTIL absent for $NAMESPACE."
+  severity_if_saturated_below: downgrade
+  corroborate:
+    gpu_mean: 'avg(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR})'
+    pool_saturation: |
+      quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        stage="effective"
+      })[$LOOKBACK:1m])
+  confidence: low
+  confidence_note: >
+    Scoped to $NAMESPACE via exported_namespace (one series per GPU).
+    Instant max/min, so one idle GPU at the query instant sets the minimum.
+    A pool may have no baseline recorded. Treat as directional.
+  explain: >
+    DCGM GPU utilization spans {value} points (max {q.max}, min {q.min},
+    mean {c.gpu_mean}). With no baseline recorded, today's value starts one.
+    This rule exists to start the series where DCGM is deployed but unread.
+    Classified {classification}.
+  tags: [headroom, new-coverage]

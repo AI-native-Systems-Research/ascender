@@ -1,0 +1,411 @@
+# 30-waste.yaml — work the cluster does and then throws away.
+# None of this shows up as an error rate. That is exactly why it needs a rule.
+#
+# This file says what each rule asks and how it computes. How a pool judges
+# a rule (on, off or blind, its alert levels and where they came from) is in
+# the workspace's rules/fitted.yaml. What is normal for the pool (baselines)
+# is in baselines/<pool>/rule-pack.yaml. Neither is ever written here.
+
+- id: nixl-kv-expired-reqs
+  title: "NIXL KV expiries despite infinite TTL"
+  family: waste
+  # The _total suffix is REQUIRED here even though the llm-d PromQL reference
+  # page writes the bare name vllm:nixl_num_kv_expired_reqs. The metric index
+  # vLLM exports has the _total form. Do not "fix" this suffix back to the
+  # upstream spelling — the bare name returns nothing, which is an empty result,
+  # which absent_over_time will not catch.
+  query: |
+    sum(increase(vllm:nixl_num_kv_expired_reqs_total{
+      $VLLM_SELECTOR
+    }[$LOOKBACK]))
+  compute: passthrough
+  unit: count
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:nixl_num_kv_expired_reqs_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: >
+        vllm:nixl_num_kv_expired_reqs_total absent. NOTE: the _total suffix is
+        REQUIRED here even though the llm-d PromQL reference page writes the
+        bare name vllm:nixl_num_kv_expired_reqs. The metric index vLLM
+        exports has the _total form.
+  corroborate:
+    notifications_after_expiry: |
+      sum(increase(vllm:nixl_num_notifications_after_expiry_total{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+    expired_7d: |
+      sum(increase(vllm:nixl_num_kv_expired_reqs_total{
+        $VLLM_SELECTOR
+      }[7d]))
+    affected_prefill_pods: |
+      count(
+        increase(vllm:nixl_num_kv_expired_reqs_total{
+          $VLLM_SELECTOR, $ROLE_LABEL="prefill"
+        }[$LOOKBACK]) > 0
+      )
+    decode_expiries: |
+      sum(increase(vllm:nixl_num_kv_expired_reqs_total{
+        $VLLM_SELECTOR, $ROLE_LABEL="decode"
+      }[$LOOKBACK]))
+    epp_per_endpoint_expired: |
+      sum(increase(llm_d_epp_per_endpoint_nixl_kv_expired_requests_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+    failed_transfers: |
+      sum(increase(vllm:nixl_num_failed_transfers_total{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+  # Tool problem #10: when no prefill pod has an expiry, the count above has
+  # no series to count, so PromQL answers "no series". The presence guard
+  # already proves the metric is there, so that empty reply is 0 pods, not
+  # "not collected". This applies to this one count only.
+  corroborate_empty_means_zero: [affected_prefill_pods]
+  confidence: high
+  explain: >
+    NIXL KV expiries: {value} in {lookback} (baseline {baseline};
+    drift {drift_pct}%). 7d {c.expired_7d}.
+    Notifications after expiry {c.notifications_after_expiry}.
+    Affected prefill pods {c.affected_prefill_pods}. Decode expiries
+    {c.decode_expiries}. EPP corroboration {c.epp_per_endpoint_expired}.
+    Failed transfers {c.failed_transfers}.
+    Why this matters: with engine_ttl -1 on both connectors (INFINITE TTL),
+    leases should never expire, so any expiry at all is unexpected. Expiries
+    on prefill only, spread across many pods, point to a systemic timing
+    effect, not one bad link. Where the logs hold no matching lines (expir*,
+    lease, invalid, abort), this is counter-only visibility: the counters
+    alone cannot tell a real bug from a benign accounting artifact. Decode
+    expiries or failed transfers moving off 0 would be a genuine escalation.
+  notes: >
+    Log grep caution for whoever follows up: naive nixl|fail matching floods on
+    routine per-iteration "KV Transfer metrics:" dumps. Filter those out.
+  tags: [waste, known-anomaly, counter-only]
+
+- id: nixl-notifications-after-expiry
+  title: "NIXL notifications arriving after expiry"
+  family: waste
+  # _total REQUIRED. Do not "fix" this suffix back to the upstream spelling.
+  query: |
+    sum(increase(vllm:nixl_num_notifications_after_expiry_total{
+      $VLLM_SELECTOR
+    }[$LOOKBACK]))
+  compute: passthrough
+  unit: count
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:nixl_num_notifications_after_expiry_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "nixl_num_notifications_after_expiry_total absent (_total required)."
+  confidence: high
+  explain: >
+    Notifications after expiry: {value} in {lookback} (baseline {baseline};
+    drift {drift_pct}%). A count several times the expiry count means each
+    expiry generates several late notifications.
+  tags: [waste, known-anomaly, counter-only]
+
+- id: nixl-failed-transfers
+  title: "NIXL failed transfers and notifications"
+  family: waste
+  queries:
+    value: |
+      sum(increase(vllm:nixl_num_failed_transfers_total{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+      +
+      sum(increase(vllm:nixl_num_failed_notifications_total{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+  compute: passthrough
+  unit: count
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:nixl_num_failed_transfers_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "nixl_num_failed_transfers_total absent — the detection metric for the KV-transfer failure class is gone."
+  confidence: high
+  explain: >
+    NIXL failures {value} in {lookback} (baseline {baseline}).
+    Fleet-wide zero is the healthy state and has held. The detection metric
+    IS scraped, so this failure class would be caught if it occurred —
+    that is a real coverage win, not an assumption.
+  tags: [waste]
+
+- id: request-outcome-waste
+  title: "Evicted and cancelled requests (waste that reads as 0% error rate)"
+  family: waste
+  queries:
+    part: |
+      sum(rate(llm_d_epp_request_outcome_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR,
+        outcome=~"evicted|cancelled"
+      }[$LOOKBACK]))
+    whole: |
+      sum(rate(llm_d_epp_request_outcome_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+  compute: share
+  unit: percent
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_request_outcome_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: >
+        llm_d_epp_request_outcome_total is ABSENT — expected where the latency
+        predictor is not deployed, since this metric ships with it. Fall back to rule request-error-rate-fallback plus
+        e2e-latency-under-10s-fraction. Do NOT report 0% waste: we do not know.
+  confidence: high
+  explain_absent: >
+    request_outcome_total is not collected for this pool, so evicted and
+    cancelled requests CANNOT be measured. This is the honest answer, not 0%.
+    Fallbacks in use: request-error-rate-fallback (error share) and
+    e2e-latency-under-10s-fraction (latency SLO). Enabling the latency predictor, or
+    whatever component registers this counter, would unlock the waste view —
+    outcome values are completed, rejected, evicted, cancelled, failed, and
+    evicted plus cancelled are pure waste that register as a 0% error rate.
+  explain: >
+    Evicted + cancelled is {value} of request outcomes ({q.part} of {q.whole}
+    /s). This metric appeared where it was previously absent, which is itself
+    news: the outcome breakdown supersedes request_error_total in practice, so
+    rebase the waste analysis on it and relax the fallbacks.
+  tags: [waste, absent-vs-zero, fallback-required]
+
+- id: request-error-rate-fallback
+  title: "EPP error rate (fallback for the absent outcome counter)"
+  family: waste
+  queries:
+    numerator: |
+      sum(rate(llm_d_epp_request_error_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+    denominator: |
+      sum(rate(llm_d_epp_request_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+  compute: ratio
+  unit: ratio
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_request_total{
+          $NAMESPACE_SELECTOR,
+          $EPP_SELECTOR
+        }[24h])
+      trips_when: nonempty
+      message: "llm_d_epp_request_total absent — no client-facing request rate available."
+  corroborate:
+    epp_request_rate: |
+      sum(rate(llm_d_epp_request_total{
+        $NAMESPACE_SELECTOR,
+        $EPP_SELECTOR
+      }[$LOOKBACK]))
+  confidence: medium
+  confidence_note: >
+    Error counters only materialize after a real error, so a zero here can mean
+    "no errors" or "counter never created". It cannot distinguish them, and we
+    will NOT send test traffic to find out.
+  explain: >
+    EPP error rate {value} (errors {q.numerator}/s of {q.denominator}/s;
+    request rate {c.epp_request_rate}).
+    IMPORTANT counter choice: vllm:request_success_total reads 2x
+    llm_d_epp_request_total because P/D counts each request once at prefill and
+    once at decode. Always use the EPP counter for client-facing rate.
+    This rule is a partial stand-in only: it cannot see evicted or cancelled
+    requests, which is precisely the waste we care about.
+  tags: [waste, fallback]
+
+- id: e2e-latency-under-10s-fraction
+  # Was slo-bucket-fraction-ttft until Phase 1 step 9 (tool problem #9): the
+  # value is end-to-end latency, not time to first token.
+  old_ids: [slo-bucket-fraction-ttft]
+  title: "Requests finished within 10s, end to end (substitute for the absent predictor)"
+  family: waste
+  queries:
+    le_bucket: |
+      sum(rate(vllm:e2e_request_latency_seconds_bucket{
+        $VLLM_SELECTOR, le="10.0"
+      }[$LOOKBACK]))
+    total_count: |
+      sum(rate(vllm:e2e_request_latency_seconds_count{
+        $VLLM_SELECTOR
+      }[$LOOKBACK]))
+  compute: bucket_fraction
+  unit: ratio
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:e2e_request_latency_seconds_count{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:e2e_request_latency_seconds absent — no SLO numerator available at all, since the predictor's slo_violation_total is also absent."
+    - kind: empty
+      query: 'vllm:e2e_request_latency_seconds_bucket{$VLLM_SELECTOR, le="10.0"}'
+      trips_when: empty
+      message: >
+        No le="10.0" bucket boundary exists on this histogram. Pick an actual
+        boundary from the series before trusting this rule; an invented le
+        value returns empty and the SLO would silently never fire.
+  corroborate:
+    ttft_p99: |
+      histogram_quantile(0.99, sum by(le) (
+        rate(vllm:time_to_first_token_seconds_bucket{$VLLM_SELECTOR}[$LOOKBACK])
+      ))
+    tpot_p50: |
+      histogram_quantile(0.5, sum by(le) (
+        rate(vllm:request_time_per_output_token_seconds_bucket{$VLLM_SELECTOR}[$LOOKBACK])
+      ))
+  confidence: medium
+  confidence_note: >
+    Bucket fractions are preferred over quantiles for SLOs, but only
+    COMPLETED requests populate these histograms. Read alongside preemptions
+    and rejections, never alone. Also: only the le boundaries the exporter
+    actually publishes can be used.
+  explain: >
+    {value} of requests finished within 10s (bucket {q.le_bucket}/s of
+    {q.total_count}/s). Reference points: TTFT p99 {c.ttft_p99}s, TPOT p50
+    {c.tpot_p50}s.
+    This is the SUBSTITUTE SLO numerator. The real one,
+    llm_d_epp_request_slo_violation_total, is absent while the latency
+    predictor is not deployed. Bucket fraction is the recommended replacement.
+  tags: [waste, fallback, slo]
+
+- id: preemptions
+  title: "Preemptions (recomputed work after eviction)"
+  family: waste
+  # _total REQUIRED: this spelling is the one vLLM exports.
+  query: |
+    sum(increase(vllm:num_preemptions_total{$VLLM_SELECTOR}[$LOOKBACK]))
+  compute: passthrough
+  unit: count
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:num_preemptions_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:num_preemptions_total absent (_total suffix required)."
+  confidence: high
+  explain: >
+    Preemptions {value} in {lookback} (baseline {baseline}). Present-and-zero,
+    not absent — the presence guard proves the series are scraped, so a zero
+    is real. Zero preemptions plus capacity-waiting at zero is
+    what licenses calling the KV imbalance headroom rather than overload.
+    Any non-zero value here weakens that classification and should be read
+    next to the imbalance rules.
+  tags: [waste, headroom-crosscheck]
+
+- id: capacity-vs-deferred-waiting
+  title: "Queueing split at one moment: real capacity pressure vs policy deferral"
+  family: waste
+  # One moment only: both parts are plain gauges read at the run's moment,
+  # with no range. For the whole day, see capacity-waiting-share-of-day.
+  queries:
+    # vllm:num_requests_waiting_by_reason is a GAUGE with NO _total suffix.
+    # Adding _total is a lint error. Do not "fix" this.
+    part: |
+      sum(vllm:num_requests_waiting_by_reason{
+        $VLLM_SELECTOR, reason="capacity"
+      })
+    whole: |
+      sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR})
+  compute: share
+  unit: percent
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: >
+        vllm:num_requests_waiting_by_reason absent. This is a GAUGE with NO
+        _total suffix — do not add one.
+  corroborate:
+    capacity_abs: |
+      sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"})
+    deferred_abs: |
+      sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="deferred"})
+  confidence: high
+  explain: >
+    At the run's moment, capacity-attributed waiting is {value} of all
+    waiting (capacity {c.capacity_abs}, deferred {c.deferred_abs}).
+    Capacity 0 with deferred above 0 means all queueing is POLICY DEFERRAL,
+    not capacity saturation, as with flow control's enableEviction: false. This reads one moment, not the day: a quiet
+    minute here says nothing about the busy hours. The whole-day reading is
+    capacity-waiting-share-of-day.
+  tags: [waste, headroom-crosscheck]
+
+- id: capacity-waiting-share-of-day
+  title: "Share of the day with requests waiting for capacity"
+  family: waste
+  # The whole-day reading (tool problem #3): the share of the window's
+  # 1-minute steps in which at least one request waited for capacity. Only
+  # reason="capacity" is pressure; "deferred" is policy. The question text
+  # is the imbalance rules' capacity_waiting context value, word for word,
+  # so every recorded snapshot already answers it.
+  query: |
+    avg_over_time((sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"}) > bool 0)[$LOOKBACK:1m])
+  unit: ratio
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: >
+        vllm:num_requests_waiting_by_reason absent. This is a GAUGE with NO
+        _total suffix — do not add one.
+  confidence: high
+  explain: >
+    Requests waited for capacity in {value} of the {lookback} window's
+    1-minute steps (warn above {warn_above}). Above that line the pressure
+    is sustained, not a spike: the headroom story is ending, and the
+    imbalance rules' headroom reading should be read with care.
+  tags: [waste, headroom-crosscheck, capacity]
+
+- id: admission-rejections
+  title: "Admission rejections"
+  family: waste
+  query: |
+    sum(increase(vllm:admission_rejections_total{$VLLM_SELECTOR}[$LOOKBACK]))
+  compute: passthrough
+  unit: count
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:admission_rejections_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:admission_rejections_total absent — the metric name exists in the vLLM metric index but may not be registered on this build."
+  confidence: medium
+  confidence_note: >
+    Name present in the metric index; a populated baseline was not recorded.
+    First non-absent run sets the baseline.
+  explain: >
+    Admission rejections {value} in {lookback}. Read alongside latency: a
+    FALLING p99 with RISING rejections means degrading, not improving.
+  tags: [waste]
+
+- id: corrupted-requests
+  title: "Corrupted requests"
+  family: waste
+  query: |
+    sum(increase(vllm:corrupted_requests_total{$VLLM_SELECTOR}[$LOOKBACK]))
+  compute: passthrough
+  unit: count
+  lookback: 1d
+  guards:
+    - kind: presence
+      query: 'absent_over_time(vllm:corrupted_requests_total{$VLLM_SELECTOR}[24h])'
+      trips_when: nonempty
+      message: "vllm:corrupted_requests_total absent."
+  confidence: medium
+  confidence_note: "No recorded baseline; first non-absent run sets it."
+  explain: "Corrupted requests {value} in {lookback}. Any non-zero value is worth a look."
+  tags: [waste]

@@ -1,0 +1,484 @@
+"""From signals to cases (plan Phase 3).
+
+**The tick's part** (`triage`): for each signal of the day, by its exact
+fingerprint:
+
+1. It is in one open case: attach it there (an `attached` event).
+2. It is in several open cases: the loop is not sure; an inbox item asks,
+   and the signal waits.
+3. It is in a closed case that ended "nothing to do" or "can't tell from
+   here": it is a repeat. It is recorded on that case and nothing opens. A
+   closed case reopens only by a change signal (Phase 5) or the owner.
+4. Otherwise it waits for grouping in `signals/pending.json`. A watch-only
+   signal never waits: it is recorded in the day's signals file and opens
+   nothing.
+
+**The grouping** (`apply`): the agent reads the waiting signals, follows
+the grouping playbook (references/grouping.md), and writes a grouping file
+(`draft` writes one to start from, one group per signal). `apply` checks it
+and, for each group:
+
+- shares a fingerprint or the cause label with an open case of the same
+  pool: attached to it;
+- its cause label matches an open case of another pool: never attached. A
+  new case opens and an inbox item offers a recorded merge;
+- its cause label matches a closed "nothing to do" or "can't tell" case of
+  the same pool: a repeat, nothing opens;
+- otherwise a new case opens, frozen on the group's newest snapshot.
+
+Each group is one pool: numbers are never put together across pools. A
+group the agent is not sure of (`unsure:`) waits, and an inbox item asks.
+Every attach, repeat and open is an event. Running either step twice does
+nothing new.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional
+
+import yaml
+
+from ascender import inbox, ledger, signals as sigmod
+from ascender.cases import store
+from detectors.core import files
+
+PENDING = "pending.json"
+GROUPING_SCHEMA = "grouping/1"
+
+
+class GroupingError(ValueError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# Waiting signals
+# --------------------------------------------------------------------------- #
+
+
+def pending_path(workspace: Path) -> Path:
+    return Path(workspace) / sigmod.SIGNALS_DIR / PENDING
+
+
+def read_pending(workspace: Path) -> dict[str, dict[str, Any]]:
+    p = pending_path(workspace)
+    if not p.is_file():
+        return {}
+    return dict(json.loads(p.read_text(encoding="utf-8")).get("signals") or {})
+
+
+def write_pending(workspace: Path, pending: Mapping[str, Any]) -> Path:
+    doc = {"schema": "pending/1", "signals": dict(sorted(pending.items()))}
+    p = pending_path(workspace)
+    text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
+    if p.is_file() and p.read_text(encoding="utf-8") == text:
+        return p
+    return files.atomic_write_text(p, text)
+
+
+def _add_pending(pending: dict[str, Any], sig: Mapping[str, Any]) -> None:
+    fp = sig["fingerprint"]
+    day = str(sig["snapshot_id"])
+    old = pending.get(fp)
+    days = sorted(set((old or {}).get("days") or []) | {day})
+    newest = sig if old is None or day >= old["signal"]["snapshot_id"] else old["signal"]
+    pending[fp] = {"signal": dict(newest), "days": days, "first_seen": days[0],
+                   "last_seen": days[-1]}
+
+
+# --------------------------------------------------------------------------- #
+# The tick's part
+# --------------------------------------------------------------------------- #
+
+
+def _event(kind: str, case: Mapping[str, Any], *, source: str, who: str, key: Any,
+           detail: Mapping[str, Any], snapshot_id: Optional[str] = None,
+           at: Optional[str] = None) -> dict[str, Any]:
+    return ledger.make(kind, who=who, source=source, cluster_id=case["cluster_id"],
+                       pool_id=case["pool_id"], case_id=case["case_id"], key=key,
+                       detail=detail, snapshot_id=snapshot_id, at=at)
+
+
+def _follow_merges(q: store.LocalWorkQueue, case: dict[str, Any]) -> dict[str, Any]:
+    seen = set()
+    while case["status"] == "closed" and (case.get("links") or {}).get("merged_into") \
+            and case["case_id"] not in seen:
+        seen.add(case["case_id"])
+        case = q.get(case["links"]["merged_into"])
+    return case
+
+
+def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = None,
+           queue: Optional[Any] = None) -> dict[str, Any]:
+    """Attach, repeat or wait, for every signal of one day. Returns what was
+    done. `queue`: the work queue seam (default: the local one)."""
+    from ascender.seams import work_queue
+    ws = Path(workspace)
+    q = queue or work_queue.local(ws)
+    pending = read_pending(ws)
+    out: dict[str, Any] = {"attached": [], "repeats": [], "waiting": [], "watch_only": [],
+                           "unsure": [], "inbox": []}
+    snap = str(day_doc["snapshot_id"])
+    for sig in day_doc.get("signals") or []:
+        fp = sig["fingerprint"]
+        open_ = q.with_fingerprint(fp, status="open")
+        if not open_:
+            # A case merged into another counts as the one it went into.
+            merged = [_follow_merges(q, c) for c in q.with_fingerprint(fp, status="closed")
+                      if (c.get("closed") or {}).get("as") in ("merged", "duplicate")]
+            open_ = [c for c in merged if c["status"] == "open"]
+            open_ = list({c["case_id"]: c for c in open_}.values())
+        if len(open_) == 1:
+            case = open_[0]
+            pending.pop(fp, None)
+            out["attached"].append((case["case_id"], fp))
+            if not store.add_signal(case, sig):
+                continue            # this day is already on the case: nothing new
+            q.save(case)
+            q.add_events(case["case_id"], [_event(
+                "attached", case, source="tick", who="ascender tick", key=[fp, snap],
+                snapshot_id=snap, at=at,
+                detail={"fingerprint": fp, "key_text": sig.get("key_text"),
+                        "level": sig.get("level"), "how": "same fingerprint"})])
+            continue
+        if len(open_) > 1:
+            ids = sorted(c["case_id"] for c in open_)
+            path, _ = inbox.write_item(
+                ws, day=snap, kind="which-case", key=[fp, ids],
+                title=f"Which finding should flag {fp} join?",
+                body=(f"The flag `{sig.get('key_text')}` (level {sig.get('level')}) of "
+                      f"{snap} is in {len(ids)} findings in progress: {', '.join(ids)}. The "
+                      "loop is not sure which one it belongs to, so it attached it to none. It "
+                      "waits in signals/pending.json."),
+                choices=[{"choice": f"attach:{i}", "means": f"it belongs to {i}"} for i in ids]
+                + [{"choice": "merge", "means": "these findings are one; merge them "
+                    "(`ascender case merge`)"}],
+                cluster_id=sig["cluster_id"], pool_id=sig["pool_id"], at=at,
+                refs=[f"signals/{snap}.json"])
+            _add_pending(pending, sig)
+            out["unsure"].append(fp)
+            out["inbox"].append(str(path))
+            continue
+        closed = [c for c in q.with_fingerprint(fp, status="closed")
+                  if (c.get("closed") or {}).get("as") in store.REPEAT_INTO]
+        if closed:
+            case = sorted(closed, key=lambda c: c["case_id"])[-1]
+            _record_repeat(q, case, [sig], snap, how="same fingerprint", at=at)
+            pending.pop(fp, None)
+            out["repeats"].append((case["case_id"], fp))
+            continue
+        if not sigmod.opens_case(sig):
+            out["watch_only"].append(fp)
+            continue
+        _add_pending(pending, sig)
+        out["waiting"].append(fp)
+    write_pending(ws, pending)
+    return out
+
+
+def _record_repeat(q: store.LocalWorkQueue, case: dict[str, Any], sigs: Iterable[Mapping],
+                   snap: str, *, how: str, at: Optional[str]) -> None:
+    sigs = list(sigs)
+    fps = sorted(s["fingerprint"] for s in sigs)
+    rep = {"snapshot_id": snap, "fingerprints": fps, "how": how}
+    if rep not in case["repeats"]:
+        case["repeats"].append(rep)
+        q.save(case)
+    q.add_events(case["case_id"], [_event(
+        "repeat", case, source="tick", who="ascender tick", key=[fps, snap, how],
+        snapshot_id=snap, at=at,
+        detail={"fingerprints": fps, "how": how,
+                "closed_as": (case.get("closed") or {}).get("as"),
+                "note": "a done finding is not reopened by a repeat"})])
+
+
+# --------------------------------------------------------------------------- #
+# Grouping files
+# --------------------------------------------------------------------------- #
+
+
+def _auto_label(sig: Mapping[str, Any]) -> str:
+    k = sig["key"]
+    base = {"rule_pack": k.get("rule"), "headroom": k.get("entry"), "goal": f"goal-{k.get('goal')}",
+            "slo": f"slo-{k.get('goal')}-{k.get('tier')}-{k.get('kind')}",
+            "shape": f"shape-{k.get('dimension')}-{k.get('part')}",
+            "tiers": f"tiers-{k.get('kind')}-{k.get('tier')}-{k.get('measure')}",
+            "peer_group": f"{k.get('finding')}-{k.get('metric')}-{k.get('group')}"}.get(
+        sig["source"], sig.get("what"))
+    return store.normalize_label(str(base))
+
+
+def draft(workspace: Path, *, grouped_by: str = "automatic (one group per flag)"
+          ) -> dict[str, Any]:
+    """A grouping to start from: one group per waiting signal. Nothing is
+    judged; the agent edits it (merge groups, name the goal, say why)."""
+    pending = read_pending(workspace)
+    groups = []
+    for fp, p in sorted(pending.items(), key=lambda x: (x[1]["signal"]["pool_id"], x[0])):
+        sig = p["signal"]
+        goal = sig["key"].get("goal") if sig["source"] in ("goal", "slo") else None
+        groups.append({
+            "pool": sig["pool_id"], "title": sig.get("title") or sig.get("what"),
+            "cause_label": _auto_label(sig), "goal": goal,
+            "goal_why": None if goal else "not linked to a goal yet",
+            "signals": [fp],
+            "reason": (f"One group per flag, made automatically; nothing was judged. Seen on "
+                       f"{', '.join(p['days'])}."),
+            "unsure": None})
+    return {"schema": GROUPING_SCHEMA, "grouped_by": grouped_by, "groups": groups}
+
+
+def write_draft(workspace: Path, doc: Mapping[str, Any], path: Optional[Path] = None) -> Path:
+    path = Path(path) if path else Path(workspace) / sigmod.SIGNALS_DIR / "grouping-draft.yaml"
+    head = ("# A grouping to start from: one group per waiting flag. Edit it as the\n"
+            "# grouping playbook says (references/grouping.md), then run\n"
+            "# `ascender group apply --file <this file>`.\n")
+    return files.atomic_write_text(path, head + yaml.safe_dump(dict(doc), sort_keys=False,
+                                                               allow_unicode=True))
+
+
+def validate(workspace: Path, doc: Any) -> list[str]:
+    """Problems with a grouping file. Empty: fine."""
+    errs: list[str] = []
+    if not isinstance(doc, Mapping) or doc.get("schema") != GROUPING_SCHEMA:
+        return [f"a grouping file is a mapping with schema: {GROUPING_SCHEMA}"]
+    if not str(doc.get("grouped_by") or "").strip():
+        errs.append("grouped_by: say who grouped (the agent's name)")
+    pending = read_pending(workspace)
+    goals = store.goal_priorities(workspace)
+    seen: dict[str, int] = {}
+    for i, g in enumerate(doc.get("groups") or []):
+        w = f"groups[{i}]"
+        if not isinstance(g, Mapping):
+            errs.append(f"{w} must be a mapping")
+            continue
+        fps = list(g.get("signals") or [])
+        if not fps:
+            errs.append(f"{w}.signals: at least one flag fingerprint")
+        pools = set()
+        for fp in fps:
+            if fp in seen:
+                errs.append(f"{w}: {fp} is also in groups[{seen[fp]}]; a flag joins one group")
+            seen[fp] = i
+            if fp not in pending:
+                errs.append(f"{w}: {fp} is not waiting for grouping (signals/pending.json)")
+            else:
+                pools.add(pending[fp]["signal"]["pool_id"])
+        if len(pools) > 1:
+            errs.append(f"{w}: its flags come from pools {sorted(pools)}; a group is one pool")
+        if pools and g.get("pool") not in pools:
+            errs.append(f"{w}.pool {g.get('pool')!r} is not the pool of its flags "
+                        f"({', '.join(sorted(pools))})")
+        try:
+            store.normalize_label(str(g.get("cause_label") or ""))
+            if store.normalize_label(str(g.get("cause_label"))) != g.get("cause_label"):
+                errs.append(f"{w}.cause_label: write it as "
+                            f"{store.normalize_label(str(g.get('cause_label')))!r}")
+        except store.CaseError as exc:
+            errs.append(f"{w}: {exc}")
+        if not str(g.get("title") or "").strip():
+            errs.append(f"{w}.title: a short title")
+        if not str(g.get("reason") or "").strip():
+            errs.append(f"{w}.reason: say why these flags are one cause")
+        goal = g.get("goal")
+        if goal is None:
+            if not str(g.get("goal_why") or "").strip():
+                errs.append(f"{w}: name the goal it affects (goal), or say why none (goal_why)")
+        elif goal not in (goals.get(str(g.get("pool"))) or {}):
+            errs.append(f"{w}.goal {goal!r} is not a goal of pool {g.get('pool')!r} in "
+                        "objective.yaml")
+    return errs
+
+
+def load_file(path: Path) -> Any:
+    text = Path(path).read_text(encoding="utf-8")
+    return json.loads(text) if Path(path).suffix == ".json" else yaml.safe_load(text)
+
+
+def _grouping_md(case: Mapping[str, Any], g: Mapping[str, Any], sigs: list[Mapping[str, Any]],
+                 grouped_by: str, how: str, at: str) -> str:
+    lines = [f"## {g['title']}", "",
+             f"Finding `{case['case_id']}`, pool `{case['pool_id']}`, cluster "
+             f"`{case['cluster_id']}`. Grouped by {grouped_by} on {at[:10]}: {how}.", "",
+             "### Why these flags are one cause", "", str(g["reason"]).strip(), "",
+             "### Goal", ""]
+    if g.get("goal"):
+        lines.append(f"`{g['goal']}` (objective.yaml, pool {case['pool_id']}).")
+    else:
+        lines.append(f"None named: {g.get('goal_why')}")
+    lines += ["", "### Flags", ""]
+    for s in sigs:
+        ev = "; ".join(f"`{e['file']}` at `{e['at']}`" for e in (s.get("evidence") or [])[:3])
+        more = len(s.get("evidence") or []) - 3
+        lines.append(f"- `{s['fingerprint']}` {s.get('key_text')}: level {s.get('level')} on "
+                     f"{s['snapshot_id']}" + (f". {s['summary']}" if s.get("summary") else "")
+                     + f" Evidence: {ev}" + (f" and {more} more" if more > 0 else "") + ".")
+    return "\n".join(lines) + "\n"
+
+
+def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
+          queue: Optional[Any] = None) -> dict[str, Any]:
+    """Apply a checked grouping. Raises GroupingError listing every problem.
+    `queue`: the work queue seam (default: the local one)."""
+    from ascender.seams import work_queue
+    ws = Path(workspace)
+    errs = validate(ws, doc)
+    if errs:
+        raise GroupingError("the grouping is not right yet:\n  - " + "\n  - ".join(errs))
+    at = at or ledger.now_text()
+    q = queue or work_queue.local(ws)
+    pending = read_pending(ws)
+    goals = store.goal_priorities(ws)
+    who = str(doc["grouped_by"]).strip()
+    out: dict[str, Any] = {"opened": [], "attached": [], "repeats": [], "unsure": [],
+                           "merge_offers": []}
+    from detectors.core import scope
+    cluster = scope.load_cluster(ws / "cluster.yaml")
+    for g in doc.get("groups") or []:
+        fps = list(g["signals"])
+        rows = [pending[fp] for fp in fps]
+        sigs = [r["signal"] for r in rows]
+        pool = str(g["pool"])
+        snap = max(s["snapshot_id"] for s in sigs)
+        label = str(g["cause_label"])
+        if g.get("unsure"):
+            path, _ = inbox.write_item(
+                ws, day=snap, kind="grouping-unsure", key=[sorted(fps), label],
+                title=f"Grouping question: {g['title']}",
+                body=(f"The agent ({who}) was not sure how to group these flags of pool "
+                      f"`{pool}`:\n\n" + "\n".join(f"- `{s['fingerprint']}` {s.get('key_text')}"
+                                                   for s in sigs)
+                      + f"\n\nIts question: {g['unsure']}\n\nThey wait in "
+                      "signals/pending.json until the next grouping."),
+                choices=[{"choice": "one-case", "means": "they are one cause; group them"},
+                         {"choice": "separate", "means": "each is its own finding"},
+                         {"choice": "say", "means": "something else; write it in note"}],
+                cluster_id=cluster.cluster_id, pool_id=pool, at=at)
+            out["unsure"].append(str(path))
+            continue
+        target = None
+        how = None
+        hits = {c["case_id"]: c for fp in fps for c in q.with_fingerprint(fp, status="open")
+                if c["pool_id"] == pool}
+        if len(hits) == 1:
+            target, how = (next(iter(hits.values())),
+                           "shares a fingerprint with this finding in progress")
+        elif not hits:
+            same = q.with_label(label, pool_id=pool, status="open")
+            if len(same) == 1:
+                target, how = same[0], f"same cause label `{label}` as this finding in progress"
+        if target is None and not hits:
+            closed = [c for c in q.with_label(label, pool_id=pool, status="closed")
+                      if (c.get("closed") or {}).get("as") in store.REPEAT_INTO]
+            if closed:
+                case = sorted(closed, key=lambda c: c["case_id"])[-1]
+                _record_repeat(q, case, sigs, snap, how=f"same cause label `{label}`", at=at)
+                for fp in fps:
+                    pending.pop(fp, None)
+                out["repeats"].append(case["case_id"])
+                continue
+        if target is not None:
+            for r in rows:
+                for d in r["days"]:
+                    store.add_signal(target, dict(r["signal"], snapshot_id=d))
+            if who not in target["grouping"]["by"]:
+                target["grouping"]["by"].append(who)
+            q.save(target)
+            q.add_events(target["case_id"], [_event(
+                "attached", target, source="grouping", who=who, key=[sorted(fps), "grouping"],
+                snapshot_id=snap, at=at, detail={"fingerprints": sorted(fps), "how": how,
+                                                 "cause_label": label})])
+            q.append_grouping(target["case_id"], _grouping_md(target, g, sigs, who, how, at))
+            for fp in fps:
+                pending.pop(fp, None)
+            out["attached"].append(target["case_id"])
+            continue
+        if len(hits) > 1:
+            raise GroupingError(f"group {g['title']!r}: its flags are in several findings "
+                                "in progress "
+                                f"({sorted(hits)}); merge them first")
+        pr = (goals.get(pool) or {}).get(str(g.get("goal"))) if g.get("goal") else None
+        case = store.new_case(
+            case_id=q.new_id(pool, snap, label), cluster_id=cluster.cluster_id, pool_id=pool,
+            namespace=cluster.pool(pool).namespace if pool in cluster.pool_ids() else None,
+            title=str(g["title"]), cause_label=label,
+            baseline=store.snapshot_baseline(ws, snap),
+            goal={"goal_id": g.get("goal"), "priority": pr,
+                  "why": None if g.get("goal") else g.get("goal_why")},
+            opened_by=who, opened_from="signals", at=at)
+        for r in rows:
+            for d in r["days"]:
+                store.add_signal(case, dict(r["signal"], snapshot_id=d))
+        case["grouping"]["by"].append(who)
+        other = [c for c in q.with_label(label, pool_id=None, status="open")
+                 if c["pool_id"] != pool]
+        q.save(case)
+        q.add_events(case["case_id"], [_event(
+            "opened", case, source="grouping", who=who, key=[sorted(fps), "opened"],
+            snapshot_id=snap, at=at,
+            detail={"fingerprints": sorted(fps), "cause_label": label,
+                    "goal": g.get("goal"), "baseline": snap})])
+        q.append_grouping(case["case_id"], _grouping_md(case, g, sigs, who, "a new finding",
+                                                        at))
+        for o in other:
+            path, _ = inbox.write_item(
+                ws, day=snap, kind="merge-offer", key=sorted([case["case_id"], o["case_id"]]),
+                title=f"Same cause in another pool: merge it with {o['case_id']}?",
+                body=(f"Finding `{case['case_id']}` (pool `{pool}`) and finding `{o['case_id']}` "
+                      f"(pool `{o['pool_id']}`) have the same cause label `{label}`. Findings "
+                      "of different pools are never put together by themselves: their numbers "
+                      "are separate. Merge them only if one cause really drives both."),
+                choices=[{"choice": "merge", "means": f"one cause; merge {case['case_id']} into "
+                          f"{o['case_id']} (`ascender case merge {o['case_id']} "
+                          f"{case['case_id']}`)"},
+                         {"choice": "keep-apart", "means": "two causes; keep both findings"}],
+                cluster_id=cluster.cluster_id, pool_id=pool, case_id=case["case_id"], at=at,
+                refs=[f"cases/{case['case_id']}/case.json", f"cases/{o['case_id']}/case.json"])
+            out["merge_offers"].append(str(path))
+        for fp in fps:
+            pending.pop(fp, None)
+        out["opened"].append(case["case_id"])
+    write_pending(ws, pending)
+    out["closed"] = close_settled_questions(ws, by=f"ascender group ({who})")
+    return out
+
+
+#: A flag line in a grouping question's words, as `apply` writes it.
+_FLAG_LINE = re.compile(r"^- `(sig-[0-9a-f]{16})`", re.M)
+
+
+def close_settled_questions(workspace: Path, *, by: str) -> list[str]:
+    """Mark handled each open grouping question that a later grouping
+    settled: every flag it names is in a finding of its pool, and none waits
+    in signals/pending.json. An item the owner wrote an answer file for is
+    left for `inbox apply`. Safe to run twice.
+
+    Also each open merge card one of whose findings is done
+    (merge_offers.end_settled), whichever way it was closed."""
+    from ascender.cases import merge_offers
+    ws = Path(workspace)
+    ids = merge_offers.end_settled(ws, by=by)
+    hd = inbox.handled(ws) if ids else {}
+    ended = [f"{iid}: {hd[iid]['result']}" for iid in ids]
+    asked = [it for it in inbox.walk(ws)
+             if it["state"] == "open" and it.get("kind") == "grouping-unsure"]
+    if not asked:
+        return ended
+    pending = read_pending(ws)
+    placed: dict[tuple[str, str], list[str]] = {}
+    for c in store.LocalWorkQueue(ws).all():
+        for fp in store.fingerprints(c):
+            placed.setdefault((str(c["pool_id"]), fp), []).append(c["case_id"])
+    out = []
+    for it in asked:
+        flags = inbox.item_text(it).split("\nIts question:", 1)[0]
+        fps = sorted(set(_FLAG_LINE.findall(flags)))
+        where = [placed.get((str(it.get("pool_id")), fp)) for fp in fps]
+        if not fps or any(fp in pending for fp in fps) or not all(where):
+            continue
+        ids = sorted({cid for w in where for cid in w})
+        result = f"not needed: its flags are in {', '.join(ids)}"
+        inbox.mark_handled(ws, str(it["item_id"]), by=by, result=result, answer_digest=None)
+        out.append(f"{it['item_id']}: {result}")
+    return ended + out

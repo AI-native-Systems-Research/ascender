@@ -1,0 +1,41 @@
+; One coverage floor for all of Ascender: ascender/ (with the investigation
+; skill's scripts and runtime in ascender/investigation/), detectors/ and
+; scripts/, measured the same way everywhere (merge design, decision 4).
+; Run it with scripts/coverage.sh.
+;
+; Many tests run code as a separate program (the detectors, the recorder's
+; dry runs, every investigation script and the runtime's supervisor), so
+; coverage must follow child processes too, or those files read 0%:
+;   * patch = subprocess: every python child that inherits the environment
+;     is measured (coverage sets COVERAGE_PROCESS_CONFIG for it; the venv's
+;     a1_coverage.pth starts it);
+;   * a test that builds a child's environment from scratch forwards the
+;     COVERAGE_* keys and adds tests/investigation/_covsite to PYTHONPATH
+;     (tests/investigation/_cov_child_env.py), so a child with a fake HOME
+;     still imports coverage;
+;   * _exit: a child that ends with os._exit() still writes its data;
+;   * parallel: each process writes its own file, combined afterwards, all
+;     in the checkout root (COVERAGE_DATA_DIR, set by scripts/coverage.sh),
+;     whatever folder the child ran in.
+[run]
+source =
+    ascender
+    detectors
+    scripts
+omit =
+    */tests/*
+branch = true
+parallel = true
+patch =
+    subprocess
+    _exit
+data_file = ${COVERAGE_DATA_DIR-.}/.coverage
+
+[report]
+; Measured 90.5% (statements + branches) on 2026-11-24 with the investigation
+; skill merged in (ascender/ without it 86.1%, ascender/investigation/ 97.1%,
+; detectors/ 91.6%).
+; Raise it as coverage grows.
+fail_under = 88
+exclude_also =
+    if __name__ == .__main__.:

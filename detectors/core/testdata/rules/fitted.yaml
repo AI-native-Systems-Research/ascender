@@ -1,0 +1,343 @@
+# The test pool's rules/fitted.yaml, invented for tests. No level or note
+# here comes from a real cluster (owner, 2026-12-04). Levels tied to the
+# pool's size follow cluster-test.yaml (40 servers: 24 prefill, 16 decode;
+# 4 GPUs each, 160 in all); the others are round judgment calls.
+#
+# Per pool, per rule: state (on, off or blind), why, and the alert levels.
+# A rule that is on must have `levels`; `levels: {}` says on purpose that it
+# has none (it only reports). An "on" rule with no levels key is not run.
+#   on     the rule runs and is judged with these levels
+#   off    the metric is missing; the rule is not run
+#   blind  the metric is there but cannot be trusted; the rule is not judged
+# A rule with no entry for a pool is "not fitted": it asks nothing for that
+# pool, and says so. A pool with no entry here is refused: nothing is
+# borrowed from another pool. Baselines are in baselines/<pool>/.
+schema: fitted/1
+pools:
+  maple:
+    fitted_by: invented for tests
+    fitted_on: '2026-10-01'
+    prefix_producers:
+      from: invented for tests
+      index_role:
+        approx-prefix-cache-producer: prefill
+        decode-prefix-producer: decode
+    rules:
+      prom-reachable:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: structural
+        levels:
+          expect_nonzero: true
+      epp-ready-endpoints:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 'The test pool has 40 endpoints: warn when two are gone, critical below
+          30.'
+        levels:
+          warn_below: 38
+          crit_below: 30
+      prefill-pod-scrape-coverage:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: Warn is the test pool's 24 prefill pods, so any missing pod warns. Critical
+          below 20.
+        levels:
+          warn_below: 24
+          crit_below: 20
+      decode-pod-scrape-coverage:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: Warn is the test pool's 16 decode pods, so any missing pod warns. Critical
+          below 13.
+        levels:
+          warn_below: 16
+          crit_below: 13
+      mfu-metrics-structurally-dead:
+        state: 'on'
+        why: 'Invented for tests: on as a standing check. The test pool lacks this metric, and
+          the rule says so every day.'
+        threshold_source: structural
+        levels:
+          expect_nonzero: true
+      latency-predictor-absent:
+        state: 'on'
+        why: 'Invented for tests: on as a standing check. The test pool lacks this metric, and
+          the rule says so every day.'
+        levels: {}
+      flow-control-stale-endpoints:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: any_occurrence
+        levels:
+          warn_above: 0
+          expect_zero: true
+      pool-saturation-present:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.60 and 0.85 are judgment calls, not derived from data.
+        levels:
+          warn_above: 0.6
+          crit_above: 0.85
+      precise-prefix-producer-confirmed:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: structural
+        levels:
+          expect_nonzero: true
+      kv-block-histograms-prefill-only:
+        state: 'on'
+        why: 'Invented for tests: on as a standing check. The test pool lacks this metric, and
+          the rule says so every day.'
+        threshold_source: measured
+        threshold_note: Both levels equal the test pool's 24 prefill pods. Any change in either
+          direction means the sampling flag moved.
+        levels:
+          warn_above: 24
+          warn_below: 24
+      dcgm-available:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: The test pool has 160 GPUs (40 servers, 4 each). Warn below 140.
+        levels:
+          warn_below: 140
+      prefix-gap-a-picking-loss:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.95 and 0.85 are judgment calls.
+        levels:
+          warn_below: 0.95
+          crit_below: 0.85
+          baseline_drift_warn_pct: 3
+      prefix-gap-b-filtering-loss:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.45 and 0.30 are judgment calls.
+        levels:
+          warn_below: 0.45
+          crit_below: 0.3
+      prefix-reuse-availability:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 90% is a judgment call.
+        levels:
+          warn_below: 90
+          baseline_drift_warn_pct: 5
+      prefix-cohort-consistency:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 'The expected value, 1.0, is structural: all four counters come from one
+          call per request. The tolerance (warn above 1.02, critical above 1.1) is a judgment
+          call.'
+        levels:
+          warn_above: 1.02
+          crit_above: 1.1
+      gpu-miss-reason-shares:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        levels: {}
+      gpu-miss-placement-share:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 85% is a judgment call.
+        levels:
+          warn_above: 85
+      local-compute-share:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 5% and 15% are judgment calls.
+        levels:
+          warn_above: 5
+          crit_above: 15
+          baseline_drift_warn_pct: 50
+      cached-by-source-tier-mix:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        levels:
+          baseline_drift_warn_pct: 20
+      vllm-prefix-cache-hit-rate:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.70 and 0.50 are judgment calls.
+        levels:
+          warn_below: 0.7
+          crit_below: 0.5
+          baseline_drift_warn_pct: 5
+      affinity-load-override-share:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 5% is a judgment call.
+        levels:
+          warn_above: 5
+          baseline_drift_warn_pct: 100
+      prefill-kv-imbalance:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 20x and 100x are judgment calls, far above the test pool's baseline, so
+          they almost never fire.
+        levels:
+          warn_above: 20
+          crit_above: 100
+          saturation_threshold: 0.6
+          baseline_drift_warn_pct: 30
+      prefill-kv-imbalance-absolute:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.20 is a judgment call, far above the test pool's baseline.
+        levels:
+          warn_above: 0.2
+      decode-kv-imbalance:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 10x and 30x are judgment calls, far above the test pool's baseline.
+        levels:
+          warn_above: 10
+          crit_above: 30
+          baseline_drift_warn_pct: 40
+      kv-utilization-cv:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.5 and 0.9 are judgment calls. The test pool's baseline is above warn,
+          so this rule warns on a normal day.
+        levels:
+          warn_above: 0.5
+          crit_above: 0.9
+          baseline_drift_warn_pct: 20
+      queue-size-cv:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 4.0 is a judgment call.
+        levels:
+          warn_above: 4.0
+          baseline_drift_warn_pct: 40
+      running-requests-cv:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 1.5 is a judgment call. No baseline, so drift has nothing to compare against.
+        levels:
+          warn_above: 1.5
+          baseline_drift_warn_pct: 40
+      gpu-util-spread-dcgm:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 80 points is a judgment call. No baseline.
+        levels:
+          warn_above: 80
+      nixl-kv-expired-reqs:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 'Warn above 0: any expiry is reported. Critical above 500/day is a judgment
+          call.'
+        levels:
+          warn_above: 0
+          crit_above: 500
+          baseline_drift_warn_pct: 50
+      nixl-notifications-after-expiry:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 'Warn above 0: any event is reported. Critical above 5000/day is a judgment
+          call.'
+        levels:
+          warn_above: 0
+          crit_above: 5000
+          baseline_drift_warn_pct: 50
+      nixl-failed-transfers:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 'Warn above 0: any failure is reported. Critical above 10 is a judgment
+          call.'
+        levels:
+          warn_above: 0
+          crit_above: 10
+          expect_zero: true
+      request-outcome-waste:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 1% and 5% are judgment calls. The test pool lacks the metric.
+        levels:
+          warn_above: 1.0
+          crit_above: 5.0
+      request-error-rate-fallback:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.5% and 2% are common error-budget defaults, not agreed targets.
+        levels:
+          warn_above: 0.005
+          crit_above: 0.02
+      e2e-latency-under-10s-fraction:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 99% and 95% are common latency-target defaults, not agreed targets.
+        levels:
+          warn_below: 0.99
+          crit_below: 0.95
+          baseline_drift_warn_pct: 2
+      preemptions:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 'Warn above 0: any preemption is reported. Critical above 100 is a judgment
+          call.'
+        levels:
+          warn_above: 0
+          crit_above: 100
+          expect_zero: true
+      capacity-vs-deferred-waiting:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 5% and 25% are judgment calls.
+        levels:
+          warn_above: 5
+          crit_above: 25
+      capacity-waiting-share-of-day:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 0.01 (1% of the day's minutes, about 15 minutes) is the "sustained" line
+          every tool uses for capacity waiting. A judgment call.
+        levels:
+          warn_above: 0.01
+      admission-rejections:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: any_occurrence
+        levels:
+          warn_above: 0
+          expect_zero: true
+      corrupted-requests:
+        state: 'on'
+        why: 'Invented for tests: on, with the levels below.'
+        threshold_source: hand_picked
+        threshold_note: 'Warn above 0: any corrupted request is reported. Critical above 10 is
+          a judgment call.'
+        levels:
+          warn_above: 0
+          crit_above: 10
+          expect_zero: true

@@ -1,0 +1,476 @@
+"""Follow-up: did the shipped change really help? (plan Phase 6)
+
+When the owner says a hand-off shipped (ascender.cases.action), the case
+moves to Follow-up with a due date about a week later. On the first tick of
+a day on or after that date, `check` compares the stored goal checks
+(`snapshots/<day>/verdict/goals.json`) before and after the change:
+
+    before   the median of the goal's value over the 7 days before the day
+             it shipped
+    after    the median over the days after it shipped, up to the due day
+
+**The gain.** The plan may name its machine check in the case ledger
+block (`gain_check`):
+
+    gain_check:
+      goal: ttft-p95          # one of the pool's goals in objective.yaml
+      change: "-10%"          # the predicted change: relative (%) or in the
+                              # goal's own unit ("-0.2")
+      holds_if: "-5%"         # optional; half the predicted change if not given
+
+The gain held when the value moved the predicted way by at least
+`holds_if`. Without `gain_check`, or without stored values on both sides,
+the gain is "not known" (never "held").
+
+**Side effects.** Every other goal of the case's pool, and every goal of
+each pool the verdict named as sharing nodes (`shares_with`), is compared
+the same way. A goal is worse when it went from met to missed, or moved
+the wrong way by more than 10% of its old value. A pool whose namespace
+was not collected (`shares_with.not_known`), or a goal with no values, is
+"not known".
+
+**What then.**
+
+    held        the gain held, no side effect is worse and none is unknown:
+                the case closes (`shipped`)
+    not held    the gain did not hold, or a side effect is worse: a new case
+                opens, linked both ways, and this one closes (`shipped`)
+    can't tell  anything "not known": an inbox item (kind `follow-up`) asks
+                the owner: held, not-held, or check-again (with a day)
+
+The tick is the clock; the check is safe to run twice. What was measured
+goes into the case (`measured_gain.production`, `side_effects_seen`,
+`follow_up`) and a `follow-up` event.
+"""
+from __future__ import annotations
+
+import re
+import statistics
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any, Mapping, Optional
+
+from ascender import goals as goalmod, inbox, ledger
+from ascender.cases import store
+
+BEFORE_DAYS = 7
+#: The share of the predicted change that must show, when `holds_if` is not given.
+HOLD_SHARE = 0.5
+#: A side-effect goal moved the wrong way by more than this share of its old value.
+SIDE_TOLERANCE = 0.10
+JUDGE = ("held", "not-held", "check-again")
+JUDGE_CHOICES = [
+    {"choice": "held", "means": "the change helped and nothing got worse: mark the finding "
+                                "done"},
+    {"choice": "not-held", "means": "it did not help, or made something worse: open a new "
+                                    "finding linked to this one, and mark this one done"},
+    {"choice": "check-again", "means": "wait for more days: give the day as "
+                                       "`value: YYYY-MM-DD`"}]
+_CHANGE = re.compile(r"^\s*([+-])\s*(\d+(?:\.\d+)?)\s*(%)?\s*$")
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class FollowUpError(store.CaseError):
+    pass
+
+
+def _q(ws: Path) -> store.LocalWorkQueue:
+    return store.LocalWorkQueue(ws)
+
+
+def _at_follow_up(case: Mapping[str, Any]) -> None:
+    if case["status"] != "open":
+        raise FollowUpError(f"{case['case_id']} is done "
+                            f"({(case.get('closed') or {}).get('as')})")
+    if case.get("waiting") == store.PAUSED_STALE:
+        raise FollowUpError(f"{case['case_id']} is paused as stale; the owner chooses first")
+    if case["stage"] != "follow-up":
+        raise FollowUpError(f"{case['case_id']} is at {case['stage']}, not follow-up")
+
+
+# --------------------------------------------------------------------------- #
+# The plan's gain check
+# --------------------------------------------------------------------------- #
+
+
+def parse_change(text: Any) -> tuple[str, float]:
+    """("rel", -0.10) for "-10%"; ("abs", -0.2) for "-0.2". A sign is needed."""
+    m = _CHANGE.match(str(text if text is not None else ""))
+    if not m:
+        raise FollowUpError(f"change {text!r}: a sign and a number, like \"-10%\" or \"+0.5\"")
+    v = float(m.group(2)) * (-1 if m.group(1) == "-" else 1)
+    if v == 0:
+        raise FollowUpError(f"change {text!r}: a predicted change of zero is no gain")
+    return ("rel", v / 100.0) if m.group(3) else ("abs", v)
+
+
+def check_fields(gc: Any) -> list[str]:
+    """Errors in a plan's `gain_check` (none when it is not given)."""
+    if gc is None:
+        return []
+    if not isinstance(gc, Mapping):
+        return ["gain_check: a mapping with goal and change"]
+    errs = []
+    if not str(gc.get("goal") or "").strip():
+        errs.append("gain_check.goal: the goal it moves")
+    try:
+        kind, v = parse_change(gc.get("change"))
+    except FollowUpError as exc:
+        return errs + [f"gain_check.{exc}"]
+    if gc.get("holds_if") is not None:
+        try:
+            k2, h = parse_change(gc["holds_if"])
+        except FollowUpError as exc:
+            return errs + [f"gain_check.holds_if: {exc}"]
+        if k2 != kind or (h > 0) != (v > 0):
+            errs.append("gain_check.holds_if: the same kind (% or not) and sign as change")
+    return errs
+
+
+def gain_check_of(case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    gc = (((case.get("plan") or {}).get("fields")) or {}).get("gain_check")
+    if not gc or check_fields(gc):
+        return None
+    kind, v = parse_change(gc["change"])
+    if gc.get("holds_if") is not None:
+        holds = str(gc["holds_if"]).strip()
+    else:
+        h = v * HOLD_SHARE
+        holds = (f"{h * 100:+g}%" if kind == "rel" else f"{h:+g}")
+    return {"goal": str(gc["goal"]), "change": str(gc["change"]).strip(), "holds_if": holds}
+
+
+# --------------------------------------------------------------------------- #
+# Measuring
+# --------------------------------------------------------------------------- #
+
+
+def _days(first: date, last: date) -> list[str]:
+    out, d = [], first
+    while d <= last:
+        out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def _rows(ws: Path, day: str, pool_id: str) -> Optional[list[Mapping[str, Any]]]:
+    doc = goalmod.read(ws, day)
+    if doc is None:
+        return None
+    return list(((doc.get("pools") or {}).get(pool_id) or {}).get("goals") or [])
+
+
+def _window(ws: Path, days: list[str], pool_id: str, goal_id: str) -> dict[str, Any]:
+    vals, results, missing = [], [], []
+    target = None
+    for d in days:
+        rows = _rows(ws, d, pool_id)
+        row = next((r for r in rows or [] if r.get("id") == goal_id), None)
+        if row is None or row.get("result") not in ("met", "missed") \
+                or not isinstance(row.get("value"), (int, float)):
+            missing.append(d)
+            continue
+        target = row.get("target")
+        vals.append(float(row["value"]))
+        results.append(row["result"])
+    return {"days": [d for d in days if d not in missing], "missing": missing,
+            "median": statistics.median(vals) if vals else None, "target": target,
+            "met_days": results.count("met"),
+            "missed_days": results.count("missed")}
+
+
+def _lower_is_better(target: Any) -> Optional[bool]:
+    try:
+        op, _t, _u = goalmod.parse_target(target)
+    except goalmod.GoalError:
+        return None
+    return True if op in ("<", "<=") else False if op in (">", ">=") else None
+
+
+def _meets(value: float, target: Any) -> Optional[bool]:
+    try:
+        op, t, _u = goalmod.parse_target(target)
+    except goalmod.GoalError:
+        return None
+    return goalmod._meets(value, op, t)
+
+
+def compare(ws: Path, pool_id: str, goal_id: str, shipped: str, due: str) -> dict[str, Any]:
+    s, e = date.fromisoformat(shipped), date.fromisoformat(due)
+    before = _window(ws, _days(s - timedelta(days=BEFORE_DAYS), s - timedelta(days=1)),
+                     pool_id, goal_id)
+    after = _window(ws, _days(s + timedelta(days=1), e), pool_id, goal_id)
+    out = {"pool_id": pool_id, "goal": goal_id, "before": before, "after": after,
+           "target": after["target"] or before["target"]}
+    if before["median"] is None or after["median"] is None:
+        side = "before" if before["median"] is None else "after"
+        out.update(change=None, rel_change=None,
+                   why=f"no stored value of {goal_id} on pool {pool_id} {side} the change")
+        return out
+    b, a = before["median"], after["median"]
+    out["change"] = a - b
+    out["rel_change"] = (a - b) / abs(b) if b != 0 else None
+    return out
+
+
+def gain_result(cmp: Mapping[str, Any], gc: Mapping[str, Any]) -> tuple[Optional[bool], str]:
+    if cmp.get("change") is None:
+        return None, cmp.get("why") or "not measured"
+    kind, _pred = parse_change(gc["change"])
+    _k, need = parse_change(gc["holds_if"])
+    got = cmp["rel_change"] if kind == "rel" else cmp["change"]
+    if got is None:
+        return None, "the value before the change was zero, so a share of it can't tell"
+    shown = f"{got * 100:+.1f}%" if kind == "rel" else f"{got:+.4g}"
+    ok = got <= need if need < 0 else got >= need
+    return ok, (f"{gc['goal']} moved {shown} (predicted {gc['change']}, held at "
+                f"{gc['holds_if']} or better)")
+
+
+def side_result(cmp: Mapping[str, Any]) -> tuple[str, str]:
+    """("ok" | "worse" | "not known", why)."""
+    if cmp.get("change") is None:
+        return "not known", cmp.get("why") or "not measured"
+    b, a, tgt = cmp["before"]["median"], cmp["after"]["median"], cmp["target"]
+    was, now = _meets(b, tgt), _meets(a, tgt)
+    if was is True and now is False:
+        return "worse", f"{cmp['goal']} went from met to missed ({b:.4g} to {a:.4g}, {tgt})"
+    lower = _lower_is_better(tgt)
+    if lower is None:
+        return ("ok" if now is not False else "not known",
+                f"{cmp['goal']}: {b:.4g} to {a:.4g}, no better direction known")
+    if cmp["rel_change"] is None:
+        return "not known", f"{cmp['goal']}: the value before was zero"
+    wrong = cmp["rel_change"] if lower else -cmp["rel_change"]
+    if wrong > SIDE_TOLERANCE:
+        return "worse", (f"{cmp['goal']} moved the wrong way by {wrong * 100:.1f}% "
+                         f"({b:.4g} to {a:.4g})")
+    return "ok", f"{cmp['goal']}: {b:.4g} to {a:.4g}"
+
+
+def _shares(ws: Path, case: Mapping[str, Any]) -> dict[str, Any]:
+    import json
+    v = case.get("verdict") or {}
+    p = Path(ws) / v["file"] if v.get("file") else None
+    if p is not None and p.is_file():
+        sw = json.loads(p.read_text(encoding="utf-8")).get("shares_with")
+        if sw:
+            return sw
+    return (case.get("plan") or {}).get("shared") or {"shares": [], "not_known": []}
+
+
+def _pool_goals(ws: Path, pool_id: str, days: list[str]) -> list[str]:
+    ids: list[str] = []
+    for d in days:
+        for r in _rows(ws, d, pool_id) or []:
+            if r.get("id") and r["id"] not in ids:
+                ids.append(str(r["id"]))
+    return ids
+
+
+def measure(ws: Path, case: Mapping[str, Any], shipped: str, due: str) -> dict[str, Any]:
+    ws = Path(ws)
+    gc = gain_check_of(case)
+    s = date.fromisoformat(shipped)
+    span = _days(s - timedelta(days=BEFORE_DAYS), date.fromisoformat(due))
+    out: dict[str, Any] = {"shipped": shipped, "due": due, "gain_check": gc,
+                           "predicted_gain": case.get("predicted_gain")}
+    if gc is None:
+        out["gain"] = {"held": None, "why": "the plan gives no gain_check, so the gain is not "
+                                            "measured by itself"}
+    else:
+        cmp = compare(ws, case["pool_id"], gc["goal"], shipped, due)
+        held, why = gain_result(cmp, gc)
+        out["gain"] = {"held": held, "why": why, "measure": cmp}
+    pools = [case["pool_id"]] + [str(p) for p in case.get("also_pools") or []]
+    sw = _shares(ws, case)
+    for x in sw.get("shares") or []:
+        if x["pool_id"] not in pools:
+            pools.append(x["pool_id"])
+    sides = []
+    for pid in pools:
+        for gid in _pool_goals(ws, pid, span):
+            if gc is not None and pid == case["pool_id"] and gid == gc["goal"]:
+                continue
+            cmp = compare(ws, pid, gid, shipped, due)
+            res, why = side_result(cmp)
+            sides.append({"pool_id": pid, "goal": gid, "result": res, "why": why,
+                          "before": cmp["before"]["median"], "after": cmp["after"]["median"]})
+    for x in sw.get("not_known") or []:
+        if x["pool_id"] != case["pool_id"]:
+            sides.append({"pool_id": x["pool_id"], "goal": None, "result": "not known",
+                          "why": f"not known whether it shares nodes: {x.get('why')}"})
+    out["side_effects"] = sides
+    held = out["gain"]["held"]
+    worse = [x for x in sides if x["result"] == "worse"]
+    unknown = [x for x in sides if x["result"] == "not known"]
+    if held is False or worse:
+        out["outcome"] = "not-held"
+    elif held is True and not unknown:
+        out["outcome"] = "held"
+    else:
+        out["outcome"] = "cant-tell"
+    return out
+
+
+def lines(m: Mapping[str, Any]) -> list[str]:
+    g = m["gain"]
+    out = [f"shipped {m['shipped']}, checked up to {m['due']}",
+           f"predicted gain: {m.get('predicted_gain') or 'not given'}",
+           "gain: " + {True: "held", False: "did not hold", None: "not known"}[g["held"]]
+           + f" ({g['why']})"]
+    for x in m["side_effects"]:
+        out.append(f"side effect, pool {x['pool_id']}" + (f" {x['goal']}" if x["goal"] else "")
+                   + f": {x['result']} ({x['why']})")
+    if not m["side_effects"]:
+        out.append("side effects: no goal of the pool or of pools sharing its nodes was "
+                   "stored (not known)")
+    out.append(f"outcome: {m['outcome']}")
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# The tick's check, and the owner's judge
+# --------------------------------------------------------------------------- #
+
+
+def _ev(kind: str, case: Mapping[str, Any], **kw: Any) -> dict[str, Any]:
+    return ledger.make(kind, cluster_id=case["cluster_id"], pool_id=case["pool_id"],
+                       case_id=case["case_id"], **kw)
+
+
+def due_entry(case: Mapping[str, Any], day: str) -> Optional[dict[str, Any]]:
+    for d in case.get("due") or []:
+        if d.get("kind") == "follow-up" and not d.get("noted") and str(d.get("on")) <= day:
+            return d
+    return None
+
+
+KEPT = ("kept: the follow-up starts no program; `ascender case tidy` removes the "
+        "checkouts groundwork says are safe to remove")
+
+
+def close_shipped(ws: Path, case: dict[str, Any], *, reason: str, who: str, source: str,
+                  at: str) -> None:
+    """Close as shipped. The checkouts stay (the tick starts no program);
+    `ascender case tidy` removes them later."""
+    store.mark_closed(case, {"as": "shipped", "reason": reason, "who": who, "source": source,
+                             "at": at})
+    q = _q(ws)
+    q.save(case)
+    q.add_events(case["case_id"], [_ev("closed", case, who=who, source=source, at=at,
+                                       key=["closed", "shipped", at],
+                                       detail={"as": "shipped", "reason": reason,
+                                               "checkouts": [KEPT] if case.get("checkouts")
+                                               else []})])
+
+
+def _open_linked(ws: Path, case: dict[str, Any], m: Mapping[str, Any], *, day: str, who: str,
+                 source: str, at: str) -> str:
+    """The new case for a change that did not help. Safe to run twice: the
+    follow-up record names it."""
+    q = _q(ws)
+    old = (case.get("follow_up") or {}).get("new_case")
+    if old:
+        return old
+    label = store.normalize_label(f"{case['cause_label']}"[:64])
+    pool = case["pool_id"]
+    snap = day if (Path(ws) / "snapshots" / day).is_dir() else \
+        (case.get("baseline") or {}).get("snapshot_id") or day
+    why = "; ".join([m["gain"]["why"]] + [f"{x['pool_id']} {x['goal']}: {x['why']}"
+                                          for x in m["side_effects"]
+                                          if x["result"] == "worse"])
+    new = store.new_case(
+        case_id=q.new_id(pool, day, label), cluster_id=case["cluster_id"], pool_id=pool,
+        namespace=case.get("namespace"), title=f"After {case['case_id']}: the change did not "
+        "help as predicted"[:120], cause_label=label,
+        baseline=store.snapshot_baseline(ws, snap), goal=dict(case.get("goal") or {}),
+        opened_by=who, opened_from="follow-up", at=at)
+    new["also_pools"] = list(case.get("also_pools") or [])
+    new["links"]["related"].append({"case_id": case["case_id"], "why": "follow-up of a "
+                                    "shipped change that did not hold"})
+    new["questions"].append({"text": f"The change shipped by {case['case_id']} on "
+                             f"{m['shipped']} did not help as predicted ({why}). Why, and "
+                             "what next?", "who": who, "source": source, "at": at})
+    q.save(new)
+    q.add_events(new["case_id"], [_ev("opened", new, who=who, source=source, at=at,
+                                      key=["follow-up", case["case_id"]],
+                                      detail={"from_case": case["case_id"],
+                                              "cause_label": label, "why": why})])
+    q.append_grouping(new["case_id"], f"## Opened by a follow-up\n\nFinding {case['case_id']}'s "
+                      f"change shipped on {m['shipped']} and did not help as predicted: "
+                      f"{why}.")
+    case["links"]["related"].append({"case_id": new["case_id"], "why": "the follow-up found "
+                                     "the gain did not hold"})
+    return new["case_id"]
+
+
+def finish(ws: Path, case: dict[str, Any], m: Mapping[str, Any], outcome: str, *, day: str,
+           who: str, source: str, at: str, note: Optional[str] = None) -> dict[str, Any]:
+    """held or not-held: open the linked case when it did not hold, then close."""
+    q = _q(ws)
+    new_id = None
+    if outcome == "not-held":
+        new_id = _open_linked(ws, case, m, day=day, who=who, source=source, at=at)
+        case["follow_up"] = dict(case.get("follow_up") or {}, new_case=new_id)
+        q.save(case)
+    reason = ("the follow-up found the gain held" if outcome == "held" else
+              f"the follow-up found the gain did not hold; new finding {new_id}")
+    if note:
+        reason += f" ({who}: {note})"
+    close_shipped(ws, q.get(case["case_id"]), reason=reason, who=who, source=source, at=at)
+    return {"outcome": outcome, "new_case": new_id}
+
+
+def check(ws: Path, case_id: str, *, day: str, at: Optional[str] = None,
+          force: bool = False, by: str = "ascender tick", source: str = "tick"
+          ) -> dict[str, Any]:
+    """The tick's follow-up of one case, on `day`. Does nothing before the
+    due day (unless `force`, for the owner's check-again in chat)."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    _at_follow_up(case)
+    d = due_entry(case, day)
+    if d is None and not force:
+        return {"state": "not-due", "case": case}
+    shipped = ((case.get("action") or {}).get("shipped") or {}).get("day")
+    if not shipped:
+        raise FollowUpError(f"{case_id} has no shipped day")
+    at = at or ledger.now_text()
+    due = min(day, str(d["on"])) if d else day
+    m = measure(ws, case, shipped, due)
+    g = m["gain"].get("measure") or {}
+    # Missing is never zero: no stored value on either side leaves it None.
+    case["measured_gain"]["production"] = None if g.get("change") is None else {
+        "goal": g["goal"], "held": m["gain"]["held"], "change": g["change"],
+        "rel_change": g["rel_change"], "before": g["before"]["median"],
+        "after": g["after"]["median"], "up_to": due}
+    case["side_effects_seen"] = m["side_effects"]
+    case["follow_up"] = dict(case.get("follow_up") or {}, checked_on=day, measured=m)
+    if d:
+        d["noted"] = True
+    q.save(case)
+    q.add_events(case_id, [_ev("follow-up", case, who=by, source=source, at=at,
+                               snapshot_id=day, key=["follow-up", shipped, due],
+                               detail={"outcome": m["outcome"], "gain": m["gain"]["held"],
+                                       "gain_why": m["gain"]["why"],
+                                       "predicted_gain": m["predicted_gain"],
+                                       "measured": case["measured_gain"]["production"],
+                                       "side_effects": m["side_effects"]})])
+    if m["outcome"] in ("held", "not-held"):
+        res = finish(ws, case, m, m["outcome"], day=day, who=by, source=source, at=at)
+        return dict(res, state="closed", measured=m, case=q.get(case_id))
+    body = ("The follow-up can't tell by itself whether the change helped:\n\n"
+            + "\n".join(f"- {x}" for x in lines(m))
+            + "\n\nIn chat: `ascender case follow-up " + case_id
+            + " --judge held|not-held|check-again [--day YYYY-MM-DD] --who NAME`.")
+    path, _ = inbox.write_item(
+        ws, day=day, kind="follow-up", key=[case_id, shipped, due],
+        title="Did the shipped change help?", body=body, choices=JUDGE_CHOICES,
+        cluster_id=case["cluster_id"], pool_id=case["pool_id"], case_id=case_id, at=at,
+        created_by=by)
+    case = q.get(case_id)
+    case["follow_up"]["item_id"] = path.stem
+    q.save(case)
+    return {"state": "asked", "item_id": path.stem, "measured": m, "case": case}

@@ -1,0 +1,72 @@
+"""Exception types for the headroom tool.
+
+Kept in one module so every other module can import them without cycles.
+Each one maps to a CLI exit code in headroom.py (§13.3).
+"""
+
+from __future__ import annotations
+
+
+class LedgerError(Exception):
+    """Base for everything this package raises deliberately."""
+
+
+class PrometheusUnreachable(LedgerError):
+    """The metrics backend could not be reached at all. Exit 1."""
+
+
+class QueryError(LedgerError):
+    """A single query failed after its retries. Distinct from an EMPTY result."""
+
+
+class ValidationError(LedgerError):
+    """A harness invariant was violated. Exit 2 when it is a replay mismatch."""
+
+
+class ReplayMismatch(ValidationError):
+    """Shown work does not reproduce the headline number within tolerance."""
+
+
+class ConfigError(LedgerError):
+    """cost_model.yaml or metrics_manifest.yaml is missing/bad. Exit 3."""
+
+
+class MissingConstant(ConfigError):
+    """ctx.const() was asked for a key that is not in cost_model.yaml."""
+
+
+class ScopeUnavailable(ConfigError):
+    """A query needs a variable the selected pool cannot fill (for example a
+    GPU selector in a namespace shared by two pools, with no server list)."""
+
+    def __init__(self, name: str, reason: str, pool: str = "") -> None:
+        where = f" for pool {pool}" if pool else ""
+        super().__init__(f"${name} has no value{where}: {reason}")
+        self.name = name
+        self.reason = reason
+        self.pool = pool
+
+
+class EppRulesStopped(ScopeUnavailable):
+    """The pool's traffic check could not tell which EPP serves it, so no
+    EPP query may be built. The entries that need one are skipped."""
+
+
+class PreflightError(LedgerError):
+    """A hard safety assertion failed before any query ran. Exit 4."""
+
+
+class StateError(LedgerError):
+    """SQLite state could not be read or written safely. Exit 5."""
+
+
+class ScopingError(LedgerError):
+    """An EPP query template had no {scope} slot. Never caught; always a bug."""
+
+
+class ForbiddenHostError(LedgerError):
+    """An HTTP call was attempted against a host outside the allowlist."""
+
+
+class StatusError(LedgerError):
+    """`status` itself could not answer. Exit 42."""

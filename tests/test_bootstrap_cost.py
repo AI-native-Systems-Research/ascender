@@ -1,0 +1,218 @@
+"""`ascender bootstrap cost`: a pool's drafted cost model, with the values
+the owner gives, written to cost-models/<pool>.yaml on the owner's yes
+(setup step E). With its fit and its baselines file, that is what makes a
+pool watched (ascender/pool_state.py).
+
+Made-up workspaces in temp folders, with made-up drafts in the layout
+`ascender rules cost-draft` writes. Nothing is sent.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+import yaml
+
+import phase8_fakes as f8
+from ascender import cli, ledger, pool_state, report, unattended
+from ascender.bootstrap import cost
+from detectors.core import facts
+
+WHO = "Robin"
+POOLS = ("maple", "oak", "elm")
+DAY = "2026-09-20"
+DRAFT = {
+    "schema_version": 1,
+    "fleet": {"gpu_model": "made-up-gpu", "gpus_per_pod": None, "servers": 4,
+              "provenance": "made up", "tier": "measured"},
+    "cost": {"usd_per_gpu_hour": None, "weakest_link": True, "tier": "speculative",
+             "OWNER": "this pool's GPU-hour price"},
+    "pinned_config": {"stale_after_days": None, "values": {
+        "engine_ttl": {"value": None, "OWNER": "give the value and the date"}}},
+    "output": {"default_mode": "tokens_only", "why": "no price yet"},
+}
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+    w = tmp_path / "ws"
+    w.mkdir()
+    (w / "cluster.yaml").write_text(yaml.safe_dump(f8.CLUSTER, sort_keys=False))
+    for pid in POOLS:
+        _draft(w, pid, DAY)
+    return w
+
+
+def _draft(ws, pid, day, doc=None):
+    d = ws / "rules" / "drafts" / f"onboard-{pid}-{day}"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "cost-model.yaml").write_text("# DRAFT, made up\n" + yaml.safe_dump(
+        doc or DRAFT, sort_keys=False))
+
+
+def _yes(ws, pid, sets=(), **kw):
+    p = cost.plan(ws, pid, sets)
+    kw.setdefault("digest", p["code"])
+    kw.setdefault("who", WHO)
+    kw.setdefault("quote", f"yes, {p['code']}")
+    kw.setdefault("environ", {})
+    return cost.write(ws, pid, sets, **kw)
+
+
+def _files(ws):
+    return {str(p.relative_to(ws)): p.read_bytes() for p in sorted(ws.rglob("*")) if p.is_file()}
+
+
+def test_empty_values_are_named_by_their_path():
+    assert cost.empty_values(DRAFT) == ["fleet.gpus_per_pod", "cost.usd_per_gpu_hour",
+                                        "pinned_config.stale_after_days",
+                                        "pinned_config.values.engine_ttl"]
+
+
+def test_the_preview_shows_the_file_and_writes_nothing(ws, capsys):
+    before = _files(ws)
+    argv = ["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple", "--set",
+            "cost.usd_per_gpu_hour=2.5"]
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    p = cost.plan(ws, "maple", ["cost.usd_per_gpu_hour=2.5"])
+    assert f"short code: {p['code']}" in out
+    assert "--- cost-models/maple.yaml" in out
+    assert "3 value(s) still empty: fleet.gpus_per_pod" in out
+    assert "filled in from your answers: cost.usd_per_gpu_hour" in out
+    assert "--set output.default_mode=tokens_and_dollars" in out    # price given, mode not
+    # The yes command it prints runs as shown: the workspace and the values are in it.
+    assert (f"ascender bootstrap cost --workspace {ws} --pool maple --set "
+            f"cost.usd_per_gpu_hour=2.5 --write --digest {p['code']}") in out
+    assert _files(ws) == before
+
+
+def test_the_yes_writes_the_draft_with_the_owners_values(ws):
+    sets = ["cost.usd_per_gpu_hour=2.5", "pinned_config.values.engine_ttl=30m",
+            "fleet.gpus_per_pod=8"]
+    res = _yes(ws, "maple", sets)
+    assert res["state"] == "written"
+    doc = yaml.safe_load(facts.cost_model_path(ws, "maple").read_text())
+    assert doc["cost"]["usd_per_gpu_hour"] == 2.5
+    assert doc["pinned_config"]["values"]["engine_ttl"]["value"] == "30m"
+    assert doc["fleet"]["gpus_per_pod"] == 8 and doc["fleet"]["servers"] == 4
+    assert cost.empty_values(doc) == ["pinned_config.stale_after_days"]
+    ev = [json.loads(line) for line in ledger.workspace_events(ws).read_text().splitlines()]
+    assert [e["kind"] for e in ev] == [cost.WRITTEN]
+    assert ev[0]["who"] == WHO and ev[0]["pool_id"] == "maple"
+    assert ev[0]["detail"]["set"] == [s.split("=")[0] for s in sets]
+    assert ev[0]["detail"]["still_empty"] == ["pinned_config.stale_after_days"]
+    assert cost.WRITTEN in report.EVENT_KINDS
+    # Run again: the file is there, and it is never replaced.
+    kept = facts.cost_model_path(ws, "maple").read_bytes()
+    assert cost.plan(ws, "maple")["state"] == "there"
+    assert cost.write(ws, "maple", digest="0" * 12, who=WHO, quote="yes",
+                      environ={})["state"] == "already"
+    assert facts.cost_model_path(ws, "maple").read_bytes() == kept
+
+
+def test_values_left_empty_stay_empty(ws):
+    _yes(ws, "oak")
+    doc = yaml.safe_load(facts.cost_model_path(ws, "oak").read_text())
+    assert doc["cost"]["usd_per_gpu_hour"] is None
+    assert doc["output"]["default_mode"] == "tokens_only"
+
+
+@pytest.mark.parametrize("kw,word", [
+    ({"digest": "0" * 12}, "short code"),
+    ({"quote": "yes, go ahead"}, "do not hold the short code"),
+    ({"who": "agent"}, "not a person"),
+    ({"who": ""}, "say who"),
+])
+def test_no_yes_no_write(ws, kw, word):
+    before = _files(ws)
+    with pytest.raises(cost.CostError, match=word):
+        _yes(ws, "maple", **kw)
+    assert _files(ws) == before
+
+
+def test_a_yes_for_other_values_writes_nothing(ws):
+    code = cost.plan(ws, "maple", ["cost.usd_per_gpu_hour=2.5"])["code"]
+    before = _files(ws)
+    with pytest.raises(cost.CostError, match="short code"):
+        cost.write(ws, "maple", ["cost.usd_per_gpu_hour=25"], digest=code, who=WHO,
+                   quote=f"yes {code}", environ={})
+    assert _files(ws) == before
+
+
+def test_refused_unattended(ws, monkeypatch, capsys):
+    p = cost.plan(ws, "maple")
+    before = _files(ws)
+    with pytest.raises(unattended.Refused):
+        _yes(ws, "maple", environ={unattended.ENV: "1"})
+    monkeypatch.setenv(unattended.ENV, "1")
+    rc = cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple", "--write",
+                   "--digest", p["code"], "--who", WHO, "--quote", f"yes {p['code']}"])
+    assert rc == 2 and capsys.readouterr().out.startswith("REFUSED:")
+    assert _files(ws) == before
+
+
+@pytest.mark.parametrize("item,word", [
+    ("cost.no_such_key=1", "the draft has no cost.no_such_key"),
+    ("cost.OWNER=mine", "not a note"),
+    ("pinned_config.values=1", "a group of values"),
+    ("cost.usd_per_gpu_hour=[1, 2]", "give one value"),
+    ("cost.usd_per_gpu_hour=null", "give one value"),
+    ("cost.usd_per_gpu_hour=", "give a value"),
+    ("cost.usd_per_gpu_hour", "KEY=VALUE"),
+])
+def test_a_wrong_value_stops_on_one_line(ws, capsys, item, word):
+    before = _files(ws)
+    rc = cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple",
+                   "--set", item])
+    out = capsys.readouterr().out
+    assert rc == 1 and out.startswith("STOPPED:") and word in out, out
+    assert len(out.strip().splitlines()) == 1
+    assert _files(ws) == before
+
+
+def test_the_same_value_twice_stops(ws):
+    with pytest.raises(cost.CostError, match="twice"):
+        cost.plan(ws, "maple", ["cost.usd_per_gpu_hour=1", "cost.usd_per_gpu_hour=2"])
+
+
+def test_no_draft_or_no_such_pool_stops(ws, capsys):
+    rc = cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "birch"])
+    assert rc == 1 and "not in cluster.yaml" in capsys.readouterr().out
+    for d in (ws / "rules" / "drafts").iterdir():
+        (d / "cost-model.yaml").unlink()
+    rc = cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"])
+    assert rc == 1 and "`ascender rules cost-draft --pool maple`" in capsys.readouterr().out
+
+
+def test_the_newest_draft_is_read(ws):
+    newer = json.loads(json.dumps(DRAFT))
+    newer["fleet"]["servers"] = 6
+    _draft(ws, "maple", "2026-09-21", newer)
+    p = cost.plan(ws, "maple")
+    assert p["draft"] == "rules/drafts/onboard-maple-2026-09-21/cost-model.yaml"
+    assert yaml.safe_load(p["text"])["fleet"]["servers"] == 6
+
+
+def test_with_its_fit_and_baselines_the_pool_is_watched(ws):
+    (ws / "rules" / "fitted.yaml").write_text(yaml.safe_dump(
+        {"schema": "fitted/1", "pools": {p: {"rules": {}} for p in POOLS}}))
+    for p in POOLS:
+        f = ws / "baselines" / p / "rule-pack.yaml"
+        f.parent.mkdir(parents=True)
+        f.write_text(f"schema: baselines/1\npool: {p}\nrules: {{}}\n")
+    assert pool_state.pool_state(ws, "maple").missing == ("cost model",)
+    for p in POOLS:
+        _yes(ws, p)
+    assert all(pool_state.pool_state(ws, p).watched for p in POOLS)
+
+
+def test_the_command_needs_every_part_of_the_yes(ws, capsys):
+    base = ["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"]
+    assert cli.main([*base, "--write", "--digest", "x"]) == 2
+    assert "needs --digest" in capsys.readouterr().out
+    assert cli.main([*base, "--who", WHO]) == 2
+    assert "go with --write" in capsys.readouterr().out
+    assert not (ws / "cost-models").exists()

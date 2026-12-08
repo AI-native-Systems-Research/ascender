@@ -1,0 +1,750 @@
+"""`ascender cluster discover`: draft cluster.yaml from read-only kubectl reads.
+
+A fake kubectl answers from made-up JSON and records every argv, so the
+tests prove what is read and that a refused call never reaches it. The real
+kubectl is never started, and no real workspace is read.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import fake_certs
+import pytest
+import yaml
+
+from ascender import cluster_discover as cd
+from ascender import ledger, unattended
+from ascender.collect import kube
+from detectors.core import scope
+
+CTX = "made-up/api-demo:6443/me"
+SERVER = "https://api.demo.example.test:6443"
+FAKE_TOKEN = "sha256~DiscoverTestTokenAbCdEfGhIjKlMnOp0123"
+
+
+def _kubeconfig(tmp_path: Path, current: str | None = CTX) -> dict[str, str]:
+    p = tmp_path / "kubeconfig"
+    doc: dict[str, Any] = {
+        "contexts": [{"name": CTX, "context": {"cluster": "c1", "user": "u1"}}],
+        "clusters": [{"name": "c1", "cluster": {"server": SERVER}}],
+        "users": [{"name": "u1", "user": {"token": FAKE_TOKEN}}]}
+    if current:
+        doc["current-context"] = current
+    p.write_text(json.dumps(doc))
+    return {"KUBECONFIG": str(p), "HOME": str(tmp_path), "PATH": "/bin"}
+
+
+# --------------------------------------------------------------------------- #
+# Made-up cluster
+# --------------------------------------------------------------------------- #
+
+
+def ipool(ns: str, name: str, sel: dict[str, str], epp: str, v1: bool = True) -> dict:
+    if v1:
+        spec = {"selector": {"matchLabels": sel}, "targetPorts": [{"number": 8000}],
+                "endpointPickerRef": {"name": epp, "port": {"number": 9002}}}
+        api = "inference.networking.k8s.io/v1"
+    else:
+        spec = {"selector": sel, "targetPortNumber": 8000, "extensionRef": {"name": epp}}
+        api = "inference.networking.x-k8s.io/v1alpha2"
+    return {"apiVersion": api, "kind": "InferencePool",
+            "metadata": {"namespace": ns, "name": name}, "spec": spec}
+
+
+def vllm_deploy(name: str, labels: dict[str, str], replicas: int, args: list[str],
+                gpu: str | None = None) -> dict:
+    spec: dict[str, Any] = {"containers": [{"name": "vllm", "args": args}]}
+    if gpu:
+        spec["nodeSelector"] = {"nvidia.com/gpu.product": gpu}
+    return {"metadata": {"name": name},
+            "spec": {"replicas": replicas,
+                     "template": {"metadata": {"labels": labels}, "spec": spec}}}
+
+
+def epp_deploy(name: str, app: str | None, pool_name: str, replicas: int = 1) -> dict:
+    labels = {"app": name}
+    if app:
+        labels["app.kubernetes.io/name"] = app
+    return {"metadata": {"name": name},
+            "spec": {"replicas": replicas,
+                     "template": {"metadata": {"labels": labels},
+                                  "spec": {"containers": [{"name": "epp", "args": [
+                                      "--pool-name", pool_name, "--v", "2"]}]}}}}
+
+
+def service(name: str, sel: dict[str, str]) -> dict:
+    return {"metadata": {"name": name}, "spec": {"selector": sel}}
+
+
+SEL_A = {"llm-d.ai/inferenceServing": "true", "llm-d.ai/model": "alpha"}
+SEL_B = {"llm-d.ai/inferenceServing": "true", "llm-d.ai/model": "beta"}
+
+POOLS = {"items": [
+    ipool("shared-serving", "alpha-pool", SEL_A, "alpha-epp"),
+    ipool("shared-serving", "beta-pool", SEL_B, "beta-epp", v1=False),
+    ipool("solo-serving", "gamma-inference-pool", {"app": "gamma"}, "gamma-epp"),
+]}
+
+SHARED = {
+    "deployments.apps": {"items": [
+        vllm_deploy("alpha-prefill", dict(SEL_A, **{"llm-d.ai/role": "prefill"}), 2,
+                    ["--model", "made-up/alpha-7b", "--served-model-name", "alpha-7b", "--port",
+                     "8000"], gpu="MADE-UP-GPU"),
+        vllm_deploy("alpha-decode", dict(SEL_A, **{"llm-d.ai/role": "decode"}), 3,
+                    ["--model=made-up/alpha-7b", "--served-model-name", "alpha-7b"],
+                    gpu="MADE-UP-GPU"),
+        vllm_deploy("beta-server", dict(SEL_B), 1, ["vllm serve made-up/beta-3b --port 8000"]),
+        epp_deploy("alpha-epp-v2", "alpha-epp-v2", "alpha-pool"),
+        epp_deploy("alpha-epp-v1", "alpha-epp-v1", "alpha-pool", replicas=0),
+        epp_deploy("beta-epp", None, "beta-pool"),
+        vllm_deploy("unrelated", {"app": "other"}, 1, ["--model", "x"]),
+    ]},
+    "statefulsets.apps": {"items": []},
+    "services": {"items": [service("alpha-epp", {"app": "alpha-epp-v2"}),
+                           service("beta-epp", {"app": "beta-epp"})]},
+}
+
+
+class FakeKubectl:
+    def __init__(self, ns_replies: dict[str, dict[str, Any]], pools: Any = POOLS,
+                 routes: Any = None):
+        self.calls: list[list[str]] = []
+        self.ns_replies, self.pools, self.routes = ns_replies, pools, routes
+
+    def __call__(self, argv, env, timeout):
+        self.calls.append(list(argv))
+        assert "KUBECONFIG" in env and not any("TOKEN" in k for k in env)
+        if argv[3] == "get":                       # the all-namespaces read
+            return self._ok(argv, self.pools)
+        ns, rtype = argv[4], argv[6]
+        if rtype == "inferencepools":               # one named namespace
+            return self._ok(argv, {"items": [o for o in self.pools["items"]
+                                             if o["metadata"]["namespace"] == ns]})
+        if rtype == kube.PROM_ROUTE_TYPE and isinstance(self.routes, dict) \
+                and "items" not in self.routes:     # routes per namespace
+            return self._ok(argv, self.routes.get(ns, {"items": []}))
+        if ns == kube.PROM_ROUTE_NAMESPACE and rtype == kube.PROM_ROUTE_TYPE:
+            if self.routes is None:
+                return kube.Result(tuple(argv), 1, "", "error: the server doesn't have a "
+                                   "resource type \"routes\"", None)
+            return self._ok(argv, self.routes)
+        a = self.ns_replies.get(ns, {}).get(rtype)
+        if a is None:
+            return kube.Result(tuple(argv), 1, "", "error: the server doesn't have a "
+                               f"resource type \"{rtype}\"", None)
+        return self._ok(argv, a)
+
+    @staticmethod
+    def _ok(argv, doc):
+        return kube.Result(tuple(argv), 0, json.dumps(doc), "", None, 0.01)
+
+
+ROUTES = {"items": [{"metadata": {"name": "alertmanager-main"}, "spec": {"host": "am.x"}},
+                    {"metadata": {"name": "thanos-querier"},
+                     "spec": {"host": "thanos-querier.apps.demo.example.test"}}]}
+
+
+@pytest.fixture
+def ws(tmp_path):
+    w = tmp_path / "ws"
+    w.mkdir()
+    return w
+
+
+# --------------------------------------------------------------------------- #
+# The kubectl rules
+# --------------------------------------------------------------------------- #
+
+
+def test_the_discovery_reads_need_discovery_settings():
+    daily = kube.KubeSettings(context=CTX, server=SERVER, namespaces=("a",))
+    disc = kube.discovery_settings(CTX, SERVER)
+    all_ns = kube.all_pools_argv(disc)
+    route = kube.prom_route_argv(disc)
+    for argv in (all_ns, route):
+        kube.check_argv(argv, disc)
+        with pytest.raises(kube.NotAllowed):
+            kube.check_argv(argv, daily)
+
+
+@pytest.mark.parametrize("argv", [
+    ["kubectl", "--context", CTX, "get", "pods", "--all-namespaces", "--output", "json",
+     "--request-timeout", "30s"],
+    ["kubectl", "--context", CTX, "get", "inferencepools", "-A", "--output", "json",
+     "--request-timeout", "30s"],
+    ["kubectl", "--context", CTX, "get", "inferencepools", "--all-namespaces", "--output",
+     "yaml", "--request-timeout", "30s"],
+    ["kubectl", "--context", "admin", "get", "inferencepools", "--all-namespaces",
+     "--output", "json", "--request-timeout", "30s"],
+    ["kubectl", "--context", CTX, "--namespace", "openshift-monitoring", "get", "secrets",
+     "--output", "json", "--request-timeout", "30s"],
+    ["kubectl", "--context", CTX, "--namespace", "openshift-monitoring", "get", "pods",
+     "--output", "json", "--request-timeout", "30s"],
+    ["kubectl", "--context", CTX, "--namespace", "kube-system", "get",
+     "routes.route.openshift.io", "--output", "json", "--request-timeout", "30s"],
+    ["kubectl", "--context", CTX, "--namespace", "picked", "logs", "p-0", "--container", "c",
+     "--tail", "10", "--limit-bytes", "100", "--timestamps", "--request-timeout", "30s"],
+])
+def test_discovery_widens_nothing_else(argv):
+    s = kube.discovery_settings(CTX, SERVER, ["picked"])
+    called = []
+    with pytest.raises(kube.NotAllowed):
+        kube.run_kubectl(argv, s, runner=lambda *a: called.append(a), environ={})
+    assert called == []
+
+
+def test_the_daily_list_is_unchanged():
+    assert kube.DISCOVER_ALL_NAMESPACES_TYPE in kube.RESOURCE_TYPES
+    assert kube.PROM_ROUTE_TYPE not in kube.RESOURCE_TYPES
+    assert kube.KubeSettings(context=CTX, server=SERVER, namespaces=("a",)).discovery is False
+
+
+# --------------------------------------------------------------------------- #
+# Find
+# --------------------------------------------------------------------------- #
+
+
+def test_find_lists_every_pool_and_the_thanos_route(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    fake = FakeKubectl({}, routes=ROUTES)
+    out = cd.find(ws, runner=fake, environ=env)
+    assert [c[3] if c[3] == "get" else c[5] for c in fake.calls] == ["get", "get"]
+    assert len(fake.calls) == 2
+    assert out["context"] == CTX and out["server"] == SERVER
+    assert [(p["number"], p["namespace"], p["name"]) for p in out["pools"]] == [
+        (1, "shared-serving", "alpha-pool"), (2, "shared-serving", "beta-pool"),
+        (3, "solo-serving", "gamma-inference-pool")]
+    assert out["pools"][1]["selector"] == SEL_B and out["pools"][1]["epp_service"] == "beta-epp"
+    assert out["prometheus_url"] == "https://thanos-querier.apps.demo.example.test"
+    saved = json.loads((ws / "cluster-discover" / "found.json").read_text())
+    assert saved["pools"] == out["pools"]
+    assert FAKE_TOKEN not in (ws / "cluster-discover" / "found.json").read_text()
+
+
+def test_find_in_named_namespaces_reads_only_those(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    fake = FakeKubectl({}, routes=ROUTES)
+    out = cd.find(ws, namespaces=["solo-serving", "shared-serving"], runner=fake, environ=env)
+    assert not any("--all-namespaces" in c for c in fake.calls)
+    assert [(c[4], c[6]) for c in fake.calls] == [
+        ("shared-serving", "inferencepools"), ("solo-serving", "inferencepools"),
+        ("openshift-monitoring", kube.PROM_ROUTE_TYPE)]
+    assert [p["name"] for p in out["pools"]] == ["alpha-pool", "beta-pool",
+                                                 "gamma-inference-pool"]
+    assert out["namespaces"] == ["shared-serving", "solo-serving"]
+
+
+def test_find_in_one_namespace_skips_the_others(ws, tmp_path):
+    out = cd.find(ws, namespaces=["solo-serving"], runner=FakeKubectl({}, routes=ROUTES),
+                  environ=_kubeconfig(tmp_path))
+    assert [(p["number"], p["name"]) for p in out["pools"]] == [(1, "gamma-inference-pool")]
+
+
+def test_find_with_route_namespaces_reads_routes_there(ws, tmp_path):
+    routes = {"openshift-monitoring": {"items": []},
+              "team-ns": {"items": [
+                  {"metadata": {"name": "grafana"}, "spec": {"host": "g.x"}},
+                  {"metadata": {"name": "my-prometheus"}, "spec": {"host": "prom.team.x"}},
+                  {"metadata": {"name": "thanos-querier"}, "spec": {"host": "tq.team.x"}}]}}
+    fake = FakeKubectl({}, routes=routes)
+    out = cd.find(ws, namespaces=["solo-serving"],
+                  route_namespaces=["openshift-monitoring", "team-ns"], runner=fake,
+                  environ=_kubeconfig(tmp_path))
+    assert [c[4] for c in fake.calls if c[6] == kube.PROM_ROUTE_TYPE] == [
+        "openshift-monitoring", "team-ns"]
+    assert out["prometheus_url"] == "https://tq.team.x"
+    assert out["prometheus_from"] == "route thanos-querier in team-ns"
+    assert [c["name"] for c in out["prometheus_candidates"]] == ["thanos-querier",
+                                                                 "my-prometheus"]
+    assert any("also: https://prom.team.x" in line for line in cd.found_words(out))
+
+
+def test_find_with_no_prometheus_route_says_where_it_looked(ws, tmp_path):
+    out = cd.find(ws, route_namespaces=["team-ns"],
+                  runner=FakeKubectl({}, routes={"team-ns": {"items": []}}),
+                  environ=_kubeconfig(tmp_path))
+    assert out["prometheus_url"] is None and "in team-ns" in out["prometheus_from"]
+
+
+def test_route_reads_only_in_the_named_route_namespaces():
+    s = kube.discovery_settings(CTX, SERVER, route_namespaces=["team-ns"])
+    kube.check_argv(kube.prom_route_argv(s, "team-ns"), s)
+    with pytest.raises(kube.NotAllowed):
+        kube.check_argv(kube.prom_route_argv(kube.discovery_settings(CTX, SERVER), "team-ns"),
+                        kube.discovery_settings(CTX, SERVER))
+    with pytest.raises(kube.NotAllowed):
+        kube.check_argv(["kubectl", "--context", CTX, "--namespace", "openshift-monitoring",
+                         "get", kube.PROM_ROUTE_TYPE, "--output", "json",
+                         "--request-timeout", "30s"], s)
+    with pytest.raises(kube.KubeSetupError):
+        kube.discovery_settings(CTX, SERVER, route_namespaces=["Bad NS"])
+
+
+def test_find_off_openshift_asks_for_the_url(ws, tmp_path):
+    out = cd.find(ws, runner=FakeKubectl({}), environ=_kubeconfig(tmp_path))
+    assert out["prometheus_url"] is None and "not OpenShift" in out["prometheus_from"]
+
+
+def test_find_with_no_context_stops(ws, tmp_path):
+    with pytest.raises(cd.DiscoverError, match="current context"):
+        cd.find(ws, runner=FakeKubectl({}), environ=_kubeconfig(tmp_path, current=None))
+
+
+def test_find_with_no_inferencepool_type_says_so(ws, tmp_path):
+    class NoType(FakeKubectl):
+        def __call__(self, argv, env, timeout):
+            return kube.Result(tuple(argv), 1, "", "error: the server doesn't have a resource "
+                               "type \"inferencepools\"", None)
+    with pytest.raises(cd.DiscoverError, match="no InferencePool type"):
+        cd.find(ws, runner=NoType({}), environ=_kubeconfig(tmp_path))
+
+
+# --------------------------------------------------------------------------- #
+# Draft
+# --------------------------------------------------------------------------- #
+
+
+def _draft(ws, tmp_path, picks, **kw):
+    env = _kubeconfig(tmp_path)
+    cd.find(ws, runner=FakeKubectl({}, routes=ROUTES), environ=env)
+    fake = FakeKubectl({"shared-serving": SHARED, "solo-serving": {"deployments.apps":
+                                                                    {"items": []}}})
+    res = cd.draft(ws, picks=picks, cluster_id="demo", token_file="~/.prom_token", by="agent",
+                   runner=fake, environ=env, **kw)
+    return res, fake
+
+
+def test_draft_reads_only_the_picked_namespace(ws, tmp_path):
+    res, fake = _draft(ws, tmp_path, ["shared-serving/alpha-pool", "2"])
+    assert {c[4] for c in fake.calls} == {"shared-serving"}
+    assert {c[6] for c in fake.calls} == set(cd.DRAFT_TYPES)
+    assert all(c[5] == "get" for c in fake.calls)
+
+
+def test_draft_fills_the_file_and_it_loads(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool", "2"])
+    text = (ws / "cluster-discover" / "draft" / "cluster.yaml").read_text()
+    assert text == res["text"]
+    cl = scope.cluster_from_dict(yaml.safe_load(text))
+    assert cl.cluster_id == "demo"
+    a, b = cl.pool("alpha"), cl.pool("beta")
+    assert a.namespace == "shared-serving" and a.inference_pool == "alpha-pool"
+    assert a.model == "alpha-7b"                 # --served-model-name wins over --model
+    assert a.gpu_type == "MADE-UP-GPU"
+    assert a.expected_servers == 5 and dict(a.expected_pods) == {"decode": 3, "prefill": 2}
+    assert a.server_label == scope.ServerLabel("llm_d_ai_model", "alpha")
+    assert b.model == "made-up/beta-3b" and b.expected_servers == 1 and b.expected_pods is None
+    assert b.server_label == scope.ServerLabel("llm_d_ai_model", "beta")
+    assert [(e.name, e.pool, e.role) for e in cl.epps] == [
+        ("alpha-epp-v1", "alpha", "spare"), ("alpha-epp-v2", "alpha", "active"),
+        ("beta-epp", "beta", "active")]
+    doc = yaml.safe_load(text)
+    assert doc["prometheus"] == {"url": "https://thanos-querier.apps.demo.example.test",
+                                 "token_file": "~/.prom_token"}
+    assert doc["kubernetes"] == {"context": CTX, "server": SERVER}
+    assert FAKE_TOKEN not in text
+    assert any("beta-epp" in n and "app.kubernetes.io/name" in n for n in res["notes"])
+    assert any("beta" in n and "GPU" in n for n in res["notes"])
+    assert len(res["code"]) == 12 and not res["cluster_yaml_exists"]
+
+
+def test_one_pool_alone_in_its_namespace_needs_no_server_label(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool"])
+    cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
+    assert cl.pool("alpha").server_label is None
+
+
+def test_a_pool_with_no_servers_still_drafts_and_says_why(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["3"])
+    cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
+    assert cl.pool_ids() == ["gamma"]            # "-inference-pool" taken off the ID
+    assert any("no workload" in n for n in res["notes"])
+    assert any("gamma-epp" in n and "not found" in n for n in res["notes"])
+
+
+def test_two_inferencepools_with_one_id_are_one_pool(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["1", "2"], ids=["1=duo", "2=duo"])
+    cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
+    assert cl.pool_ids() == ["duo"]
+    assert cl.pool("duo").inference_pools == ("alpha-pool", "beta-pool")
+    assert cl.pool("duo").expected_servers == 6
+
+
+def test_draft_refuses_an_unknown_pick_and_reads_nothing(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    cd.find(ws, runner=FakeKubectl({}), environ=env)
+    fake = FakeKubectl({})
+    with pytest.raises(cd.DiscoverError, match="not a pool in the list"):
+        cd.draft(ws, picks=["nowhere/x"], cluster_id="demo", token_file="t", by="a",
+                 prometheus_url="https://p.example.test", runner=fake, environ=env)
+    assert fake.calls == []
+
+
+def test_draft_without_a_url_asks_for_one(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    cd.find(ws, runner=FakeKubectl({}), environ=env)
+    with pytest.raises(cd.DiscoverError, match="--prometheus-url"):
+        cd.draft(ws, picks=["1"], cluster_id="demo", token_file="t", by="a",
+                 runner=FakeKubectl({}), environ=env)
+
+
+def test_model_from_a_shell_command():
+    tpl = {"spec": {"containers": [{"command": ["/bin/sh", "-c"],
+                                    "args": ["exec vllm serve made-up/m-1 --port 8000"]}]}}
+    assert cd.model_of(tpl) == "made-up/m-1"
+
+
+@pytest.mark.parametrize("ref", ["$MODEL_NAME", "${MODEL_NAME}", "$(MODEL_NAME)",
+                                 '"$MODEL_NAME"'])
+def test_model_from_an_env_reference(ref):
+    tpl = {"spec": {"containers": [{"command": ["/bin/sh", "-c"],
+                                    "args": [f"exec vllm serve {ref} --port 8000"],
+                                    "env": [{"name": "MODEL_NAME", "value": "made-up/m-2"}]}]}}
+    assert cd.model_of(tpl) == "made-up/m-2"
+
+
+def test_model_left_out_when_the_env_reference_cannot_be_filled_in():
+    tpl = {"spec": {"containers": [{
+        "args": ["--model", "$(MODEL_NAME)"],
+        "env": [{"name": "MODEL_NAME",
+                 "valueFrom": {"configMapKeyRef": {"name": "cm", "key": "model"}}}]}]}}
+    assert cd.model_of(tpl) is None
+
+
+# --------------------------------------------------------------------------- #
+# The owner's yes
+# --------------------------------------------------------------------------- #
+
+
+def test_approve_writes_cluster_yaml_with_the_owners_words(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["1"])
+    out = cd.approve(ws, digest=res["code"], who="Pat", environ={},
+                     quote=f"yes, {res['code']}")
+    assert out["state"] == "written"
+    assert (ws / "cluster.yaml").read_text() == res["text"]
+    ev = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == cd.CREATED]
+    assert len(ev) == 1 and ev[0]["who"] == "Pat" and ev[0]["detail"]["quote"] == \
+        f"yes, {res['code']}"
+    again = cd.approve(ws, digest=res["code"], who="Pat", environ={}, quote=res["code"])
+    assert again["state"] == "already"
+
+
+@pytest.mark.parametrize("who,quote,why", [
+    ("agent", "{code}", "not a person"),
+    ("ascender", "{code}", "not a person"),
+    ("Pat", "yes", "short code"),
+])
+def test_approve_refuses_without_a_person_and_the_code(ws, tmp_path, who, quote, why):
+    res, _ = _draft(ws, tmp_path, ["1"])
+    with pytest.raises(cd.DiscoverError, match=why):
+        cd.approve(ws, digest=res["code"], who=who, environ={},
+                   quote=quote.format(code=res["code"]))
+    assert not (ws / "cluster.yaml").exists()
+
+
+def test_approve_is_refused_unattended(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["1"])
+    with pytest.raises(unattended.Refused):
+        cd.approve(ws, digest=res["code"], who="Pat", quote=res["code"],
+                   environ={unattended.ENV: "1"})
+    assert not (ws / "cluster.yaml").exists()
+
+
+def test_approve_never_overwrites_an_existing_cluster_yaml(ws, tmp_path):
+    (ws / "cluster.yaml").write_text("cluster_id: old\n")
+    res, _ = _draft(ws, tmp_path, ["1"])
+    assert res["cluster_yaml_exists"]
+    with pytest.raises(cd.DiscoverError, match="cluster change draft --file"):
+        cd.approve(ws, digest=res["code"], who="Pat", quote=res["code"], environ={})
+    assert (ws / "cluster.yaml").read_text() == "cluster_id: old\n"
+
+
+def test_approve_refuses_an_edited_draft(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["1"])
+    p = ws / "cluster-discover" / "draft" / "cluster.yaml"
+    p.write_text(p.read_text() + "# edited\n")
+    with pytest.raises(cd.DiscoverError, match="not the file that was drafted"):
+        cd.approve(ws, digest=res["code"], who="Pat", quote=res["code"], environ={})
+
+
+# --------------------------------------------------------------------------- #
+# The CA (`discover ca`)
+# --------------------------------------------------------------------------- #
+
+CA_ARGV = ["kubectl", "--context", CTX, "--namespace", "openshift-config-managed", "get",
+           "configmaps", "default-ingress-cert", "--output", "json", "--request-timeout", "30s"]
+OTHER_KEY = "made-up-other-key-never-kept"
+
+
+class FakeCA:
+    """Answers only the CA read, with a ConfigMap holding `pem` and another key."""
+
+    def __init__(self, pem: Any = "<CA>", fail: str | None = None):
+        self.calls: list[list[str]] = []
+        self.pem = fake_certs.ca_pem() if pem == "<CA>" else pem
+        self.fail = fail
+
+    def __call__(self, argv, env, timeout):
+        self.calls.append(list(argv))
+        assert list(argv) == CA_ARGV
+        if self.fail:
+            return kube.Result(tuple(argv), 1, "", self.fail, None)
+        data = {"other.txt": OTHER_KEY}
+        if self.pem is not None:
+            data["ca-bundle.crt"] = self.pem
+        doc = {"kind": "ConfigMap", "metadata": {"name": "default-ingress-cert"}, "data": data}
+        return kube.Result(tuple(argv), 0, json.dumps(doc), "", None, 0.01)
+
+
+def _never(*a, **k):
+    raise AssertionError("nothing may be sent")
+
+
+def test_the_ca_read_is_the_one_named_get_with_discovery_settings():
+    disc = kube.discovery_settings(CTX, SERVER)
+    assert kube.ingress_ca_argv(disc) == CA_ARGV
+    kube.check_argv(CA_ARGV, disc)
+    # The daily settings never have it, even with that namespace declared.
+    daily = kube.KubeSettings(context=CTX, server=SERVER, namespaces=("openshift-config-managed",))
+    with pytest.raises(kube.NotAllowed):
+        kube.check_argv(CA_ARGV, daily)
+
+
+def _swap(i: int, value: str) -> list[str]:
+    a = list(CA_ARGV)
+    a[i] = value
+    return a
+
+
+@pytest.mark.parametrize("argv", [
+    _swap(7, "other-configmap"),                         # another name
+    _swap(4, "openshift-config"),                        # another namespace
+    _swap(4, "picked"),                                  # a picked namespace, by name
+    _swap(6, "secrets"),                                 # another type
+    _swap(6, "configmap"),
+    _swap(9, "yaml"),                                    # other output
+    _swap(2, "admin"),                                   # another context
+    CA_ARGV[:7] + CA_ARGV[8:],                           # every ConfigMap there
+    CA_ARGV[:8] + ["other-configmap"] + CA_ARGV[8:],     # two names
+    CA_ARGV + ["--show-managed-fields"],
+])
+def test_the_ca_read_widens_nothing_else(argv):
+    s = kube.discovery_settings(CTX, SERVER, ["picked"])
+    with pytest.raises(kube.NotAllowed):
+        kube.run_kubectl(argv, s, runner=_never, environ={})
+
+
+def test_ca_preview_prints_the_read_and_sends_nothing(ws, tmp_path, monkeypatch, capsys):
+    from ascender import cli
+    for k, v in _kubeconfig(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(kube, "run_kubectl", _never)
+    monkeypatch.setattr(kube, "subprocess_runner", _never)
+    monkeypatch.setattr(cd, "fetch_ca", _never)
+    code = cli.main(["cluster", "discover", "ca", "--workspace", str(ws), "--cluster-id", "c1"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert " ".join(CA_ARGV) in out
+    assert str(tmp_path / ".ascender" / "c1-ingress-ca.pem") in out
+    assert not (tmp_path / ".ascender").exists()
+
+
+def test_ca_writes_only_the_bundle_with_mode_0644(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    out = tmp_path / "new-folder" / "ca.pem"
+    fake = FakeCA(fake_certs.ca_pem() + fake_certs.leaf_pem())
+    res = cd.ca(ws, out=str(out), runner=fake, environ=env)
+    assert fake.calls == [CA_ARGV]
+    assert res["state"] == "written" and res["path"] == str(out) and res["count"] == 2
+    assert out.read_text() == fake_certs.ca_pem() + fake_certs.leaf_pem()
+    assert OTHER_KEY not in out.read_text()
+    assert out.stat().st_mode & 0o777 == 0o644
+    assert res["names"][0] == {"subject": fake_certs.CA_SUBJECT,
+                               "issuer": fake_certs.CA_SUBJECT}
+    import ssl
+    leaf = res["names"][1]["subject"]
+    assert leaf == (fake_certs.LEAF_SUBJECT
+                    if hasattr(getattr(ssl, "_ssl", None), "_test_decode_cert") else "not shown")
+
+
+def test_ca_default_path_from_the_cluster_id(ws, tmp_path, monkeypatch):
+    env = _kubeconfig(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    res = cd.ca(ws, cluster_id="c1", runner=FakeCA(), environ=env)
+    assert res["path"] == str(tmp_path / ".ascender" / "c1-ingress-ca.pem")
+    # No cluster.yaml and no --cluster-id: it asks, and reads nothing.
+    fake = FakeCA()
+    with pytest.raises(cd.DiscoverError, match="--cluster-id ID or --out PATH"):
+        cd.ca(ws, runner=fake, environ=env)
+    assert fake.calls == []
+
+
+def test_ca_takes_the_cluster_id_from_cluster_yaml(ws, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (ws / "cluster.yaml").write_text("cluster_id: from-file\nprometheus:\n  url: "
+                                     "https://prom.example.test\npools:\n  - id: a\n"
+                                     "    namespace: ns-a\n")
+    res = cd.ca(ws, runner=FakeCA(), environ=_kubeconfig(tmp_path))
+    assert res["path"] == str(tmp_path / ".ascender" / "from-file-ingress-ca.pem")
+    with pytest.raises(cd.DiscoverError, match="names cluster from-file"):
+        cd.ca(ws, cluster_id="other", runner=FakeCA(), environ=_kubeconfig(tmp_path))
+
+
+def test_ca_never_writes_over_another_file(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    out = tmp_path / "ca.pem"
+    out.write_text("the owner's own file\n")
+    with pytest.raises(cd.DiscoverError, match="--replace"):
+        cd.ca(ws, out=str(out), runner=FakeCA(), environ=env)
+    assert out.read_text() == "the owner's own file\n"
+    res = cd.ca(ws, out=str(out), replace=True, runner=FakeCA(), environ=env)
+    assert res["state"] == "replaced" and out.read_text() == fake_certs.ca_pem()
+    assert out.stat().st_mode & 0o777 == 0o644
+
+
+def test_ca_with_the_same_content_is_already_there(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    out = tmp_path / "ca.pem"
+    assert cd.ca(ws, out=str(out), runner=FakeCA(), environ=env)["state"] == "written"
+    assert cd.ca(ws, out=str(out), runner=FakeCA(), environ=env)["state"] == "already"
+
+
+@pytest.mark.parametrize("pem", [
+    "not a certificate\n",
+    "-----BEGIN CERTIFICATE-----\nnot base64 !!\n-----END CERTIFICATE-----\n",
+    "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",   # not DER
+    "<CA>" + "-----BEGIN " + "PRIVATE KEY-----\nAAAA\n-----END " + "PRIVATE KEY-----\n",
+    "",
+    None,
+])
+def test_ca_refuses_what_is_not_pem_certificates(ws, tmp_path, pem):
+    if pem and pem.startswith("<CA>"):
+        pem = fake_certs.ca_pem() + pem[len("<CA>"):]
+    out = tmp_path / "ca.pem"
+    with pytest.raises(cd.DiscoverError) as info:
+        cd.ca(ws, out=str(out), runner=FakeCA(pem), environ=_kubeconfig(tmp_path))
+    assert not out.exists()
+    assert "AAAA" not in str(info.value) and "not base64" not in str(info.value)
+
+
+def test_ca_says_when_the_configmap_is_not_there(ws, tmp_path):
+    fake = FakeCA(fail='Error from server (NotFound): configmaps "default-ingress-cert" not found')
+    with pytest.raises(cd.DiscoverError, match="may not be OpenShift"):
+        cd.ca(ws, out=str(tmp_path / "ca.pem"), runner=fake, environ=_kubeconfig(tmp_path))
+
+
+def test_ca_next_step_names_the_full_path(ws, tmp_path, monkeypatch, capsys):
+    from ascender import cli
+    for k, v in _kubeconfig(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(cd, "fetch_ca", lambda **k: fake_certs.ca_pem())
+    code = cli.main(["cluster", "discover", "ca", "--workspace", str(ws), "--cluster-id", "c1",
+                     "--confirm"])
+    out = capsys.readouterr().out
+    full = str(tmp_path / ".ascender" / "c1-ingress-ca.pem")
+    assert code == 0
+    assert f"subject {fake_certs.CA_SUBJECT}" in out
+    assert f"--ca-bundle {full}" in out and "cluster.yaml does not exist yet" in out
+    assert f"ascender record probe --workspace {ws}" in out
+    assert OTHER_KEY not in out
+    # With cluster.yaml there, the next step is the cluster change.
+    (ws / "cluster.yaml").write_text("cluster_id: c1\nprometheus:\n  url: "
+                                     "https://prom.example.test\npools:\n  - id: a\n"
+                                     "    namespace: ns-a\n")
+    lines = cd.ca_next_words(ws, Path(full))
+    assert any(f"ascender cluster change draft --workspace {ws} --set-ca-bundle {full} --why"
+               in x and "--by" in x for x in lines)
+
+
+def test_draft_with_ca_bundle_writes_its_full_path(ws, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "ca.pem").write_text(fake_certs.ca_pem())
+    res, _ = _draft(ws, tmp_path, ["3"], ca_bundle="~/ca.pem")
+    doc = yaml.safe_load(res["text"])
+    assert doc["prometheus"]["ca_bundle"] == str(tmp_path / "ca.pem")
+    assert scope.cluster_from_dict(doc).prometheus["ca_bundle"] == str(tmp_path / "ca.pem")
+    assert any("CA bundle" in x for x in res["lines"])
+
+
+def test_draft_refuses_a_missing_or_bad_ca_bundle_and_reads_nothing(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    cd.find(ws, runner=FakeKubectl({}, routes=ROUTES), environ=env)
+    (tmp_path / "bad.pem").write_text("not a certificate\n")
+    for path in (str(tmp_path / "none.pem"), str(tmp_path / "bad.pem")):
+        with pytest.raises(cd.DiscoverError):
+            cd.draft(ws, picks=["3"], cluster_id="demo", token_file="~/t", by="agent",
+                     ca_bundle=path, runner=_never, environ=env)
+
+
+def test_a_picked_server_label_says_the_probe_checks_it(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool", "2"])
+    assert any("taken from the pod selector" in n and "ascender record probe" in n
+               for n in res["notes"])
+
+
+def test_ca_refuses_a_context_on_another_cluster_than_cluster_yaml(ws, tmp_path):
+    (ws / "cluster.yaml").write_text("cluster_id: c1\nprometheus:\n  url: "
+                                     "https://prom.example.test\nkubernetes:\n  context: x\n"
+                                     "  server: https://api.other.example.test:6443\n"
+                                     "pools:\n  - id: a\n    namespace: ns-a\n")
+    fake = FakeCA()
+    with pytest.raises(cd.DiscoverError, match="nothing was read"):
+        cd.ca(ws, out=str(tmp_path / "ca.pem"), runner=fake, environ=_kubeconfig(tmp_path))
+    assert fake.calls == []
+
+
+def _two_contexts(tmp_path: Path, current: str) -> dict[str, str]:
+    """A kubeconfig with the demo context and one on another cluster."""
+    env = _kubeconfig(tmp_path, current=current)
+    doc = json.loads(Path(env["KUBECONFIG"]).read_text())
+    doc["contexts"].append({"name": "other-ctx", "context": {"cluster": "c2", "user": "u1"}})
+    doc["clusters"].append({"name": "c2", "cluster": {"server": "https://api.other.example.test"}})
+    Path(env["KUBECONFIG"]).write_text(json.dumps(doc))
+    return env
+
+
+def _cluster_yaml_with_context(ws: Path) -> None:
+    (ws / "cluster.yaml").write_text("cluster_id: c1\nprometheus:\n  url: "
+                                     "https://prom.example.test\nkubernetes:\n"
+                                     f"  context: {CTX}\n  server: {SERVER}\n"
+                                     "pools:\n  - id: a\n    namespace: ns-a\n")
+
+
+def test_ca_reads_with_cluster_yaml_context_not_the_current_one(ws, tmp_path):
+    """Logged in to another cluster: with no --context, cluster.yaml's
+    kubernetes.context is used, so the read goes to the right cluster."""
+    _cluster_yaml_with_context(ws)
+    env = _two_contexts(tmp_path, current="other-ctx")
+    assert cd.ca_context(ws, None, env) == (CTX, SERVER)
+    fake = FakeCA()
+    res = cd.ca(ws, out=str(tmp_path / "ca.pem"), runner=fake, environ=env)
+    assert fake.calls == [CA_ARGV] and res["state"] == "written"
+
+
+def test_ca_preview_refuses_a_context_on_another_cluster(ws, tmp_path, monkeypatch, capsys):
+    from ascender import cli
+    _cluster_yaml_with_context(ws)
+    for k, v in _two_contexts(tmp_path, current=CTX).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(kube, "run_kubectl", _never)
+    monkeypatch.setattr(kube, "subprocess_runner", _never)
+    monkeypatch.setattr(cd, "fetch_ca", _never)
+    code = cli.main(["cluster", "discover", "ca", "--workspace", str(ws),
+                     "--context", "other-ctx"])
+    out = capsys.readouterr().out
+    assert code == 1 and "STOPPED" in out and "nothing was read" in out
+    assert "would read" not in out
+    # With no --context, the preview names cluster.yaml's context.
+    code = cli.main(["cluster", "discover", "ca", "--workspace", str(ws)])
+    out = capsys.readouterr().out
+    assert code == 0 and f"would read, with context {CTX}" in out
+
+
+def test_ca_next_step_drafts_then_waits_for_one_go(ws, tmp_path):
+    _cluster_yaml_with_context(ws)
+    text = "\n".join(cd.ca_next_words(ws, tmp_path / "ca.pem"))
+    assert text.startswith("Next, draft a cluster change")
+    assert "on the owner's go (their reply holds the code)" in text
+    assert "ascender cluster change approve" in text

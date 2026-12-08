@@ -1,0 +1,773 @@
+"""`ascender move-on`: the scheduled run's moving-on step, after the tick
+(findings guide design, owner 2026-11-25, "The scheduled run").
+
+After the tick, the scheduled session moves every finding on as far as it
+can without the owner: it groups the waiting flags (asking only when it is
+unclear), then does each finding's next step, and the next, until the
+finding reaches a go, a question, a running test, or the end. It acts on
+the steps queued from the page (ascender.guide_requests), writes
+Ascender's notes, and ends with the map's top part.
+
+This module says, from the map (ascender.guide.build_map) and the
+standing rule (ascender.standing_rule.session_may), what each finding's
+next step is, what the agent does for it, which command records it, and
+whether this session may do it now. The agent work (plans, answers,
+verdicts, notes) stays in the skills (skills/ascender-tick/SKILL.md); the
+gates stay in code: every command named here still refuses on its own
+what it refuses, and this list never makes a step allowed that the command
+would refuse.
+
+    ascender move-on [--case ID] [--json]   each finding's next step (reads only)
+    ascender move-on notes ID [--by WHO]    Ascender's notes, from stdin, to
+                                            cases/<id>/guide-notes.md
+    ascender move-on requests [--close]     the steps queued from the page
+
+The list is read when it is made: whether the simulator is busy, the
+rule, and each finding's stage. So the session lists again after each step
+it does (tests/scheduled_fakes.py plays such a session).
+
+**It still** (the design's list, each held by the code that does the
+step, not by this list): never gives a go and never launches without one
+(the runtime and the stage steps refuse); runs one simulator run at a time
+across all findings (stages.launch; this list also says "busy"); files
+nothing on GitHub (`ascender case file` and the GitHub CLI refuse
+unattended; `inbox apply` leaves an issue go for a session with you);
+changes nothing in the cluster (no step here reads or writes it); and
+before each step the agent reads the finding's approved facts (`ascender
+memory facts --case ID`, named on every step).
+
+**Where a finding stops** (`stop`, when `may_go_on` is false):
+
+    go        a go waits on you (an item at the finding's current step)
+    question  your input waits (an item, a paused finding, your test cluster)
+    running   a test is running; the run's records are copied first (`first`)
+    busy      its next step starts a simulator run, and one is already running
+    session   the next step needs a session with you here (the standing rule
+              is off, or does not cover it; or your answer needs someone present)
+    parked    you said nobody can tell a value its checkout needs, and the
+              evidence is the same: nobody is asked; once it changes, the
+              step is Open again (versions.park_check)
+    stuck     its step refused when it was last tried (a `step-stopped`
+              event), and nothing changed since: no later event, the same
+              repos.yaml, no newer snapshot day. Once one changes, the step
+              is offered again (ascender.cases.holds.stuck)
+    waiting-data
+              it waits for a day's snapshot (`ascender case wait-for`);
+              once that day is saved, the step is offered again
+              (ascender.cases.holds.waiting)
+    end       nothing is left for Ascender: the path ended
+    unclear   the records don't say what comes next; `ascender case show ID`
+
+With the standing rule off (the default), a scheduled session does what it
+did before the rule: act on your inbox answers, start a launch you already
+approved, open a finding, draft its plan, write a rung 3 hand-off, draft
+the work item, and copy a run's records. Everything else stops as
+"session". It reads only: no file, no folder, no event.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from ascender import guide, guide_requests, ledger, standing_rule, unattended
+from ascender.cases import holds, store
+
+SCHEMA = "move-on/1"
+STOPS = ("go", "question", "running", "busy", "session", "parked", "stuck", "waiting-data",
+         "end", "unclear")
+#: The kinds of answered items `inbox apply` leaves for a session with you
+#: (rung 3 and filing need someone present: decisions Q4, owner 2026-11-24).
+NEEDS_SOMEONE = ("issue-approval", "rung3-approval")
+#: A simulator run that ran and ended (stages.RUN_FINISHED; a test holds
+#: them equal). Copied: this module does not import ascender.cases.stages,
+#: which loads the investigation runtime.
+RUN_FINISHED = ("completed", "failed", "cancelled")
+#: The step of the map's path each step of the run moves on.
+MAP_STEP = {"pickup": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
+            "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
+            "collect": "answer", "draft": "answer", "verdict": "verdict",
+            "action": "work-item", "notes": None, "stale": None, "finish-reopen": None}
+#: How the session asks when the answer can't tell (design, "Your input":
+#: "A result that says 'can't tell': always asked: what would answer it,
+#: and whether to try again"). It writes a try-again item (owner, 2026-12-02:
+#: a blind spot asks only for a fact), so the finding then stops as
+#: "question" and the map counts it as waiting on you.
+ASK_CMD = "`ascender case ask-try-again {id} --key K --question Q --why W`"
+#: What the agent does first, for each step (None: the command alone).
+AGENT_WORK = {
+    "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2), ending with "
+            "its `## Case ledger` block.",
+    "rung3": "Write the sim2real bundle in the study (sim2real/baseline.yaml and "
+             "sim2real/overlays/NAME.yaml; the investigation skill's references/sim2real.md).",
+    "study": "Do the study the plan names (code reading or recorded telemetry; the "
+             "investigation skill, steps 3 and 6) and write draft/answer.json.",
+    "launch": "Write the experiment request, then submit and prepare it (the investigation "
+              "skill, step 4). Use the prep ID it gives in the command.",
+    "collect": "Collect the finished run (the investigation skill, step 5), then write "
+               "draft/answer.json (step 6).",
+    "draft": "Make sure draft/answer.json is written (the investigation skill, step 6).",
+    "stale": "A change paused it. Look before the owner is asked. (1) What changed: "
+             "`ascender case show {id}` names the changes under stale.checks; read each in "
+             "changes/DAY.json and the day's cluster-config. Does it sit on the path of "
+             "what the finding is about (its flags, its rule's metric, its goal)? (2) Is it "
+             "still there: the finding's flags on the newest day (the pause's symptoms, and "
+             "snapshots/DAY/verdict/POOL/), and the metric it is about before and after the "
+             "change (snapshots/DAY/series/). (3) Recommend one of the choices its stage "
+             "allows (the item lists them). Before verdict: keep-going (the change does "
+             "not bear on it, and it is still there), re-baseline (the change bears on "
+             "it, or it can't be told), close-resolved (the change fixed it: its flags "
+             "are gone on more than one day since). From verdict on the study's answer "
+             "is final, so never re-baseline: keep-going (the answer still holds), "
+             "new-finding (the change bears on the answer, or it can't be told), "
+             "close-resolved (as above). Say in --because what you looked at and what it "
+             "showed, and name the files with --evidence.",
+    "verdict": "Choose the verdict's level and reason from the final answer, with every "
+               "condition the finding holds under, and whether a workaround exists. Give "
+               "each ledger field the verdict asks for, or why it has none (--why "
+               "FIELD=REASON). If the answer can't tell, give no verdict: ask the owner "
+               "with " + ASK_CMD + ".",
+}
+#: The command that records each step ({id}: the finding).
+COMMANDS = {
+    "pickup": "ascender cluster pick-up",
+    "apply": "ascender inbox apply",
+    "start": "ascender approvals --start-approved",
+    "sync": "ascender case sync {id}",
+    "open": "ascender case open {id}",
+    "plan": "ascender case plan {id}",
+    "rung3": "ascender case rung3 {id}",
+    "launch": "ascender case ask-launch {id} --prep P",
+    "study": "ascender case draft {id}",
+    "collect": "ascender case draft {id}",
+    "draft": "ascender case draft {id}",
+    "verdict": "ascender case verdict {id} --level L --reason R --workaround yes|no "
+               "[--condition K=V ...] [--why FIELD=REASON ...]",
+    "action": "ascender case action {id}",
+    "stale": "ascender case stale-recommend {id} --choice C --because B [--evidence F ...]",
+    "finish-reopen": "ascender case finish-reopen {id}",
+}
+FACTS = "ascender memory facts --case {id}"
+#: Run first (once a run) for a finding that asked you for a commit at Open.
+RECHECK_COMMITS = "ascender case recheck-commits {id}"
+NOTES = "ascender move-on notes {id}"
+#: What the scheduled run does last. The close command names each request
+#: this list shows (guide_requests.close_command), so one the page writes
+#: after the run's last list stays open for the next run. Then the map's top
+#: part, and last the notice: the daily view's top written again, and the
+#: owner's notify command run once for a decision that started waiting
+#: (ascender/notify.py; findings guide design, owner 2026-11-25, "Telling you").
+LAST = ("ascender move-on requests --close", "ascender map --top", "ascender move-on notify")
+
+
+class MoveOnError(ValueError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# The list's shape (what `next_steps` returns, and `--json` prints)
+# --------------------------------------------------------------------------- #
+#
+# {"schema": "move-on/1",
+#  "unattended": bool,                  this session runs with ASCENDER_UNATTENDED
+#  "rule": {"on": bool, "why": "<text>", "steps": [LIST step]},
+#  "first": [{"command", "why"}],       once, at the start of the run, in order:
+#                                       inbox apply, start-approved, a sync per
+#                                       finding running a test
+#  "simulator_busy": [case_id],         findings running a test now (case.json)
+#  "flags_waiting": n,                  flags that wait to be grouped (the tick skill
+#                                       groups them first)
+#  "requests": [open request],          guide_requests.read_requests()["open"]
+#  "request_problems": ["<text>"],      bad request files, and reading problems
+#  "findings": [Entry],                 in progress: requested ones first (oldest
+#                                       request first), then the map's order
+#  "done": n,                           findings whose path ended (not listed)
+#  "last": [command],                   what the run does last: the close command
+#                                       naming each request listed here (ID:SHA),
+#                                       then the map's top part
+#  "case": "<ID>" | None,
+#  "problems": ["<text>"]}              the map's problems
+#
+# Entry:
+#   {"case_id", "title", "stage", "state" (the map's), "state_text",
+#    "requested": [{"request_id", "step", "asked_at"}],
+#    "step": a SESSION_STEPS key | None,   what to do now (or what would come next)
+#    "map_step": a guide.STEPS name | None,
+#    "label": "<the step in plain words>" | None,
+#    "agent_work": "<what the agent does first>" | None,
+#    "command": "<the command that records it>" | None,
+#    "facts": "ascender memory facts --case ID",   read before the step
+#    "notes": "ascender move-on notes ID",         Ascender's notes, after it
+#    "may_go_on": bool,                     this session may do the step now
+#    "stop": one of STOPS | None,           None when may_go_on
+#    "why": "<one plain line>",
+#    "items": [item_id],                    what waits on you, when it stops there
+#    "hold": {"kind": "stuck" | "waiting-data", "why", "short", "clears", ...} | None,
+#                                           stuck or waiting-data: what holds it, in a
+#                                           few words (short), and what lets it go on
+#    "owner_note": "<text>" | None}         the owner sent the plan back (at its go or
+#                                           the run's) and no plan was drafted since:
+#                                           their note, or None (also with no note);
+#                                           the plan step's agent_work names it
+
+
+def _asks_commit(case: Mapping[str, Any]) -> bool:
+    """At Open, and a `commit:` question to you is not answered yet (the same
+    test as ascender.cases.stages.commit_questions)."""
+    return case.get("status") == "open" and case.get("stage") == "open" and any(
+        isinstance(b, Mapping) and not b.get("answered")
+        and str(b.get("key", "")).startswith("commit:") and b.get("stage") in (None, "open")
+        for b in case.get("blind_spots") or [])
+
+
+def _blocking(f: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """Open items that hold the finding where it is: those at a step not
+    done yet. An item at a step already done (a hand-score or a decision
+    fact after the verdict) waits on you, but Ascender can still go on."""
+    return [w for s in f["steps"] if s["state"] in ("now", "todo", "maybe")
+            for w in s["waits"]]
+
+
+def _stop(entry: dict[str, Any], stop: str, why: str, items: Sequence[str] = ()
+          ) -> dict[str, Any]:
+    entry.update(may_go_on=False, stop=stop, why=why, items=list(items))
+    return entry
+
+
+def _sync_held(f: Mapping[str, Any]) -> bool:
+    """The map shows a test running whose records can't be copied (its sync
+    is stuck) as stuck; it still runs a test."""
+    return f.get("state") == "stuck" and (f.get("hold") or {}).get("step") == "sync"
+
+
+def _hold(entry: dict[str, Any], hold: Mapping[str, Any], *, step: Optional[str] = None
+          ) -> dict[str, Any]:
+    """Stop as stuck or waiting-data (ascender.cases.holds): the step stays
+    named (what would come next), and `hold` says what lets it go on."""
+    entry["hold"] = dict(hold, step=hold.get("step") or step)
+    return _stop(entry, str(hold["kind"]), str(hold["why"]))
+
+
+def _step_for(f: Mapping[str, Any], case: Mapping[str, Any], *, rule_covers: Callable[[str], bool]
+              ) -> tuple[Optional[str], Optional[str], str]:
+    """(step, stop, why) from the finding's stage and record. A step is
+    what to do now; a stop is where it stops when there is none."""
+    stage = case.get("stage")
+    rung = guide._rung(case)
+    if store.held_round(case):
+        return "finish-reopen", None, ("it was reopened and still holds its old round (an "
+                                       "approved plan, an answer or a verdict), so the plan "
+                                       "step would refuse it; set the old round aside first")
+    if stage == "open":
+        return "open", None, "the code is not checked out yet"
+    if stage == "plan":
+        return "plan", None, "the finding has no test plan yet"
+    if stage == "plan-review":
+        if rule_covers(standing_rule.PLAN):
+            return "plan", None, ("the plan was drafted before the standing rule was on; "
+                                  "recording it again lets the rule approve it")
+        return None, "unclear", "it is at plan review and no item asks for the plan's go"
+    if stage == "run":
+        if case.get("waiting") == store.WAITING[0]:
+            return None, "question", "it waits for your test cluster (rung 3)"
+        if rung == 1:
+            return "study", None, "rung 1: the study needs no simulator"
+        if rung == 3:
+            r3 = case.get("rung3") or {}
+            if r3.get("imported") or (r3.get("ended") or {}).get("as"):
+                return "draft", None, "the test cluster's part is over"
+            return "rung3", None, "rung 3: the hand-off to your test cluster is not written"
+        if rung == 2:
+            launches = [l for l in case.get("launches") or [] if isinstance(l, Mapping)]
+            started = {l.get("prep_id") for l in launches}
+            waiting = [a for a in case.get("approvals") or [] if isinstance(a, Mapping)
+                       and a.get("kind") == "launch" and a.get("prep_id") not in started]
+            # A run approved under the standing rule starts only while the rule
+            # still covers launches (stages.launch refuses it otherwise, and
+            # says to prepare it again and ask for the owner's go).
+            can_start = [a for a in waiting if a.get("source") != standing_rule.SOURCE
+                         or rule_covers(standing_rule.LAUNCH)]
+            if can_start:
+                return "start", None, "a run is approved and not started yet"
+            if any(l.get("state") in RUN_FINISHED for l in launches):
+                return "collect", None, "its simulator run ended"
+            if waiting:
+                return "launch", None, ("its run was approved under the standing rule, which "
+                                        "no longer covers it: prepare it again, and its go "
+                                        "asks you")
+            return "launch", None, "rung 2: the simulator run is not prepared yet"
+        return None, "unclear", "it is at the test run and its plan names no rung"
+    if stage == "draft-answer":
+        return "draft", None, "the draft answer is not final yet"
+    if stage == "verdict":
+        v = case.get("verdict") or {}
+        if not v:
+            return "verdict", None, "the answer is final and has no verdict yet"
+        if v.get("level") in guide.CLOSE_AFTER_VERDICT:
+            return None, "end", "the verdict ends it"
+        return "action", None, "the verdict calls for a work item, not drafted yet"
+    return None, "end", "the path ended"
+
+
+def _nobody_can_tell(case: Mapping[str, Any]) -> list[str]:
+    """The keys of values asked at the verdict (the answer could not tell;
+    ASK_CMD) that you answered "nobody can tell". Then only a session with
+    you goes on: the verdict refuses "can't tell" unattended, and whether to
+    try again is your choice (design, "Your input"). A value asked earlier
+    (say the commit, when the code was checked out) does not count here."""
+    out = []
+    for b in case.get("blind_spots") or []:
+        if isinstance(b, Mapping) and b.get("stage") == "verdict" \
+                and (b.get("answered") or {}).get("choice") == "unknown":
+            out.append(str(b.get("key")))
+    return out
+
+
+#: What the agent does when the owner sent the plan back ({said}: their
+#: note, in quotes, or that they gave none; {from_}: " from that note", or "").
+REDRAFT_WORK = ("The owner sent the plan back{said}. Redraft plan.md{from_} (the "
+                "investigation skill, steps 0 to 2), ending with its `## Case ledger` block.")
+
+
+def _sent_back(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The owner's newest send-back of the plan, while it waits on a
+    redraft: at stage Plan, a `plan-reworked` event from a person (chat, the
+    inbox or the page) newer than the newest `plan-drafted` event. Then
+    {"note": the note or None, "event_id"}; else None (findings guide
+    design, owner 2026-11-25: "Change the plan takes a note; Ascender
+    redrafts the plan on the next run"). Reads the finding's events only."""
+    if case.get("stage") != "plan":
+        return None
+    try:
+        evs = store.LocalWorkQueue(ws).events(case["case_id"])
+    except (OSError, ValueError, KeyError):
+        return None
+    last: Optional[Mapping[str, Any]] = None
+    for ev in evs:
+        if ev.get("kind") == "plan-drafted":
+            last = None
+        elif ev.get("kind") == "plan-reworked" and ev.get("source") in ledger.HUMAN_SOURCES:
+            last = ev
+    if last is None:
+        return None
+    note = (last.get("detail") or {}).get("note")
+    note = " ".join(str(note).split()) if note is not None else ""
+    return {"note": note or None, "event_id": last.get("event_id")}
+
+
+def _redraft_work(note: Optional[str]) -> str:
+    """The plan step's agent work after a send-back. The note is the
+    owner's words, as text only: it never goes into a command."""
+    if note:
+        return REDRAFT_WORK.format(said=f': "{note}"', from_=" from that note")
+    return REDRAFT_WORK.format(said=" (with no note)", from_="")
+
+
+def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
+           busy: Sequence[str], requested: Sequence[Mapping[str, Any]],
+           environ: Optional[Mapping[str, str]], unattended_: bool,
+           rule_covers: Callable[[str], bool]) -> dict[str, Any]:
+    cid = f["case_id"]
+    wait: Optional[dict[str, Any]] = None    # waiting for data, once the step is known
+    e: dict[str, Any] = {
+        "case_id": cid, "title": f["title"], "stage": f["stage"], "state": f["state"],
+        "state_text": f["state_text"], "requested": list(requested), "step": None,
+        "map_step": None, "label": None, "agent_work": None, "command": None,
+        "facts": FACTS.format(id=cid), "notes": NOTES.format(id=cid), "may_go_on": False,
+        "stop": None, "why": "", "items": [], "owner_note": None, "hold": None}
+    sent_back = _sent_back(ws, case)
+    if sent_back is not None:
+        e["owner_note"] = sent_back["note"]
+    st = f["state"]
+    if st == "running" or _sync_held(f):
+        held = holds.stuck(ws, case, "sync")
+        if held is not None:
+            return _hold(e, held)
+        return _stop(e, "running", f["state_text"])
+    answered = [w for w in f.get("answered") or []]
+    if answered:
+        if unattended_ and all(w["kind"] in NEEDS_SOMEONE for w in answered):
+            return _stop(e, "session", "your answer is in, and it needs someone present "
+                         "(rung 3, or filing on GitHub): a session with you acts on it",
+                         [w["item_id"] for w in answered])
+        step, why = "apply", "your answer is in; Ascender acts on it first"
+    else:
+        rec = case.get("stale") or {}
+        if st == "paused" and case.get("waiting") == store.PAUSED_STALE and rec \
+                and not rec.get("choice") and not rec.get("recommendation"):
+            step, why = "stale", ("a change paused it, and Ascender has not looked at the "
+                                  "change yet")
+        else:
+            if st in ("test-cluster", "paused"):
+                return _stop(e, "question", f["state_text"],
+                             [w["item_id"] for w in _blocking(f)])
+            parked = None
+            if case.get("waiting") == store.PARKED:
+                from ascender.cases import versions
+                parked = versions.park_check(ws, case)
+                if parked["held"]:
+                    return _stop(e, "parked", parked["why"])
+            block = _blocking(f)
+            goes = [w for w in block if w["need"] == "go"]
+            # A plan or draft carded before the rule was on: recording it again
+            # lets the rule approve it (stages: record_plan, draft_ready), unless
+            # the owner already answered it (then it is "answered", above).
+            again = {"plan-approval": ("plan", standing_rule.PLAN),
+                     "draft-approval": ("draft", standing_rule.DRAFT)}
+            if goes and len({w["kind"] for w in block}) == 1 and goes[0]["kind"] in again \
+                    and len(goes) == len(block) and rule_covers(again[goes[0]["kind"]][1]):
+                step = again[goes[0]["kind"]][0]
+                why = "its go card was written before the standing rule was on"
+            elif goes:
+                return _stop(e, "go", "a go waits on you: " + "; ".join(
+                    dict.fromkeys(w["what"] for w in goes)), [w["item_id"] for w in goes])
+            elif block:
+                return _stop(e, "question", "your input waits: " + "; ".join(
+                    dict.fromkeys(w["what"] for w in block)), [w["item_id"] for w in block])
+            else:
+                step, stop, why = _step_for(f, case, rule_covers=rule_covers)
+                if step is None:
+                    return _stop(e, stop or "unclear", why)
+                wait = holds.waiting(ws, case)
+                if parked is not None and step == "open":
+                    why = parked["why"]
+                nobody = _nobody_can_tell(case) if step == "verdict" else []
+                if nobody and unattended_:
+                    return _stop(e, "session", (
+                        "you said nobody can tell " + ", ".join(nobody) + "; a \"can't tell\" "
+                        "verdict, or trying again, needs a session with you here"))
+    work = AGENT_WORK.get(step)
+    e.update(step=step, map_step=MAP_STEP[step], label=standing_rule.SESSION_TEXT[step],
+             agent_work=work.replace("{id}", cid) if work else None,
+             command=COMMANDS[step].format(id=cid))
+    if step == "plan" and case.get("stage") == "plan-review":
+        e["agent_work"] = None
+    elif step == "plan" and sent_back is not None:
+        e["agent_work"] = _redraft_work(sent_back["note"])
+    if wait is not None:
+        return _hold(e, wait, step=step)
+    held = holds.stuck(ws, case, step)
+    if held is not None:
+        return _hold(e, held)
+    ok, may_why = standing_rule.session_may(ws, step, environ)
+    if not ok:
+        return _stop(e, "session", f"{why}; {may_why}")
+    if step in ("launch", "start") and busy:
+        return _stop(e, "busy", "a simulator run is already going (finding "
+                     + ", ".join(busy) + "); one at a time, so this waits for the next run")
+    e.update(may_go_on=True, stop=None, why=f"{why}; {may_why}")
+    return e
+
+
+def next_steps(workspace: Path, *, case_id: Optional[str] = None,
+               environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """The list (the shape above), read fresh. Writes nothing. With
+    `case_id`, that one finding only (MoveOnError when there is none)."""
+    ws = Path(workspace)
+    try:
+        doc = guide.build_map(ws, case_id=case_id)
+    except guide.GuideError as exc:
+        raise MoveOnError(str(exc)) from None
+    unattended_ = unattended.is_set(environ)
+    try:
+        rs = standing_rule.state(ws)
+        rule = {"on": rs["on"], "why": rs["why"], "steps": list(rs["steps"])}
+    except standing_rule.RuleError as exc:
+        rule = {"on": False, "why": f"the standing rule can't be read ({exc})", "steps": []}
+
+    def rule_covers(step: str) -> bool:
+        return standing_rule.covers(ws, step).ok
+
+    reqs = guide_requests.read_requests(ws)
+    requested = guide_requests.requested_steps(ws, reqs)
+    q = store.LocalWorkQueue(ws)
+    # Busy across the whole workspace, also with --case.
+    whole = doc if case_id is None else guide.build_map(ws)
+    busy = [f["case_id"] for f in whole["findings"] if f["state"] == "running"
+            or _sync_held(f)]
+    entries = [_entry(ws, f, q.get(f["case_id"]), busy=busy,
+                      requested=requested.get(f["case_id"], []), environ=environ,
+                      unattended_=unattended_, rule_covers=rule_covers)
+               for f in doc["findings"]]
+    first_ask = {}
+    for e in entries:
+        if e["requested"]:
+            first_ask[e["case_id"]] = min(r["asked_at"] for r in e["requested"])
+    entries.sort(key=lambda e: (0, first_ask[e["case_id"]]) if e["case_id"] in first_ask
+                 else (1, ""))
+    first = [{"command": COMMANDS["pickup"], "why": "put the cluster changes the daily check "
+                                                    "found into cluster.yaml (under the "
+                                                    "standing rule; the rest wait on you)"},
+             {"command": COMMANDS["apply"], "why": "act on the answers you wrote"},
+             {"command": COMMANDS["start"], "why": "start a run you already approved, when "
+                                                   "the simulator is free"}]
+    stuck_sync = {e["case_id"] for e in entries if e["stop"] == "stuck"
+                  and (e.get("hold") or {}).get("step") == "sync"}
+    first += [{"command": COMMANDS["sync"].format(id=c),
+               "why": "copy its run's records, to see whether the test ended"} for c in busy
+              if c not in stuck_sync]
+    first += [{"command": RECHECK_COMMITS.format(id=e["case_id"]),
+               "why": "look again for the commit it asked you for: a new snapshot may name it"}
+              for e in entries if _asks_commit(q.get(e["case_id"]))]
+    flags = (((whole.get("top") or {}).get("latest_flags") or {}).get("pending_now"))
+    if flags is None:
+        from ascender.cases import group
+        try:
+            flags = len(group.read_pending(ws))
+        except (OSError, ValueError, TypeError, AttributeError):
+            flags = 0
+    return {"schema": SCHEMA, "unattended": unattended_, "rule": rule, "first": first,
+            "simulator_busy": busy, "flags_waiting": int(flags or 0),
+            "requests": reqs["open"],
+            "request_problems": [f"{b['file']}: {b['why']}" for b in reqs["bad"]]
+            + list(reqs["problems"]),
+            "findings": entries, "done": len(doc["done"]),
+            "last": [guide_requests.close_command(reqs["open"]), *LAST[1:]],
+            "case": case_id, "problems": list(doc.get("problems") or [])}
+
+
+# --------------------------------------------------------------------------- #
+# Text, notes, the command (build step 3 worker: lines, write_notes)
+# --------------------------------------------------------------------------- #
+
+
+#: Where a finding stops, in plain words (lines()).
+STOP_TEXT = {
+    "go": "a go waits on you",
+    "question": "your input waits",
+    "running": "a test is running",
+    "busy": "the simulator is busy",
+    "session": "it needs a session with you here",
+    "parked": "parked until the evidence changes",
+    "stuck": "stuck: its step refused, and nothing changed since",
+    "waiting-data": "it waits for a day's data",
+    "end": "nothing is left for Ascender",
+    "unclear": "the records don't say what comes next",
+}
+
+
+def _cmd_text(command: str) -> str:
+    return f"`{command}`"
+
+
+def lines(doc: Mapping[str, Any]) -> list[str]:
+    """The list as text lines a person (or the agent) reads. Says
+    "finding", never "case", except inside commands and IDs."""
+    out: list[str] = []
+    rule = doc.get("rule") or {}
+    who = "unattended (nobody is here)" if doc.get("unattended") else "with you here"
+    why = str(rule.get("why") or "")
+    if not why.startswith("the standing rule is "):
+        why = f"the standing rule is {'on' if rule.get('on') else 'off'}" + \
+            (f" ({why})" if why else "")
+    out.append(f"Moving on: {why}; this session runs {who}.")
+    if doc.get("case"):
+        out.append(f"One finding only: {doc['case']}.")
+    out.append("First, run:")
+    for f in doc.get("first") or []:
+        out.append(f"  {_cmd_text(f['command'])}: {f['why']}")
+    n = int(doc.get("flags_waiting") or 0)
+    if n:
+        out.append(f"{n} flag{'s wait' if n != 1 else ' waits'} to be grouped: group them "
+                   "first, as the grouping playbook says.")
+    reqs = doc.get("requests") or []
+    if reqs:
+        out.append(f"Asked from the page ({len(reqs)}):")
+        for r in reqs:
+            steps = ", ".join(f"{s['case_id']} {s['step']}" for s in r.get("steps") or [])
+            out.append(f"  {r.get('request_id')} ({r.get('asked_at')}): {steps}")
+    for p in doc.get("request_problems") or []:
+        out.append(f"Not a request, never acted on: {p}")
+    entries = doc.get("findings") or []
+    if not entries:
+        out.append("No finding is in progress.")
+    else:
+        out.append(f"{len(entries)} finding{'s' if len(entries) != 1 else ''} in progress:")
+    for e in entries:
+        out.append(f"- {e['case_id']}: {e.get('title') or ''}".rstrip())
+        if e.get("requested"):
+            asked = ", ".join(dict.fromkeys(r["step"] for r in e["requested"]))
+            out.append(f"  Asked from the page: {asked}.")
+        if e.get("owner_note"):
+            out.append(f"  The owner's note on the plan: \"{e['owner_note']}\"")
+        if e.get("may_go_on"):
+            out.append(f"  Next: {e.get('label')}.")
+            out.append(f"  Facts first: {_cmd_text(e['facts'])}")
+            if e.get("agent_work"):
+                out.append(f"  Do: {e['agent_work']}")
+            if e.get("command"):
+                out.append(f"  Then run: {_cmd_text(e['command'])}")
+            out.append(f"  Why: {e.get('why')}")
+        else:
+            stop = e.get("stop") or "unclear"
+            said, why = STOP_TEXT.get(stop, stop), str(e.get("why") or "")
+            if why.startswith(said):
+                out.append(f"  Stops: {why}.")
+            else:
+                out.append(f"  Stops: {said}.")
+                out.append(f"  Why: {why}")
+            if stop == "unclear":
+                out.append(f"  See {_cmd_text('ascender case show ' + e['case_id'])}.")
+            if (e.get("hold") or {}).get("clears"):
+                out.append(f"  Goes on: {e['hold']['clears']}")
+            if e.get("items"):
+                out.append("  Waits: item " + ", item ".join(e["items"]) + ".")
+    if entries:
+        out.append(f"After each step, list again; then write Ascender's notes on each finding "
+                   f"that moved: {_cmd_text(NOTES.format(id='ID'))} (the text on stdin).")
+    done = int(doc.get("done") or 0)
+    if done:
+        out.append(f"{done} finding{'s are' if done != 1 else ' is'} done (not listed here; "
+                   f"{_cmd_text('ascender map')} shows them).")
+    out.append("Last, run:")
+    for c in doc.get("last") or []:
+        out.append(f"  {_cmd_text(c)}")
+    for p in doc.get("problems") or []:
+        out.append(f"Problem: {p}")
+    return out
+
+
+def _refuse_link(p: Path, what: str, *, want_dir: bool) -> bool:
+    """False when `p` is not there; MoveOnError when it is a link or not
+    the kind of thing it should be (lstat: a link is never followed)."""
+    import stat
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise MoveOnError(f"{what} can't be read ({exc})") from None
+    ok = stat.S_ISDIR(st.st_mode) if want_dir else stat.S_ISREG(st.st_mode)
+    if not ok:
+        kind = "a folder" if want_dir else "a regular file"
+        raise MoveOnError(f"{what} is not {kind} (a link?); nothing was written")
+    return True
+
+
+def write_notes(workspace: Path, case_id: str, text: str, *, by: str) -> Path:
+    """Write Ascender's notes on one finding to cases/<id>/guide-notes.md
+    (design, "Ascender's notes": the cost, how sure we are, what is still
+    unknown; rewritten when the finding moves on). The finding must exist.
+    Refuses a link or a non-regular file there; cuts nothing silently (over
+    guide.MAX_NOTES_BYTES is refused); writes temp then rename. Writes no
+    state: the map never reads one from the notes."""
+    from detectors.core import files
+    ws = Path(workspace)
+    cid = str(case_id or "")
+    if not guide._SAFE_NAME.match(cid):
+        raise MoveOnError(f"{cid!r} is not a finding ID")
+    if not str(by or "").strip():
+        raise MoveOnError("say who wrote the notes (--by)")
+    body = str(text or "")
+    if not body.strip():
+        raise MoveOnError("the notes are empty; nothing was written")
+    size = len(body.encode("utf-8"))
+    if size > guide.MAX_NOTES_BYTES:
+        raise MoveOnError(f"the notes are {size} bytes, over {guide.MAX_NOTES_BYTES}; nothing "
+                          "was written (they are never cut)")
+    cases = ws / store.CASES
+    d = store.case_dir(ws, cid)
+    if not _refuse_link(cases, f"{store.CASES}/", want_dir=True) \
+            or not _refuse_link(d, f"{store.CASES}/{cid}", want_dir=True) \
+            or not _refuse_link(d / store.CASE_FILE, f"{store.CASES}/{cid}/{store.CASE_FILE}",
+                                want_dir=False):
+        raise MoveOnError(f"no finding {cid}")
+    p = d / guide.NOTES_FILE
+    _refuse_link(p, f"{store.CASES}/{cid}/{guide.NOTES_FILE}", want_dir=False)
+    if not body.endswith("\n"):
+        body += "\n"
+    files.atomic_write_text(p, body)
+    return p
+
+
+def _cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
+    from ascender.recorder import cli as rcli
+    if not rcli.resolve_workspace(args):
+        return 2
+    ws = Path(os.path.expanduser(args.workspace))
+    try:
+        doc = next_steps(ws, case_id=args.case)
+    except MoveOnError as exc:
+        out(f"STOPPED: {exc}")
+        return 1
+    if args.json:
+        out(json.dumps(doc, indent=1, sort_keys=True))
+    else:
+        for line in lines(doc):
+            out(line)
+    return 0
+
+
+def write_other_notes(workspace: Path, text: str, *, by: str) -> Path:
+    """Write Ascender's notes on the items that wait on the owner and belong
+    to no finding, to guide/other-notes.md: an `In plain words (ITEM ID):`
+    line, and maybe an `Ascender's best guess (ITEM ID):` line, per item.
+    The same checks as write_notes; the file is written whole each time."""
+    from detectors.core import files
+    ws = Path(workspace)
+    if not str(by or "").strip():
+        raise MoveOnError("say who wrote the notes (--by)")
+    body = str(text or "")
+    if not body.strip():
+        raise MoveOnError("the notes are empty; nothing was written")
+    size = len(body.encode("utf-8"))
+    if size > guide.MAX_NOTES_BYTES:
+        raise MoveOnError(f"the notes are {size} bytes, over {guide.MAX_NOTES_BYTES}; nothing "
+                          "was written (they are never cut)")
+    p = ws / guide.OTHER_NOTES_FILE
+    _refuse_link(p.parent, f"{p.parent.name}/", want_dir=True)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _refuse_link(p, guide.OTHER_NOTES_FILE, want_dir=False)
+    if not body.endswith("\n"):
+        body += "\n"
+    files.atomic_write_text(p, body)
+    return p
+
+
+def _notes_cmd(args: argparse.Namespace, out: Callable[[str], None] = print,
+               stdin: Optional[Any] = None) -> int:
+    """`ascender move-on notes ID`: the notes come on stdin. Allowed
+    unattended: notes hold no state and approve nothing."""
+    import sys
+    from ascender.recorder import cli as rcli
+    if not rcli.resolve_workspace(args):
+        return 2
+    ws = Path(os.path.expanduser(args.workspace))
+    src = stdin if stdin is not None else sys.stdin
+    data = src.read(guide.MAX_NOTES_BYTES + 1)     # more is refused, never cut
+    if bool(args.other) == bool(args.case_id):
+        out("STOPPED: give a finding ID, or --other for the items on no finding (not both)")
+        return 1
+    try:
+        p = (write_other_notes(ws, data, by=args.by) if args.other
+             else write_notes(ws, args.case_id, data, by=args.by))
+    except MoveOnError as exc:
+        out(f"STOPPED: {exc}")
+        return 1
+    out(f"notes: {p.relative_to(ws).as_posix()}")
+    return 0
+
+
+def add_parser(top: "argparse._SubParsersAction") -> None:
+    p = top.add_parser("move-on", help="the scheduled run's moving-on step: each finding's "
+                                       "next step, and whether it may go on (reads only)")
+    p.add_argument("--workspace", default=None)
+    p.add_argument("--case", default=None, metavar="ID", help="one finding")
+    p.add_argument("--json", action="store_true", help="the same as data")
+    p.set_defaults(func=_cmd)
+    sub = p.add_subparsers(dest="move_command")
+    n = sub.add_parser("notes", help="Ascender's notes on one finding, from stdin, to "
+                                     "cases/<id>/guide-notes.md (--other: on the items "
+                                     "that belong to no finding, to guide/other-notes.md)")
+    n.add_argument("case_id", metavar="ID", nargs="?", default=None)
+    n.add_argument("--other", action="store_true",
+                   help="the notes are on the items that wait on you and belong to no finding")
+    # SUPPRESS: `move-on --workspace W notes ID` keeps the W given before.
+    n.add_argument("--workspace", default=argparse.SUPPRESS)
+    n.add_argument("--by", default="ascender move-on", help="who wrote them")
+    n.set_defaults(func=_notes_cmd)
+    guide_requests.add_requests_parser(sub)
+    from ascender import notify
+    notify.add_parser(sub)

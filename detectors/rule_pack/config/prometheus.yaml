@@ -1,0 +1,56 @@
+# Prometheus connection settings for the llm-d rule pack.
+#
+# PROM_URL (env) overrides `url` below; --prom-url overrides both.
+#
+# This file is committed. It contains NO secrets. The bearer token is supplied
+# at invocation time via --token-file, PROM_TOKEN_FILE, or PROM_TOKEN, in that
+# order of precedence. It is never written here, never logged, and never echoed
+# back in output or error text.
+#
+# The token must be a Prometheus-scoped READ credential. Do not hand this
+# package a kubeconfig credential that carries write verbs: there is no code
+# path that would use them, but a read-only credential is the only one that
+# makes the guarantee checkable from outside.
+
+url: ""   # empty on purpose: set PROM_URL. Fill this in only to pin a URL for this checkout.
+
+# The only URL paths this package may ever contact. The script refuses to run
+# if `url` carries a path outside this list, and refuses to send a request to
+# any other path at runtime. Admin, write, and delete endpoints are absent on
+# purpose and adding one here will be rejected: the built-in allowlist in
+# run_rules.py is the ceiling, this list can only narrow it.
+allowed_paths:
+  - "/api/v1/query"
+  - "/api/v1/query_range"
+  - "/api/v1/status/buildinfo"
+
+timeout_s: 30
+retries: 2
+
+# Retry backoff in seconds, one entry per retry. Retries apply ONLY to
+# connection errors, timeouts, and HTTP 429/502/503/504. An HTTP 400 is never
+# retried: a bad query is a rule bug, and retrying it hides the bug.
+retry_backoff_s: [2, 6]
+
+# Parallel in-flight queries. 4 is deliberate: the sanity family runs first as
+# a complete wave, so a cheap pack of 39 rules finishes well inside the 300s
+# run budget without putting a burst on a shared Prometheus.
+max_concurrency: 4
+
+verify_tls: true
+ca_bundle: "/etc/ssl/certs/ca-bundle.crt"
+
+default_lookback: "1d"
+
+# Safety switches. Both are asserted at startup and both are one-way.
+#
+#   read_only: the script exits 4 if this is missing or not exactly true. It is
+#   a declaration, not a feature flag — there is no write client in the package
+#   to disable. Its value is that a reviewer can confirm the intent in one line
+#   of committed config.
+#
+#   allow_subprocess: the script exits 4 if this is true. The script never
+#   shells out; there is no kubectl, no oc, no subprocess import. Setting this
+#   true would claim a capability that does not exist, so it is refused.
+read_only: true
+allow_subprocess: false

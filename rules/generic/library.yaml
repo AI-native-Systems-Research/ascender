@@ -1,0 +1,838 @@
+# rules/generic/library.yaml: the generic rule library (plan Phase 8).
+#
+# One entry per rule in detectors/rule_pack/rules/. Each says:
+#   measures     what the rule measures, in plain words
+#   serves       the kind of goal it serves: reliability, latency, cost,
+#                throughput, or telemetry (can the other numbers be trusted)
+#   needs        the metrics the rule's own value questions read
+#   context      metrics read only by its cross-checks; missing ones are noted,
+#                they never turn the rule off
+#   when_absent  what onboarding does when a needed metric has no series:
+#                'off' (the rule is not run) or report (the rule exists to say
+#                the metric is missing, so it stays on)
+#   when_zero    what onboarding does when a needed metric is there but stuck
+#                at zero: normal (zero is the healthy value), report (the rule
+#                exists to say so) or blind (the number would mean nothing)
+#   zero_ok      needed metrics for which zero is always healthy, whatever
+#                when_zero says (no errors is fine; no requests is not)
+#   default      the starting fit for a new pool: threshold_source, levels and
+#                a note. Most levels are judgment calls picked by hand as a
+#                starting point, not derived from data (decision C7: the same
+#                levels serve every pool for now); `sized_for` says the fleet
+#                size a fixed level assumes. A level may instead be
+#                worked out from the pool:
+#                  {of: <fact>, times: <k>, round: ceil|floor|nearest}
+#                with <fact> one of expected_servers, expected.<role> (both
+#                from cluster.yaml) or gpu_series (GPU series counted at
+#                onboarding).
+#
+# The metrics section says where each metric name is defined in source, the
+# first release that has it, and any flag or plugin that gates it. Checked
+# against source, never docs, at the commits in `checked_against`. The
+# cluster's own versions are not known from its snapshots: versions.json holds
+# image digests only (no llm-d or vLLM version, no commit). So "since" is the
+# first tag in the source tree, not proof that a given cluster has it. Where a
+# name is not in the source on this machine, `source` says so.
+#
+# This file names no cluster. Per-pool fits live in the workspace
+# (rules/fitted.yaml), drafts in rules/drafts/.
+schema: rule-library/1
+
+checked_against:
+  llm-d-router:
+    what: the llm-d EPP (inference scheduler), Go
+    commit: e922a7ae2538328d7ad9c87a6f391b7d0fbf313e
+    describe: v1.0.0-rc.1-400-ge922a7ae
+    note: >-
+      Tags v0.11.x, v1.0.0-rc.2 and v1.0.0 sit on release branches, not on
+      HEAD's history. "since" is the earliest tag whose tree holds the name,
+      checked with git grep at each tag.
+  vllm:
+    what: vLLM, Python
+    commit: 2f1cba799e02209e9782a747f7620e55d8251e67
+    describe: v0.28.1rc0-57-g2f1cba799e
+    note: >-
+      Three names the rules use are not in this tree at any ref: see
+      vllm:admission_rejections_total, vllm:nixl_num_notifications_after_expiry_total
+      and vllm:prompt_tokens_cached_by_source_total. A cluster that reports
+      them runs a newer vLLM, or a fork.
+  dcgm-exporter:
+    what: NVIDIA DCGM exporter
+    commit: null
+    note: not on this machine; DCGM_FI_DEV_GPU_UTIL is cited from its readers only
+
+metrics:
+  # ---- llm-d EPP. Full name = subsystem "llm_d_epp" + "_" + Name, set at
+  # ---- pkg/common/observability/metrics/metrics.go:28. The Go client adds no
+  # ---- _total, so a counter's Name carries it. Histograms add _sum, _count.
+  llm_d_epp_request_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 45, literal: request_total}
+    since: v0.9.0-rc.1
+    labels: [model_name, target_model_name, fairness_id, priority, api_surface]
+    older_name: inference_objective_request_total (v0.10.0 and before)
+  llm_d_epp_request_error_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 54, literal: request_error_total}
+    since: v0.9.0-rc.1
+    labels: [model_name, target_model_name, fairness_id, priority, api_surface, error_code]
+    older_name: inference_objective_request_error_total (v0.10.0 and before)
+  llm_d_epp_request_outcome_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 81, literal: request_outcome_total}
+    since: untagged (added after v1.0.0, commit 5b3f0be6, 2026-10-31)
+    labels: [model_name, target_model_name, fairness_id, priority, api_surface, outcome, reason]
+    note: >-
+      A core EPP metric, not part of the latency predictor. The rule's guard
+      message says it "ships with" the predictor; the source does not show that.
+  llm_d_epp_average_kv_cache_utilization:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 191, literal: average_kv_cache_utilization}
+    since: v0.9.0-rc.1
+    labels: [name]
+    older_name: inference_pool_average_kv_cache_utilization (v0.10.0 and before)
+  llm_d_epp_average_queue_size:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 200, literal: average_queue_size}
+    since: v0.9.0-rc.1
+    labels: [name]
+    older_name: inference_pool_average_queue_size (v0.10.0 and before)
+  llm_d_epp_average_running_requests:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 209, literal: average_running_requests}
+    since: v0.9.0-rc.1
+    labels: [name]
+    older_name: inference_pool_average_running_requests (v0.10.0 and before)
+  llm_d_epp_std_dev_kv_cache_utilization:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 218, literal: std_dev_kv_cache_utilization}
+    since: v0.10.0-rc.1
+    labels: [name]
+  llm_d_epp_std_dev_queue_size:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 227, literal: std_dev_queue_size}
+    since: v0.10.0-rc.1
+    labels: [name]
+  llm_d_epp_std_dev_running_requests:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 236, literal: std_dev_running_requests}
+    since: v0.10.0-rc.1
+    labels: [name]
+  llm_d_epp_ready_endpoints:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 245, literal: ready_endpoints}
+    since: v0.9.0-rc.1
+    labels: [name]
+    older_name: inference_pool_ready_pods (v0.10.0 and before)
+  llm_d_epp_info:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 348, literal: info}
+    since: v0.9.0-rc.1
+    labels: [commit, build_ref]
+    older_name: inference_extension_info (v0.10.0 and before)
+    note: not asked daily (it would widen the daily reads, A6); no rule uses it
+  llm_d_epp_flow_control_pool_saturation:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 413, literal: flow_control_pool_saturation}
+    since: v0.9.0-rc.1
+    labels: [inference_pool, stage]
+    gate: only when flow control is configured
+    older_name: inference_extension_flow_control_pool_saturation (v0.10.0 and before; label inference_pool only)
+  llm_d_epp_flow_control_stale_endpoints:
+    type: gauge
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 429, literal: flow_control_stale_endpoints}
+    since: v0.10.0-rc.1
+    labels: [detector, stage]
+    gate: only when flow control is configured
+  llm_d_epp_per_endpoint_nixl_kv_expired_requests_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/metrics/llm_d_router_metrics.go, line: 669, literal: llm_d_epp_per_endpoint_nixl_kv_expired_requests_total}
+    since: v1.0.0-rc.1
+    labels: [name, model_server_endpoint]
+    gate: >-
+      a copy of vllm:nixl_num_kv_expired_reqs_total, scraped from each server
+      (Optional, pkg/epp/framework/plugins/datalayer/extractor/metrics/factories.go:118);
+      a server shows only once it reports that counter
+  llm_d_epp_disagg_decision_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/scheduling/profilehandler/disagg/metrics.go, line: 36, literal: disagg_decision_total}
+    since: v0.9.0-rc.1
+    labels: [plugin_name, plugin_type, model_name, decision_type]
+    gate: only with the disaggregation profile handler
+    older_name: llm_d_inference_scheduler_disagg_decision_total (from v0.7.0-rc.1)
+    note: the old traffic check's metric; no rule uses it now (A12)
+  llm_d_epp_prefix_cache_affinity_filter_decisions_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/scheduling/filter/prefixcacheaffinity/metrics.go, line: 65, literal: prefix_cache_affinity_filter_decisions_total}
+    since: v0.11.0-rc.1
+    labels: [plugin_name, outcome]
+    gate: only with the prefix-cache-affinity filter plugin
+  llm_d_epp_prefix_predicted_cached_tokens_sum: &prefix_hist
+    type: histogram_sum
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/requesthandling/dataproducer/prefixmetrics/metrics.go, line: 46, literal: prefix_predicted_cached_tokens}
+    since: v1.0.0-rc.1
+    labels: [plugin_name, plugin_type, endpoint_role, modality]
+    gate: only with the prefix metrics data producer plugin
+    note: up to v1.0.0-rc.1 the file was under plugins/requestcontrol/ instead of plugins/requesthandling/
+  llm_d_epp_prefix_predicted_cached_tokens_count:
+    <<: *prefix_hist
+    type: histogram_count
+  llm_d_epp_prefix_best_predicted_cached_tokens_sum: &best_pred
+    <<: *prefix_hist
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/requesthandling/dataproducer/prefixmetrics/metrics.go, line: 58, literal: prefix_best_predicted_cached_tokens}
+  llm_d_epp_prefix_best_predicted_cached_tokens_count:
+    <<: *best_pred
+    type: histogram_count
+  llm_d_epp_prefix_best_available_cached_tokens_sum: &best_avail
+    <<: *prefix_hist
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/requesthandling/dataproducer/prefixmetrics/metrics.go, line: 70, literal: prefix_best_available_cached_tokens}
+  llm_d_epp_prefix_best_available_cached_tokens_count:
+    <<: *best_avail
+    type: histogram_count
+  llm_d_epp_prefix_prompt_tokens_sum: &prompt_hist
+    <<: *prefix_hist
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/requesthandling/dataproducer/prefixmetrics/metrics.go, line: 82, literal: prefix_prompt_tokens}
+  llm_d_epp_prefix_prompt_tokens_count:
+    <<: *prompt_hist
+    type: histogram_count
+  llm_d_epp_prefix_gpu_miss_tokens_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/requesthandling/dataproducer/prefixmetrics/metrics.go, line: 112, literal: prefix_gpu_miss_tokens_total}
+    since: untagged (added after v1.0.0, commit 019df1d9, 2026-11-10)
+    labels: [plugin_name, plugin_type, endpoint_role, reason]
+    gate: only with the prefix metrics data producer plugin
+    note: reason is one of filtered, not_picked, lower_tier, peer_lower_tier, uncached
+  llm_d_epp_request_slo_violation_total:
+    type: counter
+    component: epp
+    source: {repo: llm-d-router, path: pkg/epp/framework/plugins/requesthandling/dataproducer/predictedlatency/metrics.go, line: 130, literal: request_slo_violation_total}
+    since: v0.9.0-rc.1
+    labels: [plugin_name, plugin_type, model_name, target_model_name, type]
+    gate: only with the predicted-latency data producer plugin (the latency predictor)
+    older_name: inference_objective_request_slo_violation_total (v0.10.0 and before)
+
+  # ---- vLLM. prometheus_client adds _total to a Counter's name, and _bucket,
+  # ---- _count, _sum to a Histogram's. Base labels model_name and engine,
+  # ---- vllm/v1/metrics/loggers.py:468.
+  vllm:kv_cache_usage_perc:
+    type: gauge
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 562, literal: "vllm:kv_cache_usage_perc"}
+    since: v0.9.2rc1
+    labels: [model_name, engine]
+    older_name: vllm:gpu_cache_usage_perc (deprecated in v0.9.2rc1, removed in v0.12.0)
+  vllm:estimated_flops_per_gpu_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/perf.py, line: 1568, literal: "vllm:estimated_flops_per_gpu_total"}
+    since: v0.16.1rc0
+    labels: [model_name, engine]
+    gate: >-
+      always registered, but only counts with --enable-mfu-metrics
+      (vllm/v1/core/sched/scheduler.py:356; default False at
+      vllm/config/observability.py:77). Without the flag it reads 0 for ever.
+  vllm:kv_block_lifetime_seconds_count:
+    type: histogram_count
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 1004, literal: "vllm:kv_block_lifetime_seconds"}
+    since: v0.12.0
+    labels: [model_name, engine]
+    gate: >-
+      only with --kv-cache-metrics (loggers.py:978; default False at
+      vllm/config/observability.py:60), sampled at --kv-cache-metrics-sample
+  vllm:prefix_cache_hits_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 596, literal: "vllm:prefix_cache_hits"}
+    since: v0.9.2rc1
+    labels: [model_name, engine]
+    older_name: vllm:gpu_prefix_cache_hits (removed in v0.12.0)
+  vllm:prefix_cache_queries_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 585, literal: "vllm:prefix_cache_queries"}
+    since: v0.9.2rc1
+    labels: [model_name, engine]
+    older_name: vllm:gpu_prefix_cache_queries (removed in v0.12.0)
+  vllm:prompt_tokens_by_source_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 681, literal: "vllm:prompt_tokens_by_source"}
+    since: v0.15.2rc0
+    labels: [model_name, engine, source]
+    note: source is local_compute, local_cache_hit or external_kv_transfer (vllm/v1/metrics/stats.py:392)
+  vllm:prompt_tokens_cached_by_source_total:
+    type: counter
+    component: vllm
+    source: null
+    since: not found in source
+    note: >-
+      Not in the vLLM tree on this machine at any ref (git log --all -S finds
+      nothing). Only llm-d-router docs/metrics.md:666 names it, which is docs,
+      not source. The nearest real name is vllm:prompt_tokens_cached
+      (loggers.py:696), which has no source label.
+  vllm:num_requests_waiting_by_reason:
+    type: gauge
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 514, literal: "vllm:num_requests_waiting_by_reason"}
+    since: v0.19.2rc0
+    labels: [model_name, engine, reason]
+    note: reason is capacity or deferred; together they equal vllm:num_requests_waiting (loggers.py:504)
+  vllm:num_preemptions_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 662, literal: "vllm:num_preemptions"}
+    since: v0.4.3 (as written today, v0.9.0)
+    labels: [model_name, engine]
+  vllm:nixl_num_failed_transfers_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/distributed/kv_transfer/kv_connector/v1/nixl/stats.py, line: 214, literal: "vllm:nixl_num_failed_transfers"}
+    since: v0.11.1rc5
+    labels: [model_name, engine]
+    gate: only with the NIXL KV connector
+  vllm:nixl_num_failed_notifications_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/distributed/kv_transfer/kv_connector/v1/nixl/stats.py, line: 222, literal: "vllm:nixl_num_failed_notifications"}
+    since: v0.11.1rc5
+    labels: [model_name, engine]
+    gate: only with the NIXL KV connector
+  vllm:nixl_num_kv_expired_reqs_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/distributed/kv_transfer/kv_connector/v1/nixl/stats.py, line: 231, literal: "vllm:nixl_num_kv_expired_reqs"}
+    since: v0.15.0rc0
+    labels: [model_name, engine]
+    gate: only with the NIXL KV connector; counted on the prefill side
+  vllm:nixl_num_notifications_after_expiry_total:
+    type: counter
+    component: vllm
+    source: null
+    since: not found in source
+    note: Not in the vLLM tree on this machine at any ref (git log --all -S finds nothing).
+  vllm:admission_rejections_total:
+    type: counter
+    component: vllm
+    source: null
+    since: not found in source
+    note: Not in the vLLM tree on this machine at any ref (git log --all -S finds nothing).
+  vllm:corrupted_requests_total:
+    type: counter
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 573, literal: "vllm:corrupted_requests"}
+    since: v0.11.1rc6
+    labels: [model_name, engine]
+    gate: >-
+      only registered when the environment sets VLLM_COMPUTE_NANS_IN_LOGITS=1
+      (checked at loggers.py:571; default 0 at vllm/envs.py:1795)
+  vllm:e2e_request_latency_seconds_bucket: &e2e
+    type: histogram_bucket
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 913, literal: "vllm:e2e_request_latency_seconds"}
+    since: v0.3.1
+    labels: [model_name, engine, le]
+  vllm:e2e_request_latency_seconds_count:
+    <<: *e2e
+    type: histogram_count
+    labels: [model_name, engine]
+  vllm:time_to_first_token_seconds_bucket:
+    type: histogram_bucket
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 797, literal: "vllm:time_to_first_token_seconds"}
+    since: v0.3.1
+    labels: [model_name, engine, le]
+  vllm:request_time_per_output_token_seconds_bucket:
+    type: histogram_bucket
+    component: vllm
+    source: {repo: vllm, path: vllm/v1/metrics/loggers.py, line: 860, literal: "vllm:request_time_per_output_token_seconds"}
+    since: v0.11.0rc1
+    labels: [model_name, engine, le]
+
+  # ---- NVIDIA DCGM exporter.
+  DCGM_FI_DEV_GPU_UTIL:
+    type: gauge
+    component: gpu
+    source: null
+    since: not checked (the DCGM exporter source is not on this machine)
+    note: >-
+      An NVIDIA DCGM field. The EPP reads it by this name
+      (llm-d-router pkg/epp/framework/plugins/datalayer/extractor/dcgm/extractor.go:34);
+      that is a reader, not the definition.
+
+# --------------------------------------------------------------------------- #
+# Rules
+# --------------------------------------------------------------------------- #
+rules:
+  prom-reachable:
+    measures: Prometheus answers a trivial question.
+    serves: [telemetry]
+    needs: []
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: structural
+      levels: {expect_nonzero: true}
+
+  epp-ready-endpoints:
+    measures: How many model servers the pool's EPP sees as ready.
+    serves: [telemetry, reliability]
+    needs: [llm_d_epp_ready_endpoints]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels:
+        warn_below: {of: expected_servers, times: 0.95, round: nearest}
+        crit_below: {of: expected_servers, times: 0.75, round: nearest}
+      note: >-
+        Warn below 95% and critical below 75% of the pool's expected servers.
+        The margins are judgment calls.
+
+  prefill-pod-scrape-coverage:
+    measures: How many prefill servers report KV cache use, so per-server spread rules can be trusted.
+    serves: [telemetry]
+    needs: [vllm:kv_cache_usage_perc]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels:
+        warn_below: {of: expected.prefill, times: 1}
+        crit_below: {of: expected.prefill, times: 0.8, round: ceil}
+      note: Warn when any expected prefill server is missing. Critical below 80% is a judgment call.
+
+  decode-pod-scrape-coverage:
+    measures: How many decode servers report KV cache use.
+    serves: [telemetry]
+    needs: [vllm:kv_cache_usage_perc]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels:
+        warn_below: {of: expected.decode, times: 1}
+        crit_below: {of: expected.decode, times: 0.8, round: ceil}
+      note: Warn when any expected decode server is missing. Critical below about 80% is a judgment call.
+
+  mfu-metrics-structurally-dead:
+    measures: Whether vLLM's FLOPs counter ever moves. It stays at zero unless --enable-mfu-metrics is set, so no MFU number can be trusted.
+    serves: [telemetry]
+    needs: [vllm:estimated_flops_per_gpu_total]
+    when_absent: 'off'
+    when_zero: report
+    default:
+      threshold_source: structural
+      levels: {expect_nonzero: true}
+
+  latency-predictor-absent:
+    measures: Whether the EPP's latency predictor reports SLO violations at all.
+    serves: [telemetry, latency]
+    needs: [llm_d_epp_request_slo_violation_total]
+    when_absent: report
+    when_zero: report
+    default:
+      levels: {}
+      note: No alert levels; the rule only reports.
+
+  flow-control-stale-endpoints:
+    measures: Servers the EPP's flow control marks as stale (telemetry scraping health).
+    serves: [telemetry]
+    needs: [llm_d_epp_flow_control_stale_endpoints]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: any_occurrence
+      levels: {warn_above: 0, expect_zero: true}
+
+  pool-saturation-present:
+    measures: The EPP's pool saturation figure, kept for the headroom cross-check.
+    serves: [telemetry, cost]
+    needs: [llm_d_epp_flow_control_pool_saturation]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0.6, crit_above: 0.85}
+      note: 0.60 and 0.85 were picked by hand when the three tools disagreed. Not derived from data.
+
+  precise-prefix-producer-confirmed:
+    measures: Whether the EPP's precise prefix producer runs (the GPU-miss counter needs it).
+    serves: [telemetry]
+    needs: [llm_d_epp_prefix_gpu_miss_tokens_total]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: structural
+      levels: {expect_nonzero: true}
+
+  kv-block-histograms-prefill-only:
+    measures: How many servers report KV block histograms. With sampling on prefill only, this equals the prefill count.
+    serves: [telemetry]
+    needs: [vllm:kv_block_lifetime_seconds_count]
+    when_absent: 'off'
+    when_zero: report
+    default:
+      threshold_source: measured
+      levels:
+        warn_above: {of: expected.prefill, times: 1}
+        warn_below: {of: expected.prefill, times: 1}
+      note: Both levels equal the expected prefill servers. Any change either way means the sampling flag moved.
+
+  dcgm-available:
+    measures: How many GPU utilisation series DCGM reports for the pool.
+    serves: [telemetry, cost]
+    needs: [DCGM_FI_DEV_GPU_UTIL]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels:
+        warn_below: {of: gpu_series, times: 0.7, round: nearest}
+      note: >-
+        Warn below 70% of the GPU series counted at onboarding. A judgment
+        call.
+
+  prefix-gap-a-picking-loss:
+    measures: Share of reachable prefix reuse that the picker actually captures (gap A of the cache ladder).
+    serves: [cost, latency]
+    needs: [llm_d_epp_prefix_best_predicted_cached_tokens_sum, llm_d_epp_prefix_predicted_cached_tokens_sum]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_below: 0.95, crit_below: 0.85, baseline_drift_warn_pct: 3}
+      note: Set by hand below the pool's baseline. Replace with levels from the day-to-day range once a week of baselines exists.
+
+  prefix-gap-b-filtering-loss:
+    measures: Share of locatable prefix reuse that survives the filter stage (gap B).
+    serves: [cost, latency]
+    needs: [llm_d_epp_prefix_best_available_cached_tokens_sum, llm_d_epp_prefix_best_predicted_cached_tokens_sum]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_below: 0.45, crit_below: 0.3, baseline_drift_warn_pct: 10}
+      note: Set by hand just below the pool's baseline. The gap is a judgment call.
+
+  prefix-reuse-availability:
+    measures: Share of prompt tokens that are cached somewhere in the fleet.
+    serves: [cost]
+    needs: [llm_d_epp_prefix_best_available_cached_tokens_sum, llm_d_epp_prefix_prompt_tokens_sum]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_below: 90, baseline_drift_warn_pct: 5}
+      note: Set by hand below the pool's baseline. The 90% level is a judgment call.
+
+  prefix-cohort-consistency:
+    measures: Whether the four cache-ladder histograms count the same requests (their counts should match).
+    serves: [telemetry]
+    needs: [llm_d_epp_prefix_best_available_cached_tokens_count, llm_d_epp_prefix_best_predicted_cached_tokens_count,
+            llm_d_epp_prefix_predicted_cached_tokens_count, llm_d_epp_prefix_prompt_tokens_count]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 1.02, crit_above: 1.1}
+      note: The expected value, 1.0, is structural. The tolerance is a judgment call.
+
+  gpu-miss-reason-shares:
+    measures: Why prompt tokens missed the GPU cache, as shares by reason.
+    serves: [cost]
+    needs: [llm_d_epp_prefix_gpu_miss_tokens_total]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      levels: {baseline_drift_warn_pct: 25}
+      note: Drift only; no alert levels.
+
+  gpu-miss-placement-share:
+    measures: Share of GPU cache misses caused by placement (filtered or not picked).
+    serves: [cost]
+    needs: [llm_d_epp_prefix_gpu_miss_tokens_total]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 85, baseline_drift_warn_pct: 15}
+      note: Set by hand above the pool's baseline. The 85% level is a judgment call.
+
+  local-compute-share:
+    measures: Share of prompt tokens vLLM actually computed rather than took from a cache.
+    serves: [cost, throughput]
+    needs: [vllm:prompt_tokens_by_source_total]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 5, crit_above: 15, baseline_drift_warn_pct: 50}
+      note: Set by hand above the pool's baseline. 5% and 15% are judgment calls.
+
+  cached-by-source-tier-mix:
+    measures: Which cache tier served the cached prompt tokens, as shares by source.
+    serves: [cost]
+    needs: [vllm:prompt_tokens_cached_by_source_total]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      levels: {baseline_drift_warn_pct: 20}
+      note: Drift only; no alert levels. The metric name is not in the vLLM source checked.
+
+  vllm-prefix-cache-hit-rate:
+    measures: vLLM's own prefix cache hit rate (hits over queries).
+    serves: [cost, latency]
+    needs: [vllm:prefix_cache_hits_total, vllm:prefix_cache_queries_total]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_below: 0.7, crit_below: 0.5, baseline_drift_warn_pct: 5}
+      note: Set by hand well below the pool's baseline. 0.70 and 0.50 are judgment calls.
+
+  affinity-load-override-share:
+    measures: Share of prefix-affinity decisions where load overrode affinity.
+    serves: [cost, latency]
+    needs: [llm_d_epp_prefix_cache_affinity_filter_decisions_total]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 5, baseline_drift_warn_pct: 100}
+      note: Set by hand above the pool's baseline. The 5% level is a judgment call.
+
+  prefill-kv-imbalance:
+    measures: Spread of KV cache use across prefill servers (highest over lowest, day average).
+    serves: [cost]
+    needs: [vllm:kv_cache_usage_perc]
+    context: [llm_d_epp_flow_control_pool_saturation, vllm:num_preemptions_total, vllm:num_requests_waiting_by_reason]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 20, crit_above: 100, saturation_threshold: 0.6, baseline_drift_warn_pct: 30}
+      note: >-
+        20x and 100x came from an example in the first design sketch and were
+        sized for an instant reading. On day averages they will almost never
+        fire. Needs new levels.
+
+  prefill-kv-imbalance-absolute:
+    measures: Gap in KV cache use between the busiest and idlest prefill server (day average).
+    serves: [cost]
+    needs: [vllm:kv_cache_usage_perc]
+    context: [llm_d_epp_flow_control_pool_saturation]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0.2}
+      note: Set against an instant reading. On day averages it will almost never fire. Needs a new level.
+
+  decode-kv-imbalance:
+    measures: Spread of KV cache use across decode servers (highest over lowest, day average).
+    serves: [cost]
+    needs: [vllm:kv_cache_usage_perc]
+    context: [llm_d_epp_flow_control_pool_saturation]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 10, crit_above: 30, baseline_drift_warn_pct: 40}
+      note: Set against an instant reading. On day averages they will almost never fire. Needs new levels.
+
+  kv-utilization-cv:
+    measures: How unevenly KV cache use is spread across servers, as the EPP reports it (std dev over mean).
+    serves: [cost]
+    needs: [llm_d_epp_average_kv_cache_utilization, llm_d_epp_std_dev_kv_cache_utilization]
+    context: [llm_d_epp_flow_control_pool_saturation, vllm:num_requests_waiting_by_reason]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0.5, crit_above: 0.9, baseline_drift_warn_pct: 20}
+      note: Set by hand. On the pool it was set for, the normal day is already above warn.
+
+  queue-size-cv:
+    measures: How unevenly queues are spread across servers (std dev over mean).
+    serves: [latency, cost]
+    needs: [llm_d_epp_average_queue_size, llm_d_epp_std_dev_queue_size]
+    context: [llm_d_epp_flow_control_pool_saturation, vllm:num_requests_waiting_by_reason]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 4.0, baseline_drift_warn_pct: 40}
+      note: Set by hand above the pool's baseline. The 4.0 level is a judgment call.
+
+  running-requests-cv:
+    measures: How unevenly running requests are spread across servers (std dev over mean).
+    serves: [cost, throughput]
+    needs: [llm_d_epp_average_running_requests, llm_d_epp_std_dev_running_requests]
+    context: [llm_d_epp_flow_control_pool_saturation]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 1.5, baseline_drift_warn_pct: 40}
+      note: Set by hand with no baseline to compare against.
+
+  gpu-util-spread-dcgm:
+    measures: Gap in GPU utilisation between the busiest and idlest GPU of the pool.
+    serves: [cost]
+    needs: [DCGM_FI_DEV_GPU_UTIL]
+    context: [llm_d_epp_flow_control_pool_saturation]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 80}
+      note: Set by hand with no baseline. The 80-point level is a judgment call.
+
+  nixl-kv-expired-reqs:
+    measures: KV transfers that expired before the decode side read them (NIXL), per day.
+    serves: [cost, reliability]
+    needs: [vllm:nixl_num_kv_expired_reqs_total]
+    context: [llm_d_epp_per_endpoint_nixl_kv_expired_requests_total, vllm:nixl_num_failed_transfers_total,
+              vllm:nixl_num_notifications_after_expiry_total]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0, crit_above: 500, baseline_drift_warn_pct: 50}
+      note: Any expiry is reported. Critical above 500 a day was picked by hand for a pool of about 40 servers.
+      sized_for: {expected_servers: 40}
+
+  nixl-notifications-after-expiry:
+    measures: NIXL notifications that arrived after their transfer had expired, per day.
+    serves: [cost, reliability]
+    needs: [vllm:nixl_num_notifications_after_expiry_total]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0, crit_above: 5000, baseline_drift_warn_pct: 50}
+      note: Any event is reported. Critical above 5000 a day is a judgment call for a pool of about 40 servers. The metric name is not in the vLLM source checked.
+      sized_for: {expected_servers: 40}
+
+  nixl-failed-transfers:
+    measures: Failed NIXL transfers and notifications, per day.
+    serves: [reliability]
+    needs: [vllm:nixl_num_failed_notifications_total, vllm:nixl_num_failed_transfers_total]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0, crit_above: 10, expect_zero: true}
+      note: Any failure is reported. Critical above 10 is a judgment call.
+      sized_for: {expected_servers: 40}
+
+  request-outcome-waste:
+    measures: Share of requests evicted or cancelled, which a plain error rate counts as success.
+    serves: [reliability, cost]
+    needs: [llm_d_epp_request_outcome_total]
+    when_absent: report
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 1.0, crit_above: 5.0}
+      note: 1% and 5% are judgment calls. When the metric is missing the rule says so (it never reads 0%).
+
+  request-error-rate-fallback:
+    measures: Share of EPP requests that failed.
+    serves: [reliability]
+    needs: [llm_d_epp_request_error_total, llm_d_epp_request_total]
+    when_absent: 'off'
+    when_zero: blind
+    zero_ok: [llm_d_epp_request_error_total]
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0.005, crit_above: 0.02}
+      note: 0.5% and 2% are common error-budget defaults, not a service's agreed targets. The owner should set them from objective.yaml.
+
+  e2e-latency-under-10s-fraction:
+    measures: Share of requests that finish within 10 seconds, end to end, on the vLLM side.
+    serves: [latency]
+    needs: [vllm:e2e_request_latency_seconds_bucket, vllm:e2e_request_latency_seconds_count]
+    context: [vllm:request_time_per_output_token_seconds_bucket, vllm:time_to_first_token_seconds_bucket]
+    when_absent: 'off'
+    when_zero: blind
+    default:
+      threshold_source: hand_picked
+      levels: {warn_below: 0.99, crit_below: 0.95, baseline_drift_warn_pct: 2}
+      note: 99% and 95% are common latency-target defaults, not a service's agreed targets. The owner should set them from objective.yaml.
+
+  preemptions:
+    measures: Requests vLLM preempted (work recomputed after eviction), per day.
+    serves: [cost, latency]
+    needs: [vllm:num_preemptions_total]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0, crit_above: 100, expect_zero: true}
+      note: Any preemption is reported. Critical above 100 a day was picked by hand for a pool of about 40 servers.
+      sized_for: {expected_servers: 40}
+
+  capacity-vs-deferred-waiting:
+    measures: Of the requests waiting at one moment, the share waiting for capacity rather than held back by policy.
+    serves: [latency, cost]
+    needs: [vllm:num_requests_waiting_by_reason]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 5, crit_above: 25}
+      note: 5% and 25% are judgment calls.
+
+  capacity-waiting-share-of-day:
+    measures: Share of the day's minutes with any request waiting for capacity.
+    serves: [latency, cost]
+    needs: [vllm:num_requests_waiting_by_reason]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0.01}
+      note: 1% of the day (about 15 minutes) is the "sustained" line every tool uses for capacity waiting. A judgment call.
+
+  admission-rejections:
+    measures: Requests vLLM refused to admit, per day.
+    serves: [reliability]
+    needs: [vllm:admission_rejections_total]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: any_occurrence
+      levels: {warn_above: 0, expect_zero: true}
+      note: The metric name is not in the vLLM source checked.
+
+  corrupted-requests:
+    measures: Requests vLLM marked corrupted (NaNs in logits), per day.
+    serves: [reliability]
+    needs: [vllm:corrupted_requests_total]
+    when_absent: 'off'
+    when_zero: normal
+    default:
+      threshold_source: hand_picked
+      levels: {warn_above: 0, crit_above: 10, expect_zero: true}
+      note: Any corrupted request is reported. Critical above 10 is a judgment call.
+      sized_for: {expected_servers: 40}
