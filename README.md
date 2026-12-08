@@ -49,6 +49,55 @@ your files.
 The full guide is [docs/getting-started.md](docs/getting-started.md):
 setup, scheduling the daily run, and what you do day to day.
 
+## After bootstrap: from setup to findings
+
+**1. Setup may take two sittings.** Some steps need a finished day of
+data (a whole UTC day, up to the end of yesterday). On a new cluster,
+bootstrap does the goals and other steps it can, then stops and says
+what waits and until when. Start it again after that time. It picks up
+where it left off. It is done when it says phases A to E are done.
+
+**2. Run the first daily run by hand.** Bootstrap does not run it for
+you. Type `/ascender-tick` in Claude Code or `$ascender-tick` in Codex,
+or ask your agent to "follow `~/git/ascender/skills/ascender-tick/SKILL.md`".
+It saves the newest day, runs the checks, turns what they see into
+flags, groups the flags into findings, and moves each finding as far as
+it can. It ends by saying what waits on you.
+
+**3. Schedule it daily.** See section 3 of
+[docs/getting-started.md](docs/getting-started.md). After that, each day's
+run does step 2 for you.
+
+**4. What to expect at first.** The first runs may find little, or
+nothing. That is normal. "No decision waits on you" means nothing needs
+you today. Your pools start with no baselines (what a typical day looks
+like). After about a week of data, Ascender can draft real ones for you
+to approve.
+
+**5. Look at your findings.** There are three ways:
+
+- **In your browser.** Run this in your own terminal, not through an
+  agent:
+
+  ```
+  ~/git/ascender/.venv/bin/ascender ui --workspace ~/ascender-workspaces/my-cluster
+  ```
+
+  It opens a page in your browser, on this machine only. If no browser
+  opens, use the link it prints. The link holds a key that is new each
+  time the page starts, so the page works only from that link. The
+  first page, "Findings", shows what waits on you, then every finding
+  and how far it has got. Click a finding to see its full path and
+  answer what it asks. A go is one click, then Confirm. Press Ctrl+C in the terminal to stop the page.
+- **In chat.** Ask your agent to "walk me through my findings". It goes
+  through each one that needs you, explains it, and records your answer.
+- **In a terminal.** `ascender map --workspace ~/ascender-workspaces/my-cluster`,
+  or add `--case ID` for one finding.
+
+Each finding ends as a hand-off for your operators, a drafted issue for
+llm-d, or "nothing to do". Section 5 of the guide shows each step on the
+way.
+
 ## How it works
 
 ![Ascender architecture](docs/architecture.svg)
