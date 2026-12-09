@@ -324,6 +324,18 @@ def _ask(ws: Path, pool: str, cluster: scope.Cluster, p: Mapping[str, Any], ddat
     return iid
 
 
+def _learn(ws: Path, pool: str) -> dict[str, Any]:
+    """Draft from the stored days; before any full day has a value, from the
+    newest so-far capture (`ascender record so-far`), when there is one."""
+    try:
+        return bl.learn(ws, pool)
+    except bl.BaselineError as first:
+        from ascender.recorder import so_far
+        if so_far.latest(ws) is None:
+            raise first
+        return bl.learn(ws, pool, so_far=True)
+
+
 def refresh(ws: Path, *, pool: Optional[str] = None, dry_run: bool = False,
             at: Optional[str] = None, out: Callable[[str], None] = print) -> dict[str, Any]:
     """Redraft each still-learning pool's baselines and put them in use under
@@ -344,7 +356,7 @@ def refresh(ws: Path, *, pool: Optional[str] = None, dry_run: bool = False,
                                                        "yours now"})
             continue
         try:
-            bl.learn(ws, pid)
+            _learn(ws, pid)
         except bl.BaselineError as exc:
             doc["nothing"].append({"pool": pid, "why": str(exc)})
             continue
@@ -383,7 +395,7 @@ def answer(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
         return "recorded: the baselines are kept as they are"
     pool = str(item.get("pool_id") or "")
     try:
-        bl.learn(ws, pool)
+        _learn(ws, pool)
         res = adopt(ws, pool=pool, who=str(ans.get("who") or ""), source=src,
                     item=str(item.get("item_id")), only_learning=True, environ=environ)
     except (BaselinesUpdateError, bl.BaselineError) as exc:

@@ -1,0 +1,124 @@
+"""Fitting, the cost draft and baselines from today's data so far
+(`--so-far`; owner, 2026-12-09: rules fitted on less than a day, if the
+owner so chooses). The capture is made up by hand in the scratch workspace
+(ascender/recorder/so_far.py makes the real one). Every workspace is a
+scratch folder; nothing is read from a cluster."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from ascender import standing_rule, unattended
+from ascender.recorder import so_far
+from ascender.rules import adopt, baselines, baselines_update as bu, costdraft, library, onboard
+from detectors.core import facts
+
+import phase8_fakes as f8
+from test_phase8_onboard import LIVE
+
+TODAY = "2026-12-09"
+MOMENT = "2026-12-09T06:00:00Z"
+WHO = "Avery"
+
+
+@pytest.fixture()
+def ws(tmp_path, monkeypatch):
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+    w = tmp_path / "ws"
+    f8.write_workspace(w)
+    (w / "rules").mkdir(exist_ok=True)
+    p = facts.baselines_path(w, "maple")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("schema: baselines/1\npool: maple\nrules: {}\n")
+    return w
+
+
+def _capture(ws, hours=6.0, verdicts=None):
+    sw = so_far.prepare(ws)
+    names = sorted({m for r in library.load().rules.values() for m in r.needs + r.context})
+    snap = f8.write_day(sw, TODAY, LIVE, counted=names)
+    f8.write_cluster_replies(snap, TODAY)
+    if verdicts is not None:
+        f8.write_verdicts(sw, TODAY, "maple", verdicts)
+    (snap / so_far.INFO).write_text(json.dumps({
+        "schema": so_far.SCHEMA, "day": TODAY, "moment": MOMENT,
+        "hours": {"maple": hours, "oak": None, "elm": None},
+        "verdict": "ran" if verdicts is not None else "not run"}))
+    return sw
+
+
+def _v(rid, value, unit):
+    return dict(f8.verdict(rid, "ok", value), unit=unit)
+
+
+def test_a_fit_from_so_far_is_its_own_draft_and_says_so(ws):
+    _capture(ws)
+    res = onboard.onboard(ws, "maple", so_far=True, workers=1)
+    assert res.folder == ws.resolve() / "rules" / "drafts" / f"onboard-maple-{TODAY}-so-far"
+    assert res.fitted.is_file()                  # written through the scratch rules/ link
+    entry = yaml.safe_load(res.fitted.read_text())["pools"]["maple"]
+    assert entry["fitted_on"] == f"{TODAY}-so-far"
+    assert "today's data so far (6 hours" in res.report.read_text()
+    assert not (ws / "snapshots").exists()       # no stored day was needed
+    pv = adopt.preview(ws, pool="maple", folder=f"rules/drafts/onboard-maple-{TODAY}-so-far")
+    adopt.approve(ws, pool="maple", folder=pv["folder"], digest=pv["code"], who=WHO,
+                  quote=f"yes {pv['code']}")
+    cur = yaml.safe_load(facts.fitted_path(ws).read_text())["pools"]["maple"]
+    base, folder = adopt.base_fit(ws, "maple", cur)
+    assert folder == f"rules/drafts/onboard-maple-{TODAY}-so-far" and base is not None
+
+
+def test_without_a_capture_each_reader_says_how_to_make_one(ws):
+    with pytest.raises(onboard.OnboardError, match="record so-far"):
+        onboard.onboard(ws, "maple", so_far=True)
+    with pytest.raises(costdraft.CostDraftError, match="record so-far"):
+        costdraft.draft(ws, "maple", so_far=True)
+    with pytest.raises(baselines.BaselineError, match="record so-far"):
+        baselines.learn(ws, "maple", so_far=True)
+
+
+def test_the_cost_draft_counts_requests_over_the_hours_held(ws):
+    _capture(ws, hours=6.0)
+    six = costdraft.draft(ws, "maple", so_far=True)
+    assert six["path"] == str(ws.resolve() / "rules" / "drafts" /
+                              f"onboard-maple-{TODAY}-so-far" / "cost-model.yaml")
+    rps6 = yaml.safe_load(Path(six["path"]).read_text())["traffic"]["requests_per_second"]
+    _capture(ws, hours=24.0)
+    path24 = Path(costdraft.draft(ws, "maple", so_far=True)["path"])
+    rps24 = yaml.safe_load(path24.read_text())["traffic"]["requests_per_second"]
+    assert rps6 == pytest.approx(rps24 * 4, abs=0.005)        # rounded to 3 places
+
+
+def test_baselines_from_so_far_scale_counts_and_say_the_hours(ws):
+    _capture(ws, hours=6.0, verdicts=[_v("nixl-kv-expired-reqs", 10.0, "count"),
+                                      _v("kv-utilization-cv", 0.5, "ratio")])
+    doc = baselines.learn(ws, "maple", so_far=True)
+    text = Path(doc["paths"]["baselines"]).read_text()
+    draft = facts.baselines_from_dict(yaml.safe_load(text), "maple")
+    count, ratio = draft.rule("nixl-kv-expired-reqs"), draft.rule("kv-utilization-cv")
+    assert count.baseline == 40 and ratio.baseline == 0.5
+    assert count.baseline_hours == 6.0 and count.baseline_days == 1 and count.early
+    assert doc["so_far"]["scaled"] == ["nixl-kv-expired-reqs"]
+    assert "counts scaled to 24 hours" in baselines.lines(doc)[0]
+
+
+def test_baselines_need_the_rules_to_have_run_on_the_capture(ws):
+    _capture(ws)
+    with pytest.raises(baselines.BaselineError, match="Fit the pool first"):
+        baselines.learn(ws, "maple", so_far=True)
+
+
+def test_refresh_starts_from_so_far_and_moves_to_the_first_full_day(ws):
+    standing_rule.turn_on(ws, who=WHO, environ={})
+    _capture(ws, hours=6.0, verdicts=[_v("kv-utilization-cv", 0.5, "ratio")])
+    bu.refresh(ws, pool="maple", out=lambda s: None)
+    got = facts.load_baselines(ws, "maple").rule("kv-utilization-cv")
+    assert got.baseline_hours == 6.0 and got.baseline == 0.5
+    f8.write_verdicts(ws, TODAY, "maple", [_v("kv-utilization-cv", 0.7, "ratio")])
+    bu.refresh(ws, pool="maple", out=lambda s: None)
+    got = facts.load_baselines(ws, "maple").rule("kv-utilization-cv")
+    assert got.baseline_hours is None and got.baseline_days == 1 and got.baseline == 0.7

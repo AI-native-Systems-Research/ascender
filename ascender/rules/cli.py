@@ -109,7 +109,8 @@ def _pools(args: argparse.Namespace) -> int:
 def _onboard(args: argparse.Namespace) -> int:
     from ascender.rules import onboard
     try:
-        res = onboard.onboard(_ws(args), args.pool, day=args.day, window=args.window)
+        res = onboard.onboard(_ws(args), args.pool, day=args.day, window=args.window,
+                              so_far=args.so_far)
     except onboard.OnboardError as exc:
         print(f"STOPPED: {exc}")
         return 1
@@ -211,7 +212,8 @@ def _baselines(args: argparse.Namespace) -> int:
     from ascender.rules import baselines
     try:
         doc = baselines.learn(_ws(args), args.pool, upto=args.upto, window=args.days,
-                              replay_file=Path(args.from_replay) if args.from_replay else None)
+                              replay_file=Path(args.from_replay) if args.from_replay else None,
+                              so_far=args.so_far)
     except baselines.BaselineError as exc:
         print(f"STOPPED: {exc}")
         return 1
@@ -224,7 +226,7 @@ def _baselines(args: argparse.Namespace) -> int:
 def _cost_draft(args: argparse.Namespace) -> int:
     from ascender.rules import costdraft
     try:
-        doc = costdraft.draft(_ws(args), args.pool, day=args.day)
+        doc = costdraft.draft(_ws(args), args.pool, day=args.day, so_far=args.so_far)
     except costdraft.CostDraftError as exc:
         print(f"STOPPED: {exc}")
         return 1
@@ -507,6 +509,9 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     q.add_argument("--pool", required=True)
     q.add_argument("--day", default=None, help="the newest stored day to read (default: newest)")
     q.add_argument("--window", type=int, default=7, help="how many stored days to read")
+    q.add_argument("--so-far", action="store_true",
+                   help="fit from today's data so far (`ascender record so-far`), not a "
+                        "stored day")
     q.set_defaults(func=_onboard)
     q = ws(sub.add_parser("adopt", help="put a pool's onboarding draft into rules/fitted.yaml "
                                         "on the owner's yes (without --digest: what would "
@@ -524,6 +529,9 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     q.add_argument("--upto", default=None)
     q.add_argument("--days", type=int, default=None, help="only the newest N stored days")
     q.add_argument("--from-replay", default=None, help="also read a replay.json's values")
+    q.add_argument("--so-far", action="store_true",
+                   help="from the rules' verdict on today's data so far (`ascender record "
+                        "so-far`)")
     q.set_defaults(func=_baselines)
     q = ws(sub.add_parser("baselines-adopt", help="put a pool's drafted baselines in use on "
                                                   "the owner's yes (without --digest: what "
@@ -547,6 +555,8 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                                              "gives, and what you supply"))
     q.add_argument("--pool", required=True)
     q.add_argument("--day", default=None, help="the stored day to read (default: newest)")
+    q.add_argument("--so-far", action="store_true",
+                   help="from today's data so far (`ascender record so-far`)")
     q.set_defaults(func=_cost_draft)
     q = ws(sub.add_parser("replay", help="replay a changed or new rule on the stored days"))
     q.add_argument("--pool", required=True)

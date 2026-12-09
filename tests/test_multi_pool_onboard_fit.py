@@ -118,7 +118,7 @@ def test_baselines_for_a_later_pool_are_drafts_only(ws, tmp_path):
     assert doc["rules"]["kv-utilization-cv"]["days_with_value"] == 2
     assert (ws / "baselines" / "birch" / "drafts" / "rule-pack.yaml").is_file()
     assert not (ws / "baselines" / "birch" / "rule-pack.yaml").exists()   # never activated
-    assert [w["id"] for w in doc["watch_only"]] == ["kv-utilization-cv"]  # under a week
+    assert doc["early"] == ["kv-utilization-cv"]                      # under a week: early
     assert pool_state.pool_state(ws, "birch").state == "onboarding"
 
 
