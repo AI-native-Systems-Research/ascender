@@ -21,8 +21,12 @@ EPP in use:
 
 With exactly one twin, the twin is used in its place, for every EPP number
 (the request and error counts are the same requests either way). With no
-twin, or more than one, the EPP in use stays and the reason is said. An EPP
-that is not a prefill side is never changed.
+single twin, two or more user-side EPPs whose request counts add up to the
+prefill side's, within TWIN_TOLERANCE, are used together: routers that
+serve together on the decode side (backlog item 3). They are taken from the
+EPPs in use when any is a user side, else from the namespace. Otherwise the
+EPP in use stays and the reason is said. An EPP that is not a prefill side
+is never changed.
 
 Read from the stored day only (small counters). Same input, same output.
 """
@@ -78,6 +82,24 @@ def _prefill_side(a: Mapping[str, Optional[float]]) -> bool:
     return m is not None and (a.get("requests") or 0) > 0 and m <= PREFILL_ANSWER_MAX
 
 
+def _group(act: Mapping[str, Mapping[str, Optional[float]]], e: str, n: float,
+           in_use: list[str]) -> list[str]:
+    """Two or more user-side EPPs whose requests add up to the prefill
+    side's (active-active routers on the decode side, backlog item 3): from
+    the EPPs in use when any of them is a user side, else from the
+    namespace. [] when they do not add up."""
+    def user(o: str) -> bool:
+        b = act.get(o)
+        return o != e and b is not None and not _prefill_side(b) and \
+            (b.get("requests") or 0) > 0
+    pick = [o for o in in_use if user(o)] or [o for o in act if user(o)]
+    pick = sorted(dict.fromkeys(pick))
+    if len(pick) < 2:
+        return []
+    total = sum(float(act[o]["requests"] or 0) for o in pick)
+    return pick if abs(total - n) <= TWIN_TOLERANCE * max(total, n) else []
+
+
 def user_side(series: wr.Series, day: str, namespace: str, label: str,
               in_use: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
     """(the EPPs to use, [what was changed or kept, and why])."""
@@ -94,12 +116,20 @@ def user_side(series: wr.Series, day: str, namespace: str, label: str,
                        and abs(b["requests"] - n) <= TWIN_TOLERANCE * max(b["requests"], n))
         head = (f"{e} sees only the prefill side (its answers average "
                 f"{a['answer_mean']:.2f} tokens)")
+        group = [] if len(twins) == 1 else _group(act, e, n, in_use)
         if len(twins) == 1:
             used.append(twins[0])
             notes.append({"in_use": e, "used": twins[0],
                           "why": f"{head}; {twins[0]} saw the same requests "
                                  f"({n:g} and {act[twins[0]]['requests']:g}) and shows the "
                                  "user's side, so its numbers are used"})
+        elif group:
+            total = sum(act[o]["requests"] for o in group)
+            used.extend(group)
+            notes.append({"in_use": e, "used": " + ".join(group),
+                          "why": f"{head}; {' + '.join(group)} together saw the same requests "
+                                 f"({n:g} and {total:g}): routers that serve together on the "
+                                 "user's side, so their numbers are used"})
         else:
             used.append(e)
             notes.append({"in_use": e, "used": e,

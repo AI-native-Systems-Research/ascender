@@ -161,3 +161,59 @@ def test_objective_check_accepts_side_prefill_and_refuses_the_rest(ws):
     text = "\n".join(objective.validate(doc, cluster))
     assert "goals[1]: side 'decode': only 'prefill' is known" in text
     assert "goals[0]: side: only a goal on an EPP histogram can set it" in text
+
+
+# --------------------------------------------------------------------------- #
+# Two decode routers that serve together (backlog item 3)
+# --------------------------------------------------------------------------- #
+
+DECODE2 = {"app_kubernetes_io_name": "pine-epp-dec2", "namespace": NS}
+
+
+def test_two_decode_routers_whose_sum_matches_are_used_together(ws):
+    write_day(ws, decode_rate=1500.0, others=[DECODE2])
+    doc = goals.check_day(ws, DAY)
+    (swap,) = doc["pools"]["pine"]["epp_swaps"]
+    assert swap["used"] == "pine-epp-dec + pine-epp-dec2"
+    assert "together saw the same requests" in swap["why"]
+    err = _rows(doc)["errors"]
+    assert err["facts"]["epps"] == ["pine-epp-dec", "pine-epp-dec2"]
+    assert err["result"] == "met"
+
+
+def test_two_routers_answer_sizes_add_both(ws):
+    write_day(ws, decode_rate=1500.0, others=[DECODE2])
+    v = shape.check_day(ws, DAY)["pools"]["pine"]
+    assert v["values"]["answer_tokens_p50"]["parts"]["40"] == pytest.approx(256.0)
+    assert v["epp_swaps"][0]["used"] == "pine-epp-dec + pine-epp-dec2"
+
+
+def test_two_routers_whose_sum_does_not_match_keep_the_epp_in_use(ws):
+    write_day(ws, decode_rate=1000.0, others=[DECODE2])
+    (swap,) = goals.check_day(ws, DAY)["pools"]["pine"]["epp_swaps"]
+    assert swap["used"] == "pine-epp-v1" and "no other EPP" in swap["why"]
+
+
+def test_goals_and_shape_on_a_two_router_day_add_both_routers(ws):
+    """Two user-side routers measured (active-active): no swap, and the
+    pool's numbers add both routers' requests."""
+    import json as _json
+    snap = write_day(ws, decode_rate=1500.0, others=[DECODE2])
+    p = snap / "verdict" / "summary.json"
+    s = _json.loads(p.read_text())
+    s["pools"]["pine"]["epps_in_use"] = ["pine-epp-dec", "pine-epp-dec2"]
+    p.write_text(_json.dumps(s))
+    doc = goals.check_day(ws, DAY)
+    assert "epp_swaps" not in doc["pools"]["pine"]
+    err = _rows(doc)["errors"]
+    assert err["facts"]["epps"] == ["pine-epp-dec", "pine-epp-dec2"]
+    s["pools"]["pine"]["epps_in_use"] = ["pine-epp-dec"]
+    p.write_text(_json.dumps(s))
+    alone = _rows(goals.check_day(ws, DAY))["errors"]
+    assert err["facts"]["denominator"] == pytest.approx(2 * alone["facts"]["denominator"],
+                                                         rel=0.01)
+    assert err["facts"]["numerator"] == 2 * alone["facts"]["numerator"]
+    s["pools"]["pine"]["epps_in_use"] = ["pine-epp-dec", "pine-epp-dec2"]
+    p.write_text(_json.dumps(s))
+    v = shape.check_day(ws, DAY)["pools"]["pine"]
+    assert v["values"]["answer_tokens_p50"]["parts"]["40"] == pytest.approx(256.0)

@@ -1037,9 +1037,14 @@ def bind_rule(
                 baseline_by_label.setdefault(name, value)
             continue
         if key.strip() == "$EPP_ACTIVE" and len(scope.epps) > 1:
-            # Several EPPs in use (the traffic check followed a split): each
-            # is an expected label, but no one of them should carry the whole
-            # baseline, and "a,b" is no label at all. Expected, no baseline.
+            # Several EPPs in use (a split, or a main router with others
+            # that also carried traffic): each is an expected label, and
+            # "a,b" is no label at all. The main router (the traffic check's
+            # primary_epp, when one carried at least its min_share) carries
+            # the baseline; the others are expected, with no baseline.
+            primary = getattr(scope, "primary_epp", None)
+            if primary in scope.epps:
+                baseline_by_label[primary] = value
             for name in scope.epps:
                 baseline_by_label.setdefault(name, None)
             continue

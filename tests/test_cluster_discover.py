@@ -748,3 +748,54 @@ def test_ca_next_step_drafts_then_waits_for_one_go(ws, tmp_path):
     assert text.startswith("Next, draft a cluster change")
     assert "on the owner's go (their reply holds the code)" in text
     assert "ascender cluster change approve" in text
+
+
+# --------------------------------------------------------------------------- #
+# Routers that serve together (backlog item 3)
+# --------------------------------------------------------------------------- #
+
+
+def _router(name: str, ready: int) -> dict:
+    """An EPP Deployment behind the shared service (app: alpha-router)."""
+    d = epp_deploy(name, name, "alpha-pool")
+    d["spec"]["template"]["metadata"]["labels"]["app"] = "alpha-router"
+    d["status"] = {"readyReplicas": ready}
+    return d
+
+
+def _aa_replies(ready_b: int) -> dict:
+    return {"deployments.apps": {"items": [
+        vllm_deploy("alpha-decode", dict(SEL_A), 2, ["--model", "made-up/alpha-7b"]),
+        _router("alpha-epp-a", 1), _router("alpha-epp-b", ready_b)]},
+        "services": {"items": [service("alpha-epp", {"app": "alpha-router"})]}}
+
+
+ENTRY = {"id": "alpha", "namespace": "shared-serving",
+         "inference_pools": [{"name": "alpha-pool", "selector": SEL_A,
+                              "epp_service": "alpha-epp"}]}
+
+
+def test_two_ready_routers_behind_one_epp_service_draft_active_active():
+    pool, epps, notes = cd.build_pool(ENTRY, _aa_replies(ready_b=2), [])
+    assert pool["epp_mode"] == "active-active"
+    assert sorted(e["name"] for e in epps if e["role"] == "active") == ["alpha-epp-a",
+                                                                        "alpha-epp-b"]
+    assert any("2 routers with ready pods" in n and "active-active" in n for n in notes)
+    text = cd.render(cluster_id="demo", prometheus={"url": "https://p.example",
+                                                    "token_file": "~/t"},
+                     context=CTX, server=SERVER, pools=[pool], epps=epps, day="2026-11-28")
+    cl = scope.cluster_from_dict(yaml.safe_load(text))
+    assert cl.epp_mode("alpha") == "active-active"
+    lines = cd.explain({"context": CTX, "server": SERVER}, [pool], epps,
+                       {"url": "https://p.example", "from": "test", "token_file": "~/t"})
+    assert any("serve together" in x for x in lines)
+
+
+def test_a_router_with_no_ready_pods_drafts_no_mode():
+    pool, epps, _ = cd.build_pool(ENTRY, _aa_replies(ready_b=0), [])
+    assert "epp_mode" not in pool
+
+
+def test_one_router_drafts_no_mode(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool", "2"])
+    assert "epp_mode" not in res["text"]

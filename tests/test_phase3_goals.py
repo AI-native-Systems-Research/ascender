@@ -4,10 +4,13 @@ from __future__ import annotations
 import json
 
 import pytest
+import yaml
 
 import phase3_fakes as fk
-from ascender import goals
+import tier_fakes as tf
+from ascender import busy, goals
 from ascender.snapshot import manifest
+from detectors.core import scope
 
 
 @pytest.fixture
@@ -131,3 +134,111 @@ def test_no_objective_means_no_goal_is_counted_as_met(tmp_path):
                                        ("< 30 ms", ("<", 30.0, "ms"))])
 def test_targets_parse(text, want):
     assert goals.parse_target(text) == want
+
+
+# --------------------------------------------------------------------------- #
+# Goals on busy periods (ascender/busy.py): made-up pool oak of tier_fakes
+# --------------------------------------------------------------------------- #
+
+SURGE = (10 * 3600, 10 * 3600 + 1800)        # 10:00 to 10:30, saturation 0.9
+EDGES = (1.0, 4.0, 8.0)
+
+
+def _busy_day(ws, *, per_step=20.0, errors_in_surge=0.5):
+    """Calm all day (every TTFT under 1 s, saturation 0.2) but a slow
+    surge at 10:00-10:30."""
+    tf.write_cluster(ws)
+    tf.write_verdict(ws, tf.DAY, [tf.EPP])
+    tf.write_config(ws, tf.DAY, {tf.EPP: tf.epp_config(on=False)})
+
+    def surge(t):
+        return SURGE[0] <= t < SURGE[1]
+    tf.write_series(ws, tf.DAY, "llm_d_epp_flow_control_pool_saturation", [
+        tf.gauge(tf.DAY, tf.epp_labels(stage="effective", inference_pool="oak-pool"),
+                 lambda t: 0.9 if surge(t) else 0.2)])
+
+    def ttft(t):
+        if surge(t):
+            return {1.0: 0.0, 4.0: 0.0, 8.0: per_step, tf.INF: per_step}
+        return {1.0: per_step, 4.0: per_step, 8.0: per_step, tf.INF: per_step}
+    tf.write_series(ws, tf.DAY, "llm_d_epp_request_ttft_seconds_bucket",
+                    tf.histogram(tf.DAY, tf.epp_labels(priority="40", streaming="true"),
+                                 EDGES, ttft))
+    tf.write_series(ws, tf.DAY, "llm_d_epp_request_total", [
+        tf.counter(tf.DAY, tf.epp_labels(priority="40"), lambda t: per_step)])
+    tf.write_series(ws, tf.DAY, "llm_d_epp_request_error_total", [
+        tf.counter(tf.DAY, tf.epp_labels(priority="40"),
+                   lambda t: per_step * errors_in_surge if surge(t) else 0.0)])
+    role = {"namespace": tf.NS, "pod": "oak-decode-0", "llm_d_ai_role": "decode"}
+    tf.write_series(ws, tf.DAY, "vllm_e2e_request_latency_seconds_bucket",
+                    tf.histogram(tf.DAY, role, EDGES, ttft))
+    (ws / "objective.yaml").write_text(yaml.safe_dump({"status": "draft", "pools": {tf.POOL: {
+        "goals": [
+            {"id": "ttft-p95", "metric": 'llm_d_epp_request_ttft_seconds{streaming="true"} p95',
+             "target": "< 4 s", "priority": 1},
+            {"id": "errors", "metric": "llm_d_epp_request_error_total / llm_d_epp_request_total",
+             "target": "< 2 %", "priority": 2},
+            {"id": "e2e-p95", "metric": "vllm_e2e_request_latency_seconds (role decode)",
+             "target": "< 4 s", "priority": 3},
+            {"id": "waste", "metric": "headroom HL-002 effective_pods", "target": "< 3",
+             "priority": 4}]}}}))
+    busy.run(ws, tf.DAY)
+
+
+def test_met_over_the_day_but_missed_in_a_slow_surge(tmp_path):
+    ws = tmp_path / "ws"
+    _busy_day(ws)
+    doc = goals.check_day(ws, tf.DAY)
+    assert doc["busy"]["file"] == f"snapshots/{tf.DAY}/verdict/busy.json"
+    g = _goal(doc, tf.POOL, "ttft-p95")
+    assert g["result"] == "met"
+    p = g["sets"]["pressure"]
+    assert p["result"] == "missed" and p["windows"] == 1 and p["minutes"] == 31.0
+    assert p["requests"] == 62 * 20 and p["value"] > 4.0
+    assert p["share_over_target"] == pytest.approx(60 / 62, abs=1e-6)
+    assert p["allowed_share"] == 0.05 and p["min_requests"] == 100
+    assert p["worst"]["id"] == "pressure-1000"
+    assert p["per_window"][0]["result"] == "missed"
+    assert "requests_per_s" in p["context"]
+    # the same measure and method for the ratio and the vLLM histogram
+    e = _goal(doc, tf.POOL, "errors")
+    assert e["result"] == "met" and e["sets"]["pressure"]["result"] == "missed"
+    assert e["sets"]["pressure"]["share_over_target"] == pytest.approx(60 * 10 / (62 * 20))
+    assert _goal(doc, tf.POOL, "e2e-p95")["sets"]["pressure"]["result"] == "missed"
+    words = goals.day_and_busy_words(g)
+    assert words.startswith("met over the day (")
+    assert "missed during busy periods (" in words and "over 31 min in 1 window" in words
+    assert "worst 10:00-10:31 UTC" in words
+    assert any("busy: met over the day" in line for line in goals.lines(doc))
+    # the whole-day result is the same as with no busy windows at all
+    busy.path_for(ws, tf.DAY).unlink()
+    plain = _goal(goals.check_day(ws, tf.DAY), tf.POOL, "ttft-p95")
+    assert "sets" not in plain
+    assert {k: v for k, v in g.items() if k != "sets"} == plain
+
+
+def test_a_headroom_goal_and_too_few_requests_are_not_known(tmp_path):
+    ws = tmp_path / "ws"
+    _busy_day(ws, per_step=1.0)
+    doc = goals.check_day(ws, tf.DAY)
+    assert _goal(doc, tf.POOL, "waste")["sets"]["pressure"] == {
+        "result": "not known", "why": "a whole-day figure from the headroom tool",
+        "windows": 1, "minutes": 31.0}
+    p = _goal(doc, tf.POOL, "ttft-p95")["sets"]["pressure"]
+    assert p["result"] == "not known" and "62 requests" in p["why"]
+    assert "fewer than min_requests (100)" in p["why"]
+
+
+def test_compute_takes_spans_and_none_is_the_whole_day(tmp_path):
+    ws = tmp_path / "ws"
+    _busy_day(ws)
+    views = goals.pool_views(ws, tf.DAY, scope.load_cluster(ws / "cluster.yaml"))
+    series = goals.Series(ws / "snapshots" / tf.DAY)
+    m, _ = goals.parse_measure({"metric": "llm_d_epp_request_error_total / "
+                                          "llm_d_epp_request_total"})
+    t0 = tf.wr.day_start(tf.DAY)
+    v, facts = goals._compute(m, views[tf.POOL], series, tf.DAY,
+                              spans=[(t0 + SURGE[0], t0 + SURGE[1])])
+    assert v == pytest.approx(0.5) and facts["requests"] == 60 * 20
+    day, _ = goals._compute(m, views[tf.POOL], series, tf.DAY)
+    assert day == pytest.approx(60 * 10 / (2880 * 20), rel=1e-3)

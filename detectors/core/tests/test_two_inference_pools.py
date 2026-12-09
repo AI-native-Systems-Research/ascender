@@ -161,3 +161,59 @@ def test_cluster_values_name_every_inference_pool():
     c = _cluster(["pd-prod", "pd-prod-decode"])
     from detectors.rule_pack import run_rules
     assert {"pd-prod", "pd-prod-decode"} <= set(run_rules.cluster_values(c))
+
+
+# --- two routers per InferencePool, active-active (backlog item 3) ----------------------
+
+DEC1, DEC2 = "pd-epp-decode-1", "pd-epp-decode-2"
+
+
+def _aa_cluster(mode="active-active"):
+    pool = {"id": "pd", "namespace": NS, "inference_pool": ["pd-prod", "pd-prod-decode"],
+            "server_label": {"name": "llm_d_ai_guide", "value": "pd-prod"}}
+    if mode:
+        pool["epp_mode"] = mode
+    return scope.cluster_from_dict({"cluster_id": "c", "pools": [pool], "epps": [
+        {"name": PREFILL, "pool": "pd", "role": "active"},
+        {"name": DEC1, "pool": "pd", "role": "active"},
+        {"name": DEC2, "pool": "pd", "role": "active"}]})
+
+
+AA_TRAFFIC = {(NS, PREFILL): 1_500_000.0, (NS, DEC1): 760_000.0, (NS, DEC2): 740_000.0}
+AA_POOLS = {(NS, PREFILL): "pd-prod", (NS, DEC1): "pd-prod-decode",
+            (NS, DEC2): "pd-prod-decode"}
+
+
+def test_two_decode_routers_active_active_are_both_measured_and_ok():
+    b = _check(_aa_cluster(), t=AA_TRAFFIC, p=AA_POOLS)["pools"]["pd"]
+    assert (b["mode"], b["status"], b["epp_rules_stopped"]) == ("active-active", "ok", False)
+    assert b["epps"] == sorted([PREFILL, DEC1, DEC2])
+    assert b["router_changes"] == {"joined": [], "left": []}
+    assert b["to_confirm"] == []
+    # Judged inside each InferencePool: the prefill router is that one's main router.
+    assert b["primary_epps"] == [PREFILL] and b["primary_epp"] == PREFILL
+    shares = b["inference_pool_shares"]["pd-prod-decode"]["shares"]
+    assert shares[DEC1] == pytest.approx(760 / 1500)
+
+
+def test_two_decode_routers_in_one_mode_are_a_split_of_that_inference_pool():
+    b = _check(_aa_cluster(mode=None), t=AA_TRAFFIC, p=AA_POOLS)["pools"]["pd"]
+    assert b["mode"] == "one" and b["status"] == "mixed"
+    assert b["epps"] == sorted([PREFILL, DEC1, DEC2])
+
+
+def test_one_decode_router_silent_in_active_active_has_left():
+    t = {**AA_TRAFFIC, (NS, DEC2): 0.0}
+    b = _check(_aa_cluster(), t=t, p=AA_POOLS)["pools"]["pd"]
+    assert b["status"] == "ok" and b["router_changes"]["left"] == [DEC2]
+    assert b["epps"] == sorted([PREFILL, DEC1])
+
+
+def test_one_mode_widens_inside_each_inference_pool():
+    t = {(NS, PREFILL): 1_500_000.0, (NS, DECODE): 1_470_000.0, (NS, SPARE): 30_000.0}
+    p = {(NS, PREFILL): "pd-prod", (NS, DECODE): "pd-prod-decode", (NS, SPARE): "pd-prod-decode"}
+    c = _cluster(["pd-prod", "pd-prod-decode"])
+    b = _check(c, t=t, p=p, previous={"active_epps": {"pd": [PREFILL, DECODE]}})["pools"]["pd"]
+    assert b["status"] == "ok" and b["epps"] == sorted([PREFILL, DECODE, SPARE])
+    assert b["primary_epps"] == sorted([PREFILL, DECODE]) and b["primary_epp"] is None
+    assert any(f"also measured: {SPARE}" in r for r in b["reasons"])

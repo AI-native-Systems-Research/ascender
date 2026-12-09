@@ -16,6 +16,29 @@ it cannot tell which EPP serves the pool (C4, Nov 20):
     setup_error  cluster.yaml contradicts the replies (e.g. the declared active
                  EPP reports another pool). EPP rules STOP.
 
+The measured set (a block's `epps`) is every EPP of the pool with traffic
+above 0, in every mode (backlog item 3): a request is a request, and missing
+is never zero. The min_share rule only names the main router: `primary_epp`
+(the top EPP when it carries min_share or more, else None; `primary_epps`
+with one per InferencePool) and, in `one` mode, the status above. A reason
+line names the other EPPs measured ("also measured: b (4.1%)"). The next
+run expects the EPPs that served by the rule, not every EPP measured.
+
+The pool's `epp_mode` (cluster.yaml) says how its routers serve:
+
+    one            one router serves, the rest are spare (the default): the
+                   statuses above
+    failover       several routers, one serving at a time (judged by the
+                   router check); the statuses above for now
+    active-active  every active router may serve at once: no min_share
+                   rule, the declared active EPPs are expected. `ok` when
+                   every EPP with traffic is declared active; `adapted` when
+                   another one carried traffic; never `mixed`.
+                   `router_changes: {joined, left}`: EPPs with traffic not
+                   declared active, and declared active EPPs with none.
+
+Every block carries `mode`, so readers need not load cluster.yaml again.
+
 Shares are computed WITHIN the pool's own EPPs (never cluster-wide). One pool's
 result never changes another's. With one pool declared and today's data, the
 check is today's sum: the active EPP against every EPP of the pool, limit 90%.
@@ -353,6 +376,9 @@ def check_traffic(cluster: Cluster, traffic: Source,
 
     # 3. Per pool
     blocks: dict[str, dict[str, Any]] = {}
+    #: pool -> the EPPs that serve it by the min_share rule (what the next
+    #: run expects); `epps` (the measured set) may hold more.
+    serving_of: dict[str, list[str]] = {}
     for pool in cluster.pools:
         pid, ns = pool.id, pool.namespace
         declared_active = sorted(e.name for e in cluster.active_epps(pid))
@@ -379,6 +405,10 @@ def check_traffic(cluster: Cluster, traffic: Source,
             "previous_pool_share_of_cluster": prev_share.get(pid),
             "top_epp": None,
             "top_share": None,
+            "mode": pool.epp_mode,
+            "primary_epp": None,
+            "primary_epps": [],
+            "router_changes": None,
             "shares": {},
             "traffic": {},
             "roles": {},
@@ -446,10 +476,22 @@ def check_traffic(cluster: Cluster, traffic: Source,
             seen = ", ".join(display(k) for k in members) or "none seen"
             reasons.append(f"no EPP of pool {pid} carried traffic over the window (EPPs: {seen})")
             continue
+        if pool.epp_mode == "active-active":
+            if len(pool.inference_pools) > 1:
+                groups: dict[tuple[str, ...], list[EppKey]] = {}
+                for k in members:
+                    groups.setdefault(tuple(sorted((pmap or {}).get(k) or [])), []).append(k)
+            else:
+                groups = {(): list(members)}
+            serving_of[pid] = _active_active(
+                block, pool, groups, declared_active, min_share, pmap or {}, value, display,
+                cluster=cluster, idents=idents, declared=declared,
+                several=len(pool.inference_pools) > 1)
+            continue
         if len(pool.inference_pools) > 1:
-            _by_inference_pool(block, pool, members, expected, declared_active, min_share,
-                               pmap or {}, value, display, cluster=cluster, idents=idents,
-                               declared=declared)
+            serving_of[pid] = _by_inference_pool(
+                block, pool, members, expected, declared_active, min_share, pmap or {}, value,
+                display, cluster=cluster, idents=idents, declared=declared)
             continue
 
         if top_share is not None and top_share >= min_share:
@@ -495,8 +537,22 @@ def check_traffic(cluster: Cluster, traffic: Source,
                 block["to_confirm"].append(told["confirm"])
             use = [(ns, name)]
         names = sorted(k[1] for k in use)
-        block["epps"] = names
+        # Every EPP of the pool with traffic is measured (missing is never
+        # zero, and a request is a request): the min_share rule only names
+        # the main router (`primary_epp`) and gives the status.
+        also, left_out = _also_measured(block, members, [top] if not mixed else use, value,
+                                        display)
+        block["epps"] = sorted(set(names) | set(also))
         block["epp_rules_stopped"] = False
+        serving_of[pid] = names
+        if not mixed:
+            block["primary_epp"] = names[0]
+            block["primary_epps"] = list(names)
+        if also:
+            reasons.append("also measured: " + _fmt([f"{n} ({_pct(block['shares'].get(n))})"
+                                                     for n in also]))
+        if left_out:
+            reasons.append(left_out)
         if mixed:
             block["status"] = "mixed"
             split = _fmt([f"{n} ({_pct(block['shares'][n])})" for n in names])
@@ -519,7 +575,7 @@ def check_traffic(cluster: Cluster, traffic: Source,
                 block["to_confirm"].append(f"cluster.yaml lists {_fmt(declared_active)} as the active "
                                            f"EPP of pool {pid}; traffic says {only}. Confirm it in "
                                            "cluster.yaml.")
-        for n in names:
+        for n in block["epps"]:
             if block["roles"].get(n) == "undeclared":
                 block["to_confirm"].append(f"EPP {n} is not in cluster.yaml; add it to pool {pid}")
 
@@ -609,7 +665,10 @@ def check_traffic(cluster: Cluster, traffic: Source,
     }
     discovery = {
         "schema": DISCOVERY_SCHEMA,
-        "active_epps": {pid: b["epps"] for pid, b in blocks.items() if b["epps"]},
+        # What the next run expects: the EPPs that serve by the min_share
+        # rule, not every EPP measured (a stray 2% EPP is no move).
+        "active_epps": {pid: (serving_of.get(pid) or b["epps"]) for pid, b in blocks.items()
+                        if b["epps"]},
         "inference_pools": {f"{ns}/{n}": info["pool"] for (ns, n), info in sorted(ip_info.items())
                             if info["pool"]},
         "epp_pools": {f"{k[0]}/{k[1]}": epp_pool[k] for k in keys if epp_pool.get(k) and k[1]},
@@ -625,8 +684,11 @@ def _by_inference_pool(block: dict[str, Any], pool: Any, members: list[EppKey],
                        min_share: float, pmap: Mapping[EppKey, set[str]], value: Any,
                        display: Any, *, cluster: Optional[Cluster] = None,
                        idents: Optional[Mapping[tuple[str, str], Mapping[str, set[str]]]] = None,
-                       declared: Optional[Mapping[EppKey, Any]] = None) -> None:
+                       declared: Optional[Mapping[EppKey, Any]] = None) -> Optional[list[str]]:
     """The EPPs in use for a pool that declares several InferencePools.
+    Returns the EPPs that serve by the min_share rule (None when it cannot
+    tell); the block's `epps` also holds every other EPP of each
+    InferencePool that carried traffic (all are measured).
 
     Each InferencePool has its own router: with prefill and decode split,
     the prefill EPP and the decode EPP each see every request. So the share
@@ -649,6 +711,8 @@ def _by_inference_pool(block: dict[str, Any], pool: Any, members: list[EppKey],
     for k in members:
         groups.setdefault(tuple(sorted(pmap.get(k) or [])), []).append(k)
     use: list[EppKey] = []
+    also_keys: list[EppKey] = []
+    primaries: list[str] = []
     split: list[str] = []
     by_ip: dict[str, dict[str, Any]] = {}
     for ips, ks in sorted(groups.items()):
@@ -660,7 +724,7 @@ def _by_inference_pool(block: dict[str, Any], pool: Any, members: list[EppKey],
                            f"{_fmt([display(k) for k in ks if vals[k] is None])} (pool {pid}) "
                            "is missing, so cannot tell which EPP serves it")
             block["inference_pool_shares"] = by_ip
-            return
+            return None
         if t <= 0:
             reasons.append(f"no EPP of InferencePool {label} carried traffic over the window "
                            f"(EPPs: {', '.join(display(k) for k in ks)})")
@@ -677,9 +741,10 @@ def _by_inference_pool(block: dict[str, Any], pool: Any, members: list[EppKey],
                            f"{label}) is missing; the shares are not complete, so cannot "
                            "tell which EPP serves it")
             block["inference_pool_shares"] = by_ip
-            return
+            return None
         if missing:
             reasons.append(f"traffic of EPP {_fmt(missing)} is missing; kept the expected EPP")
+        others = [k for k in ks if k not in pick and (vals[k] or 0) > 0]
         if any(not k[1] for k in pick):
             told = (_tell_unlabelled(cluster, pid, pick, mixed, pmap, idents or {}, display)
                     if cluster is not None else {"why": "no cluster settings to tell it by"})
@@ -688,22 +753,16 @@ def _by_inference_pool(block: dict[str, Any], pool: Any, members: list[EppKey],
                 reasons.append(told["error"])
                 block["to_confirm"].append(f"fix pool {pid}'s EPPs in cluster.yaml")
                 block["inference_pool_shares"] = by_ip
-                return
+                return None
             if "match" not in told:
                 reasons.append(f"EPP {_fmt([display(k) for k in pick if not k[1]])} carries "
                                f"InferencePool {label}'s traffic but has no {EPP_LABEL} label; "
                                f"queries cannot be scoped to it ({told['why']})")
                 block["inference_pool_shares"] = by_ip
-                return
+                return None
             # Told apart by its job: from here on it goes by its name.
             name, was = told["name"], display(pick[0])
-            for part in ("traffic", "shares", "roles"):
-                block[part] = {(name if k == was else k): v for k, v in block[part].items()}
-            e = (declared or {}).get((pick[0][0], name))
-            if e is not None and e.pool == pid:
-                block["roles"][name] = e.role
-            if block.get("top_epp") == was:
-                block["top_epp"] = name
+            _rename(block, was, name, declared, pick[0][0], pid)
             by_ip[label]["top_epp"] = name
             by_ip[label]["shares"] = {(name if k == was else k): v
                                       for k, v in by_ip[label]["shares"].items()}
@@ -721,15 +780,25 @@ def _by_inference_pool(block: dict[str, Any], pool: Any, members: list[EppKey],
         else:
             reasons.append(f"{by_ip[label]['top_epp']} carries {_pct(by_ip[label]['top_share'])}"
                            f" of InferencePool {label}'s EPP traffic (limit {_pct(min_share)})")
+            primaries.append(pick[0][1])
+            also_keys += others
         use += pick
     block["inference_pool_shares"] = by_ip
     if len(block.get("epp_matches") or {}) == 1:
         block["epp_match"] = next(iter(block["epp_matches"].values()))
     if not use:
-        return
+        return None
     names = sorted(k[1] for k in use)
-    block["epps"] = names
+    also, left_out = _also_measured(block, also_keys, [], value, display)
+    block["epps"] = sorted(set(names) | set(also))
     block["epp_rules_stopped"] = False
+    block["primary_epps"] = sorted(primaries)
+    block["primary_epp"] = primaries[0] if len(primaries) == 1 else None
+    if also:
+        reasons.append("also measured: " + _fmt([f"{n} ({_pct(block['shares'].get(n))})"
+                                                 for n in also]))
+    if left_out:
+        reasons.append(left_out)
     if split:
         block["status"] = "mixed"
         if set(names) != set(expected):
@@ -748,9 +817,178 @@ def _by_inference_pool(block: dict[str, Any], pool: Any, members: list[EppKey],
         block["to_confirm"].append(f"cluster.yaml lists {_fmt(list(declared_active))} as the "
                                    f"active EPPs of pool {pid}; traffic says {_fmt(names)}. "
                                    "Confirm it in cluster.yaml.")
-    for n in names:
+    for n in block["epps"]:
         if block["roles"].get(n) == "undeclared":
             block["to_confirm"].append(f"EPP {n} is not in cluster.yaml; add it to pool {pid}")
+    return names
+
+
+def _rename(block: dict[str, Any], was: str, name: str,
+            declared: Optional[Mapping[EppKey, Any]], ns: str, pid: str) -> None:
+    """An EPP told apart by its job goes by its name from here on."""
+    for part in ("traffic", "shares", "roles"):
+        block[part] = {(name if k == was else k): v for k, v in block[part].items()}
+    e = (declared or {}).get((ns, name))
+    if e is not None and e.pool == pid:
+        block["roles"][name] = e.role
+    if block.get("top_epp") == was:
+        block["top_epp"] = name
+
+
+def _also_measured(block: Mapping[str, Any], candidates: Sequence[EppKey],
+                   serving: Sequence[EppKey], value: Any, display: Any
+                   ) -> tuple[list[str], Optional[str]]:
+    """(the pool's other EPPs with traffic, measured beside the main router;
+    a reason line for those that cannot be). An EPP with no app label
+    cannot be put in the EPP selector, and neither can a labelled EPP when
+    the main router's questions are scoped by its job."""
+    also: list[str] = []
+    no_label: list[str] = []
+    by_job: list[str] = []
+    for k in candidates:
+        if k in serving or (value(k) or 0) <= 0:
+            continue
+        if not k[1]:
+            no_label.append(display(k))
+        elif block.get("epp_match") or block.get("epp_matches"):
+            by_job.append(k[1])
+        else:
+            also.append(k[1])
+    why = []
+    if no_label:
+        why.append(f"{_fmt(no_label)} (no {EPP_LABEL} label, so queries cannot be scoped to "
+                   "it)")
+    if by_job:
+        why.append(f"{_fmt(by_job)} (the main router's questions are scoped by its "
+                   f"{IDENTITY_LABEL}, and the two cannot be asked together)")
+    note = ("also carried traffic but is not measured: " + "; ".join(why)) if why else None
+    return sorted(set(also)), note
+
+
+def _active_active(block: dict[str, Any], pool: Any, groups: Mapping[tuple[str, ...], list[EppKey]],
+                   declared_active: Sequence[str], min_share: float,
+                   pmap: Mapping[EppKey, set[str]], value: Any, display: Any, *,
+                   cluster: Cluster, idents: Mapping[tuple[str, str], Mapping[str, set[str]]],
+                   declared: Mapping[EppKey, Any], several: bool) -> Optional[list[str]]:
+    """The EPPs in use for an `epp_mode: active-active` pool: every router
+    of the pool (of each InferencePool, with several) that carried traffic
+    is measured. There is no min_share rule and no "expected from the
+    previous run": the pool's declared active EPPs are expected.
+
+        ok        every EPP with traffic is declared active (an active one
+                  with no traffic is listed in router_changes.left)
+        adapted   an EPP that is not declared active carried traffic
+                  (router_changes.joined); it is measured that day
+        never mixed
+
+    Missing traffic for a router is "cannot tell", as in every mode (missing
+    is never zero). Routers with no app label share one key, so they cannot
+    be told apart by their traffic: "cannot tell", unless only one of them
+    carried traffic (then it is told apart by its job, as in one mode).
+    Returns the EPPs measured, or None when it cannot tell."""
+    pid, reasons = pool.id, block["reasons"]
+    block["mode"] = "active-active"
+    block["expected_epps"] = sorted(declared_active)
+    block["expected_from"] = "cluster.yaml"
+    by_ip: dict[str, dict[str, Any]] = {}
+    measured: list[str] = []
+    primaries: list[str] = []
+    for ips, ks in sorted(groups.items()):
+        label = " + ".join(ips) if ips else "(none reported)"
+        where = f", InferencePool {label}" if several else ""
+        vals = {k: value(k) for k in ks}
+        missing = [display(k) for k in ks if vals[k] is None]
+        if missing:
+            reasons.append(f"traffic of EPP {_fmt(missing)} (pool {pid}{where}) is missing; the "
+                           "shares are not complete, so cannot tell which routers serve it")
+            if several:
+                block["inference_pool_shares"] = by_ip
+            return None
+        live = sorted(k for k in ks if (vals[k] or 0) > 0)
+        t = float(sum(vals[k] for k in live))
+        if t <= 0:
+            reasons.append(f"no EPP of InferencePool {label} carried traffic over the window "
+                           f"(EPPs: {', '.join(display(k) for k in ks)})")
+            continue
+        shares = {k: max(vals[k], 0.0) / t for k in ks}
+        top = max(live, key=lambda k: (shares[k], k[1]))
+        if several:
+            by_ip[label] = {"traffic": t, "top_epp": display(top), "top_share": shares[top],
+                            "shares": {display(k): s for k, s in shares.items()}}
+        unlabelled = [k for k in live if not k[1]]
+        if unlabelled and len(live) > 1:
+            reasons.append(f"EPP {_fmt([display(k) for k in unlabelled])} has no {EPP_LABEL} "
+                           f"label and pool {pid}'s routers{where} share the traffic, so they "
+                           "cannot be told apart by it; cannot tell which routers serve it. "
+                           f"Give each router a match: in cluster.yaml")
+            if several:
+                block["inference_pool_shares"] = by_ip
+            return None
+        if unlabelled:
+            told = _tell_unlabelled(cluster, pid, live, False, pmap, idents, display)
+            if "error" in told:
+                block["status"] = "setup_error"
+                reasons.append(told["error"])
+                block["to_confirm"].append(f"fix pool {pid}'s EPPs in cluster.yaml")
+                if several:
+                    block["inference_pool_shares"] = by_ip
+                return None
+            if "match" not in told:
+                reasons.append(f"EPP {_fmt([display(k) for k in unlabelled])} carries pool "
+                               f"{pid}'s traffic{where} but has no {EPP_LABEL} label; queries "
+                               f"cannot be scoped to it ({told['why']})")
+                if several:
+                    block["inference_pool_shares"] = by_ip
+                return None
+            name, was = told["name"], display(live[0])
+            _rename(block, was, name, declared, live[0][0], pid)
+            if several:
+                by_ip[label]["top_epp"] = name
+                by_ip[label]["shares"] = {(name if k == was else k): v
+                                          for k, v in by_ip[label]["shares"].items()}
+                by_ip[label]["epp_match"] = told["match"]
+            block.setdefault("epp_matches", {})[name] = told["match"]
+            reasons.append(told["reason"])
+            if not told["match"]["confirmed"]:
+                block["to_confirm"].append(told["confirm"])
+            measured.append(name)
+            if shares[top] >= min_share:
+                primaries.append(name)
+            continue
+        measured += [k[1] for k in live]
+        if shares[top] >= min_share:
+            primaries.append(top[1])
+        reasons.append(f"routers serving together (active-active{where}): "
+                       + _fmt([f"{display(k)} ({_pct(shares[k])})" for k in live]))
+    if several:
+        block["inference_pool_shares"] = by_ip
+    if len(block.get("epp_matches") or {}) == 1:
+        block["epp_match"] = next(iter(block["epp_matches"].values()))
+    if not measured:
+        return None
+    names = sorted(set(measured))
+    block["epps"] = names
+    block["epp_rules_stopped"] = False
+    block["primary_epps"] = sorted(set(primaries))
+    block["primary_epp"] = primaries[0] if len(set(primaries)) == 1 else None
+    active = set(declared_active)
+    joined = [n for n in names if n not in active]
+    left = sorted(n for n in active if n not in names)
+    block["router_changes"] = {"joined": joined, "left": left}
+    for n in joined:
+        block["changes"].append(f"router {n} joined pool {pid}: it carried "
+                                f"{_pct(block['shares'].get(n))} of the traffic and is not "
+                                "declared active")
+        block["to_confirm"].append(
+            f"EPP {n} is not in cluster.yaml; add it to pool {pid} as active"
+            if block["roles"].get(n) == "undeclared" else
+            f"EPP {n} serves pool {pid} (active-active) but cluster.yaml lists it as "
+            f"{block['roles'].get(n)}; make it active in cluster.yaml")
+    for n in left:
+        block["changes"].append(f"router {n} carried no traffic: it left pool {pid}'s "
+                                "routers, or is down (the router check judges it)")
+    block["status"] = "adapted" if joined else "ok"
+    return names
 
 
 def _tell_unlabelled(cluster: Cluster, pid: str, use: Sequence[EppKey], mixed: bool,

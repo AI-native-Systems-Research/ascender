@@ -274,6 +274,43 @@ svg.bar .dot.o-crit { fill: var(--stop); }
 svg.bar .dot.o-none { fill: #9aa3b2; }
 .budget { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 2px 0; }
 .budget svg.bar { margin-top: 0; }
+/* the stall card's faint strip: a receipt, not a dashboard */
+svg.strip { display: block; margin-top: 4px; }
+svg.strip .gap { fill: #eef0f4; }
+svg.strip .tok { fill: #cfd5df; }
+svg.strip .run { fill: none; stroke: #6b7280; stroke-width: 1.2; }
+
+/* The evidence line (pages._evidence_line): a small, faint receipt of what a
+   check judged, window by window. Busy spans grey behind, the band pale, the
+   target dashed, normal dotted; a miss is a diamond, never colour alone. */
+.evline { margin: 3px 0 6px; }
+svg.ev { display: block; overflow: visible; }
+svg.ev .ev-axis { stroke: #e5e8ee; stroke-width: 1; }
+svg.ev .ev-busy { fill: #e9ecf2; }
+svg.ev .ev-band { fill: #dff2ec; }
+svg.ev .ev-target { stroke: #c2410c; stroke-width: 1; stroke-dasharray: 3 2; opacity: 0.8; }
+svg.ev .ev-base { stroke: #6b7280; stroke-width: 1; stroke-dasharray: 1 2; }
+svg.ev .ev-line { fill: none; stroke: #64748b; stroke-width: 1.2; opacity: 0.85;
+  stroke-linejoin: round; }
+svg.ev .ev-dot { fill: #64748b; }
+svg.ev .ev-miss { fill: var(--stop); }
+svg.ev .ev-up { fill: var(--stop); opacity: 0.8; }
+svg.ev .ev-mark line { stroke: #1f2937; stroke-width: 1; }
+svg.ev .ev-name { font-size: 8px; fill: #475569; }
+svg.ev .ev-hit { fill: transparent; }
+svg.ev .ev-hit:hover { fill: rgba(100, 116, 139, 0.12); }
+.ev-cap { font-size: 11.5px; color: var(--ink-soft); }
+.evlist { margin-top: 8px; }
+.evitem { margin: 4px 0; }
+details.evmore > summary { cursor: pointer; color: var(--ink-soft); }
+h4.evhead { margin: 14px 0 4px; font-size: 14px; }
+
+/* Busy periods: a thin 24-hour strip per pool under the goals table. */
+.busy-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+svg.busy-strip .busy-day { fill: var(--paper-2); stroke: var(--line); }
+svg.busy-strip .busy-t { stroke: var(--line); }
+svg.busy-strip .busy-p { fill: var(--warn); opacity: 0.75; }
+svg.busy-strip .busy-k { fill: #5b6b8c; }
 
 /* The SLO check and the traffic shape: a card each, per pool (Goals and rules). */
 .wgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px;

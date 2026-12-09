@@ -12,7 +12,10 @@ and day it writes `verdict/shape.json` in the snapshot:
 The day's numbers (DIMENSIONS):
 
     request_rate_mean, request_rate_peak, peak_to_mean
-              requests per second over the day, and in its busiest hour
+              requests per second over the day, and in its busiest hour;
+              request_rate_mean also keeps each hour's rate (`hours`, 24
+              entries from 00:00 UTC, null when not read) for the
+              evidence line (ascender/evidence.py)
     prompt_tokens_p50/p95, answer_tokens_p50/p95
               per tier (the `priority` label), from the token histograms.
               Their buckets double at each edge, so these are coarse. A tier
@@ -214,6 +217,9 @@ def values(view: Any, series: wr.Series, day: str, *, min_requests: int) -> dict
                              ("peak_to_mean", peak / mean if mean > 0 else None)):
                     out[d] = ({"parts": {ALL: _r(v)}, **({"note": note} if note else {})}
                               if v is not None else _nk("no requests that day"))
+                # each hour's rate, for the evidence line (null: not read)
+                out["request_rate_mean"]["hours"] = [_r(r.value / 3600.0) if r.known else None
+                                                     for r in row]
         by = tuple(MIX_LABELS.values())
         day_t = wr.counter_table(series, name, day, "1d", by=by, keep=keep, max_step_s=math.inf)
         if not day_t.known:

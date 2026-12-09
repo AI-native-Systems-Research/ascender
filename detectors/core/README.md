@@ -337,6 +337,10 @@ pools:                                       # required, non-empty
     inference_pool: <text> | [<text>, ...]   # optional: the InferencePool name(s) its EPPs report (confirmed);
                                              # a list for a pool behind several routers (prefill and decode)
     role_label: <label>                      # optional, default llm_d_ai_role
+    epp_mode: one|failover|active-active     # optional, default one: how its routers serve
+                                             # (one: one serves, the rest spare; failover: several,
+                                             # one at a time, who serves read from the data;
+                                             # active-active: every active router may serve at once)
     <any other key>                          # kept in Pool.extra (later steps: cost model, thresholds)
 epps:                                        # optional; HINTS / last confirmed (C4)
   - {name: <app_kubernetes_io_name>, pool: <declared pool id>, role: active|spare|retired, since: <date|null>}
@@ -348,7 +352,8 @@ epps:                                        # optional; HINTS / last confirmed 
 Refused with `ClusterConfigError` (a `ScopeError`, a `ValueError`): missing
 `cluster_id`/`pools`/`id`/`namespace`, repeated pool ids, a bad
 `server_label`, negative or non-int `expected_servers`, an EPP naming an
-undeclared pool, a role outside the three, an EPP declared twice in one
+undeclared pool, a role outside the three, an `epp_mode` outside
+`EPP_MODES`, an EPP declared twice in one
 namespace, two pools with the same `inference_pool` (or one name in both
 lists; an empty list or a name twice in one list is refused too) or the same
 `server_label` in one namespace, and a pool `id` that is not a safe folder
@@ -359,19 +364,22 @@ allowed. YAML dates become `YYYY-MM-DD` text.
 ```python
 SAFE_POOL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 ROLES = ("active", "spare", "retired"); DEFAULT_ROLE_LABEL = "llm_d_ai_role"; DEFAULT_LOOKBACK = "1d"
+EPP_MODES = ("one", "failover", "active-active"); DEFAULT_EPP_MODE = "one"
 VARIABLES = ("VLLM_SELECTOR", "NAMESPACE_SELECTOR", "EPP_SELECTOR", "DCGM_SELECTOR",
              "ROLE_LABEL", "NAMESPACE", "EPP_ACTIVE", "LOOKBACK")
 @dataclass(frozen=True) class ServerLabel: name: str; value: str
 @dataclass(frozen=True) class Pool: id, namespace, server_label=None, model=None, gpu_type=None,
                                     expected_servers=None, inference_pool=None,
                                     role_label="llm_d_ai_role", extra={},
-                                    inference_pools=()   # every name; inference_pool is the first
+                                    inference_pools=(),  # every name; inference_pool is the first
+                                    epp_mode="one"
 @dataclass(frozen=True) class Epp: name, pool, role, since=None
 @dataclass(frozen=True) class Cluster: cluster_id, pools: tuple[Pool], epps: tuple[Epp] = (),
                                        prometheus: Mapping | None = None, source: str = ""
     .pool(id) -> Pool (ScopeError if undeclared); .pool_ids(); .pools_in_namespace(ns);
     .shares_namespace(id) -> bool; .namespaces() -> sorted list; .epps_for(id, roles=None);
-    .active_epps(id); .epp(name, namespace=None) -> Epp | None
+    .active_epps(id); .routers(id) -> active + spare EPPs (the watched routers; who serves
+    is read from the data, ascender/routers.py); .epp(name, namespace=None) -> Epp | None
 load_cluster(path) -> Cluster; cluster_from_dict(doc, source="") -> Cluster
 ```
 
@@ -599,6 +607,10 @@ every EPP of the pool, limit 90%.
   "previous_pool_share_of_cluster": null,
   "top_epp": "maple-production-epp-v7",
   "top_share": 1.0,
+  "mode": "one | failover | active-active",
+  "primary_epp": "maple-production-epp-v7",
+  "primary_epps": ["maple-production-epp-v7"],
+  "router_changes": null,
   "shares": {"maple-production-epp-v5": 0.0, "...": 0.0, "maple-production-epp-v7": 1.0},
   "traffic": {"maple-production-epp-v5": 0.0, "...": 0.0, "maple-production-epp-v7": 1000000.0},
   "roles": {"maple-production-epp-v5": "spare", "maple-production-epp-v7": "active"},
@@ -611,7 +623,28 @@ every EPP of the pool, limit 90%.
 ```
 
 - `epps`: EPP names to use, sorted; `[]` when stopped. Feed the whole block
-  to `scope.pool_scope(..., traffic=block)`.
+  to `scope.pool_scope(..., traffic=block)`. This is the measured set:
+  every EPP of the pool with traffic above 0 (backlog item 3), not only the
+  main one, so a 95/5 day measures both. An EPP with no app label, or one
+  beside a main router told apart by its job, cannot be scoped by name and
+  is left out; a reason says so ("not measured"). Each other EPP measured
+  adds a reason "also measured: X (4.1%)". The status is worked out from
+  the serving set as before (the 90% rule), so it does not change.
+- `mode`: the pool's `epp_mode` from cluster.yaml (`one` by default;
+  `failover` is read as `one` for now). In `active-active` every router
+  with traffic is measured, the status is `ok` (or `adapted` when a router
+  joined) and never `mixed`; missing traffic is `unknown`, never 0.
+- `primary_epp`: the main router: the top EPP when it carries `min_share`
+  or more, else `None` (a split, or active-active routers that share
+  evenly). With several InferencePool groups, set only when they name the
+  same one. `pool_scope` passes it on as `PoolScope.primary_epp` when more
+  than one EPP is measured, and the rule pack's `$EPP_ACTIVE` baseline
+  goes to it. `primary_epps`: the main router of each InferencePool group
+  (prefill and decode). The change step asks about a new main router from
+  this list only, so a stray 4% EPP is never taken for a rollout.
+- `router_changes`: `active-active` only: `{"joined": [...], "left":
+  [...]}`, routers with traffic not declared active, and declared active
+  routers with no traffic. `None` in the other modes.
 - `shares`, `traffic`, `roles`: keyed by EPP display name, for every EPP
   mapped to the pool (spares at 0 included). `None` = missing (NaN, or no
   traffic in the pool). `roles` value: the cluster.yaml role, or `"undeclared"`.

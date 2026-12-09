@@ -204,6 +204,7 @@ def _auto_label(sig: Mapping[str, Any]) -> str:
             "slo": f"slo-{k.get('goal')}-{k.get('tier')}-{k.get('kind')}",
             "shape": f"shape-{k.get('dimension')}-{k.get('part')}",
             "tiers": f"tiers-{k.get('kind')}-{k.get('tier')}-{k.get('measure')}",
+            "stalls": f"stalls-{k.get('kind')}-{k.get('role')}",
             "peer_group": f"{k.get('finding')}-{k.get('metric')}-{k.get('group')}"}.get(
         sig["source"], sig.get("what"))
     return store.normalize_label(str(base))

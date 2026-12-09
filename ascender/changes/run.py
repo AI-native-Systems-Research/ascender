@@ -47,7 +47,8 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from ascender import inbox, signals as sigmod
+from ascender import inbox, ledger, routers, signals as sigmod
+from ascender import windows as wr
 from ascender.changes import (diff, metrics, objective_watch, pools as poolmod, recheck,
                               rollout, stale, watch)
 from ascender.cases import store
@@ -256,6 +257,35 @@ _POOL_CHOICES = {
                                    "cluster.yaml"),
                         ("fix", "its servers carry another label: fix server_label"),
                         ("wait", "look again on the next tick")],
+    "epps-together": [("active-active", "these routers serve together on purpose: set the "
+                                        "pool's epp_mode to active-active and make each of "
+                                        "them active in cluster.yaml"),
+                      ("wait", "not yet; look again on the next tick")],
+    "router-joined": [("add", "it is one of the pool's routers now: make it active in "
+                              "cluster.yaml from that day (nothing is demoted)"),
+                      ("wait", "look again on the next tick")],
+    "router-left": [("retire", "it is gone: make it retired in cluster.yaml from that day"),
+                    ("wait", "look again on the next tick; Ascender retires it by itself "
+                             "after 3 stored days with no traffic")],
+}
+
+#: The pool-change choices that make their cluster.yaml edit at once
+#: (ascender.cases.change_answers, ascender.cluster_change).
+EDIT_CHOICES = ("declare", "retire", "fix", "active-active", "add")
+
+#: What each router item says beside the change, in plain words.
+_ROUTER_WORDS = {
+    "epps-together": "Several routers serving at once on purpose is called active-active. "
+                     "With `epp_mode: active-active`, Ascender measures every router of the "
+                     "pool each day with no 90% rule, and a day they share the traffic is not "
+                     "mixed and asks nothing. `ascender pool routers --pool {pool} --day {day}` "
+                     "shows the routers' shares hour by hour.",
+    "router-joined": "In an active-active pool, a new router is added, not swapped in: no "
+                     "other router is demoted. It was measured that day already.",
+    "router-left": "A router of an active-active pool that stops carrying traffic may be a "
+                   "failover. Whether it went cleanly (gaps, errors, recovery) is judged by "
+                   "the router check (backlog item 2), on the pool's findings, not here. "
+                   "Ascender does not offer confirm-epp for it.",
 }
 
 
@@ -274,24 +304,37 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
                f"--since {day} --who <you>`")
         what = ("a new active EPP" if kind == "active-epp-changed"
                 else "traffic split across EPPs")
+        choices = [{"choice": "confirm-epp", "means": f"it is the pool's active EPP "
+                    f"now: run {cmd}. cluster.yaml records the date and the day is "
+                    "marked mixed"}]
+        if kind == "epps-split":
+            body += ("\n\nOn a pool with one router serving, a split is often a takeover: the "
+                     "new router took over part way through the day. If these routers serve "
+                     "together on purpose, answer `active-active`. Ascender also proposes "
+                     "it by itself once they serve together 3 stored days in a row "
+                     f"(`ascender pool routers --pool {pid} --day {day}`).")
+            choices.append({"choice": "active-active", "means": "these routers serve together "
+                            "on purpose: set the pool's epp_mode to active-active and make each "
+                            "of them active in cluster.yaml (nothing is demoted)"})
+        choices += [{"choice": "wait", "means": "not yet; look again on the next tick"},
+                    {"choice": "say", "means": "something else; write it in note"}]
         return _item(kind="epp-rollout", key=[pid, epp], title=f"Pool {pid}: {what} on {day}",
-                     body=body, cluster_id=cid, pool_id=pid,
-                     choices=[{"choice": "confirm-epp", "means": f"it is the pool's active EPP "
-                               f"now: run {cmd}. cluster.yaml records the date and the day is "
-                               "marked mixed"},
-                              {"choice": "wait", "means": "not yet; look again on the next tick"},
-                              {"choice": "say", "means": "something else; write it in note"}],
+                     body=body, cluster_id=cid, pool_id=pid, choices=choices,
                      refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"])
     choices = [{"choice": c, "means": m} for c, m in _POOL_CHOICES[kind]]
     choices.append({"choice": "say", "means": "something else; write it in note"})
+    extra = _ROUTER_WORDS.get(kind)
+    extra = ("\n\n" + extra.format(pool=t["pool_id"], day=day)) if extra else ""
     return _item(kind="pool-change", key=[t["kind"], *t["key"]],
                  title=f"{kind.replace('-', ' ')}: {' '.join(str(x) for x in t['key'])} ({day})",
-                 body=f"{t['message']}{first}\n\nWhile your standing rule covers cluster "
+                 body=f"{t['message']}{first}{extra}\n\nWhile your standing rule covers cluster "
                       "changes, Ascender puts the ones it can tell into cluster.yaml by itself "
                       "(`ascender cluster pick-up`, run first after the tick) and this item "
                       "never waits on you. If it does, Ascender could not tell the edit: "
-                      "`declare`, `retire` or `fix` makes it at once, with a dated copy of the "
-                      "old file.", choices=choices, cluster_id=cid, pool_id=t["pool_id"],
+                      + ", ".join(f"`{c}`" for c, _m in _POOL_CHOICES[kind]
+                                  if c in EDIT_CHOICES)
+                      + " makes it at once, with a dated copy of the old file.",
+                 choices=choices, cluster_id=cid, pool_id=t["pool_id"],
                  refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"])
 
 
@@ -358,8 +401,10 @@ def _merged(mdiffs: Mapping[str, Optional[Mapping[str, Any]]]) -> Optional[dict[
 class _Facts:
     """Each day's facts per part, worked out once."""
 
-    def __init__(self, ws: Path, cluster: scope.Cluster) -> None:
+    def __init__(self, ws: Path, cluster: scope.Cluster,
+                 days: Optional[list[str]] = None) -> None:
         self.ws, self.cluster = ws, cluster
+        self.days = list(days) if days is not None else snapshot_days(ws)
         self.cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     def get(self, part: str, day: str) -> dict[str, Any]:
@@ -369,8 +414,45 @@ class _Facts:
             self.cache[k] = {"config": lambda: diff.config_facts(folder, self.cluster),
                              "versions": lambda: diff.version_facts(folder),
                              "metrics": lambda: metrics.count_facts(folder, _ns_of(part)),
-                             "pools": lambda: poolmod.pool_facts(folder, self.cluster)}[part.split(":")[0]]()
+                             "pools": lambda: self._pools(folder, day)}[part.split(":")[0]]()
         return self.cache[k]
+
+    def _pools(self, folder: Path, day: str) -> dict[str, Any]:
+        f = poolmod.pool_facts(folder, self.cluster)
+        if not f.get("traffic_ok"):
+            return f
+        today = self.routers(day)
+        streaks = {pid: self.together_streak(pid, day) for pid in today}
+        return poolmod.with_routers(f, today, streaks, day=day,
+                                    together_days=routers.TOGETHER_DAYS)
+
+    def routers(self, day: str) -> dict[str, dict[str, Any]]:
+        """{pool: its routers' class that day} (ascender/routers.py), for
+        each declared pool not in active-active mode whose traffic check
+        found a split or measured more than one EPP. Worked out once."""
+        k = ("routers", day)
+        if k not in self.cache:
+            s = poolmod.summary(self.ws / "snapshots" / day) or {}
+            blocks = (((s.get("cluster_checks") or {}).get("traffic") or {}).get("pools")
+                      or {})
+            out: dict[str, dict[str, Any]] = {}
+            series = wr.Series(self.ws / "snapshots" / day)
+            for pid in self.cluster.pool_ids():
+                b = blocks.get(pid) or {}
+                if b.get("mode") == "active-active" or \
+                        self.cluster.epp_mode(pid) == "active-active" or not routers.wanted(b):
+                    continue
+                out[pid] = routers.pool_day(self.ws, day, pid, self.cluster.pool(pid).namespace,
+                                            series=series)
+            self.cache[k] = out
+        return self.cache[k]
+
+    def together_streak(self, pid: str, day: str) -> tuple[int, list[str]]:
+        """(stored days in a row up to `day`, the pool's routers served
+        together over the same EPPs, those EPPs)."""
+        back = [self.routers(d).get(pid) for d in reversed([x for x in self.days if x <= day])
+                ][:routers.TOGETHER_DAYS]
+        return routers.together_streak(back)
 
     def mixed(self, pool_id: str) -> dict[str, list[str]]:
         k = ("mixed", pool_id)
@@ -508,12 +590,14 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
             mixed[pid] = why
     doc["mixed"] = mixed
     doc["not_yet"] = NOT_YET
+    doc["routers"] = facts.routers(day) if pnow.get("traffic_ok") else {}
+    doc["measured"] = _measured_notes(ws, day, cluster, facts, prev["pools"], at=at)
 
     items = [_recheck_item(r, day) for r in rechecks]
     items += [stale.item(p, day) for p in doc["stale"] if not p.get("still_paused_from")]
     if doc["refit"] is not None:
         items.append(_metric_item(doc["refit"], day, cid, sorted(refit_pools)))
-    items += [_pool_item(t, day, cid) for t in new]
+    items += [_pool_item(t, day, cid) for t in new if t["kind"] not in poolmod.QUIET_KINDS]
     doc["inbox"] = [_raise(ws, day, it, at) for it in items]
 
     path = path_for(ws, day)
@@ -521,6 +605,86 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
     if not path.is_file() or path.read_text(encoding="utf-8") != text:
         files.atomic_write_text(path, text)
     return doc
+
+
+#: The event written once per pool, on the first day the traffic check
+#: measured every EPP with traffic (backlog item 3).
+WIDENED = "epps-measured-widened"
+
+
+def _block(ws: Path, day: Optional[str], pid: str) -> Optional[dict[str, Any]]:
+    if not day:
+        return None
+    s = poolmod.summary(ws / "snapshots" / day) or {}
+    b = (((s.get("cluster_checks") or {}).get("traffic") or {}).get("pools") or {}).get(pid)
+    return dict(b) if isinstance(b, Mapping) else None
+
+
+def _measured_notes(ws: Path, day: str, cluster: scope.Cluster, facts: "_Facts",
+                    was: Optional[str], *, at: Optional[str]) -> list[dict[str, Any]]:
+    """One-time notes for the day the traffic check first measured every EPP
+    with traffic (its blocks carry `primary_epps`; the last day before did
+    not): per pool, "the measured set grew; pool sums rise by about X%"
+    (and an epps-measured-widened event), and, for a pool that declares two
+    or more active EPPs in one InferencePool and no epp_mode, that Ascender
+    proposes active-active only from the data. Old days are not judged
+    again; `ascender rules baselines-refresh` is offered."""
+    out: list[dict[str, Any]] = []
+    s = poolmod.summary(ws / "snapshots" / day) or {}
+    tr = (s.get("cluster_checks") or {}).get("traffic") or {}
+    rows = (tr.get("cluster") or {}).get("epps") or []
+    together = {t["pool_id"] for t in (facts.get("pools", day).get("things") or {}).values()
+                if t.get("kind") == "epps-together"}
+    for pid in cluster.pool_ids():
+        b = (tr.get("pools") or {}).get(pid)
+        if not isinstance(b, Mapping) or "primary_epps" not in b:
+            continue
+        before = _block(ws, was, pid)
+        first = before is None or "primary_epps" not in before
+        if not first:
+            continue
+        shares = b.get("shares") or {}
+        main = [str(e) for e in b.get("primary_epps") or []]
+        extra = [str(e) for e in b.get("epps") or [] if e not in main]
+        if (b.get("mode") or "one") != "active-active" and main and extra and \
+                before is not None and not b.get("epp_rules_stopped"):
+            top = sum(float(shares.get(e) or 0.0) for e in main)
+            more = sum(float(shares.get(e) or 0.0) for e in extra)
+            rise = (more / top) if top > 0 else None
+            text = (f"pool {pid}: the measured set grew: {', '.join(extra)} "
+                    f"{'is' if len(extra) == 1 else 'are'} measured beside "
+                    f"{', '.join(main)}; pool sums rise by about "
+                    + (f"{rise * 100:.1f}%" if rise is not None else "an unknown share")
+                    + ". Older days are not judged again; `ascender rules baselines-refresh "
+                      f"--pool {pid}` drafts the baselines again from the stored days.")
+            out.append({"pool_id": pid, "kind": "widened", "epps": extra, "rise": rise,
+                        "text": text})
+            ledger.append(ledger.workspace_events(ws), [ledger.make(
+                WIDENED, who="ascender", source="change", cluster_id=cluster.cluster_id,
+                pool_id=pid, at=at, snapshot_id=day, key=[WIDENED, pid],
+                detail={"day": day, "main": main, "also_measured": extra, "rise": rise,
+                        "text": text})])
+        if cluster.epp_mode(pid) != "one" or pid in together:
+            continue
+        per_ip: dict[str, list[str]] = {}
+        for r in rows:
+            if r.get("pool") == pid and r.get("declared_role") == "active" and r.get("name"):
+                per_ip.setdefault(" + ".join(sorted(r.get("inference_pools") or [])),
+                                  []).append(str(r["name"]))
+        if not per_ip:
+            per_ip = {"": [e.name for e in cluster.active_epps(pid)]}
+        for ip, names in sorted(per_ip.items()):
+            if len(names) < 2:
+                continue
+            out.append({"pool_id": pid, "kind": "two-active", "epps": sorted(names),
+                        "text": f"pool {pid} declares {len(names)} active EPPs "
+                                f"({', '.join(sorted(names))})"
+                                + (f" for InferencePool {ip}" if ip else "")
+                                + " and no epp_mode, so it is read as one router serving. If "
+                                  "they serve together, Ascender proposes epp_mode "
+                                  "active-active once 3 stored days in a row show it "
+                                  "(`ascender pool routers`); it never sets the mode silently."})
+    return out
 
 
 def _reopen_why(r: Mapping[str, Any], day: str) -> str:
@@ -652,6 +816,15 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
                    + f"; symptoms {(p.get('symptoms') or {}).get('summary')}")
     for pid, why in doc["mixed"].items():
         out.append(f"  mixed day for {pid}: {'; '.join(why)}")
+    for pid, r in sorted((doc.get("routers") or {}).items()):
+        out.append(f"  routers of {pid}: {r.get('class')}: {r.get('why')}")
+    for t in doc["pools"]["new"]:
+        if t["kind"] == "epps-split-watching":
+            out.append(f"  watching {t['pool_id']}: its traffic is split across "
+                       f"{' + '.join(t.get('epps') or [])}, and its routers served together; "
+                       "nothing is asked yet")
+    for m in doc.get("measured") or []:
+        out.append(f"  measured set: {m['text']}")
     for it in doc["inbox"]:
         # An item about a finding says which one; its title says only what is asked.
         out.append(f"  inbox ({it['status']}): "

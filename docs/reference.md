@@ -89,12 +89,30 @@ Ctrl-C to stop.
   page. Each finding has its own page with its full map and its buttons
   at the top. The inbox is at `/inbox`.
 - **"Goals and rules"** (`/rules`): each pool's goals, with their error
-  budget, then a card each for the SLO check, the traffic shape alert
-  and the tier check: that they run, what the newest day they checked
-  found (for the tier check: each tier held up, flagged or not judged,
-  and each flag in words), and a link to any finding their flags are on.
-  The detail stays in `ascender goals --day D`, `ascender shape check
-  --day D` and `ascender tiers check --day D`.
+  budget, then a card each for the SLO check, the traffic shape alert,
+  the tier check, the stall check and the router check: that they run,
+  what the newest day they checked found (for the tier check: each tier
+  held up, flagged or not judged, and each flag in words; for the stall
+  check: the count of stalls, restarts and single signs, one line per
+  event with a faint strip of requests running and tokens made; for the
+  router check: each takeover in one line, and the routers waiting to
+  take over), and a link to any finding their flags are on.
+  Each goal's tier row and each card also shows a small, faint line of
+  what the check judged, window by window, like a receipt: the share over
+  target per hour against the allowed share (dashed), the traffic numbers
+  across the day and the 7 days before against their normal (dotted) and
+  band, and each tier's slowdown against its calm level, with busy times
+  shaded behind (the day's busy periods from `verdict/busy.json`; on a day
+  checked before it existed, the tier check's busy moments). A window that could not be judged is a break in the
+  line, never a zero; hover it for its numbers. A finding's page shows
+  the same line for each flag from these checks. `ascender evidence
+  --day D --pool P [--check slo|shape|tiers] [--json]` prints the same
+  lines as a table (read only). The detail stays in `ascender goals --day
+  D`, `ascender shape check --day D`, `ascender tiers check --day D`,
+  `ascender stalls show --day D` and `ascender routers show`.
+  Each goal also has a "Busy periods" cell (the goal on the day's busy
+  windows alone), and each pool a thin 24-hour strip of its busy windows
+  (`ascender busy check --day D`).
 - **A go is one click, then Confirm.** No code to type: only you can open
   the page (your machine, its secret link). The go is used once and
   recorded with `source: ui`. Before you confirm, the page shows the go's
@@ -284,7 +302,24 @@ Whatever the standing rule says, these still wait for you:
   daily reads, A6) and a go card with a short code; it changes only with
   your go on that card. You may still edit the file by hand; the next run
   reads it. A pool with several routers (prefill and decode, each with its
-  own InferencePool) lists them all: `inference_pool: [a, b]`;
+  own InferencePool) lists them all: `inference_pool: [a, b]`. A pool whose
+  routers share one InferencePool's traffic on purpose says
+  `epp_mode: active-active` (the other modes: `one`, the default, and
+  `failover`, which the traffic check reads like `one`; the router check
+  judges each of its takeovers). In such a pool every router with
+  traffic is measured, a split is not a rollout, nothing is marked mixed
+  and nothing is demoted; `ascender pool confirm-epp --pool P --epp E
+  --since DAY --who NAME` there keeps the other routers active and
+  refuses `--old-role`. In every mode the
+  traffic check measures each EPP of the pool with traffic, not only the
+  main one (`primary_epp` names the main one). The mode is set by
+  `--set-epp-mode POOL=MODE` on `ascender cluster change draft`, by the
+  setup draft (two routers with ready pods behind one router service),
+  or by an `epps-together` item: the routers served together 3 stored
+  days in a row (`ascender pool routers --pool P [--day D]` prints the
+  hour-by-hour shares and why). A router that joins such a pool is added;
+  one with no traffic 3 stored days in a row is retired. On a split day,
+  pick-up changes nothing: it watches;
 - a result that says "can't tell": Ascender asks you what would answer it,
   and whether to try again;
 - a fact only you know, such as the commit a pool runs when Ascender
@@ -540,17 +575,106 @@ offline:
    target at a busy level is "unprotected"; each says whose traffic rose.
    Settings in `tiers.yaml`; targets only from `objective.yaml` (a goal may
    say `side: prefill` to judge the prefill EPP's time on a split pool).
+   For the evidence line it also saves a `trace`: each tier's requests and
+   p95 in short windows from 00:00 UTC (a p95 from fewer than 20 requests
+   is left out). The window length adapts: by default (`trace_window:
+   auto`) the shortest of 5m, 15m, 30m and 1h at which each judged tier's
+   median window has at least 20 requests, and `chosen` says which and
+   why. Set `trace_window: 15m` (any length that divides the day) under
+   `defaults:` or a pool in `tiers.yaml` to fix it. The trace changes no
+   result; a day checked before it was added shows no line until
+   `ascender tiers check --day D --redo`.
    `ascender tiers check --day D` runs it alone; `ascender tiers replay
    [--from D --to D] [--settings F] [--objective F] [--out DIR]` shows what
    it would have said on every stored day, and writes nothing.
+   **The router check** (`verdict/routers.json`, `ascender/routers.py`) then
+   works out, per pool, which router (one EPP pod) served at each 30 s
+   step, from the stored request counter, never from `cluster.yaml`. Each
+   takeover (the serving router changes) is an event with a time, judged
+   on its own: a gap with no router serving (and whether the vLLM servers
+   still got requests meanwhile), errors and TTFT around it, whether the
+   new router saw as many servers ready, and how fast traffic got back to
+   normal. A takeover is clean, rough or not known; it never reads clean
+   because data was missing. The day also gets flapping (3 or more
+   takeovers in an hour), both-serving (two routers at once for longer than
+   a 2-minute handoff) and the waiting routers (in the metrics, the pods or
+   neither, same build or not). The pool's `epp_mode` in `cluster.yaml`
+   (`one`, `failover` or `active-active`; `one` when not set) says how its
+   routers serve; the check also reports the mode the stored days show,
+   and says so when they differ (it never edits `cluster.yaml`). Settings
+   in `routers.yaml` (every key optional, judgment calls, not targets: see
+   `ascender/routers.py`). A check whose data is not stored (the per-router
+   ready and error counts wait on your go for a new recording group) reads
+   "not known". Clean takeovers reach no inbox: they are listed in the
+   daily view and on the page. `ascender routers check --day D [--pool P]`
+   runs it alone; `ascender routers show [--pool P] [--days 7]` prints the
+   takeovers of the stored days.
+   **The stall check** (`verdict/stalls.json`, `ascender/stalls.py`) then
+   reads the 30 s steps of each vLLM server (one row per pod and engine)
+   and looks for four signs: requests held with no tokens made (A), no
+   metrics (`up` 0, or a gap in the server's own series) (B), a restart
+   (a counter back to zero, a new series for the pod, a pod replaced while
+   it held requests, or, on the newest day, a container's last end in
+   `pods.json`) (C), and router trouble at the same time (errors rising
+   against the same day's own median, fewer ready servers, stale servers)
+   (D). A with B, C or D is a **stall**; a restart with no stall before it
+   is a **restart**; one sign alone is kept and shown, never flagged. Idle
+   servers, scale-downs, startups and rollouts make no flag. Each event
+   keeps a small clip of the steps around it and where to look next (the
+   raw files, and on the newest day the pod's `pods.json` entry, its
+   events and log lines). Settings in `stalls.yaml` (`no_progress_steps`,
+   `gap_steps`, `join_steps`, `follow_minutes`, `context_minutes`,
+   `router_error_rise`, `router_error_min`). `ascender stalls check --day
+   D [--redo]` runs it alone; `ascender stalls show --day D [--pool P]`
+   prints each event, its signs and its clip. Container restart counts
+   from kube-state-metrics, the log from before a restart and per-server
+   aborts are not recorded; each needs your go.
+   The step reader the stall check reads with (`ascender/steps.py`) is
+   shared with the router checks.
+   **Busy periods** (`verdict/busy.json`, `ascender/busy.py`) come just
+   before the goal check. Each pool gets two sets of windows: `pressure`
+   (the flow-control saturation at or above an edge, or requests waiting
+   for capacity; the edge is the lowest holdback ceiling of the tiers the
+   tier check judges, else 0.75) and `peak` (the busiest hour of
+   requests). Runs closer than 2 minutes join; runs under 5 minutes are
+   dropped and counted; each window gets a 1-minute tail. A day with no
+   saturation and no waiting reading is "not known", never "not busy".
+   Each goal is then also judged on those minutes alone: `goals.json` gives
+   a `sets` block per goal (the figure over all windows, each window, the
+   worst one), and too few requests in the windows is "not known".
+   Settings go in a `busy:` section of `windows.yaml` (`defaults:` and
+   `pools:`; `pressure.saturation_edge`, `pressure.capacity_waiting`,
+   `peak`, `min_length`, `join_gap`, `tail`, `rules`, `max_rule_windows`).
+   `ascender busy check --day D [--pool P] [--redo]` runs it alone;
+   `ascender busy replay [--from D --to D] [--config F] [--out DIR]` shows
+   what it would find on every stored day, and writes nothing.
+   With `rules: on` for a pool (off by default), `ascender busy rules --day
+   D --pool P` runs the unchanged rule pack on the day's longest busy
+   windows (up to 3), through the pinned local Prometheus loaded with the
+   stored raw data (`ascender rules tools install` first). Each rule's
+   `busy:` value in `rules/generic/library.yaml` says how: `judge` (a share
+   or ratio, judged on the window), `context` ("N of the day's M fell in
+   busy windows"), `skip` or `not yet`. If the local copy does not answer
+   like the saved replies, every busy rule result that day is "not known".
+   The tick only says when it is due; then `ascender tick --snapshot D`
+   raises its flags.
 2. **Flags** (`signals/<day>.json`): every rule that warns, every odd
    server the peer group finds, every headroom entry and every missed goal,
    each with a fingerprint that names no pod, so one cause stays one flag.
    The SLO check adds a flag per goal and tier with a missed hour, and per
    goal and tier over its budget; the shape check, one per number that
-   fires; the tier check, one per tier squeezed or unprotected. These are
-   only for watching (they open no finding) until you turn them on:
-   `turned_on: [slo, shape, tiers]` in `rules/watch-only.yaml`.
+   fires; the tier check, one per tier squeezed or unprotected; the router
+   check, one per kind of rough takeover or day check (no router or pod
+   name in it); the stall check, one per kind (stall or restart) and role,
+   with every pod and window as evidence; busy periods, one per goal
+   missed during busy periods while met over the day (a goal missed over
+   the day too is one goal flag that also gives the busy figures; a pool
+   busy most of the day gets none), and one per rule the busy rules pass
+   flags. These are only for watching (they open no finding) until you
+   turn them on: `turned_on: [slo, shape, tiers, routers, stalls, busy]`
+   in `rules/watch-only.yaml`. A pool's `rules/watch-only.yaml` entry with
+   `source: stalls` and `id: stall` or `id: restart` silences that kind
+   for that pool.
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping

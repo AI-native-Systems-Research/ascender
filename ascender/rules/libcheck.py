@@ -52,4 +52,7 @@ def check(lib: Library, rules_dir: Path = RULES_DIR) -> list[str]:
                             f"{'' if 'standing-known' in p['tags'] else 'not '}tagged standing-known")
         if lr.default.levels.get("expect_zero") and lr.when_zero != "normal":
             problems.append(f"{rid}: expects zero, so zero must be normal")
+        if lr.busy is None:
+            problems.append(f"{rid}: says nothing about busy windows (busy: judge, context, "
+                            "skip or not yet)")
     return problems

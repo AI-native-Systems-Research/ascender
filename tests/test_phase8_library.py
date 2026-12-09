@@ -55,6 +55,23 @@ def test_a_library_that_forgets_a_metric_is_caught(lib):
         libcheck.check(library.from_dict(gone))
 
 
+def test_every_rule_says_how_it_is_judged_on_a_busy_window(lib):
+    for rid, r in lib.rules.items():
+        assert r.busy in library.BUSY, rid
+        assert r.busy_why, rid
+    doc = yaml.safe_load(library.LIBRARY.read_text(encoding="utf-8"))
+    del doc["rules"]["preemptions"]["busy"]
+    assert "preemptions: says nothing about busy windows (busy: judge, context, skip or " \
+           "not yet)" in libcheck.check(library.from_dict(doc))
+
+
+def test_a_bad_busy_value_is_refused():
+    doc = yaml.safe_load(library.LIBRARY.read_text(encoding="utf-8"))
+    doc["rules"]["preemptions"]["busy"] = "sometimes"
+    with pytest.raises(library.LibraryError, match="busy"):
+        library.from_dict(doc)
+
+
 def test_a_library_rule_naming_an_unknown_metric_is_refused():
     doc = yaml.safe_load(library.LIBRARY.read_text(encoding="utf-8"))
     doc["rules"]["preemptions"]["needs"] = ["vllm:made_up_total"]

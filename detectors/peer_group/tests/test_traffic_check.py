@@ -370,16 +370,21 @@ def test_three_pools_a_stop_for_one_pool_does_not_touch_the_others(three):
     pa, pb, pc = (runs[p][0] for p in ("pa", "pb", "pc"))
     assert pa["header"]["traffic"]["status"] == "ok" and pa["header"]["traffic"]["epps"] == ["pa-epp-v2"]
     assert pb["header"]["traffic"]["status"] == "unknown" and pb["header"]["traffic"]["epp_rules_stopped"]
-    assert pc["header"]["traffic"]["status"] == "adapted" and pc["header"]["traffic"]["epps"] == ["pc-epp-v2"]
+    # Every EPP with traffic is measured: pc-epp-v1's 2% too (backlog item 3).
+    assert pc["header"]["traffic"]["status"] == "adapted"
+    assert pc["header"]["traffic"]["epps"] == ["pc-epp-v1", "pc-epp-v2"]
+    assert pc["header"]["traffic"]["primary_epp"] == "pc-epp-v2"
     assert any("pc-epp-v2 is not in cluster.yaml" in t for t in pc["header"]["traffic"]["to_confirm"])
     # Shares are within each pool's own EPPs, never cluster-wide.
     assert pa["header"]["traffic"]["top_share"] == 1.0
     assert pc["header"]["traffic"]["top_share"] == pytest.approx(0.98)
     # pb sent no EPP question; pa and pc sent theirs, with their own EPPs.
     assert _epp_questions(runs["pb"][2]) == []
-    for pid, epp in (("pa", "pa-epp-v2"), ("pc", "pc-epp-v2")):
+    for pid, epp in (("pa", '"pa-epp-v2"'), ("pc", '=~"pc-epp-v1|pc-epp-v2"')):
         qs = _epp_questions(runs[pid][2])
-        assert qs and all(f'app_kubernetes_io_name="{epp}"' in q for q in qs), pid
+        sel = f"app_kubernetes_io_name{epp}" if epp.startswith("=") else \
+            f"app_kubernetes_io_name={epp}"
+        assert qs and all(sel in q for q in qs), pid
         doc = runs[pid][0]
         assert doc["saturation"]["pool_effective"] == 0.2
         assert doc["trust"]["epp_rules_stopped"] is False
@@ -388,4 +393,4 @@ def test_three_pools_a_stop_for_one_pool_does_not_touch_the_others(three):
     # EPPs seen but not used, each only in its own pool.
     assert pa["trust"]["shadow_epps_seen"] == ["pa-epp-v1"]
     assert pb["trust"]["shadow_epps_seen"] == ["pb-epp-v1"]
-    assert pc["trust"]["shadow_epps_seen"] == ["pc-epp-v1"]
+    assert pc["trust"]["shadow_epps_seen"] == []       # its 2% is measured now

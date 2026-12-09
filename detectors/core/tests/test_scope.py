@@ -448,3 +448,48 @@ def test_a_pool_id_that_is_not_a_safe_folder_name_is_refused(bad_id):
 def test_safe_pool_ids_are_kept(good_id):
     doc = {"cluster_id": "c", "pools": [{"id": good_id, "namespace": "n"}]}
     assert scope.cluster_from_dict(doc).pool_ids() == [good_id]
+
+
+# --- epp_mode (backlog item 3) -------------------------------------------------------------
+
+def _mode_doc(mode=None):
+    pool = {"id": "pool-a", "namespace": "ns-a"}
+    if mode is not None:
+        pool["epp_mode"] = mode
+    return {"cluster_id": "c", "pools": [pool],
+            "epps": [{"name": "pool-a-epp-1", "pool": "pool-a", "role": "active"}]}
+
+
+def test_epp_mode_defaults_to_one_and_takes_the_three_values():
+    c = scope.cluster_from_dict(_mode_doc())
+    assert c.pool("pool-a").epp_mode == "one" and c.epp_mode("pool-a") == "one"
+    assert "epp_mode" not in c.pool("pool-a").extra
+    for mode in scope.EPP_MODES:
+        assert scope.cluster_from_dict(_mode_doc(mode)).epp_mode("pool-a") == mode
+    assert scope.EPP_MODES == ("one", "failover", "active-active")
+
+
+@pytest.mark.parametrize("bad", ["both", "Active-Active", "active_active"])
+def test_a_bad_epp_mode_gives_a_plain_error(bad):
+    with pytest.raises(scope.ClusterConfigError, match=r"pools\[0\]\.epp_mode must be one of "
+                                                       r"one, failover, active-active"):
+        scope.cluster_from_dict(_mode_doc(bad))
+
+
+def test_a_file_without_epp_mode_loads_as_before():
+    c = helpers.multi()
+    assert all(p.epp_mode == "one" for p in c.pools)
+    assert [e.role for e in c.epps] == ["active", "spare", "active", "active", "retired"]
+
+
+def test_primary_epp_is_carried_only_when_several_epps_are_in_use():
+    c = scope.cluster_from_dict(_mode_doc())
+    one = scope.pool_scope(c, "pool-a", traffic={"epps": ["pool-a-epp-1"],
+                                                 "primary_epp": "pool-a-epp-1"})
+    assert one.primary_epp is None and "primary_epp" not in one.as_dict()
+    two = scope.pool_scope(c, "pool-a", traffic={"epps": ["pool-a-epp-1", "pool-a-epp-2"],
+                                                 "primary_epp": "pool-a-epp-1"})
+    assert two.primary_epp == "pool-a-epp-1"
+    none = scope.pool_scope(c, "pool-a", traffic={"epps": ["pool-a-epp-1", "pool-a-epp-2"],
+                                                  "primary_epp": None})
+    assert none.primary_epp is None

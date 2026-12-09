@@ -372,3 +372,23 @@ def test_epp_role_keys_in_baselines_come_from_cluster_yaml_roles():
                                other_epps=run_rules.other_epps(TEST_CLUSTER, TEST_SCOPE))
     assert real.baseline_by_label == {e.name: (100.0 if e.role == "active" else 0.0)
                                       for e in TEST_CLUSTER.epps}
+
+
+def test_epp_active_baseline_goes_to_the_primary_when_several_epps_are_measured():
+    """Every EPP with traffic is measured (backlog item 3): a 95/5 day has
+    two EPPs in use. The hand-written $EPP_ACTIVE baseline is the main
+    router's (the traffic check's primary_epp); the other has none. With no
+    primary (a split), none has one, as before."""
+    import dataclasses
+    cluster = run_rules.core_scope.cluster_from_dict(__import__("yaml").safe_load(MODELS))
+    template = next(r for r in run_rules.load_rules(RULES_DIR) if r.id == "cached-by-source-tier-mix")
+    template = dataclasses.replace(
+        run_rules.fit_rule(template, TEST_FITTING, TEST_BASELINES),
+        by_label="app_kubernetes_io_name", baseline_by_label={"$EPP_ACTIVE": 100.0})
+    block = {"epps": ["zz-b-v0", "zz-b-v1"], "primary_epp": "zz-b-v1"}
+    scope = run_rules.core_scope.pool_scope(cluster, "pb", traffic=block)
+    bound = run_rules.bind_rule(template, scope)
+    assert bound.baseline_by_label == {"zz-b-v1": 100.0, "zz-b-v0": None}
+    split = run_rules.core_scope.pool_scope(cluster, "pb", traffic=dict(block, primary_epp=None))
+    assert run_rules.bind_rule(template, split).baseline_by_label == {"zz-b-v0": None,
+                                                                      "zz-b-v1": None}

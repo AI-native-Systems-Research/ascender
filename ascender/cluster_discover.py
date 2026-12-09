@@ -629,6 +629,7 @@ def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
     deploys = infer.items(replies.get("deployments.apps"))
     services = {str(_meta(s).get("name")): s for s in infer.items(replies.get("services"))}
     active: set[str] = set()
+    serving: dict[str, list[str]] = {}
     for p in ips:
         svc_name = p.get("epp_service")
         svc = services.get(svc_name) if svc_name else None
@@ -643,6 +644,9 @@ def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
             notes.append(f"pool {pid}: no deployment behind EPP service {svc_name}")
         for d in hits:
             active.add(str(_meta(d).get("name")))
+        ready = sorted({_epp_name(d)[0] for d in hits if _ready(d) > 0})
+        if len(ready) > 1:
+            serving[p["name"]] = ready
     named: set[str] = set()
     ip_names = {p["name"] for p in ips}
     for d in sorted(deploys, key=lambda d: str(_meta(d).get("name"))):
@@ -660,7 +664,23 @@ def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
                          "finds which label its metrics carry")
     if not any(e["role"] == "active" for e in epps):
         notes.append(f"pool {pid}: no EPP in use was found")
+    if serving:
+        # Several routers with ready pods behind one EPP service share the
+        # traffic (backlog item 3). The owner's yes on the draft is the yes
+        # for the mode; with one router nothing is written (`one`).
+        pool["epp_mode"] = "active-active"
+        for ip, names in sorted(serving.items()):
+            notes.append(f"pool {pid}: {len(names)} routers with ready pods ({', '.join(names)}) "
+                         f"sit behind InferencePool {ip}'s EPP service, so they share its "
+                         "traffic: epp_mode active-active, every one of them measured")
     return pool, epps, notes
+
+
+def _ready(d: Mapping[str, Any]) -> int:
+    try:
+        return int((d.get("status") or {}).get("readyReplicas") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -684,7 +704,7 @@ def render(*, cluster_id: str, prometheus: Mapping[str, Any], context: str, serv
            f"  server: {_y(server)}",
            "pools:"]
     order = ("id", "namespace", "inference_pool", "server_label", "model", "gpu_type",
-             "expected_servers", "expected_pods", "role_label")
+             "expected_servers", "expected_pods", "role_label", "epp_mode")
     for p in pools:
         first = True
         for k in order:
@@ -721,6 +741,9 @@ def explain(found: Mapping[str, Any], pools: Sequence[Mapping[str, Any]],
         mine = [e for e in epps if e["pool"] == p["id"]]
         if mine:
             bits.append("EPPs " + ", ".join(f"{e['name']} ({e['role']})" for e in mine))
+        if p.get("epp_mode") == "active-active":
+            bits.append("its routers serve together (epp_mode active-active): every router "
+                        "with traffic is measured, and a split is not a rollout")
         lines.append("; ".join(bits) + ".")
     nss = sorted({p["namespace"] for p in pools})
     lines.append("What the daily run will read: Prometheus metrics for "

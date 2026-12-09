@@ -564,16 +564,27 @@ def _first(series: wr.Series, names: tuple[str, ...], suffix: str = "") -> Optio
 
 
 def context(cache: Cache, day: str, view: Any, series: wr.Series, length: Any, i: int,
-            tier: Optional[str]) -> dict[str, Any]:
-    """What else the window shows. Each part is a value, or {"not known": why}."""
+            tier: Optional[str], *, spans: Optional[list[tuple[float, float]]] = None
+            ) -> dict[str, Any]:
+    """What else the window shows. Each part is a value, or {"not known": why}.
+    The window is the i-th of `length`, or the i-th of `spans` (a busy
+    period, ascender/busy.py)."""
     from ascender import goals
-    w = wr.window_seconds(length)
+    if spans is not None:
+        w = spans[i][1] - spans[i][0]
+        shape: Any = ("spans", tuple(spans))
+    else:
+        w = wr.window_seconds(length)
+        shape = None
 
     def table(kind: str, metric: str, by: tuple[str, ...], keep: Any) -> wr.Table:
-        key = (day, view.pool.id, kind, metric, by)
+        key = (day, view.pool.id, kind, metric, by) + ((shape,) if shape else ())
         if key not in cache._context:
             fn = wr.counter_table if kind == "counter" else wr.bucket_table
-            cache._context[key] = fn(series, metric, day, length, by=by, keep=keep)
+            if spans is not None:
+                cache._context[key] = fn(series, metric, day, by=by, keep=keep, spans=spans)
+            else:
+                cache._context[key] = fn(series, metric, day, length, by=by, keep=keep)
         return cache._context[key]
 
     out: dict[str, Any] = {}

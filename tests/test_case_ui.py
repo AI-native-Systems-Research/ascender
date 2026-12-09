@@ -185,6 +185,58 @@ def test_the_case_page_has_every_section_and_escapes(ui, ws):
     assert '<th title="2026-11-14">14</th><th title="2026-11-15">15</th>' in page
 
 
+def test_a_finding_shows_the_line_of_its_slo_flag_and_none_for_a_rule(ui, ws):
+    """The Flags section draws the evidence line (ascender/evidence.py) of
+    each flag from the SLO, shape or tier check, picked by its key, on its
+    newest day; a rule pack flag has none."""
+    day = "2026-11-16"
+    wins = [{"start": f"{h:02d}:00", "requests": 400, "share": 0.01, "result": "met"}
+            for h in range(24)]
+    wins[7] = {"start": "07:00", "requests": 400, "share": 0.2, "result": "missed"}
+    p = ws / "snapshots" / day / "verdict" / "goals.json"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"pools": {"oak": {"goals": [{"id": "errors", "slo": {
+        "window": "1h", "tiers": {
+            "60": {"allowed_share": 0.05, "windows": wins,
+                   "worst": {"start": "07:00", "share": 0.2}},
+            "40": {"allowed_share": 0.05, "windows": wins}}}}]}}}), encoding="utf-8")
+    q = store.LocalWorkQueue(ws)
+    cluster_id = q.get(OAK)["cluster_id"]
+    cid = "oak-20261116-made-up"
+    c = store.new_case(case_id=cid, cluster_id=cluster_id, pool_id="oak", namespace=None,
+                       title="Made-up finding", cause_label="made-up",
+                       baseline={"snapshot_id": day}, goal={"goal_id": None},
+                       opened_by="the agent", opened_from="signals", at=AT)
+    for fp, key in (("sig-slo", {"source": "slo", "goal": "errors", "tier": "60",
+                                 "kind": "window", "pool": "oak", "cluster": cluster_id}),
+                    ("sig-rule", {"source": "rule_pack", "rule": "made-up-rule",
+                                  "pool": "oak", "cluster": cluster_id}),
+                    ("sig-shape", {"source": "shape", "dimension": "tier_mix", "part": "60",
+                                   "pool": "oak", "cluster": cluster_id})):
+        store.add_signal(c, {"fingerprint": fp, "snapshot_id": day, "key": key,
+                             "source": key["source"], "pool_id": "oak",
+                             "key_text": f"made-up {key['source']} flag", "level": "missed"})
+    q.save(c)
+    v = data.case_view(ws, cid)
+    assert [(r["source"], r["day"]) for r in v["evidence"]] == [("slo", day), ("shape", day)]
+    slo_row, shape_row = v["evidence"]
+    assert slo_row["record"]["key"] == {"goal": "errors", "tier": "60"}
+    assert slo_row["record"]["caption"].startswith("worst 07:00 UTC: 20.0% over")
+    assert shape_row["record"] is None and "no line for it on 2026-11-16" in shape_row["why"]
+    st, _, page = ui.get(f"/case/{cid}")
+    assert st == 200
+    flags = page.split('id="signals"')[1].split('id="timeline"')[0]
+    assert "What the checks saw" in flags
+    assert flags.count('<svg class="ev"') == 1 and "made-up slo flag" in flags
+    assert "rule_pack</span> <b>" not in flags            # the rule's flag has no line
+    assert "style=" not in page
+    # a finding with only a rule pack flag (or none from these checks) shows none
+    v = data.case_view(ws, OAK)
+    assert v["evidence"] == []
+    st, _, page = ui.get(f"/case/{OAK}")
+    assert "What the checks saw" not in page and '<svg class="ev"' not in page
+
+
 def test_a_closed_case_shows_a_banner(ui, ws):
     edit.close(ws, ELM, as_="cant-tell", reason="no data", who="the owner", source="chat",
                at=AT)

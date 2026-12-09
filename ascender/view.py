@@ -6,7 +6,9 @@ the traffic split between pools, as context only. Numbers of two pools are
 shown side by side and never added up.
 
 Written to `views/<snap-id>.md`, again on each tick of that day: the cases
-are shown as they stand then. It holds no clock time.
+are shown as they stand then. It holds no clock time (times of day inside
+the data, such as a busy window's start, are fine: they are the same on
+every build).
 
 Its top part, "Waiting on you", is the tick's notice (ascender.notices):
 the decisions and questions that wait, with the findings' titles (findings
@@ -18,9 +20,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
-from ascender import goals as goalmod, notices, signals as sigmod
+from ascender import goals as goalmod, notices, routers, signals as sigmod
 from ascender.cases import group, store
 from detectors.core import files, scope
 
@@ -41,6 +43,7 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
     summary = _load(ws / "snapshots" / snap_id / "verdict" / "summary.json") or {}
     gdoc = goalmod.read(ws, snap_id) or {}
     sdoc = sigmod.read(ws, snap_id) or {}
+    rdoc = routers.read(ws, snap_id) or {}
     q = store.LocalWorkQueue(ws)
     prios = store.goal_priorities(ws)
     pending = group.read_pending(ws)
@@ -69,6 +72,10 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
                              + f". EPPs in use: {', '.join(sp.get('epps_in_use') or []) or 'none'}."
                              f" Share of the cluster's EPP traffic: "
                              f"{_pct(tr.get('pool_share_of_cluster'))}.")
+                rl = routers.share_line(tr)
+                if rl:
+                    lines.append(f"- {rl}.")
+            lines += _router_lines((rdoc.get("pools") or {}).get(pid))
             pg = (gdoc.get("pools") or {}).get(pid)
             if pg and pg.get("goals"):
                 lines += ["", f"Goals (objective.yaml, {gdoc.get('objective', {}).get('status')}):",
@@ -76,8 +83,16 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
                 for g in pg["goals"]:
                     val = g.get("value_text") or f"not known: {g.get('why')}"
                     lines.append(f"| {g['id']} | {g['target']} | {val} | {g['result']} |")
+                # Busy periods (verdict/busy.json): each goal on those minutes alone.
+                busy = [f"  - {g['id']}: " + "; ".join(
+                            goalmod.set_words(k, g["sets"][k]) for k in ("pressure", "peak")
+                            if k in g["sets"])
+                        for g in pg["goals"] if g.get("sets")]
+                if busy:
+                    lines += ["", "- Busy periods:"] + busy
             else:
                 lines.append(f"- Goals: not checked ({(pg or {}).get('why') or 'no goal check for this day'}).")
+            lines += _stall_lines(ws, snap_id, pid)
             sigs = [s for s in sdoc.get("signals") or [] if s["pool_id"] == pid]
             n_case = sum(1 for s in sigs if sigmod.opens_case(s))
             lines += ["", f"- Flags: {len(sigs)} ({n_case} can start a finding, "
@@ -128,6 +143,52 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
         lines += ["## To confirm", ""] + [f"- ({c.get('pool_id')}) {c.get('message')}"
                                           for c in changes] + [""]
     return "\n".join(lines)
+
+
+def _stall_lines(ws: Path, snap_id: str, pid: str) -> list[str]:
+    """The stall check's counts, and one line per stall or restart, as in
+    the flag (ascender/stalls.py). Nothing when the day was not checked."""
+    from ascender import stalls
+    doc = stalls.read(ws, snap_id)
+    p = ((doc or {}).get("pools") or {}).get(pid)
+    if not isinstance(p, dict):
+        return []
+    if p.get("result") == "not known":
+        return [f"- Stalls: not known ({p.get('why')})."]
+    try:
+        on = "stalls" in sigmod.load_turned_on(ws)
+    except (sigmod.SignalError, OSError, ValueError):
+        on = False
+    out = [f"- Stalls ({'opens findings' if on else 'only for watching'}): "
+           f"{stalls.count_words(p)}."]
+    for ev in p.get("events") or []:
+        out.append(f"  - {stalls.event_text(ev)}"
+                   + ("" if ev.get("flag") else f" No flag: {ev.get('why_no_flag')}."))
+    out += [f"  - {x[0].upper()}{x[1:]}." for x in stalls.dropped_lines(p)]
+    return out
+
+
+def _router_lines(p: Optional[Mapping[str, Any]]) -> list[str]:
+    """The router check's day for the pool (verdict/routers.json): each
+    takeover, clean ones too (they reach no inbox), and the day's checks
+    that flag. Nothing when the day has no router check."""
+    if not p:
+        return []
+    if p.get("result") == routers.NOT_KNOWN and not p.get("takeovers"):
+        return [f"- Routers: not known ({p.get('why')})."]
+    sm = p.get("summary") or {}
+    mode = p.get("mode") or {}
+    out = [f"- Routers ({mode.get('used')}): {sm.get('takeovers', 0)} takeover(s), "
+           f"{sm.get('clean', 0)} clean, {sm.get('rough', 0)} rough, "
+           f"{sm.get('not_known', 0)} not known; {p.get('standby_count', 0)} waiting "
+           "router(s)."]
+    if mode.get("note"):
+        out.append(f"  - {mode['note']}.")
+    out += [f"  - {t['text']}" for t in p.get("takeovers") or []]
+    for name, c in sorted((p.get("checks") or {}).items()):
+        if c.get("result") == "flag":
+            out.append(f"  - {name.replace('_', '-')}: {c.get('why')}.")
+    return out
 
 
 def _state_line(ws: Path, cluster: scope.Cluster, sp: Any, pid: str) -> Optional[str]:

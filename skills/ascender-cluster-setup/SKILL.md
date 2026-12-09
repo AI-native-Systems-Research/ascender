@@ -78,7 +78,13 @@ Ask these, one short question each. Offer the default where there is one.
 3. Explain the draft in plain words, from what it printed:
    - each pool: its namespace, model, how many prefill and decode pods
      (or servers), the GPU if found, and its EPPs (`active` is in use,
-     `spare` is set up for the pool but not in use);
+     `spare` is set up for the pool but not in use). When two or more
+     routers with ready pods sit behind one InferencePool's router
+     service, the draft says `epp_mode: active-active`: the routers share
+     the traffic on purpose, every one of them is measured, and a split
+     between them is not a rollout. The owner's yes on the draft is the
+     yes for the mode. With one router there is no `epp_mode` line (`one`
+     is the default);
    - what the daily run will read from now on: the picked namespaces
      only;
    - everything under "left out or unsure", one by one, and what it means.

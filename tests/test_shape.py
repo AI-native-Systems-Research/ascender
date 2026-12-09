@@ -89,6 +89,21 @@ def test_the_days_numbers(ws):
     assert v["cached_share"]["parts"]["all"] == pytest.approx(0.25)
 
 
+def test_each_hours_request_rate_is_saved_for_the_evidence_line(ws):
+    write_day(ws, DAYS[0], busy=3.0)
+    doc = shape.check_day(ws, DAYS[0])
+    v = _pine(doc)["values"]["request_rate_mean"]
+    assert len(v["hours"]) == 24
+    assert v["hours"][14] == pytest.approx(3.0)            # the busy hour
+    assert v["hours"][3] == pytest.approx(1.0)
+    assert sum(v["hours"]) / 24 == pytest.approx(v["parts"]["all"], rel=1e-6)
+    # the request rate's day line comes from it; nothing else changes
+    from ascender import evidence
+    (hourly, *_rest) = evidence.shape(ws, "pine", DAYS[0], docs={DAYS[0]: doc})
+    assert hourly["key"]["view"] == "hours"
+    assert hourly["caption"].startswith("busiest hour 14:00 UTC: 3/s")
+
+
 def test_a_tier_with_few_requests_has_no_size_and_a_size_past_the_last_edge_is_not_known(ws):
     write_day(ws, DAYS[0], tiers={"40": 0.99, "0": 0.01},
               answer={"40": {256.0: 0.5, 1024.0: 0.6, 8192.0: 0.7, INF: 1.0},

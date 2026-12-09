@@ -12,6 +12,15 @@ A signal is one thing worth a look. It is built from one day's outputs:
     shape       each workload shape change that fires (verdict/shape.json)
     tiers       each priority tier squeezed or unprotected at a busy level
                 (verdict/tiers.json)
+    stalls      each vLLM server that stalled or restarted with no warning
+                (verdict/stalls.json)
+    routers     each kind of rough router takeover, and the day's router
+                checks that flag (verdict/routers.json)
+    busy        each goal missed during busy periods (or the busiest hour)
+                while the day met it (the `sets` block of verdict/goals.json,
+                windows in verdict/busy.json), and each rule warn or crit in
+                a busy window while ok on the day, or crit while the day was
+                softened to warn (verdict/busy-rules.json)
 
 The fingerprint says "we have seen this before". It is built from what the
 finding is about, never from a pod name, so one cause stays one signal
@@ -26,6 +35,14 @@ across rollouts:
     shape       dimension + part (tier, model or API type) + pool + cluster
     tiers       kind (squeezed or unprotected) + higher tier + measure + pool
                 + cluster (no hour, no level: one cause stays one flag)
+    stalls      kind (stall or restart) + role + pool + cluster (no pod, no
+                time: stalls on several decode pods are one flag, with the
+                pods and their windows as evidence)
+    routers     kind (gap, errors, latency, ready, recovery, flapping,
+                both-serving or no-standby) + pool + cluster (no router or
+                pod name: those are in the evidence)
+    busy        goal ID, or rule ID + component, + set (pressure or peak)
+                + pool + cluster (the set's kind, never its times)
 
 A renamed rule keeps its fingerprint: its old IDs (`old_ids` in the rule
 file) map to the current one. The level (warn or crit, watch or headroom)
@@ -66,7 +83,8 @@ SIGNALS_DIR = "signals"
 WATCH_ONLY = Path("rules") / "watch-only.yaml"
 RULES_DIR = Path(__file__).resolve().parents[1] / "detectors" / "rule_pack" / "rules"
 RULE_LEVELS = ("warn", "crit", "absent")
-SOURCES = ("rule_pack", "peer_group", "headroom", "goal", "slo", "shape", "tiers")
+SOURCES = ("rule_pack", "peer_group", "headroom", "goal", "slo", "shape", "tiers",
+           "routers", "stalls", "busy")
 #: Watch-only until the owner names them under `turned_on` in watch-only.yaml.
 NEW_SOURCES = {"slo": "the SLO check is new: its flags are only for watching until the owner "
                       "turns it on (turned_on: [slo] in rules/watch-only.yaml)",
@@ -74,7 +92,14 @@ NEW_SOURCES = {"slo": "the SLO check is new: its flags are only for watching unt
                         "until the owner turns it on (turned_on: [shape] in "
                         "rules/watch-only.yaml)",
                "tiers": "the tier check is new: its flags are only for watching until the "
-                        "owner turns it on (turned_on: [tiers] in rules/watch-only.yaml)"}
+                        "owner turns it on (turned_on: [tiers] in rules/watch-only.yaml)",
+               "stalls": "the stall check is new: its flags are only for watching until the "
+                         "owner turns it on (turned_on: [stalls] in rules/watch-only.yaml)",
+               "routers": "the router check is new: its flags are only for watching until "
+                          "the owner turns it on (turned_on: [routers] in "
+                          "rules/watch-only.yaml)",
+               "busy": "the busy-period check is new: its flags are only for watching until "
+                       "the owner turns it on (turned_on: [busy] in rules/watch-only.yaml)"}
 TOOLS = ("rule_pack", "peer_group", "headroom")
 
 
@@ -90,7 +115,9 @@ class SignalError(RuntimeError):
 def key_text(key: Mapping[str, Any]) -> str:
     """The key as one readable line, in a fixed order."""
     order = ("source", "rule", "component", "finding", "direction", "metric", "group",
-             "entry", "goal", "tier", "kind", "measure", "dimension", "part", "pool", "cluster")
+             "entry", "goal", "tier", "kind", "role", "measure", "dimension", "part", "set",
+             "pool",
+             "cluster")
     return " ".join(f"{k}={key[k]}" for k in order if k in key)
 
 
@@ -375,12 +402,72 @@ def goal_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
         if g.get("result") != "missed":
             continue
         key = {"source": "goal", "goal": str(g["id"]), "pool": pool_id, "cluster": cluster_id}
+        summary = f"{g.get('value_text')} against a target of {g.get('target')}"
+        busy_missed = [k for k, b in sorted((g.get("sets") or {}).items())
+                       if b.get("result") == "missed"]
+        if busy_missed:
+            # missed over the day and in busy periods: one flag, with the busy figures
+            from ascender import goals as goalmod
+            summary += "; " + "; ".join(goalmod.set_words(k, g["sets"][k]) for k in busy_missed)
         out.append(_signal(
             key=key, what=str(g["id"]), title=g.get("what"), level="missed", snap_id=snap_id,
             evidence=[{"file": _rel(ws, path), "at": f"pools.{pool_id}.goals[id={g['id']}]"}],
             watch_why=_watch_reason(watch, pool_id, "goal", str(g["id"])),
             goal=str(g["id"]), value=g.get("value"), target=g.get("target"),
-            summary=f"{g.get('value_text')} against a target of {g.get('target')}"))
+            summary=summary))
+    return out
+
+
+def busy_goal_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                      cluster_id: str, pool_id: str, watch: Mapping[str, Any],
+                      turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One signal per goal and busy window set missed there while the day
+    was not missed. A day missed too is the goal flag's (it gets the busy
+    figures); a pool busy most of the day raises none (the day covers it)."""
+    from ascender import busy as busymod, goals as goalmod
+    new_why = None if "busy" in set(turned_on) else NEW_SOURCES["busy"]
+    busy_file = _rel(ws, busymod.path_for(ws, snap_id))
+    out = []
+    for g in ((doc.get("pools") or {}).get(pool_id) or {}).get("goals") or []:
+        if g.get("result") == "missed":
+            continue
+        for set_name, b in sorted((g.get("sets") or {}).items()):
+            if b.get("result") != "missed" or b.get("busy_most_of_day"):
+                continue
+            key = {"source": "busy", "goal": str(g["id"]), "set": set_name, "pool": pool_id,
+                   "cluster": cluster_id}
+            out.append(_signal(
+                key=key, what=f"{g['id']} {set_name}", title=g.get("what"), level="missed",
+                snap_id=snap_id,
+                evidence=[{"file": _rel(ws, path),
+                           "at": f"pools.{pool_id}.goals[id={g['id']}].sets.{set_name}"},
+                          {"file": busy_file, "at": f"pools.{pool_id}.sets.{set_name}"}],
+                watch_why=_watch_reason(watch, pool_id, "busy", str(g["id"])) or new_why,
+                goal=str(g["id"]), set=set_name, value=b.get("value"), target=g.get("target"),
+                windows=[w.get("id") for w in b.get("per_window") or []],
+                summary=goalmod.day_and_busy_words(dict(g, sets={set_name: b}))))
+    return out
+
+
+def busy_rule_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                      cluster_id: str, pool_id: str, watch: Mapping[str, Any],
+                      turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One signal per rule the busy rules pass flags (verdict/busy-rules.json)."""
+    from ascender import busy as busymod
+    new_why = None if "busy" in set(turned_on) else NEW_SOURCES["busy"]
+    busy_file = _rel(ws, busymod.path_for(ws, snap_id))
+    out = []
+    for f in ((doc.get("pools") or {}).get(pool_id) or {}).get("flags") or []:
+        key = {"source": "busy", "rule": str(f["rule"]), "component": str(f["component"]),
+               "set": "pressure", "pool": pool_id, "cluster": cluster_id}
+        out.append(_signal(
+            key=key, what=f"{f['rule']} pressure", title=f.get("title"),
+            level=str(f.get("level") or "warn"), snap_id=snap_id,
+            evidence=[{"file": _rel(ws, path), "at": f"pools.{pool_id}.rules.{f['rule']}"},
+                      {"file": busy_file, "at": f"pools.{pool_id}.sets.pressure"}],
+            watch_why=_watch_reason(watch, pool_id, "busy", str(f["rule"])) or new_why,
+            rule=str(f["rule"]), set="pressure", value=f.get("value"),
+            windows=list(f.get("windows") or []), summary=f.get("summary")))
     return out
 
 
@@ -480,6 +567,60 @@ def tier_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
     return out
 
 
+def stall_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                  cluster_id: str, pool_id: str, watch: Mapping[str, Any],
+                  turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One signal per kind (stall or restart) + role that the stall check
+    flags. A stall is an incident, a restart alone a warning."""
+    from ascender import stalls
+    new_why = None if "stalls" in set(turned_on) else NEW_SOURCES["stalls"]
+    out = []
+    for h in stalls.fires(doc):
+        if h["pool"] != pool_id:
+            continue
+        key = {"source": "stalls", "kind": h["kind"], "role": h["role"], "pool": pool_id,
+               "cluster": cluster_id}
+        ev = h["event"]
+        title = (f"A {h['role']} server stalled while it held requests" if h["kind"] == "stall"
+                 else f"A {h['role']} server restarted with no warning")
+        out.append(_signal(
+            key=key, what=f"{h['kind']} {h['role']}", title=title,
+            level="incident" if h["kind"] == "stall" else "warn", snap_id=snap_id,
+            evidence=[{"file": _rel(ws, path), "at": f"pools.{pool_id}.events"}],
+            watch_why=_watch_reason(watch, pool_id, "stalls", h["kind"]) or new_why,
+            kind=h["kind"], role=h["role"], value=ev.get("minutes"),
+            pods=sorted({str(e["pod"]) for e in h["events"] if e.get("pod")}),
+            windows=h["events"], scope=ev.get("scope"),
+            summary=stalls.fire_text(h)))
+    return out
+
+
+def router_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
+                   cluster_id: str, pool_id: str, watch: Mapping[str, Any],
+                   turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """One signal per kind the router check flags that day (every rough
+    takeover of that kind is in its evidence)."""
+    from ascender import routers
+    new_why = None if "routers" in set(turned_on) else NEW_SOURCES["routers"]
+    out = []
+    for f in routers.fires(doc):
+        if f["pool"] != pool_id:
+            continue
+        key = {"source": "routers", "kind": f["kind"], "pool": pool_id, "cluster": cluster_id}
+        at = (f"pools.{pool_id}.takeovers" if f["kind"] in routers.TAKEOVER_CHECKS
+              else f"pools.{pool_id}.checks.{f['kind'].replace('-', '_')}")
+        out.append(_signal(
+            key=key, what=f"routers {f['kind']}", title=routers.WORDS[f["kind"]].capitalize(),
+            level="changed", snap_id=snap_id,
+            evidence=[{"file": _rel(ws, path), "at": at}],
+            watch_why=_watch_reason(watch, pool_id, "routers", f["kind"]) or new_why,
+            kind=f["kind"], value=len(f["items"]),
+            routers=sorted({r for i in f["items"] for r in (i.get("from"), i.get("to"),
+                                                              *(i.get("routers") or ())) if r}),
+            summary=routers.fire_text(f)))
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # One day
 # --------------------------------------------------------------------------- #
@@ -507,6 +648,12 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
     shape_doc = _load(shape_path)
     tiers_path = ws / "snapshots" / snap_id / "verdict" / "tiers.json"
     tiers_doc = _load(tiers_path)
+    stalls_path = ws / "snapshots" / snap_id / "verdict" / "stalls.json"
+    stalls_doc = _load(stalls_path)
+    routers_path = ws / "snapshots" / snap_id / "verdict" / "routers.json"
+    routers_doc = _load(routers_path)
+    busy_rules_path = ws / "snapshots" / snap_id / "verdict" / "busy-rules.json"
+    busy_rules_doc = _load(busy_rules_path)
     signals: list[dict[str, Any]] = []
     for pid in cluster.pool_ids():
         paths = verdict_inputs(ws, snap_id, pid)
@@ -547,6 +694,9 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
             signals += slo_signals(goals_doc, ws=ws, path=goals_path, snap_id=snap_id,
                                    cluster_id=cluster.cluster_id, pool_id=pid, watch=watch,
                                    turned_on=turned_on)
+            signals += busy_goal_signals(goals_doc, ws=ws, path=goals_path, snap_id=snap_id,
+                                         cluster_id=cluster.cluster_id, pool_id=pid,
+                                         watch=watch, turned_on=turned_on)
         else:
             pinfo["inputs"]["goals"] = {"file": _rel(ws, goals_path), "missing": True}
         if shape_doc is not None:
@@ -563,6 +713,29 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
                                     turned_on=turned_on)
         else:
             pinfo["inputs"]["tiers"] = {"file": _rel(ws, tiers_path), "missing": True}
+        if stalls_doc is not None:
+            pinfo["inputs"]["stalls"] = {"file": _rel(ws, stalls_path),
+                                         "sha256": _sha256(stalls_path)}
+            signals += stall_signals(stalls_doc, ws=ws, path=stalls_path, snap_id=snap_id,
+                                     cluster_id=cluster.cluster_id, pool_id=pid, watch=watch,
+                                     turned_on=turned_on)
+        else:
+            pinfo["inputs"]["stalls"] = {"file": _rel(ws, stalls_path), "missing": True}
+        if routers_doc is not None:
+            pinfo["inputs"]["routers"] = {"file": _rel(ws, routers_path),
+                                          "sha256": _sha256(routers_path)}
+            signals += router_signals(routers_doc, ws=ws, path=routers_path, snap_id=snap_id,
+                                      cluster_id=cluster.cluster_id, pool_id=pid, watch=watch,
+                                      turned_on=turned_on)
+        else:
+            pinfo["inputs"]["routers"] = {"file": _rel(ws, routers_path), "missing": True}
+        if busy_rules_doc is not None and pid in (busy_rules_doc.get("pools") or {}):
+            # only when the owner ran the busy rules pass (ascender busy rules)
+            pinfo["inputs"]["busy_rules"] = {"file": _rel(ws, busy_rules_path),
+                                             "sha256": _sha256(busy_rules_path)}
+            signals += busy_rule_signals(busy_rules_doc, ws=ws, path=busy_rules_path,
+                                         snap_id=snap_id, cluster_id=cluster.cluster_id,
+                                         pool_id=pid, watch=watch, turned_on=turned_on)
         doc["pools"][pid] = pinfo
     doc["signals"] = sorted(signals, key=lambda s: (s["pool_id"], s["source"], s["fingerprint"]))
     return doc

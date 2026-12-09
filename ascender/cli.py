@@ -49,6 +49,19 @@ def build_parser() -> argparse.ArgumentParser:
     # The tier check: each priority tier at busy moments, and its replay.
     from ascender import tiers
     tiers.add_parser(sub)
+    # The evidence lines: what the SLO, shape and tier checks judged, window
+    # by window (read only, from the saved check files).
+    from ascender import evidence
+    evidence.add_parser(sub)
+    # The stall check: vLLM servers that hung, from the 30 s steps (offline).
+    from ascender import stalls
+    stalls.add_parser(sub)
+    # The router check: which router served, and each takeover judged.
+    from ascender import routers
+    routers.add_parser(sub)
+    # Busy periods: each pool's busy windows, the goals and rules judged on them.
+    from ascender import busy_cli
+    busy_cli.add_parser(sub)
     tick.add_parser(sub)
     cases_cli.add_parser(sub)
     # Phase 5: change signals, and the owner's EPP rollout command.

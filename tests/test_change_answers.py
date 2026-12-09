@@ -381,3 +381,38 @@ def test_change_kinds_are_answerable_here_and_a_wrong_choice_is_refused(ws):
     with pytest.raises(stages.StageError, match="not one of"):
         apply_mod.answer(ws, iid, choice="retire", who=WHO, source="chat", tools=object(),
                          appr=object(), environ={})
+
+
+# --------------------------------------------------------------------------- #
+# active-active on a split (backlog item 3)
+# --------------------------------------------------------------------------- #
+
+
+def _mode(ws, pool):
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text())
+    return next(p.get("epp_mode") for p in doc["pools"] if p["id"] == pool)
+
+
+def test_active_active_on_a_split_keeps_both_routers_and_demotes_nothing(ws):
+    iid = _rollouts(ws)["oak"]
+    [it] = [i for i in _items(ws, "epp-rollout") if i["item_id"] == iid]
+    _answer(ws, iid, choice="active-active", who=WHO)
+    out = _apply(ws)
+    [done] = [d for d in out["done"] if d.startswith(iid)]
+    assert "recorded (active-active); cluster.yaml changed" in done
+    assert _mode(ws, "oak") == "active-active"
+    assert sorted(_active(ws, "oak")) == ["oak-epp-v2", "oak-epp-v9"]
+    assert _active(ws, "oak")["oak-epp-v9"] == D2
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text())
+    assert {e["name"]: e["role"] for e in doc["epps"]}["oak-epp-v1"] == "spare"
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "handled"
+    assert not _events(ws, "epp-confirmed")
+
+
+def test_active_active_unattended_without_the_rule_is_refused(ws):
+    iid = _rollouts(ws)["oak"]
+    before = (ws / "cluster.yaml").read_text()
+    _answer(ws, iid, choice="active-active", who=WHO)
+    _apply(ws, environ={unattended.NAMES[0]: "1"})
+    assert (ws / "cluster.yaml").read_text() == before
+    assert inbox.status(ws, inbox.find_item(ws, iid)) != "handled"

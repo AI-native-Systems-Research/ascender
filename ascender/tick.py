@@ -10,11 +10,20 @@ In order:
    Skipped with `--snapshot D` (an existing snapshot; nothing is read from
    the cluster).
 2. For each day not ticked yet, oldest first:
-   - **Goal check** (verdict/goals.json): offline, from the snapshot.
+   - **Busy periods** (verdict/busy.json): offline, each pool's busy windows
+     from the 30 s data (ascender/busy.py). With `rules: on` in windows.yaml
+     it says which pools' busy rules are due: `ascender busy rules` starts
+     the local Prometheus, which the tick itself never does.
+   - **Goal check** (verdict/goals.json): offline, from the snapshot, also
+     on the busy windows.
    - **Shape check** (verdict/shape.json): offline, the pool's traffic shape
      against the 7 days before (ascender/shape.py).
    - **Tier check** (verdict/tiers.json): offline, each priority tier at busy
      moments, against the holdback (ascender/tiers.py).
+   - **Router check** (verdict/routers.json): offline, which router served
+     each pool per 30 s step, and each takeover judged (ascender/routers.py).
+   - **Stall check** (verdict/stalls.json): offline, each vLLM server that
+     hung while it held requests, from the 30 s steps (ascender/stalls.py).
    - **Signals** (signals/<day>.json), through the signals-in seam.
    - **Triage**: each signal is attached to its open case, recorded as a
      repeat on a closed "nothing to do" case, or left waiting for grouping.
@@ -56,8 +65,11 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from ascender import busy as busymod
 from ascender import shape as shapemod
+from ascender import stalls as stallsmod
 from ascender import tiers as tiersmod
+from ascender import routers as routersmod
 from ascender import goals as goalmod, inbox, ledger, notices, signals as sigmod, unattended, view
 from ascender.cases import followup, group
 from ascender.rules import costkey
@@ -271,6 +283,19 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["problems"].append(why)
         res["not_ticked"] = True
         return res
+    bdoc = None
+    try:
+        bdoc, _ran = busymod.run(ws, snap_id, cluster=cluster)
+        for line in busymod.lines(bdoc):
+            out(f"  busy {line}")
+    except (busymod.BusyError, OSError, ValueError) as exc:
+        res["problems"].append(f"busy periods: {exc}")
+        out(f"  busy periods: STOPPED: {exc}")
+    try:
+        for line in busymod.rules_due(ws, snap_id, bdoc):
+            out(f"  busy {line}")
+    except (busymod.BusyError, OSError, ValueError) as exc:
+        out(f"  busy rules: not checked ({exc})")
     try:
         gdoc, ran = goalmod.run(ws, snap_id, cluster=cluster)
         for line in goalmod.lines(gdoc):
@@ -292,6 +317,20 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except (tiersmod.TierError, OSError, ValueError) as exc:
         res["problems"].append(f"tier check: {exc}")
         out(f"  tier check: STOPPED: {exc}")
+    try:
+        rdoc, _ran = routersmod.run(ws, snap_id, cluster=cluster)
+        for line in routersmod.lines(rdoc):
+            out(f"  routers {line}")
+    except (routersmod.RouterError, OSError, ValueError) as exc:
+        res["problems"].append(f"router check: {exc}")
+        out(f"  router check: STOPPED: {exc}")
+    try:
+        sdoc_, _ran = stallsmod.run(ws, snap_id, cluster=cluster)
+        for line in stallsmod.lines(sdoc_):
+            out(f"  stalls {line}")
+    except (stallsmod.StallError, OSError, ValueError) as exc:
+        res["problems"].append(f"stall check: {exc}")
+        out(f"  stall check: STOPPED: {exc}")
     sdoc = signals_in.local(ws).signals_for(snap_id)
     tri = group.triage(ws, sdoc, at=at)
     res["signals"] = len(sdoc["signals"])
