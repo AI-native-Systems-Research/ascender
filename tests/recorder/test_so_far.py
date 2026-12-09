@@ -5,6 +5,7 @@ Every workspace is a scratch folder."""
 from __future__ import annotations
 
 import gzip
+from pathlib import Path
 import json
 from datetime import datetime, timezone
 
@@ -142,3 +143,25 @@ def test_the_export_window_is_the_day_unless_a_capture_moves_it():
     with lists.moment_override("2026-12-09", MOMENT):
         assert rawdata._day_start(d).isoformat() == "2026-12-08T10:05:30+00:00"
         assert record.moment_for("2026-12-09") == MOMENT
+
+
+def test_once_a_pool_has_its_facts_the_rules_run_on_the_capture_in_scratch(ws):
+    """The verdict runs in the scratch workspace's own state; the real
+    state is never read or written."""
+    from detectors.core.tests import helpers
+    helpers.write_test_facts(ws)                 # fit, baselines and cost model for pool p
+    seen = []
+
+    def fake_detect(*, workspace, snapshot, run_kind, **kw):
+        seen.append((Path(workspace).resolve(), Path(snapshot).name, run_kind))
+        raise RuntimeError("made-up detectors stop here")
+
+    got = _go(ws, run_detect=fake_detect)
+    assert seen and seen[0][0] == so_far.scratch(ws).resolve()
+    assert seen[0][1] == "2026-12-09"
+    assert got["verdict"].startswith("failed: made-up detectors")
+    assert not (ws / "tool-state").exists() and not (ws / "runs").exists()
+
+
+def test_with_no_pool_ready_the_rules_are_not_run(ws):
+    assert _go(ws)["verdict"].startswith("not run: no pool has")

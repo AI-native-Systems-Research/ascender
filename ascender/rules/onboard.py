@@ -587,8 +587,9 @@ def render_report(data: Mapping[str, Any], lib: lib_mod.Library) -> str:
                   "`ascender bootstrap baselines` shows the file that says so, and writes it "
                   "on your yes with its short code. From the first stored day, `ascender "
                   f"rules baselines --pool {pid}` drafts real ones and `ascender rules "
-                  f"baselines-adopt --pool {pid}` puts them in use on your yes; under 7 days "
-                  "they are early and are redrafted each day.",
+                  f"baselines-adopt --pool {pid}` puts them in use on your yes (baselines are "
+                  "yours, decision Q11; you may let the standing rule update early ones). Under "
+                  "7 days they are early and are redrafted each day.",
                   f"3. Its cost model: cost-models/{pid}.yaml. `ascender rules cost-draft "
                   f"--pool {pid}` drafts it here as cost-model.yaml, with what can be worked "
                   f"out and what you supply. `ascender bootstrap cost --pool {pid}` writes it "

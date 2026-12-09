@@ -204,8 +204,8 @@ class _Counting:
 def capture(ws: Path, *, digest: str, who: str, quote: str, client: Any = None,
             now: Optional[datetime] = None, environ: Optional[Mapping[str, str]] = None,
             build: Optional[Callable[[date, Path], list[Question]]] = None,
-            run_verdict: bool = True, pause_s: float = 0.5,
-            out: Callable[[str], None] = print) -> dict[str, Any]:
+            run_verdict: bool = True, run_detect: Optional[Callable[..., Any]] = None,
+            pause_s: float = 0.5, out: Callable[[str], None] = print) -> dict[str, Any]:
     """Record today so far into the scratch workspace, on the owner's yes.
     `build(day, scratch)` gives the question list (tests); by default the
     detectors' dry runs build it, as for a day of record."""
@@ -244,7 +244,7 @@ def capture(ws: Path, *, digest: str, who: str, quote: str, client: Any = None,
              for pid in cluster.pool_ids()}
     verdict: Optional[str] = None
     if run_verdict:
-        verdict = _verdict(sw, day, out)
+        verdict = _verdict(sw, day, out, run_detect)
     info = {"schema": SCHEMA, "day": day, "moment": moment, "from": p["from"],
             "hours": hours, "pools": p["pools"], "who": who, "code": p["code"],
             "requests": client.asked,
@@ -259,7 +259,8 @@ def capture(ws: Path, *, digest: str, who: str, quote: str, client: Any = None,
     return dict(info, snapshot=str(snap))
 
 
-def _verdict(sw: Path, day: str, out: Callable[[str], None]) -> Optional[str]:
+def _verdict(sw: Path, day: str, out: Callable[[str], None],
+             run_detect: Optional[Callable[..., Any]] = None) -> Optional[str]:
     """Run the detectors on the capture in the scratch workspace, for the
     pools that have their fit, baselines file and cost model. None when no
     pool has them yet (fit first, then capture again)."""
@@ -273,7 +274,7 @@ def _verdict(sw: Path, day: str, out: Callable[[str], None]) -> Optional[str]:
     if not watched:
         return "not run: no pool has its fit, baselines file and cost model yet"
     try:
-        vd.run_verdict(sw, day)
+        vd.run_verdict(sw, day, run_detect=run_detect)
     except Exception as exc:  # noqa: BLE001
         out(f"  the rules could not be run on it: {exc}")
         return f"failed: {exc}"
