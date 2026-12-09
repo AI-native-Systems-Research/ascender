@@ -256,6 +256,11 @@ def _signal(*, key: dict[str, Any], what: str, title: Optional[str], level: str,
     return sig
 
 
+#: Said in a rule's flag when its drift is from an early baseline.
+EARLY_NOTE = ("The baseline it drifted from is early ({early}), so this may only be "
+              "a normal day not seen yet; the baseline improves as days come in.")
+
+
 def rule_pack_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
                       cluster_id: str, pool_id: str, watch: Mapping[str, Any]
                       ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -276,12 +281,17 @@ def rule_pack_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: 
                "component": info["component"] if info else "unknown-rule",
                "pool": pool_id, "cluster": cluster_id}
         tags = list(v.get("tags") or [])
+        early = v.get("baseline_early") if v.get("drift_exceeded") else None
+        summary = v.get("explain")
+        if early:
+            # Owner, 2026-12-09: early drift opens findings; the finding says so.
+            summary = ((summary + " ") if summary else "") + EARLY_NOTE.format(early=early)
         out.append(_signal(
             key=key, what=current, title=v.get("title"), level=level, snap_id=snap_id,
             evidence=[{"file": _rel(ws, path), "at": f"verdicts[id={rid}]"}],
             watch_why=_watch_reason(watch, pool_id, "rule_pack", current),
             confidence=v.get("confidence"), value=v.get("value_fmt"),
-            summary=v.get("explain"), tags=tags, standing_known="standing-known" in tags,
+            summary=summary, baseline_early=early, tags=tags, standing_known="standing-known" in tags,
             downgraded=bool(v.get("downgrade_applied")),
             note=(None if info else "this rule is not in the current rule pack"),
             was_named=(rid if rid != current else None)))

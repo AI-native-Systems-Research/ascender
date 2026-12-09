@@ -1506,8 +1506,13 @@ def _normal_cell(cell: Mapping[str, Any]) -> str:
     if d.get("drift_pct") is not None and d.get("value") is not None:
         cls = "warn-text" if d.get("drift_exceeded") else "muted"
         out += f' <span class="{cls} small">({d["drift_pct"]:+.0f}%)</span>'
+    if d.get("baseline_early"):
+        out += ' <span class="muted small">early</span>'
     since = f' title="normal as learned on {e(d["baseline_date"])}"' if d.get("baseline_date") \
         else ""
+    if d.get("baseline_early"):
+        since = (since[:-1] + f', {e(d["baseline_early"])}"' if since
+                 else f' title="early: {e(d["baseline_early"])}"')
     return f"<span{since}>{out}</span>"
 
 

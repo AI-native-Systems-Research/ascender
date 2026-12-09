@@ -512,3 +512,14 @@ def test_a_tier_day_that_is_not_known_says_why(day_ws):
     card = pages._watching_panel(data.rules_view(day_ws), "alpha").split(
         '<section class="wcard')[3]
     assert "not known</span>" in card and "2026-10-29: no saturation data: no series" in card
+
+
+def test_an_early_baseline_is_marked_beside_its_drift():
+    cell = {"outcome": "problem", "day": {
+        "baseline": 0.3, "unit": "ratio", "value": 0.9, "drift_pct": 200.0,
+        "drift_exceeded": True, "baseline_date": "2026-10-29",
+        "baseline_early": "from 2 day(s)"}}
+    html = pages._normal_cell(cell)
+    assert ">early<" in html and "from 2 day(s)" in html
+    cell["day"]["baseline_early"] = None
+    assert "early" not in pages._normal_cell(cell)

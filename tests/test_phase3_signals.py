@@ -131,3 +131,22 @@ def test_a_day_with_outputs_but_no_verdict_of_record_is_refused(ws):
     (ws / "snapshots" / "2026-11-14" / "verdict" / "summary.json").unlink()
     with pytest.raises(signals.SignalError, match="no verdict of record"):
         signals.build(ws, "2026-11-14")
+
+
+def test_drift_from_an_early_baseline_says_so_and_still_opens_a_case(ws):
+    """Owner, 2026-12-09: early drift opens findings like any other flag."""
+    doc = {"verdicts": [
+        {"id": "kv-utilization-cv", "verdict": "warn", "explain": "drifted", "tags": [],
+         "drift_exceeded": True, "baseline_early": "from 2 day(s)"},
+        {"id": "queue-size-cv", "verdict": "warn", "explain": "over its level", "tags": [],
+         "drift_exceeded": False, "baseline_early": "from 2 day(s)"}]}
+    path = ws / "snapshots" / "2026-11-14" / "verdict" / "oak" / "rule_pack" / "verdicts.json"
+    got, _ = signals.rule_pack_signals(doc, ws=ws, path=path, snap_id="2026-11-14",
+                                       cluster_id="madeup", pool_id="oak", watch={})
+    by = {s["what"]: s for s in got}
+    early = by["kv-utilization-cv"]
+    assert early["baseline_early"] == "from 2 day(s)"
+    assert early["summary"].startswith("drifted ") and "early (from 2 day(s))" in early["summary"]
+    assert signals.opens_case(early)
+    assert by["queue-size-cv"]["baseline_early"] is None
+    assert by["queue-size-cv"]["summary"] == "over its level"
