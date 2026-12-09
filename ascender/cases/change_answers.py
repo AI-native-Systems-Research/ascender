@@ -36,6 +36,14 @@ handled once this returns.
     objective-change  refit: onboarding drafts each named pool's fit again,
                     and it goes into rules/fitted.yaml as for metric-change.
                     keep / say: recorded.
+    baselines-update  approve: a pool's early baselines are drafted again from
+                    the stored days and put in use, keeping every entry a
+                    person edited (ascender.rules.baselines_update; owner,
+                    2026-12-09). skip: recorded. Refused unattended.
+    early-refit     refit: the draft the item names (onboarding from the stored
+                    days) goes into rules/fitted.yaml, as for metric-change
+                    (ascender.rules.early_refit; owner, 2026-12-09). keep:
+                    recorded. Refused unattended.
     traffic-stop    confirm-epp: `ascender pool confirm-epp` for the pool and
                     the item's day, with the router the owner names in
                     `value:` (or a one-word note). wait / say: recorded.
@@ -57,7 +65,7 @@ from typing import Any, Mapping, Optional
 from ascender import ledger
 
 KINDS = ("epp-rollout", "change-recheck", "metric-change", "pool-change", "objective-change",
-         "traffic-stop", "merge-offer")
+         "traffic-stop", "merge-offer", "baselines-update", "early-refit")
 #: Choices that only make sense with a note saying what.
 NEEDS_NOTE = ("say",)
 
@@ -338,6 +346,22 @@ def _objective_change(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any],
     return "; ".join(out)
 
 
+def _early_refit(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
+                 environ: Optional[Mapping[str, str]]) -> str:
+    """refit: the item's draft goes into rules/fitted.yaml, keeping the
+    owner's own choices (ascender.rules.adopt)."""
+    if ans["choice"] != "refit":
+        return "recorded: the current fit is kept"
+    from ascender import unattended
+    from ascender.rules import early_refit
+    unattended.refuse_if_set("changing rules/fitted.yaml", environ)
+    folder = early_refit.draft_of(ws, item)
+    if not folder:
+        raise AnswerError(f"item {item.get('item_id')} names no draft (rules/drafts/"
+                          f"early-refit-{item.get('pool_id')}.json)")
+    return _adopt(ws, str(item.get("pool_id")), folder, ans, src, environ)
+
+
 #: The pool-change choices that edit cluster.yaml.
 DRAFTS_EDIT = ("declare", "retire", "fix")
 
@@ -406,6 +430,14 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
         result = _traffic_stop(ws, item, ans, src, environ)
     elif kind == "merge-offer":
         result = _merge_offer(ws, item, ans, src, environ)
+    elif kind == "early-refit":
+        result = _early_refit(ws, item, ans, src, environ)
+    elif kind == "baselines-update":
+        from ascender.rules import baselines_update
+        try:
+            result = baselines_update.answer(ws, item, ans, src, environ)
+        except ValueError as exc:
+            raise AnswerError(str(exc)) from None
     else:
         result = _pool_change(ws, item, ans, src, environ)
     _record(ws, item, ans, src, result)

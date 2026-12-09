@@ -72,8 +72,21 @@ def _gpu_facts(snap: Path, ns: str) -> dict[str, Any]:
 
 
 def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
-          cluster: Optional[scope.Cluster] = None) -> dict[str, Any]:
-    """Write the draft and return {"path", "inferred": [...], "owner": [...]}."""
+          cluster: Optional[scope.Cluster] = None, so_far: bool = False) -> dict[str, Any]:
+    """Write the draft and return {"path", "inferred": [...], "owner": [...]}.
+
+    `so_far`: from the newest "so far" capture (`ascender record so-far`),
+    beside its onboarding draft (rules/drafts/onboard-<pool>-<day>-so-far/).
+    Requests per second are then over the hours the capture holds."""
+    real = Path(workspace).resolve()
+    capture = None
+    if so_far:
+        from ascender.recorder import so_far as sf
+        try:
+            workspace, capture = sf.need(workspace)
+        except sf.SoFarError as exc:
+            raise CostDraftError(str(exc)) from None
+        day = capture["day"]
     ws = Path(workspace).resolve()
     cluster = cluster or scope.load_cluster(ws / "cluster.yaml")
     if pool_id not in cluster.pool_ids():
@@ -95,7 +108,8 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     if rows is not None:
         vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns]
         if vals and all(v is not None for v in vals):
-            req = round(sum(vals) / 86400.0, 3)
+            hours = ((capture.get("hours") or {}).get(pool_id) if capture else None) or 24
+            req = round(sum(vals) / (hours * 3600.0), 3)
     # servers and EPP pods
     servers = None
     rows = _rows(discover._reply(snap, traffic.SERVERS_BY_LABEL_QUERY))
@@ -210,8 +224,10 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
             f"# file to cost-models/{pool_id}.yaml. Values here were worked out from stored\n"
             "# data; nothing was borrowed from another pool and no number was guessed.\n"
             + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
-    folder = ws / DRAFTS / f"onboard-{pool_id}-{day}"
-    path = folder / "cost-model.yaml"
-    files.atomic_write_text(path, text)
+    label = day + ("-so-far" if capture else "")
+    path = ws / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
+    files.atomic_write_text(path, text)      # a so-far one through the scratch rules/ link
+    if capture:
+        path = real / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
     return {"schema": SCHEMA, "pool_id": pool_id, "day": day, "path": str(path),
             "inferred": inferred, "owner": owner}

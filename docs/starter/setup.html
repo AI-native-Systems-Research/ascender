@@ -25,7 +25,7 @@
 <section class="hero"><div class="wrap">
   <span class="eyebrow">▲ Page 4 · First-time setup</span>
   <h1>Set up once.<br><span class="glow">Then let it climb.</span></h1>
-  <p class="lead">Nineteen steps, in order. Most take a few minutes. The last one waits about a week for data to build up. There is a checklist at the bottom that remembers your progress.</p>
+  <p class="lead">Nineteen steps, in order. Most take a few minutes. The last one needs at least one stored day (or today's data so far, on a fresh cluster). There is a checklist at the bottom that remembers your progress.</p>
   <p class="lead">Or ask your agent: <em>"Follow <code>skills/ascender-bootstrap/SKILL.md</code> in ~/git/ascender."</em> Once the skills are linked (step 3), type <code>/ascender-bootstrap</code> in Claude Code, or <code>$ascender-bootstrap</code> in Codex. It takes you through steps 1 to 15 (phases A to E), one at a time. It does what an agent may do, and waits for you on the rest: the token, the logins, which pools, the goals, the cost values, and each yes. Run <code>.venv/bin/ascender bootstrap status --workspace ~/ascender-workspaces/my-cluster</code> any time to see where setup stands: what is done, what can be done now, and what waits, and until when. Days are UTC: on a new cluster, the files step waits until the first whole UTC day has ended, and status gives that time in UTC and in your own zone. The skill stops before phase F.</p>
 </div></section>
 
@@ -276,7 +276,7 @@
           <h3>Write the first baselines files <span class="tag agent">agent writes</span> <span class="tag you">you approve</span></h3>
           <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender bootstrap baselines                <span class="c"># shows each pool's file and a short code</span>
 <span class="p">$ </span>.venv/bin/ascender bootstrap baselines --write --digest CODE --who you --quote "yes CODE"</pre></div>
-          <p>A new pool has no baselines yet: they are learned from about a week of its own data, after setup. So each pool's first <code>baselines/&lt;pool&gt;/rule-pack.yaml</code> says "none yet" (<code>rules: {}</code>). A rule with no baseline shows none, never 0. The command writes only a file that is not there yet; it never replaces one.</p>
+          <p>A new pool has no baselines yet: they are learned from its own data, after setup (early until they have 7 days). So each pool's first <code>baselines/&lt;pool&gt;/rule-pack.yaml</code> says "none yet" (<code>rules: {}</code>). A rule with no baseline shows none, never 0. The command writes only a file that is not there yet; it never replaces one.</p>
         </li>
         <li data-step="goals">
           <h3>Set the goals for all your pools <span class="tag agent">agent asks</span> <span class="tag you">you answer and approve</span></h3>
@@ -337,9 +337,10 @@ in a few lines.</pre></div>
           <div class="note warn"><p>Ascender assumes each pool is always on. If your pools are often scaled to 0, leave out the <code>cluster-change</code> step (turn the rule on with <code>--only</code> for each step you want). With that step on, a pool with no server for 3 days in a row is removed from <code>cluster.yaml</code> by itself. Idle days also bring wrong flags. See section 9 of <a href="../getting-started.md">docs/getting-started.md</a>.</p></div>
         </li>
         <li>
-          <h3>After about a week: learn baselines <span class="tag agent">agent ok</span> <span class="tag you">you approve</span></h3>
-          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender rules baselines --pool alpha</pre></div>
-          <p>It writes drafts to <code>baselines/alpha/drafts/</code> and proposes watch-only entries for each rule with less than a week of data. When you agree, copy the entries into <code>baselines/alpha/rule-pack.yaml</code> (the file step 13 wrote).</p>
+          <h3>After the first stored day: learn baselines <span class="tag agent">agent ok</span> <span class="tag you">you approve</span></h3>
+          <div class="term"><div class="bar"><i></i><i></i><i></i><span>offline</span></div><pre><span class="p">$ </span>.venv/bin/ascender rules baselines --pool alpha
+<span class="p">$ </span>.venv/bin/ascender rules baselines-adopt --pool alpha   <span class="c"># what changes, and a short code</span></pre></div>
+          <p>It drafts <code>baselines/alpha/drafts/rule-pack.yaml</code>. <code>baselines-adopt</code> puts it in use in <code>baselines/alpha/rule-pack.yaml</code> (the file step 13 wrote) on your yes with the short code. A baseline from under 7 days is <strong>early</strong>: it is used at once, findings say so, and each daily run redrafts it (by itself with the standing rule's <code>baselines-refresh</code> step on, else it asks in your inbox). On a fresh cluster you can start from today's data so far: <code>ascender record so-far</code>, then <code>--so-far</code> (see "A fresh test cluster" in <a href="../getting-started.md">docs/getting-started.md</a>).</p>
           <div class="note you"><p>Baselines are <strong>typical</strong> values, not targets. Don't treat them as the levels the pool should hit.</p></div>
         </li>
       </ol>

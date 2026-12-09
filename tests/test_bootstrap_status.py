@@ -1520,3 +1520,36 @@ def test_a_goal_on_the_epps_ttft_the_router_does_not_send_is_a_note(setup, monke
     notes = _row(setup.status(), "goals")["notes"]
     assert any(n.startswith("pool maple: goal ttft-p95 reads llm_d_epp_request_ttft_seconds")
                and "vllm:time_to_first_token_seconds (role decode) p95" in n for n in notes)
+
+
+def _so_far_capture(ws):
+    snap = ws / "so-far" / "ws" / "snapshots" / DAYS[-1]
+    snap.mkdir(parents=True, exist_ok=True)
+    (snap / "so-far.json").write_text(json.dumps({"schema": "so-far/1", "day": DAYS[-1],
+                                                  "moment": f"{DAYS[-1]}T06:00:00Z"}))
+
+
+def test_a_so_far_capture_lets_fit_and_cost_start_before_a_finished_day(setup):
+    """Owner, 2026-12-09: start from today's data so far, if they choose."""
+    setup.upto("logins")
+    doc = setup.status()
+    assert _row(doc, "fit")["state"] == "not yet"
+    _so_far_capture(setup.ws)
+    doc = setup.status()
+    fit, cost = _row(doc, "fit"), _row(doc, "cost")
+    assert fit["state"] != "not yet" and "--so-far" in fit["how"]
+    assert cost["state"] != "not yet" and "--so-far" in cost["how"]
+    assert _row(doc, "snapshot")["state"] == "not yet"        # days of record still wait
+
+
+def test_a_so_far_draft_counts_as_a_draft_and_a_full_day_one_wins(tmp_path):
+    from ascender.bootstrap import status as st
+    ws = tmp_path
+    for name in (f"onboard-maple-{DAYS[-1]}-so-far", f"onboard-maple-{DAYS[-1]}",
+                 f"onboard-maple-{DAYS[0]}"):
+        d = ws / "rules" / "drafts" / name
+        d.mkdir(parents=True)
+        (d / "fitted.yaml").write_text("schema: fitted/1\n")
+    assert st._onboard_drafts(ws, "maple") == [f"onboard-maple-{DAYS[0]}",
+                                               f"onboard-maple-{DAYS[-1]}-so-far",
+                                               f"onboard-maple-{DAYS[-1]}"]

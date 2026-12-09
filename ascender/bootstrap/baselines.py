@@ -6,8 +6,8 @@ yet", written on the owner's yes (setup step E).
 
 A pool is watched (ascender/pool_state.py) only when its fit, its
 baselines file and its cost model are all there. Until then no detector
-runs for it. A new pool has no baselines yet: they are learned from about
-a week of its verdicts (`ascender rules baselines`), and there are no
+runs for it. A new pool has no baselines yet: they are learned from its
+verdicts (`ascender rules baselines`; early under 7 days), and there are no
 verdicts while no detector runs. So setup writes the file that says "none
 yet": `schema: baselines/1`, the pool, and `rules: {}`
 (detectors/core/facts.py `load_baselines`). A rule with no baseline is
@@ -53,9 +53,10 @@ def text_for(pool_id: str) -> str:
     """The file that says the pool has no baselines yet."""
     body = yaml.safe_dump({"schema": facts.BASELINES_SCHEMA, "pool": pool_id, "rules": {}},
                           sort_keys=False)
-    return (f"# Pool {pool_id} has no baselines yet. After about a week of data,\n"
-            f"# `ascender rules baselines --pool {pool_id}` drafts them; copy in the ones\n"
-            "# you agree with.\n" + body)
+    return (f"# Pool {pool_id} has no baselines yet. `ascender rules baselines --pool {pool_id}`\n"
+            "# drafts them from the first stored day (or `--so-far`, from today's data so\n"
+            f"# far), and `ascender rules baselines-adopt --pool {pool_id}` puts them in use.\n"
+            "# Under 7 days they are early, and are redrafted as days come in.\n" + body)
 
 
 def plan(ws: Path) -> dict[str, Any]:

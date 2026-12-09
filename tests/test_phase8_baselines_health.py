@@ -1,4 +1,4 @@
-"""Phase 8: baselines learned from stored days (drafts only; watch-only until a
+"""Phase 8: baselines learned from stored days (drafts only; early until a
 week), and rule health (always fires, never fires, keeps leading to nothing
 to do)."""
 from __future__ import annotations
@@ -61,12 +61,19 @@ def test_baselines_are_medians_and_missing_is_never_zero(ws):
     facts.baselines_from_dict(draft, "maple", "draft")
 
 
-def test_a_rule_stays_watch_only_until_it_has_a_week(ws):
+def test_a_rule_under_a_week_is_early_not_watch_only(ws):
     doc = baselines.learn(ws, "maple")
-    watch = yaml.safe_load(Path(doc["paths"]["watch_only"]).read_text(encoding="utf-8"))
-    assert [e["id"] for e in watch["pools"]["maple"]] == ["queue-size-cv"]
-    assert watch["pools"]["maple"][0]["source"] == "rule_pack"
+    assert doc["early"] == ["queue-size-cv"]
     assert doc["rules"]["kv-utilization-cv"]["week"] is True
+    assert "watch_only" not in doc["paths"]
+    assert not (ws / "rules" / "drafts" / "watch-only-maple.yaml").exists()
+    draft = facts.baselines_from_dict(yaml.safe_load(
+        Path(doc["paths"]["baselines"]).read_text(encoding="utf-8")), "maple", "draft")
+    early = draft.rule("queue-size-cv")
+    assert early.baseline_days == 5 and early.early and early.early_words() == "from 5 day(s)"
+    week = draft.rule("kv-utilization-cv")
+    assert week.baseline_days == 8 and not week.early and week.early_words() is None
+    assert any("early (under 7 days)" in line for line in baselines.lines(doc))
 
 
 def test_drafts_are_not_read_as_the_pools_facts_and_nothing_in_use_moves(ws):

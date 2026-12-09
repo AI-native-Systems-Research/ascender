@@ -707,6 +707,10 @@ class Rule:
     baseline: float | None = None
     baseline_by_label: dict[str, float] = field(default_factory=dict)
     baseline_date: str | None = None
+    #: Set when the pool's baseline is early (learned from under a week, or
+    #: from part of a day): "from 3 day(s)". Shown in the verdict; drift is
+    #: judged as usual (owner, 2026-12-09).
+    baseline_early: str | None = None
     baseline_drift_warn_pct: float | None = None
     severity_if_saturated_below: str | None = None
     saturation_query: str | None = None
@@ -2028,6 +2032,9 @@ def fit_rule(
             }
         if base.baseline_date is not None:
             fields["baseline_date"] = base.baseline_date
+        early = base.early_words()
+        if early is not None:
+            fields["baseline_early"] = early
     rule = replace(rule, **fields)
     if fit.state != "on":
         rule = replace(
@@ -3029,6 +3036,7 @@ class Verdict:
     value_fmt: str = "not collected"
     baseline: float | None = None
     baseline_date: str | None = None
+    baseline_early: str | None = None
     drift_pct: float | None = None
     #: None: the fitting checks drift but the pool has no baseline entry.
     drift_exceeded: bool | None = False
@@ -3086,6 +3094,8 @@ class Verdict:
             "tags": self.tags,
             "error": self.error,
         }
+        if self.baseline_early is not None:
+            out["baseline_early"] = self.baseline_early
         if self.downgrade_reason is not None:
             out["downgrade_reason"] = self.downgrade_reason
         if self.downgrade_blocked_reason is not None:
@@ -3288,6 +3298,8 @@ def evaluate_rule(
         by_label=rule.by_label,
         baseline=rule.baseline,
         baseline_date=rule.baseline_date if rule.baseline is not None else None,
+        baseline_early=(rule.baseline_early if (rule.baseline is not None
+                                                or rule.baseline_by_label) else None),
         thresholds=rule.thresholds_dict(),
         lookback=lookback,
         tags=list(rule.tags),
@@ -3405,6 +3417,7 @@ def evaluate_rule(
         verdict.value_fmt = "not collected"
         verdict.baseline = None
         verdict.baseline_date = None
+        verdict.baseline_early = None
         verdict.drift_pct = None
         template = rule.explain_absent or (
             "{title} — metric not collected. A guard tripped, so no value is "

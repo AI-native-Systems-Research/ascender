@@ -371,12 +371,32 @@ def draft_folder(workspace: Path, pool_id: str, day: str) -> Path:
     return Path(workspace) / DRAFTS / f"onboard-{pool_id}-{day}"
 
 
+#: The tag of a draft fitted from a "so far" capture (ascender record so-far):
+#: its folder is onboard-<pool>-<day>-so-far and its fitted_on <day>-so-far,
+#: so it never meets a draft of the same day made once the day is stored.
+SO_FAR_TAG = "-so-far"
+
+
 def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
             window: int = discover.DEFAULT_WINDOW, cluster: Optional[scope.Cluster] = None,
             library: Optional[lib_mod.Library] = None,
-            workers: Optional[int] = None) -> OnboardResult:
+            workers: Optional[int] = None, so_far: bool = False) -> OnboardResult:
     """Run onboarding for one pool and write the draft. Returns where it went
-    and how it differs from the current fit."""
+    and how it differs from the current fit.
+
+    `so_far`: fit from the newest "so far" capture (today's data up to now;
+    owner, 2026-12-09) instead of the stored days. `workspace` is still the
+    workspace: the capture is read from its scratch workspace, and the draft
+    is written to the workspace's rules/drafts/ as usual."""
+    capture = None
+    real = Path(workspace).resolve()
+    if so_far:
+        from ascender.recorder import so_far as sf
+        try:
+            workspace, capture = sf.need(workspace)
+        except sf.SoFarError as exc:
+            raise OnboardError(str(exc)) from None
+        day = capture["day"]
     ws = Path(workspace).resolve()
     cluster = cluster or scope.load_cluster(ws / "cluster.yaml")
     if pool_id not in cluster.pool_ids():
@@ -455,16 +475,19 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     if current is not None and (cur_roles or None) != (new_roles or None):
         diff["prefix_producers"] = {"index_role": [cur_roles, new_roles]}
 
+    label = day + (SO_FAR_TAG if capture else "")
     entry: dict[str, Any] = {
         "fitted_by": "ascender rules onboard (a draft; the owner approves it)",
-        "fitted_on": day}
+        "fitted_on": label}
     if prod.get("block"):
         entry["prefix_producers"] = prod["block"]
     entry["rules"] = fit
     fitted_doc = {"schema": facts.FITTED_SCHEMA, "pools": {pool_id: entry}}
+    src = (f"today's data so far ({_so_far_words(capture, pool_id)})" if capture
+           else f"{days[0]}..{days[-1]}")
     text = (f"# DRAFT rules/fitted.yaml entry for pool {pool_id}, from onboarding over "
-            f"{days[0]}..{days[-1]}.\n# Not in use. To approve, run `ascender rules adopt "
-            f"--pool {pool_id} --draft {(DRAFTS / f'onboard-{pool_id}-{day}').as_posix()}`\n"
+            f"{src}.\n# Not in use. To approve, run `ascender rules adopt "
+            f"--pool {pool_id} --draft {(DRAFTS / f'onboard-{pool_id}-{label}').as_posix()}`\n"
             "# and say yes with the short code it gives.\n" + _yaml(fitted_doc))
     # The draft must load the way the detectors load a fit.
     facts.fitting_from_dict(yaml.safe_load(text), pool_id, "draft")
@@ -473,6 +496,10 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
             "needs_a_look": look, "objective": objective, "pools": pools,
             "prefix_producers": {k: prod.get(k) for k in ("day", "index_role", "how", "from")},
             "diff_from_current_fit": diff, "current_fit": cur_err or "rules/fitted.yaml"}
+    if capture:
+        data["so_far"] = {"moment": capture["moment"],
+                          "hours": (capture.get("hours") or {}).get(pool_id),
+                          "label": label}
     if older_there:             # an older EPP build: what it reports under older names
         data["older_names"] = {n: {k: m[k] for k in ("status", "series", "live_days")}
                                for n, m in sorted(older_there.items())}
@@ -480,7 +507,7 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     st = pool_state.pool_state(ws, pool_id)
     if not st.watched:          # only a pool still onboarding: a watched pool's draft as before
         data["pool_state"] = st.as_dict()
-    folder = draft_folder(ws, pool_id, day)
+    folder = draft_folder(ws, pool_id, label)
     fpath, dpath, rpath = folder / "fitted.yaml", folder / "onboard.json", folder / "report.md"
     data_text = json.dumps(data, indent=1, sort_keys=True, default=str) + "\n"
     report = render_report(data, lib)
@@ -489,6 +516,9 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     files.atomic_write_text(dpath, data_text)
     files.atomic_write_text(rpath, report)
     after = [p.read_bytes() for p in (fpath, dpath, rpath)]
+    if capture:                 # written through the scratch workspace's rules/ link
+        folder = real / DRAFTS / folder.name
+        fpath, dpath, rpath = folder / "fitted.yaml", folder / "onboard.json", folder / "report.md"
     return OnboardResult(pool_id=pool_id, day=day, folder=folder, fitted=fpath, report=rpath,
                          data=dpath, diff=diff, needs_a_look=look, changed=before != after)
 
@@ -506,8 +536,15 @@ def _lv(levels: Mapping[str, Any]) -> str:
     return ", ".join(f"{k} {v}" for k, v in levels.items()) if levels else "none"
 
 
+def _so_far_words(capture: Mapping[str, Any], pool_id: str) -> str:
+    h = (capture.get("hours") or {}).get(pool_id)
+    return (f"{h:g} hours up to {capture['moment']}" if h is not None
+            else f"up to {capture['moment']}")
+
+
 def _adopt_cmd(data: Mapping[str, Any]) -> str:
-    folder = (DRAFTS / f"onboard-{data['pool_id']}-{data['day']}").as_posix()
+    label = (data.get("so_far") or {}).get("label") or data["day"]
+    folder = (DRAFTS / f"onboard-{data['pool_id']}-{label}").as_posix()
     return f"ascender rules adopt --pool {data['pool_id']} --draft {folder}"
 
 
@@ -515,9 +552,18 @@ def render_report(data: Mapping[str, Any], lib: lib_mod.Library) -> str:
     pid, days = data["pool_id"], data["days"]
     mets = data["census"]["metrics"]
     by = {s: sorted(n for n, m in mets.items() if m["status"] == s) for s in discover.STATUSES}
-    lines = [f"# Onboarding draft: pool {pid}", "",
-             f"From stored snapshots {days[0]} to {days[-1]} ({len(days)} days). Nothing was "
-             "read from the cluster. This is a draft: nothing is in use until you accept it.",
+    sf = data.get("so_far")
+    if sf:
+        span = (f"{sf['hours']:g} hours up to {sf['moment']}" if sf.get("hours") is not None
+                else f"up to {sf['moment']}")
+        src = [f"From today's data so far ({span}), not from a stored day. A few hours can "
+               "call a metric stuck at zero or never increasing only because no traffic has "
+               "reached it yet: check those below. Once a full day is stored, Ascender offers "
+               "a refit in the inbox. This is a draft: nothing is in use until you accept it."]
+    else:
+        src = [f"From stored snapshots {days[0]} to {days[-1]} ({len(days)} days). Nothing was "
+               "read from the cluster. This is a draft: nothing is in use until you accept it."]
+    lines = [f"# Onboarding draft: pool {pid}", "", *src,
              "", "## Metrics", "",
              f"- Live: {len(by['live'])} of {len(mets)}.",
              f"- Stuck at zero: {', '.join(by['zero']) or 'none'}.",
@@ -539,9 +585,11 @@ def render_report(data: Mapping[str, Any], lib: lib_mod.Library) -> str:
                   f"`pools.{pid}` from fitted.yaml (this folder) into rules/fitted.yaml.",
                   f"2. Its baselines: baselines/{pid}/rule-pack.yaml. A new pool has none yet: "
                   "`ascender bootstrap baselines` shows the file that says so, and writes it "
-                  "on your yes with its short code. After about a week of data, `ascender "
-                  f"rules baselines --pool {pid}` drafts real ones; copy in the ones you agree "
-                  "with (you hold baselines until an \"optimal\" step exists, decision Q11).",
+                  "on your yes with its short code. From the first stored day, `ascender "
+                  f"rules baselines --pool {pid}` drafts real ones and `ascender rules "
+                  f"baselines-adopt --pool {pid}` puts them in use on your yes (baselines are "
+                  "yours, decision Q11; you may let the standing rule update early ones). Under "
+                  "7 days they are early and are redrafted each day.",
                   f"3. Its cost model: cost-models/{pid}.yaml. `ascender rules cost-draft "
                   f"--pool {pid}` drafts it here as cost-model.yaml, with what can be worked "
                   f"out and what you supply. `ascender bootstrap cost --pool {pid}` writes it "

@@ -126,7 +126,7 @@ def base_fit(ws: Path, pool: str, current_entry: Mapping[str, Any]
     draft for this pool made on the entry's `fitted_on` day, when it is
     there. A rule whose fit differs from it was changed since by a person."""
     day = str(current_entry.get("fitted_on") or "")
-    if not re.match(r"^\d{4}-\d{2}-\d{2}$", day):
+    if not re.match(r"^\d{4}-\d{2}-\d{2}(" + onboard.SO_FAR_TAG + r")?$", day):
         return None, None
     folder = onboard.draft_folder(ws, pool, day)
     try:

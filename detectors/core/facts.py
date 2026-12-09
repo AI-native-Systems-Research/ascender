@@ -382,12 +382,42 @@ def load_fitting(workspace: PathLike, pool_id: str) -> PoolFitting:
 # --------------------------------------------------------------------------- #
 
 
+#: The keys a rule's entry in baselines/<pool>/rule-pack.yaml may hold.
+BASELINE_KEYS = frozenset({"baseline", "baseline_by_label", "baseline_date",
+                           "baseline_days", "baseline_hours"})
+#: A baseline learned from fewer days than this is early (owner, 2026-12-09:
+#: an early baseline is used at once, and keeps being redrafted until then).
+EARLY_UNTIL_DAYS = 7
+
+
 @dataclass(frozen=True)
 class Baseline:
     rule_id: str
     baseline: Optional[Union[int, float]] = None
     baseline_by_label: Mapping[str, Any] = field(default_factory=dict)
     baseline_date: Optional[str] = None
+    #: How many stored days the baseline is the median of. None: not said
+    #: (a file from before this key, or written by hand).
+    baseline_days: Optional[int] = None
+    #: Set only when the baseline came from part of one day (a "so far"
+    #: capture): how many hours of data it read.
+    baseline_hours: Optional[Union[int, float]] = None
+
+    @property
+    def early(self) -> bool:
+        """Learned from less than a week: under EARLY_UNTIL_DAYS days, or
+        from part of a day. A baseline that does not say is not early."""
+        if self.baseline_hours is not None:
+            return True
+        return self.baseline_days is not None and self.baseline_days < EARLY_UNTIL_DAYS
+
+    def early_words(self) -> Optional[str]:
+        """'from 3 day(s)' or 'from 5.5 hours of one day'; None when not early."""
+        if not self.early:
+            return None
+        if self.baseline_hours is not None:
+            return f"from {self.baseline_hours:g} hours of one day"
+        return f"from {self.baseline_days} day(s)"
 
     def rule_fields(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -397,6 +427,10 @@ class Baseline:
             out["baseline_by_label"] = dict(self.baseline_by_label)
         if self.baseline_date is not None:
             out["baseline_date"] = self.baseline_date
+        if self.baseline_days is not None:
+            out["baseline_days"] = self.baseline_days
+        if self.baseline_hours is not None:
+            out["baseline_hours"] = self.baseline_hours
         return out
 
 
@@ -413,6 +447,23 @@ class PoolBaselines:
     def as_dict(self) -> dict[str, Any]:
         return {"pool_id": self.pool_id,
                 "rules": {rid: b.rule_fields() for rid, b in self.rules.items()}}
+
+
+def _days_count(value: Any, where: str) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise FactsError(f"{where} must be a whole number of days, 1 or more, got {value!r}")
+    return value
+
+
+def _hours(value: Any, where: str) -> Optional[Union[int, float]]:
+    if value is None:
+        return None
+    n = _number(value, where)
+    if not 0 < n <= 24:
+        raise FactsError(f"{where} must be over 0 and at most 24 hours, got {value!r}")
+    return n
 
 
 def baselines_from_dict(doc: Any, pool_id: str, source: str = "baselines") -> PoolBaselines:
@@ -434,7 +485,7 @@ def baselines_from_dict(doc: Any, pool_id: str, source: str = "baselines") -> Po
         where = f"{source}: rules.{rid}"
         if not isinstance(body, Mapping):
             raise FactsError(f"{where} must be a mapping")
-        unknown = sorted(set(body) - {"baseline", "baseline_by_label", "baseline_date"})
+        unknown = sorted(set(body) - BASELINE_KEYS)
         if unknown:
             raise FactsError(f"{where}: unknown key(s) {unknown}")
         value = body.get("baseline")
@@ -448,7 +499,9 @@ def baselines_from_dict(doc: Any, pool_id: str, source: str = "baselines") -> Po
             baseline=None if value is None else _number(value, f"{where}.baseline"),
             baseline_by_label=by_label,
             baseline_date=_text(body.get("baseline_date"), f"{where}.baseline_date",
-                                required=False))
+                                required=False),
+            baseline_days=_days_count(body.get("baseline_days"), f"{where}.baseline_days"),
+            baseline_hours=_hours(body.get("baseline_hours"), f"{where}.baseline_hours"))
     return PoolBaselines(pool_id=pool_id, source=source, rules=rules)
 
 

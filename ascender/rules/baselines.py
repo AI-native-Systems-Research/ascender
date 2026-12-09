@@ -10,15 +10,17 @@ changed rule that has no verdict of record, from a replay's output
 label (share by label) gets a median per label. A day where the rule had no
 number (absent, not recorded, stopped, error) gives no value; it is never 0.
 
-A rule stays watch-only until it has a week: fewer than 7 days with a value,
-and the draft proposes a watch-only entry for it (the format of
-rules/watch-only.yaml). Its signals are then recorded but open no case.
+Each entry says how many days it is the median of (`baseline_days`). A
+baseline from fewer than 7 days is early: it is used at once, its drift is
+judged like any other and can open a finding, and the finding says the
+baseline is early (owner, 2026-12-09: "it's OK if they are not totally
+accurate because they can evolve as we learn"). It keeps being redrafted
+as days come in until it has a week (`ascender rules baselines refresh`).
 
 Output, each by temp + rename, the same inputs giving the same bytes:
 
     baselines/<pool>/drafts/rule-pack.yaml   draft baselines (baselines/1)
     baselines/<pool>/drafts/learned.json     every day's value, and how each baseline moved
-    rules/drafts/watch-only-<pool>.yaml      the watch-only entries it proposes
 
 Nothing is written to baselines/<pool>/rule-pack.yaml or rules/watch-only.yaml:
 the owner approves a draft by copying it in. (The drafts sit one folder down
@@ -76,8 +78,29 @@ def from_verdicts(workspace: Path, pool_id: str, days: Sequence[str]
         for v in json.loads(p.read_text(encoding="utf-8")).get("verdicts") or []:
             val, by = values_of(v)
             out.setdefault(v["id"], {})[day] = {"value": val, "by_label": by,
-                                                "verdict": v.get("verdict")}
+                                                "verdict": v.get("verdict"),
+                                                "unit": v.get("unit")}
     return out
+
+
+def scale_counts(values: dict[str, dict[str, Any]], hours: float) -> list[str]:
+    """A count adds up over the hours read, so a value from H hours is scaled
+    to a 24-hour figure (x 24/H). Ratios, percents and factors are not.
+    Returns the rules scaled."""
+    if not hours or hours >= 24:
+        return []
+    k = 24.0 / hours
+    scaled = []
+    for rid, per in values.items():
+        for row in per.values():
+            if row.get("unit") != "count":
+                continue
+            if row["value"] is not None:
+                row["value"] = row["value"] * k
+            row["by_label"] = {lab: x * k for lab, x in row["by_label"].items()}
+            if rid not in scaled:
+                scaled.append(rid)
+    return sorted(scaled)
 
 
 def from_replay(path: Path) -> dict[str, dict[str, Any]]:
@@ -123,15 +146,39 @@ def learn_rule(per_day: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
-          window: Optional[int] = None, replay_file: Optional[Path] = None) -> dict[str, Any]:
-    """Learn baselines and write the drafts. Returns what was learned."""
+          window: Optional[int] = None, replay_file: Optional[Path] = None,
+          so_far: bool = False) -> dict[str, Any]:
+    """Learn baselines and write the drafts. Returns what was learned.
+
+    `so_far`: from the rules' verdict on the newest "so far" capture
+    (`ascender record so-far`; owner, 2026-12-09) instead of the stored days.
+    Each entry then says `baseline_hours` when the capture held under 24
+    hours, and a count rule's value is scaled to 24 hours (`scale_counts`).
+    The draft is written to the workspace's baselines/<pool>/drafts/ as usual."""
+    real = Path(workspace).resolve()
+    capture = None
+    if so_far:
+        from ascender.recorder import so_far as sf
+        try:
+            workspace, capture = sf.need(workspace)
+        except sf.SoFarError as exc:
+            raise BaselineError(str(exc)) from None
     ws = Path(workspace).resolve()
     days = discover.stored_days(ws, upto=upto, need="verdict")
+    if capture:
+        days = [d for d in days if d == capture["day"]]
     if window:
         days = days[-window:]
     values = from_verdicts(ws, pool_id, days)
     if replay_file is not None:
         values.update(from_replay(replay_file))
+    hours = ((capture.get("hours") or {}).get(pool_id) if capture else None)
+    scaled = scale_counts(values, hours) if hours else []
+    if not values and capture:
+        raise BaselineError(
+            f"the rules have not run on the so-far capture for pool {pool_id} "
+            f"({capture.get('verdict') or 'no verdict'}). Fit the pool first (its fit, "
+            "baselines file and cost model), then capture again with `ascender record so-far`")
     if not values:
         raise BaselineError(f"no stored verdicts or replayed values for pool {pool_id}")
     try:
@@ -140,7 +187,6 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
         current = None
     learned: dict[str, Any] = {}
     draft_rules: dict[str, Any] = {}
-    watch: list[dict[str, str]] = []
     for rid in sorted(values):
         r = learn_rule(values[rid])
         cur = current.rule(rid) if current else None
@@ -158,40 +204,49 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
         if r.get("by_label"):
             entry["baseline_by_label"] = {k: b["median"] for k, b in r["by_label"].items()}
         entry["baseline_date"] = r["last_day"]
+        entry["baseline_days"] = r["days_with_value"]
+        if hours is not None and hours < 24:
+            entry["baseline_hours"] = hours
         draft_rules[rid] = entry
-        if not r["week"]:
-            watch.append({"source": "rule_pack", "id": rid,
-                          "why": f"learned baseline has {r['days_with_value']} day(s); a rule "
-                                 f"stays watch-only until it has {WEEK}"})
     draft = {"schema": facts.BASELINES_SCHEMA, "pool": pool_id, "rules": draft_rules}
     facts.baselines_from_dict(draft, pool_id, "draft")       # loads like the real one
     folder = ws / facts.BASELINES_DIR / pool_id / "drafts"
     src = (f"the verdicts of record {days[0]}..{days[-1]}" if days else "no verdict of record")
+    if capture:
+        src = (f"today's data so far ({hours:g} hours up to {capture['moment']}; counts "
+               "scaled to 24 hours)" if hours is not None and hours < 24
+               else f"the last 24 hours up to {capture['moment']}")
     if replay_file is not None:
         src += f", and the replay {Path(replay_file).name}"
     files.atomic_write_text(folder / "rule-pack.yaml",
                             f"# DRAFT baselines for pool {pool_id}: the median of each rule's "
-                            f"daily value, from {src}.\n# Not in use. To approve, copy "
-                            f"entries into baselines/{pool_id}/rule-pack.yaml.\n"
+                            f"daily value, from {src}.\n# Not in use. To approve: `ascender "
+                            f"rules baselines-adopt --pool {pool_id}`.\n"
                             + yaml.safe_dump(draft, sort_keys=False))
     doc = {"schema": SCHEMA, "pool_id": pool_id, "days": days,
            "replay": str(replay_file) if replay_file else None, "week": WEEK,
-           "rules": learned, "watch_only": watch}
+           "so_far": ({"moment": capture["moment"], "hours": hours, "scaled": scaled}
+                      if capture else None),
+           "rules": learned,
+           "early": sorted(rid for rid, r in learned.items()
+                           if r["days_with_value"] and not r["week"])}
     files.atomic_write_text(folder / "learned.json",
                             json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n")
-    wpath = ws / "rules" / "drafts" / f"watch-only-{pool_id}.yaml"
-    files.atomic_write_text(wpath, f"# DRAFT watch-only entries for pool {pool_id}: rules "
-                                   f"with under {WEEK} days of baseline. Not in use. To "
-                                   "approve, copy the entries into rules/watch-only.yaml.\n"
-                            + yaml.safe_dump({"pools": {pool_id: watch}}, sort_keys=False))
+    if capture:                 # written through the scratch workspace's baselines/ link
+        folder = real / facts.BASELINES_DIR / pool_id / "drafts"
     doc["paths"] = {"baselines": str(folder / "rule-pack.yaml"),
-                    "learned": str(folder / "learned.json"), "watch_only": str(wpath)}
+                    "learned": str(folder / "learned.json")}
     return doc
 
 
 def lines(doc: Mapping[str, Any]) -> list[str]:
-    out = [f"Baselines for pool {doc['pool_id']} from {len(doc['days'])} stored day(s)"
-           + (f" and {Path(doc['replay']).name}" if doc.get("replay") else "") + ":"]
+    sf = doc.get("so_far")
+    out = [(f"Baselines for pool {doc['pool_id']} from today's data so far"
+            + (f" ({sf['hours']:g} hours)" if sf.get("hours") is not None else "")
+            + (f"; counts scaled to 24 hours: {', '.join(sf['scaled'])}" if sf.get("scaled")
+               else "") + ":") if sf else
+           (f"Baselines for pool {doc['pool_id']} from {len(doc['days'])} stored day(s)"
+            + (f" and {Path(doc['replay']).name}" if doc.get("replay") else "") + ":")]
     for rid, r in doc["rules"].items():
         if r["days_with_value"] == 0:
             out.append(f"  {rid}: no value on any day read (no baseline; never 0)")
@@ -204,5 +259,6 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
         out.append(f"  {rid}: {txt}, {r['days_with_value']} day(s)"
                    + (f"; current {cur}" if cur is not None else "")
                    + (f" ({r['change_pct']:+}%)" if "change_pct" in r else "")
-                   + ("" if r["week"] else "; WATCH-ONLY until it has a week"))
+                   + ("" if r["week"] else f"; early (under {WEEK} days), redrafted "
+                                            "as days come in"))
     return out

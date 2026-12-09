@@ -580,6 +580,7 @@ def _day_cell(v: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
             "value_fmt": v.get("value_fmt"), "unit": v.get("unit"), "thresholds": th,
             "judged_with": level_words(v.get("thresholds") or {}),
             "baseline": _number(v.get("baseline")), "baseline_date": v.get("baseline_date"),
+            "baseline_early": v.get("baseline_early"),
             "drift_pct": _number(v.get("drift_pct")),
             "drift_exceeded": bool(v.get("drift_exceeded")),
             "explain": (str(v.get("explain") or "").strip() or None),

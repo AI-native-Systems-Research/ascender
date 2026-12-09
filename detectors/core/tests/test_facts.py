@@ -148,6 +148,30 @@ def test_a_missing_baselines_file_is_an_error_and_says_how_to_write_an_empty_one
     assert facts.load_baselines(ws, "beta").rules == {}
 
 
+def test_a_baseline_says_how_many_days_or_hours_it_came_from():
+    doc = {"schema": "baselines/1", "pool": "p", "rules": {
+        "old": {"baseline": 1.0},
+        "days": {"baseline": 2.0, "baseline_days": 3},
+        "week": {"baseline": 2.0, "baseline_days": 7},
+        "hours": {"baseline": 4.0, "baseline_days": 1, "baseline_hours": 5.5}}}
+    b = facts.baselines_from_dict(doc, "p")
+    assert not b.rule("old").early and b.rule("old").baseline_days is None
+    assert b.rule("days").early and b.rule("days").early_words() == "from 3 day(s)"
+    assert not b.rule("week").early
+    assert b.rule("hours").early_words() == "from 5.5 hours of one day"
+    assert b.rule("hours").rule_fields() == {"baseline": 4.0, "baseline_days": 1,
+                                             "baseline_hours": 5.5}
+
+
+@pytest.mark.parametrize("key,value", [("baseline_days", 0), ("baseline_days", 2.5),
+                                       ("baseline_days", True), ("baseline_hours", 0),
+                                       ("baseline_hours", 25), ("baseline_hours", "3")])
+def test_a_wrong_days_or_hours_value_is_refused(key, value):
+    doc = {"schema": "baselines/1", "pool": "p", "rules": {"r": {"baseline": 1, key: value}}}
+    with pytest.raises(facts.FactsError, match=key):
+        facts.baselines_from_dict(doc, "p")
+
+
 def test_a_baselines_file_for_another_pool_is_refused(ws):
     _write(ws / "baselines" / "beta" / "rule-pack.yaml", BASELINES)    # says pool: alpha
     with pytest.raises(facts.FactsError, match="is for pool 'alpha', not 'beta'"):
