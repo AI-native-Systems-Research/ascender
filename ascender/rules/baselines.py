@@ -10,15 +10,17 @@ changed rule that has no verdict of record, from a replay's output
 label (share by label) gets a median per label. A day where the rule had no
 number (absent, not recorded, stopped, error) gives no value; it is never 0.
 
-A rule stays watch-only until it has a week: fewer than 7 days with a value,
-and the draft proposes a watch-only entry for it (the format of
-rules/watch-only.yaml). Its signals are then recorded but open no case.
+Each entry says how many days it is the median of (`baseline_days`). A
+baseline from fewer than 7 days is early: it is used at once, its drift is
+judged like any other and can open a finding, and the finding says the
+baseline is early (owner, 2026-12-09: "it's OK if they are not totally
+accurate because they can evolve as we learn"). It keeps being redrafted
+as days come in until it has a week (`ascender rules baselines refresh`).
 
 Output, each by temp + rename, the same inputs giving the same bytes:
 
     baselines/<pool>/drafts/rule-pack.yaml   draft baselines (baselines/1)
     baselines/<pool>/drafts/learned.json     every day's value, and how each baseline moved
-    rules/drafts/watch-only-<pool>.yaml      the watch-only entries it proposes
 
 Nothing is written to baselines/<pool>/rule-pack.yaml or rules/watch-only.yaml:
 the owner approves a draft by copying it in. (The drafts sit one folder down
@@ -140,7 +142,6 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
         current = None
     learned: dict[str, Any] = {}
     draft_rules: dict[str, Any] = {}
-    watch: list[dict[str, str]] = []
     for rid in sorted(values):
         r = learn_rule(values[rid])
         cur = current.rule(rid) if current else None
@@ -158,11 +159,8 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
         if r.get("by_label"):
             entry["baseline_by_label"] = {k: b["median"] for k, b in r["by_label"].items()}
         entry["baseline_date"] = r["last_day"]
+        entry["baseline_days"] = r["days_with_value"]
         draft_rules[rid] = entry
-        if not r["week"]:
-            watch.append({"source": "rule_pack", "id": rid,
-                          "why": f"learned baseline has {r['days_with_value']} day(s); a rule "
-                                 f"stays watch-only until it has {WEEK}"})
     draft = {"schema": facts.BASELINES_SCHEMA, "pool": pool_id, "rules": draft_rules}
     facts.baselines_from_dict(draft, pool_id, "draft")       # loads like the real one
     folder = ws / facts.BASELINES_DIR / pool_id / "drafts"
@@ -176,16 +174,13 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
                             + yaml.safe_dump(draft, sort_keys=False))
     doc = {"schema": SCHEMA, "pool_id": pool_id, "days": days,
            "replay": str(replay_file) if replay_file else None, "week": WEEK,
-           "rules": learned, "watch_only": watch}
+           "rules": learned,
+           "early": sorted(rid for rid, r in learned.items()
+                           if r["days_with_value"] and not r["week"])}
     files.atomic_write_text(folder / "learned.json",
                             json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n")
-    wpath = ws / "rules" / "drafts" / f"watch-only-{pool_id}.yaml"
-    files.atomic_write_text(wpath, f"# DRAFT watch-only entries for pool {pool_id}: rules "
-                                   f"with under {WEEK} days of baseline. Not in use. To "
-                                   "approve, copy the entries into rules/watch-only.yaml.\n"
-                            + yaml.safe_dump({"pools": {pool_id: watch}}, sort_keys=False))
     doc["paths"] = {"baselines": str(folder / "rule-pack.yaml"),
-                    "learned": str(folder / "learned.json"), "watch_only": str(wpath)}
+                    "learned": str(folder / "learned.json")}
     return doc
 
 
@@ -204,5 +199,6 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
         out.append(f"  {rid}: {txt}, {r['days_with_value']} day(s)"
                    + (f"; current {cur}" if cur is not None else "")
                    + (f" ({r['change_pct']:+}%)" if "change_pct" in r else "")
-                   + ("" if r["week"] else "; WATCH-ONLY until it has a week"))
+                   + ("" if r["week"] else f"; early (under {WEEK} days), redrafted "
+                                            "as days come in"))
     return out

@@ -232,6 +232,26 @@ def test_a_baseline_written_null_on_purpose_is_not_missing():
     assert run_rules.compute_drift(rule, 1.21, None) == (None, False)
 
 
+def test_an_early_baseline_is_judged_as_usual_and_the_verdict_says_it_is_early():
+    """Owner, 2026-12-09: drift on an early baseline opens findings like any
+    other; the verdict says the baseline is early so the finding can."""
+    doc = TEST_BASELINES.as_dict()
+    doc["rules"]["vllm-prefix-cache-hit-rate"]["baseline_days"] = 2
+    early = run_rules.core_facts.baselines_from_dict(
+        {"schema": "baselines/1", "pool": TEST_BASELINES.pool_id, "rules": doc["rules"]},
+        TEST_BASELINES.pool_id, source="rule-pack.yaml")
+    rule = run_rules.fit_rule(_template("vllm-prefix-cache-hit-rate"), TEST_FITTING, early)
+    assert rule.baseline_early == "from 2 day(s)"
+    assert run_rules.compute_drift(rule, 0.2, rule.baseline)[1] is True
+    v = run_rules.evaluate_rule(rule, cache_for(FakeProm()), {})
+    assert v.to_json()["baseline_early"] == "from 2 day(s)"
+    plain = run_rules.fit_rule(_template("vllm-prefix-cache-hit-rate"), TEST_FITTING,
+                               TEST_BASELINES)
+    assert plain.baseline_early is None
+    assert "baseline_early" not in run_rules.evaluate_rule(
+        plain, cache_for(FakeProm()), {}).to_json()
+
+
 def test_a_by_label_rule_with_no_baseline_entry_has_unknown_drift():
     rule = run_rules.bind_rule(
         run_rules.fit_rule(_template("cached-by-source-tier-mix"), TEST_FITTING,
