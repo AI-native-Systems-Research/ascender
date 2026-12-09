@@ -62,11 +62,13 @@ def _sha(data: bytes) -> str:
 def drafts(ws: Path, pool_id: str) -> list[str]:
     """The onboarding draft folders that hold a cost draft, oldest first."""
     root = Path(ws) / DRAFTS
-    pat = re.compile(rf"^onboard-{re.escape(pool_id)}-\d{{4}}-\d\d-\d\d$")
+    pat = re.compile(rf"^onboard-{re.escape(pool_id)}-\d{{4}}-\d\d-\d\d(-so-far)?$")
     if not root.is_dir():
         return []
-    return sorted(d.name for d in root.iterdir()
-                  if d.is_dir() and pat.match(d.name) and (d / DRAFT_FILE).is_file())
+    # A day's full-day draft is newer than its so-far one (made the day after).
+    return sorted((d.name for d in root.iterdir()
+                   if d.is_dir() and pat.match(d.name) and (d / DRAFT_FILE).is_file()),
+                  key=lambda n: (n.removesuffix("-so-far"), not n.endswith("-so-far")))
 
 
 def _is_note(key: str) -> bool:

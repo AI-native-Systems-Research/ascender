@@ -28,6 +28,12 @@ Two things to know about the order:
   If the owner says no, the skill does not ask again that session; it
   goes on to the other steps, and this step stays not done.
   After a `git pull` that adds or removes a skill, it is `next` again.
+- **Starting from today's data so far.** On a fresh cluster the owner may
+  choose not to wait for the first finished day: `ascender record so-far`
+  records today up to now, apart from the days of record. The fit and cost
+  steps (`SO_FAR_OK`) then count that capture as their stored day, and are
+  done with `ascender rules onboard|cost-draft --so-far`. The files and
+  snapshot steps still wait for the first finished day.
 - **No separate clones step.** The llm-d and vLLM clones are named in
   repos.yaml, which is written in step D files, so they are checked there.
   Before repos.yaml exists there is nothing to check them against.
@@ -145,6 +151,10 @@ STEPS: tuple[Step, ...] = (
 )
 
 NAMES: tuple[str, ...] = tuple(s.name for s in STEPS)
+#: Steps whose need for a stored day (`snapshot`) a so-far capture also
+#: meets, when the owner chose to start from today's data so far
+#: (`ascender record so-far`, then `--so-far`; owner, 2026-12-09).
+SO_FAR_OK = ("fit", "cost")
 #: What comes after setup (phase F, not part of it).
 AFTER = "the first tick: follow <repo>/skills/ascender-tick/SKILL.md"
 

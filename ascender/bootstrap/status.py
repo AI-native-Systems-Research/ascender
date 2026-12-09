@@ -885,9 +885,11 @@ def check_pools(ctx: Context) -> Check:
 
 def _onboard_drafts(ws: Path, pool_id: str) -> list[str]:
     root = ws / "rules" / "drafts"
-    pat = re.compile(rf"^onboard-{re.escape(pool_id)}-\d{{4}}-\d\d-\d\d$")
-    return sorted(d.name for d in root.iterdir()
-                  if d.is_dir() and pat.match(d.name) and (d / "fitted.yaml").is_file()) \
+    pat = re.compile(rf"^onboard-{re.escape(pool_id)}-\d{{4}}-\d\d-\d\d(-so-far)?$")
+    # A day's full-day draft is newer than its so-far one (made the day after).
+    return sorted((d.name for d in root.iterdir()
+                   if d.is_dir() and pat.match(d.name) and (d / "fitted.yaml").is_file()),
+                  key=lambda n: (n.removesuffix("-so-far"), not n.endswith("-so-far"))) \
         if root.is_dir() else []
 
 
@@ -957,7 +959,9 @@ def check_fit(ctx: Context) -> Check:
         return Check(False, f"no fit yet for: {', '.join(bare)}"
                             + (f"; a draft waits for your yes for: {waits}; {adopt}"
                                if drafted else ""),
-                     how=f"`ascender rules onboard --pool {bare[0]}`")
+                     how=f"`ascender rules onboard --pool {bare[0]}"
+                         + (" --so-far`" if _so_far(ctx) and ctx.complete_day is None
+                            else "`"))
     if drafted:
         return Check(False, f"a draft fit waits for your yes for: {waits}; {adopt}",
                      owner=True,
@@ -1082,7 +1086,9 @@ def check_cost(ctx: Context) -> Check:
         return Check(False, f"no cost model yet for: {', '.join(bare)}"
                             + (f"; a draft waits for your values and your yes for: {waits}"
                                if drafted else ""),
-                     how=f"`ascender rules cost-draft --pool {bare[0]}`", notes=notes)
+                     how=f"`ascender rules cost-draft --pool {bare[0]}"
+                         + (" --so-far`" if _so_far(ctx) and ctx.complete_day is None
+                            else "`"), notes=notes)
     if drafted:
         pid, draft = drafted[0]
         return Check(False, f"a draft cost model waits for your values and your yes for: "
@@ -1149,6 +1155,10 @@ def _rows(ctx: Context) -> list[dict[str, Any]]:
         until: Optional[datetime] = None
         wait = None
         for n in s.needs:
+            if n == "snapshot" and s.name in steps.SO_FAR_OK and _so_far(ctx):
+                # The owner chose to start from today's data so far
+                # (`ascender record so-far`; owner, 2026-12-09).
+                continue
             if n == steps.FINISHED_DAY:
                 # It only holds back the start: a done step is done.
                 block = None if c.done else finished_day_block(ctx)
@@ -1187,6 +1197,17 @@ def _rows(ctx: Context) -> list[dict[str, Any]]:
         by[s.name] = row
         rows.append(row)
     return rows
+
+
+def _so_far(ctx: Context) -> bool:
+    """A so-far capture is there (`ascender record so-far`)."""
+    if ctx.ws is None:
+        return False
+    from ascender.recorder import so_far
+    try:
+        return so_far.latest(ctx.ws) is not None
+    except (OSError, ValueError):
+        return False
 
 
 def _and(items: Any) -> str:
