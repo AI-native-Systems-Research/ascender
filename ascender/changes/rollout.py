@@ -20,6 +20,11 @@ says who made it. It does three things, each safe to run twice:
    the old EPP and the new one.
 3. **An event** in the workspace's `events.jsonl` (kind `epp-confirmed`).
 
+In a pool with `epp_mode: active-active` (its routers serve together), the
+EPP is added or kept as active and nothing is demoted; `--old-role` is
+refused there, and the day is not marked mixed. In `one` and `failover`
+pools it works as above.
+
 Before writing, it reads that day's verdict, if there is one: an EPP that
 reports another declared pool is refused. An EPP that day's data does not
 show is allowed, and the event says it was not seen.
@@ -187,14 +192,20 @@ def _mark_mixed(ws: Path, *, pool_id: str, day: str, epp: str, why: str, who: st
 
 
 def confirm_epp(workspace: Path, *, pool_id: str, epp: str, since: str, who: str,
-                source: str = "chat", old_role: str = "spare", at: Optional[str] = None,
+                source: str = "chat", old_role: Optional[str] = None, at: Optional[str] = None,
                 environ: Optional[Mapping[str, str]] = None, grant: Any = None,
                 match: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """`grant`: the standing rule's, for an EPP Ascender picked up itself
     (ascender.cluster_pickup; owner, 2026-12-03): then it may run
     unattended, and the event names the rule. `match`: {label, value} for
     an EPP with no EPP label, told apart by its job (the traffic check's
-    `epp_match`), written on its cluster.yaml entry."""
+    `epp_match`), written on its cluster.yaml entry. `old_role`: what the
+    pool's other active EPPs become (default spare).
+
+    In an `epp_mode: active-active` pool every active router serves, so the
+    EPP is added (or kept) as active and nothing is demoted; `old_role` is
+    refused there, and the day is not marked mixed: a router joining an
+    active-active pool is not a mixed day."""
     rule = None
     if grant is not None:
         if not getattr(grant, "ok", False):
@@ -207,21 +218,32 @@ def confirm_epp(workspace: Path, *, pool_id: str, epp: str, since: str, who: str
         raise RolloutError(f"source must be one of {ledger.HUMAN_SOURCES}")
     if not str(who or "").strip():
         raise RolloutError("say who confirms it (--who)")
-    if old_role not in OLD_ROLES:
+    if old_role is not None and old_role not in OLD_ROLES:
         raise RolloutError(f"--old-role must be one of {OLD_ROLES}")
     since = _day(since)
     ws = Path(workspace)
     cy = ws / "cluster.yaml"
     cluster = scope.load_cluster(cy)
     pool = cluster.pool(pool_id)
+    together = pool.epp_mode == "active-active"
+    if together and old_role is not None:
+        raise RolloutError(f"pool {pool_id} is active-active (epp_mode in cluster.yaml): its "
+                           "routers serve together, so confirming one demotes no other and "
+                           "--old-role does not apply. To take a router out, use `ascender "
+                           "cluster change draft --set-epp NAME=POOL:retired:DAY`")
+    old_role = old_role or "spare"
     seen = _seen(ws, since, pool_id, epp, pool.namespace)
     if seen.get("seen") and seen.get("pool") not in (None, pool_id):
         raise RolloutError(f"on {since} {epp} reports pool {seen['pool']}, not {pool_id}; "
                            "refused")
-    keep = _other_routers(ws, cluster, pool, epp, since, seen)
+    keep = (frozenset(e.name for e in cluster.active_epps(pool_id)) if together else
+            _other_routers(ws, cluster, pool, epp, since, seen))
     text = cy.read_text(encoding="utf-8")
-    new_text, what = plan_edit(text, pool_id=pool_id, epp=epp, since=since, old_role=old_role,
-                               keep=keep, match=match)
+    if together and epp in keep:
+        new_text, what = text, []             # already one of the routers: kept as it is
+    else:
+        new_text, what = plan_edit(text, pool_id=pool_id, epp=epp, since=since,
+                                   old_role=old_role, keep=keep, match=match)
     if what:
         try:
             scope.cluster_from_dict(yaml.safe_load(new_text) or {}, source=str(cy))
@@ -236,18 +258,20 @@ def confirm_epp(workspace: Path, *, pool_id: str, epp: str, since: str, who: str
            + "; the day's data may mix the old EPP and the new one")
     if what:
         files.atomic_write_text(cy, new_text)
-    marked = _mark_mixed(ws, pool_id=pool_id, day=since, epp=epp, why=why, who=who,
-                         source=source, at=at,
-                         cluster_id=cluster.cluster_id)
+    marked = False if together else _mark_mixed(
+        ws, pool_id=pool_id, day=since, epp=epp, why=why, who=who, source=source, at=at,
+        cluster_id=cluster.cluster_id)
     if what or marked:
         ledger.append(ledger.workspace_events(ws), [ledger.make(
             "epp-confirmed", who=who, source=source, cluster_id=cluster.cluster_id,
             pool_id=pool_id, at=at, snapshot_id=since,
             detail={"epp": epp, "since": since, "was_active": was_active, "old_role": old_role,
-                    "cluster_yaml": what, "marked_mixed": since, "seen_that_day": seen,
+                    "cluster_yaml": what, "marked_mixed": None if together else since,
+                    "seen_that_day": seen, "epp_mode": pool.epp_mode,
                     "match": dict(match) if match else None,
                     **({"standing_rule": rule} if rule else {})})])
-    return {"changed": what, "marked_mixed": marked, "seen": seen, "was_active": was_active}
+    return {"changed": what, "marked_mixed": marked, "seen": seen, "was_active": was_active,
+            "epp_mode": pool.epp_mode}
 
 
 # --------------------------------------------------------------------------- #

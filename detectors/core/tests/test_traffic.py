@@ -119,13 +119,19 @@ def test_rollout_to_a_new_epp_version_adapts_and_reports():
     r = run(t=t, p=p)
     a = r["pools"]["alpha"]
     assert a["status"] == "adapted" and not a["epp_rules_stopped"]
-    assert a["epps"] == ["alpha-epp-v3"] and a["top_share"] == 0.99
+    # Every EPP with traffic is measured; the 90% rule names the main one.
+    assert a["epps"] == ["alpha-epp-v2", "alpha-epp-v3"] and a["top_share"] == 0.99
+    assert a["primary_epp"] == "alpha-epp-v3" and a["primary_epps"] == ["alpha-epp-v3"]
+    assert "also measured: alpha-epp-v2 (1.0%)" in a["reasons"]
     assert a["changes"] == ["active EPP changed from alpha-epp-v2 to alpha-epp-v3"]
     assert any("Confirm it in cluster.yaml" in x for x in a["to_confirm"])
     assert any("alpha-epp-v3 is not in cluster.yaml" in x for x in a["to_confirm"])
     assert a["roles"]["alpha-epp-v3"] == "undeclared"
     s = scope.pool_scope(helpers.multi(), "alpha", traffic=a)
-    assert s.values["EPP_SELECTOR"] == 'app_kubernetes_io_name="alpha-epp-v3"'
+    assert s.values["EPP_SELECTOR"] == 'app_kubernetes_io_name=~"alpha-epp-v2|alpha-epp-v3"'
+    assert s.primary_epp == "alpha-epp-v3"
+    # The next run expects the main router, not the 1% one.
+    assert r["discovery"]["active_epps"]["alpha"] == ["alpha-epp-v3"]
     base = run()
     for pid in ("beta", "gamma"):                         # other pools untouched, apart from
         got = {k: v for k, v in r["pools"][pid].items()    # their share of ALL traffic (context)
@@ -137,7 +143,8 @@ def test_rollout_to_a_new_epp_version_adapts_and_reports():
 def test_spare_epp_taking_the_traffic_adapts():
     r = run(t=multi_traffic({(SHARED, "alpha-epp-v1"): 9500.0, (SHARED, "alpha-epp-v2"): 500.0}))
     a = r["pools"]["alpha"]
-    assert (a["status"], a["epps"]) == ("adapted", ["alpha-epp-v1"])
+    assert (a["status"], a["epps"]) == ("adapted", ["alpha-epp-v1", "alpha-epp-v2"])
+    assert a["primary_epp"] == "alpha-epp-v1"
     assert a["roles"]["alpha-epp-v1"] == "spare"
 
 
@@ -360,7 +367,8 @@ def test_block_is_json_and_has_every_documented_key():
     assert list(r["pools"]["alpha"]) == [
         "schema", "pool_id", "namespace", "status", "epp_rules_stopped", "epps", "expected_epps",
         "expected_from", "declared_active", "min_share", "pool_traffic", "pool_share_of_cluster",
-        "previous_pool_share_of_cluster", "top_epp", "top_share", "shares", "traffic", "roles",
+        "previous_pool_share_of_cluster", "top_epp", "top_share", "mode", "primary_epp",
+        "primary_epps", "router_changes", "shares", "traffic", "roles",
         "inference_pools", "other_inference_pools", "changes", "to_confirm", "reasons"]
     assert list(r) == ["schema", "pools", "cluster", "discovery"]
 
@@ -570,3 +578,129 @@ def test_an_inferencepool_only_the_pools_own_epps_report_is_not_another_pool():
     b = r["pools"]["p"]
     assert b["status"] == "setup_error" and b["other_inference_pools"] == []
     assert not scope.pool_scope(c, "p", traffic=b).shared_namespace
+
+
+# --- the router mode and the measured set (backlog item 3) ------------------------------
+
+AA_NS = "ns-a"
+E1, E2, E3 = "pool-a-epp-1", "pool-a-epp-2", "pool-a-epp-3"
+
+
+def _pool_a(mode=None, *, roles=None):
+    pool = {"id": "pool-a", "namespace": AA_NS, "inference_pool": "pool-a-ip"}
+    if mode:
+        pool["epp_mode"] = mode
+    roles = roles or {E1: "active", E2: "active"}
+    return scope.cluster_from_dict({"cluster_id": "c", "pools": [pool], "epps": [
+        {"name": n, "pool": "pool-a", "role": r} for n, r in roles.items()]})
+
+
+def _a(cluster, per_epp, **kw):
+    t = traffic_body({(AA_NS, n): v for n, v in per_epp.items()})
+    p = pools_body({(AA_NS, n): "pool-a-ip" for n in per_epp})
+    return traffic.check_traffic(cluster, t, p, **kw)["pools"]["pool-a"]
+
+
+def test_one_mode_95_5_measures_both_and_names_the_primary():
+    c = _pool_a(roles={E1: "active", E2: "spare"})
+    b = _a(c, {E1: 95.0, E2: 5.0})
+    assert b["mode"] == "one" and b["status"] == "ok"
+    assert b["epps"] == [E1, E2] and b["primary_epp"] == E1
+    assert b["router_changes"] is None
+    assert f"also measured: {E2} (5.0%)" in b["reasons"]
+    s = scope.pool_scope(c, "pool-a", traffic=b)
+    assert s.values["EPP_SELECTOR"] == f'app_kubernetes_io_name=~"{E1}|{E2}"'
+    assert s.primary_epp == E1 and s.as_dict()["primary_epp"] == E1
+
+
+def test_one_mode_55_45_is_still_mixed():
+    b = _a(_pool_a(roles={E1: "active", E2: "spare"}), {E1: 55.0, E2: 45.0})
+    assert b["status"] == "mixed" and b["epps"] == [E1, E2] and b["primary_epp"] is None
+    assert b["primary_epps"] == []
+
+
+def test_active_active_55_45_is_ok_with_nothing_to_confirm():
+    b = _a(_pool_a("active-active"), {E1: 55.0, E2: 45.0})
+    assert (b["mode"], b["status"], b["epp_rules_stopped"]) == ("active-active", "ok", False)
+    assert b["epps"] == [E1, E2] and b["to_confirm"] == [] and b["changes"] == []
+    assert b["router_changes"] == {"joined": [], "left": []}
+    assert b["expected_epps"] == [E1, E2] and b["expected_from"] == "cluster.yaml"
+    assert b["primary_epp"] is None
+    assert any("routers serving together" in r for r in b["reasons"])
+
+
+def test_active_active_ignores_the_previous_run():
+    prev = {"discovery": {"active_epps": {"pool-a": [E1]}}}
+    b = _a(_pool_a("active-active"), {E1: 55.0, E2: 45.0}, previous=prev)
+    assert b["status"] == "ok" and b["expected_from"] == "cluster.yaml"
+
+
+def test_active_active_lopsided_is_ok_and_the_primary_is_named():
+    b = _a(_pool_a("active-active"), {E1: 95.0, E2: 5.0})
+    assert b["status"] == "ok" and b["epps"] == [E1, E2] and b["primary_epp"] == E1
+
+
+def test_active_active_one_router_silent_is_ok_with_left():
+    b = _a(_pool_a("active-active"), {E1: 100.0, E2: 0.0})
+    assert b["status"] == "ok" and b["epps"] == [E1]
+    assert b["router_changes"] == {"joined": [], "left": [E2]}
+    assert b["to_confirm"] == []
+    assert any(f"router {E2} carried no traffic" in c for c in b["changes"])
+
+
+def test_active_active_a_declared_router_not_seen_at_all_has_left():
+    b = _a(_pool_a("active-active"), {E1: 100.0})
+    assert b["status"] == "ok" and b["router_changes"]["left"] == [E2]
+
+
+def test_active_active_undeclared_epp_with_traffic_is_adapted_and_joined():
+    b = _a(_pool_a("active-active"), {E1: 50.0, E2: 40.0, E3: 10.0})
+    assert b["status"] == "adapted" and b["epps"] == [E1, E2, E3]
+    assert b["router_changes"] == {"joined": [E3], "left": []}
+    assert any(f"EPP {E3} is not in cluster.yaml" in t for t in b["to_confirm"])
+
+
+def test_active_active_a_spare_with_traffic_has_joined():
+    c = _pool_a("active-active", roles={E1: "active", E2: "active", E3: "spare"})
+    b = _a(c, {E1: 50.0, E2: 40.0, E3: 10.0})
+    assert b["status"] == "adapted" and b["router_changes"]["joined"] == [E3]
+    assert any("make it active" in t for t in b["to_confirm"])
+
+
+def test_active_active_missing_traffic_cannot_tell():
+    t = traffic_body({(AA_NS, E1): 50.0})
+    p = pools_body({(AA_NS, E1): "pool-a-ip", (AA_NS, E2): "pool-a-ip"})
+    b = traffic.check_traffic(_pool_a("active-active"), t, p)["pools"]["pool-a"]
+    assert b["status"] == "unknown" and b["epp_rules_stopped"]
+    assert any("is missing" in r for r in b["reasons"])
+
+
+def test_one_mode_missing_traffic_on_a_split_cannot_tell():
+    t = traffic_body({(AA_NS, E1): 50.0, (AA_NS, E2): 45.0})
+    p = pools_body({(AA_NS, n): "pool-a-ip" for n in (E1, E2, E3)})
+    b = traffic.check_traffic(_pool_a(roles={E1: "active", E2: "spare", E3: "spare"}),
+                              t, p)["pools"]["pool-a"]
+    assert b["status"] == "unknown" and any("is missing" in r for r in b["reasons"])
+
+
+def test_active_active_routers_with_no_app_label_cannot_tell():
+    # A router with no app label shares the traffic with another: its
+    # number cannot be split off.
+    t = traffic_body({(AA_NS, None): 100.0, (AA_NS, E1): 50.0})
+    p = pools_body({(AA_NS, None): "pool-a-ip", (AA_NS, E1): "pool-a-ip"})
+    b = traffic.check_traffic(_pool_a("active-active"), t, p)["pools"]["pool-a"]
+    assert b["status"] == "unknown" and b["epp_rules_stopped"]
+    assert any("cannot be told apart" in r for r in b["reasons"])
+
+
+def test_one_mode_a_stray_epp_with_no_app_label_is_named_not_measured():
+    t = traffic_body({(AA_NS, E1): 97.0, (AA_NS, None): 3.0})
+    p = pools_body({(AA_NS, E1): "pool-a-ip", (AA_NS, None): "pool-a-ip"})
+    b = traffic.check_traffic(_pool_a(roles={E1: "active"}), t, p)["pools"]["pool-a"]
+    assert b["status"] == "ok" and b["epps"] == [E1]
+    assert any("not measured" in r for r in b["reasons"])
+
+
+def test_epp_mode_failover_reads_like_one_for_now():
+    b = _a(_pool_a("failover", roles={E1: "active", E2: "spare"}), {E1: 100.0, E2: 0.0})
+    assert (b["mode"], b["status"], b["epps"]) == ("failover", "ok", [E1])

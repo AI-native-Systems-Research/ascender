@@ -97,6 +97,16 @@ def ws(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
+def test_the_moments_come_from_the_shared_run_finder_unchanged(ws):
+    # one busy stretch is one moment, from the shared run finder; no minimum, no tail
+    write_day(ws, window=(10 * 3600, 10 * 3600 + 1800))
+    _doc, p = check(ws)
+    [m] = p["moments"]
+    assert (m["start"], m["end"], m["steps"], m["peak"], m["peak_at"]) == \
+        ("10:00", "10:30", 60, 0.9, "10:00")
+    assert m["peak_stage"] == "prefill"
+
+
 def test_levels_come_from_the_ceilings_of_the_tiers_judged(ws):
     write_day(ws)
     _doc, p = check(ws)
@@ -355,3 +365,84 @@ def test_a_lower_tier_with_few_requests_does_not_decide_the_cause(ws):
     assert un[0]["cause"]["left_out"] == {"tiers": ["0"],
                                           "why": "fewer than 100 requests at the level"}
     assert "tier 0 left out: fewer than 100 requests at the level" in un[0]["cause_text"]
+
+
+# --------------------------------------------------------------------------- #
+# The trace: the day in windows, for the evidence line (ascender/evidence.py)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_trace_is_saved_per_tier_and_window(ws):
+    write_day(ws, ttft={"60": (CALM_TTFT, (4.0, 8.0)), "40": (CALM_TTFT, (1.0, 2.0))})
+    doc, _ran = tm.run(ws, tf.DAY)
+    tr = json.loads(tm.path_for(ws, tf.DAY).read_text())["pools"][tf.POOL]["trace"]
+    # 20 requests a step: a 5 m window holds 200, so auto picks the shortest
+    assert tr["measure"] == "ttft" and tr["length"] == "5m"
+    assert tr["chosen"].startswith("auto: the shortest of 5m, 15m, 30m, 1h")
+    assert tr["min_point_requests"] == tm.TRACE_MIN
+    assert sorted(tr["tiers"]) == ["40", "60"]
+    reqs, p95 = tr["tiers"]["60"]["requests"], tr["tiers"]["60"]["p95"]
+    assert len(reqs) == len(p95) == 288
+    assert reqs[0] == 200.0 and p95[0] == pytest.approx(0.95)
+    # 10:00 to 10:30 is busy: tier 60's TTFT sits in (4, 8]
+    assert p95[120] == pytest.approx(7.8) and p95[119] == pytest.approx(0.95)
+    # the line works the slowdown out from p95 and the calm level
+    from ascender import evidence
+    (r,) = evidence.tiers(doc, tf.POOL, tf.DAY)
+    line = {ln["name"]: ln["points"] for ln in r["lines"]}["tier 60"]
+    assert line[120]["value"] == pytest.approx(7.8 / 0.95) and line[120]["state"] == "missed"
+    assert line[0]["value"] == pytest.approx(1.0) and line[0]["state"] == "met"
+    t0 = tf.wr.day_start(tf.DAY)
+    assert r["busy"] == [{"start": t0 + BUSY[0], "end": t0 + BUSY[1]}]
+
+
+def test_auto_picks_a_longer_window_when_the_short_one_is_thin(ws):
+    # 1 request a step: 10 in a 5 m window (under 20), 30 in a 15 m one
+    write_day(ws, arrivals={"60": (1.0, 1.0), "40": (1.0, 1.0)})
+    _doc, p = check(ws)
+    tr = p["trace"]
+    assert tr["length"] == "15m" and len(tr["tiers"]["60"]["requests"]) == 96
+    assert "5m too thin: tier 60's median window had 10" in tr["chosen"]
+    assert tr["tiers"]["60"]["requests"][0] == 30.0 and tr["tiers"]["60"]["p95"][0] is not None
+
+
+def test_even_an_hour_too_thin_keeps_1h_with_gaps(ws):
+    write_day(ws, arrivals={"60": (0.1, 0.1), "40": (0.1, 0.1)})
+    (ws / "tiers.yaml").write_text("defaults: {min_requests: 1}\n")
+    _doc, p = check(ws)
+    tr = p["trace"]
+    assert tr["length"] == "1h" and "even 1h was too thin" in tr["chosen"]
+    assert tr["tiers"]["60"]["requests"][0] == pytest.approx(12.0)
+    assert tr["tiers"]["60"]["p95"][0] is None          # under 20 requests: no p95
+
+
+def test_trace_window_set_in_tiers_yaml_is_honoured(ws):
+    write_day(ws)
+    (ws / "tiers.yaml").write_text("pools:\n  oak: {trace_window: 15m}\n")
+    _doc, p = check(ws)
+    assert p["settings"]["trace_window"] == "15m"
+    assert p["trace"]["length"] == "15m" and p["trace"]["chosen"] == (
+        "set in tiers.yaml: trace_window 15m")
+    assert len(p["trace"]["tiers"]["40"]["p95"]) == 96
+
+
+@pytest.mark.parametrize("text", ["pools:\n  oak: {trace_window: 7m}\n",
+                                  "defaults: {trace_window: 300}\n",
+                                  "defaults: {trace_window: often}\n"])
+def test_a_bad_trace_window_is_refused(ws, text):
+    ws.mkdir(parents=True)
+    (ws / "tiers.yaml").write_text(text)
+    with pytest.raises(tm.TierError, match="trace_window: auto, or a window length"):
+        tm.load_config(ws)
+
+
+def test_the_trace_changes_no_other_result(ws):
+    write_day(ws, ttft={"60": (CALM_TTFT, (4.0, 8.0)), "40": (CALM_TTFT, (1.0, 2.0))})
+    _doc, auto = check(ws)
+    (ws / "tiers.yaml").write_text("defaults: {trace_window: 1h}\n")
+    _doc, hour = check(ws)
+    for p in (auto, hour):
+        p.pop("trace")
+        p["settings"].pop("trace_window")
+    assert auto == hour
+    assert auto["result"] == "flagged" and auto["findings"]

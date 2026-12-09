@@ -54,6 +54,10 @@ They hold for what you read and for the reason you write.
 - **The goal.** Name the goal in `objective.yaml` the finding affects
   (`goal: <id>`). A missed goal's own flag always names that goal. If no goal
   fits, set `goal: null` and say why in `goal_why`.
+- **Busy periods.** A `busy` flag on a goal (missed during busy periods,
+  `verdict/goals.json` `sets`, windows in `verdict/busy.json`) and a tier
+  check `unprotected` flag for the same goal name the same goal ID: put them
+  in one finding.
 - **The cause label** is a short phrase for the suspected cause, lowercase
   with `-`, such as `prefill-kv-imbalance`. Use the same label for the same
   cause every time: a finding in progress of the same pool with the same

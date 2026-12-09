@@ -147,13 +147,17 @@ KINDS: dict[str, dict[str, Any]] = {
                                "in the value to add it to that pool)",
                     "not-watched": "Leave it out: don't watch it",
                     "fix": "The settings file is wrong: make the fix you name in the value",
-                    "retire": "It is gone: take it out of the settings file"}},
+                    "retire": "It is gone: take it out of the settings file",
+                    "active-active": "These routers serve together on purpose: record that in "
+                                     "the settings file",
+                    "add": "It is one of the pool's routers now: add it to the settings file"}},
     "epp-rollout": {
         "ask": "Pool {pool} started sending its traffic through a different router (EPP) on "
                "{day}. Is the new router the main one now?",
         "affects": "Ascender's checks of the router. Until you answer, days with traffic on "
                    "both routers may be hard to read.",
         "choices": {"confirm-epp": "Yes, it is the main router now",
+                    "active-active": "These routers serve together on purpose: keep them all",
                     "wait": "Not yet: look again tomorrow"}},
     "traffic-stop": {
         "ask": "Ascender stopped checking pool {pool}'s router (EPP) on {day}, because the "
@@ -258,6 +262,12 @@ POOL_CHANGE_ASK = {
     "servers undeclared ns": "Ascender found model servers on {day} in a place (namespace) it "
                              "does not watch yet. Should it watch them?",
     "pool no servers": "Pool {pool} had no model servers on {day}. Is the pool gone?",
+    "epps together": "Pool {pool}'s routers (EPPs) have shared its traffic for 3 days in a "
+                     "row, up to {day}. Do they serve together on purpose?",
+    "router joined": "A router (EPP) not in Ascender's settings carried some of pool {pool}'s "
+                     "traffic on {day}. Is it one of the pool's routers now?",
+    "router left": "One of pool {pool}'s routers (EPPs) carried no traffic on {day}. Is it "
+                   "gone?",
 }
 
 #: What a change-recheck item says, by words in its title (the change watch,

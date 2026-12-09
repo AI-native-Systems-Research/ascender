@@ -104,7 +104,7 @@ with the owner there.
 | Step | What happens | Code | Writes |
 | --- | --- | --- | --- |
 | 1. Record | Saves the day's Prometheus replies, plus the cluster config, short log tails and image versions | `ascender/recorder/`, `ascender/collect/` | `snapshots/<day>/` |
-| 2. Check | Runs the three detectors (rule pack, peer group, headroom) and the goal, SLO, shape and tier checks, offline, on the saved day | `detectors/`, `ascender/goals.py`, `slo.py`, `shape.py`, `tiers.py` | `snapshots/<day>/verdict/` |
+| 2. Check | Runs the three detectors (rule pack, peer group, headroom) and the goal, SLO, shape, tier, router and stall checks, offline, on the saved day | `detectors/`, `ascender/goals.py`, `slo.py`, `shape.py`, `tiers.py`, `routers.py`, `stalls.py` (with `steps.py`) | `snapshots/<day>/verdict/` |
 | 3. Flag | Turns each thing worth a look into a flag. A flag whose cause is already known joins that finding; the rest wait | `ascender/signals.py` | `signals/<day>.json` |
 | 4. Group | The agent groups the waiting flags: one suspected cause per finding | `references/grouping.md`, `ascender group draft`, then `apply` | `cases/<id>/` |
 | 5. Move on | Takes each finding forward until it needs a go or an answer, or is done | `ascender move-on`, `ascender/cases/`, `ascender/investigation/` | `cases/<id>/`, `runs/` |

@@ -224,13 +224,21 @@ def test_an_epp_already_active_changes_nothing_and_asks_nothing(ws):
     assert (ws / "cluster.yaml").read_text() == CLUSTER and _state(ws, iid) == "handled"
 
 
-def test_a_split_across_two_new_epps_asks(ws):
+def test_a_split_is_watched_and_never_demotes(ws):
+    """Backlog item 3: a split with one new EPP used to demote the old active
+    one; now pick-up never edits on a split, two new EPPs or one."""
     _rule_on(ws)
-    iid = _item(ws, {"kind": "epps-split", "key": ["main", "a+b"], "pool_id": "main",
-                     "epps": ["a", "b"]},
-                kind="epp-rollout", choices=("confirm-epp", "wait", "say"))
-    assert [a["item"] for a in _pick(ws)["asked"]] == [iid]
-    assert _state(ws, iid) == "open"
+    a = _item(ws, {"kind": "epps-split", "key": ["main", "a+b"], "pool_id": "main",
+                   "epps": ["a", "b"]},
+              kind="epp-rollout", choices=("confirm-epp", "wait", "say"))
+    b = _item(ws, {"kind": "epps-split", "key": ["main", "main-epp-v2+main-epp-v3"],
+                   "pool_id": "main", "epps": ["main-epp-v2", "main-epp-v3"]},
+              kind="epp-rollout", choices=("confirm-epp", "wait", "say"))
+    doc = _pick(ws)
+    assert not doc["asked"] and {d["do"] for d in doc["done"]} == {cp.WAIT}
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    assert _state(ws, a) == _state(ws, b) == "handled"
+    assert not _events(ws, "epp-confirmed")
 
 
 def test_servers_two_pools_claim_ask(ws):
@@ -334,3 +342,99 @@ def test_the_inbox_page_says_what_ascender_handled_by_itself(ws):
                     loaded_at="10:00:00")
     page = pages.inbox_page(ctx, data.inbox_view(ws), today=ledger.now_text()[:10])
     assert "Ascender handled 1 cluster change by itself this week" in page
+
+
+# --------------------------------------------------------------------------- #
+# Routers that serve together (backlog item 3)
+# --------------------------------------------------------------------------- #
+
+
+AA_CLUSTER = CLUSTER.replace("    expected_servers: 4\n",
+                             "    expected_servers: 4\n    epp_mode: active-active\n")
+AA_THREE = AA_CLUSTER.replace("  - {name: other-epp",
+                              "  - {name: main-epp-v3, pool: main, role: active, since: null}\n"
+                              "  - {name: other-epp")
+
+
+def test_routers_together_make_the_pool_active_active_under_the_rule(ws):
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "epps-together", "key": ["main", "main-epp-v2+main-epp-v3"],
+                     "pool_id": "main", "epps": ["main-epp-v2", "main-epp-v3"], "days": 3},
+                choices=("active-active", "wait", "say"))
+    _pick(ws, environ=UNATTENDED)
+    c = _cluster(ws)
+    assert c.epp_mode("main") == "active-active"
+    assert sorted(e.name for e in c.active_epps("main")) == ["main-epp-v2", "main-epp-v3"]
+    assert c.epp("main-epp-v3", "main-serving").since == DAY
+    assert "# confirmed by the owner" in (ws / "cluster.yaml").read_text()
+    assert _state(ws, iid) == "handled"
+
+
+def test_routers_together_wait_on_the_owner_with_the_rule_off(ws):
+    iid = _item(ws, {"kind": "epps-together", "key": ["main", "main-epp-v2+main-epp-v3"],
+                     "pool_id": "main", "epps": ["main-epp-v2", "main-epp-v3"]},
+                choices=("active-active", "wait", "say"))
+    doc = _pick(ws)
+    assert [a["item"] for a in doc["asked"]] == [iid]
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and _state(ws, iid) == "open"
+
+
+def test_a_router_that_joins_an_active_active_pool_is_added(ws):
+    (ws / "cluster.yaml").write_text(AA_CLUSTER)
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "router-joined", "key": ["main", "main-epp-v3"],
+                     "pool_id": "main", "epp": "main-epp-v3"},
+                choices=("add", "wait", "say"))
+    _pick(ws)
+    c = _cluster(ws)
+    assert sorted(e.name for e in c.active_epps("main")) == ["main-epp-v2", "main-epp-v3"]
+    assert c.epp("main-epp-v1", "main-serving").role == "spare"
+    assert _state(ws, iid) == "handled"
+
+
+def test_a_router_that_joins_a_one_mode_pool_asks(ws):
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "router-joined", "key": ["main", "main-epp-v3"],
+                     "pool_id": "main", "epp": "main-epp-v3"},
+                choices=("add", "wait", "say"))
+    assert [a["item"] for a in _pick(ws)["asked"]] == [iid]
+
+
+def _router_day(ws, day, left):
+    _summary(ws, day, pools={"main": {"mode": "active-active", "status": "ok",
+                                      "router_changes": {"joined": [], "left": list(left)}}})
+    p = ws / "snapshots" / day / "verdict" / "summary.json"
+    doc = json.loads(p.read_text())
+    doc["cluster_checks"]["traffic"]["cluster"]["inputs"] = {"traffic": "ok", "epp_pools": "ok"}
+    p.write_text(json.dumps(doc))
+
+
+def test_a_router_that_left_is_retired_after_three_quiet_days(ws):
+    (ws / "cluster.yaml").write_text(AA_THREE)
+    _rule_on(ws)
+    _router_day(ws, "2026-11-26", ["main-epp-v3"])
+    iid = _item(ws, {"kind": "router-left", "key": ["main", "main-epp-v3"],
+                     "pool_id": "main", "epp": "main-epp-v3"}, day="2026-11-26",
+                choices=("retire", "wait", "say"))
+    doc = _pick(ws)
+    assert doc["done"][0]["do"] == cp.WAIT and _state(ws, iid) == "handled"
+    assert _cluster(ws).epp("main-epp-v3", "main-serving").role == "active"
+    _router_day(ws, "2026-11-27", ["main-epp-v3"])
+    _pick(ws)
+    assert _cluster(ws).epp("main-epp-v3", "main-serving").role == "active"
+    _router_day(ws, "2026-11-28", ["main-epp-v3"])
+    doc = _pick(ws)
+    e = _cluster(ws).epp("main-epp-v3", "main-serving")
+    assert (e.role, e.since) == ("retired", "2026-11-26")
+    assert doc["done"][-1]["ref"] == "quiet-router-main-main-epp-v3-2026-11-28"
+    assert _cluster(ws).epp("main-epp-v2", "main-serving").role == "active"
+
+
+def test_a_router_back_with_traffic_is_not_retired(ws):
+    (ws / "cluster.yaml").write_text(AA_THREE)
+    _rule_on(ws)
+    _router_day(ws, "2026-11-26", ["main-epp-v3"])
+    _router_day(ws, "2026-11-27", [])
+    _router_day(ws, "2026-11-28", ["main-epp-v3"])
+    _pick(ws)
+    assert _cluster(ws).epp("main-epp-v3", "main-serving").role == "active"

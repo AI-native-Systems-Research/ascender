@@ -59,11 +59,23 @@ g. Flags (`ascender/signals.py`, source `tiers`, watch-only until the owner
    turns it on): one per kind + higher tier + measure + pool + cluster, the
    worst level that day as its figures.
 
+h. Trace: for the evidence line (ascender/evidence.py), the squeeze
+   measure's requests and p95 per tier in windows from 00:00 UTC, one entry
+   per window (its start is its place times `length`). A p95 from fewer
+   than TRACE_MIN requests is null. `trace_window: auto` (the default)
+   picks the shortest of 5m, 15m, 30m and 1h at which every judged tier's
+   median window (of the windows with any requests) has at least
+   TRACE_MIN requests, and says which and why in `chosen`; even 1h too
+   thin: 1h, and the line shows gaps. It is a view of the day; the
+   judgment stays per level. The slowdown is not saved: the line works it
+   out from p95 and `calm.used`, so there is one source.
+
 Settings, per pool, in the workspace's `tiers.yaml` (all optional):
 
-    defaults: {calm: 0.5, min_requests: 100, slowdown: 1.5, squeeze_ratio: 1.25}
+    defaults: {calm: 0.5, min_requests: 100, slowdown: 1.5, squeeze_ratio: 1.25,
+               trace_window: auto}
     pools:
-      <pool>: {calm: 0.5, levels: [0.9], min_requests: 100, ...}
+      <pool>: {calm: 0.5, levels: [0.9], min_requests: 100, trace_window: 15m, ...}
 
 Same input, same output: no clock time, sorted output, rounded figures, and
 "not known" with a reason, never zero.
@@ -96,7 +108,11 @@ STEPS = wr.DAY_S // wr.STEP_S
 CALM_DAYS = 7
 SAT = "llm_d_epp_flow_control_pool_saturation"
 DEFAULTS = {"calm": 0.5, "min_requests": 100, "slowdown": 1.5, "squeeze_ratio": 1.25,
-            "levels": []}
+            "levels": [], "trace_window": "auto"}
+#: The trace's window lengths `auto` tries, shortest first.
+TRACE_LENGTHS = ("5m", "15m", "30m", "1h")
+#: Requests a trace window needs for its p95 (and a median window, for auto).
+TRACE_MIN = 20
 NO_HOLDBACK_EDGES = (0.75, 1.0)
 RISE = 1.5
 QUEUE_OVER = (1.0, 10.0, 60.0)
@@ -177,6 +193,16 @@ def _check(where: str, s: Mapping[str, Any]) -> dict[str, Any]:
                                                or not 0 < x <= 2 for x in v):
                 raise TierError(f"{where}.levels: a list of saturation edges, each above 0")
             out[k] = sorted({float(x) for x in v})
+        elif k == "trace_window":
+            if v != "auto":
+                try:
+                    if not isinstance(v, str):
+                        raise ValueError(f"{v!r} is not a length like '15m'")
+                    wr.window_seconds(v)
+                except ValueError as exc:
+                    raise TierError(f"{where}.trace_window: auto, or a window length that "
+                                    f"divides the day, like 5m or 15m ({exc})") from None
+            out[k] = str(v)
         elif k == "min_requests":
             if isinstance(v, bool) or not isinstance(v, int) or v < 1:
                 raise TierError(f"{where}.min_requests: a whole number, 1 or more")
@@ -263,32 +289,10 @@ def _keep(w: Who, values: list[str], extra: tuple = ()):
 
 def _saturation(series: wr.Series, day: str, w: Who
                 ) -> tuple[list[Optional[float]], dict[str, list[Optional[float]]], Optional[str]]:
-    if not series.files(SAT):
-        return [None] * STEPS, {}, f"no {SAT} stored"
-    if not w.in_use:
-        return [None] * STEPS, {}, "no EPP in use that day"
-    t0 = wr.day_start(day)
-    eff: list[Optional[float]] = [None] * STEPS
-    stages: dict[str, list[Optional[float]]] = {}
-    want = set(w.in_use)
-    ips = set(w.inference_pools)
-    any_kept = False
-    for chunk in series.chunks(SAT):
-        for lab, pts in chunk:
-            if lab.get("namespace") not in (None, w.namespace) or lab.get(w.label) not in want:
-                continue
-            if ips and lab.get("inference_pool") not in ips:
-                continue
-            st = lab.get("stage") or "effective"
-            arr = eff if st == "effective" else stages.setdefault(st, [None] * STEPS)
-            any_kept = True
-            for t, v in pts:
-                i = int((t - t0) // wr.STEP_S)
-                if 0 <= i < STEPS and not math.isnan(v):
-                    arr[i] = v if arr[i] is None else max(arr[i], v)
-    if not any_kept:
-        return eff, stages, f"no {SAT} series on the EPPs in use ({', '.join(w.in_use)})"
-    return eff, dict(sorted(stages.items())), None
+    """The pool's saturation per step (one copy, in ascender/busy.py)."""
+    from ascender import busy
+    return busy.saturation_steps(series, day, namespace=w.namespace, label=w.label,
+                                 epps=w.in_use, inference_pools=w.inference_pools)
 
 
 def _hist_steps(series: wr.Series, day: str, w: Who, metric: str,
@@ -791,6 +795,7 @@ def check_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, config: Mappin
             row["tiers"][tier] = fig
         per_level[name] = row
     out["per_level"] = per_level
+    out["trace"] = trace(d, s, measure, tiers, judged)
     if collect is not None:
         collect(d, edges, names, lv)
     out["queue_note"] = (f"the queue time histogram's top edge is {QUEUE_TOP:g} s, but a request "
@@ -807,6 +812,78 @@ def check_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, config: Mappin
     if out["result"] == "not known":
         out["why"] = checks.get("why") or "no tier pair or target could be judged at a busy level"
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Trace: the day in windows, for the evidence line
+# --------------------------------------------------------------------------- #
+
+
+def _window_requests(per_step: list[Optional[float]], k: int) -> list[Optional[float]]:
+    """Requests per window of k steps; None when no step in it was read."""
+    out = []
+    for a in range(0, STEPS, k):
+        got = [x for x in per_step[a:a + k] if x is not None]
+        out.append(sum(got) if got else None)
+    return out
+
+
+def trace_length(per_step: Mapping[str, list[Optional[float]]], basis: list[str],
+                 setting: str) -> tuple[str, str]:
+    """(the window length, why it was chosen)."""
+    if setting != "auto":
+        return setting, f"set in {CONFIG}: trace_window {setting}"
+    head = (f"auto: the shortest of {', '.join(TRACE_LENGTHS)} where each judged tier's "
+            f"median window has at least {TRACE_MIN} requests")
+    if not basis:
+        return TRACE_LENGTHS[-1], f"auto: no tier had requests that day, so {TRACE_LENGTHS[-1]}"
+    thin = []
+    for length in TRACE_LENGTHS:
+        k = wr.window_seconds(length) // wr.STEP_S
+        short = []
+        for t in basis:
+            busy = [x for x in _window_requests(per_step.get(t) or [None] * STEPS, k) if x]
+            med = statistics.median(busy) if busy else 0.0
+            if med < TRACE_MIN:
+                short.append(f"tier {t}'s median window had {med:g}")
+        if not short:
+            return length, head + (f" ({'; '.join(thin)})" if thin else "")
+        thin.append(f"{length} too thin: {', '.join(short)}")
+    return TRACE_LENGTHS[-1], (head + f"; even {TRACE_LENGTHS[-1]} was too thin "
+                               f"({thin[-1]}), so {TRACE_LENGTHS[-1]} with gaps")
+
+
+def trace(d: Day, s: Mapping[str, Any], measure: str, tiers: list[str],
+          judged: list[str]) -> dict[str, Any]:
+    """The squeeze measure per tier and window: requests and p95 (null under
+    TRACE_MIN requests). Built from the day already read: no new data."""
+    got = d.hist.get(measure)
+    if not isinstance(got, dict):
+        return {"measure": measure, "why": str(got or "not read")}
+    per_step = {t: [wr.requests(b) if b is not None else None for b in got[t]]
+                for t in tiers if t in got}
+    basis = [t for t in judged if t in per_step] or [
+        t for t in per_step if any(per_step[t][i] for i in range(STEPS))]
+    length, chosen = trace_length(per_step, basis, str(s.get("trace_window") or "auto"))
+    k = wr.window_seconds(length) // wr.STEP_S
+    out_tiers = {}
+    for t in tier_order(per_step):
+        steps = got[t]
+        reqs: list[Optional[float]] = []
+        p95s: list[Optional[float]] = []
+        for a in range(0, STEPS, k):
+            idx = list(range(a, min(a + k, STEPS)))
+            if all(steps[i] is None for i in idx):
+                reqs.append(None)
+                p95s.append(None)
+                continue
+            b, _dropped = _buckets(steps, idx)
+            n = (wr.requests(b) if b else None) or 0.0
+            reqs.append(_r(n))
+            p95s.append(_r(wr.quantile(b, 0.95)) if n >= TRACE_MIN else None)
+        out_tiers[t] = {"requests": reqs, "p95": p95s}
+    return {"measure": measure, "length": length, "chosen": chosen,
+            "min_point_requests": TRACE_MIN, "tiers": out_tiers}
 
 
 def _arr_rise(d: Day, tier: str, idx: list[int], calm: Mapping[str, Any]) -> Optional[float]:
@@ -968,20 +1045,17 @@ def squeeze(d: Day, s: Mapping[str, Any], names: list[str], edges: list[float],
 
 def moments(d: Day, s: Mapping[str, Any], edges: list[float], ceilings: Mapping[str, float],
             tiers: list[str], measure: str, calm: Mapping[str, Any]) -> list[dict[str, Any]]:
+    from ascender import busy as busymod
     cut = min(ceilings.values()) if ceilings else NO_HOLDBACK_EDGES[0]
-    busy = [i for i, v in enumerate(d.sat) if v is not None and v >= cut - 1e-12]
-    runs: list[list[int]] = []
-    for i in busy:
-        if runs and i - runs[-1][-1] <= 2:          # less than 2 steps apart: one moment
-            runs[-1].append(i)
-        else:
-            runs.append([i])
+    marks = [v is not None and v >= cut - 1e-12 for v in d.sat]
+    # less than 2 steps apart: one moment; no minimum length, no tail
+    runs, _dropped = busymod.find_runs(marks, join=1)
     t0 = wr.day_start(d.day)
     cm = calm["measures"].get(measure) or {}
     out = []
-    for run in runs:
-        idx = list(range(run[0], run[-1] + 1))
-        peak_i = max(run, key=lambda i: (d.sat[i], -i))
+    for r in runs:
+        idx = list(range(r.start, r.end))
+        peak_i = max((i for i in idx if marks[i]), key=lambda i: (d.sat[i], -i))
         stage = None
         for st, arr in d.stage.items():
             if arr[peak_i] is not None and abs(arr[peak_i] - d.sat[peak_i]) < 1e-9:
@@ -995,8 +1069,8 @@ def moments(d: Day, s: Mapping[str, Any], edges: list[float], ceilings: Mapping[
                          "slowdown": (_r(f["p95"] / c["p95"]) if f.get("p95")
                                       and isinstance(c, Mapping) and c.get("p95") else None),
                          "arrivals_per_min": _r(a)}
-        out.append({"start": wr._hhmm(t0 + run[0] * wr.STEP_S),
-                    "end": wr._hhmm(t0 + (run[-1] + 1) * wr.STEP_S),
+        out.append({"start": wr._hhmm(t0 + r.start * wr.STEP_S),
+                    "end": wr._hhmm(t0 + r.end * wr.STEP_S),
                     "steps": len(idx), "peak": _r(d.sat[peak_i]),
                     "peak_at": wr._hhmm(t0 + peak_i * wr.STEP_S),
                     "peak_stage": stage or "effective only",

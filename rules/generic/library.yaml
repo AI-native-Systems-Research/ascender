@@ -15,6 +15,13 @@
 #                exists to say so) or blind (the number would mean nothing)
 #   zero_ok      needed metrics for which zero is always healthy, whatever
 #                when_zero says (no errors is fine; no requests is not)
+#   busy         how the rule is judged on a busy window (ascender/busy_rules.py):
+#                judge (a share, ratio, spread or CV, whose level does not depend
+#                on the window's length), context (a count with levels per day:
+#                "N of the day's M fell in busy windows", no flag), skip (it
+#                defines busy itself, or is a setup check) or 'not yet' (it reads
+#                one instant: its question needs a window first). busy_why says
+#                why, in plain words.
 #   default      the starting fit for a new pool: threshold_source, levels and
 #                a note. Most levels are judgment calls picked by hand as a
 #                starting point, not derived from data (decision C7: the same
@@ -383,6 +390,8 @@ metrics:
 # --------------------------------------------------------------------------- #
 rules:
   prom-reachable:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: Prometheus answers a trivial question.
     serves: [telemetry]
     needs: []
@@ -393,6 +402,8 @@ rules:
       levels: {expect_nonzero: true}
 
   epp-ready-endpoints:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: How many model servers the pool's EPP sees as ready.
     serves: [telemetry, reliability]
     needs: [llm_d_epp_ready_endpoints]
@@ -408,6 +419,8 @@ rules:
         The margins are judgment calls.
 
   prefill-pod-scrape-coverage:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: How many prefill servers report KV cache use, so per-server spread rules can be trusted.
     serves: [telemetry]
     needs: [vllm:kv_cache_usage_perc]
@@ -421,6 +434,8 @@ rules:
       note: Warn when any expected prefill server is missing. Critical below 80% is a judgment call.
 
   decode-pod-scrape-coverage:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: How many decode servers report KV cache use.
     serves: [telemetry]
     needs: [vllm:kv_cache_usage_perc]
@@ -434,6 +449,8 @@ rules:
       note: Warn when any expected decode server is missing. Critical below about 80% is a judgment call.
 
   mfu-metrics-structurally-dead:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: Whether vLLM's FLOPs counter ever moves. It stays at zero unless --enable-mfu-metrics is set, so no MFU number can be trusted.
     serves: [telemetry]
     needs: [vllm:estimated_flops_per_gpu_total]
@@ -444,6 +461,8 @@ rules:
       levels: {expect_nonzero: true}
 
   latency-predictor-absent:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: Whether the EPP's latency predictor reports SLO violations at all.
     serves: [telemetry, latency]
     needs: [llm_d_epp_request_slo_violation_total]
@@ -454,6 +473,8 @@ rules:
       note: No alert levels; the rule only reports.
 
   flow-control-stale-endpoints:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: Servers the EPP's flow control marks as stale (telemetry scraping health).
     serves: [telemetry]
     needs: [llm_d_epp_flow_control_stale_endpoints]
@@ -464,6 +485,8 @@ rules:
       levels: {warn_above: 0, expect_zero: true}
 
   pool-saturation-present:
+    busy: skip
+    busy_why: "it reads what defines a busy period itself"
     measures: The EPP's pool saturation figure, kept for the headroom cross-check.
     serves: [telemetry, cost]
     needs: [llm_d_epp_flow_control_pool_saturation]
@@ -475,6 +498,8 @@ rules:
       note: 0.60 and 0.85 were picked by hand when the three tools disagreed. Not derived from data.
 
   precise-prefix-producer-confirmed:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: Whether the EPP's precise prefix producer runs (the GPU-miss counter needs it).
     serves: [telemetry]
     needs: [llm_d_epp_prefix_gpu_miss_tokens_total]
@@ -485,6 +510,8 @@ rules:
       levels: {expect_nonzero: true}
 
   kv-block-histograms-prefill-only:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: How many servers report KV block histograms. With sampling on prefill only, this equals the prefill count.
     serves: [telemetry]
     needs: [vllm:kv_block_lifetime_seconds_count]
@@ -498,6 +525,8 @@ rules:
       note: Both levels equal the expected prefill servers. Any change either way means the sampling flag moved.
 
   dcgm-available:
+    busy: skip
+    busy_why: "a presence or setup check: the same on any window"
     measures: How many GPU utilisation series DCGM reports for the pool.
     serves: [telemetry, cost]
     needs: [DCGM_FI_DEV_GPU_UTIL]
@@ -512,6 +541,8 @@ rules:
         call.
 
   prefix-gap-a-picking-loss:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of reachable prefix reuse that the picker actually captures (gap A of the cache ladder).
     serves: [cost, latency]
     needs: [llm_d_epp_prefix_best_predicted_cached_tokens_sum, llm_d_epp_prefix_predicted_cached_tokens_sum]
@@ -523,6 +554,8 @@ rules:
       note: Set by hand below the pool's baseline. Replace with levels from the day-to-day range once a week of baselines exists.
 
   prefix-gap-b-filtering-loss:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of locatable prefix reuse that survives the filter stage (gap B).
     serves: [cost, latency]
     needs: [llm_d_epp_prefix_best_available_cached_tokens_sum, llm_d_epp_prefix_best_predicted_cached_tokens_sum]
@@ -534,6 +567,8 @@ rules:
       note: Set by hand just below the pool's baseline. The gap is a judgment call.
 
   prefix-reuse-availability:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of prompt tokens that are cached somewhere in the fleet.
     serves: [cost]
     needs: [llm_d_epp_prefix_best_available_cached_tokens_sum, llm_d_epp_prefix_prompt_tokens_sum]
@@ -545,6 +580,8 @@ rules:
       note: Set by hand below the pool's baseline. The 90% level is a judgment call.
 
   prefix-cohort-consistency:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Whether the four cache-ladder histograms count the same requests (their counts should match).
     serves: [telemetry]
     needs: [llm_d_epp_prefix_best_available_cached_tokens_count, llm_d_epp_prefix_best_predicted_cached_tokens_count,
@@ -557,6 +594,8 @@ rules:
       note: The expected value, 1.0, is structural. The tolerance is a judgment call.
 
   gpu-miss-reason-shares:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Why prompt tokens missed the GPU cache, as shares by reason.
     serves: [cost]
     needs: [llm_d_epp_prefix_gpu_miss_tokens_total]
@@ -567,6 +606,8 @@ rules:
       note: Drift only; no alert levels.
 
   gpu-miss-placement-share:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of GPU cache misses caused by placement (filtered or not picked).
     serves: [cost]
     needs: [llm_d_epp_prefix_gpu_miss_tokens_total]
@@ -578,6 +619,8 @@ rules:
       note: Set by hand above the pool's baseline. The 85% level is a judgment call.
 
   local-compute-share:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of prompt tokens vLLM actually computed rather than took from a cache.
     serves: [cost, throughput]
     needs: [vllm:prompt_tokens_by_source_total]
@@ -589,6 +632,8 @@ rules:
       note: Set by hand above the pool's baseline. 5% and 15% are judgment calls.
 
   cached-by-source-tier-mix:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Which cache tier served the cached prompt tokens, as shares by source.
     serves: [cost]
     needs: [vllm:prompt_tokens_cached_by_source_total]
@@ -599,6 +644,8 @@ rules:
       note: Drift only; no alert levels. The metric name is not in the vLLM source checked.
 
   vllm-prefix-cache-hit-rate:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: vLLM's own prefix cache hit rate (hits over queries).
     serves: [cost, latency]
     needs: [vllm:prefix_cache_hits_total, vllm:prefix_cache_queries_total]
@@ -610,6 +657,8 @@ rules:
       note: Set by hand well below the pool's baseline. 0.70 and 0.50 are judgment calls.
 
   affinity-load-override-share:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of prefix-affinity decisions where load overrode affinity.
     serves: [cost, latency]
     needs: [llm_d_epp_prefix_cache_affinity_filter_decisions_total]
@@ -621,6 +670,8 @@ rules:
       note: Set by hand above the pool's baseline. The 5% level is a judgment call.
 
   prefill-kv-imbalance:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Spread of KV cache use across prefill servers (highest over lowest, day average).
     serves: [cost]
     needs: [vllm:kv_cache_usage_perc]
@@ -636,6 +687,8 @@ rules:
         fire. Needs new levels.
 
   prefill-kv-imbalance-absolute:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Gap in KV cache use between the busiest and idlest prefill server (day average).
     serves: [cost]
     needs: [vllm:kv_cache_usage_perc]
@@ -648,6 +701,8 @@ rules:
       note: Set against an instant reading. On day averages it will almost never fire. Needs a new level.
 
   decode-kv-imbalance:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Spread of KV cache use across decode servers (highest over lowest, day average).
     serves: [cost]
     needs: [vllm:kv_cache_usage_perc]
@@ -660,6 +715,8 @@ rules:
       note: Set against an instant reading. On day averages they will almost never fire. Needs new levels.
 
   kv-utilization-cv:
+    busy: 'not yet'
+    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
     measures: How unevenly KV cache use is spread across servers, as the EPP reports it (std dev over mean).
     serves: [cost]
     needs: [llm_d_epp_average_kv_cache_utilization, llm_d_epp_std_dev_kv_cache_utilization]
@@ -672,6 +729,8 @@ rules:
       note: Set by hand. On the pool it was set for, the normal day is already above warn.
 
   queue-size-cv:
+    busy: 'not yet'
+    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
     measures: How unevenly queues are spread across servers (std dev over mean).
     serves: [latency, cost]
     needs: [llm_d_epp_average_queue_size, llm_d_epp_std_dev_queue_size]
@@ -684,6 +743,8 @@ rules:
       note: Set by hand above the pool's baseline. The 4.0 level is a judgment call.
 
   running-requests-cv:
+    busy: 'not yet'
+    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
     measures: How unevenly running requests are spread across servers (std dev over mean).
     serves: [cost, throughput]
     needs: [llm_d_epp_average_running_requests, llm_d_epp_std_dev_running_requests]
@@ -696,6 +757,8 @@ rules:
       note: Set by hand with no baseline to compare against.
 
   gpu-util-spread-dcgm:
+    busy: 'not yet'
+    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
     measures: Gap in GPU utilisation between the busiest and idlest GPU of the pool.
     serves: [cost]
     needs: [DCGM_FI_DEV_GPU_UTIL]
@@ -708,6 +771,8 @@ rules:
       note: Set by hand with no baseline. The 80-point level is a judgment call.
 
   nixl-kv-expired-reqs:
+    busy: context
+    busy_why: "a count with levels per day: the busy figure is the part of the day's count that fell in busy windows"
     measures: KV transfers that expired before the decode side read them (NIXL), per day.
     serves: [cost, reliability]
     needs: [vllm:nixl_num_kv_expired_reqs_total]
@@ -722,6 +787,8 @@ rules:
       sized_for: {expected_servers: 40}
 
   nixl-notifications-after-expiry:
+    busy: context
+    busy_why: "a count with levels per day: the busy figure is the part of the day's count that fell in busy windows"
     measures: NIXL notifications that arrived after their transfer had expired, per day.
     serves: [cost, reliability]
     needs: [vllm:nixl_num_notifications_after_expiry_total]
@@ -734,6 +801,8 @@ rules:
       sized_for: {expected_servers: 40}
 
   nixl-failed-transfers:
+    busy: context
+    busy_why: "a count with levels per day: the busy figure is the part of the day's count that fell in busy windows"
     measures: Failed NIXL transfers and notifications, per day.
     serves: [reliability]
     needs: [vllm:nixl_num_failed_notifications_total, vllm:nixl_num_failed_transfers_total]
@@ -746,6 +815,8 @@ rules:
       sized_for: {expected_servers: 40}
 
   request-outcome-waste:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of requests evicted or cancelled, which a plain error rate counts as success.
     serves: [reliability, cost]
     needs: [llm_d_epp_request_outcome_total]
@@ -757,6 +828,8 @@ rules:
       note: 1% and 5% are judgment calls. When the metric is missing the rule says so (it never reads 0%).
 
   request-error-rate-fallback:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of EPP requests that failed.
     serves: [reliability]
     needs: [llm_d_epp_request_error_total, llm_d_epp_request_total]
@@ -769,6 +842,8 @@ rules:
       note: 0.5% and 2% are common error-budget defaults, not a service's agreed targets. The owner should set them from objective.yaml.
 
   e2e-latency-under-10s-fraction:
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
     measures: Share of requests that finish within 10 seconds, end to end, on the vLLM side.
     serves: [latency]
     needs: [vllm:e2e_request_latency_seconds_bucket, vllm:e2e_request_latency_seconds_count]
@@ -781,6 +856,8 @@ rules:
       note: 99% and 95% are common latency-target defaults, not a service's agreed targets. The owner should set them from objective.yaml.
 
   preemptions:
+    busy: context
+    busy_why: "a count with levels per day: the busy figure is the part of the day's count that fell in busy windows"
     measures: Requests vLLM preempted (work recomputed after eviction), per day.
     serves: [cost, latency]
     needs: [vllm:num_preemptions_total]
@@ -793,6 +870,8 @@ rules:
       sized_for: {expected_servers: 40}
 
   capacity-vs-deferred-waiting:
+    busy: 'not yet'
+    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
     measures: Of the requests waiting at one moment, the share waiting for capacity rather than held back by policy.
     serves: [latency, cost]
     needs: [vllm:num_requests_waiting_by_reason]
@@ -804,6 +883,8 @@ rules:
       note: 5% and 25% are judgment calls.
 
   capacity-waiting-share-of-day:
+    busy: skip
+    busy_why: "it reads what defines a busy period itself"
     measures: Share of the day's minutes with any request waiting for capacity.
     serves: [latency, cost]
     needs: [vllm:num_requests_waiting_by_reason]
@@ -815,6 +896,8 @@ rules:
       note: 1% of the day (about 15 minutes) is the "sustained" line every tool uses for capacity waiting. A judgment call.
 
   admission-rejections:
+    busy: context
+    busy_why: "a count with levels per day: the busy figure is the part of the day's count that fell in busy windows"
     measures: Requests vLLM refused to admit, per day.
     serves: [reliability]
     needs: [vllm:admission_rejections_total]
@@ -826,6 +909,8 @@ rules:
       note: The metric name is not in the vLLM source checked.
 
   corrupted-requests:
+    busy: context
+    busy_why: "a count with levels per day: the busy figure is the part of the day's count that fell in busy windows"
     measures: Requests vLLM marked corrupted (NaNs in logits), per day.
     serves: [reliability]
     needs: [vllm:corrupted_requests_total]

@@ -16,8 +16,26 @@ What counts, each keyed so the same thing on two days is the same thing:
                           namespace left out because it had no server (R5)
                           is asked about again when it gains some; one that
                           gains traffic is a possible-new-pool.
-    active-epp-changed    the traffic check followed a new EPP for a pool
+    active-epp-changed    the traffic check followed a new main EPP for a pool
+                          (its `primary_epps`: not every EPP measured, so a 4%
+                          stray EPP is never confirmed as the new active one)
     epps-split            a pool's traffic is split across several EPPs (mixed)
+    epps-split-watching   the same, on a day the pool's routers served
+                          together (ascender/routers.py): held, the owner is
+                          not asked, until either a move or 3 days of it
+    epps-together         a one-mode pool's routers served together on 3
+                          stored days in a row, over the same EPPs: propose
+                          `epp_mode: active-active` (keyed pool, "a+b")
+    router-joined         an active-active pool's EPP that is not declared
+                          active carried traffic (keyed pool, EPP)
+    router-left           an active-active pool's declared active EPP carried
+                          no traffic: the router check judges it as a
+                          failover (backlog item 2); retired after 3 quiet
+                          days (keyed pool, EPP)
+
+An active-active pool never makes epps-split or active-epp-changed.
+epps-split-watching and epps-together need the router timeline, which the
+change step adds (`with_routers`); `pool_facts` alone never makes them.
 
 A thing is a change signal on the first day it is seen, against the last
 day whose inputs were there. A day whose inputs are missing is "not known";
@@ -31,11 +49,18 @@ from typing import Any, Mapping, Optional
 
 KINDS = ("possible-new-pool", "unmapped-epp", "epp-reports-other", "server-in-no-pool",
          "server-in-two-pools", "pool-no-servers", "servers-undeclared-ns",
-         "active-epp-changed", "epps-split")
+         "active-epp-changed", "epps-split", "epps-split-watching", "epps-together",
+         "router-joined", "router-left")
+#: Kinds that only note something: no inbox item is raised for them.
+QUIET_KINDS = ("epps-split-watching",)
 COLLECTED, NOT_COLLECTED = "collected", "not collected"
 _FINDING_KIND = {"possible_new_pool": "possible-new-pool",
                  "unmapped_epp_with_traffic": "unmapped-epp",
                  "declared_epp_reports_other_pool": "epp-reports-other"}
+
+
+def _pct(x: Any) -> str:
+    return "an unknown share" if x is None else f"{float(x) * 100:.1f}%"
 
 
 def summary(folder: Path) -> Optional[dict[str, Any]]:
@@ -104,8 +129,24 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
                     reported_pool=f.get("reported_pool"))
         for pid, b in (tr.get("pools") or {}).items():
             st = b.get("status")
+            if b.get("mode") == "active-active":
+                rc = b.get("router_changes") or {}
+                for epp in rc.get("joined") or []:
+                    add("router-joined", [pid, epp], pid,
+                        f"router {epp} carried {_pct((b.get('shares') or {}).get(epp))} of "
+                        f"active-active pool {pid}'s traffic and is not declared active",
+                        epp=epp, role=(b.get("roles") or {}).get(epp), shares=b.get("shares"),
+                        to_confirm=b.get("to_confirm"))
+                for epp in rc.get("left") or []:
+                    add("router-left", [pid, epp], pid,
+                        f"router {epp} of active-active pool {pid} carried no traffic",
+                        epp=epp, shares=b.get("shares"))
+                continue
             if st == "adapted":
-                for epp in b.get("epps") or []:
+                # The main router(s) only; a summary from before primary_epps
+                # was kept has its EPPs in use there.
+                main = b.get("primary_epps") if "primary_epps" in b else b.get("epps")
+                for epp in main or []:
                     add("active-epp-changed", [pid, epp], pid,
                         "; ".join(b.get("changes") or []) or f"pool {pid} now uses {epp}",
                         epp=epp, was=b.get("expected_epps"), declared=b.get("declared_active"),
@@ -147,6 +188,45 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
     return {"status": COLLECTED if traffic_ok or servers_ok else NOT_COLLECTED,
             "why": "; ".join(why) or None, "traffic_ok": traffic_ok, "servers_ok": servers_ok,
             "undeclared_ok": undeclared_ok, "things": things, "traffic_not_known": unsure}
+
+
+def with_routers(facts: Mapping[str, Any], routers_today: Mapping[str, Mapping[str, Any]],
+                 streaks: Mapping[str, tuple[int, list[str]]], *, day: str,
+                 together_days: int = 3) -> dict[str, Any]:
+    """The day's pool facts with the router timeline's view added (the change
+    step works it out, ascender/routers.py). `routers_today`: {pool: its
+    class that day}. `streaks`: {pool: (stored days in a row, newest first,
+    its routers served together, over which EPPs)}.
+
+    A split whose routers served together that day is held as
+    epps-split-watching (the owner is not asked), and once they served
+    together `together_days` days in a row, epps-together proposes
+    active-active. A held split that stops serving together becomes an
+    epps-split again, so it is asked about then."""
+    out = dict(facts, things=dict(facts.get("things") or {}))
+    things = out["things"]
+    for k, t in list(things.items()):
+        if t.get("kind") != "epps-split":
+            continue
+        r = routers_today.get(str(t.get("pool_id"))) or {}
+        if r.get("class") == "together":
+            del things[k]
+            w = dict(t, kind="epps-split-watching", routers=r.get("why"),
+                     message=f"{t.get('message')}; its routers served together that day, so "
+                             "Ascender watches it and asks nothing yet")
+            things["epps-split-watching:" + "/".join(str(x) for x in t["key"])] = w
+    for pid, (n, epps) in sorted(streaks.items()):
+        if n < together_days or len(epps) < 2:
+            continue
+        key = [pid, "+".join(epps)]
+        r = routers_today.get(pid) or {}
+        things["epps-together:" + "/".join(key)] = {
+            "kind": "epps-together", "key": key, "pool_id": pid, "epps": list(epps),
+            "days": n, "routers": r.get("why"),
+            "message": f"pool {pid}'s routers {' + '.join(epps)} served together on {n} stored "
+                       f"days in a row, up to {day} ({r.get('why')}). Several routers serving "
+                       "at once on purpose is active-active"}
+    return out
 
 
 def _needs(kind: str) -> str:

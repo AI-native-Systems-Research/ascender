@@ -1,6 +1,8 @@
 """Phase 3: signals and their fingerprints, on made-up outputs."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ascender import signals
@@ -150,3 +152,95 @@ def test_drift_from_an_early_baseline_says_so_and_still_opens_a_case(ws):
     assert signals.opens_case(early)
     assert by["queue-size-cv"]["baseline_early"] is None
     assert by["queue-size-cv"]["summary"] == "over its level"
+
+
+# --- busy periods (the `busy` flag source) ---------------------------------
+
+def _busy_set(result="missed", *, most=False):
+    return {"result": result, "windows": 2, "minutes": 42, "value": 6.8,
+            "value_text": "6.8 s", "busy_most_of_day": most,
+            "worst": {"start_text": "14:20", "end_text": "14:55"},
+            "per_window": [{"id": "pressure-1420"}, {"id": "pressure-1700"}]}
+
+
+def _busy_goals(ws, day, *, day_result="met", sets=None):
+    sets = {"pressure": _busy_set()} if sets is None else sets
+    doc = {"schema": "goals/1", "snapshot_id": day, "pools": {"oak": {"goals": [
+        {"id": "ttft-p95", "what": "time to first token, p95", "result": day_result,
+         "value": 2.1, "value_text": "2.1 s", "target": "below 3 s", "sets": sets}]}}}
+    (ws / "snapshots" / day / "verdict" / "goals.json").write_text(json.dumps(doc))
+
+
+def _busy_only(doc):
+    return [s for s in doc["signals"] if s["source"] == "busy"]
+
+
+def test_a_goal_missed_only_in_busy_periods_is_a_watch_only_busy_flag(ws):
+    fk.write_day(ws, "2026-11-14")
+    _busy_goals(ws, "2026-11-14")
+    doc = signals.build(ws, "2026-11-14")
+    [s] = _busy_only(doc)
+    assert s["key"] == {"source": "busy", "goal": "ttft-p95", "set": "pressure",
+                        "pool": "oak", "cluster": "madeup"}
+    assert s["watch_only"] and "turned_on: [busy]" in s["watch_why"]
+    assert not signals.opens_case(s)
+    assert s["windows"] == ["pressure-1420", "pressure-1700"]
+    assert s["summary"].startswith("met over the day (2.1 s); missed during busy periods")
+    assert {e["at"] for e in s["evidence"]} == {"pools.oak.goals[id=ttft-p95].sets.pressure",
+                                                "pools.oak.sets.pressure"}
+    assert not [x for x in doc["signals"] if x["source"] == "goal"]
+
+
+def test_turned_on_lets_a_busy_flag_open_a_case(ws):
+    fk.write_day(ws, "2026-11-14")
+    _busy_goals(ws, "2026-11-14")
+    (ws / "rules").mkdir(exist_ok=True)
+    (ws / "rules" / "watch-only.yaml").write_text("turned_on: [busy]\n")
+    [s] = _busy_only(signals.build(ws, "2026-11-14"))
+    assert not s["watch_only"] and signals.opens_case(s)
+
+
+def test_missed_over_the_day_and_in_busy_periods_is_one_goal_flag_with_the_busy_words(ws):
+    fk.write_day(ws, "2026-11-14")
+    _busy_goals(ws, "2026-11-14", day_result="missed")
+    doc = signals.build(ws, "2026-11-14")
+    assert _busy_only(doc) == []
+    [g] = [s for s in doc["signals"] if s["source"] == "goal"]
+    assert "missed during busy periods (6.8 s over 42 min in 2 windows" in g["summary"]
+
+
+def test_busy_most_of_the_day_and_none_today_raise_no_busy_flag(ws):
+    fk.write_day(ws, "2026-11-14")
+    _busy_goals(ws, "2026-11-14", sets={"pressure": _busy_set(most=True),
+                                        "peak": {"result": "none"}})
+    assert _busy_only(signals.build(ws, "2026-11-14")) == []
+
+
+def test_the_busy_fingerprint_holds_no_times_and_is_the_same_every_day(ws):
+    fps = []
+    for day, wid in (("2026-11-14", "pressure-1420"), ("2026-11-15", "pressure-0310")):
+        fk.write_day(ws, day)
+        b = _busy_set()
+        b["per_window"] = [{"id": wid}]
+        _busy_goals(ws, day, sets={"pressure": b})
+        [s] = _busy_only(signals.build(ws, day))
+        assert ":" not in s["key_text"] and wid[-4:] not in s["key_text"]
+        fps.append(s["fingerprint"])
+    assert fps[0] == fps[1]
+
+
+def test_a_busy_rule_flag_comes_from_the_busy_rules_file(ws):
+    fk.write_day(ws, "2026-11-14")
+    v = ws / "snapshots" / "2026-11-14" / "verdict"
+    (v / "busy-rules.json").write_text(json.dumps({"schema": "busy-rules/1", "pools": {
+        "oak": {"rules": {}, "flags": [
+            {"rule": "queue-depth", "component": "vllm", "level": "warn",
+             "title": "Requests wait in the queue", "value": 4.0,
+             "windows": ["pressure-1420"],
+             "summary": "warn in pressure-1420; ok over the day"}]}}}))
+    doc = signals.build(ws, "2026-11-14")
+    [s] = _busy_only(doc)
+    assert s["key"]["rule"] == "queue-depth" and s["key"]["set"] == "pressure"
+    assert s["watch_only"] and s["level"] == "warn"
+    assert doc["pools"]["oak"]["inputs"]["busy_rules"]["file"].endswith("busy-rules.json")
+    assert "busy_rules" not in doc["pools"]["elm"]["inputs"]

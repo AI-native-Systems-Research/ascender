@@ -189,8 +189,10 @@ def test_the_view_starts_with_waiting_on_you_and_the_notice(w):
     assert lines[4:4 + len(want)] == want
     assert lines[4 + len(want)] == ""
     # Built twice, the same text: no clock time, so view.write leaves it.
+    # Times of day inside the data ("no point from 00:00 to 01:00 UTC") are
+    # fine; the time the view was built is not.
     assert view.build(w.root, DAY) == view.build(w.root, DAY) == text
-    assert not re.search(r"\b\d\d:\d\d\b", text)
+    assert not re.search(r"\b\d\d:\d\d:\d\d\b", text)
 
 
 def test_the_view_with_nothing_waiting_says_so(w):

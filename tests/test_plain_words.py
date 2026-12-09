@@ -46,6 +46,7 @@ def _code_choices():
     # Written inline where the item is made (tick, changes.run, group,
     # knowledge, rules, rung3, stages).
     out += [("epp-rollout", "confirm-epp"), ("epp-rollout", "wait"),
+            ("epp-rollout", "active-active"),
             ("traffic-stop", "confirm-epp"), ("traffic-stop", "wait"),
             ("change-recheck", "keep-open"), ("change-recheck", "close-again"),
             ("metric-change", "approve"), ("metric-change", "ignore"),

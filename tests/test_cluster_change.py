@@ -572,3 +572,67 @@ def test_set_ca_bundle_on_the_command_line(ws, tmp_path, capsys):
     code = cli.main(["cluster", "change", "draft", "--workspace", str(ws), "--set-ca-bundle",
                      str(tmp_path / "none.pem"), "--why", "x", "--by", "agent"])
     assert code == 1 and "no CA file" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# epp_mode and the router answers (backlog item 3)
+# --------------------------------------------------------------------------- #
+
+
+def test_set_epp_mode_keeps_the_comments_and_order_and_loads(ws):
+    ops = cc.parse_ops(set_epp_mode=["main=active-active"])
+    assert ops == [{"op": "set_epp_mode", "pool": "main", "mode": "active-active"}]
+    dr = cc.draft(ws, why="its routers serve together", by="agent", ops=ops, name="aa")
+    text = dr["text"] if "text" in dr else (ws / "cluster-changes" / "aa" /
+                                            "cluster.yaml").read_text()
+    assert "# The InferencePool name every EPP's --pool-name gives." in text
+    assert "inference_pool: main-prod      # confirmed by the owner" in text
+    c = scope.cluster_from_dict(yaml.safe_load(text))
+    assert c.epp_mode("main") == "active-active" and c.epp_mode("other") == "one"
+    assert [p.id for p in c.pools] == ["main", "other"]
+    assert any("router mode (epp_mode): one -> active-active" in x
+               for x in dr["explain"]["lines"])
+
+
+def test_set_epp_mode_refuses_a_mode_it_does_not_know(ws):
+    with pytest.raises(cc.ClusterChangeError, match="one, failover, active-active"):
+        cc.parse_ops(set_epp_mode=["main=both"])
+
+
+def test_set_epp_mode_on_the_command_line(ws, capsys):
+    from ascender import cli
+    code = cli.main(["cluster", "change", "draft", "--workspace", str(ws), "--set-epp-mode",
+                     "main=active-active", "--why", "routers serve together", "--by", "agent"])
+    out = capsys.readouterr().out
+    assert code == 0 and "epp_mode" in out
+
+
+def test_an_epps_together_answer_makes_the_pool_active_active(ws):
+    iid = _pool_change_item(ws, kind="epps-together", key=("main", "main-epp-prefill+main-epp-v3"),
+                            choices=("active-active", "wait", "say"), pool_id="main",
+                            epps=["main-epp-prefill", "main-epp-v3"])
+    out = apply_mod.answer(ws, iid, choice="active-active", who=WHO, source="ui",
+                           tools=object(), appr=object(), environ={})
+    assert "cluster.yaml changed" in out["result"]
+    c = scope.load_cluster(ws / "cluster.yaml")
+    assert c.epp_mode("main") == "active-active"
+    assert sorted(e.name for e in c.active_epps("main")) == ["main-epp-prefill", "main-epp-v3"]
+    assert c.epp("main-epp-v1", "main-serving").role == "spare"
+    assert "# prefill router" in (ws / "cluster.yaml").read_text()
+
+
+def test_router_joined_and_left_answers_add_and_retire(ws):
+    iid = _pool_change_item(ws, kind="router-joined", key=("main", "main-epp-v3"),
+                            choices=("add", "wait", "say"), pool_id="main", epp="main-epp-v3")
+    apply_mod.answer(ws, iid, choice="add", who=WHO, source="ui", tools=object(),
+                     appr=object(), environ={})
+    c = scope.load_cluster(ws / "cluster.yaml")
+    assert c.epp("main-epp-v3", "main-serving").role == "active"
+    assert c.epp("main-epp-prefill", "main-serving").role == "active"
+    iid = _pool_change_item(ws, kind="router-left", key=("main", "main-epp-prefill"),
+                            choices=("retire", "wait", "say"), pool_id="main",
+                            epp="main-epp-prefill")
+    apply_mod.answer(ws, iid, choice="retire", who=WHO, source="ui", tools=object(),
+                     appr=object(), environ={})
+    e = scope.load_cluster(ws / "cluster.yaml").epp("main-epp-prefill", "main-serving")
+    assert (e.role, e.since) == ("retired", DAY)

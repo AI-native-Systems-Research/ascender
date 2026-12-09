@@ -34,6 +34,13 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence, Union
 
 ROLES = ("active", "spare", "retired")
+#: How a pool's routers (EPPs) serve (cluster.yaml's `epp_mode`). "one": one
+#: router serves and the rest are spare (the default). "failover": several
+#: routers, one serving at a time. "active-active": every active router may
+#: serve at the same time. With several InferencePools, the mode applies
+#: inside each InferencePool's own routers.
+EPP_MODES = ("one", "failover", "active-active")
+DEFAULT_EPP_MODE = "one"
 #: A pool ID names folders (tool-state/<pool>/, runs/.../<pool>/, a tool's
 #: state/<pool>/). Letters, digits, "-" and "_", starting with a letter or
 #: digit, at most 80 long: no "/", "..", "." and no leading "_" (kept for
@@ -134,6 +141,8 @@ class Pool:
     #: several: `inference_pool: [a, b]`). Filled from `inference_pool` when
     #: not given, so a pool built with one name has it here too.
     inference_pools: tuple[str, ...] = ()
+    #: How the pool's routers serve (EPP_MODES); "one" when not given.
+    epp_mode: str = DEFAULT_EPP_MODE
 
     def __post_init__(self) -> None:
         ips = tuple(self.inference_pools)
@@ -190,6 +199,16 @@ class Cluster:
     def active_epps(self, pool_id: str) -> list[Epp]:
         return self.epps_for(pool_id, ("active",))
 
+    def epp_mode(self, pool_id: str) -> str:
+        """How the pool's routers serve (EPP_MODES)."""
+        return self.pool(pool_id).epp_mode
+
+    def routers(self, pool_id: str) -> list[Epp]:
+        """The pool's watched routers: every EPP declared `active` or `spare`
+        (a spare is a standby in a failover pool). Who serves is never read
+        from here: it is worked out from the data (ascender/routers.py)."""
+        return self.epps_for(pool_id, ("active", "spare"))
+
     def epp(self, name: str, namespace: Optional[str] = None) -> Optional[Epp]:
         """The declared EPP with this name (in this namespace, when given)."""
         for e in self.epps:
@@ -241,7 +260,7 @@ def cluster_from_dict(doc: Mapping[str, Any], source: str = "") -> Cluster:
         raise ClusterConfigError("pools must be a non-empty list")
     pools: list[Pool] = []
     known = {"id", "namespace", "server_label", "model", "gpu_type", "expected_servers",
-             "inference_pool", "role_label", "expected_pods"}
+             "inference_pool", "role_label", "expected_pods", "epp_mode"}
     for i, rp in enumerate(raw_pools):
         where = f"pools[{i}]"
         if not isinstance(rp, Mapping):
@@ -274,6 +293,13 @@ def cluster_from_dict(doc: Mapping[str, Any], source: str = "") -> Cluster:
                         f"{where}.expected_pods.{role} must be a whole number >= 0, got {n!r}")
             pods = {str(k): v for k, v in pods.items()}
         ips = _inference_pools(rp.get("inference_pool"), f"{where}.inference_pool")
+        mode = _text(rp.get("epp_mode"), f"{where}.epp_mode", required=False) \
+            or DEFAULT_EPP_MODE
+        if mode not in EPP_MODES:
+            raise ClusterConfigError(
+                f"{where}.epp_mode must be one of {', '.join(EPP_MODES)}, got {mode!r} (one: "
+                "one router serves and the rest are spare; failover: one serves at a time; "
+                "active-active: every active router serves at the same time)")
         pools.append(Pool(
             id=pid, namespace=ns, server_label=label,
             model=_text(rp.get("model"), f"{where}.model", required=False),
@@ -282,7 +308,7 @@ def cluster_from_dict(doc: Mapping[str, Any], source: str = "") -> Cluster:
             inference_pool=ips[0] if ips else None, inference_pools=ips,
             role_label=_text(rp.get("role_label"), f"{where}.role_label", required=False)
             or DEFAULT_ROLE_LABEL,
-            expected_pods=pods,
+            expected_pods=pods, epp_mode=mode,
             extra={k: v for k, v in rp.items() if k not in known},
         ))
     ids = [p.id for p in pools]
@@ -408,6 +434,10 @@ class PoolScope:
     #: Set only when the EPP selector is not the app label: {"label", "values",
     #: "source", "confirmed"} (core.traffic, an EPP told apart by its job).
     epp_match: Optional[Mapping[str, Any]] = None
+    #: The traffic check's main router when several EPPs are measured: the
+    #: one that carried at least its min_share (None: no such one, or only
+    #: one EPP in use). A hand-written $EPP_ACTIVE baseline is its.
+    primary_epp: Optional[str] = None
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready, for a snapshot's stored variable values."""
@@ -420,7 +450,8 @@ class PoolScope:
             "server_label": ({"name": self.server_label.name, "value": self.server_label.value}
                              if self.server_label else None),
             "server_label_source": self.server_label_source, "notes": list(self.notes),
-        } | ({"epp_match": dict(self.epp_match)} if self.epp_match else {})
+        } | ({"epp_match": dict(self.epp_match)} if self.epp_match else {}) \
+          | ({"primary_epp": self.primary_epp} if self.primary_epp else {})
 
 
 def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence[str]] = None,
@@ -527,6 +558,8 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
         epps_from = "cluster.yaml"
         epps = [e.name for e in cluster.active_epps(pool_id)]
     epps = sorted(set(epps))
+    primary = (traffic or {}).get("primary_epp")
+    primary = str(primary) if primary and len(epps) > 1 and str(primary) in epps else None
     # An EPP with no app label goes by another label (its job): from the
     # traffic block when the check told it apart, else from cluster.yaml.
     epp_match: Optional[dict[str, Any]] = None
@@ -557,7 +590,7 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
     return PoolScope(cluster_id=cluster.cluster_id, pool_id=pool_id, namespace=ns, values=values,
                      unavailable=unavailable, shared_namespace=shared, epps=tuple(epps),
                      epps_from=epps_from, server_label=label, server_label_source=label_source,
-                     notes=tuple(notes), epp_match=epp_match)
+                     notes=tuple(notes), epp_match=epp_match, primary_epp=primary)
 
 
 def prefix_producer_values(index_roles: Optional[Mapping[str, str]], *, pool_id: str,

@@ -282,6 +282,43 @@ def signal_grid(case: Mapping[str, Any]) -> dict[str, Any]:
     return {"days": days, "rows": rows, "repeats": list(case.get("repeats") or [])}
 
 
+def flag_evidence(workspace: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """For each of the finding's flags from the SLO, shape or tier check:
+    the evidence line (ascender/evidence.py) of the flag's newest day,
+    picked by its key (goal and tier; dimension and part; the pool's tier
+    chart), or why there is none. Read only; a file that cannot be read
+    gives a why, never a broken page."""
+    from ascender import evidence
+    out = []
+    cache: dict = {}
+    for s in case.get("signals") or []:
+        key = s.get("key") or {}
+        source = s.get("source") or key.get("source")
+        if source not in evidence.CHECKS:
+            continue
+        days = sorted(str(d) for d in s.get("days") or [])
+        day = days[-1] if days else None
+        label = s.get("key_text") or s.get("what") or s.get("fingerprint")
+        row = {"source": source, "label": label, "day": day, "record": None, "why": None}
+        try:
+            dt.date.fromisoformat(str(day))
+        except ValueError:
+            out.append(dict(row, why="the flag has no day to show"))
+            continue
+        flag = dict(s, source=source, pool_id=s.get("pool_id") or key.get("pool"))
+        try:
+            rec, problems = evidence.for_flag(Path(workspace), flag, str(day), cache)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            rec, problems = None, [f"the line cannot be made: {exc}"]
+        row["record"] = rec
+        if rec is None:
+            row["why"] = ("; ".join(problems) if problems else
+                          f"no line for it on {day}: that day's check file is not there or "
+                          "has no windows for this flag")
+        out.append(row)
+    return out
+
+
 def _files_under(root: Path, base: Path) -> list[dict[str, Any]]:
     out = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
@@ -435,6 +472,56 @@ def inbox_view(workspace: Path, case_id: Optional[str] = None) -> list[dict[str,
     return [_item_view(workspace, it, hd, briefs[it.get("case_id")]) for it in rows]
 
 
+#: A goal's unit (goals.py) -> the evidence line's unit and the factor to it.
+_BUSY_UNITS = {"s": ("seconds", 1.0), "ms": ("seconds", 0.001), "%": ("share", 0.01)}
+
+
+def busy_lines(workspace: Path, case: Mapping[str, Any]) -> list[Any]:
+    """The evidence line of each busy goal flag on the finding: one point per
+    busy window, the target dashed, the windows shaded (ascender/evidence.py
+    `from_windows`)."""
+    from ascender import evidence
+    make = evidence.from_windows
+    import json
+    from ascender import busy as busy_mod, goals as goals_mod
+    ws = Path(workspace)
+    out: list[Any] = []
+    for s in case.get("signals") or []:
+        key = s.get("key") or {}
+        if s.get("source") != "busy" or not key.get("goal") or not s.get("days"):
+            continue
+        day, pool, set_name = sorted(s["days"])[-1], key.get("pool"), key.get("set")
+        try:
+            gp = ws.joinpath("snapshots", day, *_GOALS_FILE)
+            gdoc = json.loads(gp.read_text(encoding="utf-8")) if gp.is_file() else {}
+            g = next((x for x in ((gdoc.get("pools") or {}).get(pool) or {}).get("goals") or []
+                      if str(x.get("id")) == key["goal"]), None)
+            b = ((g or {}).get("sets") or {}).get(set_name)
+            bdoc = busy_mod.read(ws, day) or {}
+            wins = {w.get("id"): w for w in
+                    (((bdoc.get("pools") or {}).get(pool) or {}).get("sets") or {})
+                    .get(set_name) or []}
+            if not g or not isinstance(b, Mapping):
+                continue
+            _op, num, _u = goals_mod.parse_target(g.get("target"))
+            # The goal's unit (s, ms, %, or none) in the evidence line's units.
+            unit, k = _BUSY_UNITS.get(str(b.get("unit") or ""), ("factor", 1.0))
+            points = [(wins[r["id"]]["start"], wins[r["id"]]["end"],
+                       None if r.get("value") is None else r["value"] * k,
+                       r.get("result"), r.get("value_text") or r.get("why"))
+                      for r in b.get("per_window") or [] if r.get("id") in wins]
+            title = f"{key['goal']} {goals_mod.SET_WORDS.get(set_name, set_name)}"
+            out.append(make("busy", title, points, unit=unit,
+                            target={"value": None if num is None else num * k,
+                                    "words": f"target {g.get('target')}"},
+                            busy=[{"start": w["start"], "end": w["end"]}
+                                  for w in wins.values()],
+                            caption=goals_mod.set_words(set_name, b)))
+        except (OSError, ValueError, KeyError, TypeError, goals_mod.GoalError):
+            continue
+    return out
+
+
 def case_view(workspace: Path, case_id: str) -> dict[str, Any]:
     case_id = check_case_id(workspace, case_id)
     q = store.LocalWorkQueue(workspace)
@@ -450,8 +537,10 @@ def case_view(workspace: Path, case_id: str) -> dict[str, Any]:
             "finding": finding_map(workspace, case_id)["finding"],
             "goal_id": gid, "priority": pr, "events": q.events(case_id),
             "items": inbox_view(workspace, case_id), "grouping": grouping,
-            "grid": signal_grid(case), "studies": study_files(workspace, case),
+            "grid": signal_grid(case), "evidence": flag_evidence(workspace, case),
+            "studies": study_files(workspace, case),
             "ledger": [(k, case.get(k)) for k in LEDGER_FIELDS],
+            "busy_lines": busy_lines(workspace, case),
             "open_others": others,
             "pool_goals": sorted((goals.get(case["pool_id"]) or {}).items(),
                                  key=lambda kv: kv[1])}
@@ -621,6 +710,25 @@ def _newest(ws: Path, days: list[str], parts: tuple[str, ...], pool: str
     return None, None
 
 
+def _routers_line(ws: Path, days: list[str], pool: str) -> Optional[str]:
+    """The pool's routers and their shares on the newest stored day with a
+    verdict (backlog item 3): "Routers (active-active): a 52%, b 48%". None
+    for a pool with one router, or when no day can be read."""
+    import json
+    from ascender import routers
+    day, p = _newest(ws, days, ("verdict", "summary.json"), pool)
+    if p is None:
+        return None
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        block = (((doc.get("cluster_checks") or {}).get("traffic") or {}).get("pools")
+                 or {}).get(pool) or {}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    line = routers.share_line(block) if isinstance(block, Mapping) else None
+    return f"{line} ({day})" if line else None
+
+
 def _rule_results(ws: Path, days: list[str], pool: str, problems: list[str]
                   ) -> tuple[Optional[str], dict[str, Mapping[str, Any]]]:
     """The newest day with rule results for the pool, and its rows by rule ID."""
@@ -658,8 +766,12 @@ def _budget(slo: Any) -> Optional[dict[str, Any]]:
     return out
 
 
-def _goal_rows(listed: list[Any], res: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _goal_rows(listed: list[Any], res: Mapping[str, Any],
+               evidence: Optional[Mapping[str, Mapping[str, Any]]] = None
+               ) -> list[dict[str, Any]]:
+    """`evidence`: goal id -> tier -> its SLO line for the day shown."""
     from ascender import goals as goals_mod
+    evidence = evidence or {}
     by_id = {str(g.get("id")): g for g in res.get("goals") or [] if isinstance(g, Mapping)}
     rows = []
     for g in listed:
@@ -679,9 +791,101 @@ def _goal_rows(listed: list[Any], res: Mapping[str, Any]) -> list[dict[str, Any]
             "value_text": r.get("value_text") if r else None,
             "why": (r.get("why") if r else
                     "the day shown has no result for it (the goal may be newer)"),
-            "budget": _budget(r.get("slo")) if r else None})
+            "budget": _budget(r.get("slo")) if r else None,
+            "evidence": dict(evidence.get(gid) or {}) if r else {},
+            "busy": _busy_sets(r.get("sets")) if r else None})
     return sorted(rows, key=lambda x: (x["priority"] if isinstance(x["priority"], int)
                                        else 10 ** 6, x["id"]))
+
+
+def _verdict_doc(ws: Path, day: Optional[str], name: str, what: str,
+                 problems: list[str]) -> Optional[dict[str, Any]]:
+    """One day's verdict/<name> as a mapping, or None (a read error goes
+    into problems)."""
+    import json
+    if not day:
+        return None
+    p = ws / "snapshots" / day / "verdict" / name
+    if not p.is_file():
+        return None
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        problems.append(f"The {what} of {day} cannot be read ({p}): {exc}")
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _slo_evidence(ws: Path, pid: str, day: str, res: Mapping[str, Any],
+                  problems: list[str]) -> dict[str, dict[str, Any]]:
+    """goal id -> tier -> the SLO line of the day shown, with that day's busy
+    periods (busy.json; the tier check's busy moments on older days)."""
+    from ascender import evidence
+    tdoc = _verdict_doc(ws, day, "tiers.json", "tier check", problems)
+    bdoc = _verdict_doc(ws, day, "busy.json", "busy periods", problems)
+    try:
+        recs = evidence.slo({"pools": {pid: res}}, pid, day, tiers_doc=tdoc, busy_doc=bdoc)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        problems.append(f"The SLO lines of {pid} on {day} cannot be drawn: {exc}")
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for r in recs:
+        out.setdefault(r["key"]["goal"], {})[r["key"]["tier"]] = r
+    return out
+
+
+def _busy_sets(sets: Any) -> Optional[list[dict[str, Any]]]:
+    """A goal's busy period results (goals.json `sets`), short: the result,
+    the figure, the minutes, the worst window. None: not judged on busy
+    periods (a day checked before busy periods were)."""
+    if not isinstance(sets, Mapping) or not sets:
+        return None
+    out = []
+    for name in ("pressure", "peak"):
+        b = sets.get(name)
+        if not isinstance(b, Mapping):
+            continue
+        worst = b.get("worst") if isinstance(b.get("worst"), Mapping) else None
+        if name == "peak" and not worst and b.get("per_window"):
+            worst = (b.get("per_window") or [{}])[0]
+        out.append({"set": name, "result": str(b.get("result") or "not known"),
+                    "value_text": b.get("value_text"), "minutes": _number(b.get("minutes")),
+                    "windows": b.get("windows"), "why": b.get("why"),
+                    "worst": (f"{worst.get('start_text')}-{worst.get('end_text')} UTC"
+                              if isinstance(worst, Mapping) and worst.get("start_text")
+                              else None),
+                    "most_of_day": bool(b.get("busy_most_of_day"))})
+    return out or None
+
+
+def _busy_strip(ws: Path, day: Optional[str], pid: str, problems: list[str]
+                ) -> Optional[dict[str, Any]]:
+    """The pool's busy windows on the day shown (verdict/busy.json), as
+    shares of the day for a 24-hour strip. None: no busy.json that day."""
+    if not day:
+        return None
+    from ascender import busy as busy_mod
+    try:
+        doc = busy_mod.read(ws, day)
+    except (OSError, ValueError) as exc:
+        problems.append(f"The busy periods for {day} cannot be read: {exc}")
+        return None
+    p = (doc.get("pools") or {}).get(pid) if isinstance(doc, Mapping) else None
+    if not isinstance(p, Mapping):
+        return None
+    start = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(),
+                                tzinfo=dt.timezone.utc).timestamp()
+    spans: dict[str, list[dict[str, Any]]] = {}
+    for name in ("pressure", "peak"):
+        spans[name] = [{"id": w.get("id"), "from": max(0.0, (w["start"] - start) / 86400),
+                        "to": min(1.0, (w["end"] - start) / 86400),
+                        "text": f"{w.get('start_text')}-{w.get('end_text')} UTC"}
+                       for w in (p.get("sets") or {}).get(name) or []
+                       if isinstance(w, Mapping) and isinstance(w.get("start"), (int, float))
+                       and isinstance(w.get("end"), (int, float))]
+    edge = p.get("edge") if isinstance(p.get("edge"), Mapping) else {}
+    return {"day": day, "result": p.get("result"), "why": p.get("why"),
+            "edge": edge.get("saturation"), **spans}
 
 
 def _goals(ws: Path, days: list[str], pools: list[str], problems: list[str]
@@ -718,8 +922,10 @@ def _goals(ws: Path, days: list[str], pools: list[str], problems: list[str]
         listed = (pdoc.get("goals") or []) if isinstance(pdoc, Mapping) else []
         day, res = found.get(pid, (None, {}))
         prio = pdoc.get("priorities") if isinstance(pdoc, Mapping) else None
-        out[pid] = {"day": day, "rows": _goal_rows(list(listed), res),
-                    "priorities": [str(x) for x in prio or [] if str(x) in KIND_WORDS]}
+        evid = _slo_evidence(ws, pid, day, res, problems) if day else {}
+        out[pid] = {"day": day, "rows": _goal_rows(list(listed), res, evid),
+                    "priorities": [str(x) for x in prio or [] if str(x) in KIND_WORDS],
+                    "busy": _busy_strip(ws, day, pid, problems)}
     status = doc.get("status")
     return out, (str(status) if status else None)
 
@@ -822,7 +1028,39 @@ def _shape_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[st
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "shape" and f.get("pool_id") == pid]
         out["findings"] = _findings_for(q, mine)
+        out["evidence"] = _shape_evidence(ws, pid, day, doc, out["changes"], problems)
         break
+    return out
+
+
+def _shape_evidence(ws: Path, pid: str, day: str, doc: Mapping[str, Any],
+                    changes: list[Mapping[str, Any]], problems: list[str]
+                    ) -> list[dict[str, Any]]:
+    """The shape check's lines, each with its words and whether the card
+    shows it open: the request rate, and every number with a band or a
+    change; the rest go in a closed list."""
+    from ascender import evidence
+    tdoc = _verdict_doc(ws, day, "tiers.json", "tier check", problems)
+    bdoc = _verdict_doc(ws, day, "busy.json", "busy periods", problems)
+    try:
+        recs = evidence.shape(ws, pid, day, docs={day: doc}, tiers_doc=tdoc, busy_doc=bdoc)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        problems.append(f"The traffic shape lines of {pid} on {day} cannot be drawn: {exc}")
+        return []
+    hit = {(c["dimension"], c["part"]) for c in changes}
+    out = []
+    for r in recs:
+        k = r["key"]
+        dim, part = k.get("dimension"), k.get("part")
+        words = SHAPE_WORDS.get(dim, dim)
+        if k.get("view") == "hours":
+            label = "request rate, hour by hour"
+        else:
+            label = words + ("" if part == "all" else f" ({part})") + (
+                ", day by day" if dim == "request_rate_mean" else "")
+        show = (dim == "request_rate_mean" or r.get("band") is not None
+                or (dim, part) in hit)
+        out.append({"label": label, "record": r, "show": show})
     return out
 
 
@@ -850,6 +1088,14 @@ def _tier_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str
             continue
         out["day"] = day
         out["flow_control"] = (pool.get("flow_control") or {}).get("summary")
+        from ascender import evidence
+        try:
+            out["evidence"] = evidence.tiers(
+                doc, pid, day,
+                busy_doc=_verdict_doc(ws, day, "busy.json", "busy periods", problems))
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            problems.append(f"The tier line of {pid} on {day} cannot be drawn: {exc}")
+            out["evidence"] = []
         if pool.get("result") == "not known" and not pool.get("checks"):
             out["why"] = str(pool.get("why") or "not known")
             break
@@ -876,12 +1122,157 @@ def _tier_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str
     return out
 
 
+def _router_lanes(day: str, pool: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """One lane per router across the day, drawn where it served, with a
+    mark at each takeover: an evidence record (ascender/evidence.py) that
+    pages._evidence_line draws. Each router has its own height, so the
+    lanes do not lie on top of each other; a serving run is cut into
+    15-minute pieces so it draws as a bar, not one dot."""
+    from ascender import evidence, routers as routers_mod, windows as wr
+    t0 = wr.day_start(day)
+    names: list[str] = []
+    runs: list[tuple[str, int, int, str]] = []
+    for _name, g in sorted((pool.get("groups") or {}).items()):
+        names += [r for r in g.get("routers") or [] if r not in names]
+        for run in g.get("timeline") or []:
+            if run["state"] not in (routers_mod.SERVING, routers_mod.BOTH):
+                continue
+            for r in run["routers"]:
+                if r not in names:
+                    names.append(r)
+                runs.append((r, run["from_step"], run["to_step"],
+                             f"{run['from']}-{run['to']} UTC: {r} served"))
+    if not names:
+        return None
+    names.sort()
+    level = {r: float(len(names) - k) for k, r in enumerate(names)}
+    piece = 15 * 60
+    lanes: dict[str, list[tuple[float, float, Optional[float], str, str]]] = {
+        r: [] for r in names}
+    for r, a, b, words in runs:
+        start, end = t0 + a * wr.STEP_S, t0 + b * wr.STEP_S
+        while start < end:
+            stop = min(start + piece, end)
+            lanes[r].append((start, stop, level[r], "served", words))
+            start = stop
+    takeovers = pool.get("takeovers") or []
+    rec = evidence.from_windows(
+        "routers", "Routers", [], unit="share", span=[t0, t0 + wr.DAY_S],
+        marks=[{"at": t0 + t["at_step"] * wr.STEP_S, "words": t.get("text") or t["at"]}
+               for t in takeovers],
+        caption=(f"{len(takeovers)} takeover(s)" if takeovers else "no takeover that day"))
+    rec["lines"] = [evidence.line(r, sorted(lanes[r])) for r in names]
+    return rec
+
+
+def _router_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str],
+                   on: bool) -> dict[str, Any]:
+    """The newest day's router check for one pool (verdict/routers.json):
+    the mode, each takeover in words (clean ones too: they reach no inbox),
+    the day's checks that flag, the waiting routers, and the findings its
+    flags are on."""
+    import json
+    from ascender import routers as routers_mod
+    out: dict[str, Any] = {"day": None, "on": on, "why": None, "mode": None, "note": None,
+                           "takeovers": [], "day_flags": [], "standby": None, "lanes": None,
+                           "summary": {}, "findings": []}
+    for day in days:
+        p = routers_mod.path_for(ws, day)
+        if not p.is_file():
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"The router check of {day} cannot be read ({p}): {exc}")
+            continue
+        pool = (doc.get("pools") or {}).get(pid)
+        if not isinstance(pool, Mapping):
+            continue
+        out["day"] = day
+        if pool.get("result") == routers_mod.NOT_KNOWN and not pool.get("takeovers"):
+            out["why"] = str(pool.get("why") or "not known")
+            break
+        mode = pool.get("mode") or {}
+        out["mode"] = mode.get("used")
+        out["note"] = mode.get("note")
+        out["summary"] = dict(pool.get("summary") or {})
+        out["takeovers"] = [{"at": t["at"], "verdict": t.get("verdict"), "text": t.get("text"),
+                             "flags": list(t.get("flags") or [])}
+                            for t in pool.get("takeovers") or []]
+        out["day_flags"] = [{"kind": name.replace("_", "-"), "why": c.get("why"),
+                             "suggest": c.get("suggest")}
+                            for name, c in sorted((pool.get("checks") or {}).items())
+                            if c.get("result") == "flag"]
+        waiting = []
+        for g in (pool.get("groups") or {}).values():
+            sb = g.get("standby") or {}
+            waiting += [w["router"] for w in sb.get("waiting") or []]
+            waiting += [f"{r} (pod list only)" for r in sb.get("pods_only") or []]
+        out["standby"] = sorted(waiting)
+        out["lanes"] = _router_lanes(day, pool)
+        mine = [f for f in _day_flags(ws, day, problems)
+                if f.get("source") == "routers" and f.get("pool_id") == pid]
+        out["findings"] = _findings_for(q, mine)
+        break
+    return out
+
+
+def _stall_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str],
+                  on: bool) -> dict[str, Any]:
+    """The newest day's stall check for one pool (verdict/stalls.json): its
+    counts, one line per event in words (as in the flag), each with the few
+    rows its strip draws, and the findings its flags are on."""
+    import json
+    from ascender import stalls as stalls_mod
+    out: dict[str, Any] = {"day": None, "on": on, "why": None, "counts": {}, "events": [],
+                           "findings": []}
+    for day in days:
+        p = stalls_mod.path_for(ws, day)
+        if not p.is_file():
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"The stall check of {day} cannot be read ({p}): {exc}")
+            continue
+        pool = (doc.get("pools") or {}).get(pid)
+        if not isinstance(pool, Mapping):
+            continue
+        out["day"] = day
+        if pool.get("result") == "not known":
+            out["why"] = str(pool.get("why") or "not known")
+            break
+        out["counts"] = dict(pool.get("counts") or {})
+        out["words"] = stalls_mod.count_words(pool)
+        for ev in (pool.get("events") or []) + (pool.get("single_signs") or []):
+            clip = ev.get("clip") or {}
+            rows = clip.get("rows") or {}
+            tokens = None
+            if "generation_tokens" in rows or "prompt_tokens" in rows:
+                g = rows.get("generation_tokens") or [None] * int(clip.get("steps") or 0)
+                pr = rows.get("prompt_tokens") or [None] * len(g)
+                tokens = [None if a is None and b is None else (a or 0) + (b or 0)
+                          for a, b in zip(g, pr)]
+            out["events"].append({
+                "kind": ev["kind"], "flag": bool(ev.get("flag")), "pod": ev.get("pod"),
+                "text": stalls_mod.event_text(ev),
+                "strip": ({"running": rows.get("running"), "tokens": tokens,
+                           "from": clip.get("from"), "to": clip.get("to")}
+                          if rows.get("running") else None)})
+        mine = [f for f in _day_flags(ws, day, problems)
+                if f.get("source") == "stalls" and f.get("pool_id") == pid]
+        out["findings"] = _findings_for(q, mine)
+        break
+    return out
+
+
 def _watching(ws: Path, days: list[str], pools: list[str], goals: Mapping[str, Any],
               turned_on: set, problems: list[str]) -> dict[str, dict[str, Any]]:
-    """Per pool, a short status of the SLO check, the traffic shape alert and
-    the tier check:
-    that they run, what the newest day they checked found, and the findings
-    their flags are on. Read only."""
+    """Per pool, a short status of the SLO check, the traffic shape alert,
+    the tier check, the stall check and the router check:
+    that they run, what the newest day they checked found, the findings
+    their flags are on, and (shape and tiers) their evidence lines. Read
+    only."""
     q = [(c, set(store.fingerprints(c))) for c in store.LocalWorkQueue(ws).all()]
     out = {}
     for pid in pools:
@@ -889,7 +1280,11 @@ def _watching(ws: Path, days: list[str], pools: list[str], goals: Mapping[str, A
         out[pid] = {"slo": _slo_status(ws, pid, g, q, _day_flags(ws, g.get("day"), problems),
                                        "slo" in turned_on),
                     "shape": _shape_status(ws, pid, days, q, problems, "shape" in turned_on),
-                    "tiers": _tier_status(ws, pid, days, q, problems, "tiers" in turned_on)}
+                    "tiers": _tier_status(ws, pid, days, q, problems, "tiers" in turned_on),
+                    "stalls": _stall_status(ws, pid, days, q, problems,
+                                            "stalls" in turned_on),
+                    "routers": _router_status(ws, pid, days, q, problems,
+                                              "routers" in turned_on)}
     return out
 
 
@@ -907,7 +1302,9 @@ def rules_view(workspace: Path) -> dict[str, Any]:
     them. For each pool in cluster.yaml: how rules/fitted.yaml sets each
     rule up (on, off, blind or not set up, with its alert levels in words)
     and what the rule said that day; each goal's value against its target
-    and its error budget. Rules are grouped by the kind of goal they serve.
+    and its error budget, with each tier's SLO line for the day; the SLO,
+    traffic shape and tier checks' cards, the last two with their lines
+    (ascender/evidence.py). Rules are grouped by the kind of goal they serve.
     Read only. A file that cannot be read is named in "problems"; the rest
     still shows."""
     from ascender import signals
@@ -956,6 +1353,7 @@ def rules_view(workspace: Path) -> dict[str, Any]:
             info.update(fitted_on=fittings[pid].fitted_on, fitted_by=fittings[pid].fitted_by)
         except facts.FactsError as exc:
             info["problem"] = str(exc)
+        info["routers"] = _routers_line(ws, days, pid)
         pool_info[pid] = info
     try:
         watch = signals.load_watch_only(ws)
@@ -996,7 +1394,7 @@ def rules_view(workspace: Path) -> dict[str, Any]:
             "watch_only": watched})
     return dict(base, pool_info=pool_info, counts=counts, outcomes=outcomes, slo_on=slo_on,
                 watching=_watching(ws, days, pools, goals, turned_on, problems),
-                problems=problems, total=len(rules),
+                problems=list(dict.fromkeys(problems)), total=len(rules),
                 cluster_rules=sum(1 for r in rules if r.id not in pack_ids),
                 groups=[{"kind": k, "words": KIND_WORDS[k], "hint": KIND_HINTS[k],
                          "rules": groups[k]} for k in KIND_WORDS if k in groups])

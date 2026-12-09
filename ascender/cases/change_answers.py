@@ -12,8 +12,12 @@ handled once this returns.
     epp-rollout     confirm-epp: `ascender pool confirm-epp` for the pool,
                     the item's day and its EPP (on a split day, `value:`
                     names the EPP; an EPP already active from an earlier
-                    day is left as it is). wait: nothing now; the next tick
-                    asks again if traffic still says so. say: the note.
+                    day is left as it is). active-active (a split): the
+                    routers serve together on purpose: the pool's epp_mode
+                    becomes active-active and each router active, at once,
+                    as the owner's go (unattended, only under the standing
+                    rule); nothing is demoted. wait: nothing now; the next
+                    tick asks again if traffic still says so. say: the note.
     change-recheck  keep-open: a note on the case. close-again: `ascender
                     case close` as the case was closed before the change,
                     with the note as the reason. say: a note on the case.
@@ -30,7 +34,11 @@ handled once this returns.
                     is drafted with a go card, as before. `declare` with
                     `value:` naming a declared pool adds the InferencePool
                     to that pool (a second router of it); a `fix` names its
-                    edit in `value:`. wait, not-watched, say: recorded.
+                    edit in `value:`. active-active (epps-together): the
+                    pool's epp_mode and its routers, as above. add
+                    (router-joined): the router active from that day.
+                    retire (router-left): the router retired from that day.
+                    wait, not-watched, say: recorded.
                     Most never reach the owner: `ascender cluster pick-up`
                     makes the edits Ascender can tell.
     objective-change  refit: onboarding drafts each named pool's fit again,
@@ -119,6 +127,8 @@ def _epp_rollout(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
     choice = ans["choice"]
     if choice == "wait":
         return "waiting; the next tick asks again if traffic still says so"
+    if choice == "active-active":
+        return _active_active(ws, item, ans, src, environ)
     if choice != "confirm-epp":
         return f"recorded: {ans.get('note')}"
     from detectors.core import scope
@@ -143,6 +153,40 @@ def _epp_rollout(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
         else:
             epp = named[0]
     return _confirm(ws, pool_id, epp, day, already, ans, src, environ)
+
+
+def _active_active(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
+                   environ: Optional[Mapping[str, str]]) -> str:
+    """active-active on a split's epp-rollout item: the routers it names
+    serve together on purpose. The pool's epp_mode becomes active-active and
+    each of them active, at once, as the owner's go (unattended, only under
+    the standing rule, as for a pool-change answer). Nothing is demoted."""
+    from ascender import cluster_change, standing_rule, unattended
+    from detectors.core import scope
+    pool_id, day = str(item.get("pool_id") or ""), str(item.get("day") or "")
+    key = _key(ws, item) or []
+    named = [n for n in (str(key[1]) if len(key) > 1 else "").split("+") if n]
+    want = [n.strip() for n in str(ans.get("value") or "").replace("+", ",").split(",")
+            if n.strip()]
+    epps = want or named
+    cluster = scope.load_cluster(Path(ws) / "cluster.yaml")
+    alone = unattended.is_set(environ)
+    grant = standing_rule.covers(ws, standing_rule.CLUSTER_CHANGE) if alone else None
+    try:
+        ops = cluster_change.ops_active_active(cluster, pool_id, epps, day or None)
+        why = (f"pool {pool_id}'s routers {' + '.join(epps)} serve together: active-active, "
+               f"as the owner answered on {item['item_id']}")
+        if alone and not (grant is not None and grant.ok):
+            unattended.refuse_if_set("changing cluster.yaml", environ)
+        res = cluster_change.apply_ops(ws, item, ans, ops, why, source=src, grant=grant,
+                                       environ=environ)
+    except cluster_change.ClusterChangeError as exc:
+        if str(exc).startswith("no change"):
+            return f"pool {pool_id} is already active-active with {' + '.join(epps)}; left as it is"
+        raise AnswerError(f"active-active: the cluster.yaml edit could not be made: {exc}") \
+            from None
+    return (f"recorded (active-active); cluster.yaml changed "
+            f"({'; '.join(res['explain']['lines'])}); the old file is kept as {res['backup']}")
 
 
 def _confirm(ws: Path, pool_id: str, epp: str, day: str, already: Mapping[str, str],
@@ -362,8 +406,9 @@ def _early_refit(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
     return _adopt(ws, str(item.get("pool_id")), folder, ans, src, environ)
 
 
-#: The pool-change choices that edit cluster.yaml.
-DRAFTS_EDIT = ("declare", "retire", "fix")
+#: The pool-change choices that edit cluster.yaml (active-active on an
+#: epps-together item, add on router-joined, retire on router-left too).
+DRAFTS_EDIT = ("declare", "retire", "fix", "active-active", "add")
 
 
 def _pool_change(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
@@ -390,6 +435,8 @@ def _pool_change(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
                     f"{res['backup']}")
         res = cluster_change.draft_for_pool_change(ws, item, ans)
     except cluster_change.ClusterChangeError as exc:
+        if str(exc).startswith("no change"):
+            return f"recorded ({choice}); nothing to change: cluster.yaml already says so"
         raise AnswerError(f"{choice}: the cluster.yaml edit could not be made: {exc}") from None
     return (f"recorded ({choice}); drafted cluster change {res['name']} "
             f"({'; '.join(res['explain']['lines'])}). Its go card is {res['item']} (short code "

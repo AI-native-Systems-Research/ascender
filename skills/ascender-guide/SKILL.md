@@ -122,6 +122,11 @@ or hashes, round numbers, any technical word explained):
   affects" lines. Start with these.
 - **What was found**, and **what it means** (Ascender's notes, marked
   "notes by Ascender, DATE"), retold plainly; don't read the notes out.
+  For a flag from the SLO, traffic shape or tier check, the receipt is
+  `ascender evidence --day D --pool P --check slo|shape|tiers` (read
+  only): each window's value against its target or normal. Quote the
+  worst window and how close the rest came, in one or two sentences; a
+  window marked "too few" or "not known" was not judged, never a zero.
 - **What it is worth** (the "Worth" line, or "not known yet").
 - **Where it is on its path**: the steps done, the step it is at, what
   comes after.

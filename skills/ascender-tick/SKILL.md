@@ -41,6 +41,14 @@ files and keys keep their names (`ascender case ...`, `cases/`, `case_id`).
    decisions wait on you: ..." with the findings' titles, then the
    questions, or "No decision waits on you." If the tick changed that, its
    last lines say it again, after "After this tick:".
+
+   If it says "busy rules are on and not run for D yet" for a pool, run
+   the command it names, `ascender busy rules --day D --pool P`. It is
+   offline: it loads the day's stored raw data into the pinned local
+   Prometheus on this machine and asks nothing of the cluster. Then run
+   `ascender tick --snapshot D` so its flags are raised. If it says "Not
+   run" (the local tools are not installed), say so in the report; don't
+   install them yourself.
 3. If it says flags wait for grouping: follow the grouping playbook,
    `<repo>/references/grouping.md`. In short: `ascender group draft`,
    edit the file it writes, `ascender group check --file F`, then
@@ -579,7 +587,8 @@ versions against the pool's findings:
 - Run only these commands:
   - the tick and grouping: `ascender tick`, `ascender group draft|check|apply`,
     `ascender changes code-review` (with `--post FOLDER` after writing
-    `review.md`);
+    `review.md`), and `ascender busy rules --day D --pool P` when the tick
+    says it is due;
   - reading: `ascender cases`, `ascender case show ID`, `ascender map`,
     `ascender map --top`, `ascender inbox`, `ascender approvals`,
     `ascender standing-rule show`, `ascender memory facts --case ID`;

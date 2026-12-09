@@ -16,7 +16,7 @@ recorded into its own scratch workspace, never into the days of record:
 
     so-far/ws/                     the scratch workspace
     so-far/ws/cluster.yaml, recording.yaml, objective.yaml, shape.yaml,
-              tiers.yaml, rules/, baselines/, cost-models/
+              tiers.yaml, stalls.yaml, rules/, baselines/, cost-models/
                                    links to the workspace's own (so what is
                                    drafted from it lands in the workspace's
                                    rules/drafts/ and baselines/<pool>/drafts/)
@@ -69,7 +69,7 @@ CAPTURED = "so-far-captured"
 CODE_LEN = 12
 #: What the scratch workspace links to in the workspace (each only when there).
 LINKS = ("cluster.yaml", "recording.yaml", "objective.yaml", "shape.yaml", "tiers.yaml",
-         "rules", "baselines", "cost-models")
+         "stalls.yaml", "rules", "baselines", "cost-models")
 #: The scratch workspace's own folders, cleared before each capture.
 OWN = ("snapshots", "tool-state", "runs")
 DETECTORS = Path(__file__).resolve().parents[2] / "detectors"

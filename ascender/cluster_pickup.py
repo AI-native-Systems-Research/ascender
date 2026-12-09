@@ -49,9 +49,20 @@ What "can tell" means, for each kind:
                          A6, A7: the standing rule's step says so).
     pool-no-servers      retired after 3 days in a row (above).
     active-epp-changed   the EPP becomes the pool's active one from that day
-    epps-split           (`pool confirm-epp`, with the match the traffic check
-                         told it apart by). Already active: nothing to do. A
-                         split with more than one EPP not active yet asks.
+                         (`pool confirm-epp`, with the match the traffic check
+                         told it apart by). Already active: nothing to do.
+    epps-split           never edited (backlog item 3): handled as
+                         "watching" until a later day shows a move (an
+                         active-epp-changed) or the routers serving together
+                         3 days in a row (an epps-together).
+    epps-together        the pool becomes `epp_mode: active-active` and each
+                         of its routers active from that day; nothing is
+                         demoted.
+    router-joined        in an active-active pool: the EPP becomes active from
+                         that day. Not active-active any more: it asks.
+    router-left          in an active-active pool: retired once it carried no
+                         traffic 3 stored days in a row ("watching" before;
+                         each run looks again, `_quiet_routers`).
     server-in-no-pool,   always ask.
     server-in-two-pools
 
@@ -202,8 +213,16 @@ def decide(ws: Path, item: Mapping[str, Any], t: Optional[Mapping[str, Any]],
             if pid not in cluster.pool_ids():
                 return _none(f"pool {pid} is not declared any more")
             return _quiet(ws, pid, cluster)
-        if kind in ("active-epp-changed", "epps-split"):
+        if kind == "epps-split":
+            return _split(t, day, cluster)
+        if kind == "active-epp-changed":
             return _epp(ws, t, day, cluster)
+        if kind == "epps-together":
+            return _together(t, day, cluster)
+        if kind == "router-joined":
+            return _joined(t, day, cluster)
+        if kind == "router-left":
+            return _left(ws, t, cluster)
     except cluster_change.ClusterChangeError as exc:
         return _ask(str(exc))
     return _ask({"server-in-no-pool": "which pool these servers belong to can't be told from "
@@ -312,6 +331,96 @@ def _epp(ws: Path, t: Mapping[str, Any], day: str, cluster: scope.Cluster) -> di
             "match": _match_of(block, new[0]),
             "why": f"pool {pid}'s traffic went to {new[0]} on {day}: it is the pool's active "
                    "EPP from that day (the day is marked mixed)"}
+
+
+def _split(t: Mapping[str, Any], day: str, cluster: scope.Cluster) -> dict[str, Any]:
+    """A split is never edited by pick-up (backlog item 3): demoting the
+    old active EPP on a split was a wrong edit for routers that serve
+    together, and flipped back on the next day. It is watched until a
+    later day shows a move (active-epp-changed, confirmed as before) or 3
+    days of the routers serving together (epps-together)."""
+    pid = str(t.get("pool_id"))
+    return {"do": WAIT, "pool": pid,
+            "why": f"pool {pid}'s traffic was split across "
+                   f"{' + '.join(str(x) for x in t.get('epps') or []) or 'several EPPs'} on "
+                   f"{day}. Ascender changes nothing on a split: a later day shows either a "
+                   "move to one router (then it is confirmed) or the routers serving together "
+                   "3 days in a row (then active-active is proposed)"}
+
+
+def _together(t: Mapping[str, Any], day: str, cluster: scope.Cluster) -> dict[str, Any]:
+    pid = str(t.get("pool_id"))
+    if pid not in cluster.pool_ids():
+        return _none(f"pool {pid} is not declared any more")
+    epps = [str(e) for e in t.get("epps") or []]
+    ops = cluster_change.ops_active_active(cluster, pid, epps, day)
+    if not ops:
+        return _none(f"pool {pid} is active-active with {' + '.join(epps)} in cluster.yaml "
+                     "already")
+    return _edit(ops, f"pool {pid}'s routers {' + '.join(epps)} served together on "
+                      f"{t.get('days') or 3} stored days in a row, up to {day}: the pool is "
+                      "active-active (picked up from the router timeline); nothing is demoted")
+
+
+def _joined(t: Mapping[str, Any], day: str, cluster: scope.Cluster) -> dict[str, Any]:
+    pid, epp = str(t.get("pool_id")), str(t.get("epp"))
+    if pid not in cluster.pool_ids():
+        return _none(f"pool {pid} is not declared any more")
+    if cluster.epp_mode(pid) != "active-active":
+        return _ask(f"pool {pid} is not active-active in cluster.yaml any more, so whether "
+                    f"{epp} replaces its router can't be told")
+    ops = cluster_change.ops_router(cluster, pid, epp, "active", day)
+    if not ops:
+        return _none(f"{epp} is already one of pool {pid}'s active routers in cluster.yaml")
+    return _edit(ops, f"router {epp} carried traffic in active-active pool {pid} on {day}: "
+                      "active from that day (picked up; nothing is demoted)")
+
+
+def router_quiet(ws: Path, pid: str, epp: str) -> tuple[int, Optional[str], Optional[str]]:
+    """(stored days in a row, newest first, that the active-active pool's
+    router carried no traffic, the newest such day, the oldest). Days whose
+    traffic inputs were not read are skipped, never counted as quiet."""
+    n, newest, oldest = 0, None, None
+    for day in reversed(_days(ws)):
+        s = _summary(ws, day)
+        tr = (s.get("cluster_checks") or {}).get("traffic") or {}
+        inputs = (tr.get("cluster") or {}).get("inputs") or {}
+        if inputs.get("traffic") != "ok" or inputs.get("epp_pools") != "ok":
+            continue
+        b = (tr.get("pools") or {}).get(pid) or {}
+        if b.get("mode") != "active-active" or b.get("epp_rules_stopped"):
+            break
+        if epp not in ((b.get("router_changes") or {}).get("left") or []):
+            break
+        newest = newest or day
+        oldest = day
+        n += 1
+        if n >= QUIET_DAYS:
+            break
+    return n, newest, oldest
+
+
+def _left(ws: Path, t: Mapping[str, Any], cluster: scope.Cluster) -> dict[str, Any]:
+    """A router that left an active-active pool: retired once it carried no
+    traffic 3 stored days in a row (as a pool with no servers). Whether it
+    left cleanly is the router check's to judge (backlog item 2)."""
+    pid, epp = str(t.get("pool_id")), str(t.get("epp"))
+    if pid not in cluster.pool_ids():
+        return _none(f"pool {pid} is not declared any more")
+    e = cluster.epp(epp, cluster.pool(pid).namespace)
+    if e is None or e.role != "active":
+        return _none(f"{epp} is not an active router of pool {pid} in cluster.yaml any more")
+    n, newest, oldest = router_quiet(ws, pid, epp)
+    if n == 0:
+        return _none(f"router {epp} of pool {pid} carries traffic again")
+    if n < QUIET_DAYS:
+        return {"do": WAIT, "pool": pid,
+                "why": f"router {epp} of active-active pool {pid} carried no traffic on {n} "
+                       f"stored day(s) in a row, up to {newest}; Ascender retires it by itself "
+                       f"after {QUIET_DAYS}"}
+    return _edit(cluster_change.ops_router(cluster, pid, epp, "retired", oldest),
+                 f"router {epp} of active-active pool {pid} carried no traffic on {QUIET_DAYS} "
+                 f"stored days in a row, up to {newest}: retired from {oldest}")
 
 
 # --------------------------------------------------------------------------- #
@@ -461,6 +570,7 @@ def pick_up(ws: Path, *, dry_run: bool = False, at: Optional[str] = None,
         doc["done"].append({"item": iid, "do": d["do"], "why": d["why"], "result": result})
         out(f"picked up {iid}: {result}")
     _quiet_pools(ws, doc, grant=grant, dry_run=dry_run, at=at, out=out)
+    _quiet_routers(ws, doc, grant=grant, dry_run=dry_run, at=at, out=out)
     return doc
 
 
@@ -491,6 +601,38 @@ def _quiet_pools(ws: Path, doc: dict[str, Any], *, grant: standing_rule.Grant, d
         doc["done"].append({"ref": ref, "do": d["do"], "why": d["why"], "result": result})
         out(f"retired pool {pid}: {result}")
         cluster = scope.load_cluster(ws / "cluster.yaml")
+
+
+def _quiet_routers(ws: Path, doc: dict[str, Any], *, grant: standing_rule.Grant,
+                   dry_run: bool, at: Optional[str], out: Callable[[str], None]) -> None:
+    """A router of an active-active pool quiet for 3 stored days is retired,
+    also when its router-left item was handled as "watching" earlier."""
+    cluster = scope.load_cluster(ws / "cluster.yaml")
+    for pid in cluster.pool_ids():
+        if cluster.epp_mode(pid) != "active-active":
+            continue
+        for e in list(cluster.active_epps(pid)):
+            n, newest, _ = router_quiet(ws, pid, e.name)
+            if n < QUIET_DAYS or newest is None:
+                continue
+            ref = f"quiet-router-{pid}-{e.name}-{newest}"
+            d = dict(_left(ws, {"pool_id": pid, "epp": e.name}, cluster), pool=pid, day=newest)
+            if d["do"] != EDIT:
+                continue
+            if dry_run:
+                doc["done"].append({"ref": ref, "do": d["do"], "why": d["why"]})
+                out(f"would retire router {e.name} of pool {pid}: {d['why']}")
+                continue
+            try:
+                result = _apply(ws, d, ref=ref, grant=grant, at=at)
+            except (PickupError, cluster_change.ClusterChangeError, scope.ScopeError) as exc:
+                doc["problems"].append(f"pool {pid} router {e.name}: {exc}")
+                out(f"pool {pid}: router {e.name} not retired: {exc}")
+                continue
+            _record(ws, cluster, ref=ref, d=d, result=result, grant=grant, item=None, at=at)
+            doc["done"].append({"ref": ref, "do": d["do"], "why": d["why"], "result": result})
+            out(f"retired router {e.name} of pool {pid}: {result}")
+            cluster = scope.load_cluster(ws / "cluster.yaml")
 
 
 def picked_up(ws: Path, *, since: Optional[str] = None) -> list[dict[str, Any]]:

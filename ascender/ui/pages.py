@@ -4,7 +4,10 @@ their names). Every value from the workspace is escaped here.
 
 No file reads: ascender.ui.data reads, this module only writes HTML. No
 inline script or style (the server's Content-Security-Policy forbids both);
-ui.js does the folding helpers, copying, filters and the reload check.
+ui.js does the folding helpers, copying, filters and the reload check. The
+bars (`_bar`) and the evidence lines (`_evidence_line`: what the SLO, shape
+and tier checks judged, window by window, on the Goals and rules page and
+a finding's Flags) are server-drawn SVG styled by ui.css classes only.
 """
 from __future__ import annotations
 
@@ -377,8 +380,12 @@ def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> s
 </div>""")
     parts.append(_section(f"Waiting on you ({len(open_items)})", _items(v["items"], ctx.token),
                           open_=bool(open_items), sid="waiting"))
-    parts.append(_section(f"Flags ({len(c.get('signals') or [])})", _grid(v["grid"]),
+    parts.append(_section(f"Flags ({len(c.get('signals') or [])})",
+                          _grid(v["grid"]) + _flag_lines(v.get("evidence") or []),
                           open_=True, sid="signals"))
+    if v.get("busy_lines"):
+        parts.append(_section("Busy periods (the goal on each busy window)",
+                              _busy_lines(v["busy_lines"]), open_=True, sid="busy"))
     parts.append(_section(f"Timeline ({len(v['events'])} events)", _timeline(v["events"]),
                           sid="timeline"))
     parts.append(_section("Why these flags are one finding (grouping.md)",
@@ -389,6 +396,36 @@ def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> s
                           sid="ledger"))
     parts.append(_section("Links (merged, split, related findings)", _links(c), sid="links"))
     return page(ctx, cid, "\n".join(parts), active="cases")
+
+
+def _flag_lines(rows: Sequence[Mapping[str, Any]]) -> str:
+    """For each flag from the SLO, shape or tier check: its line on the
+    flag's newest day (ascender/evidence.py), or why there is none."""
+    if not rows:
+        return ""
+    out = []
+    for r in rows:
+        head = (f'<div class="small"><span class="src">{e(r["source"])}</span> '
+                f'<b>{e(r["label"])}</b> <span class="muted">· {e(r["day"])}</span></div>')
+        body = (_evidence_line(r["record"], width=300 if r["source"] == "tiers" else 220,
+                               height=56 if r["source"] == "tiers" else 40)
+                if r.get("record") else f'<p class="muted small">{e(r.get("why") or "")}</p>')
+        out.append(f'<div class="evitem">{head}{body}</div>')
+    return ('<h4 class="evhead">What the checks saw</h4><div class="evlist">'
+            + "".join(out) + "</div>")
+
+
+def _busy_lines(records: Sequence[Any]) -> str:
+    """The evidence line of each busy goal flag (data.busy_lines): one point
+    per busy window, the target dashed, the windows shaded."""
+    out = []
+    for r in records:
+        if not isinstance(r, Mapping):
+            continue
+        out.append(f'<div class="evitem"><div class="small"><b>{e(r.get("title") or "")}</b>'
+                   f'</div>{_evidence_line(r, width=220, height=40)}</div>')
+    return ('<div class="evlist">' + "".join(out) + "</div>" if out else
+            '<p class="muted">No busy period evidence.</p>')
 
 
 def _questions(c: Mapping[str, Any]) -> str:
@@ -1573,20 +1610,148 @@ def _outcome_words(c: Mapping[str, int]) -> str:
                     for o in OUTCOME_WORDS if c.get(o))
 
 
+# ---- the evidence line ---------------------------------------------------- #
+
+EV_PAD_TOP, EV_PAD_BOTTOM, EV_PAD_LEFT, EV_PAD_RIGHT = 5, 3, 2, 4
+#: Room for each line's name at its end, when a chart has several lines.
+EV_NAME_W = 40
+#: The y scale runs up to at most this many times the target.
+EV_CAP = 5.0
+
+
+def _ev_top(ev: Mapping[str, Any]) -> float:
+    """The y scale's top: the greater of 2 x target and the highest value,
+    capped at 5 x target; with no target, the highest of what is drawn."""
+    vals = [p["value"] for ln in ev.get("lines") or [] for p in ln["points"]
+            if p.get("value") is not None]
+    for k in ("baseline",):
+        if ev.get(k):
+            vals.append(ev[k]["value"])
+    if ev.get("band"):
+        vals.append(ev["band"]["high"])
+    hi = max(vals, default=0.0)
+    t = (ev.get("target") or {}).get("value")
+    if t is not None and t > 0:
+        return min(max(2 * t, hi), EV_CAP * t)
+    return hi * 1.1 if hi > 0 else 1.0
+
+
+def _evidence_line(ev: Optional[Mapping[str, Any]], width: int = 180, height: int = 36) -> str:
+    """A small, faint line of what a check judged (ascender/evidence.py):
+    busy spans shaded behind, the band pale, the target dashed, the baseline
+    dotted, each line broken at every gap (never joined across one, never a
+    zero), missed or outside points marked by shape, a point above the
+    scale on the top edge with an up-mark. Each window has an invisible
+    rectangle whose <title> is its words, so hover shows them with no
+    script. CSS classes only, no style attribute (the page's CSP)."""
+    if not ev:
+        return ""
+    cap = f'<div class="ev-cap">{e(ev.get("caption") or "")}</div>' if ev.get("caption") else ""
+    lines = [ln for ln in ev.get("lines") or [] if ln.get("points")]
+    if not lines and not ev.get("busy"):
+        return f'<div class="evline">{cap}</div>' if cap else ""
+    t0, t1 = ev["span"]
+    if t1 <= t0:
+        t1 = t0 + 1.0
+    names = len(lines) > 1
+    pr = EV_PAD_RIGHT + (EV_NAME_W if names else 0)
+    plot_w = max(10.0, width - EV_PAD_LEFT - pr)
+    plot_h = max(6.0, height - EV_PAD_TOP - EV_PAD_BOTTOM)
+    top = _ev_top(ev)
+
+    def x(t: float) -> float:
+        return EV_PAD_LEFT + (min(max(t, t0), t1) - t0) / (t1 - t0) * plot_w
+
+    def y(v: float) -> float:
+        return EV_PAD_TOP + (1 - min(max(v, 0.0), top) / top) * plot_h
+    bottom = EV_PAD_TOP + plot_h
+    out = [f'<line class="ev-axis" x1="{EV_PAD_LEFT}" x2="{EV_PAD_LEFT + plot_w:.1f}" '
+           f'y1="{bottom:.1f}" y2="{bottom:.1f}"/>']
+    for b in ev.get("busy") or []:
+        a, z = x(b["start"]), x(b["end"])
+        out.append(f'<rect class="ev-busy" x="{a:.1f}" y="{EV_PAD_TOP}" '
+                   f'width="{max(z - a, 0.5):.1f}" height="{plot_h:.1f}"/>')
+    band = ev.get("band")
+    if band:
+        hi, lo = y(band["high"]), y(band["low"])
+        out.append(f'<rect class="ev-band" x="{EV_PAD_LEFT}" y="{hi:.1f}" width="{plot_w:.1f}" '
+                   f'height="{max(lo - hi, 0.5):.1f}"/>')
+    base = ev.get("baseline")
+    if base and base["value"] <= top:
+        yb = y(base["value"])
+        out.append(f'<line class="ev-base" x1="{EV_PAD_LEFT}" x2="{EV_PAD_LEFT + plot_w:.1f}" '
+                   f'y1="{yb:.1f}" y2="{yb:.1f}"/>')
+    tg = ev.get("target")
+    if tg and tg["value"] <= top:
+        yt = y(tg["value"])
+        out.append(f'<line class="ev-target" x1="{EV_PAD_LEFT}" x2="{EV_PAD_LEFT + plot_w:.1f}" '
+                   f'y1="{yt:.1f}" y2="{yt:.1f}"/>')
+    hover: dict[tuple[float, float], list[str]] = {}
+    for ln in lines:
+        segs: list[list[tuple[float, float]]] = []
+        last_end: Optional[float] = None
+        end_at: Optional[tuple[float, float]] = None
+        for p in ln["points"]:
+            words = f'{ln["name"]}: {p["words"]}' if names else p["words"]
+            hover.setdefault((p["start"], p["end"]), []).append(words)
+            v = p.get("value")
+            if v is None:
+                last_end = None                  # a gap: the line breaks here
+                continue
+            cx, cy = x((p["start"] + p["end"]) / 2), y(v)
+            if last_end is None or p["start"] > last_end + 1e-6 or not segs:
+                segs.append([])                  # after a gap, or a space between windows
+            segs[-1].append((cx, cy))
+            last_end = p["end"]
+            end_at = (cx, cy)
+            if v > top:
+                out.append(f'<polygon class="ev-up" points="{cx - 3:.1f},{EV_PAD_TOP + 3:.1f} '
+                           f'{cx + 3:.1f},{EV_PAD_TOP + 3:.1f} {cx:.1f},{EV_PAD_TOP - 2:.1f}"/>')
+            if p.get("state") in ("missed", "outside"):
+                out.append(f'<polygon class="ev-miss" points="{cx:.1f},{cy - 3:.1f} '
+                           f'{cx + 3:.1f},{cy:.1f} {cx:.1f},{cy + 3:.1f} {cx - 3:.1f},{cy:.1f}"/>')
+        for s in segs:
+            if len(s) == 1:
+                out.append(f'<circle class="ev-dot" cx="{s[0][0]:.1f}" cy="{s[0][1]:.1f}" r="1.6"/>')
+            else:
+                pts = " ".join(f"{a:.1f},{b:.1f}" for a, b in s)
+                out.append(f'<polyline class="ev-line" points="{pts}"/>')
+        if names and end_at:
+            out.append(f'<text class="ev-name" x="{EV_PAD_LEFT + plot_w + 3:.1f}" '
+                       f'y="{end_at[1] + 3:.1f}">{e(ln["name"])}</text>')
+    for m in ev.get("marks") or []:
+        xm = x(m["at"])
+        out.append(f'<g class="ev-mark"><line x1="{xm:.1f}" x2="{xm:.1f}" y1="{bottom - 4:.1f}" '
+                   f'y2="{bottom + 2:.1f}"/><title>{e(m.get("words"))}</title></g>')
+    for (a, z), words in sorted(hover.items()):
+        xa, xz = x(a), x(z)
+        out.append(f'<rect class="ev-hit" x="{xa:.1f}" y="0" width="{max(xz - xa, 1.0):.1f}" '
+                   f'height="{height}"><title>{e(chr(10).join(words))}</title></rect>')
+    label = ev.get("caption") or ev.get("title") or ""
+    return (f'<div class="evline"><svg class="ev" viewBox="0 0 {width} {height}" width="{width}" '
+            f'height="{height}" role="img" aria-label="{e(label)}"><title>{e(ev.get("title"))}'
+            f'</title>{"".join(out)}</svg>{cap}</div>')
+
+
 # ---- the goals panel ------------------------------------------------------ #
 
-def _budget_cell(b: Optional[Mapping[str, Any]]) -> str:
+def _budget_cell(b: Optional[Mapping[str, Any]],
+                 evidence: Optional[Mapping[str, Any]] = None) -> str:
+    """Each tier's budget bar and, under it, that tier's SLO line for the
+    day (`evidence`: tier -> record, from ascender/evidence.py)."""
     if b is None:
         return '<span class="muted">not checked that day</span>'
     if b.get("why"):
         return f'<span class="muted small">not known: {e(b["why"])}</span>'
     hours = "hours" if b.get("window") == "1h" else f'{e(b.get("window"))} windows'
     lines = []
+    evidence = evidence or {}
     for t in b["tiers"]:
         name = "pool" if t["tier"] == "all" else f'tier {t["tier"]}'
+        ev = _evidence_line(evidence.get(t["tier"]))
         if t["used"] is None:
             lines.append(f'<div class="small"><b>{e(name)}</b> '
-                         f'<span class="muted">not known: {e(t["why"])}</span></div>')
+                         f'<span class="muted">not known: {e(t["why"])}</span></div>{ev}')
             continue
         cls = "o-crit" if t["over"] else "o-ok"
         missed = (f' · <span class="warn-text">{t["missed"]} of {t["windows"]} {hours} '
@@ -1596,7 +1761,7 @@ def _budget_cell(b: Optional[Mapping[str, Any]]) -> str:
         lines.append(f'<div class="budget"><span class="small"><b>{e(name)}</b> '
                      f'<span class="res {cls}">{t["used"]:.0%}</span> used'
                      + (' <span class="tag o-crit">over</span>' if t["over"] else "")
-                     + f'{missed}</span>{bar}</div>')
+                     + f'{missed}</span>{bar}</div>{ev}')
     return "".join(lines) or '<span class="muted">no tier</span>'
 
 
@@ -1615,12 +1780,84 @@ def _goal_value(g: Mapping[str, Any]) -> str:
             f'{word}</div>{bar}')
 
 
+#: A busy window set's name on the page (ascender/busy.py).
+_BUSY_SET_WORDS = {"pressure": "Busy", "peak": "Busiest hour"}
+
+
+def _busy_cell(sets: Optional[Sequence[Mapping[str, Any]]]) -> str:
+    """The goal on the day's busy periods: "Busy: missed 6.8 s · 42 min",
+    "Busy: none today", "Busy: not known (why)"."""
+    if not sets:
+        return '<span class="muted small">not checked on busy periods</span>'
+    lines = []
+    for b in sets:
+        name = _BUSY_SET_WORDS.get(str(b.get("set")), str(b.get("set")))
+        res = str(b.get("result"))
+        if res == "none":
+            body = '<span class="muted">none today</span>'
+        elif res == "not known":
+            why = f' <span class="muted small">({e(b["why"])})</span>' if b.get("why") else ""
+            body = f'<span class="tag o-none">not known</span>{why}'
+        else:
+            cls = _GOAL_CLASS.get(res, "o-none")
+            fig = e(b.get("value_text") or "")
+            mins = (f' · {b["minutes"]:g} min' if isinstance(b.get("minutes"), (int, float))
+                    and b.get("set") != "peak" else "")
+            worst = (f' <span class="muted small">worst {e(b["worst"])}</span>'
+                     if res == "missed" and b.get("worst") else "")
+            most = (' <span class="muted small">busy most of the day</span>'
+                    if b.get("most_of_day") else "")
+            body = f'<span class="tag {cls}">{e(res)}</span> {fig}{mins}{worst}{most}'
+        lines.append(f'<div class="small"><b>{e(name)}:</b> {body}</div>')
+    return "".join(lines)
+
+
 def _goal_cells(g: Mapping[str, Any]) -> str:
     pr = e(g["priority"]) if g.get("priority") is not None else ""
     return (f'<td class="num">{pr}</td>'
             f'<td><b>{e(g["id"])}</b><br><span class="muted small">{e(g["what"] or "")}</span></td>'
             f'<td>{_goal_value(g)}</td><td>{e(g["target"])}</td>'
-            f'<td>{_budget_cell(g["budget"])}</td>')
+            f'<td>{_busy_cell(g.get("busy"))}</td>'
+            f'<td>{_budget_cell(g["budget"], g.get("evidence"))}</td>')
+
+
+#: The busy strip's size: one day, left to right.
+STRIP_W, STRIP_H = 360, 14
+
+
+def _busy_strip(pool: str, s: Optional[Mapping[str, Any]]) -> str:
+    """A thin 24-hour strip of the pool's busy windows on the day shown:
+    busy (pressure) and the busiest hour (peak), each named in words too."""
+    if not s:
+        return ""
+    res = s.get("result")
+    if res in ("not known", None) and not s.get("pressure"):
+        why = f": {s['why']}" if s.get("why") else ""
+        return (f'<p class="small busy-line"><b>{e(pool)}</b> busy periods on {e(s["day"])} '
+                f'not known{e(why)}</p>')
+    rects, words = [], []
+    for name, cls in (("pressure", "busy-p"), ("peak", "busy-k")):
+        for w in s.get(name) or []:
+            x = w["from"] * STRIP_W
+            width = max(1.0, (w["to"] - w["from"]) * STRIP_W)
+            y, h = (0, STRIP_H) if name == "pressure" else (STRIP_H - 4, 4)
+            rects.append(f'<rect class="{cls}" x="{x:.1f}" y="{y}" width="{width:.1f}" '
+                         f'height="{h}"><title>{e(_BUSY_SET_WORDS[name])} '
+                         f'{e(w["text"])}</title></rect>')
+        if s.get(name):
+            words.append(f'{_BUSY_SET_WORDS[name].lower()}: '
+                         + ", ".join(w["text"].replace(" UTC", "") for w in s[name]))
+    ticks = "".join(f'<line class="busy-t" x1="{STRIP_W * h / 24:.1f}" y1="0" '
+                    f'x2="{STRIP_W * h / 24:.1f}" y2="{STRIP_H}"/>' for h in (6, 12, 18))
+    label = (f"{pool} busy periods on {s['day']}: " + ("; ".join(words) if words
+                                                         else "none"))
+    svg = (f'<svg class="busy-strip" viewBox="0 0 {STRIP_W} {STRIP_H}" width="{STRIP_W}" '
+           f'height="{STRIP_H}" role="img" aria-label="{e(label)}">'
+           f'<rect class="busy-day" x="0" y="0" width="{STRIP_W}" height="{STRIP_H}"/>'
+           f'{ticks}{"".join(rects)}</svg>')
+    text = ("; ".join(words) + " UTC") if words else "no busy period"
+    return (f'<div class="busy-line small"><b>{e(pool)}</b> {e(s["day"])} {svg} '
+            f'<span class="muted">{e(text)}</span></div>')
 
 
 def _goals_panel(v: Mapping[str, Any], shown: str) -> str:
@@ -1644,16 +1881,22 @@ def _goals_panel(v: Mapping[str, Any], shown: str) -> str:
         g = goals.get(p) or {"rows": []}
         first = f'<td>{e(p)}</td>' if pool_col else ""
         if not g["rows"]:
-            rows.append(f'<tr>{first}<td colspan="5" class="muted">No goals in objective.yaml '
+            rows.append(f'<tr>{first}<td colspan="6" class="muted">No goals in objective.yaml '
                         'for this pool.</td></tr>')
             continue
         for i, row in enumerate(g["rows"]):
             cell = (f'<td>{e(p) if i == 0 else ""}</td>' if pool_col else "")
             rows.append(f"<tr>{cell}{_goal_cells(row)}</tr>")
     th = ("<th>Pool</th>" if pool_col else "") + \
-        "<th>#</th><th>Goal</th><th>That day</th><th>Target</th><th>Error budget</th>"
+        ("<th>#</th><th>Goal</th><th>That day</th><th>Target</th><th>Busy periods</th>"
+         "<th>Error budget</th>")
+    strips = "".join(_busy_strip(p, (goals.get(p) or {}).get("busy")) for p in pools)
+    if strips:
+        strips = ('<p class="muted small">Busy periods: when the pool was under pressure '
+                  '(saturated, or requests waited for capacity), and its busiest hour of '
+                  'requests. A goal is also checked on those minutes alone.</p>' + strips)
     return "".join(head) + (f'<table class="cases goals"><thead><tr>{th}</tr></thead>'
-                            f'<tbody>{"".join(rows)}</tbody></table>')
+                            f'<tbody>{"".join(rows)}</tbody></table>') + strips
 
 
 # ---- the SLO check and the traffic shape: a card each, per pool ---------- #
@@ -1755,6 +1998,24 @@ def _slo_card(s: Mapping[str, Any]) -> str:
     return _card(kind, "⏱", title, _pill(kind, words), body, foot)
 
 
+def _ev_item(x: Mapping[str, Any], **size: int) -> str:
+    return (f'<div class="evitem"><div class="small"><b>{e(x["label"])}</b></div>'
+            f'{_evidence_line(x["record"], **size)}</div>')
+
+
+def _shape_lines(s: Mapping[str, Any]) -> str:
+    """The request rate, and every number with a band or a change, each as a
+    line; the rest in a closed "All numbers" list."""
+    ev = s.get("evidence") or []
+    shown = [x for x in ev if x.get("show")]
+    rest = [x for x in ev if not x.get("show")]
+    out = "".join(_ev_item(x) for x in shown)
+    if rest:
+        out += (f'<details class="evmore"><summary class="small">All numbers ({len(rest)})'
+                f'</summary>{"".join(_ev_item(x) for x in rest)}</details>')
+    return f'<div class="evlist">{out}</div>' if out else ""
+
+
 def _shape_card(s: Mapping[str, Any]) -> str:
     title = "Traffic shape"
     if not s.get("day"):
@@ -1782,7 +2043,8 @@ def _shape_card(s: Mapping[str, Any]) -> str:
         chips.append(f'<span class="chip{" changed" if hit else ""}"'
                      f' title="{e("changed" if hit else "tracked, no change")}">'
                      + ("! " if hit else "") + f"{e(label)}</span>")
-    body = figs + f'<div class="chips">{"".join(chips)}</div>' + _finding_links(s["findings"])
+    body = (figs + f'<div class="chips">{"".join(chips)}</div>' + _shape_lines(s)
+            + _finding_links(s["findings"]))
     note = ("" if s.get("bands") else
             '<span class="muted">No bands set yet (<code>shape.yaml</code>): only a new tier '
             'or model can raise a flag.</span>')
@@ -1822,13 +2084,149 @@ def _tier_card(s: Mapping[str, Any]) -> str:
         chips.append(f'<span class="chip{" " + cls if cls else ""}" title="{e(tip)}">'
                      f'{mark}tier {e(t["tier"])}: {e(words)}</span>')
     rows = "".join(f"<li>{e(f['text'])}</li>" for f in s["flags"])
+    chart = "".join(_evidence_line(r, width=300, height=56) for r in s.get("evidence") or [])
     body = (figs + (f'<div class="chips">{"".join(chips)}</div>' if chips else "")
+            + (f'<div class="evlist">{chart}</div>' if chart else "")
             + (f'<ul class="wlist">{rows}</ul>' if rows else "") + _finding_links(s["findings"]))
     edges = ", ".join(f"{x:g}" for x in s.get("edges") or [])
     foot = (f'<span>Checked {e(s["day"])}' + (f" · levels at {e(edges)}" if edges else "")
             + f"{fc}</span>" + mode)
     return _card(kind, "⇅", title, _pill(kind, f"{n} flagged" if n else "Tiers held up"),
                  body, foot)
+
+
+STRIP_W, STRIP_H = 220, 30
+
+
+def _stall_strip(strip: Optional[Mapping[str, Any]], label: str) -> str:
+    """One faint strip per event: requests running as a line, tokens as bars,
+    steps with no metrics shaded. A receipt, not a dashboard. An SVG with
+    classes only (the page's CSP forbids inline style). Its own drawing, not
+    _evidence_line: it is a line and bars on two scales, per 30 s step."""
+    if not strip or not strip.get("running"):
+        return ""
+    run = list(strip["running"])
+    tok = list(strip.get("tokens") or [None] * len(run))
+    n = len(run)
+    w = STRIP_W / n
+    top_r = max([v for v in run if v is not None] or [0]) or 1.0
+    top_t = max([v for v in tok if v is not None] or [0]) or 1.0
+    out = []
+    for i in range(n):
+        x = i * w
+        if run[i] is None:
+            out.append(f'<rect class="gap" x="{x:.1f}" y="0" width="{w:.1f}" height="{STRIP_H}"/>')
+        if tok[i]:
+            h = (STRIP_H - 4) * tok[i] / top_t
+            out.append(f'<rect class="tok" x="{x:.1f}" y="{STRIP_H - h:.1f}" '
+                       f'width="{max(w - 0.4, 0.4):.1f}" height="{h:.1f}"/>')
+    pts: list[str] = []
+    line: list[str] = []
+    for i, v in enumerate(run):
+        if v is None:
+            if len(pts) > 1:
+                line.append(" ".join(pts))
+            pts = []
+            continue
+        pts.append(f"{i * w + w / 2:.1f},{STRIP_H - 2 - (STRIP_H - 6) * v / top_r:.1f}")
+    if len(pts) > 1:
+        line.append(" ".join(pts))
+    out += [f'<polyline class="run" points="{p}"/>' for p in line]
+    return (f'<svg class="strip" viewBox="0 0 {STRIP_W} {STRIP_H}" width="{STRIP_W}" '
+            f'height="{STRIP_H}" role="img" aria-label="{e(label)}"><title>{e(label)}</title>'
+            + "".join(out) + "</svg>")
+
+
+def _stall_card(s: Mapping[str, Any]) -> str:
+    title = "Stalls"
+    mode = _mode(bool(s.get("on")), "stalls")
+    if not s.get("day"):
+        return _card("none", "⏸", title, _pill("none", "not checked"),
+                     '<p class="muted small">Not checked on any stored day yet; the next tick '
+                     'checks it.</p>', mode)
+    if s.get("why"):
+        return _card("none", "⏸", title, _pill("none", "not known"),
+                     f'<p class="muted small">{e(s["day"])}: {e(s["why"])}</p>',
+                     f'<span>Checked {e(s["day"])}</span>' + mode)
+    c = s.get("counts") or {}
+    stalled, restarted = c.get("stall", 0), c.get("restart", 0)
+    flagged = sum(1 for x in s.get("events") or [] if x.get("flag"))
+    kind = "crit" if stalled else "warn" if restarted else "ok"
+    figs = ('<div class="figs">'
+            + _figure(stalled, "stalls", "crit" if stalled else "")
+            + _figure(restarted, "restarts", "warn" if restarted else "")
+            + _figure(c.get("single sign", 0), "single signs") + "</div>")
+    rows = []
+    for x in s.get("events") or []:
+        label = (f"{x.get('pod') or 'the router'}: requests running (line), tokens (bars), "
+                 "no metrics (shaded)")
+        tag = ("" if x.get("flag") or x["kind"] == "single sign" else
+               ' <span class="muted">(no flag)</span>')
+        cls = ' class="muted"' if x["kind"] == "single sign" else ""
+        rows.append(f"<li{cls}>{e(x['text'])}{tag}{_stall_strip(x.get('strip'), label)}</li>")
+    body = (figs + f'<p class="muted small">{e(s.get("words") or "")}</p>'
+            + (f'<ul class="wlist">{"".join(rows)}</ul>' if rows else "")
+            + _finding_links(s.get("findings") or []))
+    words = (f"{flagged} flagged" if flagged else "No stall" if not rows else "Single signs only")
+    foot = f'<span>Checked {e(s["day"])} · 30 s steps</span>' + mode
+    return _card(kind, "⏸", title, _pill(kind, words), body, foot)
+
+
+ROUTER_VERDICTS = {"clean": ("", "clean"), "rough": ("changed", "rough"),
+                   "not known": ("muted", "not known")}
+
+
+def _router_lanes(ev: Optional[Mapping[str, Any]]) -> str:
+    """The router lanes across the day (ascender/ui/data.py `_router_lanes`),
+    a lane per router, with a tick at each takeover."""
+    return _evidence_line(ev, width=300, height=16 + 10 * len((ev or {}).get("lines") or []))
+
+
+def _router_card(s: Mapping[str, Any]) -> str:
+    title = "Routers"
+    mode = _mode(bool(s.get("on")), "routers")
+    if not s.get("day"):
+        return _card("none", "⇄", title, _pill("none", "not checked"),
+                     '<p class="muted small">Not checked on any stored day yet; the next tick '
+                     'checks it.</p>', mode)
+    if s.get("why"):
+        return _card("none", "⇄", title, _pill("none", "not known"),
+                     f'<p class="muted small">{e(s["day"])}: {e(s["why"])}</p>',
+                     f'<span>Checked {e(s["day"])}</span>' + mode)
+    sm = s.get("summary") or {}
+    rough = int(sm.get("rough") or 0)
+    flags = len(s.get("day_flags") or [])
+    nk = int(sm.get("not_known") or 0)
+    kind = "warn" if rough or flags else "none" if nk else "ok"
+    figs = ('<div class="figs">'
+            + _figure(sm.get("takeovers") or 0, "takeovers")
+            + _figure(rough, "rough", "warn" if rough else "")
+            + _figure(sm.get("not_known") or 0, "not known")
+            + _figure(len(s.get("standby") or []), "waiting") + "</div>")
+    rows = []
+    for t in s.get("takeovers") or []:
+        cls, words = ROUTER_VERDICTS.get(t.get("verdict"), ("", str(t.get("verdict"))))
+        mark = "! " if cls == "changed" else ""
+        rows.append(f'<li><span class="chip{" " + cls if cls else ""}">{mark}{e(words)}</span> '
+                    f'{e(t.get("text"))}</li>')
+    for f in s.get("day_flags") or []:
+        rows.append(f'<li><span class="chip changed">! {e(f["kind"])}</span> {e(f.get("why"))}'
+                    + (f' <span class="muted">{e(f["suggest"])}</span>' if f.get("suggest")
+                       else "") + "</li>")
+    waiting = s.get("standby") or []
+    stand = (f'<p class="muted small">Waiting to take over: {e(", ".join(waiting))}</p>'
+             if waiting else '<p class="muted small">No router waits to take over.</p>')
+    note = f'<p class="muted small">{e(s["note"])}</p>' if s.get("note") else ""
+    body = (figs + _router_lanes(s.get("lanes"))
+            + (f'<ul class="wlist">{"".join(rows)}</ul>' if rows else
+               '<p class="muted small">No takeover that day.</p>')
+            + stand + note + _finding_links(s.get("findings") or []))
+    foot = (f'<span>Checked {e(s["day"])} · mode {e(s.get("mode") or "not known")}</span>'
+            + mode)
+    words = (f"{rough} rough" if rough else f"{flags} flagged" if flags else
+             f"{nk} not known" if nk else
+             "Takeovers clean" if sm.get("takeovers") else "No takeover")
+    return _card(kind, "⇄", title, _pill(kind, words), body, foot)
 
 
 def _watching_panel(v: Mapping[str, Any], shown: str) -> str:
@@ -1842,14 +2240,20 @@ def _watching_panel(v: Mapping[str, Any], shown: str) -> str:
         name = f'<h3 class="wpool">{e(p)}</h3>' if shown == "all" else ""
         blocks.append(f'{name}<div class="wgrid">{_slo_card(st["slo"])}'
                       f'{_shape_card(st["shape"])}'
-                      + (_tier_card(st["tiers"]) if "tiers" in st else "") + "</div>")
+                      + (_tier_card(st["tiers"]) if "tiers" in st else "")
+                      + (_stall_card(st["stalls"]) if "stalls" in st else "")
+                      + (_router_card(st["routers"]) if "routers" in st else "") + "</div>")
     if not blocks:
         return ""
     return ('<h2>Also watched every day</h2><p class="muted small">Beside the goals: each hour '
-            'against its target and an error budget, the traffic against its normal, and '
-            'each priority tier at busy moments. Details with '
-            '<code>ascender goals --day D</code>, <code>ascender shape check --day D</code> '
-            'and <code>ascender tiers check --day D</code>.</p>' + "".join(blocks))
+            'against its target and an error budget, the traffic against its normal, '
+            'each priority tier at busy moments, each vLLM server that hung, and each router '
+            'takeover. Details with '
+            '<code>ascender goals --day D</code>, <code>ascender shape check --day D</code>, '
+            '<code>ascender tiers check --day D</code>, '
+            '<code>ascender stalls show --day D</code> and '
+            '<code>ascender routers show</code>; the lines with '
+            '<code>ascender evidence --day D --pool P</code>.</p>' + "".join(blocks))
 
 
 # ---- the rules ------------------------------------------------------------ #
@@ -1955,6 +2359,12 @@ def rules_page(ctx: Ctx, v: Mapping[str, Any], pool: str = "") -> str:
                  'what is normal for the pool. A goal\'s bar has only green and red, split at '
                  'its target. A rule with no levels, or one that should simply be 0, has no bar. '
                  'Inside each group the worst results come first.</p>'
+                 '<p>The small grey lines show what a check judged, window by window: the '
+                 'dashed line is the target, the dotted line is normal or the calm level, a '
+                 'pale band is the allowed range, grey shading marks busy times and a diamond '
+                 'marks a miss. A break in a line is a window that could not be judged (too '
+                 'few requests or no data), never a zero; hover a window for its numbers, or '
+                 'print them with <code>ascender evidence --day D --pool P</code>.</p>'
                  f'<ul class="key">{key}</ul></div></details>')
 
     if shown != "all":
@@ -1967,6 +2377,8 @@ def rules_page(ctx: Ctx, v: Mapping[str, Any], pool: str = "") -> str:
             parts.append(f'<p class="muted">Set up on {e(info["fitted_on"])}'
                          + (f' by {e(info["fitted_by"])}' if info.get("fitted_by") else "")
                          + '.</p>')
+        if info.get("routers"):
+            parts.append(f'<p class="muted small routers">{e(info["routers"])}</p>')
     parts.append(_goals_panel(v, shown))
     parts.append(_watching_panel(v, shown))
     show_pools = pools if shown == "all" else [shown]

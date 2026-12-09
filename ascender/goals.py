@@ -49,6 +49,15 @@ Each goal row also carries `slo`: the same goal judged per window and
 against an error budget, per tier for goals on EPP metrics (see
 `ascender/slo.py`). The day's `result` above is unchanged by it.
 
+When the day has busy windows (`verdict/busy.json`, ascender/busy.py), each
+row also carries `sets`: the goal judged again on each window set
+(`pressure`, `peak`), with the same measure and method as the day (the
+windows' counts and buckets added, then one quantile or ratio), the share
+of requests over the target beside its allowed share, each window's own
+row, and the worst window. A set with fewer than `min_requests` requests
+(the SLO check's rule) is "not known", never met. A headroom goal is "not
+known": a whole-day figure. The day's `result` is unchanged by it.
+
 The result goes into the snapshot, `verdict/goals.json`, and the snapshot's
 file list is brought up to date.
 """
@@ -225,9 +234,111 @@ def _in_pool(lab: Mapping[str, str], view: PoolView) -> bool:
     return True
 
 
-def _compute(m: Measure, view: PoolView, series: Series, day: str
+def span_parts(m: Measure, view: PoolView, series: Series, day: str,
+               spans: list[tuple[float, float]]
+               ) -> tuple[Optional[list[dict[str, Any]]], Optional[str]]:
+    """Per span, what the measure counts there: {"requests", "num" (a ratio's
+    numerator) or "buckets" (a histogram's), "edges_dropped"}, or {"why",
+    "missing"} when it cannot be read; or (None, why) for every span. Read
+    with the window reader, gaps at the usual MAX_STEP_S."""
+    if m.kind == "headroom":
+        return None, "a whole-day figure from the headroom tool"
+    if m.kind == "epp_ratio":
+        if view.epps is None:
+            return None, (view.epp_why or "the EPPs that carried the pool's traffic are not "
+                                          "known for this day")
+        keep = epp_keep(view)
+        den = windows.counter_table(series, m.b, day, keep=keep, spans=spans)
+        if not den.known:
+            return None, den.why
+        num = windows.counter_table(series, m.a, day, keep=keep, spans=spans)
+        if num.missing == windows.NO_SERIES and not series.files(m.a):
+            return None, num.why
+        (drow,) = den.groups.values()
+        nrow = num.groups.get(()) if num.known else None
+        out = []
+        for i, d in enumerate(drow):
+            if not d.known:
+                out.append({"why": d.why, "missing": d.missing})
+                continue
+            # a numerator with no step in the window counted nothing there; a gap
+            # in it is not known
+            e = nrow[i] if nrow else None
+            if e is not None and e.missing == windows.GAP:
+                out.append({"why": e.why, "missing": e.missing})
+                continue
+            out.append({"requests": float(d.value),
+                        "num": float(e.value) if e is not None and e.known else 0.0})
+        return out, None
+    if m.kind == "histogram":
+        if view.shared_namespace and not view.server_label:
+            return None, ("the pool shares its namespace and the day's snapshot names no "
+                          "server label for it, so its servers cannot be told apart")
+        t = windows.bucket_table(series, f"{m.a}_bucket", day,
+                                 keep=server_keep(view, m.role), spans=spans)
+        if not t.known:
+            return None, (t.why if t.missing != windows.NO_SERIES or not series.files(
+                f"{m.a}_bucket") else f"no {m.a}_bucket series for role {m.role} on this "
+                                      "pool's servers")
+    elif m.kind == "epp_histogram":
+        if view.epps is None:
+            return None, (view.epp_why or "the EPPs that carried the pool's traffic are not "
+                                          "known for this day")
+        view, why = side_view(view, m)
+        if view is None:
+            return None, why
+        t = windows.bucket_table(series, f"{m.a}_bucket", day, keep=epp_keep(view, m),
+                                 spans=spans)
+        if not t.known:
+            return None, (t.why if "le label" not in (t.why or "") else
+                          f"no {m.a}_bucket series on the pool's EPPs"
+                          + (f" with {_match_text(m)}" if m.match else ""))
+    else:
+        return None, f"unknown measure {m.kind}"
+    (row,) = t.groups.values()
+    out = []
+    for r in row:
+        if not r.known:
+            out.append({"why": r.why, "missing": r.missing})
+            continue
+        out.append({"requests": float(windows.requests(r.value) or 0.0), "buckets": r.value,
+                    "edges_dropped": list(r.edges_dropped)})
+    return out, None
+
+
+def _part_value(m: Measure, parts: list[Mapping[str, Any]]
+                ) -> tuple[Optional[float], Optional[dict[float, float]], tuple[float, ...]]:
+    """(the value of these parts added together, their buckets, edges dropped)."""
+    if not parts:
+        return None, None, ()
+    if m.kind == "epp_ratio":
+        den = sum(p["requests"] for p in parts)
+        return (sum(p["num"] for p in parts) / den if den > 0 else None), None, ()
+    buckets, dropped = windows.add_buckets(p["buckets"] for p in parts)
+    dropped = tuple(sorted(set(dropped)
+                           | {e for p in parts for e in p.get("edges_dropped") or ()}))
+    return quantile(buckets, m.quantile or 0.5), buckets, dropped
+
+
+def _compute(m: Measure, view: PoolView, series: Series, day: str,
+             spans: Optional[list[tuple[float, float]]] = None
              ) -> tuple[Optional[float], dict[str, Any]]:
-    """(value in the measure's own unit, facts), or (None, {"why": ...})."""
+    """(value in the measure's own unit, facts), or (None, {"why": ...}).
+    `spans`: judge these windows added together (the window reader, gaps
+    at the usual MAX_STEP_S); None: the whole day, as always."""
+    if spans is not None:
+        parts, why = span_parts(m, view, series, day, spans)
+        if parts is None:
+            return None, {"why": why}
+        known = [p for p in parts if "why" not in p]
+        if not known:
+            return None, {"why": next((p["why"] for p in parts), "no window could be read")}
+        v, _b, dropped = _part_value(m, known)
+        if v is None:
+            return None, {"why": "no requests in the windows"}
+        return v, {"windows": len(parts), "windows_read": len(known),
+                   "requests": round(sum(p["requests"] for p in known)),
+                   **({"edges_dropped": list(dropped)} if dropped else {})}
     if m.kind == "epp_ratio":
         if view.epps is None:
             return None, {"why": view.epp_why or "the EPPs that carried the pool's traffic are "
@@ -484,6 +595,199 @@ def _day_row(g: Mapping[str, Any], view: PoolView, series: Series, day: str
                 measure=m.kind, facts=facts_)
 
 
+#: A busy set's fewest requests when the goal's own SLO rule gives no number
+#: (a lower limit, like a hit rate over 50%): the p95 figure, 5 / 0.05.
+SET_MIN_REQUESTS = 100
+SET_WORDS = {"pressure": "during busy periods", "peak": "in the busiest hour"}
+
+
+def _set_min_requests(g: Mapping[str, Any], pool_doc: Mapping[str, Any],
+                      lim: Optional[Mapping[str, Any]]) -> tuple[int, str]:
+    """(min_requests, where it came from): the SLO check's rule (slo.py)."""
+    from ascender import slo
+    try:
+        own = slo.settings(g, pool_doc).get("min_requests")
+    except slo.SloError:
+        own = None
+    if own:
+        return int(own), "the goal's min_requests"
+    if lim:
+        return (math.ceil(slo.BAD_FOR_A_MISS / lim["allowed"] - 1e-9),
+                f"enough that {slo.BAD_FOR_A_MISS} bad requests make a miss")
+    return SET_MIN_REQUESTS, (f"the target is not an upper limit: {SET_MIN_REQUESTS}, as for "
+                              "a p95")
+
+
+def _worst(rows: list[dict[str, Any]], op: str, target: float) -> Optional[dict[str, Any]]:
+    judged = [r for r in rows if r.get("value") is not None and r.get("result") != "not known"]
+    if not judged:
+        return None
+    if op in ("<", "<="):
+        w = max(judged, key=lambda r: (r["value"], r["id"]))
+    elif op in (">", ">="):
+        w = min(judged, key=lambda r: (r["value"], r["id"]))
+    else:
+        w = max(judged, key=lambda r: (abs(r["value"] - target), r["id"]))
+    return {k: w[k] for k in ("id", "start_text", "end_text", "value_text", "result")}
+
+
+def judge_set(g: Mapping[str, Any], view: PoolView, series: Series, day: str,
+              wins: list[Mapping[str, Any]], pool_doc: Mapping[str, Any], *,
+              cache: Any = None) -> dict[str, Any]:
+    """One goal on one window set: the windows added together, and each alone."""
+    from ascender import slo
+    try:
+        op, target, unit = parse_target(g.get("target"))
+    except GoalError as exc:
+        return {"result": "not known", "why": str(exc)}
+    m, why = parse_measure(g)
+    if m is None:
+        return {"result": "not known", "why": why}
+    head: dict[str, Any] = {"windows": len(wins),
+                            "minutes": round(sum(w["end"] - w["start"] for w in wins) / 60.0, 1)}
+    if m.kind == "headroom":
+        return dict(head, result="not known", why="a whole-day figure from the headroom tool")
+    spans = [(float(w["start"]), float(w["end"])) for w in wins]
+    parts, why = span_parts(m, view, series, day, spans)
+    if parts is None:
+        return dict(head, result="not known", why=why)
+    lim, lwhy = slo._limit(m, str(g.get("target")))
+    min_req, min_from = _set_min_requests(g, pool_doc, lim)
+    rows = []
+    for w, p in zip(wins, parts):
+        row: dict[str, Any] = {"id": w["id"], "start_text": w["start_text"],
+                               "end_text": w["end_text"]}
+        if "why" in p:
+            rows.append(dict(row, result="not known", why=p["why"],
+                             **({"gap": True} if p.get("missing") == windows.GAP else {})))
+            continue
+        row["requests"] = round(p["requests"])
+        v, _b, _d = _part_value(m, [p])
+        if v is not None:
+            value, vunit = _in_unit(v, m, unit)
+            row.update(value=value, value_text=_fmt(value, vunit))
+        if p["requests"] < min_req:
+            rows.append(dict(row, result="not known",
+                             why=f"{p['requests']:g} requests, fewer than min_requests "
+                                 f"({min_req})"))
+        elif v is None:
+            rows.append(dict(row, result="not known", why="no requests in the window"))
+        else:
+            rows.append(dict(row, result="met" if _meets(row["value"], op, target)
+                             else "missed"))
+    known = [p for p in parts if "why" not in p]
+    out: dict[str, Any] = dict(head, windows_read=len(known), min_requests=min_req,
+                               min_requests_from=min_from, per_window=rows)
+    if not known:
+        return dict(out, result="not known",
+                    why=(f"no window could be read ({rows[0].get('why')})" if rows
+                         else "no window"))
+    req = sum(p["requests"] for p in known)
+    out["requests"] = round(req)
+    if len(known) < len(parts):
+        out["note"] = (f"{len(parts) - len(known)} of the {len(parts)} windows could not be "
+                       "read; the rest are judged")
+    v, buckets, dropped = _part_value(m, known)
+    if dropped:
+        out["edges_dropped"] = list(dropped)
+    if v is not None:
+        value, vunit = _in_unit(v, m, unit)
+        out.update(value=value, unit=vunit, value_text=_fmt(value, vunit))
+    if lim is not None:
+        out["allowed_share"] = round(lim["allowed"], 6)
+        share = None
+        if m.kind == "epp_ratio":
+            share = v
+        elif buckets:
+            sh = windows.share_over(buckets, lim["threshold"])
+            share = sh.value
+            if sh.value is None:
+                out["share_why"] = sh.why
+        if share is not None:
+            out["share_over_target"] = round(share, 6)
+    else:
+        out["share_why"] = lwhy
+    worst = _worst(rows, op, target)
+    if worst:
+        out["worst"] = worst
+    if req < min_req:
+        return dict(out, result="not known",
+                    why=f"{req:g} requests in the windows, fewer than min_requests ({min_req})")
+    if v is None:
+        return dict(out, result="not known", why="no requests in the windows")
+    out["result"] = "met" if _meets(out["value"], op, target) else "missed"
+    if out["result"] == "missed" and worst is not None and cache is not None:
+        w = next(x for x in wins if x["id"] == worst["id"])
+        out["context"] = slo.context(cache, day, view, series, None, 0, None,
+                                     spans=[(float(w["start"]), float(w["end"]))])
+    return out
+
+
+def busy_sets(g: Mapping[str, Any], view: PoolView, series: Series, day: str,
+              bpool: Optional[Mapping[str, Any]], pool_doc: Mapping[str, Any], *,
+              cache: Any = None) -> dict[str, Any]:
+    """The goal's `sets` block, one entry per busy window set of the day."""
+    if bpool is None:
+        return {"pressure": {"result": "not known",
+                             "why": "busy.json has no entry for this pool"}}
+    out: dict[str, Any] = {}
+    res = bpool.get("result")
+    wins = (bpool.get("sets") or {}).get("pressure") or []
+    if res == "none":
+        out["pressure"] = {"result": "none", "why": "no busy period today"}
+    elif res not in ("found", "all day") or not wins:
+        out["pressure"] = {"result": "not known",
+                           "why": f"busy periods not known: {bpool.get('why') or 'no windows'}"}
+    else:
+        out["pressure"] = judge_set(g, view, series, day, wins, pool_doc, cache=cache)
+        if res == "all day":
+            out["pressure"]["busy_most_of_day"] = True
+    pr = bpool.get("peak_result")
+    if pr == "found" and (bpool.get("sets") or {}).get("peak"):
+        out["peak"] = judge_set(g, view, series, day, bpool["sets"]["peak"], pool_doc,
+                                cache=cache)
+    elif pr == "not known":
+        out["peak"] = {"result": "not known",
+                       "why": f"the busiest hour is not known: {bpool.get('peak_why')}"}
+    return out
+
+
+def set_words(name: str, b: Mapping[str, Any]) -> str:
+    """One set's result in words: "missed during busy periods (6.8 s over
+    42 min in 3 windows; worst 14:20-14:55 UTC)"."""
+    where = SET_WORDS.get(name, f"in the {name} windows")
+    res = b.get("result")
+    if res == "none":
+        return "no busy period today"
+    if res == "not known":
+        return f"not known {where} ({b.get('why')})"
+    if name == "peak":
+        w = (b.get("per_window") or [{}])[0]
+        return (f"{res} {where} ({b.get('value_text')}, {w.get('start_text')}-"
+                f"{w.get('end_text')} UTC)")
+    n = b.get("windows")
+    part = (f"{res} {where} ({b.get('value_text')} over {b.get('minutes'):g} min in {n} "
+            f"window{'s' if n != 1 else ''}")
+    w = b.get("worst")
+    if res == "missed" and w:
+        part += f"; worst {w['start_text']}-{w['end_text']} UTC"
+    part += ")"
+    if b.get("busy_most_of_day"):
+        part += "; busy most of the day"
+    return part
+
+
+def day_and_busy_words(g: Mapping[str, Any]) -> Optional[str]:
+    """"met over the day (2.1 s); missed during busy periods (...)", or None
+    when the row has no busy sets."""
+    sets = g.get("sets") or {}
+    if not sets:
+        return None
+    day = (f"{g['result']} over the day ({g.get('value_text')})"
+           if g.get("result") != "not known" else f"not known over the day ({g.get('why')})")
+    return "; ".join([day] + [set_words(k, sets[k]) for k in ("pressure", "peak") if k in sets])
+
+
 def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = None,
               cache: Any = None) -> dict[str, Any]:
     """One day's goals. `cache`: an slo.Cache shared across days (a replay)."""
@@ -495,12 +799,17 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
                            "objective": {"file": "objective.yaml", "sha256": digest,
                                          "status": (objective or {}).get("status")},
                            "pools": {}}
-    from ascender import slo
+    from ascender import busy, slo
     views = pool_views(ws, snap_id, cluster)
     series = Series(ws / "snapshots" / snap_id)
     if cache is None:
         cache = slo.Cache(ws, cluster)
     cache.seed(snap_id, views, series)
+    bdoc = busy.read(ws, snap_id)
+    if bdoc is not None:
+        bp = busy.path_for(ws, snap_id)
+        doc["busy"] = {"file": f"snapshots/{snap_id}/verdict/{busy.FILE}",
+                       "sha256": hashlib.sha256(bp.read_bytes()).hexdigest()}
     for pool in cluster.pools:
         goals = (((objective or {}).get("pools") or {}).get(pool.id) or {}).get("goals")
         if not goals:
@@ -514,6 +823,10 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
             row = _day_row(g, views[pool.id], series, snap_id)
             row["slo"] = slo.judge(ws, snap_id, g, pool_doc, views[pool.id], series,
                                    cluster=cluster, cache=cache)
+            if bdoc is not None:
+                row["sets"] = busy_sets(g, views[pool.id], series, snap_id,
+                                        (bdoc.get("pools") or {}).get(pool.id), pool_doc,
+                                        cache=cache)
             rows.append(row)
         doc["pools"][pool.id] = {"goals": rows,
                                  **({"epp_swaps": list(views[pool.id].epp_swaps)}
@@ -565,6 +878,9 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
             tail = g.get("value_text") if g["result"] != "not known" else g.get("why")
             out.append(f"{pid} {g['id']}: {g['result']} ({tail}; target {g['target']})")
             out += [f"{pid} {g['id']}   {line}" for line in slo.lines(g.get("slo"))]
+            words = day_and_busy_words(g)
+            if words:
+                out.append(f"{pid} {g['id']}   busy: {words}")
     return out
 
 
@@ -578,6 +894,13 @@ def _cmd(args: argparse.Namespace) -> int:
     if not rcli.resolve_workspace(args):
         return 2
     ws = Path(os.path.expanduser(args.workspace))
+    if args.redo:
+        # an old day gets its busy windows too, so its goals are judged on them
+        from ascender import busy
+        try:
+            busy.run(ws, args.day)
+        except (busy.BusyError, OSError, ValueError) as exc:
+            print(f"  busy periods: not found ({exc}); the goals are judged on the day only")
     try:
         doc, ran = run(ws, args.day, redo=args.redo)
     except GoalError as exc:

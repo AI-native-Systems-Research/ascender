@@ -408,3 +408,66 @@ def test_a_sum_whose_members_are_deleted_reads_a_drop_as_no_increase(tmp_path):
     first = [r.value for r in restart.groups[()][:3]]
     assert first == [10.0, 40.0, 10.0]
     assert [r.value for r in deleted.groups[()][:3]] == [10.0, 0.0, 10.0]
+
+
+# --------------------------------------------------------------------------- #
+# Spans: windows of any length that need not touch (busy periods)
+# --------------------------------------------------------------------------- #
+
+
+def test_spans_of_any_length_add_up_like_their_union(tmp_path):
+    pts = _rising(T0, T0 + 24 * H, per_step=2.0)
+    _write(tmp_path, "c_total", [({"pod": "a"}, pts)])
+    s = wr.Series(tmp_path)
+    a, b, c = T0 + 10 * H, T0 + 10 * H + 1230, T0 + 10 * H + 2700     # 20.5 and 24.5 minutes
+    two = wr.counter_table(s, "c_total", DAY, spans=[(a, b), (b, c)])
+    one = wr.counter_table(s, "c_total", DAY, spans=[(a, c)])
+    (r2,) = two.groups.values()
+    (r1,) = one.groups.values()
+    assert [r.value for r in r2] == [41 * 2.0, 49 * 2.0]
+    assert r2[0].value + r2[1].value == r1[0].value
+    assert two.windows == ((a, b), (b, c))
+    # windows that do not touch: what lies between them is counted nowhere
+    apart = wr.counter_table(s, "c_total", DAY, spans=[(a, a + 600), (c, c + 300)])
+    assert [r.value for r in apart.groups[()]] == [40.0, 20.0]
+
+
+def test_equal_spans_give_the_same_table_as_a_length(tmp_path):
+    pts = _rising(T0, T0 + 24 * H, per_step=3.0)
+    _write(tmp_path, "c_total", [({"pod": "a"}, pts[:500] + pts[520:])])   # a gap
+    s = wr.Series(tmp_path)
+    by_len = wr.counter_table(s, "c_total", DAY, "1h")
+    by_spans = wr.counter_table(s, "c_total", DAY, spans=wr.windows(DAY, "1h"))
+    assert by_len == by_spans
+
+
+def test_a_gap_that_starts_before_a_span_marks_the_span(tmp_path):
+    pts = [p for p in _rising(T0, T0 + 24 * H) if not (T0 + 9.9 * H < p[0] < T0 + 10.2 * H)]
+    _write(tmp_path, "c_total", [({"pod": "a"}, pts)])
+    t = wr.counter_table(wr.Series(tmp_path), "c_total", DAY,
+                         spans=[(T0 + 10 * H, T0 + 10.5 * H), (T0 + 11 * H, T0 + 12 * H)])
+    first, second = t.groups[()]
+    assert first.missing == wr.GAP and "no point from" in first.why
+    assert second.known
+
+
+def test_bucket_spans_drop_mixed_edges_safely(tmp_path):
+    _write(tmp_path, f"{TTFT}_bucket", _old_and_new(T0, T0 + 2 * H))
+    t = wr.bucket_table(wr.Series(tmp_path), TTFT, DAY, by=["priority"],
+                        spans=[(T0 + 600, T0 + 1200), (T0 + H, T0 + H + 1800)])
+    a, b = t.groups[("1",)]
+    assert a.value == {1.0: 1.2 * 200, 4.0: 2 * 200, INF: 2 * 200} and a.edges_dropped == (2.0,)
+    assert b.value[INF] == 2 * 600 and b.edges_dropped == (2.0,)
+
+
+@pytest.mark.parametrize("spans, words", [
+    ([(T0 + 15, T0 + 300)], "step lines"),
+    ([(T0 - 300, T0 + 300)], "inside the day"),
+    ([(T0 + 600, T0 + 1200), (T0 + 900, T0 + 1500)], "overlap"),
+    ([(T0 + 600, T0 + 600)], "inside the day"),
+    ([], "no span"),
+])
+def test_bad_spans_are_refused(tmp_path, spans, words):
+    _write(tmp_path, "c_total", [({"pod": "a"}, _rising(T0, T0 + H))])
+    with pytest.raises(ValueError, match=words):
+        wr.counter_table(wr.Series(tmp_path), "c_total", DAY, spans=spans)

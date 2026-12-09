@@ -10,6 +10,7 @@ reads the file as it is, as before.
     ascender cluster change draft --why TEXT --by WHO [--name N]
           [--add-inference-pool POOL=IP ...] [--set-inference-pool POOL=IP[,IP...] ...]
           [--add-pool ID=NAMESPACE[:IP] ...] [--set-server-label POOL=NAME=VALUE ...]
+          [--set-epp-mode POOL=one|failover|active-active ...]
           [--set-epp NAME=POOL:ROLE[:SINCE] ...] [--retire-pool ID ...]
           [--set-ca-bundle PATH] | --file PROPOSED.yaml
     ascender cluster change approve NAME --digest D --who W --quote "the owner's words"
@@ -113,8 +114,8 @@ _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FLOW = re.compile(r"^(\s*)-\s*(\{.*\})\s*(#.*)?$")
 _TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:")
-OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label", "set_epp",
-       "retire_pool", "set_ca_bundle")
+OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label",
+       "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle")
 #: What a new namespace adds to the daily run (A6, A7).
 PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
               "list) and its EPP build info")
@@ -251,7 +252,8 @@ def _ip_value(ips: Sequence[str]) -> Any:
 def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Sequence[str] = (),
               add_pool: Sequence[str] = (), set_server_label: Sequence[str] = (),
               set_epp: Sequence[str] = (), retire_pool: Sequence[str] = (),
-              set_ca_bundle: Optional[str] = None) -> list[dict[str, Any]]:
+              set_ca_bundle: Optional[str] = None,
+              set_epp_mode: Sequence[str] = ()) -> list[dict[str, Any]]:
     """The command line's edits as op dicts, in a fixed order (pools first,
     then their InferencePools and labels, then EPPs, then retirements, then
     the Prometheus CA file)."""
@@ -279,6 +281,9 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
         pid, rest = two(t, "--set-server-label", "POOL=LABEL=VALUE")
         name, value = two(rest, "--set-server-label", "POOL=LABEL=VALUE")
         ops.append({"op": "set_server_label", "pool": pid, "name": name, "value": value})
+    for t in set_epp_mode:
+        pid, mode = two(t, "--set-epp-mode", "POOL=" + "|".join(scope.EPP_MODES))
+        ops.append({"op": "set_epp_mode", "pool": pid, "mode": _epp_mode(mode)})
     for t in set_epp:
         name, rest = two(t, "--set-epp", "NAME=POOL:ROLE or NAME=POOL:ROLE:SINCE")
         parts = rest.split(":")
@@ -296,6 +301,14 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
     if set_ca_bundle is not None:
         ops.append({"op": "set_ca_bundle", "path": ca_bundle_path(set_ca_bundle)})
     return ops
+
+
+def _epp_mode(mode: Any) -> str:
+    m = str(mode or "").strip()
+    if m not in scope.EPP_MODES:
+        raise ClusterChangeError(f"epp_mode {mode!r}: it must be one of "
+                                 f"{', '.join(scope.EPP_MODES)}")
+    return m
 
 
 def ca_bundle_path(path: str) -> str:
@@ -338,6 +351,9 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         elif kind == "set_server_label":
             p = _pool_of(out, op["pool"])
             p["server_label"] = {"name": op["name"], "value": op["value"]}
+        elif kind == "set_epp_mode":
+            p = _pool_of(out, op["pool"])
+            p["epp_mode"] = _epp_mode(op["mode"])
         elif kind == "set_epp":
             _pool_of(out, op["pool"])
             epps = out.setdefault("epps", [])
@@ -571,6 +587,8 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
             continue
         elif kind == "set_server_label":
             t.set_pool_key(op["pool"], "server_label", {"name": op["name"], "value": op["value"]})
+        elif kind == "set_epp_mode":
+            t.set_pool_key(op["pool"], "epp_mode", _epp_mode(op["mode"]))
         elif kind == "set_epp":
             t.set_epp(op["name"], op["pool"], op["role"], op.get("since"))
         elif kind == "retire_pool":
@@ -676,6 +694,14 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
         for k in ("model", "gpu_type", "expected_servers", "role_label"):
             if getattr(a, k) != getattr(b, k):
                 lines.append(f"Pool {pid}'s {k}: {getattr(a, k)} -> {getattr(b, k)}.")
+        if a.epp_mode != b.epp_mode:
+            lines.append(f"Pool {pid}'s router mode (epp_mode): {a.epp_mode} -> {b.epp_mode}.")
+            if b.epp_mode == "active-active":
+                also.append(f"With epp_mode active-active, every active router of pool {pid} "
+                            "is measured every day, with no 90% rule: a day its routers share "
+                            "the traffic is not mixed and asks nothing. A router with traffic "
+                            "that is not declared active is reported as joined; an active one "
+                            "with none, as left.")
         if dict(a.expected_pods or {}) != dict(b.expected_pods or {}):
             lines.append(f"Pool {pid}'s expected_pods: {dict(a.expected_pods or {})} -> "
                          f"{dict(b.expected_pods or {})}.")
@@ -1281,6 +1307,42 @@ def _safe_id(text: str) -> str:
     return pid
 
 
+def ops_active_active(cluster: scope.Cluster, pid: str, epps: Sequence[str],
+                      day: Optional[str]) -> list[dict[str, Any]]:
+    """The edits that say "these routers serve together": the pool's
+    epp_mode becomes active-active, and each EPP of the set is active (from
+    `day` when it was not active yet). Nothing is demoted."""
+    if pid not in cluster.pool_ids():
+        raise ClusterChangeError(f"pool {pid} is not declared in cluster.yaml")
+    names = [str(e) for e in epps if str(e).strip()]
+    if len(names) < 2:
+        raise ClusterChangeError(f"active-active needs two or more routers; the item names "
+                                 f"{', '.join(names) or 'none'}")
+    if any("/" in n for n in names):
+        raise ClusterChangeError("a router with no app label cannot be named in cluster.yaml "
+                                 "this way; give it a match: by hand")
+    ops: list[dict[str, Any]] = []
+    if cluster.epp_mode(pid) != "active-active":
+        ops.append({"op": "set_epp_mode", "pool": pid, "mode": "active-active"})
+    for n in names:
+        ops += ops_router(cluster, pid, n, "active", day)
+    return ops
+
+
+def ops_router(cluster: scope.Cluster, pid: str, epp: str, role: str,
+               day: Optional[str]) -> list[dict[str, Any]]:
+    """One router's role, from `day`: [] when cluster.yaml already says so."""
+    if "/" in epp or not epp:
+        raise ClusterChangeError(f"router {epp!r} has no name cluster.yaml can hold")
+    pool = cluster.pool(pid)
+    e = cluster.epp(epp, pool.namespace)
+    if e is not None and e.pool != pid:
+        raise ClusterChangeError(f"EPP {epp} is declared for pool {e.pool}, not {pid}")
+    if e is not None and e.role == role:
+        return []
+    return [{"op": "set_epp", "name": epp, "pool": pid, "role": role, "since": day or None}]
+
+
 def ops_for_pool_change(ws: Path, item: Mapping[str, Any], choice: str,
                         value: Optional[str]) -> tuple[list[dict[str, Any]], str]:
     """(edits, why) for the owner's `declare`, `retire` or `fix` on a
@@ -1328,6 +1390,22 @@ def ops_for_pool_change(ws: Path, item: Mapping[str, Any], choice: str,
                 ops.append({"op": "set_epp", "name": e, "pool": pid, "role": "active",
                             "since": day or None})
         return ops, why
+    if kind == "epps-together" and choice == "active-active":
+        pid = str(sig.get("pool_id") or key[1])
+        epps = [str(e) for e in sig.get("epps") or []] or str(key[2]).split("+")
+        return ops_active_active(cluster, pid, epps, day), \
+            (f"pool {pid}'s routers {' + '.join(epps)} serve together: active-active, as the "
+             f"owner answered on {item['item_id']}")
+    if kind == "router-joined" and choice == "add":
+        pid, epp = str(key[1]), str(key[2])
+        return ops_router(cluster, pid, epp, "active", day), \
+            (f"router {epp} serves active-active pool {pid}: active from {day}, as the owner "
+             f"answered on {item['item_id']}")
+    if kind == "router-left" and choice == "retire":
+        pid, epp = str(key[1]), str(key[2])
+        return ops_router(cluster, pid, epp, "retired", day), \
+            (f"router {epp} of pool {pid} is gone: retired from {day}, as the owner answered "
+             f"on {item['item_id']}")
     if kind == "pool-no-servers" and choice == "retire":
         pid = str(key[1])
         if pid not in cluster.pool_ids():
@@ -1376,6 +1454,17 @@ def apply_pool_change(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any],
     card, then written as the owner's (apply_owner), or, given a grant (an
     answer file read unattended), under the standing rule."""
     ops, why = ops_for_pool_change(ws, item, str(ans.get("choice")), ans.get("value"))
+    return apply_ops(ws, item, ans, ops, why, source=source, grant=grant, environ=environ)
+
+
+def apply_ops(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any],
+              ops: Sequence[Mapping[str, Any]], why: str, *, source: str, grant: Any = None,
+              environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """The edits an owner's answer on an item names, made at once, as
+    `apply_pool_change` makes them (an `active-active` answer on a split's
+    epp-rollout item uses it too)."""
+    if not ops:
+        raise ClusterChangeError("no change: cluster.yaml already says so")
     if ans.get("note"):
         why += f" (the owner's note: {' '.join(str(ans['note']).split())})"
     name = re.sub(r"[^a-z0-9-]+", "-", f"from-{item['item_id']}".lower()).strip("-")[:63]
@@ -1423,6 +1512,7 @@ def _run(args: Any) -> int:
                             set_inference_pool=args.set_inference_pool or [],
                             add_pool=args.add_pool or [],
                             set_server_label=args.set_server_label or [],
+                            set_epp_mode=args.set_epp_mode or [],
                             set_epp=args.set_epp or [], retire_pool=args.retire_pool or [],
                             set_ca_bundle=args.set_ca_bundle)
             res = draft(ws, why=args.why, by=args.by, ops=ops,
@@ -1475,6 +1565,10 @@ def add_parser(top: Any) -> None:
                    help="declare a new pool")
     c.add_argument("--set-server-label", action="append", metavar="POOL=LABEL=VALUE",
                    help="set a pool's server label")
+    c.add_argument("--set-epp-mode", action="append",
+                   metavar="POOL=" + "|".join(scope.EPP_MODES),
+                   help="set how a pool's routers (EPPs) serve: one (one serves, the rest are "
+                        "spare), failover (one at a time) or active-active (all at once)")
     c.add_argument("--set-epp", action="append", metavar="NAME=POOL:ROLE[:SINCE]",
                    help="add an EPP, or change its pool, role or since")
     c.add_argument("--retire-pool", action="append", metavar="ID",

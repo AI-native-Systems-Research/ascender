@@ -30,7 +30,13 @@ ROUNDING = ("ceil", "floor", "nearest")
 COUNTER_TYPES = ("counter", "histogram_count", "histogram_sum", "histogram_bucket")
 METRIC_TYPES = COUNTER_TYPES + ("gauge",)
 _RULE_KEYS = {"measures", "serves", "needs", "context", "when_absent", "when_zero", "zero_ok",
-              "default"}
+              "default", "busy", "busy_why"}
+#: How a rule is judged on a busy window (ascender/busy_rules.py): judge (a
+#: share, ratio, spread or CV), context (a count with levels per day: "N of
+#: the day's M fell in busy windows", no flag), skip (it defines busy itself,
+#: or is a setup check), not yet (it reads one instant: it needs a window in
+#: its question first).
+BUSY = ("judge", "context", "skip", "not yet")
 _DEFAULT_KEYS = {"threshold_source", "levels", "note", "sized_for"}
 
 #: A metric name followed by its selector, in a PromQL question.
@@ -88,6 +94,9 @@ class LibRule:
     when_zero: str
     zero_ok: tuple[str, ...]
     default: Default
+    #: one of BUSY; None when the entry does not say (libcheck reports it)
+    busy: Optional[str] = None
+    busy_why: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -166,6 +175,9 @@ def from_dict(doc: Any, path: str = str(LIBRARY)) -> Library:
             raise LibraryError(f"{where}.default: unknown key(s) {unknown}")
         for key, level in d["levels"].items():
             _check_level(level, f"{where}.default.levels.{key}")
+        busy = raw.get("busy")
+        if busy is not None:
+            busy = _choice(busy, BUSY, f"{where}.busy")
         rules[str(rid)] = LibRule(
             id=str(rid), measures=" ".join(str(raw["measures"]).split()), serves=serves,
             needs=needs, context=context,
@@ -174,7 +186,9 @@ def from_dict(doc: Any, path: str = str(LIBRARY)) -> Library:
             zero_ok=zero_ok,
             default=Default(levels=dict(d["levels"]), threshold_source=d.get("threshold_source"),
                             note=(" ".join(str(d["note"]).split()) if d.get("note") else None),
-                            sized_for=dict(d.get("sized_for") or {})))
+                            sized_for=dict(d.get("sized_for") or {})),
+            busy=busy, busy_why=(" ".join(str(raw["busy_why"]).split())
+                                 if raw.get("busy_why") else None))
     return Library(path=path, checked_against=dict(doc.get("checked_against") or {}),
                    metrics=metrics, rules=rules)
 

@@ -136,7 +136,9 @@ Before the owner chooses, Ascender looks and recommends (owner,
 2026-11-30): `ascender case stale-recommend ID --choice C --because B
 [--evidence F ...]`. Read the changes the pause names and the finding's
 flags on the newest day first (`ascender move-on --case ID` gives the work
-for the `stale` step). The call shows on the map and the page beside the
+for the `stale` step). For a flag from the SLO, shape or tier check,
+`ascender evidence --day D --pool P --check slo|shape|tiers` (read only)
+prints what the check judged, window by window, so you can quote it. The call shows on the map and the page beside the
 question. It chooses nothing, with one exception: with the standing rule
 covering `stale-keep-going`, a keep-going call is applied by Ascender when
 every change touched the finding only by its part of the cluster and every

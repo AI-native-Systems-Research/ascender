@@ -7,7 +7,12 @@ the cluster.
 
 A day is the recorder's day: from 00:00 UTC, one point per series every
 30 s (`ascender/recorder/rawdata.py`). A window is any length that divides
-the day and is a whole number of steps: `1h` gives 24 windows.
+the day and is a whole number of steps: `1h` gives 24 windows. Or the
+windows are given as spans: `spans=[(start, end), ...]`, in epoch seconds,
+the end not included, on 30 s step lines inside the day, sorted and not
+overlapping. Spans can have any length and need not touch (the busy
+periods of `ascender/busy.py`). A step whose first point is in no span is
+counted nowhere; a gap that reaches into a span still marks that span.
 
 How the numbers are made:
 
@@ -57,6 +62,7 @@ histograms is millions of points; held whole, one metric is over 1 GB.
 """
 from __future__ import annotations
 
+import bisect
 import gzip
 import json
 import math
@@ -299,6 +305,28 @@ def windows(day: Union[date, str], length: Union[str, int]) -> list[tuple[float,
     return [(t0 + i * w, t0 + (i + 1) * w) for i in range(DAY_S // w)]
 
 
+Spans = list[tuple[float, float]]
+
+
+def check_spans(day: Union[date, str], spans: Iterable[tuple[float, float]]) -> Spans:
+    """The spans as [(start, end)], or ValueError: each on 30 s step lines,
+    inside the day, longer than nothing, sorted and not overlapping."""
+    t0 = day_start(day)
+    out: Spans = []
+    for s, e in spans:
+        s, e = float(s), float(e)
+        if not t0 <= s < e <= t0 + DAY_S:
+            raise ValueError(f"span {_hhmm(s)}-{_hhmm(e)} is not inside the day")
+        if (s - t0) % STEP_S or (e - t0) % STEP_S:
+            raise ValueError(f"span {_hhmm(s)}-{_hhmm(e)} is not on {STEP_S} s step lines")
+        if out and s < out[-1][1]:
+            raise ValueError("spans must be sorted and must not overlap")
+        out.append((s, e))
+    if not out:
+        raise ValueError("no span given")
+    return out
+
+
 @dataclass(frozen=True)
 class Reading:
     """One group's number in one window, or "not known" with why."""
@@ -333,25 +361,29 @@ class Table:
 
 
 def counter_table(series: Series, metric: str, day: Union[date, str],
-                  length: Union[str, int], *, by: Iterable[str] = (),
+                  length: Optional[Union[str, int]] = None, *, by: Iterable[str] = (),
                   keep: Optional[Keep] = None, max_step_s: float = MAX_STEP_S,
-                  drops: str = "restart") -> Table:
+                  drops: str = "restart",
+                  spans: Optional[Iterable[tuple[float, float]]] = None) -> Table:
     """A counter's increase per window, summed over each group's series.
+    The windows: equal ones of `length`, or the given `spans`.
     `drops`: what a step down means (DROPS)."""
     return _table(series, metric, day, length, tuple(by), keep, max_step_s, buckets=False,
-                  drops=drops)
+                  drops=drops, spans=spans)
 
 
 def bucket_table(series: Series, metric: str, day: Union[date, str],
-                 length: Union[str, int], *, by: Iterable[str] = (),
+                 length: Optional[Union[str, int]] = None, *, by: Iterable[str] = (),
                  keep: Optional[Keep] = None, max_step_s: float = MAX_STEP_S,
-                 drops: str = "restart") -> Table:
+                 drops: str = "restart",
+                 spans: Optional[Iterable[tuple[float, float]]] = None) -> Table:
     """A histogram's buckets per window: {le: increase}, cumulative, added
     up over each group's series. `metric` may be the family name or its
-    `_bucket` series. `drops`: what a step down means (DROPS)."""
+    `_bucket` series. The windows: equal ones of `length`, or the given
+    `spans`. `drops`: what a step down means (DROPS)."""
     name = metric if metric.endswith("_bucket") else f"{metric}_bucket"
     return _table(series, name, day, length, tuple(by), keep, max_step_s, buckets=True,
-                  drops=drops)
+                  drops=drops, spans=spans)
 
 
 def in_namespace(namespace: str, server_label: Optional[Mapping[str, str]] = None) -> Keep:
@@ -368,12 +400,49 @@ def in_namespace(namespace: str, server_label: Optional[Mapping[str, str]] = Non
     return keep
 
 
-def _table(series: Series, metric: str, day: Union[date, str], length: Union[str, int],
-           by: tuple[str, ...], keep: Optional[Keep], max_step_s: float, *,
-           buckets: bool, drops: str = "restart") -> Table:
+def _locator(spans: Spans, equal: bool) -> tuple[Callable[[float], int],
+                                                 Callable[[float, float], range]]:
+    """(the window a time is in, or -1; the windows a stretch (a, b) touches)."""
+    n = len(spans)
+    if equal:
+        t0, w = spans[0][0], spans[0][1] - spans[0][0]
+
+        def find(t: float) -> int:
+            i = int((t - t0) // w)
+            return i if 0 <= i < n else -1
+
+        def touched(a: float, b: float) -> range:
+            lo = max(0, int((a - t0) // w))
+            hi = min(n - 1, int((b - t0 - 1e-6) // w))
+            return range(lo, hi + 1)
+        return find, touched
+    starts = [s for s, _ in spans]
+    ends = [e for _, e in spans]
+
+    def find_span(t: float) -> int:
+        i = bisect.bisect_right(starts, t) - 1
+        return i if i >= 0 and t < ends[i] else -1
+
+    def touched_spans(a: float, b: float) -> range:
+        lo = bisect.bisect_right(ends, a)
+        hi = bisect.bisect_left(starts, b)
+        return range(lo, hi)
+    return find_span, touched_spans
+
+
+def _table(series: Series, metric: str, day: Union[date, str],
+           length: Optional[Union[str, int]], by: tuple[str, ...], keep: Optional[Keep],
+           max_step_s: float, *, buckets: bool, drops: str = "restart",
+           spans: Optional[Iterable[tuple[float, float]]] = None) -> Table:
     step = DROPS[drops]
-    spans = windows(day, length)
-    t0, w = spans[0][0], spans[0][1] - spans[0][0]
+    if spans is not None:
+        spans = check_spans(day, spans)
+        find, touched = _locator(spans, equal=False)
+    else:
+        if length is None:
+            raise ValueError("give a window length or spans")
+        spans = windows(day, length)
+        find, touched = _locator(spans, equal=True)
     n = len(spans)
 
     # per group: per window, the sum (float, or le -> float), whether any step
@@ -426,8 +495,14 @@ def _table(series: Series, metric: str, day: Union[date, str], length: Union[str
                 if tb <= ta:
                     continue
                 prev = (tb, b)
-                i = int((ta - t0) // w)
-                if not 0 <= i < n:
+                i = find(ta)
+                if i < 0:
+                    if tb - ta > max_step_s:
+                        # a gap that starts outside every window and reaches into one
+                        why = (f"{_describe(lab)} has no point from {_hhmm(ta)} to "
+                               f"{_hhmm(tb)} UTC")
+                        for j in touched(ta, tb):
+                            gaps[g][j] = gaps[g][j] or why
                     continue
                 if buckets:
                     d = step(a, b)
@@ -440,8 +515,7 @@ def _table(series: Series, metric: str, day: Union[date, str], length: Union[str
                 seen[g][i] = True
                 if tb - ta > max_step_s:
                     why = f"{_describe(lab)} has no point from {_hhmm(ta)} to {_hhmm(tb)} UTC"
-                    end = min(n - 1, int((tb - t0 - 1e-6) // w))
-                    for j in range(i, end + 1):
+                    for j in touched(ta, tb):
                         gaps[g][j] = gaps[g][j] or why
             if prev is not None:
                 last[k] = prev

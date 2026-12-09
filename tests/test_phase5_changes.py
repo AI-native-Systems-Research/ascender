@@ -806,3 +806,186 @@ def test_the_tick_runs_the_change_check_after_triage_unattended(ws, monkeypatch)
     assert any("1 done finding(s) reopened" in l for l in out)
     ticks = tick.ticked(ws)
     assert ticks[D2]["reopened"] == 1 and ticks[D1]["reopened"] == 0
+
+
+# --------------------------------------------------------------------------- #
+# Routers that serve together (backlog item 3)
+# --------------------------------------------------------------------------- #
+
+import gzip as _gzip
+
+from ascender import windows as _wr
+
+D0, D4 = "2026-11-20", "2026-11-24"
+V9 = "pine-epp-v9"
+
+
+def _aa_block(*, joined=(), left=(), epps=("pine-epp-v1",)):
+    shares = {e: 1.0 / len(epps) for e in epps}
+    return {"status": "adapted" if joined else "ok", "mode": "active-active",
+            "epps": list(epps), "expected_epps": ["pine-epp-v1"], "primary_epp": None,
+            "primary_epps": [], "declared_active": ["pine-epp-v1"], "changes": [],
+            "to_confirm": [], "reasons": [], "shares": shares,
+            "router_changes": {"joined": list(joined), "left": list(left)}}
+
+
+def _with_pine(checks, block, *, v9_row=True):
+    checks["traffic"]["pools"]["pine"] = block
+    if v9_row:
+        checks["traffic"]["cluster"]["epps"].append(
+            {"namespace": fk.NS["pine"], "name": V9, "display": V9, "traffic": 50.0,
+             "pool": "pine", "inference_pools": ["pine-pool"]})
+    return checks
+
+
+def _items(doc, kind=None):
+    return [i for i in doc["inbox"] if kind is None or i["kind"] == kind]
+
+
+def test_an_active_active_pool_gets_router_joined_and_left_never_a_split(ws):
+    f5.write_snapshot(ws, D1, checks=f5.cluster_checks())
+    f5.write_snapshot(ws, D2, checks=_with_pine(f5.cluster_checks(), _aa_block(
+        joined=[V9], epps=("pine-epp-v1", V9))))
+    f5.write_snapshot(ws, D3, checks=_with_pine(f5.cluster_checks(), _aa_block(
+        left=["pine-epp-v1"], epps=(V9,))))
+    _run(ws)
+    d2, d3 = _day(ws, D2), _day(ws, D3)
+    assert [i["key"] for i in _items(d2, "pool-change")] == [["router-joined", "pine", V9]]
+    assert [i["key"] for i in _items(d3, "pool-change")] == [["router-left", "pine",
+                                                              "pine-epp-v1"]]
+    assert not _items(d2, "epp-rollout") and not _items(d3, "epp-rollout")
+    assert "add" in [c["choice"] for c in _items(d2, "pool-change")[0]["choices"]]
+    assert "retire" in [c["choice"] for c in _items(d3, "pool-change")[0]["choices"]]
+    assert not d2["mixed"] and not d3["mixed"]
+
+
+def test_an_adapted_pool_with_a_stray_epp_asks_about_the_main_router_only(ws):
+    f5.write_snapshot(ws, D1, checks=f5.cluster_checks())
+    checks = f5.cluster_checks(statuses={"pine": "adapted"})
+    b = checks["traffic"]["pools"]["pine"]
+    b.update(epps=[V9, "pine-epp-v1"], primary_epp=V9, primary_epps=[V9], mode="one",
+             shares={V9: 0.96, "pine-epp-v1": 0.04})
+    f5.write_snapshot(ws, D2, checks=checks)
+    _run(ws)
+    assert [i["key"] for i in _items(_day(ws, D2), "epp-rollout")] == [["pine", V9]]
+
+
+def test_a_split_item_offers_active_active(ws):
+    f5.write_snapshot(ws, D1, checks=f5.cluster_checks())
+    f5.write_snapshot(ws, D2, checks=f5.cluster_checks(statuses={"pine": "mixed"}))
+    _run(ws)
+    [it] = _items(_day(ws, D2), "epp-rollout")
+    assert "active-active" in [c["choice"] for c in it["choices"]]
+
+
+def _points(day, per_hour):
+    t0, v, pts = _wr.day_start(day), 0.0, []
+    for h in range(24):
+        for k in range(120):
+            pts.append((t0 + h * 3600 + k * 30, v))
+            v += per_hour / 120
+    return pts
+
+
+def _router_series(ws, day, rates):
+    path = (ws / "snapshots" / day / "series" / "llm_d_epp_request_total"
+            / f"0000.{fk.NS['pine']}.json.gz")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {"status": "success", "data": {"resultType": "matrix", "result": [
+        {"metric": {"namespace": fk.NS["pine"], "app_kubernetes_io_name": name},
+         "values": [[t, str(v)] for t, v in _points(day, rate)]}
+        for name, rate in rates.items()]}}
+    path.write_bytes(_gzip.compress(json.dumps({"body": body}).encode()))
+
+
+def _split_day():
+    checks = f5.cluster_checks(statuses={"pine": "mixed"})
+    return _with_pine(checks, checks["traffic"]["pools"]["pine"])
+
+
+def _together_days(ws, days):
+    f5.write_snapshot(ws, D0, checks=f5.cluster_checks())
+    for d in days:
+        f5.write_snapshot(ws, d, checks=_split_day())
+        _router_series(ws, d, {"pine-epp-v1": 600.0, V9: 400.0})
+
+
+def test_routers_serving_together_are_watched_then_proposed_as_active_active(ws):
+    _together_days(ws, [D1, D2, D3])
+    _run(ws)
+    d1, d2, d3 = _day(ws, D1), _day(ws, D2), _day(ws, D3)
+    # days 1 and 2: the split is watched; the owner is not asked
+    assert not _items(d1) and not _items(d2)
+    assert d1["routers"]["pine"]["class"] == "together"
+    assert any(t["kind"] == "epps-split-watching" for t in d1["pools"]["new"])
+    # day 3: active-active is proposed, once
+    [it] = _items(d3)
+    assert it["kind"] == "pool-change"
+    assert it["key"] == ["epps-together", "pine", f"pine-epp-v1+{V9}"]
+    assert [c["choice"] for c in it["choices"]][:1] == ["active-active"]
+
+
+def test_routers_that_stop_serving_together_are_asked_about_as_a_split(ws):
+    _together_days(ws, [D1])
+    f5.write_snapshot(ws, D2, checks=_split_day())
+    _router_series(ws, D2, {"pine-epp-v1": 1000.0, V9: 0.0})
+    _run(ws)
+    assert not _items(_day(ws, D1))
+    assert [i["kind"] for i in _items(_day(ws, D2))] == ["epp-rollout"]
+
+
+def test_the_release_day_notes_the_wider_measured_set_once(ws):
+    f5.write_snapshot(ws, D1, checks=f5.cluster_checks())
+    for d in (D2, D3):
+        checks = f5.cluster_checks()
+        b = checks["traffic"]["pools"]["pine"]
+        b.update(epps=["pine-epp-v1", V9], primary_epp="pine-epp-v1",
+                 primary_epps=["pine-epp-v1"], mode="one",
+                 shares={"pine-epp-v1": 0.95, V9: 0.05})
+        f5.write_snapshot(ws, d, checks=checks)
+    _run(ws)
+    [note] = [n for n in _day(ws, D2)["measured"] if n["kind"] == "widened"]
+    assert note["pool_id"] == "pine" and note["epps"] == [V9]
+    assert "rise by about 5.3%" in note["text"]
+    assert "ascender rules baselines-refresh --pool pine" in note["text"]
+    assert not [n for n in _day(ws, D3)["measured"] if n["kind"] == "widened"]
+    evs = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == run.WIDENED]
+    assert len(evs) == 1 and evs[0]["who"] == "ascender"
+    _run(ws)
+    assert len([e for e in ledger.read(ledger.workspace_events(ws))
+                if e["kind"] == run.WIDENED]) == 1
+
+
+AA_FLOW = FLOW_CLUSTER.replace("    inference_pool: pine-pool\n",
+                               "    inference_pool: pine-pool\n    epp_mode: active-active\n")
+
+
+def test_confirm_epp_in_an_active_active_pool_keeps_the_others_and_marks_no_mixed_day(
+        flow_ws):
+    (flow_ws / "cluster.yaml").write_text(AA_FLOW)
+    res = rollout.confirm_epp(flow_ws, pool_id="pine", epp="pine-epp-v2", since=D2,
+                              who="Avery", at=AT)
+    doc = yaml.safe_load((flow_ws / "cluster.yaml").read_text())
+    roles = {e["name"]: (e["role"], e["since"]) for e in doc["epps"]}
+    assert roles == {"pine-epp-v1": ("active", None), "pine-epp-v0": ("spare", None),
+                     "pine-epp-v2": ("active", D2)}
+    assert res["epp_mode"] == "active-active" and not res["marked_mixed"]
+    assert D2 not in rollout.mixed_days(flow_ws, "pine")
+
+
+def test_confirm_epp_refuses_old_role_in_an_active_active_pool(flow_ws):
+    (flow_ws / "cluster.yaml").write_text(AA_FLOW)
+    with pytest.raises(rollout.RolloutError, match="active-active"):
+        rollout.confirm_epp(flow_ws, pool_id="pine", epp="pine-epp-v2", since=D2,
+                            who="Avery", old_role="spare")
+    assert (flow_ws / "cluster.yaml").read_text() == AA_FLOW
+
+
+def test_pool_routers_prints_the_timeline(ws, capsys):
+    _together_days(ws, [D1])
+    rc = cli_main(["pool", "routers", "--workspace", str(ws), "--pool", "pine"])
+    out = capsys.readouterr().out
+    assert rc == 0 and f"pool pine on {D1}" in out and "together" in out
+    assert "00:00  pine-epp-v1 60%" in out
+    rc = cli_main(["pool", "routers", "--workspace", str(ws), "--pool", "nope"])
+    assert rc == 1
