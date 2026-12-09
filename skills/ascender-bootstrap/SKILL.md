@@ -106,7 +106,7 @@ before any command writes into the workspace.
 | `files` | Say the start day. Ask where the clones are. Draft. Explain. Approve on the code. | The answers and the yes. |
 | `snapshot` | Preview, then `--confirm` on the owner's yes. Let it finish. | The yes. |
 | `pools` | Run `ascender rules pools`. Compare. On a mismatch, draft a cluster.yaml change. | The go on any change. |
-| `fit` | For each pool: onboard, explain `report.md`, adopt on the code. | The yes for each pool. |
+| `fit` | For each pool: onboard, explain `report.md`, adopt on the code. If it waits on a finished day (and `logins` is done), ask once: "Start from today's data so far, or wait for the first full day?" For today's data, follow `references/so-far.md`. | The yes for each pool, and that choice. |
 | `baselines` | Show each pool's first baselines file (none yet). Write them on the code. | The yes. |
 | `goals` | For each pool: ask the 6 questions. Offer the starter goals only if asked. Then draft, check, read back, confirm on the code. | Every answer, and the yes. |
 | `cost` | For each pool: run the cost draft. Explain it. Ask for each empty value. Show the file; write it on the code. | Each value (or leaving it empty), and the yes. |
@@ -371,16 +371,16 @@ For each pool in cluster.yaml, one at a time:
 
 ### baselines
 
-A new pool has no baselines yet: they are learned from about a week of
-its own data, after setup. Until its baselines file is there, no detector
-runs for the pool. So the first file says "none yet" (`rules: {}`). This
-step needs only cluster.yaml, so do it while later steps wait.
+A new pool has no baselines yet (what a typical day looks like). Until
+its baselines file is there, no detector runs for the pool. So the first
+file says "none yet" (`rules: {}`). This step needs only cluster.yaml, so
+do it while later steps wait.
 
 1. `ascender bootstrap baselines --workspace <folder>` shows each pool's
    file and one short code. It changes nothing. Tell the owner what the
-   file says: no baselines yet, and that after about a week
-   `ascender rules baselines --workspace <folder> --pool P` drafts real
-   ones for them to copy in.
+   file says: none yet. The first come from the first stored day (or
+   today's data so far); under 7 days they are early, used at once, and
+   redrafted each day.
 2. With the owner's yes:
    `ascender bootstrap baselines --workspace <folder> --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 

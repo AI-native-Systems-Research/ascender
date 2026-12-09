@@ -585,9 +585,10 @@ def render_report(data: Mapping[str, Any], lib: lib_mod.Library) -> str:
                   f"`pools.{pid}` from fitted.yaml (this folder) into rules/fitted.yaml.",
                   f"2. Its baselines: baselines/{pid}/rule-pack.yaml. A new pool has none yet: "
                   "`ascender bootstrap baselines` shows the file that says so, and writes it "
-                  "on your yes with its short code. After about a week of data, `ascender "
-                  f"rules baselines --pool {pid}` drafts real ones; copy in the ones you agree "
-                  "with (you hold baselines until an \"optimal\" step exists, decision Q11).",
+                  "on your yes with its short code. From the first stored day, `ascender "
+                  f"rules baselines --pool {pid}` drafts real ones and `ascender rules "
+                  f"baselines-adopt --pool {pid}` puts them in use on your yes; under 7 days "
+                  "they are early and are redrafted each day.",
                   f"3. Its cost model: cost-models/{pid}.yaml. `ascender rules cost-draft "
                   f"--pool {pid}` drafts it here as cost-model.yaml, with what can be worked "
                   f"out and what you supply. `ascender bootstrap cost --pool {pid}` writes it "

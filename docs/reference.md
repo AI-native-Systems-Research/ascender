@@ -202,9 +202,14 @@ finding does not stop for you at each one:
 - the decision fact drafted at each verdict (it only restates the
   verdict);
 - a rule drafted by the sweep, once its replay ran on every stored day
-  with none left out.
+  with none left out;
+- putting the cluster changes the daily check detects into `cluster.yaml`,
+  when it can tell the edit (`cluster-change`);
+- putting redrafted early baselines in use (`baselines-refresh`): only
+  while a pool's baselines are early, keeping every entry you edited.
 
-It is off by default. With it off, every go is exactly as before: each
+A step added to the list later is not covered until you turn the rule on
+again. It is off by default. With it off, every go is exactly as before: each
 plan, draft answer and launch waits for you.
 
 Turn it on once, yourself, in a session with you there (it is refused in
@@ -450,6 +455,44 @@ from its seed. See `ascender/snapshot/seeds.py`.
 
 The kubectl code lives in `ascender/collect/`, outside `detectors/`: the
 detectors never start a program.
+
+### Today's data so far, and early baselines
+
+The daily run records only finished UTC days. For a fresh cluster you can
+start sooner (owner, 2026-12-09):
+
+```
+ascender record so-far                      # what it reads, and a short code
+ascender record so-far --digest CODE --who NAME --quote "yes CODE"
+ascender rules onboard --pool P --so-far    # fit from it
+ascender rules cost-draft --pool P --so-far
+ascender rules baselines --pool P --so-far  # once the rules ran on a capture
+ascender rules baselines-adopt --pool P     # what changes, and a short code
+```
+
+`record so-far` reads the last 24 hours up to now, asked at now instead of
+23:59:59. It needs your yes: the daily run's pre-approval covers finished
+days only. It is kept in `so-far/ws/`, a scratch workspace that links to
+your `cluster.yaml`, `rules/`, `baselines/` and `cost-models/` and keeps
+its own `snapshots/` and detector state. The days of record, the verdicts
+and replay never read it. Only the newest capture is kept. A fit from it
+is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on:
+<day>-so-far`). Counts it gives (requests per second, `unit: count` rule
+values) are scaled by the hours it holds.
+
+A baseline entry says how many days it is the median of (`baseline_days`),
+and `baseline_hours` when it came from part of a day. Under 7 days, or
+from part of a day, it is **early**: its drift is judged as usual and can
+open a finding, which says the baseline is early. Each moving-on run:
+
+- `ascender rules baselines-refresh` redrafts every early pool's baselines
+  from the stored days (from the capture until a full day has a value). It
+  puts them in use under the standing rule's `baselines-refresh` step, or
+  leaves one `baselines-update` item. An entry you edited is kept; a
+  baseline with 7 days is never changed by it.
+- `ascender rules early-refit` offers a refit (one `early-refit` item) for
+  a fit from a capture once a full day is stored, and for a fit from under
+  7 days once 7 are. Each once. It is never approved by Ascender.
 
 ## The tick: flags, findings and the inbox
 

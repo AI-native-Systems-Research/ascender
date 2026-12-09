@@ -73,6 +73,25 @@ open `docs/starter/setup.html` in your browser. In short:
 If your pools are often scaled to 0 (they run only now and then), read
 section 9 first: Ascender assumes each pool is always on.
 
+**A fresh test cluster: you don't have to wait for a full day.** The daily
+run records only finished UTC days. If you'd rather start now, the
+bootstrap skill offers to use today's data so far. On your yes,
+`ascender record so-far` reads the last 24 hours up to now and keeps them
+apart from the days of record. Then the fit and the cost draft run on it
+(`ascender rules onboard --pool P --so-far`, `ascender rules cost-draft
+--pool P --so-far`). Once the pool has its three files, a second capture
+lets the rules run, and `ascender rules baselines --pool P --so-far` drafts
+rough baselines (counts scaled to a day). They are rough, and that's fine:
+
+- A baseline from under 7 days (or from part of a day) is **early**. It is
+  used at once. A finding from it says the baseline is early.
+- Each daily run redrafts early baselines from the new day
+  (`ascender rules baselines-refresh`). It puts them in use by itself if
+  you turn on the standing rule's `baselines-refresh` step; otherwise it
+  asks in your inbox. A baseline with 7 days is left alone after that.
+- A fit made from today's data, or from under 7 days, is offered a refit
+  in your inbox once full days are stored (`ascender rules early-refit`).
+
 The guard comes before `cluster.yaml`, so it is in place before any
 command writes into the workspace. Every step that writes one of your
 files shows it first, with a short code, and writes only on your yes with
@@ -613,8 +632,8 @@ On days a pool does run:
   midnight.
 - Goals are judged even on a day with only a handful of requests.
 - Rule fitting and baselines see the midnight value, not the benchmark.
-  A pool that runs 2 days a week takes about a month to learn its
-  baselines.
+  A pool that runs 2 days a week takes about a month to get 7 days of
+  baselines (until then they are early).
 - Headroom and cost count a pod as running for 24 hours, so savings for a
   pool that runs 3 hours a day are overstated about 8 times.
 

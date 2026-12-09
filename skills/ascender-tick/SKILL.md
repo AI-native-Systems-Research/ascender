@@ -69,6 +69,11 @@ what to do. The commands keep the gates.
   `ascender cluster pick-up` (put the cluster changes the tick found into
   `cluster.yaml`, under the standing rule's `cluster-change` step; the ones
   it can't tell stay in the inbox),
+  `ascender rules baselines-refresh` (redraft early baselines from the new
+  day: put in use under the standing rule's `baselines-refresh` step, else
+  one inbox item asks),
+  `ascender rules early-refit` (offer a refit in the inbox for a pool fitted
+  from little data, once full days are stored),
   `ascender inbox apply` (act on answers the owner wrote),
   `ascender approvals --start-approved` (start a run already approved, when
   the simulator is free), and `ascender case sync ID` for each finding

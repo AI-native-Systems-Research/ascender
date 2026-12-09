@@ -70,9 +70,11 @@ run does step 2 for you.
 
 **4. What to expect at first.** The first runs may find little, or
 nothing. That is normal. "No decision waits on you" means nothing needs
-you today. Your pools start with no baselines (what a typical day looks
-like). After about a week of data, Ascender can draft real ones for you
-to approve.
+you today. The rules work from the first stored day. Baselines (what a
+typical day looks like) start rough and get better each day; until they
+have 7 days they are "early", and findings say so. On a fresh test
+cluster you don't even have to wait for the first full day: see "A fresh
+test cluster" in [docs/getting-started.md](docs/getting-started.md).
 
 **5. Look at your findings.** There are three ways:
 
