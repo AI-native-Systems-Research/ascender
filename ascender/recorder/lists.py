@@ -89,6 +89,30 @@ HEADROOM_DB = state_names.DB
 # Moment
 # --------------------------------------------------------------------------- #
 
+#: Days asked at another moment than the end of the day, while a "so far"
+#: capture records today (ascender/recorder/so_far.py): {day: moment}.
+_MOMENTS: dict[str, str] = {}
+
+
+@contextmanager
+def moment_override(day: str, moment: str) -> Iterator[None]:
+    """While inside, `moment_for(day)` is `moment` (a "so far" capture of
+    today, asked at now). Only the so-far capture uses it, into its own
+    scratch workspace; a day of record is always asked at its end."""
+    if day in _MOMENTS:
+        raise RuntimeError(f"{day} is already asked at {_MOMENTS[day]}")
+    _MOMENTS[day] = moment
+    try:
+        yield
+    finally:
+        _MOMENTS.pop(day, None)
+
+
+def overridden(day: "date | str") -> Optional[str]:
+    """The moment `day` is asked at while a so-far capture records it, else None."""
+    return _MOMENTS.get(day.isoformat() if isinstance(day, date) else str(day))
+
+
 def moment_for(day: "date | str") -> str:
     """The fixed instant every question for `day` asks about.
 
@@ -101,6 +125,8 @@ def moment_for(day: "date | str") -> str:
     """
     if isinstance(day, str):
         day = date.fromisoformat(day)
+    if day.isoformat() in _MOMENTS:
+        return _MOMENTS[day.isoformat()]
     return f"{day.isoformat()}T23:59:59Z"
 
 

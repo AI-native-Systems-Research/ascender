@@ -17,12 +17,13 @@ import sys
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("record", help="Phase 0a stand-alone recorder")
     sub = p.add_subparsers(dest="record_command", required=True)
-    from ascender.recorder import daily, leftout, lists, rawdata, record
+    from ascender.recorder import daily, leftout, lists, rawdata, record, so_far
     lists.register(sub)
     record.register(sub)
     rawdata.register(sub)
     daily.register(sub)
     leftout.register(sub)
+    so_far.register(sub)
 
 
 def resolve_workspace(args: argparse.Namespace) -> bool:

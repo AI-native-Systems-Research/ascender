@@ -340,6 +340,14 @@ class StopExport(RuntimeError):
 
 
 def _day_start(day: date) -> datetime:
+    """Where the day's 24 hours of raw data start: 00:00 UTC, or, while a
+    "so far" capture records today (lists.moment_override), 24 hours before
+    its moment, so the export ends at the moment."""
+    from ascender.recorder import lists
+    moment = lists.overridden(day)
+    if moment is not None:
+        end = datetime.strptime(moment, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return end - timedelta(hours=24) + timedelta(seconds=STEP_S)
     return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
 

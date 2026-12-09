@@ -1,0 +1,144 @@
+"""Today's data so far, recorded apart from the days of record
+(ascender/recorder/so_far.py; owner, 2026-12-09: "whatever is available,
+even if it's less than a day"). No network: a made-up Prometheus answers.
+Every workspace is a scratch folder."""
+from __future__ import annotations
+
+import gzip
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from ascender import ledger, unattended
+from ascender.recorder import lists, rawdata, record, so_far
+from ascender.recorder.model import Reply
+
+NOW = datetime(2026, 12, 9, 10, 5, 30, tzinfo=timezone.utc)
+MOMENT = "2026-12-09T10:05:00Z"
+METRIC = "vllm:gpu_cache_usage_perc"
+WHO = "Avery"
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+    w = tmp_path / "ws"
+    w.mkdir()
+    (w / "cluster.yaml").write_text("cluster_id: c\nprometheus:\n  url: https://p.example.test\n"
+                                    "  token_file: /nonexistent\npools:\n  - id: p\n"
+                                    "    namespace: ns1\n")
+    (w / "recording.yaml").write_text("start: 2026-12-09\n")
+    (w / "rules").mkdir()
+    return w
+
+
+class _Prom:
+    """Made-up answers: one metric with 2 series, data from 5 hours ago."""
+
+    def __init__(self, hours=5):
+        self.asked, self.hours = [], hours
+
+    def ask(self, q):
+        self.asked.append(q)
+        if q.kind == "range":
+            end = datetime.strptime(q.end, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            first = NOW.timestamp() - self.hours * 3600
+            pts = [[t, "1"] for t in range(int(first), int(end.timestamp()) + 1, 600)
+                   if t >= first]
+            body = {"status": "success", "data": {"resultType": "matrix", "result": [
+                {"metric": {"__name__": METRIC, "namespace": "ns1", "pod": "a"},
+                 "values": pts}] if pts else []}}
+        elif "count by (metric)" in q.query:
+            body = {"status": "success", "data": {"resultType": "vector", "result": [
+                {"metric": {"metric": METRIC}, "value": [0, "2"]}]}}
+        else:
+            body = {"status": "success", "data": {"resultType": "vector", "result": []}}
+        return Reply(question=q, captured_at="2026-12-09T10:06:00Z", ok=True, http_status=200,
+                     body=body)
+
+    def close(self):
+        pass
+
+
+def _go(ws, **kw):
+    code = so_far.plan(ws, now=NOW)["code"]
+    return so_far.capture(ws, digest=code, who=WHO, quote=f"yes {code}", client=kw.pop(
+        "client", _Prom()), now=NOW, build=lambda d, sw: [], pause_s=0, out=lambda s: None,
+        **kw)
+
+
+def test_the_plan_reads_nothing_and_gives_a_short_code(ws):
+    p = so_far.plan(ws, now=NOW)
+    assert p["moment"] == MOMENT and p["day"] == "2026-12-09" and p["pools"] == ["p"]
+    assert p["host"] == "p.example.test" and len(p["code"]) == 12
+    assert not (ws / "so-far").exists()
+
+
+def test_a_capture_is_asked_at_now_and_kept_apart_from_the_days_of_record(ws):
+    prom = _Prom()
+    got = _go(ws, client=prom)
+    assert not (ws / "snapshots").exists()                 # no day of record touched
+    sw = so_far.scratch(ws)
+    assert (sw / "cluster.yaml").is_symlink() and (sw / "rules").is_symlink()
+    assert not (sw / "snapshots").is_symlink()
+    snap = sw / "snapshots" / "2026-12-09"
+    assert {q.time for q in prom.asked if q.kind == "instant"} - {None} == {MOMENT}
+    ends = sorted(q.end for q in prom.asked if q.kind == "range")
+    assert ends[-1] == MOMENT                               # the export stops at now
+    assert list((snap / "series").glob("*/*.json.gz"))
+    assert got["hours"] == {"p": pytest.approx(5.0, abs=0.2)}
+    assert got["requests"] == len(prom.asked)
+    info = json.loads((snap / so_far.INFO).read_text())
+    assert info["moment"] == MOMENT and info["who"] == WHO
+    assert so_far.latest(ws)["moment"] == MOMENT
+    [ev] = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == so_far.CAPTURED]
+    assert ev["who"] == WHO and ev["detail"]["quote"].endswith(info["code"])
+    assert lists.moment_for("2026-12-09") == "2026-12-09T23:59:59Z"   # the override is gone
+
+
+def test_hours_are_at_most_a_day(ws):
+    assert _go(ws, client=_Prom(hours=40))["hours"]["p"] == 24.0
+
+
+def test_a_new_capture_replaces_the_old_one(ws):
+    _go(ws)
+    old = so_far.scratch(ws) / "snapshots" / "2026-12-09" / "stale.txt"
+    old.write_text("x")
+    _go(ws)
+    assert not old.exists()
+    assert (ws / "rules").is_dir()                          # the linked folder is untouched
+
+
+@pytest.mark.parametrize("digest,quote,match", [
+    ("000000000000", "yes 000000000000", "short code"),
+    (None, "yes", "do not hold")])
+def test_without_the_owners_yes_nothing_is_read(ws, digest, quote, match):
+    code = so_far.plan(ws, now=NOW)["code"]
+    prom = _Prom()
+    with pytest.raises(so_far.SoFarError, match=match):
+        so_far.capture(ws, digest=digest or code, who=WHO, quote=quote, client=prom, now=NOW,
+                       build=lambda d, sw: [], out=lambda s: None)
+    assert prom.asked == [] and not (ws / "so-far").exists()
+
+
+def test_refused_unattended(ws):
+    code = so_far.plan(ws, now=NOW)["code"]
+    with pytest.raises(unattended.Refused):
+        so_far.capture(ws, digest=code, who=WHO, quote=code, client=_Prom(), now=NOW,
+                       environ={unattended.NAMES[0]: "1"}, build=lambda d, sw: [])
+
+
+def test_a_reader_without_a_capture_is_told_how_to_make_one(ws):
+    with pytest.raises(so_far.SoFarError, match="ascender record so-far"):
+        so_far.need(ws)
+
+
+def test_the_export_window_is_the_day_unless_a_capture_moves_it():
+    from datetime import date
+    d = date(2026, 12, 9)
+    assert rawdata._day_start(d).isoformat() == "2026-12-09T00:00:00+00:00"
+    with lists.moment_override("2026-12-09", MOMENT):
+        assert rawdata._day_start(d).isoformat() == "2026-12-08T10:05:30+00:00"
+        assert record.moment_for("2026-12-09") == MOMENT
