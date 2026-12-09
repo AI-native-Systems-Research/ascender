@@ -23,7 +23,8 @@ when the change named nothing it depends on and its flags are all still
 there (owner, 2026-11-30), and putting the cluster changes the daily check
 detects into cluster.yaml when Ascender can tell the edit (owner,
 2026-12-03: "I want all detected cluster changes picked up automatically";
-ascender/cluster_pickup.py). Nothing else. Still asking, whatever the rule
+ascender/cluster_pickup.py), and putting redrafted early baselines in use
+(owner, 2026-12-09; ascender/rules/baselines_update.py). Nothing else. Still asking, whatever the rule
 says: a simulator run over the cost limit (or with no estimate, or with no
 limit set), any other launch, rung 3 (and its need for someone present),
 filing an issue, a rule promotion, a sweep fact, and ending a paused
@@ -123,6 +124,7 @@ DECISION_FACT = "decision-fact"
 SWEEP_RULE = "sweep-rule"
 STALE_KEEP_GOING = "stale-keep-going"
 CLUSTER_CHANGE = "cluster-change"
+BASELINES_REFRESH = "baselines-refresh"
 #: The list: the only steps Ascender may approve itself. To change what
 #: needs a go, change this table (and the owner turns the rule on again).
 LIST = {
@@ -142,6 +144,10 @@ LIST = {
                     "servers 3 days in a row retired), when Ascender can tell the edit; a new "
                     "namespace widens the daily reads to it (A6, A7). A dated copy of the old "
                     "file is kept (owner, 2026-12-03)",
+    BASELINES_REFRESH: "putting a redrafted baseline in use while a pool's baselines are "
+                       "early (learned from under 7 days, or from part of a day), keeping "
+                       "every entry a person edited; a baseline with a week is left alone. "
+                       "A dated copy of the old file is kept (owner, 2026-12-09)",
 }
 STEPS = tuple(LIST)
 #: What still asks the owner, whatever the rule says (shown by `show`).
@@ -723,6 +729,8 @@ SESSION_STEPS: dict[str, Optional[str]] = {
     "verdict": DRAFT,
     # `ascender cluster pick-up`: the detected cluster changes into cluster.yaml
     "pickup": CLUSTER_CHANGE,
+    "baselines": None,   # `ascender rules baselines-refresh`: puts early baselines in use only
+                         # under BASELINES_REFRESH (checked inside); else it asks in the inbox
 }
 #: What each step of the scheduled run is, in plain words.
 SESSION_TEXT = {
@@ -737,6 +745,7 @@ SESSION_TEXT = {
     "draft": "making the draft answer final", "verdict": "giving the verdict",
     "finish-reopen": "setting aside the old round of a reopened finding",
     "pickup": "putting the detected cluster changes into cluster.yaml",
+    "baselines": "updating early baselines from the new day",
 }
 
 

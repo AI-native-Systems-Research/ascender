@@ -36,6 +36,10 @@ handled once this returns.
     objective-change  refit: onboarding drafts each named pool's fit again,
                     and it goes into rules/fitted.yaml as for metric-change.
                     keep / say: recorded.
+    baselines-update  approve: a pool's early baselines are drafted again from
+                    the stored days and put in use, keeping every entry a
+                    person edited (ascender.rules.baselines_update; owner,
+                    2026-12-09). skip: recorded. Refused unattended.
     traffic-stop    confirm-epp: `ascender pool confirm-epp` for the pool and
                     the item's day, with the router the owner names in
                     `value:` (or a one-word note). wait / say: recorded.
@@ -57,7 +61,7 @@ from typing import Any, Mapping, Optional
 from ascender import ledger
 
 KINDS = ("epp-rollout", "change-recheck", "metric-change", "pool-change", "objective-change",
-         "traffic-stop", "merge-offer")
+         "traffic-stop", "merge-offer", "baselines-update")
 #: Choices that only make sense with a note saying what.
 NEEDS_NOTE = ("say",)
 
@@ -406,6 +410,12 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
         result = _traffic_stop(ws, item, ans, src, environ)
     elif kind == "merge-offer":
         result = _merge_offer(ws, item, ans, src, environ)
+    elif kind == "baselines-update":
+        from ascender.rules import baselines_update
+        try:
+            result = baselines_update.answer(ws, item, ans, src, environ)
+        except ValueError as exc:
+            raise AnswerError(str(exc)) from None
     else:
         result = _pool_change(ws, item, ans, src, environ)
     _record(ws, item, ans, src, result)

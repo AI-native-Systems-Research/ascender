@@ -86,7 +86,7 @@ NEEDS_SOMEONE = ("issue-approval", "rung3-approval")
 #: which loads the investigation runtime.
 RUN_FINISHED = ("completed", "failed", "cancelled")
 #: The step of the map's path each step of the run moves on.
-MAP_STEP = {"pickup": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
+MAP_STEP = {"pickup": None, "baselines": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
             "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
             "collect": "answer", "draft": "answer", "verdict": "verdict",
             "action": "work-item", "notes": None, "stale": None, "finish-reopen": None}
@@ -133,6 +133,7 @@ AGENT_WORK = {
 #: The command that records each step ({id}: the finding).
 COMMANDS = {
     "pickup": "ascender cluster pick-up",
+    "baselines": "ascender rules baselines-refresh",
     "apply": "ascender inbox apply",
     "start": "ascender approvals --start-approved",
     "sync": "ascender case sync {id}",
@@ -500,6 +501,9 @@ def next_steps(workspace: Path, *, case_id: Optional[str] = None,
     first = [{"command": COMMANDS["pickup"], "why": "put the cluster changes the daily check "
                                                     "found into cluster.yaml (under the "
                                                     "standing rule; the rest wait on you)"},
+             {"command": COMMANDS["baselines"], "why": "redraft early baselines from the new "
+                                                       "day and put them in use (under the "
+                                                       "standing rule; else the inbox asks)"},
              {"command": COMMANDS["apply"], "why": "act on the answers you wrote"},
              {"command": COMMANDS["start"], "why": "start a run you already approved, when "
                                                    "the simulator is free"}]

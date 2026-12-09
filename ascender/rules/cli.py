@@ -7,6 +7,8 @@ except `tools install`, which downloads the pinned Prometheus once.
     ascender rules adopt --pool P --draft FOLDER        what the draft would change, and its code
     ascender rules adopt --pool P --draft FOLDER --digest CODE --who W --quote "..."   (the owner)
     ascender rules baselines --pool P [--upto D] [--days N] [--from-replay FILE]
+    ascender rules baselines-adopt --pool P [--draft FILE] [--digest CODE --who W --quote Q]
+    ascender rules baselines-refresh [--pool P] [--dry-run] [--json]
     ascender rules replay --pool P --scratch DIR [--rules DIR] [--fitted FILE]
                           [--only IDS] [--days D1,D2] [--local]
     ascender rules health --pool P [--upto D] [--days N]
@@ -191,6 +193,18 @@ def _adopt(args: argparse.Namespace) -> int:
             yaml.YAMLError, OSError) as exc:
         print(f"STOPPED: {exc}")
         return 1
+
+
+def _baselines_adopt(args: argparse.Namespace) -> int:
+    from ascender.rules import baselines_update
+    args.workspace = str(_ws(args))
+    return baselines_update.adopt_cmd(args)
+
+
+def _baselines_refresh(args: argparse.Namespace) -> int:
+    from ascender.rules import baselines_update
+    args.workspace = str(_ws(args))
+    return baselines_update.refresh_cmd(args)
 
 
 def _baselines(args: argparse.Namespace) -> int:
@@ -511,6 +525,24 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     q.add_argument("--days", type=int, default=None, help="only the newest N stored days")
     q.add_argument("--from-replay", default=None, help="also read a replay.json's values")
     q.set_defaults(func=_baselines)
+    q = ws(sub.add_parser("baselines-adopt", help="put a pool's drafted baselines in use on "
+                                                  "the owner's yes (without --digest: what "
+                                                  "would change, and its short code)"))
+    q.add_argument("--pool", required=True)
+    q.add_argument("--draft", default=None, metavar="FILE",
+                   help="default baselines/<pool>/drafts/rule-pack.yaml")
+    q.add_argument("--digest", default=None, help="the short code (12 characters)")
+    q.add_argument("--who", default=None, help="the owner's name")
+    q.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
+                                                 "short code")
+    q.set_defaults(func=_baselines_adopt)
+    q = ws(sub.add_parser("baselines-refresh", help="redraft each pool's early baselines; "
+                                                    "put them in use under the standing rule "
+                                                    "or ask in the inbox"))
+    q.add_argument("--pool", default=None)
+    q.add_argument("--dry-run", action="store_true")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_baselines_refresh)
     q = ws(sub.add_parser("cost-draft", help="draft one pool's cost model: what stored data "
                                              "gives, and what you supply"))
     q.add_argument("--pool", required=True)
