@@ -87,6 +87,7 @@ def test_open_plan_and_the_shape(ws):
     assert e2["agent_work"] == M.AGENT_WORK["plan"] and e1["agent_work"] is None
     assert [f["command"] for f in doc["first"]] == ["ascender cluster pick-up",
                                                     "ascender rules baselines-refresh",
+                                                    "ascender rules early-refit",
                                                     "ascender inbox apply",
                                                     "ascender approvals --start-approved"]
     assert doc["last"] == list(M.LAST)

@@ -376,6 +376,7 @@ INPUT_WHAT = {
     "due": "act on something that is due", "traffic-stop": "say which router a pool uses",
     "goal-not-known": "say how to check a goal", "objective-change": "check a goal change",
     "baselines-update": "approve better early baselines",
+    "early-refit": "re-tune checks set up from little data",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -397,6 +398,7 @@ AFFECTS = {
     "merge-offer": "how findings are sorted",
     "objective-change": "goals and the order may change",
     "baselines-update": "how far from typical a day must be before Ascender warns",
+    "early-refit": "what the pool's daily checks warn about",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.

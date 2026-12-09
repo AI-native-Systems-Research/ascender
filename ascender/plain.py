@@ -222,6 +222,13 @@ KINDS: dict[str, dict[str, Any]] = {
         "ask": "Ascender can't tell whether one of your goals was met on {day}.",
         "affects": "That goal shows as \"not known\" until this is fixed.",
         "choices": {}},
+    "early-refit": {
+        "ask": "A pool's daily checks were set up from very little data. Now there are full "
+               "days. Re-tune them?",
+        "affects": "Which of the pool's daily checks are on, and their levels.",
+        "choices": {"refit": "Yes, re-tune the checks: Ascender writes them into "
+                             "rules/fitted.yaml, keeping the ones you changed",
+                    "keep": "No, keep the checks as they are"}},
     "baselines-update": {
         "ask": "A pool's baselines (what a typical day looks like) are still early. A new "
                "day of data gives a better guess. Use it?",
@@ -301,7 +308,8 @@ NEED_TAG = {
     **{k: "Choose" for k in ("staleness", "merge-offer", "which-case", "grouping-unsure",
                              "try-again")},
     **{k: "Check" for k in ("change-recheck", "metric-change", "pool-change", "epp-rollout",
-                            "follow-up", "code-review", "objective-change", "due")},
+                            "follow-up", "code-review", "objective-change", "due",
+                            "early-refit")},
     **{k: "Tell" for k in ("blind-spot", "traffic-stop", "goal-not-known", "rung3-results",
                            "hand-score")},
     "handoff": "Pass on",

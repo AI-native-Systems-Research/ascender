@@ -9,6 +9,7 @@ except `tools install`, which downloads the pinned Prometheus once.
     ascender rules baselines --pool P [--upto D] [--days N] [--from-replay FILE]
     ascender rules baselines-adopt --pool P [--draft FILE] [--digest CODE --who W --quote Q]
     ascender rules baselines-refresh [--pool P] [--dry-run] [--json]
+    ascender rules early-refit [--pool P] [--dry-run] [--json]
     ascender rules replay --pool P --scratch DIR [--rules DIR] [--fitted FILE]
                           [--only IDS] [--days D1,D2] [--local]
     ascender rules health --pool P [--upto D] [--days N]
@@ -200,6 +201,12 @@ def _baselines_adopt(args: argparse.Namespace) -> int:
     from ascender.rules import baselines_update
     args.workspace = str(_ws(args))
     return baselines_update.adopt_cmd(args)
+
+
+def _early_refit(args: argparse.Namespace) -> int:
+    from ascender.rules import early_refit
+    args.workspace = str(_ws(args))
+    return early_refit.run_cmd(args)
 
 
 def _baselines_refresh(args: argparse.Namespace) -> int:
@@ -544,6 +551,12 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     q.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
                                                  "short code")
     q.set_defaults(func=_baselines_adopt)
+    q = ws(sub.add_parser("early-refit", help="offer a refit in the inbox for a pool fitted "
+                                              "from little data, once full days are stored"))
+    q.add_argument("--pool", default=None)
+    q.add_argument("--dry-run", action="store_true")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=_early_refit)
     q = ws(sub.add_parser("baselines-refresh", help="redraft each pool's early baselines; "
                                                     "put them in use under the standing rule "
                                                     "or ask in the inbox"))

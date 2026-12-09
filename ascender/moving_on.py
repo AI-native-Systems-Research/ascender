@@ -86,7 +86,7 @@ NEEDS_SOMEONE = ("issue-approval", "rung3-approval")
 #: which loads the investigation runtime.
 RUN_FINISHED = ("completed", "failed", "cancelled")
 #: The step of the map's path each step of the run moves on.
-MAP_STEP = {"pickup": None, "baselines": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
+MAP_STEP = {"pickup": None, "baselines": None, "refit": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
             "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
             "collect": "answer", "draft": "answer", "verdict": "verdict",
             "action": "work-item", "notes": None, "stale": None, "finish-reopen": None}
@@ -134,6 +134,7 @@ AGENT_WORK = {
 COMMANDS = {
     "pickup": "ascender cluster pick-up",
     "baselines": "ascender rules baselines-refresh",
+    "refit": "ascender rules early-refit",
     "apply": "ascender inbox apply",
     "start": "ascender approvals --start-approved",
     "sync": "ascender case sync {id}",
@@ -504,6 +505,8 @@ def next_steps(workspace: Path, *, case_id: Optional[str] = None,
              {"command": COMMANDS["baselines"], "why": "redraft early baselines from the new "
                                                        "day and put them in use (under the "
                                                        "standing rule; else the inbox asks)"},
+             {"command": COMMANDS["refit"], "why": "offer a refit for a pool fitted from "
+                                                   "little data, once full days are stored"},
              {"command": COMMANDS["apply"], "why": "act on the answers you wrote"},
              {"command": COMMANDS["start"], "why": "start a run you already approved, when "
                                                    "the simulator is free"}]

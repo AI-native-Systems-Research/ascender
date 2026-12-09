@@ -729,6 +729,7 @@ SESSION_STEPS: dict[str, Optional[str]] = {
     "verdict": DRAFT,
     # `ascender cluster pick-up`: the detected cluster changes into cluster.yaml
     "pickup": CLUSTER_CHANGE,
+    "refit": None,       # `ascender rules early-refit`: drafts a fit and asks (approves nothing)
     "baselines": None,   # `ascender rules baselines-refresh`: puts early baselines in use only
                          # under BASELINES_REFRESH (checked inside); else it asks in the inbox
 }
@@ -746,6 +747,7 @@ SESSION_TEXT = {
     "finish-reopen": "setting aside the old round of a reopened finding",
     "pickup": "putting the detected cluster changes into cluster.yaml",
     "baselines": "updating early baselines from the new day",
+    "refit": "offering a refit for a pool fitted from little data",
 }
 
 

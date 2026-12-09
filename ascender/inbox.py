@@ -93,7 +93,8 @@ KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "launch-approval", "plan-approval", "draft-approval", "issue-approval",
          "rung3-approval", "blind-spot", "hand-score", "code-review", "objective-change",
          "handoff", "follow-up", "rung3-results", "fact-approval", "rule-approval",
-         "rule-promotion", "rule-change", "try-again", "cluster-change", "baselines-update")
+         "rule-promotion", "rule-change", "try-again", "cluster-change", "baselines-update",
+         "early-refit")
 #: Go kinds: a card with a short code; the answer is `go` with that code.
 #: All but `cluster-change` are checked by groundwork's runtime, not read
 #: here; `cluster-change` by ascender.cluster_change.
