@@ -224,25 +224,35 @@ def test_a_goal_is_read_by_rules_that_need_its_histogram_not_by_context(tmp_path
                for n in review["notes"])
 
 
-
 #: The rules whose library levels are sized from the pool's prefill servers.
 PREFILL_SIZED = ("prefill-pod-scrape-coverage", "kv-block-histograms-prefill-only")
 PACK = Path(run_rules.__file__).resolve().parent / "rules"
+#: Rules whose library default has a note and no threshold source: the note
+#: says why there are no alert levels, and stays.
+NOTE_ONLY = ("latency-predictor-absent", "gpu-miss-reason-shares", "cached-by-source-tier-mix")
+
+
+def _no_prefill_role(ws):
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    pool = next(p for p in doc["pools"] if p["id"] == "maple")
+    pool["expected_pods"] = {"decode": 2}
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def _lints(fitting):
+    pb = facts.baselines_from_dict({"schema": facts.BASELINES_SCHEMA, "pool": "maple",
+                                    "rules": {}}, "maple")
+    return run_rules._lint_pass(PACK, fitting=fitting, baselines=pb)
 
 
 def test_a_pool_with_no_prefill_role_gets_a_fit_the_rule_pack_lints(ws):
     # issue #4: an aggregated pool (no prefill role) cannot size these levels,
     # so its fit must not name a threshold source: the pack's lint would refuse
     # it and run nothing
-    doc = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
-    doc["pools"][0]["expected_pods"] = {"decode": 2}
-    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    _no_prefill_role(ws)
     res, fit = _fit(ws)
     draft = yaml.safe_load(res.fitted.read_text(encoding="utf-8"))
-    pf = facts.fitting_from_dict(draft, "maple", "draft")
-    pb = facts.baselines_from_dict({"schema": facts.BASELINES_SCHEMA, "pool": "maple",
-                                    "rules": {}}, "maple")
-    out = run_rules._lint_pass(PACK, fitting=pf, baselines=pb)
+    out = _lints(facts.fitting_from_dict(draft, "maple", "draft"))
     assert out["ok"], out["errors"]
     for rid in PREFILL_SIZED:
         assert fit[rid]["levels"] == {}, rid
@@ -251,11 +261,63 @@ def test_a_pool_with_no_prefill_role_gets_a_fit_the_rule_pack_lints(ws):
     assert fit["prefill-pod-scrape-coverage"]["state"] == "on"
     assert any(x.startswith("prefill-pod-scrape-coverage: ") and "needs expected.prefill" in x
                for x in res.needs_a_look)
+    lib = library.load()
+    for rid in NOTE_ONLY:
+        assert not lib.rules[rid].default.threshold_source, rid
+        assert fit[rid]["threshold_note"] == lib.rules[rid].default.note, rid
+
+
+def test_a_refit_mends_a_fit_from_before_the_fix_whose_draft_is_gone(ws):
+    # issue #4: a fitted.yaml written before the fix names a threshold source
+    # (and its note) for levels: {}. Its draft folder is gone, so adopt cannot
+    # tell what onboarding wrote; the broken entry must still be replaced.
+    from ascender.rules import adopt
+    _no_prefill_role(ws)
+    res, _fit_ = _fit(ws)
+    old = yaml.safe_load(res.fitted.read_text(encoding="utf-8"))
+    pool = old["pools"]["maple"]
+    pool["fitted_on"] = "2026-01-01"                   # no draft folder for that day
+    lib = library.load()
+    for rid in PREFILL_SIZED:
+        pool["rules"][rid]["threshold_source"] = lib.rules[rid].default.threshold_source
+        pool["rules"][rid]["threshold_note"] = lib.rules[rid].default.note
+    (ws / "rules" / "fitted.yaml").write_text(yaml.safe_dump(old, sort_keys=False),
+                                              encoding="utf-8")
+    assert not _lints(facts.load_fitting(ws, "maple"))["ok"]    # the issue, as it was
+    folder = f"rules/drafts/{res.folder.name}"
+    pv = adopt.preview(ws, pool="maple", folder=folder)
+    adopt.approve(ws, pool="maple", folder=pv["folder"], digest=pv["code"], who="Robin",
+                  quote=f"yes {pv['code']}")
+    out = _lints(facts.load_fitting(ws, "maple"))
+    assert out["ok"], out["errors"]
+
+
+def _rule_fields():
+    return {"id": "made-up", "title": "made up", "family": "sanity", "unit": "count",
+            "confidence": "high", "explain": "made up"}
+
+
+@pytest.mark.parametrize("levels, alert", [
+    ({}, False),
+    ({"warn_above": 0}, True),                          # zero is a level, not "none"
+    ({"crit_below": 2}, True),
+    ({"warn_above": None}, False),
+    ({"baseline_drift_warn_pct": 5}, False),            # drift alone is not an alert level
+    ({"saturation_threshold": 0.6}, False),
+    ({"expect_zero": True}, True),
+    ({"expect_nonzero": True}, True),
+    ({"expect_zero": False}, False),
+    ({"baseline_drift_warn_pct": 5, "warn_above": 1}, True),
+])
+def test_alert_levels_are_what_the_rule_packs_lint_counts(levels, alert):
+    assert facts.has_alert_levels(levels) is alert
+    rule = run_rules.Rule(**_rule_fields(), **levels)
+    assert rule.has_thresholds() is alert
 
 
 @pytest.mark.parametrize("prefill, named", [(None, False), (2, True)])
 def test_a_blind_rule_names_a_threshold_source_only_for_levels_it_has(prefill, named):
-    # issue #4, the older-EPP-build branch: the rule is blind, and its levels
+    # issue #4, the older-metric-name branch: the rule is blind, and its levels
     # still need the pool's prefill servers to be known
     lib = library.load()
     rule = lib.rules["prefill-pod-scrape-coverage"]
