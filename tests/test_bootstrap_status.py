@@ -965,6 +965,14 @@ def test_a_cost_model_is_drafted_then_written_with_the_owners_values(setup):
     (setup.ws / "cost-models" / "oak.yaml").write_text("- a list\n")
     doc = setup.status()
     assert _next(doc) == ("cost", "waiting on you") and "oak" in doc["next"]["why"]
+    # Issue #10: a cost model that leaves one of headroom's own settings
+    # empty is a problem, not a note: headroom cannot run on it.
+    (setup.ws / "cost-models" / "oak.yaml").write_text(
+        "windows:\n  window_hours: 24\n  lookback_hours: null\n")
+    doc = setup.status()
+    row = _row(doc, "cost")
+    assert _next(doc) == ("cost", "waiting on you") and row["state"] != "done"
+    assert "windows.lookback_hours (headroom's standard: 24)" in doc["next"]["why"]
 
 
 @pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")

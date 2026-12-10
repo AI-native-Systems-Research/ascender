@@ -214,3 +214,42 @@ def test_the_cost_draft_works_out_what_it_can_and_asks_for_the_rest(ws, capsys):
     assert costdraft.draft(ws, "birch")["path"] == doc["path"]          # safe to run twice
     assert cli.main(["rules", "cost-draft", "--workspace", str(ws), "--pool", "birch"]) == 0
     assert "you supply: cost.usd_per_gpu_hour" in capsys.readouterr().out
+
+
+def test_a_cost_model_from_the_draft_with_only_the_required_values_runs_headroom(
+        ws, tmp_path, capsys):
+    """Issue #10. A pool with no DCGM data (birch's GPUs are not in its raw
+    data): the cost draft, put in use by `bootstrap cost` with no value
+    given, leaves the price, the GPUs per pod and the rest empty. Headroom's
+    own settings are drafted, so its dry run, part of every day's list,
+    runs; it once stopped on `int(None)`."""
+    from ascender.bootstrap import cost
+    from ascender.rules import costdraft
+    from detectors.headroom import headroom
+    from detectors.headroom.config import TOOL_SETTINGS, CostModel, empty_settings
+    rows = {"servers": [({"namespace": "birch-serving"}, 2)],
+            "epp_pools_fallback": [({"namespace": "birch-serving", "name": "birch-pool",
+                                     "job": "birch-serving/birch-epp", "pod": "birch-epp-a-1"},
+                                    2)]}
+    f8.write_cluster_replies(ws / "snapshots" / NEW[-1], NEW[-1],
+                             {**f8.default_cluster_rows(), **rows})
+    doc = costdraft.draft(ws, "birch")
+    assert not any(x.startswith("windows") for x in doc["owner"])
+    p = cost.plan(ws, "birch")
+    assert p["required_empty"] == [] and "fleet.gpus_per_pod" in p["empty"]
+    res = cost.write(ws, "birch", digest=p["code"], who="Robin", quote=f"yes {p['code']}",
+                     environ={})
+    assert res["state"] == "written"
+    cm = CostModel.load(facts.cost_model_path(ws, "birch"))
+    assert empty_settings(cm.data) == []
+    assert {k: cm.setting(k) for k in TOOL_SETTINGS} == TOOL_SETTINGS
+    assert cm.const("fleet.gpus_per_pod") is None and cm.const("cost.usd_per_gpu_hour") is None
+    capsys.readouterr()
+    state = tmp_path / "headroom-state"
+    state.mkdir()
+    (state / "headroom_state.db").touch()     # as the recorder's dry runs have it
+    code = headroom.main(["--state", str(state), "run", "--dry-run",
+                          "--cluster", str(ws / "cluster.yaml"), "--pool", "birch"])
+    out = capsys.readouterr()
+    assert code == 0, out.err
+    assert "[  1]" in out.out and "no rows were written" in out.err

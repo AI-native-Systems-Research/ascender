@@ -47,7 +47,7 @@ from ascender import cli, pool_state, skill_links, unattended
 from ascender.bootstrap import status as bstatus
 from ascender.bootstrap.steps import NAMES
 from ascender.collect import kube
-from ascender.recorder import prom, record
+from ascender.recorder import lists, prom, record
 from detectors.core import facts, safety, timing
 
 from test_bootstrap_status import SKILL_NAMES, fake_repo, not_the_real_home, tree
@@ -642,6 +642,13 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
     # Every pool is watched: its detectors run.
     for pid in ("alpha", "beta"):
         assert pool_state.pool_state(ws, pid).watched, pool_state.pool_state(ws, pid).why()
+    # Issue #10: every detector's dry run, as the day's list runs them, on the
+    # cost models `bootstrap cost` wrote (beta's with only the drafted values,
+    # its price and the rest left empty).
+    dry = lists.run_dry_runs(lists.DEFAULT_DETECTORS, lists.moment_for(days[1]), ws)
+    assert dry["failed"] == {}, dry["failed"]
+    for tool in lists.TOOLS:
+        assert [r["pool"] for r in dry[tool]["runs"]] == ["alpha", "beta"], tool
     # The pools, fit, baselines, goals and cost steps are offline: nothing
     # more was sent.
     assert o.sent() == sent

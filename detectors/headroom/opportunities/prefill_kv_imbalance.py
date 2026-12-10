@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 
 from detectors.headroom.context import RunContext
+from detectors.headroom.guards import NO_GPUS_PER_POD
 from detectors.headroom.opportunities.base import (
     ArithmeticStep, Assumption, DarkEntry, GuardResult, Opportunity,
 )
@@ -382,15 +383,20 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     tokens_per_pod = ctx.query(
         "Q7_tokens_per_pod", _tokens_per_pod(lookback)).labelled("pod")
 
-    # Step 7. Idle capacity. NOT reclaimable.
-    gpu_seconds = effective_pods_to_gpu_seconds(wasted, ctx.const)
-    gpu_hours = gpu_seconds_to_gpu_hours(gpu_seconds)
+    # Step 7. Idle capacity. NOT reclaimable. Only with GPUs per pod: the
+    # cost model may leave it empty (a CPU-only pool has no DCGM to measure
+    # it from), and then the entry stays in effective pods.
+    known_gpus = gpus_per_pod is not None
+    gpu_seconds = (effective_pods_to_gpu_seconds(wasted, ctx.const)
+                   if known_gpus else None)
+    gpu_hours = (gpu_seconds_to_gpu_hours(gpu_seconds)
+                 if gpu_seconds is not None else None)
 
     # Step 9. The actionable framing: whole pods you could actually remove.
     pods_needed = math.ceil(n_pods * ratio)
     pods_removable = n_pods - pods_needed
-    actionable_gpu_seconds = effective_pods_to_gpu_seconds(
-        float(pods_removable), ctx.const)
+    actionable_gpu_seconds = (effective_pods_to_gpu_seconds(
+        float(pods_removable), ctx.const) if known_gpus else None)
 
     arithmetic = [
         ArithmeticStep(
@@ -408,23 +414,24 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             f"{n_pods} - {effective_used:.6f}",
             wasted, "effective_pods",
         ),
-        ArithmeticStep(
+    ]
+    if known_gpus:
+        arithmetic.append(ArithmeticStep(
             "gpu_seconds = effective_pods_wasted * gpus_per_pod * 86400",
             f"{wasted:.6f} * {gpus_per_pod} * 86400",
             gpu_seconds, "gpu_seconds/day",
-        ),
-    ]
+        ))
 
     tokens_tier = "modeled"
     price_tier = ctx.const_tier("cost.usd_per_gpu_hour")
-    tier_map = {
-        "effective_pods": tokens_tier,
-        "gpu_seconds/day": tokens_tier,
-    }
-    secondary: dict[str, float] = {"gpu_seconds/day": gpu_seconds}
+    tier_map = {"effective_pods": tokens_tier}
+    secondary: dict[str, float] = {}
     actionable: dict[str, float] = {}
+    if known_gpus:
+        tier_map["gpu_seconds/day"] = tokens_tier
+        secondary["gpu_seconds/day"] = gpu_seconds
 
-    if ctx.wants_dollars:
+    if ctx.wants_dollars and known_gpus:
         idle_usd = gpu_seconds_to_usd_per_day(gpu_seconds, ctx.const)
         actionable_usd = gpu_seconds_to_usd_per_day(
             actionable_gpu_seconds, ctx.const)
@@ -459,6 +466,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         tier_map = {u: worst_tier(t, ctx.tier_cap) for u, t in tier_map.items()}
 
     caveats = list(CAVEATS)
+    if not known_gpus:
+        caveats.append(NO_GPUS_PER_POD)
     if tokens_per_pod:
         tvals = list(tokens_per_pod.values())
         if min(tvals) > 0:
@@ -499,7 +508,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
                        f"Supported: max {pod_max:.4f}, far from saturation",
                        "modeled"),
             Assumption("prefill_pods_homogeneous", "yes", "boolean",
-                       f"Verified: {gpus_per_pod} GPU/pod, uniform",
+                       (f"Verified: {gpus_per_pod} GPU/pod, uniform" if known_gpus
+                        else "GPUs per pod not given in the cost model"),
                        "measured"),
             Assumption("prefill_pod_count", n_pods, "pods",
                        "Verified cluster fact", "measured"),

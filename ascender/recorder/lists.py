@@ -507,7 +507,11 @@ def unfitted_pools(cluster_path: Path, pool_ids: Iterable[str]) -> dict[str, str
     are not all there (Phase 1 step 8): its rule fitting, its baselines or
     its cost model. Its dry runs would stop with that config error, so the
     list leaves the pool out and says why; the other pools are listed as
-    usual. Nothing is borrowed from another pool."""
+    usual. Nothing is borrowed from another pool.
+
+    A cost model that leaves one of headroom's settings empty
+    (detectors/headroom/config.py TOOL_SETTINGS) is left out the same way:
+    headroom's dry run would stop on it. The day is still recorded."""
     from detectors.core import facts as core_facts
     ws = Path(cluster_path).parent
     out: dict[str, str] = {}
@@ -515,10 +519,30 @@ def unfitted_pools(cluster_path: Path, pool_ids: Iterable[str]) -> dict[str, str
         try:
             core_facts.load_fitting(ws, pid)
             core_facts.load_baselines(ws, pid)
-            core_facts.cost_model_path(ws, pid)
+            path = core_facts.cost_model_path(ws, pid)
         except core_facts.FactsError as exc:
             out[pid] = str(exc)
+            continue
+        empty = _empty_settings(path)
+        if empty:
+            out[pid] = empty
     return out
+
+
+def _empty_settings(path: Path) -> Optional[str]:
+    """Why headroom cannot run on the cost model at `path` because it leaves
+    one of headroom's settings empty, or None. A file that does not load is
+    not judged here: headroom's dry run says why, as before."""
+    from detectors.headroom.config import empty_settings, empty_settings_text
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    empty = empty_settings(doc)
+    if not empty:
+        return None
+    return (f"{path} leaves {len(empty)} headroom setting(s) empty: "
+            f"{empty_settings_text(empty)}; give each in that file")
 
 
 def broken_facts(workspace: Path, pool_ids: Iterable[str]) -> dict[str, str]:
@@ -1062,7 +1086,7 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
                   "absent_window_hours", "default_mode"):
             if k in windows:
                 v[f"{prefix}windows.{k}"] = str(windows[k])
-        lookback = f"{int(windows.get('lookback_hours', 24))}h"
+        lookback = f"{int(windows.get('lookback_hours') or 24)}h"
         for k, val in _scope_values("headroom", cluster, lookback, [pid]).items():
             v[prefix + k[len("headroom."):]] = val
 

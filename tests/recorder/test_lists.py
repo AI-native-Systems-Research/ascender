@@ -728,6 +728,43 @@ def test_with_no_pool_left_to_list_the_list_is_empty_and_says_why(tmp_path):
     assert all("no rule fitting" in why for why in built.unlisted.values())
 
 
+def _empty_lookback(ws: Path, pid: str) -> None:
+    """Leave the pool's windows.lookback_hours empty, as older cost drafts did."""
+    import yaml
+    path = ws / "cost-models" / f"{pid}.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["windows"]["lookback_hours"] = None
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_a_cost_model_with_an_empty_headroom_setting_leaves_its_pool_out(tmp_path):
+    """Issue #10: headroom cannot run on it, so the pool is left out and says
+    why (naming the setting); the other pools are listed as usual."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "cluster.yaml").write_text(WITH_UNFITTED, encoding="utf-8")
+    helpers.write_test_facts(ws)
+    _empty_lookback(ws, "flash")
+    built = lists._build(DAY, REAL, ws)
+    assert {q.pool for q in built.questions} - {CLUSTER} == {"maple"}
+    assert set(built.unlisted) == {"flash"}
+    assert "windows.lookback_hours (headroom's standard: 24)" in built.unlisted["flash"]
+    v = lists.variables(DAY, REAL, ws)
+    assert "windows.lookback_hours" in v["unlisted.flash"]
+
+
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_the_only_pool_with_an_empty_headroom_setting_does_not_stop_the_day(tmp_path):
+    """The day is still recorded: the list is empty and the pool says why,
+    where `record so-far` and the snapshot once stopped on `int(None)`."""
+    ws = _with_unfitted(tmp_path / "ws")
+    _empty_lookback(ws, "maple")
+    built = lists._build(DAY, REAL, ws)
+    assert built.questions == [] and set(built.unlisted) == {"maple", "flash"}
+    assert "windows.lookback_hours" in built.unlisted["maple"]
+
+
 @pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
 def test_a_fitted_yaml_with_no_entry_for_any_pool_yet_is_still_onboarding(tmp_path):
     ws = _with_unfitted(tmp_path / "ws")

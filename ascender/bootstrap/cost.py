@@ -18,6 +18,12 @@ path in the draft, such as `cost.usd_per_gpu_hour`. A value left empty
 stays empty: while the price is empty, the pool's headroom shows tokens
 only, never a dollar figure built on a missing price.
 
+The one exception is headroom's own settings (the observation windows and
+`pinned_config.stale_after_days`, detectors/headroom/config.py
+TOOL_SETTINGS). They are the tool's, not facts only the owner knows, and
+headroom cannot run without them: the draft gives the standard values,
+and a file that would leave one empty (an older draft) is not written.
+
 The first form changes nothing: it shows the file that would be written,
 the values still empty, and a short code, the first 12 characters of a
 sha256 over the pool, the file's place and its text. The second form, with
@@ -44,6 +50,7 @@ import yaml
 from ascender import ledger, unattended
 from ascender.bootstrap import files as bfiles
 from detectors.core import facts, scope
+from detectors.headroom import config as hconfig
 
 WRITTEN = "bootstrap-cost-written"
 CODE_LEN = 12
@@ -130,6 +137,10 @@ def _set(doc: dict, item: str) -> str:
         raise CostError(f"--set {key}: the draft has no {key}; the values still empty are "
                         "listed in the preview")
     val = _parse(key, raw)
+    if key in hconfig.TOOL_SETTINGS and (isinstance(val, bool) or not isinstance(val, int)
+                                         or val <= 0):
+        raise CostError(f"--set {key}={raw}: a headroom setting is a whole number above 0 "
+                        f"(the standard is {hconfig.TOOL_SETTINGS[key]})")
     here = node[last]
     if isinstance(here, dict):
         if "OWNER" in here and "value" in here:
@@ -181,6 +192,7 @@ def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
     if len(set(given)) != len(given):
         raise CostError("--set names the same value twice; give each value once")
     empty = empty_values(doc)
+    required = hconfig.empty_settings(doc)
     body = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
     text = (f"# Cost model for pool {pool_id}, from {src}.\n"
             "# Put in use by `ascender bootstrap cost` on the owner's yes. "
@@ -190,7 +202,8 @@ def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
     sha = _sha(json.dumps({"pool": pool_id, "file": rel, "text": _sha(text.encode("utf-8"))},
                           sort_keys=True).encode("utf-8"))
     return {"state": "todo", "cluster_id": cluster_id, "file": rel, "draft": str(src),
-            "text": text, "set": given, "empty": empty, "doc": doc,
+            "text": text, "set": given, "empty": empty, "required_empty": required,
+            "doc": doc,
             "sha256": sha, "code": sha[:CODE_LEN]}
 
 
@@ -209,6 +222,8 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: str, who:
     p = plan(ws, pool_id, sets)
     if p["state"] == "there":
         return {"state": "already", "plan": p}
+    if p["required_empty"]:
+        raise CostError(required_text(p["required_empty"]) + "; nothing was written")
     want = str(digest or "").strip().lower()
     if len(want) < CODE_LEN or not p["sha256"].startswith(want):
         raise CostError(f"the short code of what would be written is {p['code']}, the answer "
@@ -242,6 +257,16 @@ def _price_note(doc: Mapping[str, Any]) -> list[str]:
                 "headroom shows no dollar figure. To show them, also "
                 "--set output.default_mode=tokens_and_dollars."]
     return []
+
+
+def required_text(keys: Sequence[str]) -> str:
+    """Why a file that leaves headroom's settings empty is not written, and
+    how to give them."""
+    sets = " ".join(f"--set {k}={hconfig.TOOL_SETTINGS[k]}" for k in keys)
+    return (f"the file would leave {len(keys)} headroom setting(s) empty: "
+            f"{hconfig.empty_settings_text(list(keys))}. Headroom cannot run without "
+            f"them, so each must be given (the standard ones: {sets}), or run "
+            "`ascender rules cost-draft` again, which drafts them")
 
 
 def run(args: Any) -> int:
@@ -279,11 +304,14 @@ def run(args: Any) -> int:
               f"are there. This puts the draft {p['draft']} in use as {p['file']}.")
         if p["set"]:
             print(f"filled in from your answers: {', '.join(p['set'])}")
-        if p["empty"]:
-            print(f"{len(p['empty'])} value(s) still empty: {', '.join(p['empty'])}. Each "
+        optional = [k for k in p["empty"] if k not in p["required_empty"]]
+        if p["required_empty"]:
+            print(f"must be given before it can be written: {required_text(p['required_empty'])}")
+        if optional:
+            print(f"{len(optional)} value(s) still empty: {', '.join(optional)}. Each "
                   "is yours to give (--set KEY=VALUE), or to leave empty. While the price is "
                   "empty, headroom shows tokens only.")
-        else:
+        elif not p["required_empty"]:
             print("every value is filled in")
         for line in _price_note(p["doc"]):
             print(line)

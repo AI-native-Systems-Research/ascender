@@ -251,6 +251,15 @@ models have it) and that is not the pool's namespace is warned about
 `status`, `show` and `prune` read the window length from the pool's cost
 model too, unless `--window-hours` is given.
 
+Headroom's own settings, `windows.window_hours`, `windows.lookback_hours`,
+`windows.guard_window_days`, `windows.absent_window_hours` and
+`pinned_config.stale_after_days` (`TOOL_SETTINGS` in config.py, with their
+standard values), may not be left empty: a cost model that leaves one
+empty is refused, naming each one, and none is filled in. The cost draft
+gives the standard values. An empty `fleet.gpus_per_pod` (a CPU-only
+pool, or no DCGM) is allowed: HL-002 then stays in effective pods and
+shows no GPU-second or dollar figure.
+
 ## Who should read AGENT.md
 
 Anyone driving the CLI, human or automated. It covers what to run, how to

@@ -27,7 +27,7 @@ DRAFT = {
               "provenance": "made up", "tier": "measured"},
     "cost": {"usd_per_gpu_hour": None, "weakest_link": True, "tier": "speculative",
              "OWNER": "this pool's GPU-hour price"},
-    "pinned_config": {"stale_after_days": None, "values": {
+    "pinned_config": {"stale_after_days": 90, "values": {
         "engine_ttl": {"value": None, "OWNER": "give the value and the date"}}},
     "output": {"default_mode": "tokens_only", "why": "no price yet"},
 }
@@ -67,7 +67,6 @@ def _files(ws):
 
 def test_empty_values_are_named_by_their_path():
     assert cost.empty_values(DRAFT) == ["fleet.gpus_per_pod", "cost.usd_per_gpu_hour",
-                                        "pinned_config.stale_after_days",
                                         "pinned_config.values.engine_ttl"]
 
 
@@ -80,7 +79,8 @@ def test_the_preview_shows_the_file_and_writes_nothing(ws, capsys):
     p = cost.plan(ws, "maple", ["cost.usd_per_gpu_hour=2.5"])
     assert f"short code: {p['code']}" in out
     assert "--- cost-models/maple.yaml" in out
-    assert "3 value(s) still empty: fleet.gpus_per_pod" in out
+    assert "2 value(s) still empty: fleet.gpus_per_pod" in out
+    assert "must be given" not in out
     assert "filled in from your answers: cost.usd_per_gpu_hour" in out
     assert "--set output.default_mode=tokens_and_dollars" in out    # price given, mode not
     # The yes command it prints runs as shown: the workspace and the values are in it.
@@ -98,12 +98,12 @@ def test_the_yes_writes_the_draft_with_the_owners_values(ws):
     assert doc["cost"]["usd_per_gpu_hour"] == 2.5
     assert doc["pinned_config"]["values"]["engine_ttl"]["value"] == "30m"
     assert doc["fleet"]["gpus_per_pod"] == 8 and doc["fleet"]["servers"] == 4
-    assert cost.empty_values(doc) == ["pinned_config.stale_after_days"]
+    assert cost.empty_values(doc) == []
     ev = [json.loads(line) for line in ledger.workspace_events(ws).read_text().splitlines()]
     assert [e["kind"] for e in ev] == [cost.WRITTEN]
     assert ev[0]["who"] == WHO and ev[0]["pool_id"] == "maple"
     assert ev[0]["detail"]["set"] == [s.split("=")[0] for s in sets]
-    assert ev[0]["detail"]["still_empty"] == ["pinned_config.stale_after_days"]
+    assert ev[0]["detail"]["still_empty"] == []
     assert cost.WRITTEN in report.EVENT_KINDS
     # Run again: the file is there, and it is never replaced.
     kept = facts.cost_model_path(ws, "maple").read_bytes()
@@ -118,6 +118,44 @@ def test_values_left_empty_stay_empty(ws):
     doc = yaml.safe_load(facts.cost_model_path(ws, "oak").read_text())
     assert doc["cost"]["usd_per_gpu_hour"] is None
     assert doc["output"]["default_mode"] == "tokens_only"
+
+
+def _old_draft(ws, pid="maple"):
+    """A draft from before headroom's settings were drafted: they are empty."""
+    old = json.loads(json.dumps(DRAFT))
+    old["pinned_config"]["stale_after_days"] = None
+    old["windows"] = {"window_hours": 24, "lookback_hours": None}
+    _draft(ws, pid, DAY, old)
+
+
+def test_headroom_settings_left_empty_are_not_written(ws, capsys):
+    """Issue #10: headroom cannot run on a cost model that leaves its own
+    settings empty, so one is never written that way."""
+    _old_draft(ws)
+    p = cost.plan(ws, "maple")
+    assert p["required_empty"] == ["windows.lookback_hours", "pinned_config.stale_after_days"]
+    assert cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"]) == 0
+    out = capsys.readouterr().out
+    assert "must be given before it can be written" in out
+    assert "--set windows.lookback_hours=24 --set pinned_config.stale_after_days=90" in out
+    # The optional values are counted apart from the required ones.
+    assert "3 value(s) still empty: fleet.gpus_per_pod" in out
+    before = _files(ws)
+    with pytest.raises(cost.CostError, match="headroom setting.*nothing was written"):
+        _yes(ws, "maple")
+    assert _files(ws) == before
+    sets = ["windows.lookback_hours=24", "pinned_config.stale_after_days=90"]
+    assert _yes(ws, "maple", sets)["state"] == "written"
+    doc = yaml.safe_load(facts.cost_model_path(ws, "maple").read_text())
+    assert doc["windows"]["lookback_hours"] == 24
+    assert doc["pinned_config"]["stale_after_days"] == 90
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "1.5", "true", "a day"])
+def test_a_headroom_setting_is_a_whole_number(ws, raw):
+    _old_draft(ws)
+    with pytest.raises(cost.CostError, match="whole number above 0"):
+        cost.plan(ws, "maple", [f"windows.lookback_hours={raw}"])
 
 
 @pytest.mark.parametrize("kw,word", [

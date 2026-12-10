@@ -51,7 +51,9 @@ from detectors.core import safety as core_safety
 from detectors.core import timing as core_timing
 from detectors.headroom import promql
 from detectors.headroom import state_names
-from detectors.headroom.config import CostModel, Manifest
+from detectors.headroom.config import (
+    CostModel, Manifest, empty_settings, empty_settings_text,
+)
 from detectors.headroom.errors import (
     ConfigError, LedgerError, PreflightError, PrometheusUnreachable,
     QueryError, ReplayMismatch, ScopeUnavailable, StateError, StatusError,
@@ -145,7 +147,14 @@ def load_pool_cost_model(cluster: "core_scope.Cluster", pool_id: str) -> "CostMo
         path = core_facts.cost_model_path(core_facts.workspace_of(cluster), pool_id)
     except core_facts.FactsError as exc:
         raise ConfigError(str(exc)) from exc
-    return CostModel.load(path)
+    cost = CostModel.load(path)
+    empty = empty_settings(cost.data)
+    if empty:
+        raise ConfigError(
+            f"{path} leaves {len(empty)} headroom setting(s) empty: "
+            f"{empty_settings_text(empty)}. They are the tool's settings, not facts "
+            "to look up, and none is filled in here: give each in that file.")
+    return cost
 
 
 def pool_cost_model() -> "CostModel":
@@ -1103,9 +1112,9 @@ def _dry_run_collect(args: argparse.Namespace, cost: "CostModel",
     window_hours = int(args.window_hours or cost.window_hours)
     widx = window_index(query_end, window_hours)
     wid = make_window_id(widx, window_hours)
-    lookback_hours = int(cost.const("windows.lookback_hours"))
-    guard_days = int(cost.const("windows.guard_window_days"))
-    absent_hours = int(cost.const("windows.absent_window_hours"))
+    lookback_hours = cost.setting("windows.lookback_hours")
+    guard_days = cost.setting("windows.guard_window_days")
+    absent_hours = cost.setting("windows.absent_window_hours")
 
     raw: list[dict] = []
     query_fn = _make_query_fn(_iso(query_end), raw)
@@ -1289,9 +1298,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     window_hours = int(args.window_hours or cost.window_hours)
     widx = window_index(query_end, window_hours)
     wid = make_window_id(widx, window_hours)
-    lookback_hours = int(cost.const("windows.lookback_hours"))
-    guard_days = int(cost.const("windows.guard_window_days"))
-    absent_hours = int(cost.const("windows.absent_window_hours"))
+    lookback_hours = cost.setting("windows.lookback_hours")
+    guard_days = cost.setting("windows.guard_window_days")
+    absent_hours = cost.setting("windows.absent_window_hours")
 
     raw: list[dict] = []
     at_iso = _iso(query_end)
@@ -1363,17 +1372,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         gpu_series = gpu_pods = "not recorded"
     except QueryError:
         gpu_series = gpu_pods = None
+    configured_gpus = cost.const("fleet.gpus_per_pod")
     if gpu_series == "not recorded":
         gpus_warning = {
             "code": "gpus_per_pod_unmeasured", "level": "warn",
             "text": ("Could not measure GPUs per pod from DCGM: reply not "
-                     "recorded in the snapshot. Dollar figures use the "
-                     f"configured fleet.gpus_per_pod="
-                     f"{cost.const('fleet.gpus_per_pod'):g}, unchecked this run."),
+                     "recorded in the snapshot. "
+                     + guards_mod.configured_gpus_text(configured_gpus)),
         }
     else:
         gpus_warning = guards_mod.check_gpus_per_pod(
-            gpu_series, gpu_pods, cost.const("fleet.gpus_per_pod"))
+            gpu_series, gpu_pods, configured_gpus)
 
     rec = RunRecord(
         window_index=widx, window_hours=window_hours, window_id=wid,
@@ -1728,8 +1737,8 @@ def _select_pool(args: argparse.Namespace):
             "declares more than one pool).")
     cluster = promql.load_cluster(path)
     pool_id = promql.pick_pool(cluster, getattr(args, "pool", None), path)
-    lookback = (f"{int(load_pool_cost_model(cluster, pool_id).const('windows.lookback_hours'))}"
-                "h")
+    cost = load_pool_cost_model(cluster, pool_id)
+    lookback = f"{cost.setting('windows.lookback_hours')}h"
     return cluster, promql.pool_scope_for(cluster, pool_id, lookback)
 
 
