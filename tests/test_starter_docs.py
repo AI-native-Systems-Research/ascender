@@ -478,26 +478,47 @@ def test_each_page_speaks_of_findings(name):
 # --------------------------------------------------------------------------- #
 
 def _docs() -> list[tuple[str, str]]:
-    out = [(_md(m), m.read_text(encoding="utf-8")) for m in MARKDOWN]
+    """Each doc a person reads: the README, every markdown file in docs/ and
+    every file of the starter pages, as (path, text)."""
+    out = [(_md(m), m.read_text(encoding="utf-8"))
+           for m in (README, *sorted((ROOT / "docs").glob("*.md")))]
     out += [(f"docs/starter/{p.name}", p.read_text(encoding="utf-8"))
             for p in sorted(STARTER.iterdir()) if p.is_file()]
     return out
 
 
+def _readable(rel: str, text: str) -> str:
+    """The text as a person reads it: a page without its tags and with its
+    entities decoded, so `<b>Sam</b>&nbsp;White` reads "Sam White"."""
+    if rel.endswith(".html"):
+        return html.unescape(re.sub(r"<[^>]+>", " ", text))
+    return text
+
+
 def _names(text: str, name: str) -> bool:
     """True when the text holds the whole name: its words in order, with
-    only non-word characters between them. One part on its own does not
-    count, since many surnames are also common words (White, Page...)."""
+    only non-word characters between them. Part of a name does not count,
+    since many surnames are also common words (White, Page...)."""
     parts = re.findall(r"\w+", name.lower())
     if not parts:
         return False
-    return re.search(r"\b" + r"\W+".join(map(re.escape, parts)) + r"\b",
-                     text.lower()) is not None
+    return re.search(r"\b" + r"\W+".join(parts) + r"\b", text.lower()) is not None
+
+
+#: What the docs put where a person goes in `--who` and `--by`.
+PLACEHOLDERS = {"NAME", "you", "agent", "<owner>", "Your Name"}
+_PERSON_ARG = re.compile(r"""--(?:who|by)[ =]("[^"]*"|'[^']*'|<[^>\s]+>|[^\s`"'<>)*,.;:]+)""")
+
+
+def _person_args(text: str) -> set[str]:
+    """Each value the text gives `--who` or `--by`, without its quotes."""
+    return {v.strip("\"'") for v in _PERSON_ARG.findall(text)}
 
 
 def test_the_docs_name_no_real_person():
-    """Examples say `--who you` or NAME. The git author of this checkout is
-    a real person, so their full name is not in the docs."""
+    """Examples say `--who you` or NAME. The git user name on this machine
+    is a real person's, so that whole name is not in the docs. A one-word
+    name is not looked for: on its own it could be any common word."""
     try:
         done = subprocess.run(["git", "-C", str(ROOT), "config", "user.name"],
                               capture_output=True, text=True, check=False, timeout=30)
@@ -506,17 +527,40 @@ def test_the_docs_name_no_real_person():
     name = done.stdout.strip()
     if done.returncode != 0 or not re.search(r"\w", name):
         pytest.skip("no git user name on this machine")
+    if name in PLACEHOLDERS:
+        pytest.skip(f"the git user name is the placeholder {name!r}")
+    if len(re.findall(r"\w+", name)) < 2:
+        pytest.skip("the git user name is one word, which could be any common word")
     for rel, text in _docs():
-        assert not _names(text, name), rel
+        assert not (_names(text, name) or _names(_readable(rel, text), name)), rel
+
+
+def test_the_docs_put_a_placeholder_where_a_person_goes():
+    """Whoever runs the suite: each `--who` and `--by` in the docs is a
+    placeholder, never a person's name."""
+    for rel, text in _docs():
+        assert _person_args(_readable(rel, text)) <= PLACEHOLDERS, rel
 
 
 def test_a_real_name_is_caught_and_a_common_word_is_not():
     assert _names("Ask Sam White first.", "Sam White")
     assert _names("--who sam\nwhite", "Sam White")
     assert _names("by SAM-WHITE", "Sam White")
+    assert _names(_readable("x.html", "<b>Sam</b>&nbsp;White"), "Sam White")
     assert not _names("color: white; --who sam", "Sam White")
     assert not _names("Samwhite", "Sam White")
+    assert not _names("Busam Whiteley", "Sam White")
     assert not _names("white", "")
+    assert _names("color: white", "White")          # why a one-word name is skipped
+
+
+def test_a_name_where_a_person_goes_is_caught():
+    assert _person_args("`ascender case reject ID --who Sam`") == {"Sam"}
+    assert _person_args('--who "Sam White" --by=robin') == {"Sam White", "robin"}
+    assert _person_args(_readable("x.html", "<code>--who &lt;owner&gt;</code>")) == {"<owner>"}
+    assert _person_args("--who NAME, then --by agent; `--who`.") <= PLACEHOLDERS
+    # A page that only names the flag, in a table: the next cell is no value.
+    assert _person_args(_readable("x.html", "<td><code>--who</code></td><td>no</td>")) == set()
 
 
 # --------------------------------------------------------------------------- #

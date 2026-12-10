@@ -36,7 +36,8 @@ CODEX = Path(".codex") / "rules" / "ascender.rules"
 def ws(tmp_path, monkeypatch):
     for name in unattended.NAMES:
         monkeypatch.delenv(name, raising=False)
-    # Status must never fall back to this checkout's own .venv.
+    # Each status call here passes a made-up repo. One that leaves it out
+    # reads a folder with no .venv, not this checkout, so it fails anywhere.
     monkeypatch.setattr(status, "REPO", tmp_path / "no-repo")
     w = tmp_path / "ws"
     w.mkdir()
@@ -69,11 +70,10 @@ def _guard_row(ws, host=None):
     # A made-up clone with a made-up .venv, and a made-up home with that
     # clone's skills linked: the skills check reads only $HOME's skills
     # folders.
-    repo = ws.parent / "repo"
+    repo = fake_repo(ws.parent)                 # only adds files: safe again
     home = ws.parent / "home"
     if not home.exists():
         home.mkdir()
-        repo = fake_repo(ws.parent)
         link_skills(repo, home)
     doc = status.status(ws, environ={"PATH": os.environ.get("PATH", ""),
                                      "HOME": str(home)}, host=host, repo=repo)
