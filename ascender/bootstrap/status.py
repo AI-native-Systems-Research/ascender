@@ -791,21 +791,31 @@ def check_snapshot(ctx: Context) -> Check:
                    if d.is_dir() and DAY.match(d.name) and _is_day(d.name)) \
         if root.is_dir() else []
     found = [d for d in found if d <= yesterday]
+    try:
+        start: Optional[date] = daily.recording_start(ws)
+    except (Exception, SystemExit) as exc:      # recording.yaml: the files step says why
+        if isinstance(exc, unattended.OldFlagName):
+            raise
+        start = None
+    # A day folder from before the recording start (an import from before
+    # the setup, say) is not one the snapshot records: it is not counted.
+    early = [d for d in found if start is not None and d < start]
+    found = [d for d in found if start is None or d >= start]
+    notes = []
+    if early:
+        notes.append(f"{len(early)} day folder(s) before the recording start "
+                     f"{start.isoformat()} ({early[0].isoformat()} to "
+                     f"{early[-1].isoformat()}) are not counted")
     broken: list[str] = []
     done = [d for d in found if _complete(ws, d, broken)]
     cant = f" (could not read {'; '.join(broken[:2])})" if broken else ""
     if not done:
         if found:
             return Check(False, f"{len(found)} day(s) started, none complete yet; run it "
-                                "again" + cant)
-        return Check(False, "no stored day yet")
+                                "again" + cant, notes=notes)
+        return Check(False, "no stored day yet", notes=notes)
     ctx.complete_day = done[-1].isoformat()
-    try:
-        start = min(daily.recording_start(ws), found[0])
-    except (Exception, SystemExit) as exc:      # recording.yaml: the files step says why
-        if isinstance(exc, unattended.OldFlagName):
-            raise
-        start = found[0]
+    start = start or found[0]
     have = set(done)
     left = [d for d in _days(start, found[-1]) if d not in have]
     if left:
@@ -814,8 +824,8 @@ def check_snapshot(ctx: Context) -> Check:
         return Check(False, f"{len(done)} day(s) complete, but {len(left)} day(s) up to "
                             f"{found[-1].isoformat()} are not ({shown}): the snapshot "
                             "stopped part way, or a day could not be recorded. Run the "
-                            "snapshot preview again: it asks only for what is missing" + cant)
-    notes = []
+                            "snapshot preview again: it asks only for what is missing" + cant,
+                     notes=notes)
     newer = _days(found[-1] + timedelta(days=1), yesterday)
     if newer:
         notes.append(f"{len(newer)} newer finished day(s) are not recorded yet (through "
