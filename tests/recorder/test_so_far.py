@@ -5,6 +5,7 @@ Every workspace is a scratch folder."""
 from __future__ import annotations
 
 import gzip
+import os
 from pathlib import Path
 import json
 from datetime import datetime, timezone
@@ -288,3 +289,79 @@ def test_a_folder_where_a_file_link_belongs_still_stops(ws):
     (so_far.scratch(ws) / "cluster.yaml").mkdir(parents=True)
     with pytest.raises(so_far.SoFarError, match="not a link; move it away"):
         so_far.prepare(ws)
+
+
+def test_a_workspace_folder_that_leads_anywhere_into_scratch_stops_and_keeps_it(ws):
+    """Not only into its own scratch folder: clearing the old capture would
+    delete what is behind a link into snapshots/."""
+    old = _old_capture(ws)
+    inside = _put(old.parent, Path("myrules") / "fitted.yaml", "only copy\n")
+    (ws / "rules").rmdir()
+    (ws / "rules").symlink_to(inside.parent)
+    with pytest.raises(so_far.SoFarError, match="leads into the scratch workspace"):
+        so_far.prepare(ws)
+    assert inside.read_text() == "only copy\n" and old.is_file()
+
+
+def test_a_file_where_a_scratch_folder_of_its_own_belongs_stops(ws):
+    so_far.scratch(ws).mkdir(parents=True)
+    (so_far.scratch(ws) / "snapshots").write_text("x")
+    keep = _put(so_far.scratch(ws), Path("tool-state") / "state.json", "{}")
+    with pytest.raises(so_far.SoFarError, match="snapshots is not a folder"):
+        so_far.prepare(ws)
+    assert keep.is_file()
+
+
+def test_a_move_back_that_fails_part_way_says_what_was_moved_and_keeps_the_capture(
+        ws, monkeypatch):
+    old = _old_capture(ws)
+    first = _stray(ws, rel=Path("drafts") / "a.yaml")
+    second = _stray(ws, rel=Path("drafts") / "b.yaml")
+    real_move, calls = so_far.shutil.move, []
+
+    def move(p, to):
+        calls.append(p)
+        if len(calls) == 2:
+            raise PermissionError(13, "Permission denied", str(to))
+        return real_move(p, to)
+
+    monkeypatch.setattr(so_far.shutil, "move", move)
+    with pytest.raises(so_far.SoFarError, match="moved so far: .*a.yaml.*last capture is kept"):
+        so_far.prepare(ws)
+    assert not first.exists() and (ws / "rules" / "drafts" / "a.yaml").is_file()
+    assert second.is_file() and old.is_file()
+    monkeypatch.setattr(so_far.shutil, "move", real_move)
+    so_far.prepare(ws)                                      # capturing again goes on
+    assert (ws / "rules" / "drafts" / "b.yaml").is_file()
+
+
+def test_a_move_back_to_another_disk_copies_then_removes(ws, monkeypatch):
+    import errno
+
+    def no_rename(*a, **kw):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    _stray(ws)
+    monkeypatch.setattr(so_far.os, "rename", no_rename)
+    sw = so_far.prepare(ws)
+    assert (ws / "rules" / DRAFT).read_text() == "fit\n" and (sw / "rules").is_symlink()
+
+
+def test_an_empty_stray_folder_is_removed_and_said_so(ws):
+    (so_far.scratch(ws) / "cost-models" / "drafts").mkdir(parents=True)
+    said = []
+    sw = so_far.prepare(ws, out=said.append)
+    assert (sw / "cost-models").is_symlink()
+    assert said == [f"  removed the empty folder {sw / 'cost-models'} an older version left"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_a_stray_file_that_cannot_be_read_stops_in_words(ws):
+    stray = _stray(ws)
+    _put(ws, Path("rules") / DRAFT, "fit\n")
+    stray.chmod(0)
+    try:
+        with pytest.raises(so_far.SoFarError, match="cannot be read"):
+            so_far.prepare(ws)
+    finally:
+        stray.chmod(0o644)

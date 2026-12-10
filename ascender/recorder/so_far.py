@@ -176,9 +176,16 @@ def _plan_back(dst: Path, src: Path) -> tuple[list[tuple[Path, Path]], list[Path
     moves: list[tuple[Path, Path]] = []
     same: list[Path] = []
     clash: list[str] = []
-    for p in sorted(dst.rglob("*")):
-        if p.is_dir() and not p.is_symlink():
-            continue
+
+    def unreadable(exc: OSError) -> None:
+        clash.append(f"{exc.filename} cannot be read ({exc.strerror})")
+
+    found: list[Path] = []
+    for root, dirs, names in os.walk(dst, onerror=unreadable):
+        # os.walk lists a link to a folder with the folders, and never enters it.
+        found += [Path(root, n) for n in dirs if os.path.islink(os.path.join(root, n))]
+        found += [Path(root, n) for n in names]
+    for p in sorted(found):
         if p.is_symlink() or not p.is_file():
             clash.append(f"{p} is not a plain file")
             continue
@@ -186,13 +193,21 @@ def _plan_back(dst: Path, src: Path) -> tuple[list[tuple[Path, Path]], list[Path
         way = _in_the_way(src, to)
         if way is not None:
             clash.append(f"{p} (the workspace has {way}, which is not a folder)")
-        elif not (to.is_symlink() or to.exists()):
+            continue
+        if not (to.is_symlink() or to.exists()):
             moves.append((p, to))
-        elif (to.is_file() and not to.is_symlink() and not os.path.samefile(p, to)
-              and to.read_bytes() == p.read_bytes()):
-            same.append(p)
-        else:
-            clash.append(f"{p} (the workspace has {to} already)")
+            continue
+        try:
+            if to.is_symlink() or not to.is_file():
+                clash.append(f"{p} (the workspace has {to} already)")
+            elif os.path.samefile(p, to):
+                clash.append(f"{p} is the same file as {to} (a hard link)")
+            elif to.read_bytes() == p.read_bytes():
+                same.append(p)
+            else:
+                clash.append(f"{p} (the workspace has {to} already, with other bytes)")
+        except OSError as exc:
+            clash.append(f"{p} or {to} cannot be read ({exc.strerror})")
     return moves, same, clash
 
 
@@ -205,6 +220,9 @@ def _check(sw: Path, ws: Path) -> list[_Back]:
     for name in OWN:
         if (sw / name).is_symlink():
             problems.append(f"{sw / name} is a link; a capture never clears a linked folder")
+        elif (sw / name).exists() and not (sw / name).is_dir():
+            problems.append(f"{sw / name} is not a folder; move it away first")
+    scratch_ws = sw.resolve()
     for name in LINKS:
         src, dst = ws / name, sw / name
         if name in FOLDERS:
@@ -213,6 +231,14 @@ def _check(sw: Path, ws: Path) -> list[_Back]:
                 continue
             if src.exists() and not src.is_dir():
                 problems.append(f"{src} is not a folder")
+                continue
+            # A workspace folder must not lead into the scratch workspace (or
+            # hold it): clearing or moving scratch would then change it too.
+            s = src.resolve() if src.exists() else None
+            if s is not None and (s == scratch_ws or scratch_ws in s.parents
+                                  or s in scratch_ws.parents):
+                problems.append(f"{src} leads into the scratch workspace {sw}; make it a "
+                                "folder of its own")
                 continue
         if dst.is_symlink() or not dst.exists():
             continue
@@ -223,11 +249,6 @@ def _check(sw: Path, ws: Path) -> list[_Back]:
         if name not in FOLDERS:
             problems.append(f"{dst} is a folder, not a link; move it away first")
             continue
-        if src.exists():
-            s, d = src.resolve(), dst.resolve()
-            if s == d or d in s.parents or s in d.parents:
-                problems.append(f"{src} leads into {dst}; make {src} a folder of its own")
-                continue
         moves, same, clash = _plan_back(dst, src)
         if clash:
             problems.append(f"{dst} is a folder, not a link (an older version wrote drafts "
@@ -244,14 +265,15 @@ def _check(sw: Path, ws: Path) -> list[_Back]:
 def _move_back(backs: list[_Back], out: Callable[[str], None]) -> None:
     """Move the stray scratch folders back into the workspace, as `_check`
     planned, then remove the emptied folders. Never overwrites. A failure part
-    way (the disk, a permission) says what was moved; capturing again goes on
-    from there, as what was moved is no longer in scratch."""
+    way (the disk, a permission) says what was moved and keeps the last
+    capture; capturing again goes on from there, as what was moved is no
+    longer in scratch. A move to another disk is a copy, then a removal."""
     done: list[Path] = []
     try:
         for dst, src, moves, same in backs:
             for p, to in moves:
                 to.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(p, to)
+                shutil.move(p, to)          # `to` is not there (_check)
                 done.append(to)
             for p in same:
                 p.unlink()
@@ -259,13 +281,18 @@ def _move_back(backs: list[_Back], out: Callable[[str], None]) -> None:
                             key=lambda d: len(d.parts), reverse=True):
                 d.rmdir()
             dst.rmdir()
+            if not (moves or same):
+                out(f"  removed the empty folder {dst} an older version left")
+                continue
             out(f"  moved {len(moves)} file(s) an older version left in {dst} back into {src}"
                 + (f" ({len(same)} identical cop{'y' if len(same) == 1 else 'ies'} dropped)"
                    if same else ""))
     except OSError as exc:
-        raise SoFarError(f"moving the older drafts back into the workspace stopped ({exc}); "
-                         f"moved so far: {', '.join(map(str, done)) or 'nothing'}. The rest "
-                         "is still under so-far/ws/; fix that, then capture again") from exc
+        raise SoFarError(f"moving the older drafts back into the workspace stopped "
+                         f"({exc.strerror}: {exc.filename}); moved so far: "
+                         f"{', '.join(map(str, done)) or 'nothing'}. The last capture is "
+                         "kept and the rest is still under so-far/ws/; fix that, then capture "
+                         "again") from exc
 
 
 def _link(sw: Path, ws: Path) -> None:

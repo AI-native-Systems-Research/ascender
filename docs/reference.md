@@ -512,14 +512,14 @@ your config files (`cluster.yaml` and the rest), `rules/`, `baselines/`
 and `cost-models/`, and keeps its own `snapshots/` and detector state. The
 days of record, the verdicts and replay never read it. On a fresh workspace
 the capture first makes the empty `rules/`, `baselines/` and `cost-models/`,
-so the links are always there. Drafts from a capture are written straight to the workspace's own
-folders. If an older version left a real `rules/`, `baselines/` or
-`cost-models/` folder in `so-far/ws/`, the next capture moves its files
-into the workspace's own and says so. If anything is in the way (a file the
-workspace already has with other content, or a file where a folder
-belongs), the capture stops before it changes anything and names what to
-move. Only the newest capture is kept. A fit from it
-is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on:
+so the links are always there. Drafts from a capture are written straight
+to the workspace's own folders. If an older version left a real `rules/`,
+`baselines/` or `cost-models/` folder in `so-far/ws/`, the next capture
+moves its files into the workspace's own and says so. If anything is in the
+way (a file the workspace already has with other content, a file where a
+folder belongs, or a workspace folder that leads into `so-far/ws/`), the
+capture stops before it changes anything and names what to move. Only the
+newest capture is kept. A fit from it is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on:
 <day>-so-far`). Counts it gives (requests per second, `unit: count` rule
 values) are scaled by the hours it holds.
 
