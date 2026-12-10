@@ -77,7 +77,11 @@ not the sweep's, and is not flagged: a `rule-fit-changed` or
 `rule-change-rejected` event of this run from a human source (chat, the
 inbox, the page), its change draft's files (rules/drafts/change-<name>/),
 its `rule-change-drafted` event, its new rule-change inbox item, the
-item marked handled, and an `inbox-answered` event for it. rules/fitted.yaml
+item marked handled, and an `inbox-answered` event for it. A change draft
+of this run may also supersede an older draft of the same pool and rule
+that could no longer be approved: its `rule-change-superseded` event and
+the row that closes the older card (`ascender rules change`, no answer,
+the result naming the new draft) are not the sweep's either. rules/fitted.yaml
 may then change only along the chain of these writes and the standing
 rule's approvals, in the order the events were written: each one's sha256
 before is the one the last left. A change recorded late (`record`) writes
@@ -121,7 +125,7 @@ DEFAULT_DAYS = 7
 SKIP = (".git", "runs", "tool-state", "worktrees", ".claude")
 BIG = 4 * 1024 * 1024
 ALLOWED_EVENTS = ("fact-drafted", "rule-drafted", "rule-change-drafted", "rule-noted",
-                  "rule-note-closed")
+                  "rule-note-closed", "rule-change-superseded")
 ALLOWED_ITEMS = ("fact-approval", "rule-approval", "rule-change")
 
 
@@ -462,7 +466,8 @@ def finish(ws: Path, run: str, *, by: str) -> dict[str, Any]:
         if rel in owner_items and rel not in old:
             continue
         if rel == handled_rel and _handled_ok(ws, before, set(owner_items.values()),
-                                              _closed_under_rule(ws, ruled, old)):
+                                              _closed_under_rule(ws, ruled, old),
+                                              _superseded_items(evs)):
             continue
         if _FACT.match(rel) and _is_draft_fact(ws, rel) and \
                 (rel not in old or old_was_draft(before, rel)):
@@ -643,12 +648,15 @@ def _closed_under_rule(ws: Path, ruled: list[Mapping[str, Any]],
 
 
 def _handled_ok(ws: Path, before: Mapping[str, Any], allowed: set[str],
-                closed: Mapping[str, str]) -> bool:
+                closed: Mapping[str, str], superseded: Mapping[str, str]) -> bool:
     """inbox/handled.json changed only by new rows: for the owner's items in
-    `allowed`, or for an item in `closed` marked handled by `ascender rules
-    propose` with no answer and the result naming its approval event. No
+    `allowed`, for an item in `closed` marked handled by `ascender rules
+    propose` with no answer and the result naming its approval event, or for
+    an item in `superseded` marked handled by `ascender rules change` with
+    no answer and the result naming the draft that replaced it. No
     row there before changed or went. A run prepared before handled.json was
     saved in before.json cannot tell: no."""
+    from ascender.rules import change as change_mod
     from ascender.rules import drafts
     if "handled" not in before:
         return False
@@ -662,8 +670,24 @@ def _handled_ok(ws: Path, before: Mapping[str, Any], allowed: set[str],
         if k in closed and row.get("by") == drafts.CLOSED_BY and \
                 row.get("result") == closed[k] and row.get("answer_digest") is None:
             continue
+        if k in superseded and row.get("by") == change_mod.CLOSED_BY and \
+                row.get("result") == superseded[k] and row.get("answer_digest") is None:
+            continue
         return False
     return True
+
+
+def _superseded_items(evs: list[dict[str, Any]]) -> dict[str, str]:
+    """{item ID: the result its handled row must name} for the rule-change
+    items a change draft or approval of this run closed as replaced by a
+    newer draft (ascender.rules.change._supersede_older)."""
+    from ascender.rules import change as change_mod
+    out: dict[str, str] = {}
+    for e in evs:
+        det = e.get("detail") or {}
+        if e.get("kind") == change_mod.SUPERSEDED and det.get("item"):
+            out[str(det["item"])] = f"replaced by change-{det.get('superseded_by')}"
+    return out
 
 
 def _fit_chain(ruled: list[Mapping[str, Any]], was: Optional[str],

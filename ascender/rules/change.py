@@ -60,6 +60,17 @@ rules/fitted.yaml is written (atomic) and a `rule-fit-changed` event, with
 the file's sha256 before and after. Reject writes `rule-change-rejected` and
 changes no file. The next daily run uses the new fit with no other step.
 
+**Superseded.** Drafting or approving a change for a pool and rule replaces
+every older card for that pool and rule that could no longer be approved
+(its replay gone or belonging to another sha256, a day stored after it was
+tried, or rules/fitted.yaml's entry changed since the draft): the old draft
+is marked `superseded` (a `rule-change-superseded` event naming the new
+draft) and its card closed with `replaced by change-<name>`, so no card
+waits on an approve that would always be refused. A card whose draft is
+still current stays: two drafts may ask alternatives (a higher and a lower
+level), and either may be approved. `ascender rules change list` shows a
+superseded draft as such.
+
 **Record** is for a change the owner already made by hand: `to` is the
 entry in rules/fitted.yaml now, `from` the entry in a backup made before the
 edit. One `rule-fit-changed` event with `recorded_late: true`, the day of
@@ -88,6 +99,9 @@ ITEM_KIND = "rule-change"
 DRAFTED = "rule-change-drafted"
 CHANGED = "rule-fit-changed"
 REJECTED = "rule-change-rejected"
+SUPERSEDED = "rule-change-superseded"
+#: What closes an item in inbox/handled.json (the command, not a person).
+CLOSED_BY = "ascender rules change"
 REPLAY_ROOT = Path("runs", "rule-change")
 HAND_PICKED = "hand_picked"
 LEVELS_NOTE = ("The new levels are hand-picked, not targets. Choosing optimal levels is a "
@@ -349,6 +363,101 @@ def _decided(ws: Path, name: str) -> Optional[dict[str, Any]]:
     return None
 
 
+def _superseded_by(ws: Path, name: str, sha256: str) -> Optional[str]:
+    """The name of the draft that superseded this one at this sha256, or
+    None."""
+    for e in reversed(_events(ws)):
+        det = e.get("detail") or {}
+        if e.get("kind") == SUPERSEDED and det.get("name") == name and \
+                det.get("sha256") == sha256:
+            return str(det.get("superseded_by"))
+    return None
+
+
+def _out_of_date(ws: Path, dr: Mapping[str, Any]) -> Optional[str]:
+    """Why `ascender rules change approve` would refuse this draft as out of
+    date (None when it would not): its replay is missing or belongs to
+    another sha256, it is not tried on every stored day, a day was stored
+    after it was tried, or rules/fitted.yaml's entry changed since the
+    draft."""
+    rp_path = dr["folder"] / "replay" / f"{dr['pool']}.json"
+    try:
+        r = json.loads(rp_path.read_text(encoding="utf-8")) if rp_path.is_file() else None
+    except (OSError, ValueError):
+        r = None
+    if r is None or r.get("sha256") != dr["sha256"]:
+        return "it was not tried on the stored days"
+    if not r.get("complete"):
+        return "it is not tried on every stored day"
+    if list(r.get("days") or []) != _stored(ws):
+        return "a day was stored after it was tried"
+    try:
+        cur = yaml.safe_load(facts.fitted_path(ws).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return "rules/fitted.yaml cannot be read"
+    if _entry(cur, dr["pool"], dr["rule"]) != _plain(dr["from"]):
+        return "rules/fitted.yaml's entry changed since the draft"
+    return None
+
+
+def _supersede_older(ws: Path, dr: Mapping[str, Any], *, cluster_id: str,
+                     by: str) -> list[str]:
+    """A draft made or approved for one pool and rule (dr) replaces every
+    older card for that pool and rule that could no longer be approved: the
+    draft it names is marked superseded (an event naming this one) and the
+    card closed with `replaced by change-<name>`. A card whose draft is
+    still current stays open: two drafts may ask alternatives. Returns the
+    names of the superseded drafts. Safe to run twice."""
+    ws = Path(ws)
+    out = []
+    for it in inbox.items(ws):
+        if it.get("kind") != ITEM_KIND or it.get("pool_id") != dr["pool"]:
+            continue
+        if inbox.status(ws, it) == "handled":
+            continue
+        refs = list(it.get("refs") or [])
+        if len(refs) != 1 or not Path(refs[0]).name.startswith(PREFIX):
+            continue
+        text = Path(it["path"]).read_text(encoding="utf-8")
+        m = re.search(r"^Draft sha256: `([0-9a-f]{64})`$", text, re.MULTILINE)
+        asked = re.search(r"asks to change the rule `([^`]+)` for pool `([^`]+)`", text)
+        if not m or not asked or asked.group(2) != dr["pool"] \
+                or asked.group(1) != dr["rule"]:
+            continue
+        name, digest = Path(refs[0]).name[len(PREFIX):], m.group(1)
+        if name == dr["name"] and digest == dr["sha256"]:
+            continue                                  # this draft's own card
+        why: Optional[str] = None
+        if name != dr["name"]:
+            # Another folder: current (an alternative, not replaced) only
+            # when it still reads as this very draft and approve would take
+            # it as it is now.
+            try:
+                old = load(ws, name)
+            except (ChangeError, ValueError):
+                old = None
+            if old is not None and old["sha256"] == digest:
+                why = _out_of_date(ws, old)
+                if why is None:
+                    continue                 # still current: an alternative
+        if why is None:
+            # A card under this draft's own name at another sha256, a folder
+            # re-drafted under another name, or one that cannot be read: the
+            # draft the card names is gone.
+            why = "the draft it names is gone, or its folder cannot be read"
+        ledger.append(ledger.workspace_events(ws), [ledger.make(
+            SUPERSEDED, who=by, source="agent", cluster_id=cluster_id, pool_id=dr["pool"],
+            key=["superseded", name, digest, dr["name"]],
+            detail={"name": name, "sha256": digest, "pool": dr["pool"], "rule": dr["rule"],
+                    "draft": refs[0], "item": str(it["item_id"]), "why": why,
+                    "superseded_by": dr["name"],
+                    "superseded_by_sha256": dr["sha256"]})])
+        inbox.mark_handled(ws, str(it["item_id"]), by=CLOSED_BY,
+                           result=f"replaced by change-{dr['name']}", answer_digest=None)
+        out.append(name)
+    return out
+
+
 def draft(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[str] = None,
           levels: Sequence[str] = (), name: Optional[str] = None, local: bool = False,
           say: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
@@ -425,9 +534,10 @@ def draft(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[s
                 "complete": result["complete"],
                 "replay": _rel(ws, d / "replay" / f"{pool}.json")})])
     item = _ask(ws, dr, result, cluster_id=cluster.cluster_id, by=by)
+    superseded = _supersede_older(ws, dr, cluster_id=cluster.cluster_id, by=by)
     return {"name": name, "folder": _rel(ws, d), "sha256": digest, "pool": pool,
             "rule": rule, "from": old, "to": to, "result": result, "item": item,
-            "words": result_words(dr, result)}
+            "superseded": superseded, "words": result_words(dr, result)}
 
 
 # --------------------------------------------------------------------------- #
@@ -674,7 +784,8 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
         raise ChangeError(f"change-{name} is not tried on every stored day: "
                           + "; ".join(r.get("gaps") or ["not complete"]))
     if list(r.get("days") or []) != _stored(ws):
-        raise ChangeError(f"change-{name}: a day was stored after it was tried; draft again")
+        raise ChangeError(f"change-{name}: a day was stored after it was tried; draft again "
+                          "(a new draft for the same pool and rule closes this item's card)")
     fpath = facts.fitted_path(ws)
     data = fpath.read_bytes()
     text = data.decode("utf-8")
@@ -695,6 +806,7 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
                                  recorded_late=False))
     ledger.append(ledger.workspace_events(ws), [ev])
     _close_item(ws, ref, now, item, f"approved ({ev['event_id']})")
+    _supersede_older(ws, dr, cluster_id=cid, by=who)
     return {"state": "approved", "name": name, "event": ev["event_id"]}
 
 
@@ -705,7 +817,7 @@ def _close_item(ws: Path, ref: str, digest: str, item: Optional[str], result: st
         return
     iid = drafts._existing_item(ws, ITEM_KIND, ref, digest)
     if iid and inbox.status(ws, {"item_id": iid}) == "open":
-        inbox.mark_handled(ws, iid, by="ascender rules change", result=result,
+        inbox.mark_handled(ws, iid, by=CLOSED_BY, result=result,
                            answer_digest=None)
 
 
@@ -746,6 +858,10 @@ def status(ws: Path) -> list[dict[str, Any]]:
             state = ("approved" if last["kind"] == CHANGED else "rejected") + \
                 ("" if last["detail"].get("sha256") == dr["sha256"]
                  else " (the draft changed after)")
+        else:
+            newer = _superseded_by(ws, name, dr["sha256"])
+            if newer is not None:
+                state = f"superseded (by change-{newer})"
         out.append({"name": name, "folder": _rel(ws, d), "sha256": dr["sha256"],
                     "pool": dr["pool"], "rule": dr["rule"],
                     "from": fit_words(dr["from"]), "to": fit_words(dr["to"]),

@@ -340,10 +340,83 @@ def test_an_answer_to_an_older_draft_approves_nothing(ws):
     res = _off(ws)
     newer = _off(ws, why="a better reason")
     assert newer["sha256"] != res["sha256"] and newer["item"] != res["item"]
+    # The newer draft (same name, another sha256) replaced the older card:
+    # the draft it names is gone, so nothing can act on its answer.
+    assert inbox.status(ws, {"item_id": res["item"]}) == "handled"
+    assert inbox.handled(ws)[res["item"]]["result"] == f"replaced by change-{newer['name']}"
     _answer(ws, res["item"], "approve")
     out = apply_mod.apply(ws, tools=None, out=lambda s: None)
-    assert out["left"] and "changed since it was asked" in json.dumps(out["left"])
+    assert out == {"done": [], "left": []}
     assert facts.fitted_path(ws).read_text() == FITTED
+
+
+# --------------------------------------------------------------------------- #
+# A re-draft supersedes the older draft (issue #15)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_redraft_supersedes_the_out_of_date_draft_and_closes_its_card(ws):
+    """A draft a new stored day made out of date is refused with 'draft
+    again'; drafting it again supersedes the old draft, closes its card, and
+    approving the new draft leaves no open rule-change card for the pool."""
+    first = _off(ws)
+    p8.write_day(ws, D4, {"vllm:num_preemptions_total": {POOL: "live"}})
+    # The refusal says drafting again closes the card.
+    with pytest.raises(change.ChangeError, match="a day was stored after it was tried; draft "
+                                                    "again.*closes this item's card"):
+        change.decide(ws, first["name"], "approve", digest=first["sha256"], who="Avery",
+                      source="chat", environ=ENV)
+    # Drafted again under a new name: the same change, tried on the new day
+    # set, so the same sha256.
+    second = _off(ws, name="again")
+    assert second["name"] != first["name"] and second["item"] != first["item"]
+    assert second["sha256"] == first["sha256"]
+    # The old draft is superseded and its card closed with what replaced it.
+    assert inbox.status(ws, {"item_id": first["item"]}) == "handled"
+    assert inbox.handled(ws)[first["item"]]["result"] == f"replaced by change-again"
+    states = {r["name"]: r["state"] for r in change.status(ws)}
+    assert states[first["name"]] == "superseded (by change-again)"
+    assert states["again"] == "draft"
+    [ev] = _events(ws, "rule-change-superseded")
+    assert (ev["detail"]["name"], ev["detail"]["sha256"],
+            ev["detail"]["superseded_by"]) == (first["name"], first["sha256"], "again")
+    assert ev["detail"]["item"] == first["item"]
+    assert ev["detail"]["why"] == "a day was stored after it was tried"
+    # Safe twice: the same card, one supersede event.
+    assert _off(ws, name="again")["item"] == second["item"]
+    assert len(_events(ws, "rule-change-superseded")) == 1
+    # The new draft is approved, and no rule-change card waits on the owner.
+    assert change.decide(ws, "again", "approve", digest=second["sha256"], who="Avery",
+                         source="chat", environ=ENV)["state"] == "approved"
+    waiting = [i for i in inbox.walk(ws) if i["kind"] == "rule-change"
+               and i["pool_id"] == POOL and i["state"] != "handled"]
+    assert waiting == []
+    states = {r["name"]: r["state"] for r in change.status(ws)}
+    assert states[first["name"]] == "superseded (by change-again)"
+    assert states["again"] == "approved"
+
+
+def test_a_fresh_alternative_draft_keeps_its_card_until_one_is_approved(ws):
+    first = _off(ws, name="one")
+    second = _off(ws, name="two", why="a different reason")
+    assert second["sha256"] != first["sha256"]
+    # Both drafts are current: two drafts may ask alternatives, and both
+    # cards wait on the owner.
+    assert _events(ws, "rule-change-superseded") == []
+    assert inbox.status(ws, {"item_id": first["item"]}) == "open"
+    assert inbox.status(ws, {"item_id": second["item"]}) == "open"
+    # Approving one makes the other unapprovable (rules/fitted.yaml's entry
+    # changed since its draft), so it is superseded and its card closed.
+    assert change.decide(ws, "one", "approve", digest=first["sha256"], who="Avery",
+                         source="chat", environ=ENV)["state"] == "approved"
+    assert inbox.status(ws, {"item_id": second["item"]}) == "handled"
+    assert inbox.handled(ws)[second["item"]]["result"] == "replaced by change-one"
+    assert {r["name"]: r["state"] for r in change.status(ws)}["two"] == \
+        "superseded (by change-one)"
+    # The superseded draft is still refused by the out-of-date check.
+    with pytest.raises(change.ChangeError, match="changed since the draft"):
+        change.decide(ws, "two", "approve", digest=second["sha256"], who="Avery",
+                      source="chat", environ=ENV)
 
 
 # --------------------------------------------------------------------------- #
@@ -450,6 +523,23 @@ def test_sweep_finish_accepts_a_change_draft_and_refuses_its_approval(ws):
         (ws / res["folder"] / "change.json").read_text()), why="by hand")))
     doc2 = sweep.finish(ws, run2, by="sweep-agent")
     assert doc2["ok"] and any("not drafted with" in p for p in doc2["problems"])
+
+
+def test_sweep_finish_accepts_a_redraft_that_supersedes_the_older_card(ws):
+    """A change draft of the sweep that replaces an older card the owner
+    never answered (here: the same name drafted again, so the card names a
+    draft that is gone) is the sweep's to draft: the supersede event and the
+    row that closes the old card are not flagged (issue #15)."""
+    first = _off(ws, by="sweep-agent")              # before the sweep, unanswered
+    run = sweep.prepare(ws, POOL, by="sweep-agent", workers=1)["run"]
+    second = _off(ws, by="sweep-agent", why="a better reason")
+    assert second["name"] == first["name"] and second["sha256"] != first["sha256"]
+    assert second["superseded"] == [first["name"]]
+    doc = sweep.finish(ws, run, by="sweep-agent")
+    assert doc["ok"], doc["not_allowed"]
+    assert doc["change_drafts"] == [first["name"]]
+    assert inbox.status(ws, {"item_id": first["item"]}) == "handled"
+    assert inbox.handled(ws)[first["item"]]["result"] == f"replaced by change-{second['name']}"
 
 
 # --------------------------------------------------------------------------- #
