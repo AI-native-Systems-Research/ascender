@@ -7,8 +7,10 @@ file holds. Claude Code gets `.claude/settings.json`; Codex gets
 owner, who says when they are set up. `bootstrap status` then checks it.
 
 Made-up workspaces in temp folders. Nothing is sent and nothing is started.
-Status reads a made-up home (never the real one), where this clone's skills
-are linked, so the skills step is done and the guard is next.
+Status reads a made-up clone with a made-up .venv (never this checkout, so
+the result does not depend on how it was set up) and a made-up home (never
+the real one), where that clone's skills are linked, so the install and
+skills steps are done and the guard is next.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import yaml
 import phase8_fakes as f8
 from ascender import cli, ledger, report, unattended
 from ascender.bootstrap import guard, status
-from test_bootstrap_status import link_skills
+from test_bootstrap_status import fake_repo, link_skills
 
 WHO = "Robin"
 SETTINGS = Path(".claude") / "settings.json"
@@ -34,6 +36,9 @@ CODEX = Path(".codex") / "rules" / "ascender.rules"
 def ws(tmp_path, monkeypatch):
     for name in unattended.NAMES:
         monkeypatch.delenv(name, raising=False)
+    # Each status call here passes a made-up repo. One that leaves it out
+    # reads a folder with no .venv, not this checkout, so it fails anywhere.
+    monkeypatch.setattr(status, "REPO", tmp_path / "no-repo")
     w = tmp_path / "ws"
     w.mkdir()
     return w
@@ -62,14 +67,16 @@ def _events(ws, kind):
 
 
 def _guard_row(ws, host=None):
-    # A made-up home with this clone's skills linked: the skills check
-    # reads only $HOME's skills folders.
+    # A made-up clone with a made-up .venv, and a made-up home with that
+    # clone's skills linked: the skills check reads only $HOME's skills
+    # folders.
+    repo = fake_repo(ws.parent)                 # only adds files: safe again
     home = ws.parent / "home"
     if not home.exists():
         home.mkdir()
-        link_skills(status.REPO, home)
+        link_skills(repo, home)
     doc = status.status(ws, environ={"PATH": os.environ.get("PATH", ""),
-                                     "HOME": str(home)}, host=host)
+                                     "HOME": str(home)}, host=host, repo=repo)
     return next(r for r in doc["steps"] if r["step"] == "guard")
 
 
