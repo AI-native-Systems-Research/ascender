@@ -24,6 +24,7 @@ from ascender.cases import apply as apply_mod
 from ascender.recorder import lists
 from ascender.rules import change, drafts, replay, sweep
 from detectors.core import facts
+from detectors.rule_pack import run_rules
 
 POOL = "maple"
 RULE = "made-up-kv-balance"
@@ -574,6 +575,56 @@ def test_a_level_change_replays_only_that_rule_and_reports_both_ways(aws):
     with pytest.raises(change.ChangeError, match="changed since the draft"):
         change.decide(aws, "low", "approve", digest=low["sha256"], who="Avery",
                       source="chat", environ=ENV)
+
+
+PACK = Path(run_rules.__file__).resolve().parent / "rules"
+#: A rule whose fit is a drift band only: no alert level to describe.
+ADRIFT = "cached-by-source-tier-mix"
+
+
+def _lints_to(aws, rule, entry):
+    """The rule pack's lint on rules/fitted.yaml with one pool's entry
+    replaced by a draft's `to`: what the next daily run would read were it
+    approved."""
+    doc = yaml.safe_load(facts.fitted_path(aws).read_text(encoding="utf-8"))
+    doc["pools"][APOOL]["rules"][rule] = entry
+    return run_rules._lint_pass(
+        PACK, fitting=facts.fitting_from_dict(doc, APOOL, "the new fit"),
+        baselines=facts.load_baselines(aws, APOOL))
+
+
+def _broken_note():
+    return "Levels hand-picked by Avery, not targets (decision Q13)."
+
+
+def test_a_level_change_that_leaves_no_alert_level_writes_no_threshold_source(aws):
+    # issue #12: taking away a rule's last alert level left
+    # `threshold_source: hand_picked` with no alert level to describe; the
+    # pack's lint refuses such an entry and runs none of the pool's rules
+    res = change.draft(aws, pool=APOOL, rule=AR, why="preemptions only reports here",
+                       by="Avery", levels=["warn_above=none", "crit_above=none",
+                                           "expect_zero=none"], name="report-only")
+    assert res["to"]["levels"] == {}
+    assert "threshold_source" not in res["to"] and "threshold_note" not in res["to"]
+    out = _lints_to(aws, AR, res["to"])
+    assert out["ok"], out["errors"]
+    # The entry the change wrote before the fix (a source with no alert
+    # level) is what the lint refuses: the issue, as it was.
+    broken = dict(res["to"], threshold_source="hand_picked", threshold_note=_broken_note())
+    assert not _lints_to(aws, AR, broken)["ok"]
+
+
+def test_a_drift_band_change_on_a_drift_only_rule_writes_no_threshold_source(aws):
+    # issue #12, the other way in: a drift band is not an alert level, so
+    # changing it on a rule with no alert level must not add a source either
+    res = change.draft(aws, pool=APOOL, rule=ADRIFT, why="the band was too tight",
+                       by="Avery", levels=["baseline_drift_warn_pct=40"], name="drift-band")
+    assert res["to"]["levels"] == {"baseline_drift_warn_pct": 40}
+    assert "threshold_source" not in res["to"] and "threshold_note" not in res["to"]
+    out = _lints_to(aws, ADRIFT, res["to"])
+    assert out["ok"], out["errors"]
+    broken = dict(res["to"], threshold_source="hand_picked", threshold_note=_broken_note())
+    assert not _lints_to(aws, ADRIFT, broken)["ok"]
 
 
 # --------------------------------------------------------------------------- #
