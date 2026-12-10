@@ -179,40 +179,109 @@ def test_a_capture_on_a_fresh_workspace_makes_and_links_the_folders(ws):
 DRAFT = Path("drafts") / "onboard-p-2026-12-09-so-far" / "fitted.yaml"
 
 
-def _stray(ws, text="fit\n"):
-    """A scratch rules/ that is a real folder, as an older version left it."""
-    p = so_far.scratch(ws) / "rules" / DRAFT
-    p.parent.mkdir(parents=True)
+def _stray(ws, text="fit\n", folder="rules", rel=DRAFT):
+    """A scratch folder that is a real folder, as an older version left it."""
+    p = so_far.scratch(ws) / folder / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
     return p
 
 
-def test_a_stray_scratch_folder_is_moved_back_into_the_workspace(ws):
-    _stray(ws)
-    sw = so_far.prepare(ws)
-    assert (ws / "rules" / DRAFT).read_text() == "fit\n"
-    assert (sw / "rules").is_symlink() and (sw / "rules" / DRAFT).is_file()
+def _put(ws, rel, text):
+    p = ws / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    return p
+
+
+def _old_capture(ws):
+    """The previous capture, which a stopped capture must keep."""
+    p = so_far.scratch(ws) / "snapshots" / "2026-12-08" / so_far.INFO
+    p.parent.mkdir(parents=True)
+    p.write_text('{"day": "2026-12-08"}')
+    return p
+
+
+@pytest.mark.parametrize("folder", so_far.FOLDERS)
+def test_a_stray_scratch_folder_is_moved_back_into_the_workspace(ws, folder):
+    said = []
+    _stray(ws, folder=folder)
+    sw = so_far.prepare(ws, out=said.append)
+    assert (ws / folder / DRAFT).read_text() == "fit\n"
+    assert (sw / folder).is_symlink() and (sw / folder / DRAFT).is_file()
+    assert said and f"moved 1 file(s)" in said[0] and folder in said[0]
 
 
 def test_a_stray_copy_the_workspace_has_already_is_dropped(ws):
     _stray(ws)
-    (ws / "rules" / DRAFT).parent.mkdir(parents=True)
-    (ws / "rules" / DRAFT).write_text("fit\n")
-    sw = so_far.prepare(ws)
+    _put(ws, Path("rules") / DRAFT, "fit\n")
+    said = []
+    sw = so_far.prepare(ws, out=said.append)
     assert (sw / "rules").is_symlink() and (ws / "rules" / DRAFT).read_text() == "fit\n"
+    assert "1 identical copy dropped" in said[0]
 
 
 def test_a_stray_file_that_clashes_stops_and_moves_nothing(ws):
     stray = _stray(ws, "scratch\n")
-    other = so_far.scratch(ws) / "rules" / "drafts" / "other.yaml"
-    other.write_text("other\n")
-    (ws / "rules" / DRAFT).parent.mkdir(parents=True)
-    (ws / "rules" / DRAFT).write_text("workspace\n")
-    with pytest.raises(so_far.SoFarError, match="fitted.yaml"):
+    other = _stray(ws, "other\n", rel=Path("drafts") / "other.yaml")
+    _put(ws, Path("rules") / DRAFT, "workspace\n")
+    with pytest.raises(so_far.SoFarError, match="fitted.yaml.*Nothing was moved"):
         so_far.prepare(ws)
     assert stray.read_text() == "scratch\n" and other.read_text() == "other\n"
     assert (ws / "rules" / DRAFT).read_text() == "workspace\n"
     assert not (ws / "rules" / "drafts" / "other.yaml").exists()
+
+
+def test_a_clash_in_one_folder_moves_nothing_from_the_others_and_keeps_the_capture(ws):
+    """All the folders are checked before anything is moved or cleared."""
+    old = _old_capture(ws)
+    first = _stray(ws, "a\n", rel=Path("drafts") / "a.yaml")
+    rel = Path("p") / "drafts" / "rule-pack.yaml"
+    _stray(ws, "scratch\n", folder="baselines", rel=rel)
+    _put(ws, Path("baselines") / rel, "workspace\n")
+    with pytest.raises(so_far.SoFarError, match="rule-pack.yaml"):
+        so_far.prepare(ws)
+    assert first.is_file() and not (ws / "rules" / "drafts" / "a.yaml").exists()
+    assert old.is_file() and so_far.latest(ws) is not None
+
+
+def test_a_file_where_a_workspace_folder_belongs_stops_and_moves_nothing(ws):
+    stray = _stray(ws, rel=Path("drafts") / "a.yaml")
+    late = _stray(ws, rel=Path("drafts") / "x" / "f.yaml")
+    _put(ws, Path("rules") / "drafts", "a file\n")
+    with pytest.raises(so_far.SoFarError, match="which is not a folder"):
+        so_far.prepare(ws)
+    assert stray.is_file() and late.is_file()
+
+
+def test_a_link_inside_a_stray_folder_stops(ws):
+    stray = _stray(ws)
+    (stray.parent / "link.yaml").symlink_to(stray)
+    with pytest.raises(so_far.SoFarError, match="not a plain file"):
+        so_far.prepare(ws)
+    assert stray.is_file() and not (ws / "rules" / DRAFT).exists()
+
+
+def test_a_workspace_folder_that_leads_back_into_scratch_stops_and_keeps_the_only_copy(ws):
+    stray = _stray(ws, "only copy\n")
+    (ws / "rules").rmdir()
+    (ws / "rules").symlink_to(stray.parents[1])
+    with pytest.raises(so_far.SoFarError, match="leads into"):
+        so_far.prepare(ws)
+    assert stray.read_text() == "only copy\n"
+
+
+@pytest.mark.parametrize("make,match", [
+    (lambda p: p.write_text("x"), "is not a folder"),
+    (lambda p: p.symlink_to(p.parent / "gone"), "which is not there"),
+])
+def test_a_workspace_folder_that_is_a_file_or_a_dangling_link_stops_clearly(ws, make, match):
+    old = _old_capture(ws)
+    (ws / "rules").rmdir()
+    make(ws / "rules")
+    with pytest.raises(so_far.SoFarError, match=match):
+        so_far.prepare(ws)
+    assert old.is_file()
 
 
 def test_a_folder_where_a_file_link_belongs_still_stops(ws):

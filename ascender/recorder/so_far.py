@@ -27,11 +27,14 @@ recorded into its own scratch workspace, never into the days of record:
                                    chain; the real state is never read or written)
 
 The drafts fitted from it are written straight to the workspace's own
-rules/drafts/ and baselines/<pool>/drafts/, never through the links. A
-scratch rules/, baselines/ or cost-models/ that is a real folder (an older
-version wrote drafts into it when the workspace had no rules/ yet) is moved
-back into the workspace's own, file by file, before the link is made; a file
-that is there already with other bytes stops it, and nothing is moved.
+rules/drafts/ and baselines/<pool>/drafts/, never through the links (issue
+#1). A scratch rules/, baselines/ or cost-models/ that is a real folder (an
+older version wrote drafts into it when the workspace had no rules/ yet) is
+moved back into the workspace's own, file by file, before the link is made.
+Everything in the way is checked first, for all of them: a file the
+workspace has already with other bytes, a file or link where a folder
+belongs, or a workspace folder that leads back into scratch stops the
+capture, and then nothing is moved and the last capture is kept.
 
 Only the newest capture is kept: a new one clears the scratch snapshots and
 state first. The daily run, the verdicts of record, replay and every check
@@ -148,11 +151,28 @@ def plan(ws: Path, *, now: Optional[datetime] = None) -> dict[str, Any]:
             "cluster_id": cluster.cluster_id, "sha256": sha, "code": sha[:CODE_LEN]}
 
 
-def _move_back(dst: Path, src: Path) -> None:
-    """Move the files of a scratch folder `dst` (a real folder where a link
-    belongs) into the workspace's own `src`, then remove the emptied folders.
-    A file already there with the same bytes is dropped from scratch; one with
-    other bytes stops it, before anything is moved. Never overwrites."""
+#: A stray scratch folder to move back: (scratch folder, workspace folder,
+#: the moves (from, to), the identical copies to drop).
+_Back = tuple[Path, Path, list[tuple[Path, Path]], list[Path]]
+
+
+def _in_the_way(src: Path, to: Path) -> Optional[Path]:
+    """The first path between the workspace folder `src` and the file `to`
+    that is there but is not a plain folder (a file or a link), or None."""
+    q = src
+    for part in to.relative_to(src).parts[:-1]:
+        q = q / part
+        if q.is_symlink() or (q.exists() and not q.is_dir()):
+            return q
+        if not q.exists():
+            return None
+    return None
+
+
+def _plan_back(dst: Path, src: Path) -> tuple[list[tuple[Path, Path]], list[Path], list[str]]:
+    """What moving the scratch folder `dst` (a real folder where the link to
+    `src` belongs) back into the workspace's own `src` would do: the moves,
+    the identical copies to drop, and what is in the way. Changes nothing."""
     moves: list[tuple[Path, Path]] = []
     same: list[Path] = []
     clash: list[str] = []
@@ -163,25 +183,89 @@ def _move_back(dst: Path, src: Path) -> None:
             clash.append(f"{p} is not a plain file")
             continue
         to = src / p.relative_to(dst)
-        if not (to.is_symlink() or to.exists()):
+        way = _in_the_way(src, to)
+        if way is not None:
+            clash.append(f"{p} (the workspace has {way}, which is not a folder)")
+        elif not (to.is_symlink() or to.exists()):
             moves.append((p, to))
-        elif to.is_file() and not to.is_symlink() and to.read_bytes() == p.read_bytes():
+        elif (to.is_file() and not to.is_symlink() and not os.path.samefile(p, to)
+              and to.read_bytes() == p.read_bytes()):
             same.append(p)
         else:
-            clash.append(f"{p} (the workspace has {to})")
-    if clash:
-        raise SoFarError(f"{dst} is a folder, not a link, and these could not be moved into "
-                         f"{src}: {'; '.join(clash)}. Move or remove them by hand, then "
-                         "capture again")
-    for p, to in moves:
-        to.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(p, to)
-    for p in same:
-        p.unlink()
-    for d in sorted((d for d in dst.rglob("*") if d.is_dir()), key=lambda d: len(d.parts),
-                    reverse=True):
-        d.rmdir()
-    dst.rmdir()
+            clash.append(f"{p} (the workspace has {to} already)")
+    return moves, same, clash
+
+
+def _check(sw: Path, ws: Path) -> list[_Back]:
+    """Before a capture changes anything: what is in the way of linking the
+    scratch workspace to the workspace (SoFarError naming all of it), or the
+    stray scratch folders to move back. Changes nothing."""
+    problems: list[str] = []
+    backs: list[_Back] = []
+    for name in OWN:
+        if (sw / name).is_symlink():
+            problems.append(f"{sw / name} is a link; a capture never clears a linked folder")
+    for name in LINKS:
+        src, dst = ws / name, sw / name
+        if name in FOLDERS:
+            if src.is_symlink() and not src.exists():
+                problems.append(f"{src} is a link to {os.readlink(src)}, which is not there")
+                continue
+            if src.exists() and not src.is_dir():
+                problems.append(f"{src} is not a folder")
+                continue
+        if dst.is_symlink() or not dst.exists():
+            continue
+        if not dst.is_dir():
+            if name in FOLDERS:
+                problems.append(f"{dst} is a file, not a link; move it away first")
+            continue
+        if name not in FOLDERS:
+            problems.append(f"{dst} is a folder, not a link; move it away first")
+            continue
+        if src.exists():
+            s, d = src.resolve(), dst.resolve()
+            if s == d or d in s.parents or s in d.parents:
+                problems.append(f"{src} leads into {dst}; make {src} a folder of its own")
+                continue
+        moves, same, clash = _plan_back(dst, src)
+        if clash:
+            problems.append(f"{dst} is a folder, not a link (an older version wrote drafts "
+                            f"into it), and these cannot be moved back into {src}: "
+                            + "; ".join(clash))
+        else:
+            backs.append((dst, src, moves, same))
+    if problems:
+        raise SoFarError("; ".join(problems) + ". Nothing was moved and the last capture is "
+                         "kept; move or remove these by hand, then capture again")
+    return backs
+
+
+def _move_back(backs: list[_Back], out: Callable[[str], None]) -> None:
+    """Move the stray scratch folders back into the workspace, as `_check`
+    planned, then remove the emptied folders. Never overwrites. A failure part
+    way (the disk, a permission) says what was moved; capturing again goes on
+    from there, as what was moved is no longer in scratch."""
+    done: list[Path] = []
+    try:
+        for dst, src, moves, same in backs:
+            for p, to in moves:
+                to.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(p, to)
+                done.append(to)
+            for p in same:
+                p.unlink()
+            for d in sorted((d for d in dst.rglob("*") if d.is_dir()),
+                            key=lambda d: len(d.parts), reverse=True):
+                d.rmdir()
+            dst.rmdir()
+            out(f"  moved {len(moves)} file(s) an older version left in {dst} back into {src}"
+                + (f" ({len(same)} identical cop{'y' if len(same) == 1 else 'ies'} dropped)"
+                   if same else ""))
+    except OSError as exc:
+        raise SoFarError(f"moving the older drafts back into the workspace stopped ({exc}); "
+                         f"moved so far: {', '.join(map(str, done)) or 'nothing'}. The rest "
+                         "is still under so-far/ws/; fix that, then capture again") from exc
 
 
 def _link(sw: Path, ws: Path) -> None:
@@ -191,24 +275,23 @@ def _link(sw: Path, ws: Path) -> None:
         src, dst = ws / name, sw / name
         if dst.is_symlink() or dst.is_file():
             dst.unlink()
-        elif dst.is_dir():
-            if name not in FOLDERS:
-                raise SoFarError(f"{dst} is a folder, not a link; move it away first")
-            _move_back(dst, src)
         if src.exists():
             dst.symlink_to(os.path.relpath(src, sw))
 
 
-def prepare(ws: Path) -> Path:
+def prepare(ws: Path, *, out: Callable[[str], None] = lambda s: None) -> Path:
     """The scratch workspace, emptied of any older capture, linked to the
-    workspace's config. Removes only its own folders, by their own paths."""
+    workspace's config. Everything in the way is checked first, so a stop
+    changes nothing. In scratch it removes only its own folders, by their own
+    paths. In the workspace it only makes a missing rules/, baselines/ or
+    cost-models/, and moves back the drafts an older version left in a
+    scratch one (issue #1; never overwriting)."""
     ws = Path(ws).resolve()
     sw = scratch(ws)
     sw.mkdir(parents=True, exist_ok=True)
+    _move_back(_check(sw, ws), out)
     for name in OWN:
         p = sw / name
-        if p.is_symlink():
-            raise SoFarError(f"{p} is a link; a capture never clears a linked folder")
         if p.is_dir():
             shutil.rmtree(p)
     _link(sw, ws)
@@ -273,7 +356,7 @@ def capture(ws: Path, *, digest: str, who: str, quote: str, client: Any = None,
     if p["code"] not in str(quote or ""):
         raise SoFarError(f"the owner's words do not hold the short code ({p['code']}); a yes "
                          "names it")
-    sw = prepare(ws)
+    sw = prepare(ws, out=out)
     day, moment = p["day"], p["moment"]
     d = date.fromisoformat(day)
     own = client is None

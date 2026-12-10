@@ -508,7 +508,8 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     if not st.watched:          # only a pool still onboarding: a watched pool's draft as before
         data["pool_state"] = st.as_dict()
     # A so-far draft goes straight to the workspace's rules/drafts/, never
-    # through the scratch workspace (whose rules/ link may not be there yet).
+    # through the scratch workspace's rules/ link, so the path printed is the
+    # path written (issue #1).
     folder = draft_folder(real if capture else ws, pool_id, label)
     fpath, dpath, rpath = folder / "fitted.yaml", folder / "onboard.json", folder / "report.md"
     data_text = json.dumps(data, indent=1, sort_keys=True, default=str) + "\n"

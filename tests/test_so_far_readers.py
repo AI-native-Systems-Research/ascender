@@ -59,7 +59,7 @@ def test_a_fit_from_so_far_is_its_own_draft_and_says_so(ws):
     _capture(ws)
     res = onboard.onboard(ws, "maple", so_far=True, workers=1)
     assert res.folder == ws.resolve() / "rules" / "drafts" / f"onboard-maple-{TODAY}-so-far"
-    assert res.fitted.is_file()                  # written through the scratch rules/ link
+    assert res.fitted.is_file()                  # written straight to the workspace
     entry = yaml.safe_load(res.fitted.read_text())["pools"]["maple"]
     assert entry["fitted_on"] == f"{TODAY}-so-far"
     assert "today's data so far (6 hours" in res.report.read_text()
@@ -172,3 +172,21 @@ def test_so_far_drafts_never_go_through_the_scratch_links(fresh):
     assert Path(got["path"]).is_file()
     assert Path(got["path"]).is_relative_to(ws / "rules" / "drafts")
     assert not any((sw / name).exists() for name in so_far.FOLDERS)
+
+
+def test_so_far_baselines_never_go_through_the_scratch_link(ws):
+    sw = _capture(ws, hours=6.0, verdicts=[_v("kv-utilization-cv", 0.5, "ratio")])
+    (sw / "baselines").unlink()
+    doc = baselines.learn(ws, "maple", so_far=True)
+    drafts = ws.resolve() / "baselines" / "maple" / "drafts"
+    for key in ("baselines", "learned"):
+        assert Path(doc["paths"][key]).is_file()
+        assert Path(doc["paths"][key]).parent == drafts
+    assert not (sw / "baselines").exists()
+
+
+def test_a_so_far_fit_run_twice_is_unchanged(fresh):
+    _capture(fresh)
+    first = onboard.onboard(fresh, "maple", so_far=True, workers=1)
+    again = onboard.onboard(fresh, "maple", so_far=True, workers=1)
+    assert first.changed and not again.changed
