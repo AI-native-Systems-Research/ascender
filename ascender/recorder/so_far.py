@@ -194,7 +194,7 @@ def _plan_back(dst: Path, src: Path) -> tuple[list[tuple[Path, Path]], list[Path
         if way is not None:
             clash.append(f"{p} (the workspace has {way}, which is not a folder)")
             continue
-        if not (to.is_symlink() or to.exists()):
+        if not os.path.lexists(to):
             moves.append((p, to))
             continue
         try:
@@ -218,36 +218,36 @@ def _check(sw: Path, ws: Path) -> list[_Back]:
     problems: list[str] = []
     backs: list[_Back] = []
     for name in OWN:
-        if (sw / name).is_symlink():
-            problems.append(f"{sw / name} is a link; a capture never clears a linked folder")
-        elif (sw / name).exists() and not (sw / name).is_dir():
-            problems.append(f"{sw / name} is not a folder; move it away first")
-    scratch_ws = sw.resolve()
+        p = sw / name
+        if p.is_symlink():
+            problems.append(f"{p} is a link; a capture never clears a linked folder")
+        elif p.exists() and not p.is_dir():
+            problems.append(f"{p} is not a folder; move it away first")
     for name in LINKS:
+        dst = sw / name
+        if name not in FOLDERS and dst.is_dir() and not dst.is_symlink():
+            problems.append(f"{dst} is a folder, not a link; move it away first")
+    scratch_ws = sw.resolve()
+    for name in FOLDERS:
         src, dst = ws / name, sw / name
-        if name in FOLDERS:
-            if src.is_symlink() and not src.exists():
-                problems.append(f"{src} is a link to {os.readlink(src)}, which is not there")
-                continue
-            if src.exists() and not src.is_dir():
+        if src.is_symlink() and not src.exists():
+            problems.append(f"{src} is a link to {os.readlink(src)}, which is not there")
+            continue
+        if src.exists():
+            if not src.is_dir():
                 problems.append(f"{src} is not a folder")
                 continue
             # A workspace folder must not lead into the scratch workspace (or
             # hold it): clearing or moving scratch would then change it too.
-            s = src.resolve() if src.exists() else None
-            if s is not None and (s == scratch_ws or scratch_ws in s.parents
-                                  or s in scratch_ws.parents):
+            s = src.resolve()
+            if s.is_relative_to(scratch_ws) or scratch_ws.is_relative_to(s):
                 problems.append(f"{src} leads into the scratch workspace {sw}; make it a "
                                 "folder of its own")
                 continue
         if dst.is_symlink() or not dst.exists():
             continue
         if not dst.is_dir():
-            if name in FOLDERS:
-                problems.append(f"{dst} is a file, not a link; move it away first")
-            continue
-        if name not in FOLDERS:
-            problems.append(f"{dst} is a folder, not a link; move it away first")
+            problems.append(f"{dst} is a file, not a link; move it away first")
             continue
         moves, same, clash = _plan_back(dst, src)
         if clash:
@@ -284,9 +284,12 @@ def _move_back(backs: list[_Back], out: Callable[[str], None]) -> None:
             if not (moves or same):
                 out(f"  removed the empty folder {dst} an older version left")
                 continue
-            out(f"  moved {len(moves)} file(s) an older version left in {dst} back into {src}"
-                + (f" ({len(same)} identical cop{'y' if len(same) == 1 else 'ies'} dropped)"
-                   if same else ""))
+            said = (f"  moved {len(moves)} file(s) an older version left in {dst} back "
+                    f"into {src}")
+            if same:
+                copies = "copy" if len(same) == 1 else "copies"
+                said += f" ({len(same)} identical {copies} dropped)"
+            out(said)
     except OSError as exc:
         raise SoFarError(f"moving the older drafts back into the workspace stopped "
                          f"({exc.strerror}: {exc.filename}); moved so far: "

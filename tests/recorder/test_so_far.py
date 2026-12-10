@@ -4,6 +4,7 @@ even if it's less than a day"). No network: a made-up Prometheus answers.
 Every workspace is a scratch folder."""
 from __future__ import annotations
 
+import errno
 import gzip
 import os
 from pathlib import Path
@@ -182,10 +183,7 @@ DRAFT = Path("drafts") / "onboard-p-2026-12-09-so-far" / "fitted.yaml"
 
 def _stray(ws, text="fit\n", folder="rules", rel=DRAFT):
     """A scratch folder that is a real folder, as an older version left it."""
-    p = so_far.scratch(ws) / folder / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text)
-    return p
+    return _put(so_far.scratch(ws) / folder, rel, text)
 
 
 def _put(ws, rel, text):
@@ -210,7 +208,7 @@ def test_a_stray_scratch_folder_is_moved_back_into_the_workspace(ws, folder):
     sw = so_far.prepare(ws, out=said.append)
     assert (ws / folder / DRAFT).read_text() == "fit\n"
     assert (sw / folder).is_symlink() and (sw / folder / DRAFT).is_file()
-    assert said and f"moved 1 file(s)" in said[0] and folder in said[0]
+    assert said and "moved 1 file(s)" in said[0] and folder in said[0]
 
 
 def test_a_stray_copy_the_workspace_has_already_is_dropped(ws):
@@ -304,9 +302,10 @@ def test_a_workspace_folder_that_leads_anywhere_into_scratch_stops_and_keeps_it(
 
 
 def test_a_file_where_a_scratch_folder_of_its_own_belongs_stops(ws):
-    so_far.scratch(ws).mkdir(parents=True)
-    (so_far.scratch(ws) / "snapshots").write_text("x")
-    keep = _put(so_far.scratch(ws), Path("tool-state") / "state.json", "{}")
+    sw = so_far.scratch(ws)
+    sw.mkdir(parents=True)
+    (sw / "snapshots").write_text("x")
+    keep = _put(sw, Path("tool-state") / "state.json", "{}")
     with pytest.raises(so_far.SoFarError, match="snapshots is not a folder"):
         so_far.prepare(ws)
     assert keep.is_file()
@@ -336,8 +335,6 @@ def test_a_move_back_that_fails_part_way_says_what_was_moved_and_keeps_the_captu
 
 
 def test_a_move_back_to_another_disk_copies_then_removes(ws, monkeypatch):
-    import errno
-
     def no_rename(*a, **kw):
         raise OSError(errno.EXDEV, "Invalid cross-device link")
 
