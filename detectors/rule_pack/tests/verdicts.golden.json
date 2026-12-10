@@ -35,6 +35,12 @@
       "previous_pool_share_of_cluster": null,
       "top_epp": "maple-production-epp-v7",
       "top_share": 1.0,
+      "mode": "one",
+      "primary_epp": "maple-production-epp-v7",
+      "primary_epps": [
+        "maple-production-epp-v7"
+      ],
+      "router_changes": null,
       "shares": {
         "maple-production-epp-v5": 0.0,
         "maple-production-epp-v6": 0.0,
