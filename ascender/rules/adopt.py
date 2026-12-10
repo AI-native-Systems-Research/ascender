@@ -115,9 +115,20 @@ def _person_wrote(cur: Mapping[str, Any], new: Mapping[str, Any]) -> Optional[st
     why = str(cur.get("why") or "")
     if not why.startswith(ONBOARDING):
         return "its reason was written by a person, not by onboarding"
-    if (cur.get("threshold_note") or None) != (new.get("threshold_note") or None):
+    if (cur.get("threshold_note") or None) != (new.get("threshold_note") or None) \
+            and not _sourced_without_levels(cur):
         return "its note was written by a person, not by onboarding"
     return None
+
+
+def _sourced_without_levels(fit: Mapping[str, Any]) -> bool:
+    """An entry that names a threshold source but has no alert level for it to
+    describe. Onboarding wrote this shape for a level it could not size
+    before it learned not to; the pack's lint refuses it and runs none of the
+    pool's rules. Its note is not a person's choice to keep, so a refit
+    replaces it."""
+    return bool(fit.get("threshold_source")) and \
+        not facts.has_alert_levels(fit.get("levels") or {})
 
 
 def base_fit(ws: Path, pool: str, current_entry: Mapping[str, Any]

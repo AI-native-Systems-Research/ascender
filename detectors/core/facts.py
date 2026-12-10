@@ -57,6 +57,21 @@ LEVEL_KEYS = ("warn_above", "crit_above", "warn_below", "crit_below",
               "expect_zero", "expect_nonzero", "saturation_threshold",
               "baseline_drift_warn_pct")
 FLAG_LEVELS = ("expect_zero", "expect_nonzero")
+#: The numeric levels that are alert levels. With a true flag level, they
+#: are what lets a rule say pass-or-fail (the rule pack's
+#: Rule.has_thresholds). A drift band or a saturation threshold alone is not
+#: an alert level.
+ALERT_LEVELS = ("warn_above", "crit_above", "warn_below", "crit_below")
+
+
+def has_alert_levels(levels: Mapping[str, Any]) -> bool:
+    """True when a fit's levels hold an alert level: a warn or crit value
+    (0 included), or a true flag level. The rule pack's lint refuses a
+    `threshold_source` with no alert level to describe, and an alert level
+    with no `threshold_source`."""
+    return (any(levels.get(k) is not None for k in ALERT_LEVELS)
+            or any(bool(levels.get(k)) for k in FLAG_LEVELS))
+
 
 PathLike = Union[str, Path]
 
