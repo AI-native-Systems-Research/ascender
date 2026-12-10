@@ -170,6 +170,17 @@ STOP_SCOPE = "scope_unavailable"
 #: The pool's rules/fitted.yaml has no entry for the rule: nothing says how
 #: to judge it here, so it asks nothing (a `stopped` verdict).
 STOP_NOT_FITTED = "not_fitted"
+#: skipped_reason of a `stopped` verdict whose fitted.yaml entry does not
+#: lint (issue #13): its alert levels, threshold source or threshold note
+#: (fit_entry_errors lists the checks). Fit entries are written by people
+#: and by tools (onboarding, `rules change`, `rules adopt`), so one bad
+#: entry stops only that rule and the pool's other rules still run. Errors
+#: in the pack's own rule files still fail the whole lint.
+STOP_BAD_FIT_ENTRY = "bad_fit_entry"
+#: The fit codes that stop a rule (verdict `stopped`): nothing says how to
+#: judge it here, so no question is asked. `fitted_off` and `fitted_blind`
+#: skip instead (verdict `skipped`), with the fitting's why.
+STOPPING_FIT_CODES = frozenset({STOP_NOT_FITTED, STOP_BAD_FIT_ENTRY})
 #: skipped_reason of a `skipped` verdict: the pool's fitting says off (the
 #: metric is missing) or blind (it is there but cannot be trusted).
 FITTED_SKIP = {"off": "fitted_off", "blind": "fitted_blind"}
@@ -1623,6 +1634,75 @@ def lint_query(
             checks_failed.add("L4")
 
 
+def threshold_sanity_errors(rule: Rule, where: str) -> list[str]:
+    """warn/crit pairs that point the wrong way. A rule file may not hold
+    alert levels (WORKSPACE_FIELDS), so on a fitted rule every error here
+    comes from the pool's fitted.yaml entry — which makes it a per-rule
+    stop, not a pool-stopping lint error (issue #13)."""
+    errors: list[str] = []
+    if rule.warn_above is not None and rule.crit_above is not None:
+        if rule.warn_above > rule.crit_above:
+            errors.append(
+                f"{where}: warn_above ({rule.warn_above}) must be <= "
+                f"crit_above ({rule.crit_above})"
+            )
+    if rule.warn_below is not None and rule.crit_below is not None:
+        if rule.warn_below < rule.crit_below:
+            errors.append(
+                f"{where}: warn_below ({rule.warn_below}) must be >= "
+                f"crit_below ({rule.crit_below})"
+            )
+    return errors
+
+
+def threshold_provenance_errors(rule: Rule, where: str) -> list[str]:
+    """Threshold provenance: every alert level must say where it came from,
+    and a source must have a level to describe. On a fitted rule the levels,
+    the source and the note all come from the pool's fitted.yaml entry, so
+    each error here is a per-rule stop, not a pool-stopping lint error
+    (issue #13; #9 and #12 were two bugs that wrote such entries)."""
+    errors: list[str] = []
+    if rule.has_thresholds():
+        if rule.threshold_source is None:
+            errors.append(
+                f"{where}: has alert levels but no `threshold_source`. Say where "
+                f"the levels came from: one of {sorted(THRESHOLD_SOURCES)}."
+            )
+        elif rule.threshold_source not in THRESHOLD_SOURCES:
+            errors.append(
+                f"{where}: threshold_source {rule.threshold_source!r} is not one of "
+                f"{sorted(THRESHOLD_SOURCES)}"
+            )
+        elif (
+            rule.threshold_source in THRESHOLD_SOURCES_NEEDING_NOTE
+            and not rule.threshold_note
+        ):
+            errors.append(
+                f"{where}: threshold_source {rule.threshold_source!r} requires a "
+                "`threshold_note` saying where the numbers came from."
+            )
+    elif rule.threshold_source is not None:
+        errors.append(f"{where}: has `threshold_source` but no alert levels to describe.")
+    return errors
+
+
+def _prose_field_problems(text: str, named: Sequence[str] = ()) -> list[str]:
+    """Problems in one prose field: unknown variables, and cluster names
+    written out. Bare messages (`unknown variable $X.`); the caller says
+    where. Shared by the template lint (L2) and the per-rule fit-entry
+    check, so both refuse the same words."""
+    problems: list[str] = []
+    for var in core_scope.variables_in(text):
+        if var not in core_scope.VARIABLES:
+            problems.append(f"unknown variable ${var}.")
+    for value in cluster_names_in_words(text, named)[:1]:
+        problems.append(
+            f"names {value!r} directly. Use $NAMESPACE or $EPP_ACTIVE; "
+            "cluster names live in cluster.yaml."
+        )
+    return problems
+
+
 def lint_rules(
     rules: Sequence[Rule], *, cluster: core_scope.Cluster | None = None
 ) -> tuple[list[str], dict[str, str]]:
@@ -1699,15 +1779,8 @@ def lint_rules(
         for name, text in prose:
             if not text:
                 continue
-            for var in core_scope.variables_in(text):
-                if var not in core_scope.VARIABLES:
-                    errors.append(f"L2 {rule.id} ({name}): unknown variable ${var}.")
-                    checks_failed.add("L2")
-            for value in cluster_names_in_words(text, named)[:1]:
-                errors.append(
-                    f"L2 {rule.id} ({name}): names {value!r} directly. Use $NAMESPACE "
-                    "or $EPP_ACTIVE; cluster names live in cluster.yaml."
-                )
+            for problem in _prose_field_problems(text, named):
+                errors.append(f"L2 {rule.id} ({name}): {problem}")
                 checks_failed.add("L2")
 
         # An old ID (a rename) must not be another rule's ID today.
@@ -1722,19 +1795,11 @@ def lint_rules(
         # Templates.
         _lint_templates(rule, errors)
 
-        # Threshold sanity.
-        if rule.warn_above is not None and rule.crit_above is not None:
-            if rule.warn_above > rule.crit_above:
-                errors.append(
-                    f"{where}: warn_above ({rule.warn_above}) must be <= "
-                    f"crit_above ({rule.crit_above})"
-                )
-        if rule.warn_below is not None and rule.crit_below is not None:
-            if rule.warn_below < rule.crit_below:
-                errors.append(
-                    f"{where}: warn_below ({rule.warn_below}) must be >= "
-                    f"crit_below ({rule.crit_below})"
-                )
+        # Threshold sanity and provenance. A rule file may hold no alert
+        # level, source or note (WORKSPACE_FIELDS), so on a template these
+        # never fire; on a fitted rule they are fit-entry errors, applied
+        # per rule by fit_rule (issue #13), not here.
+        errors.extend(threshold_sanity_errors(rule, where))
 
         # Confidence note discipline: a low or medium rule MUST say why.
         if rule.confidence in {"low", "medium"} and not rule.confidence_note:
@@ -1743,30 +1808,7 @@ def lint_rules(
                 "saying why it is not high. The reader has to surface it."
             )
 
-        # Threshold provenance: every alert level must say where it came from.
-        if rule.has_thresholds():
-            if rule.threshold_source is None:
-                errors.append(
-                    f"{where}: has alert levels but no `threshold_source`. Say where "
-                    f"the levels came from: one of {sorted(THRESHOLD_SOURCES)}."
-                )
-            elif rule.threshold_source not in THRESHOLD_SOURCES:
-                errors.append(
-                    f"{where}: threshold_source {rule.threshold_source!r} is not one of "
-                    f"{sorted(THRESHOLD_SOURCES)}"
-                )
-            elif (
-                rule.threshold_source in THRESHOLD_SOURCES_NEEDING_NOTE
-                and not rule.threshold_note
-            ):
-                errors.append(
-                    f"{where}: threshold_source {rule.threshold_source!r} requires a "
-                    "`threshold_note` saying where the numbers came from."
-                )
-        elif rule.threshold_source is not None:
-            errors.append(
-                f"{where}: has `threshold_source` but no alert levels to describe."
-            )
+        errors.extend(threshold_provenance_errors(rule, where))
 
     errors.extend(_lint_requires_cycles(rules))
 
@@ -1988,10 +2030,37 @@ def rules_dir_sha256(
     return digest.hexdigest()
 
 
+def fit_entry_errors(
+    rule: Rule,
+    fitting: core_facts.PoolFitting,
+    *,
+    cluster: core_scope.Cluster | None = None,
+) -> list[str]:
+    """Lint errors that live in the rule's fitted.yaml entry alone: its
+    alert levels, threshold source and threshold note.
+
+    A rule file may hold none of those fields (WORKSPACE_FIELDS), so on a
+    fitted rule every error here was written into rules/fitted.yaml by a
+    person or a tool (onboarding, `rules change`, `rules adopt`). Issue #13:
+    one bad entry stops only its rule — the same shape fit_rule already
+    gives a rule that is `on` with no levels — never the whole pool. Errors
+    in the pack's own rule files still fail the whole lint (see
+    _lint_pass, which lints the templates)."""
+    where = f"{fitting.source}: pools.{fitting.pool_id}.rules.{rule.id}"
+    errors = threshold_sanity_errors(rule, where)
+    errors += threshold_provenance_errors(rule, where)
+    if rule.threshold_note:
+        for problem in _prose_field_problems(rule.threshold_note, cluster_values(cluster)):
+            errors.append(f"{where}.threshold_note: {problem}")
+    return errors
+
+
 def fit_rule(
     rule: Rule,
     fitting: core_facts.PoolFitting,
     baselines: core_facts.PoolBaselines,
+    *,
+    cluster: core_scope.Cluster | None = None,
 ) -> Rule:
     """The rule with the pool's fitting and baselines added (Phase 1 step 8).
 
@@ -2000,7 +2069,9 @@ def fit_rule(
     No entry in the fitting: the rule is not fitted for this pool and asks
     nothing (STOP_NOT_FITTED). State off or blind: it asks nothing, and its
     verdict says why. No baseline entry: the rule has no baseline here,
-    shown as none, never 0."""
+    shown as none, never 0. An `on` entry whose levels, source or note fail
+    the fit lint (fit_entry_errors, issue #13): the rule asks nothing too
+    (STOP_BAD_FIT_ENTRY), and the pool's other rules still run."""
     fit = _pool_entry(fitting, rule.id, rule.old_ids)
     if fit is None:
         return replace(rule, fit_code=STOP_NOT_FITTED,
@@ -2042,11 +2113,22 @@ def fit_rule(
             fields["baseline_early"] = early
     rule = replace(rule, **fields)
     if fit.state != "on":
-        rule = replace(
+        return replace(
             rule,
             fit_code=FITTED_SKIP[fit.state],
             fit_reason=f"pool {fitting.pool_id}'s fitting says {fit.state}: {fit.why.strip()}",
         )
+    # Issue #13: an entry that fails the fit lint stops only this rule, like
+    # the no-levels stop above; the pool's other rules still run. Only `on`
+    # rules are checked: an off or blind rule is never judged, so its
+    # entry's levels cannot mislead anyone.
+    problems = fit_entry_errors(rule, fitting, cluster=cluster)
+    if problems:
+        return replace(rule, fit_code=STOP_BAD_FIT_ENTRY, fit_reason=(
+            f"its fitting entry does not lint: {'; '.join(problems)}. Fix the "
+            f"entry in {fitting.source} (its levels, threshold_source or "
+            "threshold_note), or turn the rule off there; the pool's other "
+            "rules still ran"))
     return rule
 
 
@@ -3318,11 +3400,12 @@ def evaluate_rule(
         verdict.explain = f"Rule {rule.id} is parked (enabled: false). Nothing was queried."
         return verdict
 
-    # 1a. The pool's fitting (rules/fitted.yaml). Not fitted: nothing says
-    # how to judge it here, so nothing is asked (stopped). Off or blind:
-    # the fitting says so, with why (skipped).
+    # 1a. The pool's fitting (rules/fitted.yaml). Not fitted, or an entry
+    # that does not lint (issue #13): nothing says how to judge it here, so
+    # nothing is asked (stopped). Off or blind: the fitting says so, with
+    # why (skipped).
     if rule.fit_code:
-        stopped = rule.fit_code == STOP_NOT_FITTED
+        stopped = rule.fit_code in STOPPING_FIT_CODES
         verdict.verdict = verdict.raw_verdict = "stopped" if stopped else "skipped"
         verdict.skipped_reason = rule.fit_code
         verdict.value_fmt = "not evaluated"
@@ -5305,10 +5388,11 @@ def _lint_pass(
     baselines: core_facts.PoolBaselines | None = None,
     extra_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Lint the rule templates (the pack's, then the extra folder's). With the pool's fitting and baselines, lint
-    the rules as the pool judges them (fit_rule): `fitted`. With a scope,
-    `rules` are then those rules with the pool's names filled in, ready to
-    run."""
+    """Lint the rule templates (the pack's, then the extra folder's); an
+    error there fails the pass. With the pool's fitting and baselines, also
+    lint each fitted.yaml entry, per rule (fit_rule): one bad entry stops
+    only its rule (issue #13), never the pass. With a scope, `rules` are
+    then those rules with the pool's names filled in, ready to run."""
     failed = {name: "fail" for name in ("L1", "L2", "L3", "L4")}
     try:
         rules = load_rules(rules_dir, extra_dir=extra_dir)
@@ -5326,13 +5410,24 @@ def _lint_pass(
     fitted = templates
     if fitting is not None and baselines is not None:
         try:
-            fitted = [fit_rule(r, fitting, baselines) for r in templates]
+            # Issue #13: an entry that fails the fit lint becomes a per-rule
+            # stop inside fit_rule (STOP_BAD_FIT_ENTRY), so the except below
+            # now catches only a non-number facts.py's own checks cannot
+            # leave behind (defensive; both files are validated at load).
+            fitted = [fit_rule(r, fitting, baselines, cluster=cluster) for r in templates]
         except LintError as exc:
             return {"ok": False, "rules_loaded": len(templates),
                     "errors": str(exc).splitlines(), "checks": failed, "rules": [],
                     "templates": templates, "fitted": []}
         rules = fitted
-    errors, checks = lint_rules(fitted, cluster=cluster)
+    # The pack's own rule files are linted as templates: a broken template is
+    # a code bug, so an error here fails the whole pass and nothing runs.
+    # The pool's fitted.yaml entries are linted per rule inside fit_rule
+    # instead (issue #13): one bad entry stops only its rule, and the pool's
+    # other rules still run. A rule file may hold no alert level, threshold
+    # source or note (WORKSPACE_FIELDS), so linting the templates rather
+    # than the fitted rules loses no template check.
+    errors, checks = lint_rules(templates, cluster=cluster)
     # A fitting for a rule the pack no longer has (or a typo) is reported,
     # never fatal: the pack and the workspace may change on different days.
     # A typo still shows, as the real rule is "not fitted".
@@ -5349,6 +5444,16 @@ def _lint_pass(
                 f"{source}: pool {fitting.pool_id} keeps rule {new} under its old ID "
                 f"{old}; read as {new}. Rename the entry"
             )
+        # A fit entry that does not lint: the rule is stopped with the reason
+        # in its verdict; said here too, so `lint` and the run's log do not
+        # read as "all fitted fine".
+        for r in fitted:
+            if r.fit_code == STOP_BAD_FIT_ENTRY:
+                warnings.append(
+                    f"{fitting.source}: pool {fitting.pool_id}'s entry for rule {r.id} "
+                    "does not lint; that rule is stopped, the pool's other rules still "
+                    f"run. {r.fit_reason}"
+                )
     if scope is not None and not errors:
         try:
             if fitting is not None:

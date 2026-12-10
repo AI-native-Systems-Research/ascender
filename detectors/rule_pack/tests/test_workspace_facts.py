@@ -283,6 +283,109 @@ def test_made_up_pools_get_their_own_fitting_not_one_shared_mapping(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# One bad fit entry stops only its rule (issue #13)
+# --------------------------------------------------------------------------- #
+
+
+def _fitting_with(rule_id: str, entry: object):
+    """The test pool's fitting with one rule's entry replaced wholesale, as a
+    fitted.yaml would hold it."""
+    doc = json.loads(json.dumps(TEST_FITTING.as_dict()))
+    rules = {}
+    for rid, body in doc["rules"].items():
+        base = {"state": body.pop("state"), "why": body.pop("why"),
+                **{k: body.pop(k) for k in ("threshold_source", "threshold_note") if k in body},
+                "levels": body}
+        rules[rid] = entry if rid == rule_id else base
+    return run_rules.core_facts.fitting_from_dict(
+        {"schema": "fitted/1", "pools": {TEST_FITTING.pool_id: {"rules": rules}}},
+        TEST_FITTING.pool_id, source="fitted.yaml")
+
+
+@pytest.mark.parametrize("entry, complaint", [
+    # The shape #9 and #12 wrote: a threshold_source with nothing to describe.
+    ({"state": "on", "why": "w", "levels": {}, "threshold_source": "hand_picked",
+      "threshold_note": "a guess"}, "no alert levels"),
+    ({"state": "on", "why": "w", "levels": {"warn_above": 5}}, "no `threshold_source`"),
+    ({"state": "on", "why": "w", "levels": {"warn_above": 5}, "threshold_source": "vibes",
+      "threshold_note": "x"}, "not one of"),
+    ({"state": "on", "why": "w", "levels": {"warn_above": 5}, "threshold_source": "measured"},
+     "requires a `threshold_note`"),
+    ({"state": "on", "why": "w", "levels": {"warn_above": 9, "crit_above": 2},
+      "threshold_source": "hand_picked", "threshold_note": "x"}, "must be <="),
+])
+def test_a_bad_fit_entry_stops_only_that_rule(entry, complaint):
+    """Issue #13 (found while reviewing #9): a fitted.yaml entry that fails
+    the fit lint stops only its rule, stopped with a reason that says what to
+    write — the same shape as a rule that is `on` with no levels. Before, one
+    bad entry failed the whole lint and the pool got no verdicts at all."""
+    fitting = _fitting_with("corrupted-requests", entry)
+    rule = run_rules.fit_rule(_template("corrupted-requests"), fitting, TEST_BASELINES)
+    assert rule.fit_code == run_rules.STOP_BAD_FIT_ENTRY
+    assert complaint in rule.fit_reason, rule.fit_reason
+    assert "fitted.yaml: pools.maple.rules.corrupted-requests" in rule.fit_reason
+    v = run_rules.evaluate_rule(rule, cache_for(FakeProm()), {})
+    assert (v.verdict, v.skipped_reason) == ("stopped", run_rules.STOP_BAD_FIT_ENTRY)
+    assert complaint in v.explain and "No question was sent" in v.explain
+    # The pool's other rules are untouched: still fitted, still judged.
+    other = run_rules.fit_rule(_template("preemptions"), fitting, TEST_BASELINES)
+    assert other.fit_code is None and other.warn_above == 0
+
+
+def test_one_bad_fit_entry_no_longer_stops_the_whole_pool(tmp_path, capsys):
+    """The bug itself (issue #13): with one bad entry, `run` printed
+    'lint FAILED ... nothing ran' and exited 8, so the pool got no verdicts
+    and the day's snapshot left it out. Now the run proceeds; only the bad
+    rule is stopped, and its dry-run block says why."""
+    cluster = write_cluster(tmp_path / "cluster.yaml", ONE)
+    fitted = yaml.safe_load((tmp_path / "rules" / "fitted.yaml").read_text())
+    fitted["pools"]["zz-pool"]["rules"]["corrupted-requests"] = {
+        "state": "on", "why": "written by a tool", "levels": {},
+        "threshold_source": "hand_picked", "threshold_note": "a guess"}
+    (tmp_path / "rules" / "fitted.yaml").write_text(yaml.safe_dump(fitted), encoding="utf-8")
+    code, out, err = _dry_run(cluster, capsys)
+    assert code == run_rules.EXIT_OK, err
+    block = out.split("# corrupted-requests ", 1)[1].split("\n# ", 1)[0]
+    assert "not run for this pool" in block and "no alert levels" in block
+    assert "value[" not in block and "guard[" not in block
+    other = out.split("# preemptions ", 1)[1].split("\n# ", 1)[0]
+    assert "value[" in other or "guard[" in other
+
+
+def test_lint_says_so_when_a_fit_entry_does_not_lint(tmp_path):
+    """`lint --cluster` and the run's log must not read as 'all fitted fine':
+    the stopped rule is a warning, loud enough to be missed by nobody, while
+    the pass itself stays ok (the pool's other rules still run)."""
+    cluster = write_cluster(tmp_path / "cluster.yaml", ONE)
+    fitted = yaml.safe_load((tmp_path / "rules" / "fitted.yaml").read_text())
+    fitted["pools"]["zz-pool"]["rules"]["corrupted-requests"]["levels"] = {}
+    (tmp_path / "rules" / "fitted.yaml").write_text(yaml.safe_dump(fitted), encoding="utf-8")
+    cluster_obj = run_rules.core_scope.load_cluster(cluster)
+    fitting, baselines = run_rules.load_pool_facts(cluster_obj, "zz-pool")
+    result = run_rules._lint_pass(RULES_DIR, fitting=fitting, baselines=baselines)
+    assert result["ok"], result["errors"]
+    assert any("entry for rule corrupted-requests does not lint" in w
+               for w in result["warnings"]), result["warnings"]
+    by_id = {r.id: r for r in result["fitted"]}
+    assert by_id["corrupted-requests"].fit_code == run_rules.STOP_BAD_FIT_ENTRY
+    assert by_id["preemptions"].fit_code is None
+
+
+def test_a_broken_rule_file_still_fails_the_whole_pass(tmp_path):
+    """The other half of the decision (issue #13): a broken template is a
+    code bug, so an error in the pack's own rule files still fails the whole
+    lint and nothing runs."""
+    rules = tmp_path / "pack-rules"
+    rules.mkdir()
+    (rules / "00-x.yaml").write_text(
+        "- id: zz-r\n  title: t\n  family: sanity\n  unit: count\n  confidence: high\n"
+        "  explain: x\n  query: 'max(llm_d_epp_request_total)'\n", encoding="utf-8")
+    result = run_rules._lint_pass(rules, fitting=TEST_FITTING, baselines=TEST_BASELINES)
+    assert not result["ok"]
+    assert any("L1" in e for e in result["errors"]), result["errors"]
+
+
+# --------------------------------------------------------------------------- #
 # A rule renamed in the pack before the workspace's files were
 # --------------------------------------------------------------------------- #
 

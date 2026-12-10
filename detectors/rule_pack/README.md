@@ -226,6 +226,16 @@ holds cluster.yaml, read through `detectors/core/facts.py`:
   file. Nothing is borrowed from another pool.
 - A rule the pool's fitting does not list: verdict `stopped`,
   `skipped_reason: not_fitted`. Nothing is asked.
+- An `on` entry that does not lint (a `threshold_source` with no alert
+  levels, levels with no source, an unknown source, a source that needs a
+  note without one, warn above crit, or a cluster name in the note): verdict
+  `stopped`, `skipped_reason: bad_fit_entry`, with the reason and what to
+  write. One bad entry stops only that rule; the pool's other rules still
+  run, and `run` and `lint --cluster` say so. Fit entries are written by
+  people and by tools, so they are judged per rule. Errors in the pack's own
+  rule files still fail the whole lint (exit 8), and a fitted.yaml the
+  reader cannot parse at all is still a config error. Only `on` entries are
+  checked: an `off` or `blind` rule is never judged.
 - State `off` or `blind`: verdict `skipped`, `skipped_reason: fitted_off` or
   `fitted_blind`, with the fitting's `why`. Nothing is asked.
 - A rule with no baseline entry has no baseline for the pool (shown as `—`).
