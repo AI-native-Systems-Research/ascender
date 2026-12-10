@@ -165,3 +165,57 @@ def test_once_a_pool_has_its_facts_the_rules_run_on_the_capture_in_scratch(ws):
 
 def test_with_no_pool_ready_the_rules_are_not_run(ws):
     assert _go(ws)["verdict"].startswith("not run: no pool has")
+
+
+def test_a_capture_on_a_fresh_workspace_makes_and_links_the_folders(ws):
+    (ws / "rules").rmdir()
+    _go(ws)
+    sw = so_far.scratch(ws)
+    for name in so_far.FOLDERS:
+        assert (ws / name).is_dir() and (sw / name).is_symlink()
+        assert (sw / name).resolve() == (ws / name).resolve()
+
+
+DRAFT = Path("drafts") / "onboard-p-2026-12-09-so-far" / "fitted.yaml"
+
+
+def _stray(ws, text="fit\n"):
+    """A scratch rules/ that is a real folder, as an older version left it."""
+    p = so_far.scratch(ws) / "rules" / DRAFT
+    p.parent.mkdir(parents=True)
+    p.write_text(text)
+    return p
+
+
+def test_a_stray_scratch_folder_is_moved_back_into_the_workspace(ws):
+    _stray(ws)
+    sw = so_far.prepare(ws)
+    assert (ws / "rules" / DRAFT).read_text() == "fit\n"
+    assert (sw / "rules").is_symlink() and (sw / "rules" / DRAFT).is_file()
+
+
+def test_a_stray_copy_the_workspace_has_already_is_dropped(ws):
+    _stray(ws)
+    (ws / "rules" / DRAFT).parent.mkdir(parents=True)
+    (ws / "rules" / DRAFT).write_text("fit\n")
+    sw = so_far.prepare(ws)
+    assert (sw / "rules").is_symlink() and (ws / "rules" / DRAFT).read_text() == "fit\n"
+
+
+def test_a_stray_file_that_clashes_stops_and_moves_nothing(ws):
+    stray = _stray(ws, "scratch\n")
+    other = so_far.scratch(ws) / "rules" / "drafts" / "other.yaml"
+    other.write_text("other\n")
+    (ws / "rules" / DRAFT).parent.mkdir(parents=True)
+    (ws / "rules" / DRAFT).write_text("workspace\n")
+    with pytest.raises(so_far.SoFarError, match="fitted.yaml"):
+        so_far.prepare(ws)
+    assert stray.read_text() == "scratch\n" and other.read_text() == "other\n"
+    assert (ws / "rules" / DRAFT).read_text() == "workspace\n"
+    assert not (ws / "rules" / "drafts" / "other.yaml").exists()
+
+
+def test_a_folder_where_a_file_link_belongs_still_stops(ws):
+    (so_far.scratch(ws) / "cluster.yaml").mkdir(parents=True)
+    with pytest.raises(so_far.SoFarError, match="not a link; move it away"):
+        so_far.prepare(ws)

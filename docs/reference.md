@@ -509,7 +509,13 @@ ascender rules baselines-adopt --pool P     # what changes, and a short code
 23:59:59. It needs your yes: the daily run's pre-approval covers finished
 days only. It is kept in `so-far/ws/`, a scratch workspace that links to
 your `cluster.yaml`, `rules/`, `baselines/` and `cost-models/` and keeps
-its own `snapshots/` and detector state. The days of record, the verdicts
+its own `snapshots/` and detector state. On a fresh workspace it makes
+the empty `rules/`, `baselines/` and `cost-models/` first, so the links are
+always there. Drafts drafted from a capture are written straight to the
+workspace's own folders. If an older version left drafts in a real folder
+under `so-far/ws/`, the next capture moves them back. A file that is
+already in the workspace with different content stops it, and nothing is
+moved. The days of record, the verdicts
 and replay never read it. Only the newest capture is kept. A fit from it
 is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on:
 <day>-so-far`). Counts it gives (requests per second, `unit: count` rule

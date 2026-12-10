@@ -225,9 +225,9 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
             "# data; nothing was borrowed from another pool and no number was guessed.\n"
             + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
     label = day + ("-so-far" if capture else "")
-    path = ws / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
-    files.atomic_write_text(path, text)      # a so-far one through the scratch rules/ link
-    if capture:
-        path = real / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
+    # A so-far one goes straight to the workspace's rules/drafts/, never
+    # through the scratch workspace (whose rules/ link may not be there yet).
+    path = (real if capture else ws) / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
+    files.atomic_write_text(path, text)
     return {"schema": SCHEMA, "pool_id": pool_id, "day": day, "path": str(path),
             "inferred": inferred, "owner": owner}

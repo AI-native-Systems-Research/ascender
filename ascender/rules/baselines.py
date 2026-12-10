@@ -210,7 +210,9 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
         draft_rules[rid] = entry
     draft = {"schema": facts.BASELINES_SCHEMA, "pool": pool_id, "rules": draft_rules}
     facts.baselines_from_dict(draft, pool_id, "draft")       # loads like the real one
-    folder = ws / facts.BASELINES_DIR / pool_id / "drafts"
+    # A so-far draft goes straight to the workspace's baselines/, never through
+    # the scratch workspace (whose baselines/ link may not be there yet).
+    folder = (real if capture else ws) / facts.BASELINES_DIR / pool_id / "drafts"
     src = (f"the verdicts of record {days[0]}..{days[-1]}" if days else "no verdict of record")
     if capture:
         src = (f"today's data so far ({hours:g} hours up to {capture['moment']}; counts "
@@ -232,8 +234,6 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
                            if r["days_with_value"] and not r["week"])}
     files.atomic_write_text(folder / "learned.json",
                             json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n")
-    if capture:                 # written through the scratch workspace's baselines/ link
-        folder = real / facts.BASELINES_DIR / pool_id / "drafts"
     doc["paths"] = {"baselines": str(folder / "rule-pack.yaml"),
                     "learned": str(folder / "learned.json")}
     return doc

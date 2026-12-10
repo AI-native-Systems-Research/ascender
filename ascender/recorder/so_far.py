@@ -18,12 +18,20 @@ recorded into its own scratch workspace, never into the days of record:
     so-far/ws/cluster.yaml, recording.yaml, objective.yaml, shape.yaml,
               tiers.yaml, stalls.yaml, rules/, baselines/, cost-models/
                                    links to the workspace's own (so what is
-                                   drafted from it lands in the workspace's
-                                   rules/drafts/ and baselines/<pool>/drafts/)
+                                   adopted later is seen through them); the
+                                   folders are made in the workspace first
+                                   when missing, so their links are always there
     so-far/ws/snapshots/<day>/     the capture, with so-far.json (the moment,
                                    the hours of data, who said go)
     so-far/ws/tool-state/          the detectors' own state for it (a fresh
                                    chain; the real state is never read or written)
+
+The drafts fitted from it are written straight to the workspace's own
+rules/drafts/ and baselines/<pool>/drafts/, never through the links. A
+scratch rules/, baselines/ or cost-models/ that is a real folder (an older
+version wrote drafts into it when the workspace had no rules/ yet) is moved
+back into the workspace's own, file by file, before the link is made; a file
+that is there already with other bytes stops it, and nothing is moved.
 
 Only the newest capture is kept: a new one clears the scratch snapshots and
 state first. The daily run, the verdicts of record, replay and every check
@@ -67,9 +75,11 @@ INFO = "so-far.json"
 SCHEMA = "so-far/1"
 CAPTURED = "so-far-captured"
 CODE_LEN = 12
-#: What the scratch workspace links to in the workspace (each only when there).
+#: The folders the scratch workspace links to; made in the workspace when missing.
+FOLDERS = ("rules", "baselines", "cost-models")
+#: What the scratch workspace links to in the workspace (a file only when there).
 LINKS = ("cluster.yaml", "recording.yaml", "objective.yaml", "shape.yaml", "tiers.yaml",
-         "stalls.yaml", "rules", "baselines", "cost-models")
+         "stalls.yaml") + FOLDERS
 #: The scratch workspace's own folders, cleared before each capture.
 OWN = ("snapshots", "tool-state", "runs")
 DETECTORS = Path(__file__).resolve().parents[2] / "detectors"
@@ -138,13 +148,53 @@ def plan(ws: Path, *, now: Optional[datetime] = None) -> dict[str, Any]:
             "cluster_id": cluster.cluster_id, "sha256": sha, "code": sha[:CODE_LEN]}
 
 
+def _move_back(dst: Path, src: Path) -> None:
+    """Move the files of a scratch folder `dst` (a real folder where a link
+    belongs) into the workspace's own `src`, then remove the emptied folders.
+    A file already there with the same bytes is dropped from scratch; one with
+    other bytes stops it, before anything is moved. Never overwrites."""
+    moves: list[tuple[Path, Path]] = []
+    same: list[Path] = []
+    clash: list[str] = []
+    for p in sorted(dst.rglob("*")):
+        if p.is_dir() and not p.is_symlink():
+            continue
+        if p.is_symlink() or not p.is_file():
+            clash.append(f"{p} is not a plain file")
+            continue
+        to = src / p.relative_to(dst)
+        if not (to.is_symlink() or to.exists()):
+            moves.append((p, to))
+        elif to.is_file() and not to.is_symlink() and to.read_bytes() == p.read_bytes():
+            same.append(p)
+        else:
+            clash.append(f"{p} (the workspace has {to})")
+    if clash:
+        raise SoFarError(f"{dst} is a folder, not a link, and these could not be moved into "
+                         f"{src}: {'; '.join(clash)}. Move or remove them by hand, then "
+                         "capture again")
+    for p, to in moves:
+        to.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(p, to)
+    for p in same:
+        p.unlink()
+    for d in sorted((d for d in dst.rglob("*") if d.is_dir()), key=lambda d: len(d.parts),
+                    reverse=True):
+        d.rmdir()
+    dst.rmdir()
+
+
 def _link(sw: Path, ws: Path) -> None:
+    for name in FOLDERS:
+        (ws / name).mkdir(exist_ok=True)
     for name in LINKS:
         src, dst = ws / name, sw / name
         if dst.is_symlink() or dst.is_file():
             dst.unlink()
         elif dst.is_dir():
-            raise SoFarError(f"{dst} is a folder, not a link; move it away first")
+            if name not in FOLDERS:
+                raise SoFarError(f"{dst} is a folder, not a link; move it away first")
+            _move_back(dst, src)
         if src.exists():
             dst.symlink_to(os.path.relpath(src, sw))
 
