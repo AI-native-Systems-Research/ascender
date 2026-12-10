@@ -22,6 +22,7 @@ import yaml
 import phase8_fakes as f8
 from ascender import cli, ledger, report, unattended
 from ascender.bootstrap import files, status
+from test_bootstrap_status import fake_repo
 
 WHO = "Robin"
 BY = "the agent"
@@ -364,9 +365,11 @@ def test_the_command_drafts_then_writes_on_the_code(ws, clones, capsys, monkeypa
 
 
 def test_status_names_the_draft_code_then_sees_the_files(ws, clones):
+    repo = fake_repo(ws.parent)                 # never this checkout's .venv
+
     def files_row():
         doc = status.status(ws, environ={"PATH": "", "HOME": str(ws.parent)},
-                            python=(3, 12, 1))
+                            repo=repo, python=(3, 12, 1))
         return next(r for r in doc["steps"] if r["step"] == "files")
     row = files_row()
     assert "bootstrap files draft" in row["how"]
@@ -399,7 +402,7 @@ def test_a_draft_json_that_cannot_be_read_stops_on_one_line(ws, clones, capsys, 
         _yes(ws, res)
     assert files.waiting_code(ws) is None
     doc = status.status(ws, environ={"PATH": "", "HOME": str(ws.parent)},
-                        python=(3, 12, 1))
+                        repo=fake_repo(ws.parent), python=(3, 12, 1))
     row = next(r for r in doc["steps"] if r["step"] == "files")
     assert "could not check" not in row["why"]
     rc = cli.main(["bootstrap", "files", "approve", "--workspace", str(ws), "--digest",

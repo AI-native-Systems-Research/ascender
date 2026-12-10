@@ -484,20 +484,39 @@ def _docs() -> list[tuple[str, str]]:
     return out
 
 
+def _names(text: str, name: str) -> bool:
+    """True when the text holds the whole name: its words in order, with
+    only non-word characters between them. One part on its own does not
+    count, since many surnames are also common words (White, Page...)."""
+    parts = re.findall(r"\w+", name.lower())
+    if not parts:
+        return False
+    return re.search(r"\b" + r"\W+".join(map(re.escape, parts)) + r"\b",
+                     text.lower()) is not None
+
+
 def test_the_docs_name_no_real_person():
     """Examples say `--who you` or NAME. The git author of this checkout is
-    a real person, so no part of that name is in the docs."""
+    a real person, so their full name is not in the docs."""
     try:
         done = subprocess.run(["git", "-C", str(ROOT), "config", "user.name"],
                               capture_output=True, text=True, check=False, timeout=30)
     except OSError:
         pytest.skip("git is not here")
-    parts = [w for w in re.split(r"\W+", done.stdout.strip().lower()) if len(w) >= 3]
-    if done.returncode != 0 or not parts:
+    name = done.stdout.strip()
+    if done.returncode != 0 or not re.search(r"\w", name):
         pytest.skip("no git user name on this machine")
     for rel, text in _docs():
-        words = set(re.findall(r"[a-z]+", text.lower()))
-        assert not words & set(parts), rel
+        assert not _names(text, name), rel
+
+
+def test_a_real_name_is_caught_and_a_common_word_is_not():
+    assert _names("Ask Sam White first.", "Sam White")
+    assert _names("--who sam\nwhite", "Sam White")
+    assert _names("by SAM-WHITE", "Sam White")
+    assert not _names("color: white; --who sam", "Sam White")
+    assert not _names("Samwhite", "Sam White")
+    assert not _names("white", "")
 
 
 # --------------------------------------------------------------------------- #
