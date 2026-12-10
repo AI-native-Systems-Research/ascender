@@ -3,11 +3,14 @@ tells live from stuck at zero; the fit follows the library; the draft loads
 like a real fit; nothing in use is written."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 import yaml
 
 from ascender.rules import discover, library, onboard
 from detectors.core import facts, scope
+from detectors.rule_pack import run_rules
 
 import phase8_fakes as f8
 
@@ -219,3 +222,49 @@ def test_a_goal_is_read_by_rules_that_need_its_histogram_not_by_context(tmp_path
     assert "e2e-latency-under-10s-fraction" in goals["ttft-p95"]["rules_with_it_as_context"]
     assert any(n.startswith("goal ttft-p95: no rule reads its metric") and "context" in n
                for n in review["notes"])
+
+
+
+#: The rules whose library levels are sized from the pool's prefill servers.
+PREFILL_SIZED = ("prefill-pod-scrape-coverage", "kv-block-histograms-prefill-only")
+PACK = Path(run_rules.__file__).resolve().parent / "rules"
+
+
+def test_a_pool_with_no_prefill_role_gets_a_fit_the_rule_pack_lints(ws):
+    # issue #4: an aggregated pool (no prefill role) cannot size these levels,
+    # so its fit must not name a threshold source: the pack's lint would refuse
+    # it and run nothing
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    doc["pools"][0]["expected_pods"] = {"decode": 2}
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    res, fit = _fit(ws)
+    draft = yaml.safe_load(res.fitted.read_text(encoding="utf-8"))
+    pf = facts.fitting_from_dict(draft, "maple", "draft")
+    pb = facts.baselines_from_dict({"schema": facts.BASELINES_SCHEMA, "pool": "maple",
+                                    "rules": {}}, "maple")
+    out = run_rules._lint_pass(PACK, fitting=pf, baselines=pb)
+    assert out["ok"], out["errors"]
+    for rid in PREFILL_SIZED:
+        assert fit[rid]["levels"] == {}, rid
+        assert "threshold_source" not in fit[rid], rid
+        assert "threshold_note" not in fit[rid], rid
+    assert fit["prefill-pod-scrape-coverage"]["state"] == "on"
+    assert any(x.startswith("prefill-pod-scrape-coverage: ") and "needs expected.prefill" in x
+               for x in res.needs_a_look)
+
+
+@pytest.mark.parametrize("prefill, named", [(None, False), (2, True)])
+def test_a_blind_rule_names_a_threshold_source_only_for_levels_it_has(prefill, named):
+    # issue #4, the older-EPP-build branch: the rule is blind, and its levels
+    # still need the pool's prefill servers to be known
+    lib = library.load()
+    rule = lib.rules["prefill-pod-scrape-coverage"]
+    (need,) = rule.needs
+    older = lib.metrics[need].older_name
+    assert older, "the library records the older name this test reads"
+    census = {"metrics": {need: {"status": "absent", "days": {}}}, "days": []}
+    entry = onboard.fit_rule(rule, census, {"expected.prefill": prefill}, library=lib,
+                             older_census={"metrics": {older: {"status": "live"}}})
+    assert entry["state"] == "blind"
+    assert bool(entry["levels"]) is named
+    assert ("threshold_source" in entry) is named

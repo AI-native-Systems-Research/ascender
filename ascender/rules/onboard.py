@@ -95,6 +95,21 @@ def _days(m: Mapping[str, Any]) -> str:
 #: An older name's census status that shows the older build reports it.
 _THERE = ("live", "zero", "flat", "present")
 
+#: The levels the rule pack's lint counts as alert levels (its
+#: Rule.has_thresholds): a `threshold_source` must describe one of them. A
+#: drift band or a saturation threshold alone does not count.
+_ALERT_LEVELS = ("warn_above", "crit_above", "warn_below", "crit_below")
+
+
+def _has_alert_levels(levels: Mapping[str, Any]) -> bool:
+    """True when the resolved levels hold an alert level, so the entry may say
+    where they came from. A level whose pool fact is unknown resolves to
+    nothing (issue #4: no prefill role, no `expected.prefill`); then a
+    `threshold_source` would describe no level, and the pack's lint refuses
+    the whole fit."""
+    return (any(levels.get(k) is not None for k in _ALERT_LEVELS)
+            or any(bool(levels.get(k)) for k in facts.FLAG_LEVELS))
+
 
 def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
              pool_facts: Mapping[str, Optional[float]], *,
@@ -128,7 +143,7 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
                     "name, so this rule cannot read the pool. It is not judged; reading the "
                     "older name needs a rule change."),
             "levels": lib_mod.resolve_levels(rule, pool_facts)[0]}
-        if rule.default.threshold_source:
+        if rule.default.threshold_source and _has_alert_levels(entry["levels"]):
             entry["threshold_source"] = rule.default.threshold_source
         entry["_look"] = [f"older EPP build: {', '.join(o for o, _n in older.values())} "
                           f"instead of {', '.join(older)}"]
@@ -180,7 +195,9 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
     if zero_ok and state == "on":
         why += f" {', '.join(zero_ok)} is at zero, which is fine for this rule."
     entry: dict[str, Any] = {"state": state, "why": "Onboarding: " + why}
-    if rule.default.threshold_source:
+    levels, problems = lib_mod.resolve_levels(rule, pool_facts)
+    described = _has_alert_levels(levels)
+    if rule.default.threshold_source and described:
         entry["threshold_source"] = rule.default.threshold_source
     note = rule.default.note
     size = rule.default.sized_for.get("expected_servers")
@@ -200,9 +217,8 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
         note = f"{note} {extra}" if note else extra
         look.append(f"levels sized for {size} servers, pool's server count not declared"
                     + (f" ({counted_servers} counted)" if counted_servers is not None else ""))
-    if note:
+    if note and described:
         entry["threshold_note"] = note
-    levels, problems = lib_mod.resolve_levels(rule, pool_facts)
     if problems:
         look += problems
     entry["levels"] = levels
