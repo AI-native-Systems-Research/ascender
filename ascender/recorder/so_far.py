@@ -34,11 +34,12 @@ clearing would delete what it leads to), a scratch rules/, baselines/ or
 cost-models/ that is a real folder (an older version wrote so-far drafts into
 a real rules/ when the workspace had none yet), a file or a broken link where
 a workspace folder belongs, a workspace folder that leads into scratch, or a
-workspace that cannot be written to. Any of them stops the capture, and any
-last capture is kept. A capture never moves anything into the workspace
-itself: for a stray folder the stop gives the mv that keeps each draft,
-names each file that is not a draft (it would be live in the workspace, and
-rm -r deletes it), and then the rm -r.
+folder that a capture must clear or make something in but cannot (its
+permissions). Any of them stops the capture, and any last capture is kept. A
+capture never moves anything into the workspace itself: for a stray folder
+the stop gives the mv that keeps each draft, names each file that is not a
+draft (it would be live in the workspace, and rm -r deletes it), and then
+the rm -r, once a second look gives no mv.
 
 Only the newest capture is kept: a new one clears the scratch snapshots and
 state first. The daily run, the verdicts of record, replay and every check
@@ -170,7 +171,8 @@ def _stranded(dst: Path, sw: Path, ws: Path) -> str:
     """What to do about the scratch folder `dst`, a real folder where a link
     belongs: the mv that keeps each draft in it (first), each file that is not
     a draft (it would be live in the workspace, and `rm -r` deletes it), what
-    cannot be read, and then the rm -r that removes the folder."""
+    cannot be read, and then the rm -r that removes the folder, once a second
+    look gives no mv (a move that failed would leave its draft to rm -r)."""
     import shlex
 
     def rel(p: Path) -> str:
@@ -196,8 +198,16 @@ def _stranded(dst: Path, sw: Path, ws: Path) -> str:
     lines = [f"{rel(dst)} is a real folder where a link to {dst.name}/ belongs"
              + (" (an older version wrote so-far drafts into it)." if keep else ".")
              + f" From {ws}:"]
-    if unread:
-        lines += [f"      {rel(p)} cannot be read; check its permissions" for p in unread]
+    # A workspace drafts folder that leads back into scratch (a workaround for
+    # issue #4) would make each draft look kept already, and rm -r would then
+    # delete the only copy.
+    scratch_ws = sw.resolve()
+    into = sorted({(ws / p.relative_to(sw)).parent for p in keep
+                   if (ws / p.relative_to(sw)).parent.resolve().is_relative_to(scratch_ws)})
+    lines += [f"      {rel(p)} cannot be read; check its permissions" for p in unread]
+    lines += [f"      {rel(q)} in the workspace leads into so-far/ws; make it a folder of "
+              "its own" for q in into]
+    if unread or into:
         lines.append(f"    then look inside {rel(dst)} again before you remove it")
         return "\n".join(lines)
     if keep:
@@ -217,16 +227,45 @@ def _stranded(dst: Path, sw: Path, ws: Path) -> str:
         lines.append("    these are not drafts: in the workspace they would be live, and "
                      "`rm -r` deletes them, so look at each first:")
         lines += [f"      {rel(p)}" for p in other]
-    lines.append(f"    then remove it: rm -r {rel(dst)}"
-                 + ("  (a draft not kept can be made again with `ascender rules "
-                    "onboard|cost-draft|baselines --pool P --so-far`)" if keep else ""))
+    if keep:
+        lines.append(f"    then run `ascender record so-far` again; once it gives no mv here, "
+                     f"remove it: rm -r {rel(dst)}")
+        lines.append("    (a draft not kept can be made again with `ascender rules "
+                     "onboard|cost-draft|baselines --pool P --so-far`)")
+    else:
+        lines.append(f"    then remove it: rm -r {rel(dst)}")
     return "\n".join(lines)
+
+
+_W_X = os.W_OK | os.X_OK
+
+
+def _uncleared(top: Path) -> list[Path]:
+    """The folders in `top` (itself too) that clearing it could not empty:
+    each must be readable, writable and searchable. Links are not followed."""
+    need = os.R_OK | _W_X
+    if not os.access(top, need):
+        return [top]
+    out: list[Path] = []
+    for root, dirs, _ in os.walk(top, onerror=lambda e: out.append(Path(e.filename))):
+        bad = [d for d in dirs if not Path(root, d).is_symlink()
+               and not os.access(Path(root, d), need)]
+        out += [Path(root, d) for d in bad]
+        dirs[:] = [d for d in dirs if d not in bad]
+    return out
 
 
 def blockers(ws: Path) -> list[str]:
     """What is in the way of clearing and linking the scratch workspace, each
     with what to do. Empty when a capture can go ahead. Changes nothing."""
-    ws = Path(ws).resolve()
+    try:
+        return _blockers(Path(ws).resolve())
+    except PermissionError as exc:          # Python 3.11 and 3.12 raise it from is_dir()
+        return [f"{exc.filename} cannot be looked at; check its permissions and those of "
+                "the folders it is in"]
+
+
+def _blockers(ws: Path) -> list[str]:
     sw = scratch(ws)
     # The scratch workspace must be a folder of its own in the workspace:
     # clearing a linked one would delete what it leads to (even the days of
@@ -237,6 +276,14 @@ def blockers(ws: Path) -> list[str]:
         if os.path.lexists(q) and not q.is_dir():
             return [f"{q} is not a folder; move it away (a capture makes the folder)"]
     problems: list[str] = []
+    # What is missing in the workspace (made there before anything is cleared).
+    missing: list[str] = [] if (ws / ROOT).is_dir() else [str(ROOT)]
+    # A capture makes so-far/ws when missing, then clears and relinks in it: a
+    # folder that does not let it would stop it part way, after a clear.
+    if (ws / ROOT).is_dir() and not os.access(ws / ROOT, os.X_OK if sw.is_dir() else _W_X):
+        problems.append(f"{ws / ROOT} cannot be written to; check its permissions")
+    if sw.is_dir() and not os.access(sw, _W_X):
+        problems.append(f"{sw} cannot be written to; check its permissions")
     for name in OWN:
         p = sw / name
         if p.is_symlink():
@@ -244,13 +291,15 @@ def blockers(ws: Path) -> list[str]:
                             "remove the link")
         elif p.exists() and not p.is_dir():
             problems.append(f"{p} is not a folder; move it away first")
+        elif p.is_dir():
+            problems += [f"{q} cannot be emptied, and a capture clears it first; check its "
+                         "permissions" for q in _uncleared(p)]
     for name in LINKS:
         dst = sw / name
         if name not in FOLDERS and os.path.lexists(dst) and not (dst.is_symlink()
                                                                  or dst.is_file()):
             problems.append(f"{dst} is not a link; move it away first")
     scratch_ws = sw.resolve()
-    missing: list[str] = []
     for name in FOLDERS:
         src, dst = ws / name, sw / name
         if src.is_symlink() and not src.exists():
@@ -274,10 +323,10 @@ def blockers(ws: Path) -> list[str]:
         if dst.is_symlink() or not dst.exists():
             continue
         if not dst.is_dir():
-            problems.append(f"{dst} is a file, not a link; move it away first")
+            problems.append(f"{dst} is not a link; move it away first")
             continue
         problems.append(_stranded(dst, sw, ws))
-    if missing and not os.access(ws, os.W_OK | os.X_OK):
+    if missing and not os.access(ws, _W_X):
         problems.append(f"{ws} cannot be written to, so {', '.join(missing)} cannot be made "
                         "there; check its permissions")
     return problems
@@ -321,8 +370,13 @@ def prepare(ws: Path) -> Path:
     except OSError as exc:
         raise SoFarError(f"clearing the last capture stopped part way ({exc.strerror}: "
                          f"{exc.filename}); fix that, then capture again") from exc
-    _link(sw, ws)
-    (sw / "snapshots").mkdir()
+    try:
+        _link(sw, ws)
+        (sw / "snapshots").mkdir()
+    except OSError as exc:
+        raise SoFarError(f"the last capture was cleared, but linking the scratch workspace "
+                         f"stopped ({exc.strerror}: {exc.filename}); fix that, then capture "
+                         "again") from exc
     return sw
 
 

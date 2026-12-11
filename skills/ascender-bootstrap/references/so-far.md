@@ -22,7 +22,9 @@ If they choose today's data:
    If the preview or the capture says a capture would stop, show the owner
    what it says and the commands it gives, and run them only on their yes:
    `rm -r` deletes whatever in that folder was not moved first, including a
-   file it names as not a draft. Then capture again (steps 1 and 2).
+   file it names as not a draft. Run the moves, then the preview again, and
+   the `rm -r` only once the preview gives no `mv` for that folder (a move
+   can fail). Then capture again (steps 1 and 2).
 3. Status now counts it for `fit` and `cost`. Do them as SKILL.md says,
    with `--so-far`:
    `ascender rules onboard --workspace <folder> --pool P --so-far` and

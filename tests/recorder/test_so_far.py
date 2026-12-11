@@ -212,13 +212,17 @@ def _stop(ws):
 
 
 def _run_the_commands(ws, said):
-    """Run the commands a stop gives, as given, from the workspace."""
+    """Run the commands a stop gives, as given, from the workspace: the moves,
+    then the second look it asks for, then the rm -r."""
     import re
     import subprocess
-    cmds = re.findall(r"^ {6}(mkdir -p .*)$", said, re.M)
-    cmds += re.findall(r"then remove it: (rm -r \S+)", said)
-    assert cmds
-    for cmd in cmds:
+    moves = re.findall(r"^ {6}(mkdir -p .*)$", said, re.M)
+    removes = re.findall(r"remove it: (rm -r \S+)", said)
+    assert removes
+    for cmd in moves:
+        subprocess.run(cmd, shell=True, cwd=ws, check=True)
+    assert "mv -n" not in "\n".join(so_far.blockers(ws))
+    for cmd in removes:
         subprocess.run(cmd, shell=True, cwd=ws, check=True)
 
 
@@ -241,7 +245,8 @@ def test_a_stray_scratch_folder_stops_with_what_to_do_and_changes_nothing(ws):
     ({"rules": [Path("drafts") / "loose.yaml"]}, [Path("rules/drafts/loose.yaml")]),
     ({"rules": [Path("drafts") / "with space" / "f.yaml"]},
      [Path("rules/drafts/with space/f.yaml")]),
-    ({"rules": [DRAFT], "baselines": [Path("p/drafts/rule-pack.yaml"), Path("p/rule-pack.yaml")],
+    ({"rules": [DRAFT],
+      "baselines": [Path("p/drafts/rule-pack.yaml"), Path("p/rule-pack.yaml")],
       "cost-models": [Path("p.yaml")]},
      [Path("rules") / DRAFT, Path("baselines/p/drafts/rule-pack.yaml")]),
 ], ids=["a-draft-folder", "a-draft-file", "a-space", "all-three-mixed"])
@@ -269,13 +274,13 @@ def test_files_that_are_not_drafts_are_named_and_get_no_mv(ws):
               _stray(ws, folder="cost-models", rel=Path("p.yaml")),
               _stray(ws, folder="baselines", rel=Path("p") / "rule-pack.yaml")]
     said = _stop(ws)
-    assert "they would be live, and `rm -r` deletes them" in said and "mv " not in said
+    assert "they would be live, and `rm -r` deletes them" in said and "mv -n" not in said
     for p in strays:
         assert f"      {p.relative_to(ws).as_posix()}\n" in said + "\n" and p.is_file()
         assert not (ws / p.relative_to(so_far.scratch(ws))).exists()
 
 
-def test_a_mixed_baselines_folder_moves_only_the_draft(ws):
+def test_a_mixed_baselines_folder_gives_an_mv_for_the_draft_only(ws):
     _stray(ws, folder="baselines", rel=Path("p") / "drafts" / "rule-pack.yaml")
     _stray(ws, folder="baselines", rel=Path("p") / "rule-pack.yaml")
     said = _stop(ws)
@@ -290,7 +295,7 @@ def test_a_draft_the_workspace_has_already_gets_no_mv(ws):
     mine = _put(ws, Path("baselines/p/drafts/rule-pack.yaml"), "workspace\n")
     said = _stop(ws)
     assert "the workspace has baselines/p/drafts/rule-pack.yaml already; compare them" in said
-    assert "mv " not in said
+    assert "mv -n" not in said
     assert stray.read_text() == "scratch\n" and mine.read_text() == "workspace\n"
 
 
@@ -298,7 +303,7 @@ def test_a_draft_with_a_file_in_its_way_gets_no_mv(ws):
     _stray(ws)
     _put(ws, Path("rules") / "drafts", "a file\n")
     said = _stop(ws)
-    assert "rules/drafts in the workspace is not a folder" in said and "mv " not in said
+    assert "rules/drafts in the workspace is not a folder" in said and "mv -n" not in said
 
 
 def test_an_empty_stray_folder_stops_and_keeps_the_capture(ws):
@@ -407,3 +412,105 @@ def test_a_file_where_a_scratch_folder_of_its_own_belongs_stops(ws):
     (sw / "snapshots").write_text("x")
     keep = _put(sw, Path("tool-state") / "state.json", "{}")
     assert "snapshots is not a folder" in _stop(ws) and keep.is_file()
+
+
+def test_the_rm_r_waits_for_a_second_look_when_there_are_drafts(ws):
+    """Pasted as one block, a failed mv would leave its draft for the rm -r:
+    the stop asks for the preview again first."""
+    _stray(ws)
+    said = _stop(ws)
+    assert "then run `ascender record so-far` again; once it gives no mv here, remove it: " \
+           "rm -r so-far/ws/rules" in said
+    assert said.index(MOVE) < said.index("ascender record so-far` again")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+def test_after_a_move_that_failed_the_second_look_still_gives_the_mv(ws):
+    import subprocess
+    stray = _stray(ws)
+    (ws / "rules" / "drafts").mkdir()
+    (ws / "rules" / "drafts").chmod(0o555)
+    try:
+        subprocess.run(MOVE, shell=True, cwd=ws)            # fails: Permission denied
+        assert MOVE in "\n".join(so_far.blockers(ws)) and stray.is_file()
+    finally:
+        (ws / "rules" / "drafts").chmod(0o755)
+
+
+def test_a_workspace_drafts_folder_that_leads_into_scratch_gets_no_rm_r(ws):
+    """rules/drafts -> so-far/ws/rules/drafts makes the draft look kept
+    already; rm -r would then delete the only copy."""
+    stray = _stray(ws)
+    (ws / "rules" / "drafts").symlink_to(stray.parent.parent)
+    said = _stop(ws)
+    assert "rules/drafts in the workspace leads into so-far/ws" in said
+    assert "rm -r" not in said and "mv -n" not in said and stray.is_file()
+
+
+def _locked(path, mode=0o555):
+    """chmod `path` for the test; undone with the returned function."""
+    path.chmod(mode)
+    return lambda: path.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+@pytest.mark.parametrize("where", ["", "snapshots/2026-12-08", "tool-state/chain"])
+def test_a_scratch_folder_a_capture_cannot_clear_stops_and_keeps_the_capture(ws, where):
+    """A read-only so-far/ws, or one read-only folder in what is cleared,
+    would let rmtree delete part of the last capture and then stop."""
+    old = _old_capture(ws)
+    sw = so_far.scratch(ws)
+    other = _put(sw, Path("snapshots") / "2026-12-07" / so_far.INFO, "{}")
+    (sw / "tool-state" / "chain").mkdir(parents=True)
+    undo = _locked(sw / where if where else sw)
+    try:
+        said = _stop(ws)
+    finally:
+        undo()
+    assert "cannot be emptied" in said or "cannot be written to" in said
+    assert old.is_file() and other.is_file()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_so_far_folder_that_cannot_be_searched_is_a_stop_not_a_crash(ws, capsys):
+    import argparse
+    _old_capture(ws)
+    undo = _locked(ws / "so-far", 0)
+    try:
+        assert so_far.blockers(ws)
+        so_far._cmd(argparse.Namespace(workspace=str(ws), digest=None, who=None, quote=None))
+    finally:
+        undo()
+    said = capsys.readouterr().out
+    assert "would stop" in said and "so-far" in said and "short code:" in said
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+@pytest.mark.parametrize("locked", ["ws", "so-far"])
+def test_the_preview_says_so_far_cannot_be_made(ws, locked):
+    """Every folder exists, but so-far/ (or so-far/ws) cannot be made."""
+    for name in so_far.FOLDERS:
+        (ws / name).mkdir(exist_ok=True)
+    if locked == "so-far":
+        (ws / "so-far").mkdir()
+    undo = _locked(ws if locked == "ws" else ws / "so-far")
+    try:
+        said = "\n".join(so_far.blockers(ws))
+    finally:
+        undo()
+    assert "cannot be written to" in said
+
+
+def test_a_special_file_where_a_link_belongs_is_named_rightly(ws):
+    sw = so_far.scratch(ws)
+    sw.mkdir(parents=True)
+    os.mkfifo(sw / "rules")
+    assert "so-far/ws/rules is not a link; move it away first" in _stop(ws)
+
+
+def test_a_failure_after_the_clear_says_the_capture_was_cleared(ws, monkeypatch):
+    def fail(sw, ws):
+        raise OSError(28, "No space left on device", str(sw / "cluster.yaml"))
+    monkeypatch.setattr(so_far, "_link", fail)
+    assert "the last capture was cleared, but linking the scratch workspace stopped" in \
+        _stop(ws)
