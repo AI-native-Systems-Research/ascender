@@ -71,6 +71,18 @@ last version before anything is written:
   that is a ruled-out lead again is refused (that lead comes back by its
   id); kinds ruled out stay ruled out.
 
+**A loop step** (ascender.cases.loop). In a rung 1 study, an update that
+names the lead it ran (`"ran": N`) is one step of the cheap loop. Before
+anything is written, it checks that the plan's scope is as approved
+(stages.check_scope) and that the loop may run that lead now. Then it is
+counted in case.json's `loop`, added to the plan's step log, and written as
+one `loop-step` event (also when the list itself is the same: then the
+step cited no new fact, and the loop stops). While the loop runs, an
+update without "ran" may only add open leads and mark leads blocked, and
+a lead new in any update is not ruled in or out yet (loop.check_update).
+Only a loop step is a step command for the stuck state: any other update
+that refuses, or sends the same list, holds nothing.
+
 An update may run unattended: it records the agent's own list, not the
 owner's choice. A pin or a veto is the owner's: chat refuses it when the
 session is unattended.
@@ -141,7 +153,8 @@ class LeadsError(store.CaseError):
     pass
 
 
-def _text(v: Any) -> str:
+def one_line(v: Any) -> str:
+    """The text on one line, its spaces collapsed ("" for None)."""
     return " ".join(str(v if v is not None else "").split())
 
 
@@ -295,8 +308,8 @@ def _evidence(raw: Any) -> list[dict[str, Any]]:
     for x in raw:
         if isinstance(x, Mapping):
             e = {"file": x.get("file"), "value": x.get("value")}
-            if _text(x.get("what")):
-                e["what"] = _text(x.get("what"))
+            if one_line(x.get("what")):
+                e["what"] = one_line(x.get("what"))
             out.append(e)
         else:
             out.append({"file": None, "value": None, "bad": True})
@@ -370,7 +383,7 @@ def _raw_key(e: Mapping[str, Any]) -> str:
 def _look_key(look: Any) -> str:
     """A lead's `look` as one spelling: the words only, in lower case, with
     no "the", "a" or "an" ("The router's  spread." is "router s spread")."""
-    return " ".join(w for w in re.findall(r"[a-z0-9]+", _text(look).lower())
+    return " ".join(w for w in re.findall(r"[a-z0-9]+", one_line(look).lower())
                     if w not in ("the", "a", "an"))
 
 
@@ -382,7 +395,7 @@ def _look_key(look: Any) -> str:
 def _days(raw: Any) -> list[str]:
     if isinstance(raw, str):
         raw = [raw]
-    return list(dict.fromkeys(_text(d) for d in raw or [] if _text(d)))
+    return list(dict.fromkeys(one_line(d) for d in raw or [] if one_line(d)))
 
 
 def _is_day(d: str) -> bool:
@@ -392,7 +405,8 @@ def _is_day(d: str) -> bool:
         return False
 
 
-def _lead_id(v: Any) -> Optional[int]:
+def lead_number(v: Any) -> Optional[int]:
+    """A lead's number (1, 2, ...) from an int or a digit string, else None."""
     if isinstance(v, bool):
         return None
     if isinstance(v, int):
@@ -404,7 +418,7 @@ def _lead_id(v: Any) -> Optional[int]:
 
 def _one(x: Mapping[str, Any], n: int, problems: list[str]) -> dict[str, Any]:
     """One lead as given, tidied; its shape problems added to `problems`."""
-    lead: dict[str, Any] = {k: _text(x.get(k)) for k in FIELDS}
+    lead: dict[str, Any] = {k: one_line(x.get(k)) for k in FIELDS}
     name = f"lead {x.get('id', n)}" + (f" ({lead['look']})" if lead["look"] else "")
     missing = [k for k in FIELDS if not lead[k]]
     if missing:
@@ -415,11 +429,11 @@ def _one(x: Mapping[str, Any], n: int, problems: list[str]) -> dict[str, Any]:
         problems.append(f"{name}: likely is one of {', '.join(LIKELY)}")
     if lead["kind"] and lead["kind"] not in KINDS:
         problems.append(f"{name}: kind is one of {', '.join(KINDS)}")
-    lead["state"] = _text(x.get("state")) or "open"
+    lead["state"] = one_line(x.get("state")) or "open"
     if lead["state"] not in STATES:
         problems.append(f"{name}: state is one of {', '.join(STATES)}")
-    if _text(x.get("why")):
-        lead["why"] = _text(x.get("why"))
+    if one_line(x.get("why")):
+        lead["why"] = one_line(x.get("why"))
     elif lead["state"] != "open":
         problems.append(f"{name} is {STATES.get(lead['state'], lead['state'])}: say why "
                         "(\"why\")")
@@ -429,7 +443,7 @@ def _one(x: Mapping[str, Any], n: int, problems: list[str]) -> dict[str, Any]:
         problems.append(f"{name}: {str(exc).removeprefix('leads: ')}")
         lead["evidence"] = []
     if lead["state"] == "blocked":
-        reason = _text(x.get("blocked"))
+        reason = one_line(x.get("blocked"))
         lead["blocked"] = reason
         if reason not in BLOCKED:
             problems.append(f"{name} is blocked: say why with \"blocked\", one of "
@@ -442,15 +456,15 @@ def _one(x: Mapping[str, Any], n: int, problems: list[str]) -> dict[str, Any]:
                                 + (f" (not {', '.join(bad)})" if bad else ""))
         if reason == "needs-setup":
             from ascender import preflight
-            lead["need"] = _text(x.get("need"))
+            lead["need"] = one_line(x.get("need"))
             if lead["need"] not in preflight.ABILITIES:
                 problems.append(f"{name} needs a setup fix: say which with \"need\", one of "
                                 f"{', '.join(preflight.ABILITIES)}")
-            if _text(x.get("token_env")):
+            if one_line(x.get("token_env")):
                 if lead["need"] != "capture":
                     problems.append(f"{name}: \"token_env\" is for a lead that needs capture "
                                     "only")
-                lead["token_env"] = _text(x.get("token_env"))
+                lead["token_env"] = one_line(x.get("token_env"))
             seen = preflight.seen_text(x.get("seen"))
             if seen:
                 lead["seen"] = seen
@@ -470,7 +484,7 @@ def _kinds_ruled_out(raw: Any, problems: list[str]) -> list[dict[str, Any]]:
         if not isinstance(x, Mapping):
             problems.append(f"kinds_ruled_out {n} is not an object")
             continue
-        k = {"kind": _text(x.get("kind")), "why": _text(x.get("why"))}
+        k = {"kind": one_line(x.get("kind")), "why": one_line(x.get("why"))}
         if k["kind"] not in KINDS:
             problems.append(f"kinds_ruled_out {n}: kind is one of {', '.join(KINDS)}")
         if not k["why"]:
@@ -495,7 +509,7 @@ def _checked(raw: Any, problems: list[str]) -> list[dict[str, str]]:
         return []
     out = []
     for n, x in enumerate(raw or [], 1):
-        c = {"look": _text((x or {}).get("look")), "found": _text((x or {}).get("found"))} \
+        c = {"look": one_line((x or {}).get("look")), "found": one_line((x or {}).get("found"))} \
             if isinstance(x, Mapping) else {"look": "", "found": ""}
         if not (c["look"] and c["found"]):
             problems.append(f"checked {n} needs \"look\" and \"found\"")
@@ -522,14 +536,14 @@ def check_leads(doc: Any, last: Optional[Mapping[str, Any]], root: Path, *,
         raise LeadsError("leads: \"leads\" is a list of one lead or more")
     problems: list[str] = []
     old_rows = [x for x in (last or {}).get("leads") or [] if isinstance(x, Mapping)]
-    old = {int(x["id"]): x for x in old_rows if _lead_id(x.get("id"))}
+    old = {int(x["id"]): x for x in old_rows if lead_number(x.get("id"))}
     given = []
     seen: set[int] = set()
     for n, x in enumerate(raw, 1):
         if not isinstance(x, Mapping):
             problems.append(f"lead {n} is not an object")
             continue
-        lid = _lead_id(x.get("id")) if x.get("id") is not None else None
+        lid = lead_number(x.get("id")) if x.get("id") is not None else None
         if x.get("id") is not None and lid is None:
             problems.append(f"lead {n}: \"id\" is a whole number from 1 (or leave it out for "
                             "a new lead)")
@@ -558,8 +572,8 @@ def check_leads(doc: Any, last: Optional[Mapping[str, Any]], root: Path, *,
     # An old lead with no id (a hand-edited file) is kept by its `look`.
     looks = {_look_key(x["look"]) for _, x in given}
     for prev in old_rows:
-        if not _lead_id(prev.get("id")) and _look_key(prev.get("look")) not in looks:
-            problems.append(f"the lead \"{_text(prev.get('look')) or 'with no name'}\" was "
+        if not lead_number(prev.get("id")) and _look_key(prev.get("look")) not in looks:
+            problems.append(f"the lead \"{one_line(prev.get('look')) or 'with no name'}\" was "
                             f"dropped: {dropped}")
     # A new lead that is a ruled-out lead again: that lead comes back, by
     # its id, only with evidence it has not cited yet.
@@ -703,7 +717,7 @@ def check_leads(doc: Any, last: Optional[Mapping[str, Any]], root: Path, *,
                     f"(traffic, hardware, router, software-settings, measurement), or say in "
                     f"\"kinds_ruled_out\" which fact already ruled out each of the others "
                     f"({', '.join(others)})")
-    after = _text(doc.get("after")) or None
+    after = one_line(doc.get("after")) or None
     checked = _checked(doc.get("checked"), problems)
     if problems:
         raise LeadsError("leads: " + "; ".join(problems))
@@ -789,8 +803,10 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
     day not saved holds the finding until every day a blocked lead (or the
     finding's wait so far) waits for is saved (holds.wait_for). A vetoed
     lead holds nothing. The same list again, with nothing to ask, writes
-    nothing. Returns {"state": "updated" | "same", "doc", "changes",
-    "setup", "not_asked" (lead ids), "wait"}."""
+    nothing. With `"ran"`, the update is a step of the cheap loop
+    (module docstring). Returns {"state": "updated" | "same", "doc",
+    "changes", "setup", "not_asked" (lead ids), "wait", "loop" (the loop
+    step recorded, or None)}."""
     from ascender.cases import holds, stages
     ws = Path(ws)
     q = store.LocalWorkQueue(ws)
@@ -808,6 +824,21 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
     if last and not res["after"] and changed:
         raise LeadsError("leads: say what step this update follows, and what it found "
                          "(\"after\"), so the page can say why each lead moved")
+    # A loop step (ascender.cases.loop): the update names the lead it ran.
+    # Checked before anything is written: the loop runs, the plan's scope
+    # still holds, and the lead is one the loop may run now.
+    # While the loop runs, only a loop step moves a lead, and a new lead is
+    # sent as open before its check runs (loop.check_update).
+    from ascender.cases import loop
+    step_lead = None
+    if doc.get("ran") is not None:
+        if last is None:
+            raise LeadsError("leads: a loop step (\"ran\") follows the first list; send the "
+                             "first list without it")
+        if not res["after"]:
+            raise LeadsError("leads: a loop step says what it found (\"after\")")
+        step_lead = loop.check_step(ws, case, doc["ran"], environ=environ)
+    loop.check_update(ws, case, last, res, ran=step_lead is not None)
     blocks = {x["id"] for x in res["new_blocks"]}
     # The setup fix to ask for now, if any.
     setups = [x for x in res["leads"] if x.get("state") == "blocked"
@@ -821,8 +852,15 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
         need = ask["need"] if ask else None
     not_asked = [x["id"] for x in setups if x["need"] != need and not x.get("asked")]
     if last and not changed and ask is None:
-        return {"state": "same", "doc": last, "changes": [], "setup": None,
-                "not_asked": not_asked, "wait": None}
+        same = {"state": "same", "doc": last, "changes": [], "setup": None,
+                "not_asked": not_asked, "wait": None, "loop": None}
+        if step_lead is not None:
+            # The same list after a step: the step is still counted, with no
+            # new fact (so the loop stops after it).
+            same["loop"] = loop.record_step(ws, q, case_id, step_lead, after=res["after"],
+                                            lines=[], facts=0, same=True,
+                                            leads_version=last.get("version"), by=str(by))
+        return same
     # The holds, before anything is written: a setup ask that refuses
     # (the ability is ready) refuses the whole update.
     setup = wait = None
@@ -862,6 +900,12 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
            "study": root_name, "leads": res["leads"],
            "kinds_ruled_out": res["kinds_ruled_out"], "checked": res["checked"]}
     ch = changes(last, new["leads"], top_dir)
+    facts = None
+    if step_lead is not None:
+        facts = loop.new_facts(last, new["leads"])
+        n = loop.counts(q.get(case_id))["steps"] + 1
+        if changed:
+            new["after"] = f"loop step {n} (lead {step_lead['id']}): {res['after']}"
     _write(ws, case_id, new)
     digest = _digest(new)
     q.add_events(case_id, [_ev(LEADS_EVENT, case, who=str(by), source="agent",
@@ -874,9 +918,17 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
                                                      "item_id": setup.get("item_id")}}
                                           if setup else {}),
                                        **({"not_asked": not_asked} if not_asked else {}),
-                                       **({"wait_days": wait["days"]} if wait else {})})])
+                                       **({"wait_days": wait["days"]} if wait else {}),
+                                       **({"loop_step": {"lead": step_lead["id"],
+                                                         "new_facts": facts}}
+                                          if step_lead is not None else {})})])
+    looped = None
+    if step_lead is not None:
+        looped = loop.record_step(ws, q, case_id, step_lead, after=res["after"],
+                                  lines=[change_line(c) for c in ch], facts=facts or 0,
+                                  leads_version=new["version"], by=str(by))
     return {"state": "updated", "doc": new, "changes": ch, "setup": setup,
-            "not_asked": not_asked, "wait": wait}
+            "not_asked": not_asked, "wait": wait, "loop": looped}
 
 
 # --------------------------------------------------------------------------- #
@@ -903,7 +955,7 @@ def mark(ws: Path, case_id: str, lead_id: int, what: Optional[str], *, who: str,
     last = last_version(ws, case_id, q)
     if not last:
         raise LeadsError(f"finding {case_id} has no leads list yet; nothing to pin or veto")
-    lid = _lead_id(lead_id)
+    lid = lead_number(lead_id)
     lead = next((x for x in last["leads"] if x.get("id") == lid), None)
     if lead is None:
         raise LeadsError(f"finding {case_id} has no lead {lead_id}; its leads are "
@@ -919,7 +971,7 @@ def mark(ws: Path, case_id: str, lead_id: int, what: Optional[str], *, who: str,
                 x.pop("owner", None)
             else:
                 x["owner"] = {"mark": what, "who": str(who), "source": source, "at": at,
-                              **({"note": _text(note)} if _text(note) else {})}
+                              **({"note": one_line(note)} if one_line(note) else {})}
         leads.append(x)
     new = dict(last, leads=ranked(leads), version=int(last.get("version") or 0) + 1,
                updated_at=at)
@@ -929,7 +981,7 @@ def mark(ws: Path, case_id: str, lead_id: int, what: Optional[str], *, who: str,
                                key=["leads-owner", new["version"], lid, what],
                                detail={"version": new["version"], "lead": lid,
                                        "look": lead.get("look"), "mark": what,
-                                       "mark_from": mark_of(lead), "note": _text(note) or None,
+                                       "mark_from": mark_of(lead), "note": one_line(note) or None,
                                        "changes": ch})])
     return {"state": "marked", "doc": new, "lead": next(x for x in new["leads"]
                                                          if x.get("id") == lid)}
@@ -944,7 +996,7 @@ def from_note(ws: Path, case_id: str, note: Optional[str], *, who: str, source: 
     have, one with a "not" just before it ("don't pin lead 2"), or any on
     a finding that is done. Returns (what was applied, the note without
     the applied marks)."""
-    text = _text(note)
+    text = one_line(note)
     if not text:
         return [], None
     found = list(_NOTE_MARK.finditer(text))
@@ -968,7 +1020,7 @@ def from_note(ws: Path, case_id: str, note: Optional[str], *, who: str, source: 
         rest.append(text[pos:m.start()])
         pos = m.end()
     rest.append(text[pos:])
-    return done, _text(" ".join(rest)).strip(" ,;.") or None
+    return done, one_line(" ".join(rest)).strip(" ,;.") or None
 
 
 # --------------------------------------------------------------------------- #
@@ -1093,11 +1145,19 @@ def change_line(c: Mapping[str, Any]) -> str:
 def history(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The list's history, oldest first, from the finding's events: one row
     per update, {"at", "who", "what", "lines"}."""
+    from ascender.cases.loop import LOOP_EVENT
     out = []
     for ev in events:
+        d = ev.get("detail") or {}
+        if ev.get("kind") == LOOP_EVENT and d.get("list_same"):
+            # A loop step that left the list as it was.
+            out.append({"at": ev.get("at"), "who": ev.get("who"),
+                        "version": d.get("leads_version"),
+                        "what": f"Loop step {d.get('step')} (lead {d.get('lead')}) changed "
+                                f"nothing: {d.get('after')}", "lines": []})
+            continue
         if ev.get("kind") not in (LEADS_EVENT, OWNER_EVENT):
             continue
-        d = ev.get("detail") or {}
         if ev["kind"] == OWNER_EVENT:
             w = {"pin": "pinned", "veto": "vetoed"}.get(str(d.get("mark")), "cleared the mark on")
             what = f"{ev.get('who')} {w} lead {d.get('lead')} ({d.get('look')})" + (
@@ -1138,7 +1198,7 @@ def setup_not_asked(ws: Path, case: Mapping[str, Any]) -> list[int]:
     doc = read(ws, str(case.get("case_id")))
     ids = [int(x["id"]) for x in (doc or {}).get("leads") or []
            if x.get("state") == "blocked" and x.get("blocked") == "needs-setup"
-           and mark_of(x) != "veto" and not x.get("asked") and _lead_id(x.get("id"))]
+           and mark_of(x) != "veto" and not x.get("asked") and lead_number(x.get("id"))]
     if not ids or holds.setup_hold(ws, case):
         return []
     return ids
@@ -1150,7 +1210,7 @@ def try_again_text(ws: Path, case_id: str, note: Optional[str],
     else the top lead; else the old question. (The leads list carries over
     by itself: it lives with the finding.) Returns (text, the top lead's
     id or None)."""
-    note = _text(note) or None
+    note = one_line(note) or None
     t = top(read(ws, case_id))
     if note:
         return f"Try again: {note}", (t or {}).get("id")
@@ -1171,7 +1231,7 @@ def _cli(ws: Path, a: Any) -> int:
         raise LeadsError("give --file, or one of --pin, --veto and --clear")
     if marks:
         (what, raw), = marks
-        lid = _lead_id(raw)
+        lid = lead_number(raw)
         if lid is None:
             raise LeadsError(f"--{what} {raw}: give the lead's number (1, 2, ...)")
         if not a.who:
@@ -1200,9 +1260,10 @@ def _cli(ws: Path, a: Any) -> int:
                  probe=not a.no_probe)
     doc = res["doc"]
     if res["state"] == "same":
-        print(f"{a.case_id}: the leads list is the same as version {doc.get('version')}; "
-              "nothing written")
+        print(f"{a.case_id}: the leads list is the same as version {doc.get('version')}"
+              + ("" if res.get("loop") else "; nothing written"))
         _print_not_asked(doc, res)
+        _print_loop(ws, a.case_id, res)
         return 0
     print(f"{a.case_id}: leads list version {doc['version']}: "
           f"{summary_words(summary(ws, a.case_id))}")
@@ -1214,7 +1275,34 @@ def _cli(ws: Path, a: Any) -> int:
     _print_not_asked(doc, res)
     if res["wait"]:
         print(f"the finding waits for data: {res['wait']['clears']}")
+    _print_loop(ws, a.case_id, res)
     return 0
+
+
+def _names_ran(path: Optional[str]) -> bool:
+    """Whether an update's file names the lead a loop step ran ("ran")."""
+    if not path:
+        return False
+    try:
+        doc = load_file(path)
+    except (OSError, ValueError, store.CaseError):
+        return False
+    return isinstance(doc, Mapping) and doc.get("ran") is not None
+
+
+def _print_loop(ws: Path, case_id: str, res: Mapping[str, Any]) -> None:
+    """After a loop step: its number, the step log, and where the loop goes
+    next (ascender.cases.loop)."""
+    looped = res.get("loop")
+    if not looped:
+        return
+    from ascender.cases import loop
+    d = looped["event"]["detail"]
+    print(f"loop step {looped['step']} recorded (lead {d.get('lead')}, "
+          f"{d.get('new_facts')} new fact{'s' if d.get('new_facts') != 1 else ''} cited); "
+          f"step log: {d.get('step_log')}")
+    st = loop.state(ws, store.LocalWorkQueue(ws).get(case_id))
+    print(st["why"][:1].upper() + st["why"][1:] + ".")
 
 
 def _print_not_asked(doc: Mapping[str, Any], res: Mapping[str, Any]) -> None:
@@ -1232,9 +1320,10 @@ def add_case_commands(cmd: Callable[..., Any]) -> None:
     p = cmd("leads", _cli, "the finding's leads list: write a new version (--file), show it, "
             "or the owner pins or vetoes a lead (--pin/--veto/--clear N --who W)", study=True)
     p.add_argument("--file", default=None, metavar="F",
-                   help="JSON: {after, leads: [{id, look, shows, uses, cost, likely, saw, "
-                        "kind, state, why, evidence, blocked, days, need}], kinds_ruled_out, "
-                        "checked}")
+                   help="JSON: {after, ran, leads: [{id, look, shows, uses, cost, likely, "
+                        "saw, kind, state, why, evidence, blocked, days, need, token_env}], "
+                        "kinds_ruled_out, checked}; \"ran\": N makes it a step of the cheap "
+                        "loop (the lead it ran)")
     p.add_argument("--pin", default=None, metavar="N",
                    help="the owner pins lead N to the top")
     p.add_argument("--veto", default=None, metavar="N",
@@ -1246,3 +1335,14 @@ def add_case_commands(cmd: Callable[..., Any]) -> None:
     p.add_argument("--no-probe", action="store_true",
                    help="for a lead blocked on capture: don't check that Prometheus answers "
                         "on its port")
+
+    def as_step(a: Any) -> int:
+        # Only a loop step (an update whose file names "ran") is a step
+        # command: its refusal holds the finding as stuck (holds.COMMAND_STEPS).
+        # Any other update, showing the list, or the owner's pin or veto is
+        # no step: the same list again, or a refusal, holds nothing (as
+        # before the loop).
+        from ascender.cases import run_cli
+        return run_cli._run(_cli, a, "leads" if _names_ran(a.file) else None)
+
+    p.set_defaults(func=as_step)

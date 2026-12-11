@@ -190,6 +190,8 @@ finding's leads list: `ascender case leads ID --file F` (the fields are in
 `references/leads.md`, section 4). The list lives with the finding, not in
 `plan.md`, and carries over to the next round. The first list covers at
 least two kinds of cause, unless a fact already rules the others out.
+At rung 1, the plan's `## Case ledger` names `methods` and `loop_limits`,
+so its go covers the cheap loop (step 5).
 It is revised after every result in its `## Step log`. Pushing back is
 allowed and can end the study here: unfalsifiable as posed, data we can't
 get, already answered, or a pure lookup. BLIS-unrepresentable questions
@@ -316,6 +318,47 @@ as `ask-setup` does. A finding waits for one setup fix at a time: once
 that wait ends, send the list again (the same list is fine), and the
 update asks for the next fix. The owner may pin a lead to the top or veto
 one: keep their marks as they are.
+
+**The cheap loop, in a rung 1 study of an Ascender finding.** Inside one
+study, do the cheap steps one at a time, and change your mind as the
+facts come in. The plan's case ledger names the methods the loop may use
+(`methods`: `saved-data`, `code-reading`, and `telemetry-snapshot` for a
+capture) and its limits (`loop_limits: {steps: N, captures: N}`, at most
+what `ascender standing-rule show` gives). Then the plan's go covers the
+loop. With no `methods` and `loop_limits`, or a limit of 0, there is no
+loop: do the study as before. Each turn:
+
+1. Take the lead `ascender move-on` names ("next lead: lead N"): the top
+   open lead you may run. Saved data and code always; a capture only when
+   the standing rule covers capture and the preflight says capture is
+   ready. Run that lead, not another: a step that names a different lead
+   is refused. A lead the owner pinned comes first.
+2. Run it: read the saved data or the code, or run a toolbox check, or
+   capture with the capture tool. A lead you add now goes in as `open`
+   and says what it would show either way; a later step runs it.
+3. Send the leads list with `"ran": N` and `after` (what the step found),
+   citing each new fact's file: `ascender case leads ID --file F`. Ascender
+   counts the step and adds it to the plan's step log. Don't write that
+   entry yourself. Only a loop step rules a lead in or out, sets one
+   aside, or cites a new fact: without `"ran"`, an update may only add
+   open leads or mark leads blocked.
+
+The loop stops, and `ascender move-on` says why, when:
+
+- a lead is ruled in: draft the answer from it (step 6);
+- no lead you may run is left: mark the open leads you can't run as
+  `blocked` (`needs-setup` with `need: capture` when capture is not
+  ready; that writes the setup item, and the finding goes on by itself
+  once it is fixed), then draft the answer from what the leads found;
+- it reaches a limit: the most steps in the study, the most captures for
+  the finding, or a step that cited no new fact. Draft the answer from
+  what the leads found.
+
+The question and the plan's scope don't change mid-study: everything
+above `## Step log`, and the case ledger block, stays as approved. A loop
+step is refused when they changed. A step that needs a method the plan
+did not name (Spotlights, a simulator run) needs a new round, with a new
+plan and its own go.
 
 ### 6. Answer — GATE
 

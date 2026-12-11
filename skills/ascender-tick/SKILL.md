@@ -185,7 +185,10 @@ whether the rule is on, what it covers, and the cost limit):
       the refusal was a mistake in the command you ran (a missing or wrong
       option), fix it and run the step again: a step that works ends it.
       If the same step comes back after its command ran without a
-      refusal, nothing moved: stop on that finding and report it. Don't
+      refusal, nothing moved: stop on that finding and report it. A
+      `study` step of the cheap loop (below) that comes back with a new
+      "next lead" or a higher step number has moved on: take it again. It
+      is the same step only with the same next lead and step number. Don't
       look for another way past a stop. The rounds end when no finding
       may go on.
 3. With one finding, or with no helpers, a round is the same steps done
@@ -413,6 +416,45 @@ setup fix at a time. Once that wait ends, send the leads list again (the
 same list is fine): the update asks for the next fix. `ascender move-on`
 says so. Keep the owner's pins and vetoes as they are. Only the owner
 sets them.
+
+### The cheap loop
+
+In a rung 1 study whose plan names its `methods` and `loop_limits`, the
+study is a loop of cheap steps, one lead at a time. While it runs, the
+`study` step says "next lead: lead N, ..." and its command is `ascender
+case leads ID --file F`. The helper works that lead (saved data or code;
+a capture only when the standing rule covers capture and the preflight
+says capture is ready; only the lead the step names, since a step that
+names another lead is refused), and hands back the leads list with `"ran": N` and
+`after` (what the step found), each new fact with its file. You run the
+command; it counts the step and adds it to the plan's step log. Then list
+again after each loop step. The `study` step comes back with the next
+lead and a higher step number: that is not "the same step" (step 2.6),
+so take it.
+
+The loop stops, and the list says why:
+
+- a lead is ruled in: the `study` step is to draft the answer from it;
+- no lead it may run is left: when a lead waits for capture and the
+  preflight says capture is not ready, the step asks to mark it `blocked:
+  needs-setup`. That writes the setup item, and the finding stops as
+  `stuck`, "it waits for a setup fix", until it is fixed; then it goes
+  on by itself. Otherwise the step is to draft the answer from what the
+  leads found;
+- a limit: the most steps in the study or captures for the finding
+  (cluster.yaml's `guide.loop_limits`, or the plan's own, if lower), or a
+  step that cited no new fact. The step is to draft the answer.
+
+No notice goes out while the loop runs: the map and the finding's page
+show where it stands. A loop step is refused when the plan's scope
+changed after its go (everything above `## Step log`, and the `## Case
+ledger` block); the finding then stops as `stuck`. A step that needs a
+method the plan did not name needs a new plan, with its own go. Never edit
+the plan's scope to get past it. While the loop runs, only a loop step
+(with `"ran"`) rules a lead in or out, sets one aside, or cites a new
+fact. A leads update without `"ran"` may only add open leads or mark
+leads blocked. A lead added halfway goes in as `open`, with what it would
+show either way; a later step runs it.
 
 ### Free reads are done; a blocked ability is a setup fix
 

@@ -223,6 +223,12 @@ note, or `ascender case leads ID --pin N --who W`). Keep their marks as
 they are: the command refuses a change to them. The finding's page shows
 the list and how it changed, update by update.
 
+In the cheap loop of a rung 1 study (`SKILL.md`, step 5), add `"ran": N`
+to the file: the lead the step ran. That makes the update one step of the
+loop. Ascender checks first that the plan's scope is as approved and that
+the loop may run that lead now; then it counts the step and adds it to
+the plan's step log. A step that cites no new fact ends the loop.
+
 ## Made-up example
 
 A study on pool oak found replies got slower from one morning on. The

@@ -19,7 +19,17 @@ moving-on step after the tick:
    as the skill says: the leads list is brought up to date (`ascender case
    leads`, LEADS), then `ascender case ask-try-again`; it is never given;
 4. lists again, until no finding may go on, or a finding names the same
-   step twice in a row (then it stops there too).
+   step twice in a row (then it stops there too). A step of the cheap loop
+   (ascender.cases.loop) is "the same step" only with the same next lead
+   and step count.
+
+The cheap loop: a finding's config may give `leads` (its first leads
+list, recorded with `ascender case leads` before `ascender case plan`),
+`ledger` (more lines for the plan's case ledger, such as `methods` and
+`loop_limits`), and `loop`: a function (session, entry) -> the leads
+update the agent sends after the step the entry names (with "ran" for a
+loop step). It is sent with the real CLI (`ascender case leads ID --file
+F`), so a refused step is recorded as the CLI records it.
 
 More than `max_loops` lists fails the test: the list must settle.
 
@@ -102,6 +112,14 @@ LEADS = {
 }
 
 
+def step_key(e: Mapping[str, Any]) -> Any:
+    """A finding's step, as "the same step twice" compares it: a step of
+    the cheap loop with its next lead and step count."""
+    lp = e.get("loop") or {}
+    return (e["step"], (lp.get("next") or {}).get("id"), lp.get("steps"),
+            bool(lp.get("block")))
+
+
 def run_case_command(ws: Path, argv: Sequence[str]):
     """Parse an `ascender case ...` command with the real CLI parser."""
     from ascender import cli
@@ -109,8 +127,10 @@ def run_case_command(ws: Path, argv: Sequence[str]):
     return cli.build_parser().parse_args(list(argv[1:]) + ["--workspace", str(ws)])
 
 
-def plan_text(case_id: str, *, rung: int, estimate: str) -> str:
+def plan_text(case_id: str, *, rung: int, estimate: str, ledger: str = "") -> str:
     extra = SIM_CHECK if rung == 2 else ""
+    if ledger:
+        extra = (extra + "\n" + ledger).strip("\n")
     text = PLAN.format(case=case_id, rung=rung, extra=extra)
     return text.replace('cost_estimate: "none at rung 1; a fake launch costs nothing"',
                         f"cost_estimate: {json.dumps(estimate)}")
@@ -187,14 +207,14 @@ class Session:
         after each. Returns the last list."""
         self.first(self.list())
         same: set[str] = set()                     # findings that named a step again
-        prev: dict[str, str] = {}
+        prev: dict[str, Any] = {}
         while True:
             doc = self.list()
             todo = []
             for e in doc["findings"]:
                 if not e["may_go_on"] or e["case_id"] in same:
                     continue
-                if prev.get(e["case_id"]) == e["step"]:
+                if prev.get(e["case_id"]) == step_key(e):
                     same.add(e["case_id"])
                     continue
                 todo.append(e)
@@ -205,7 +225,7 @@ class Session:
             memory.local(self.w.ws).for_case(store.LocalWorkQueue(self.w.ws).get(e["case_id"]))
             self.results[(e["case_id"], e["step"])] = self.do(e)
             self.done.append((e["case_id"], e["step"]))
-            prev[e["case_id"]] = e["step"]
+            prev[e["case_id"]] = step_key(e)
 
     def stops(self) -> dict[str, tuple[Optional[str], Optional[str]]]:
         """case_id -> (stop, step) in the last list."""
@@ -233,8 +253,17 @@ class Session:
             if case["stage"] != "plan-review":       # else: the plan is written; record again
                 c = self.cfg(cid)
                 (w.study(cid) / "plan.md").write_text(
-                    plan_text(cid, rung=c["rung"], estimate=c["estimate"]))
+                    plan_text(cid, rung=c["rung"], estimate=c["estimate"],
+                              ledger=c.get("ledger", "")))
+                if c.get("leads"):
+                    assert self.send_leads(cid, c["leads"]) == 0, \
+                        f"`ascender case leads {cid} --file F` stopped at the plan"
             return stages.record_plan(ws, cid, by=BY, tools=self.tools, appr=self.appr)
+        lp = e.get("loop") or {}
+        if step == "study" and lp.get("on") and (lp.get("next") or lp.get("block")):
+            fn = self.cfg(cid).get("loop")
+            assert fn, f"the loop names lead work for {cid}, and the test gives none: {lp}"
+            return self.send_leads(cid, fn(self, e))
         if step in ("study", "collect", "draft"):
             self.write_answer(cid)
             return stages.draft_ready(ws, cid, by=BY, tools=self.tools, appr=self.appr)
@@ -281,6 +310,15 @@ class Session:
             return action.draft(ws, cid, by=BY, tools=self.tools, appr=self.appr,
                                 environ=self.environ)
         raise AssertionError(f"the driver does not do step {step!r} ({cid})")
+
+    def send_leads(self, cid: str, doc: Mapping[str, Any]) -> int:
+        """The agent's leads update, sent with the real CLI; its exit code."""
+        self.sent = getattr(self, "sent", 0) + 1
+        f = self.w.study(cid) / f"leads-{self.sent}.json"
+        f.write_text(json.dumps(doc, indent=1))
+        a = run_case_command(self.w.ws, ["ascender", "case", "leads", cid, "--file", str(f),
+                                         "--by", BY])
+        return a.func(a)
 
     def write_answer(self, cid: str) -> Path:
         d = self.w.study(cid) / "draft"

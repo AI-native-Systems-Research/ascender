@@ -137,6 +137,11 @@ def new_case(*, case_id: str, cluster_id: str, pool_id: str, namespace: Optional
         # Phase 7: the rung 3 hand-off (ascender.cases.rung3) and the past
         # ones it replaced.
         "rung3": None, "rung3_history": [],
+        # The cheap loop (ascender.cases.loop): {study, steps (in that
+        # study), captures (for the finding), last: {step, lead, look, cost,
+        # new_facts, at, leads_version}}. `ascender case leads` adds to it
+        # at each loop step. None: no loop step yet.
+        "loop": None,
     }
 
 

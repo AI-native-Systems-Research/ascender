@@ -10,7 +10,9 @@ changes. Neither writes an inbox item or tells the owner (`ascender move-on
 notify`): the map and the page are enough (owner's decision).
 
 **Stuck.** When a step command of `ascender case` refuses (open, floor,
-plan, draft, verdict, action, ask-launch, sync, rung3, finish-reopen: the ones
+plan, draft, verdict, action, ask-launch, sync, rung3, finish-reopen, and
+a step of the cheap loop at the study (a leads update that names "ran";
+no other leads update): the ones
 `ascender move-on` names), run_cli records a `step-stopped` event in the
 finding's events.jsonl: the step, the refusal text, the time, the stage,
 the newest snapshot day and the sha256 of repos.yaml (`record_refusal`).
@@ -88,6 +90,11 @@ COMMAND_STEPS: dict[str, tuple[str, ...]] = {
     "verdict": ("verdict",), "action": ("action",), "ask-launch": ("launch",),
     "sync": ("sync",), "rung3": ("rung3",), "finish-reopen": ("finish-reopen",),
     "floor": ("floor",),
+    # A loop step of the cheap loop (ascender.cases.loop): a leads update
+    # whose file names "ran". Only such an update is run as this step
+    # command (leads.add_case_commands), so a refused loop step holds the
+    # finding; any other leads update holds nothing, as before the loop.
+    "leads": ("study",),
 }
 #: Steps whose quiet run is normal, so it is never recorded as "nothing changed".
 QUIET_OK = ("sync",)

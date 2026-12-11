@@ -471,9 +471,13 @@ def _rebaseline(ws: Path, case: dict[str, Any], rec: Mapping[str, Any], day: Opt
         stages._supersede(ws, iid, by=f"ascender case stale ({who})",
                           result=f"spent: the finding was re-baselined on {day}")
     hist = list(plan.get("history") or [])
+    # The study is used again: its approved plan's copy is kept, never
+    # written over by the next go (stages.set_copy_aside).
+    approved = stages.set_copy_aside(ws, plan.get("approved"),
+                                     f"plan.approved-rebaselined-{day}")
     if plan.get("sha256"):
         hist.append({"sha256": plan["sha256"], "item_id": plan.get("item_id"),
-                     "approved": plan.get("approved"), "draft": draft,
+                     "approved": approved, "draft": draft,
                      "dropped": f"re-baselined on {day}"})
     case["plan"] = {"history": hist} if hist else None
     case["draft"] = None

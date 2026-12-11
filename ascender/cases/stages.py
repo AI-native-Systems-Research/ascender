@@ -62,9 +62,32 @@ section `## Case ledger` holds one YAML block, read here:
       algorithm: {name: <sim2real name>, image: <the shipped EPP image>}
     gain_check:             # optional: how the follow-up measures the gain
       {goal: <goal id>, change: "-10%", holds_if: "-5%"}
+    methods: [<method>, ...]  # optional: the methods the plan's go covers
+                            # (the template's, or saved-data; LOOP_STEP_METHODS)
+    loop_limits:            # optional: the cheap loop's limits for this round
+      {steps: <0 or more>, captures: <0 or more>}
+                            # (the loop runs only when the plan names both
+                            # methods and loop_limits; it uses the smaller of
+                            # these and cluster.yaml's guide.loop_limits)
 
 Drafting a plan may run unattended; it launches nothing. The plan's go
 card goes to the inbox.
+
+**The scope is fixed at the go** (one round = one plan.md = one go). At
+every approval, the owner's or the standing rule's, plan.md is copied to
+plan.approved.md beside it (the go records only its hash). Everything above
+`## Step log`, and the `## Case ledger` block, is the plan's scope: the
+question, methods, rung, loop limits, predicted gain and side effects
+(FROZEN). check_scope compares it with the copy before each step of the
+cheap loop (ascender.cases.loop, which adds the step log's entries) and
+before the draft answer, and refuses a change: a scope change needs a new
+round, with a new plan and its own go. The step log may grow. A plan approved before the copy was kept is
+not checked, and the check says so. When a study that had not ended is used
+again for a new round, its copy is kept, never written over: as
+plan.approved-round-N.md (set_aside_round), plan.approved-sent-back-N.md
+(sent back at the run's go) or plan.approved-rebaselined-DAY.md (a
+re-baseline), with -2, -3 ... when that name is taken (free_copy_name);
+plan.history's row names where it went.
 
 **Used once.** A go that is not a launch is checked by groundwork, then a
 `go-used` event is written before it is acted on; a second use is refused
@@ -160,7 +183,7 @@ import yaml
 
 from ascender import (checkouts, study_tools as tools_mod, inbox, ledger, standing_rule,
                       unattended)
-from ascender.cases import leads as leads_mod, store, versions
+from ascender.cases import leads as leads_mod, loop as loop_mod, store, versions
 from ascender.seams import approvals as approvals_mod
 from detectors.core import files, scope
 
@@ -182,6 +205,19 @@ VERDICT_SCHEMA = "verdict/1"
 STUDIES = "studies"
 WORKTREES = "worktrees"
 LEDGER_HEADING = "## Case ledger"
+#: The plan's log of steps. Everything above it (and the case ledger block)
+#: is the plan's scope, fixed once the plan is approved (check_scope).
+STEP_LOG_HEADING = "## Step log"
+#: The copy of the plan as approved, beside plan.md (check_scope reads it).
+APPROVED_COPY = "plan.approved.md"
+#: What a plan's go fixes: kept as they were approved, checked by check_scope.
+FROZEN = ("predicted_gain", "side_effects_to_watch", "rung", "methods", "loop_limits")
+#: The loop limits a plan may set (`loop_limits` in the case ledger;
+#: optional): the same parts as cluster.yaml's guide.loop_limits.
+LOOP_LIMITS = standing_rule.LOOP_PARTS
+#: The method a plan's `methods` names to cover each step of the cheap loop
+#: (ascender.cases.loop, which keeps the table light for ascender move-on).
+LOOP_STEP_METHODS = loop_mod.LOOP_STEP_METHODS
 #: The capabilities that run the simulator: one at a time on this machine.
 SIM_CAPABILITIES = ("nous",)
 IN_FLIGHT = ("accepted", "running", "cancel_requested", "recovery_required")
@@ -1420,17 +1456,58 @@ def checkout_version(ws: Path, case_id: str, *, repo: str, commit: str, by: str,
 
 
 def read_ledger_block(plan_md: Path) -> dict[str, Any]:
-    text = Path(plan_md).read_text(encoding="utf-8")
-    i = text.find(LEDGER_HEADING)
-    if i < 0:
-        raise StageError(f"{plan_md} has no `{LEDGER_HEADING}` section")
+    return _ledger_from_text(Path(plan_md).read_text(encoding="utf-8"), plan_md)
+
+
+def _ledger_from_text(text: str, where: Any) -> dict[str, Any]:
+    # The heading starts a line (heading_at), so step-log text that holds the
+    # words is never read as the ledger.
+    i = heading_at(text, LEDGER_HEADING)
+    if i is None:
+        raise StageError(f"{where} has no `{LEDGER_HEADING}` section")
     m = re.search(r"```ya?ml\n(.*?)\n```", text[i:], re.S)
     if not m:
-        raise StageError(f"{plan_md}: `{LEDGER_HEADING}` has no ```yaml block")
-    doc = yaml.safe_load(m.group(1)) or {}
+        raise StageError(f"{where}: `{LEDGER_HEADING}` has no ```yaml block")
+    try:
+        doc = yaml.safe_load(m.group(1)) or {}
+    except yaml.YAMLError as exc:
+        raise StageError(f"{where}: the `{LEDGER_HEADING}` block is not valid YAML: "
+                         f"{' '.join(str(exc).split())}") from None
     if not isinstance(doc, Mapping):
-        raise StageError(f"{plan_md}: the `{LEDGER_HEADING}` block is not a mapping")
+        raise StageError(f"{where}: the `{LEDGER_HEADING}` block is not a mapping")
     return dict(doc)
+
+
+def _check_scope_fields(doc: Mapping[str, Any]) -> list[str]:
+    """The optional `methods` and `loop_limits` fields: what the plan's go
+    covers (the cheap loop). `methods` names the plan template's methods
+    (doctor.METHODS), and `saved-data` for reading Ascender's saved days
+    (LOOP_STEP_METHODS). Missing is fine: then the go does not cover the
+    cheap loop, and a rung 1 study is done as before (ascender.cases.loop)."""
+    from ascender.investigation.doctor import METHODS   # the names the template lists
+    names = tuple(dict.fromkeys(METHODS + tuple(LOOP_STEP_METHODS.values())))
+    errs = []
+    if "methods" in doc:
+        m = doc["methods"]
+        if not (isinstance(m, list) and m and all(isinstance(x, str) and x.strip()
+                                                  for x in m)):
+            errs.append("methods: a list of the methods the plan may use")
+        else:
+            bad = [x for x in m if x not in names]
+            if bad:
+                errs.append(f"methods: {', '.join(map(repr, bad))} is not a method; use "
+                            f"{', '.join(names)}")
+    if "loop_limits" in doc:
+        lim = doc["loop_limits"]
+        if not isinstance(lim, Mapping):
+            errs.append(f"loop_limits: a mapping with {' and/or '.join(LOOP_LIMITS)}")
+        else:
+            for k, v in lim.items():
+                if k not in LOOP_LIMITS:
+                    errs.append(f"loop_limits: {k!r} is not one of {', '.join(LOOP_LIMITS)}")
+                elif isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                    errs.append(f"loop_limits: {k} is a whole number, 0 or more")
+    return errs
 
 
 def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyTools] = None
@@ -1445,6 +1522,7 @@ def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyToo
     se = doc.get("side_effects_to_watch")
     if not (isinstance(se, list) and se) and not str(se or "").startswith("none:"):
         errs.append("side_effects_to_watch: a list, or \"none: <why>\"")
+    errs += _check_scope_fields(doc)
     if rung == 2:
         sc = doc.get("sim_check")
         if not isinstance(sc, list) or not sc:
@@ -1536,7 +1614,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     if case_id not in plan_md.read_text(encoding="utf-8"):
         raise StageError(f"{plan_md} does not name its finding ({case_id}); a plan names its "
                          "finding, so its go can never be taken for another finding's")
-    digest = _sha(plan_md)
+    body = plan_md.read_bytes()          # read once: these bytes are the ones approved
+    digest = hashlib.sha256(body).hexdigest()
     old = case.get("plan") or {}
     dropped = [h for h in old.get("history") or []
                if h.get("dropped") and h.get("sha256") == digest]
@@ -1567,7 +1646,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
         if old.get("item_id"):
             _supersede(ws, old["item_id"], by=f"ascender case plan ({by})",
                        result=RULE_SUPERSEDED)
-        return _plan_approved_under_rule(ws, q, case, sp, used, evs, by=by, tools=tools)
+        return _plan_approved_under_rule(ws, q, case, sp, used, evs, by=by, tools=tools,
+                                         body=body)
     shared = shared_nodes(ws, (case.get("baseline") or {}).get("snapshot_id"),
                           case["pool_id"])
     used = None
@@ -1615,7 +1695,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
                        "short_code": card.get("short_code"),
                        **({"under_standing_rule": True} if used is not None else {})})]
     if used is not None:
-        return _plan_approved_under_rule(ws, q, case, sp, used, evs, by=by, tools=tools)
+        return _plan_approved_under_rule(ws, q, case, sp, used, evs, by=by, tools=tools,
+                                         body=body)
     ev = _stage(ws, case, "plan-review", by=by, why="plan drafted; its go is in the inbox")
     q.save(case)
     q.add_events(case_id, evs + ([ev] if ev else []))
@@ -1639,26 +1720,208 @@ def _rule_detail(rec: Mapping[str, Any]) -> dict[str, Any]:
     return {k: rec[k] for k in ("rule_event", "rule_by", "rule_on_at", "why", "go_id")}
 
 
+# --------------------------------------------------------------------------- #
+# The plan's scope: fixed once it is approved
+# --------------------------------------------------------------------------- #
+
+
+def _keep_approved_copy(ws: Path, plan: Mapping[str, Any], body: bytes) -> str:
+    """Copy the plan, as approved, to plan.approved.md beside it (the go
+    records only its hash). `body` is the plan's bytes, read once before the
+    go was used, so nothing after the go can refuse; they are the bytes
+    approved. Returns the copy's path in the workspace."""
+    plan_md = Path(ws) / plan["file"]
+    if hashlib.sha256(body).hexdigest() != plan["sha256"]:
+        raise StageError(f"{plan_md} is not the plan whose go was given; record it again "
+                         "(`ascender case plan`)")
+    copy = plan_md.with_name(APPROVED_COPY)
+    files.atomic_write_bytes(copy, body)
+    return str(copy.relative_to(ws))
+
+
+def set_copy_aside(ws: Path, approved: Any, base: str) -> Any:
+    """An approved plan dropped while its study is used again (sent back at
+    the run's go, or re-baselined): its plan.approved.md moves to `base`.md
+    (or `base`-2.md, and so on, if that is taken), so the next go never
+    writes over it. Returns `approved` with `copy` naming where it went
+    (unchanged when it has no copy)."""
+    if not isinstance(approved, Mapping) or not approved.get("copy"):
+        return approved
+    ws = Path(ws)
+    src = ws / approved["copy"]
+    if src.name != APPROVED_COPY or not src.is_file():
+        return approved
+    dst = free_copy_name(src, base)
+    src.replace(dst)
+    return dict(approved, copy=str(dst.relative_to(ws)))
+
+
+def free_copy_name(src: Path, base: str) -> Path:
+    """Where an approved plan's copy beside `src` is kept aside: `base`.md,
+    or `base`-2.md, and so on, when that is taken. A file already there is
+    never written over, and nothing is refused for it."""
+    dst, k = src.with_name(f"{base}.md"), 2
+    while dst.exists():
+        dst, k = src.with_name(f"{base}-{k}.md"), k + 1
+    return dst
+
+
+def heading_at(text: str, heading: str) -> Optional[int]:
+    """Where `heading` starts a line in `text`, or None. The heading may go
+    on after a space (`## Step log (newest last)`), not after a letter."""
+    m = re.search(rf"^{re.escape(heading)}(?:[ \t].*)?$", text, re.M)
+    return m.start() if m else None
+
+
+def _scope_sections(text: str) -> dict[tuple[str, int], str]:
+    """The scope part of a plan's text, by `## ` section: everything above
+    `## Step log`, and the case ledger section wherever it is, less its yaml
+    block (that block is compared field by field, on its own). When the
+    ledger comes after `## Step log` (a plan that ends with its ledger), its
+    scope ends with its yaml block: step-log entries added after it, at the
+    end of the file, are step log. Keyed by (title, which one of that title:
+    1, 2, ...); the text before the first section is ("", 1). Line ends are
+    trimmed, so spaces there are no change."""
+    led = ""
+    i = heading_at(text, LEDGER_HEADING)
+    if i is not None:
+        m = re.compile(r"^## ", re.M).search(text, i + len(LEDGER_HEADING))
+        e = m.start() if m else len(text)
+        j = heading_at(text, STEP_LOG_HEADING)
+        if j is not None and j < i:
+            f = re.compile(r"```ya?ml\n.*?\n```[^\n]*\n?", re.S).search(text, i, e)
+            if f:
+                e = f.end()
+        led = re.sub(r"```ya?ml\n.*?\n```", "", text[i:e], count=1, flags=re.S)
+        text = text[:i] + text[e:]
+    j = heading_at(text, STEP_LOG_HEADING)
+    if j is not None:
+        text = text[:j]
+    out: dict[tuple[str, int], str] = {}
+    seen: dict[str, int] = {}
+
+    def keep(title: str, lines: list[str]) -> None:
+        seen[title] = seen.get(title, 0) + 1
+        out[(title, seen[title])] = "\n".join(lines).strip()
+
+    title, lines = "", []
+    for line in (text.rstrip("\n") + "\n" + led).splitlines():
+        if line.startswith("## "):
+            keep(title, lines)
+            title, lines = line[3:].strip(), []
+        else:
+            lines.append(line.rstrip())
+    keep(title, lines)
+    return out
+
+
+def _section_name(key: tuple[str, int]) -> str:
+    t, k = key
+    if not t:
+        return "the top of the plan"
+    return f'the "{t}" section' + (f" (number {k} of that name)" if k > 1 else "")
+
+
+def scope_changes(approved: str, now: str) -> list[str]:
+    """What changed in a plan's scope from the `approved` text to `now`, in
+    plain words; [] when nothing did. The scope is everything above
+    `## Step log`, and the `## Case ledger` section (its yaml block compared
+    field by field)."""
+    a, b = _scope_sections(approved), _scope_sections(now)
+    out = []
+    for t in list(a) + [t for t in b if t not in a]:
+        name = _section_name(t)
+        if t not in b:
+            out.append(f"{name} (removed)")
+        elif t not in a:
+            out.append(f"{name} (added)")
+        elif a[t] != b[t]:
+            out.append(name)
+    try:
+        was = _ledger_from_text(approved, "the approved plan")
+    except StageError:
+        was = None
+    try:
+        led = _ledger_from_text(now, "plan.md")
+    except StageError as exc:
+        if was is None:
+            return out
+        why = "it is gone" if "has no" in str(exc) else "it can no longer be read"
+        return out + [f"the case ledger block ({why})"]
+    if was is None:
+        return out + ["the case ledger block (added)"]
+    return out + [f"{k} in the case ledger" for k in sorted(set(was) | set(led), key=str)
+                  if was.get(k) != led.get(k)]
+
+
+def check_scope(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
+    """Check that the scope part of the finding's approved plan.md still
+    matches the copy kept when it was approved (plan.approved.md): the
+    question, methods, rung, loop limits, predicted gain and side effects are
+    what the go covered. Raises StageError when the scope changed, or when
+    the copy is gone or changed: a scope change needs a new round, with a new
+    plan and its own go. New entries in the step log are no change.
+
+    Returns None when the scope was checked and holds. Returns a note, and
+    checks nothing, when there is nothing to compare: a plan not approved
+    (nothing is fixed yet), or one approved before Ascender kept the copy and
+    changed since (an old study; its go still stands)."""
+    ws = Path(ws)
+    cid = case.get("case_id")
+    plan = case.get("plan") or {}
+    approved = plan.get("approved")
+    if not approved or not plan.get("file"):
+        return f"{cid}'s plan is not approved, so there is no fixed scope to check"
+    plan_md = ws / plan["file"]
+    if not plan_md.is_file():
+        raise StageError(f"{plan['file']}, {cid}'s approved plan, is gone; put it back as it "
+                         "was approved")
+    if _sha(plan_md) == approved.get("sha256"):
+        return None                              # not changed at all
+    if not approved.get("copy"):
+        return (f"{cid}'s plan was approved before Ascender kept a copy of it, so its scope "
+                "was not checked")
+    copy = ws / approved["copy"]
+    if not copy.is_file():
+        raise StageError(f"{approved['copy']}, the copy of {cid}'s approved plan, is gone, so "
+                         "its scope can't be checked. Put plan.md back as it was approved, or "
+                         "start a new round with a new plan and its own go")
+    if _sha(copy) != approved.get("sha256"):
+        raise StageError(f"{approved['copy']} is not the plan that was approved (it changed "
+                         "after the go), so the scope can't be checked. Start a new round "
+                         "with a new plan and its own go")
+    changed = scope_changes(copy.read_text(encoding="utf-8"),
+                            plan_md.read_text(encoding="utf-8"))
+    if changed:
+        raise StageError(
+            f"{cid}'s plan.md changed its scope after its go: {'; '.join(changed)}. The go "
+            f"covered everything above `{STEP_LOG_HEADING}` and the case ledger block, so a "
+            "scope change needs a new round, with a new plan and its own go. Or put the "
+            f"scope back as it was ({approved['copy']}). Adding to the step log is fine.")
+    return None
+
+
 def _plan_approved_under_rule(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any],
                               sp: Path, used: Mapping[str, Any], evs: list[dict], *, by: str,
-                              tools: tools_mod.StudyTools) -> dict[str, Any]:
+                              tools: tools_mod.StudyTools, body: bytes) -> dict[str, Any]:
     """The plan in case["plan"], approved under the standing rule (its
     approval just used): recorded as the owner's go is, with the rule's
-    record in place of the owner's name, and the case moves on to Run."""
+    record in place of the owner's name, and the case moves on to Run.
+    `body` is plan.md's bytes, read once before the rule's approval was
+    used; they become plan.approved.md."""
     at = ledger.now_text()
     plan = case["plan"]
     rec = _rule_rec("plan", used, at)
     plan["item_id"], plan["short_code"] = None, None
-    plan["approved"] = dict(rec, sha256=plan["sha256"], frozen=["predicted_gain",
-                                                                 "side_effects_to_watch",
-                                                                 "rung"])
+    copy = _keep_approved_copy(ws, plan, body)
+    plan["approved"] = dict(rec, sha256=plan["sha256"], frozen=list(FROZEN), copy=copy)
     case["approvals"].append(rec)
     tools.set_study_state(sp, "running", by=standing_rule.WHO)
     evs = list(evs) + [_ev("plan-approved", case, who=standing_rule.WHO,
                            source=standing_rule.SOURCE, at=at,
                            detail={"sha256": plan["sha256"], "short_code": None,
                                    "item_id": None, "rung": case.get("rung"),
-                                   "launches_approved": 0,
+                                   "launches_approved": 0, "copy": copy,
                                    "note": "approved under the standing rule; it approves "
                                            "no launch", **_rule_detail(rec)})]
     ev = _stage(ws, case, "run", by=standing_rule.WHO, source=standing_rule.SOURCE, at=at,
@@ -1768,7 +2031,8 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
     appr = appr or approvals_mod.local(ws, tools, environ)
     plan = case["plan"]
     plan_md = ws / plan["file"]
-    now_sha = _sha(plan_md)
+    body = plan_md.read_bytes()          # read once: these bytes are the ones approved
+    now_sha = hashlib.sha256(body).hexdigest()
     at = ledger.now_text()
     if decision == "approve":
         if now_sha != plan["sha256"]:
@@ -1781,15 +2045,14 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
         rec = {"kind": "plan", "who": facts["who"], "at": at, "source": facts["source"],
                "short_code": facts["short_code"], "item_id": facts.get("item_id"),
                "subject_digest": facts.get("subject_digest")}
-        case["plan"]["approved"] = dict(rec, sha256=now_sha, frozen=["predicted_gain",
-                                                                     "side_effects_to_watch",
-                                                                     "rung"])
+        copy = _keep_approved_copy(ws, plan, body)
+        case["plan"]["approved"] = dict(rec, sha256=now_sha, frozen=list(FROZEN), copy=copy)
         case["approvals"].append(rec)
         tools.set_study_state(ws / plan["study"], "running", by=facts["who"])
         evs = [_ev("plan-approved", case, who=facts["who"], source=facts["source"], at=at,
                    detail={"sha256": now_sha, "short_code": facts["short_code"],
                            "item_id": facts.get("item_id"), "rung": case.get("rung"),
-                           "launches_approved": 0,
+                           "launches_approved": 0, "copy": copy,
                            "note": "a plan's go approves no launch"})]
         ev = _stage(ws, case, "run", by=facts["who"], source=facts["source"], at=at,
                     why="plan approved")
@@ -1878,8 +2141,12 @@ def _send_back_at_run(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], *
     at = ledger.now_text()
     tools.set_study_state(ws / plan["study"], "planning", by=who)
     exact = _exact_now()          # a run prepared up to now was for the old plan
+    # The study is used again: its approved copy is kept, never written over.
+    n = 1 + sum(1 for h in plan.get("history") or []
+                if isinstance(h, Mapping) and h.get("sent_back_at"))
+    approved = set_copy_aside(ws, plan["approved"], f"plan.approved-sent-back-{n}")
     plan["history"] = list(plan.get("history") or []) + [{
-        "sha256": plan["sha256"], "approved": plan["approved"], "sent_back_at": at,
+        "sha256": plan["sha256"], "approved": approved, "sent_back_at": at,
         "sent_back_exact": exact, "sent_back_by": who, "note": note}]
     plan["approved"] = None
     ev = _stage(ws, case, "plan", by=who, source=source, at=at,
@@ -1887,7 +2154,9 @@ def _send_back_at_run(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], *
     q.save(case)
     q.add_events(cid, [_ev("plan-reworked", case, who=who, source=source, at=at,
                            detail={"sha256": plan["sha256"], "note": note, "item_id": None,
-                                   "after_approval": True})] + ([ev] if ev else []))
+                                   "after_approval": True,
+                                   "approved_copy": (approved or {}).get("copy")})]
+                 + ([ev] if ev else []))
     # Its open launch cards were for the old plan (also one answered and not
     # acted on yet: the send-back is the newer choice).
     for it in inbox.items(ws):
@@ -2170,7 +2439,22 @@ def draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str] = None,
                 appr: Optional[approvals_mod.LocalApprovals] = None) -> dict[str, Any]:
     """The study's draft answer goes to the inbox; it becomes final only after
     the owner's go. Under the standing rule, Ascender approves it itself (no
-    item) and it becomes final now (module docstring)."""
+    item) and it becomes final now (module docstring). First, the plan's
+    scope must still be the one its go covered (check_scope): a changed
+    scope is refused before anything is written."""
+    ws = Path(ws)
+    case = _q(ws).get(case_id)
+    _need(case, "run", "draft-answer")
+    note = check_scope(ws, case)
+    res = _draft_ready(ws, case_id, by=by, study=study, tools=tools, appr=appr)
+    if note:
+        res["why"] = list(res.get("why") or []) + [note]
+    return res
+
+
+def _draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str],
+                 tools: Optional[tools_mod.StudyTools],
+                 appr: Optional[approvals_mod.LocalApprovals]) -> dict[str, Any]:
     ws = Path(ws)
     q = _q(ws)
     case = q.get(case_id)
@@ -2580,8 +2864,10 @@ def set_aside_round(ws: Path, case: dict[str, Any], *, why: str, who: str, sourc
     the old study folders stay. The plan goes into plan.history marked
     dropped, so the same plan bytes are refused (record_plan), as after a
     re-baseline. The round's open go cards are spent. A study that has not
-    ended goes back to planning and is used again. Changes `case` (the caller
-    saves it); returns the events. Nothing to set aside: no event."""
+    ended goes back to planning and is used again; its plan.approved.md
+    becomes plan.approved-round-N.md, so the next round's go never writes
+    over it. Changes `case` (the caller saves it); returns the events.
+    Nothing to set aside: no event."""
     ws = Path(ws)
     cid = case["case_id"]
     plan = dict(case.get("plan") or {})
@@ -2597,6 +2883,12 @@ def set_aside_round(ws: Path, case: dict[str, Any], *, why: str, who: str, sourc
     if not held and not ended:
         return []
     n = len(case.get("rounds") or []) + 1
+    # A study used again keeps its approved plan's copy under the round's
+    # number (plan.approved-round-N.md): the next round's go writes its own.
+    # A name already taken is never written over: the next free one is used
+    # (free_copy_name, as for a plan sent back or re-baselined).
+    copies = [(c, free_copy_name(c, f"plan.approved-round-{n}"))
+              for c in (ws / s["path"] / APPROVED_COPY for s, _ in kept) if c.is_file()]
     # The round's go cards not handled yet: spent, as after a re-baseline.
     done = inbox.handled(ws)
     spent = [i for i in (plan.get("item_id"), (case.get("draft") or {}).get("item_id"),
@@ -2620,6 +2912,14 @@ def set_aside_round(ws: Path, case: dict[str, Any], *, why: str, who: str, sourc
     if held.get("verdict") and moved.is_file():
         held["verdict"] = dict(held["verdict"], file=str(moved.relative_to(ws)),
                                moved_from=str(vpath.relative_to(ws)))
+    renamed = {}
+    for src, dst in copies:
+        src.replace(dst)
+        renamed[str(src.relative_to(ws))] = str(dst.relative_to(ws))
+    ap = plan.get("approved")
+    if isinstance(ap, Mapping) and ap.get("copy") in renamed:
+        plan["approved"] = dict(ap, copy=renamed[ap["copy"]])
+        held["plan"] = dict(held["plan"], approved=plan["approved"])
     if plan.get("sha256"):
         plan["history"] = list(plan.get("history") or []) + [{
             "sha256": plan["sha256"], "item_id": plan.get("item_id"),
@@ -2642,7 +2942,8 @@ def set_aside_round(ws: Path, case: dict[str, Any], *, why: str, who: str, sourc
     return [_ev("set-aside", case, who=who, source=source, at=at, key=["set-aside", n],
                 detail={"round": n, "why": why, "plan_sha256": plan.get("sha256"),
                         "verdict_file": (held.get("verdict") or {}).get("file"),
-                        "studies": [s["path"] for s, _ in ended], "items_spent": spent})]
+                        "studies": [s["path"] for s, _ in ended], "items_spent": spent,
+                        "approved_copies": sorted(renamed.values())})]
 
 
 def _holds_reopened_round(q: Any, case: Mapping[str, Any]) -> bool:

@@ -250,6 +250,9 @@ OTHER_EVENTS = (
     ("leads-updated", "a new version of the finding's leads list (where to look, and how "
      "each lead stands), checked against the last one (cases/<id>/leads.json)",
      "`ascender case leads --file`"),
+    ("loop-step", "one step of the cheap loop in a rung 1 study: the lead it ran, how many "
+     "new facts it cited, and the plan's step log entry it added (case.json `loop`)",
+     "`ascender case leads --file` with \"ran\""),
     ("leads-owner", "the owner pinned a lead to the top, vetoed one, or cleared it",
      "`ascender case leads --pin/--veto/--clear`, or the owner's note"),
     ("extra-checkout", "a second checkout of a repo at another commit, for the same finding "

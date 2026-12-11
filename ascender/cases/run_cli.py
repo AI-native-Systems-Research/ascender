@@ -35,7 +35,10 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
                      last one: a lead ruled in or out cites a file that holds it, a ruled-out
                      lead comes back only with new evidence, no lead is dropped, the first
                      list covers two kinds of cause; blocked on a day holds the finding as
-                     wait-for does, blocked on a setup fix as ask-setup does; safe unattended
+                     wait-for does, blocked on a setup fix as ask-setup does; safe unattended.
+                     With "ran": N in F, one step of the cheap loop in a rung 1 study
+                     (ascender/cases/loop.py): the plan's scope is checked first, then the
+                     step is counted, added to the plan's step log, and a `loop-step` event
     ascender case leads ID (--pin N | --veto N | --clear N) --who W [--note N]   the
                      owner pins a lead to the top, vetoes one, or clears it, in chat
     ascender case leads ID                         show the list

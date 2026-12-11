@@ -446,6 +446,26 @@ def check(workspace: Path, *, environ: Optional[Mapping[str, str]] = None,
             "not_collectable": [dict(x) for x in NOT_COLLECTABLE]}
 
 
+def check_ability(workspace: Path, need: str, *, environ: Optional[Mapping[str, str]] = None,
+                  token_env: Optional[str] = None, probe: bool = False,
+                  connect_: Optional[Callable[[str, int, float], None]] = None
+                  ) -> dict[str, Any]:
+    """One ability's check, as check() makes it, without the others (the
+    cheap loop asks only whether this session can capture now). Writes
+    nothing; with probe False (the default) nothing connects out."""
+    if need not in ABILITIES:
+        raise PreflightError(f"the ability is one of {', '.join(ABILITIES)}, not {need!r}")
+    ws = Path(workspace)
+    env = os.environ if environ is None else environ
+    if need == "code-fetch":
+        return check_code_fetch(ws)
+    cluster, problem = _cluster(ws)
+    if need == "log-read":
+        return check_log_read(ws, cluster, problem, environ=env)
+    return check_capture(ws, cluster, problem, environ=env, var=token_env_name(token_env),
+                         probe=probe, connect_=connect_ or connect)
+
+
 # --------------------------------------------------------------------------- #
 # Setup items and the waits they end
 # --------------------------------------------------------------------------- #

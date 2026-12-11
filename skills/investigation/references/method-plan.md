@@ -113,7 +113,12 @@ Show it to the owner and wait. Approval of the plan is not a go for any launch.
 
 ### Step log (after every result)
 
-The plan ends with a `## Step log`. After each method's result, add an entry:
+The plan ends with a `## Step log`. Everything above it is the plan's scope:
+what its go covers. Once the plan is approved, the scope is fixed (for an
+Ascender finding, a copy is kept in `plan.approved.md`, and the case ledger
+block is fixed too). A step that needs a method the plan did not name is a
+new round, with a new plan and its own go. Only the step log grows. After
+each method's result, add an entry:
 
 - **Interpretation** of the result, and its outcome classification.
 - **Remaining uncertainty.**

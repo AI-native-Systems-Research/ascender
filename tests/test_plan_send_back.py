@@ -72,13 +72,18 @@ def test_the_owner_sends_an_approved_plan_back_at_the_runs_go(world, source):
     c = _case(w)
     assert c["stage"] == "plan" and c["plan"]["approved"] is None
     last = c["plan"]["history"][-1]
-    assert last["sha256"] == old["sha256"] and last["approved"] == old["approved"]
+    # The approval as it was, with its copy kept under a new name (never
+    # written over by the next go; tests/test_plan_scope.py).
+    kept = last["approved"]["copy"]
+    assert kept.endswith("/plan.approved-sent-back-1.md")
+    assert last["sha256"] == old["sha256"] and last["approved"] == dict(old["approved"],
+                                                                        copy=kept)
     assert (last["sent_back_by"], last["note"]) == ("Avery", NOTE) and last["sent_back_at"]
     assert _status(w) == "planning"
     (ev,) = [e for e in _events(w) if e["kind"] == "plan-reworked"]
     assert ev["source"] == source and ev["who"] == "Avery"
     assert ev["detail"] == {"sha256": old["sha256"], "note": NOTE, "item_id": None,
-                            "after_approval": True}
+                            "after_approval": True, "approved_copy": kept}
     # Its launch card was for the old plan: handled, superseded.
     row = inbox.handled(w.ws)[launch_iid]
     assert row["result"] == "superseded: Avery sent the plan back"

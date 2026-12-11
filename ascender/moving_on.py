@@ -67,6 +67,18 @@ preflight`: it checks the host again, and once the ability is ready it
 ends the wait, so the finding goes on by itself in the same run (and it
 closes a setup item no finding waits for any more).
 
+**The cheap loop** (ascender.cases.loop). At a rung 1 study whose
+approved plan names its methods and loop limits, the step is `study` with
+"next lead: lead N, ..." while the loop has a lead it may run and is under
+its limits: the agent works that lead and records it with `ascender case
+leads ID --file F` (with `"ran": N`), and the list is read again. When an
+open lead can't run because capture is not ready, or the rule does not
+cover capture, the step asks the agent to mark it blocked (a setup fix
+writes the setup item and holds the finding). When a lead is ruled in, or
+the loop stops (no lead it may run, the step or capture limit, a step with
+no new fact), the step is the study's end: draft the answer. With no loop
+(a limit of 0, or a plan that names none), the study is done as before.
+
 With the standing rule off (the default), a scheduled session does what it
 did before the rule: act on your inbox answers, start a launch you already
 approved, open a finding, draft its plan, write a rung 3 hand-off, draft
@@ -109,7 +121,8 @@ ASK_CMD = "`ascender case ask-try-again {id} --key K --question Q --why W`"
 AGENT_WORK = {
     "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2): its "
             "`## What we know` from the floor's facts (floor.json in the study), then "
-            "`## Where to look and why`, ending with its `## Case ledger` block. Then "
+            "`## Where to look and why`, ending with its `## Case ledger` block (at rung "
+            "1 with `methods` and `loop_limits`, so the go covers the cheap loop). Then "
             "record the leads: `ascender case leads` with `--file F`.",
     "rung3": "Write the sim2real bundle in the study (sim2real/baseline.yaml and "
              "sim2real/overlays/NAME.yaml; the investigation skill's references/sim2real.md).",
@@ -141,6 +154,30 @@ AGENT_WORK = {
                "FIELD=REASON). If it can't tell: no verdict; update the leads "
                "(`ascender case leads`), then ask with " + ASK_CMD + ".",
 }
+#: The cheap loop (ascender.cases.loop): what the agent does at the study
+#: while the loop runs, and the command that records each loop step.
+LOOP_COMMAND = "ascender case leads {id} --file F"
+LOOP_WORK = ("The cheap loop, step {n} of at most {max}: work lead {lead} ({look}). It "
+             "reads {uses}, and would show {shows}. Read the saved data or the code "
+             "yourself, or run a toolbox check (`ascender case check {id} --tool T`){capture}. "
+             "Then send the leads list with what the step found: \"ran\": {lead}, \"after\" "
+             "(what it found), and each new fact with the file that holds it. A lead added "
+             "now goes in as open, saying what it would show either way; a later step runs "
+             "it. Ascender adds "
+             "the step to the plan's step log; never edit the plan above its step log.")
+LOOP_CAPTURE = ("; this lead is a capture: use the investigation skill's capture tool (the "
+                "standing rule covers it)")
+LOOP_BLOCK_WORK = ("The cheap loop has no lead it may run now. In the leads list, mark "
+                   "{marks}, each with why, and send it (`ascender case leads {id} --file "
+                   "F`). A lead blocked on a setup fix (`blocked: needs-setup`, `need: "
+                   "capture`, and the `token_env` its capture reads) writes the setup item: "
+                   "the finding then waits for the fix, and goes on by itself once it is "
+                   "made.")
+LOOP_RULED_IN_WORK = ("Lead {lead} ({look}) is ruled in. Write draft/answer.json from it and "
+                      "the facts the leads cite (the investigation skill, step 6).")
+LOOP_EXIT_WORK = ("The cheap loop stopped: {why}. Write draft/answer.json from what the "
+                  "leads found (the investigation skill, step 6). If it can't tell, say so: "
+                  "the verdict asks whether to try again.{left}")
 #: The steps where the agent works the finding's study, and so may send its
 #: leads list again (ascender.cases.leads.setup_not_asked).
 LEADS_STEPS = ("plan", "study", "collect", "draft", "verdict")
@@ -228,6 +265,12 @@ class MoveOnError(ValueError):
 #                                           few words (short), and what lets it go on;
 #                                           "setup": the ability, when it waits for a
 #                                           setup fix (holds.setup_hold)
+#    "loop": {"on", "why", "stop", "next": {id, look, cost} | None, "block", "left",
+#             "steps", "captures", "limits"} | None,
+#                                           the cheap loop at a rung 1 study
+#                                           (ascender.cases.loop.state); while it runs,
+#                                           the step is "study" with "next lead: ...",
+#                                           and its command is LOOP_COMMAND
 #    "owner_note": "<text>" | None}         the owner sent the plan back (at its go or
 #                                           the run's) and no plan was drafted since:
 #                                           their note, or None (also with no note);
@@ -392,12 +435,14 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
            rule_covers: Callable[[str], bool]) -> dict[str, Any]:
     cid = f["case_id"]
     wait: Optional[dict[str, Any]] = None    # waiting for data, once the step is known
+    loop_now: Optional[dict[str, Any]] = None    # the cheap loop, at a rung 1 study
     e: dict[str, Any] = {
         "case_id": cid, "title": f["title"], "stage": f["stage"], "state": f["state"],
         "state_text": f["state_text"], "requested": list(requested), "step": None,
         "map_step": None, "label": None, "agent_work": None, "command": None,
         "facts": FACTS.format(id=cid), "notes": NOTES.format(id=cid), "may_go_on": False,
-        "stop": None, "why": "", "items": [], "owner_note": None, "hold": None}
+        "stop": None, "why": "", "items": [], "owner_note": None, "hold": None,
+        "loop": None}
     sent_back = _sent_back(ws, case)
     if sent_back is not None:
         e["owner_note"] = sent_back["note"]
@@ -451,6 +496,13 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                 step, stop, why = _step_for(f, case, rule_covers=rule_covers)
                 if step is None:
                     return _stop(e, stop or "unclear", why)
+                if step == "study":
+                    # Rung 1: the cheap loop, while the plan's go covers it.
+                    from ascender.cases import loop as loop_mod
+                    loop_now = loop_mod.state(ws, case, environ=environ,
+                                              rule_covers=rule_covers)
+                    if loop_now["on"]:
+                        why = loop_now["why"]
                 if step == "plan":
                     # The floor (ascender/survey.py) runs before the round's plan.
                     from ascender import survey
@@ -473,6 +525,8 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
         e["agent_work"] = None
     elif step == "plan" and sent_back is not None:
         e["agent_work"] = _redraft_work(sent_back["note"])
+    if loop_now is not None:
+        _loop_entry(e, loop_now)
     if wait is None and e["agent_work"] and step in LEADS_STEPS:
         # A lead waited its turn for a setup fix while another fix held the
         # finding; that wait is over now, so the next leads update asks.
@@ -498,6 +552,45 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                      + ", ".join(busy) + "); one at a time, so this waits for the next run")
     e.update(may_go_on=True, stop=None, why=f"{why}; {may_why}")
     return e
+
+
+def _loop_entry(e: dict[str, Any], lp: Mapping[str, Any]) -> None:
+    """The study step while the cheap loop runs (ascender.cases.loop): the
+    next lead to work, the leads to mark blocked, or the loop's end."""
+    cid = e["case_id"]
+    lim = lp.get("limits") or {}
+    e["loop"] = {"on": lp["on"], "why": lp["why"], "stop": lp.get("stop"),
+                 "next": ({k: lp["next"].get(k) for k in ("id", "look", "cost")}
+                          if lp.get("next") else None),
+                 "block": list(lp.get("block") or []), "left": list(lp.get("left") or []),
+                 "steps": lp.get("steps"), "captures": lp.get("captures"),
+                 "limits": {k: lim.get(k) for k in ("steps", "captures")} if lim else None}
+    if not lp["on"]:
+        return
+    x = lp.get("next")
+    if x:
+        e["agent_work"] = LOOP_WORK.format(
+            n=int(lp["steps"]) + 1, max=lim["steps"], lead=x["id"], look=x.get("look"),
+            uses=x.get("uses"), shows=x.get("shows"), id=cid,
+            capture=LOOP_CAPTURE if x.get("cost") == "capture" else "")
+        e["command"] = LOOP_COMMAND.format(id=cid)
+        return
+    if lp.get("stop") == "no-lead" and lp.get("block"):
+        marks = "; ".join(f"lead {b['lead']} ({b['look']}) `blocked: {b['blocked']}`"
+                          + (f" (`need: {b['need']}`)" if b.get("need") else "")
+                          + f": {b['why']}" for b in lp["block"])
+        e["agent_work"] = LOOP_BLOCK_WORK.format(marks=marks, id=cid)
+        e["command"] = LOOP_COMMAND.format(id=cid)
+        return
+    if lp.get("stop") == "ruled-in":
+        r = lp.get("ruled_in") or {}
+        e["agent_work"] = LOOP_RULED_IN_WORK.format(lead=r.get("id"), look=r.get("look"))
+        return
+    left = lp.get("left") or []
+    e["agent_work"] = LOOP_EXIT_WORK.format(
+        why=lp["why"].removeprefix("the loop stopped: "),
+        left=(" Leads it could not run: " + "; ".join(
+            f"lead {r['lead']} ({r['look']}): {r['why']}" for r in left) + ".") if left else "")
 
 
 def next_steps(workspace: Path, *, case_id: Optional[str] = None,
