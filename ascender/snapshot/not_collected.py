@@ -111,6 +111,8 @@ def recorder_entries_only(folder: Path) -> list[dict[str, str]]:
     if not p.is_file():
         return []
     doc = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(doc, list):    # never read as "nothing missing", never overwritten
+        raise ValueError(f"{p} is not a list of entries; fix it by hand")
     return [entry(str(e["what"]), str(e["why"])) for e in doc if isinstance(e, Mapping)
             and e.get("what") and e.get("why")
             and ("pool" not in e or is_recorder_note(str(e["what"])))]

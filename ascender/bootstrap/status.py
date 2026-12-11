@@ -1095,7 +1095,9 @@ def check_cost(ctx: Context) -> Check:
         left = [k for k in cost.empty_values(doc) if k not in required]
         if left:
             notes.append(f"cost-models/{pid}.yaml still leaves {len(left)} value(s) empty; "
-                         "headroom shows no dollar figure built on a missing price")
+                         "headroom shows no dollar figure built on a missing price, and for "
+                         "now a judgment constant, throughput or pinned value left empty "
+                         "still stops a real headroom run (issue #19)")
     fix = "edit that file by hand until it loads and gives every headroom setting"
     if bad:
         return Check(False, "a cost model has a problem: " + "; ".join(bad), owner=True,

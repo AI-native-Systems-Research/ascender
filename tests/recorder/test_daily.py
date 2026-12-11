@@ -213,6 +213,40 @@ def test_the_daily_run_asks_the_traffic_questions_before_building_the_list(ws, m
     assert all(day18.count(t) == 1 for t in first)
 
 
+def test_the_daily_run_says_which_pool_was_left_out_and_notes_the_day_missed(ws, monkeypatch):
+    """Review of #10: the run names the pool and why, and missed.jsonl says
+    the day is held for a left-out pool, not "N items not collected" (the
+    recorder's own notes are not items) nor the fallback reason."""
+    from ascender.recorder import lists
+    _complete_day(ws, "2026-11-17")
+    _fixed_today(monkeypatch)
+    monkeypatch.setattr(record, "client_from_workspace", lambda w: _OkClient())
+    real_write = lists.write_snapshot
+
+    def write(d, w, det, questions=None):
+        q = Question(tool="rule_pack", label="x", kind="instant",
+                     time=f"{d.isoformat()}T23:59:59Z",
+                     query='max(vllm:num_requests_running{namespace="ns1"})')
+        snap = real_write(d, w, det, questions=[q])
+        lists._set_pool_notes(snap, {"q": "its dry run failed (made up)"})
+        return snap
+    monkeypatch.setattr(lists, "write_snapshot", write)
+    monkeypatch.setattr(rawdata, "export_days", lambda *a, **k: 0)
+    monkeypatch.setattr(record, "probe_retention", lambda w, **k: None)
+    said = []
+    assert daily.run_daily(ws, pause_s=0, out=said.append) == 1
+    text = "\n".join(said)
+    assert "pool q is left out of 2026-11-18's list: left out of the day's list: " \
+           "its dry run failed (made up)" in text
+    missed = [json.loads(l) for l in (ws / "snapshots" / "missed.jsonl").read_text().splitlines()]
+    assert [m["day"] for m in missed] == ["2026-11-18", "2026-11-19"]
+    for m in missed:
+        assert "pool(s) q left out of the list" in m["why"], m["why"]
+        assert "items not collected" not in m["why"] and "not complete yet" not in m["why"]
+    assert daily.days_due(ws, today=date(2026, 11, 20)) == [date(2026, 11, 18),
+                                                            date(2026, 11, 19)]
+
+
 # --- which workspace, when --workspace is not given ---------------------------
 
 def test_record_daily_finds_the_workspace_through_the_environment(ws, monkeypatch, capsys):

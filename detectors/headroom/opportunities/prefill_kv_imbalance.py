@@ -507,10 +507,13 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
                        "boolean",
                        f"Supported: max {pod_max:.4f}, far from saturation",
                        "modeled"),
-            Assumption("prefill_pods_homogeneous", "yes", "boolean",
-                       (f"Verified: {gpus_per_pod} GPU/pod, uniform" if known_gpus
-                        else "GPUs per pod not given in the cost model"),
-                       "measured"),
+            (Assumption("prefill_pods_homogeneous", "yes", "boolean",
+                        f"Verified: {gpus_per_pod} GPU/pod, uniform", "measured")
+             if known_gpus else
+             # Nothing was checked: not known, never claimed as measured.
+             Assumption("prefill_pods_homogeneous", "unknown", "boolean",
+                        "Not checked: GPUs per pod not given in the cost model",
+                        "speculative")),
             Assumption("prefill_pod_count", n_pods, "pods",
                        "Verified cluster fact", "measured"),
             Assumption("window_average_representative", "yes", "boolean",

@@ -89,10 +89,13 @@ def recorded_days(ws: Path) -> list[str]:
 
 
 def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetime,
-                 due: Iterable[str] = ()) -> tuple[list[str], Optional[str]]:
+                 due: Iterable[str] = (), *, watched: Optional[Iterable[str]] = None
+                 ) -> tuple[list[str], Optional[str]]:
     """(days to run, oldest first; why the next one waits, or None). The
     first verdict day is seed.json's; with none yet, the oldest recorded (or
-    due) day: a pool with no state starts from an empty seed then."""
+    due) day: a pool with no state starts from an empty seed then.
+    `watched`: the pools `will_be_complete` waits for (None: every pool);
+    only those are named when a pool left out of a day's list holds it."""
     seed = vd.seed_info(ws) or {}
     lines = vd.ledger(ws)
     after = lines[-1]["day"] if lines else None
@@ -114,7 +117,9 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
         if not will_be_complete(s):
             from ascender.recorder import lists as rlists
             left = rlists.pools_left_out(ws / "snapshots" / s)
-            why = "".join(f"; pool {p} is left out of its list: {w}" for p, w in left.items())
+            mine = None if watched is None else set(watched)
+            why = "".join(f"; pool {p} is left out of its list: {w}" for p, w in left.items()
+                          if mine is None or p in mine)
             return days, f"{s} is not complete yet; later verdicts wait for it{why}"
         days.append(s)
     return days, None
@@ -198,7 +203,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
             out(f"2. Cluster config for {newest}: none ({kube_why}).")
         watched = _watched(ws, cluster)
         days, wait = verdict_plan(ws, lambda s: s in due or _complete(ws, s, watched), now,
-                                  due=due)
+                                  due=due, watched=watched)
         out(f"3. Verdict runs, no network: {', '.join(days) or 'none'}."
             + (f" Waiting: {wait}." if wait else ""))
         out("Re-run with --confirm to do it.")
@@ -235,7 +240,8 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         out(f"Cluster config for {newest}: not collected ({kube_why}).")
 
     watched = _watched(ws, cluster)
-    days, wait = verdict_plan(ws, lambda s: _complete(ws, s, watched), now, due=due)
+    days, wait = verdict_plan(ws, lambda s: _complete(ws, s, watched), now, due=due,
+                              watched=watched)
     touched = set(due)
     if (ws / "snapshots" / newest).is_dir():
         touched.add(newest)

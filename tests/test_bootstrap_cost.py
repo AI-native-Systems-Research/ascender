@@ -29,6 +29,8 @@ DRAFT = {
              "OWNER": "this pool's GPU-hour price"},
     "pinned_config": {"stale_after_days": 90, "values": {
         "engine_ttl": {"value": None, "OWNER": "give the value and the date"}}},
+    "windows": {"window_hours": 24, "lookback_hours": 24, "guard_window_days": 7,
+                "absent_window_hours": 24},
     "output": {"default_mode": "tokens_only", "why": "no price yet"},
 }
 
@@ -124,7 +126,7 @@ def _old_draft(ws, pid="maple"):
     """A draft from before headroom's settings were drafted: they are empty."""
     old = json.loads(json.dumps(DRAFT))
     old["pinned_config"]["stale_after_days"] = None
-    old["windows"] = {"window_hours": 24, "lookback_hours": None}
+    old["windows"]["lookback_hours"] = None
     _draft(ws, pid, DAY, old)
 
 
@@ -141,6 +143,12 @@ def test_headroom_settings_left_empty_are_not_written(ws, capsys):
     assert "--set windows.lookback_hours=24 --set pinned_config.stale_after_days=90" in out
     # The optional values are counted apart from the required ones.
     assert "3 value(s) still empty: fleet.gpus_per_pod" in out
+    # No short code: a yes for a file `write` refuses is no use.
+    assert "\nshort code:" not in out and "--write --digest" not in out
+    assert "no short code: this file cannot be written" in out
+    assert ("ascender bootstrap cost --workspace" in out
+            and "--pool maple --set windows.lookback_hours=24 "
+                "--set pinned_config.stale_after_days=90" in out)
     before = _files(ws)
     with pytest.raises(cost.CostError, match="headroom setting.*nothing was written"):
         _yes(ws, "maple")
@@ -150,6 +158,21 @@ def test_headroom_settings_left_empty_are_not_written(ws, capsys):
     doc = yaml.safe_load(facts.cost_model_path(ws, "maple").read_text())
     assert doc["windows"]["lookback_hours"] == 24
     assert doc["pinned_config"]["stale_after_days"] == 90
+
+
+def test_a_wrong_setting_is_offered_its_fix_and_a_missing_one_a_hand_edit(ws, capsys):
+    """--set gives a value the draft holds, a wrong one too; a key the draft
+    does not hold at all is edited by hand (or the draft made again)."""
+    for change, offered in ((lambda d: d["windows"].update(lookback_hours="24h"), True),
+                            (lambda d: d["windows"].pop("lookback_hours"), False)):
+        doc = yaml.safe_load(yaml.safe_dump(DRAFT))
+        change(doc)
+        _draft(ws, "maple", "2026-11-16", doc)
+        assert cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"]) == 0
+        out = capsys.readouterr().out
+        assert "no short code" in out and "\nshort code:" not in out
+        assert ("--set windows.lookback_hours=24" in out) is offered, out
+        assert ("edit the draft by hand" in out) is not offered
 
 
 @pytest.mark.parametrize("raw", ["0", "-1", "1.5", "true", "a day"])

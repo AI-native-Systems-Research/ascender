@@ -509,11 +509,11 @@ def unfitted_pools(cluster_path: Path, pool_ids: Iterable[str]) -> dict[str, str
     list leaves the pool out and says why; the other pools are listed as
     usual. Nothing is borrowed from another pool.
 
-    A cost model with a headroom setting headroom cannot use (empty, or not
-    a whole number above 0: detectors/headroom/config.py setting_problems)
-    is left out the same way, since headroom's dry run would stop on it.
-    Unlike a fact not there yet, that file is broken (`broken_facts`): the
-    day stays due for the pool until it is fixed."""
+    A cost model headroom cannot use (it does not load, is not a mapping,
+    or a headroom setting is missing, empty or not a whole number above 0:
+    `_unusable_settings`) is left out the same way, since headroom's dry
+    run would stop on it. Unlike a fact not there yet, that file is broken
+    (`broken_facts`): the day stays due for the pool until it is fixed."""
     from detectors.core import facts as core_facts
     ws = Path(cluster_path).parent
     out: dict[str, str] = {}
@@ -532,15 +532,17 @@ def unfitted_pools(cluster_path: Path, pool_ids: Iterable[str]) -> dict[str, str
 
 
 def _unusable_settings(path: Path) -> Optional[str]:
-    """Why headroom cannot run on the cost model at `path` because of one of
-    its own settings (empty, or not a whole number above 0), or None. The
-    same check headroom makes (CostModel.setting). A file that does not load
-    is not judged here: headroom's dry run says why, as before."""
+    """Why headroom cannot run on the cost model at `path`, or None: it does
+    not load, is not a mapping, or one of headroom's own settings is
+    missing, empty or not a whole number above 0. The same check headroom
+    makes (load_pool_cost_model, CostModel.setting)."""
     from detectors.headroom.config import setting_problems, setting_problems_text
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, yaml.YAMLError):
-        return None
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return f"{path} does not load ({type(exc).__name__}); fix it by hand"
+    if not isinstance(doc, Mapping):
+        return f"{path} is not a mapping; fix it by hand"
     wrong = setting_problems(doc)
     if not wrong:
         return None
@@ -552,9 +554,9 @@ def _unusable_settings(path: Path) -> Optional[str]:
 def broken_facts(workspace: Path, pool_ids: Iterable[str]) -> dict[str, str]:
     """{pool: why} for each pool with a facts file that is there but does
     not load: rules/fitted.yaml (as a whole, or the pool's own entry), its
-    baselines file, or its cost model with a headroom setting headroom
-    cannot use (`_unusable_settings`). A fact that is simply not there yet
-    (no file, or no entry for the pool) is not broken: that is a pool still
+    baselines file, or its cost model, when headroom cannot use it
+    (`_unusable_settings`). A fact that is simply not there yet (no file,
+    or no entry for the pool) is not broken: that is a pool still
     onboarding."""
     from detectors.core import facts as core_facts
     ws = Path(workspace)
@@ -600,7 +602,7 @@ def cluster_for_day(day: date, workspace: Optional[Path],
     """(cluster.yaml the day's dry runs use, info). info: "cluster" (the
     real one), "pool_ids" (its declared pools that can be listed),
     "unlisted" ({pool: why} for a declared pool whose facts are missing,
-    see `unfitted_pools`), "traffic" ({pool: note} or {"_cluster": why
+    or there but broken, see `unfitted_pools`), "traffic" ({pool: note} or {"_cluster": why
     not}). The real cluster.yaml unless the day's saved
     traffic replies say the tools will use other EPPs (see above); then a
     temporary copy with those EPPs active, alive inside the `with`.
@@ -812,8 +814,10 @@ class Built:
     questions: list[Question]
     traffic: Optional[dict[str, str]] = None   # pool -> which EPPs the list asked, and why
     unlisted: dict[str, str] = field(default_factory=dict)  # pool -> why it is not listed
-    #: The unlisted pools whose facts are there but broken (`broken_facts`):
-    #: the day stays due for each until it is fixed (`pools_left_out`).
+    #: The unlisted pools whose questions were never asked although they
+    #: should be: a facts file there but broken (`broken_facts`), or a dry
+    #: run that failed. The day stays due for each until it is fixed
+    #: (`pools_left_out`). A pool still onboarding is never one of them.
     broken: dict[str, str] = field(default_factory=dict)
 
 
@@ -877,8 +881,11 @@ def _build(day: date, detectors_dir: Path, workspace: Optional[Path],
         built = _build_from(day, detectors_dir, workspace, dry, cluster, ids)
         built.traffic = info["traffic"]
         built.unlisted = dict(info["unlisted"])
-        built.unlisted.update({p: f"its dry run failed ({why})" for p, why in failed.items()})
-        built.broken = broken
+        failed = {p: f"its dry run failed ({why})" for p, why in failed.items()}
+        built.unlisted.update(failed)
+        # A failed dry run asked nothing for the pool, though it should have:
+        # the day stays due for it, as for a broken facts file.
+        built.broken = {**broken, **failed}
         return built
 
 
@@ -1067,7 +1074,8 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
     # Which EPPs each pool's questions name, and why (the day's traffic).
     for pid, note in sorted((info.get("traffic") or {}).items()):
         v[f"traffic.{pid}"] = note
-    # A declared pool left out of the list, and why (its facts are missing).
+    # A declared pool left out of the list, and why (its facts are missing
+    # or broken, or its dry run failed).
     for pid, why in sorted((info.get("unlisted") or {}).items()):
         v[f"unlisted.{pid}"] = why
 
@@ -1180,17 +1188,23 @@ def _not_collected_path(snap: Path) -> Path:
 
 
 def _entries(snap: Path) -> list[dict[str, Any]]:
+    """not_collected.json's entries. A file that is not a list is an error
+    naming it, never read as "nothing missing" (that would let the day
+    count as complete) and never overwritten."""
     p = _not_collected_path(Path(snap))
     if not p.is_file():
         return []
     doc = json.loads(p.read_text(encoding="utf-8"))
-    return [e for e in doc if isinstance(e, Mapping)] if isinstance(doc, list) else []
+    if not isinstance(doc, list):
+        raise ValueError(f"{p} is not a list of entries; fix it by hand")
+    return [e for e in doc if isinstance(e, Mapping)]
 
 
 def pools_left_out(snap: Path) -> dict[str, str]:
     """{pool: why} for each pool the day's list left out because a facts
-    file of its is broken. The day stays due for each until it is fixed;
-    then the next run builds the list with the pool and asks its questions."""
+    file of its is broken or its dry run failed (`Built.broken`). The day
+    stays due for each until it is fixed; then the next run builds the list
+    with the pool and asks its questions."""
     out: dict[str, str] = {}
     for e in _entries(snap):
         what = str(e.get("what") or "")

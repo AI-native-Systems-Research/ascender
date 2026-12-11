@@ -128,7 +128,8 @@ def ws(tmp_path):
     shutil.copyfile(helpers.TEST_CLUSTER, w / "cluster.yaml")
     (w / "cost-models").mkdir()
     (w / "cost-models" / "maple.yaml").write_text(
-        "windows:\n  window_hours: 24\n  lookback_hours: 24\n")
+        "windows:\n  window_hours: 24\n  lookback_hours: 24\n  guard_window_days: 7\n"
+        "  absent_window_hours: 24\npinned_config:\n  stale_after_days: 90\n")
     (w / "rules").mkdir()
     (w / "rules" / "fitted.yaml").write_text(
         "schema: fitted/1\npools:\n  maple:\n    rules: {}\n")
@@ -797,6 +798,98 @@ def test_variables_skip_a_pool_whose_dry_run_failed(tmp_path):
     assert v["unlisted.flash"] == "its dry run failed (made up)"
     assert not any(k.startswith(("headroom.flash.", "rule_pack.flash.")) for k in v)
     assert v["headroom.windows.lookback_hours"] == "24"     # maple, the one pool left
+
+
+def _two_pools(tmp_path) -> Path:
+    """maple and flash, each with its facts."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "cluster.yaml").write_text(WITH_UNFITTED, encoding="utf-8")
+    helpers.write_test_facts(ws)
+    return ws
+
+
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_a_pool_still_onboarding_is_left_out_but_never_holds_the_day(tmp_path):
+    """A fact not there yet is not broken: no note holds the day due."""
+    ws = _with_unfitted(tmp_path / "ws")
+    built = lists._build(DAY, REAL, ws)
+    assert set(built.unlisted) == {"flash"} and built.broken == {}
+    snap = lists.write_snapshot(DAY, ws, REAL, built=built)
+    assert lists.pools_left_out(snap) == {}
+    assert not (snap / "not_collected.json").exists()
+
+
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_a_pool_whose_dry_run_failed_is_left_out_and_keeps_the_day_due(tmp_path):
+    """Review of #10: any failed dry run asked nothing for its pool, though
+    it should have, so the pool is noted and the day stays due for it."""
+    import yaml
+    ws = _two_pools(tmp_path)
+    path = ws / "cost-models" / "flash.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del doc["output"]                         # headroom: no key 'output.default_mode'
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    built = lists._build(DAY, REAL, ws)
+    assert {q.pool for q in built.questions} - {CLUSTER} == {"maple"}
+    assert set(built.unlisted) == set(built.broken) == {"flash"}
+    assert built.broken["flash"].startswith("its dry run failed (")
+    assert "output.default_mode" in built.broken["flash"]
+    snap = lists.write_snapshot(DAY, ws, REAL, built=built)
+    assert set(lists.pools_left_out(snap)) == {"flash"}
+    v = json.loads((snap / "variables.json").read_text())
+    assert v["unlisted.flash"].startswith("its dry run failed (")
+
+
+@pytest.mark.parametrize("text,word", [
+    ("windows: [unclosed\n", "does not load"),
+    ("- a list\n", "is not a mapping"),
+    (None, "windows.guard_window_days is missing"),
+])
+def test_a_cost_model_headroom_cannot_load_is_broken(tmp_path, text, word):
+    """Review of #10: not only an empty setting. A cost model that does not
+    load, is not a mapping, or has no such key stops headroom's dry run
+    too, so it is broken (the day stays due), never a pool onboarding."""
+    import yaml
+    ws = _two_pools(tmp_path)
+    path = ws / "cost-models" / "flash.yaml"
+    if text is None:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        del doc["windows"]["guard_window_days"]
+        text = yaml.safe_dump(doc, sort_keys=False)
+    path.write_text(text, encoding="utf-8")
+    for found in (lists.unfitted_pools(ws / "cluster.yaml", ["maple", "flash"]),
+                  lists.broken_facts(ws, ["maple", "flash"])):
+        assert set(found) == {"flash"} and word in found["flash"], found
+
+
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_variables_never_stop_on_a_setting_headroom_refuses(tmp_path, monkeypatch):
+    """The last guard: were such a pool ever listed, `_variables` notes it
+    as unlisted and goes on, never int("24h")."""
+    ws = _two_pools(tmp_path)
+    _set_lookback(ws, "flash", "24h")
+    monkeypatch.setattr(lists, "unfitted_pools", lambda *a, **k: {})
+    v = lists.variables(DAY, REAL, ws)
+    assert "windows.lookback_hours is '24h'" in v["unlisted.flash"]
+    assert v["unlisted.flash"].startswith("cost model: ")
+    assert not any(k.startswith("headroom.flash.") for k in v)
+    assert "headroom.maple.windows.lookback_hours" in v
+
+
+def test_a_not_collected_file_that_is_not_a_list_is_an_error(tmp_path):
+    """Never read as "nothing missing" (the day would count as complete),
+    and never overwritten."""
+    from ascender.snapshot import not_collected as nc
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    (snap / "not_collected.json").write_text('{"what": "x"}\n')
+    for call in (lambda: lists.pools_left_out(snap),
+                 lambda: lists._set_pool_notes(snap, {"q": "broken"}),
+                 lambda: nc.recorder_entries_only(snap)):
+        with pytest.raises(ValueError, match="not a list"):
+            call()
+    assert (snap / "not_collected.json").read_text() == '{"what": "x"}\n'
 
 
 @pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")

@@ -120,17 +120,13 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
             for pid, why in left.items():
                 out(f"  pool {pid} is left out of {d}'s list: {why}.")
             m = record.record_day(d.isoformat(), workspace, pause_s=pause_s, out=out)
-            failed = [x for x in m.not_collected if x["what"] not in ("retention probe",)]
+            # The recorder's own notes (a reused list, a pool left out) are
+            # in the manifest too; they are reasons of their own, not items.
+            failed = [x for x in m.not_collected if x["what"] not in ("retention probe",)
+                      and not lists.is_recorder_note(str(x["what"]))]
             rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
             if rc or failed or not day_complete(workspace, d):
-                if rc:
-                    why = "export stopped"
-                elif failed or not left:
-                    why = f"{len(failed)} items not collected"
-                else:
-                    why = (f"pool(s) {', '.join(left)} left out of the list (a broken facts "
-                           "file)")
-                _note_missed(workspace, d, why)
+                _note_missed(workspace, d, _missed_why(workspace, d, rc, failed, left))
                 bad += 1
                 if _auth_failed(workspace, d):
                     out("The login token looks expired (HTTP 401/403). Stopping. To renew "
@@ -154,6 +150,21 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
     except SafetyError as exc:
         out(f"probe skipped: {exc}")
     return 1 if bad else 0
+
+
+def _missed_why(workspace: Path, day: date, rc: int, failed: list, left: dict) -> str:
+    """Every reason the day is not complete after its run, joined."""
+    why = []
+    if rc:
+        why.append("export stopped")
+    if failed:
+        why.append(f"{len(failed)} items not collected")
+    if lists.list_was_reused(workspace / "snapshots" / day.isoformat()):
+        why.append("its own question list was not built (another day's was reused)")
+    if left:
+        why.append(f"pool(s) {', '.join(left)} left out of the list (a broken facts file "
+                   "or a failed dry run)")
+    return "; ".join(why) or "not complete yet (raw data left to export)"
 
 
 def _auth_failed(workspace: Path, day: date) -> bool:

@@ -338,6 +338,25 @@ def test_a_day_held_back_by_a_left_out_pool_says_which_and_why(ws, run_env):
                and "headroom setting" in l for l in lines), lines
 
 
+def test_the_reason_a_day_waits_names_only_the_watched_pools(ws):
+    """A note for a pool the verdicts do not wait for (`watched`) is not
+    given as the reason; with watched None, every pool's is."""
+    from ascender.recorder import lists
+    from ascender.snapshot import daily as sd
+    lists._set_pool_notes(ws / "snapshots" / DAYS[1],
+                          {"maple": "broken here", "oak": "broken there"})
+    waits = lambda s: s != DAYS[1]                       # noqa: E731
+    for watched, named, not_named in ((["maple"], "maple", "oak"),
+                                      (["oak"], "oak", "maple")):
+        days, why = sd.verdict_plan(ws, waits, NOW, watched=watched)
+        assert days == DAYS[:1] and why.startswith(f"{DAYS[1]} is not complete yet")
+        assert f"pool {named} is left out" in why and f"pool {not_named}" not in why
+    _, why = sd.verdict_plan(ws, waits, NOW)
+    assert "pool maple is left out" in why and "pool oak is left out" in why
+    _, why = sd.verdict_plan(ws, waits, NOW, watched=[])
+    assert why == f"{DAYS[1]} is not complete yet; later verdicts wait for it"
+
+
 def test_an_expired_kubectl_login_is_reported_and_the_rest_still_runs(ws, run_env):
     _add_kube_block(ws)
     a = answers()

@@ -109,6 +109,35 @@ def test_a_missing_gpu_count_reply_says_so(live, tmp_path, monkeypatch):
     assert len(w) == 1 and "reply not recorded" in w[0]["text"]
 
 
+def test_a_missing_gpu_count_reply_with_no_gpus_per_pod_given_says_both(
+        live, tmp_path, monkeypatch):
+    """Issue #10: with fleet.gpus_per_pod empty, the warning says it is not
+    given (it once formatted None with :g and stopped the run)."""
+    import shutil
+    import yaml
+    from detectors.core.tests import helpers
+    from detectors.headroom import guards, promql
+
+    snap = _make_snapshot(live, tmp_path)
+    _drop(snap, {"T2_dcgm_gpus"})
+    ws = tmp_path / "ws"
+    shutil.copytree(helpers.TESTDATA, ws)
+    path = ws / "cost-models" / "maple.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["fleet"]["gpus_per_pod"] = None
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    promql.set_token(None)
+    _ban_everything(monkeypatch)
+    out = tmp_path / "snap-out"
+    argv = _contract(_new_state(tmp_path / "snap-state"), out, "--from-snapshot", snap)
+    argv[argv.index("--cluster") + 1] = ws / "cluster-test.yaml"
+    assert _main(*argv) == 0
+    doc = json.loads((out / "2026-11-12" / "opportunities.json").read_text())
+    w = [w for w in doc["warnings"] if w["code"] == "gpus_per_pod_unmeasured"]
+    assert len(w) == 1 and "reply not recorded" in w[0]["text"]
+    assert guards.NO_GPUS_PER_POD in w[0]["text"] and "None" not in w[0]["text"]
+
+
 def test_a_full_snapshot_has_nothing_not_recorded(live, tmp_path, monkeypatch):
     from detectors.headroom import promql
 

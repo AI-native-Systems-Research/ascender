@@ -38,8 +38,8 @@ def test_the_settings_and_their_standard_values():
     assert {k: cost.setting(k) for k in TOOL_SETTINGS} == TOOL_SETTINGS
 
 
-def test_an_unusable_setting_is_listed_and_an_absent_one_is_not():
-    from detectors.headroom.config import setting_problems
+def test_an_unusable_setting_is_listed_a_missing_one_too():
+    from detectors.headroom.config import TOOL_SETTINGS, setting_problems
 
     doc = {"windows": {"window_hours": None, "lookback_hours": 24,
                        "guard_window_days": "7d", "absent_window_hours": 1.5},
@@ -49,15 +49,22 @@ def test_an_unusable_setting_is_listed_and_an_absent_one_is_not():
         "windows.guard_window_days": "'7d', not a whole number above 0",
         "windows.absent_window_hours": "1.5, not a whole number above 0",
         "pinned_config.stale_after_days": "0, not a whole number above 0"}
-    assert setting_problems({}) == {}
-    # A whole number written as 24.0 is one.
-    assert setting_problems({"windows": {"lookback_hours": 24.0}}) == {}
+    # Headroom raises MissingConstant on one that is not there: missing.
+    assert setting_problems({}) == {k: "missing" for k in TOOL_SETTINGS}
+    assert setting_problems(["a list"]) == {k: "missing" for k in TOOL_SETTINGS}
+    # A whole number written as 24.0 is one, and so is a huge one: the
+    # check never converts an int to a float (10**400 once overflowed).
+    whole = {"windows": {"window_hours": 24.0, "lookback_hours": 10**400,
+                         "guard_window_days": 7, "absent_window_hours": 24},
+             "pinned_config": {"stale_after_days": 90}}
+    assert setting_problems(whole) == {}
 
 
 @pytest.mark.parametrize("value", [None, 0, -1, 1.5, "24h", True, float("inf"), float("nan")])
 def test_every_reader_uses_the_one_check(value):
-    """`bootstrap status` and the recorder call a value fine only when
-    headroom's setting() takes it (review of #10)."""
+    """The shared check (setting_problem, setting_problems), which
+    `bootstrap status`, `bootstrap cost` and the recorder use, refuses
+    exactly what headroom's setting() refuses (review of #10)."""
     from detectors.headroom.config import CostModel, setting_problem, setting_problems
     from detectors.headroom.errors import ConfigError
 

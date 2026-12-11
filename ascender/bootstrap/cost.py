@@ -24,7 +24,9 @@ The one exception is headroom's own settings (the observation windows and
 `pinned_config.stale_after_days`, detectors/headroom/config.py
 TOOL_SETTINGS). They are the tool's, not facts only the owner knows, and
 headroom cannot run without them: the draft gives the standard values,
-and a file that would leave one empty (an older draft) is not written.
+and a file that would leave one missing, empty or not a whole number
+above 0 (an older draft, a hand edit) is not written, and its preview
+gives no short code.
 
 The first form changes nothing: it shows the file that would be written,
 the values still empty, and a short code, the first 12 characters of a
@@ -261,12 +263,20 @@ def _price_note(doc: Mapping[str, Any]) -> list[str]:
 
 
 def required_text(wrong: Mapping[str, str]) -> str:
-    """Why a file with a headroom setting headroom cannot use (empty, or not
-    a whole number above 0) is not written, and how to give them."""
-    sets = " ".join(f"--set {k}={hconfig.TOOL_SETTINGS[k]}" for k in wrong)
+    """Why a file with a headroom setting headroom cannot use (missing,
+    empty, or not a whole number above 0) is not written, and how to give
+    them: --set for a value the draft holds, a hand edit for one it lacks."""
+    sets = " ".join(f"--set {k}={hconfig.TOOL_SETTINGS[k]}"
+                    for k, why in wrong.items() if why != "missing")
+    lacks = [k for k, why in wrong.items() if why == "missing"]
+    how = []
+    if sets:
+        how.append(f"the standard ones: {sets}")
+    if lacks:
+        how.append(f"the draft has no {', '.join(lacks)}: add each to the draft by hand")
     return (f"the file would have {len(wrong)} headroom setting(s) headroom cannot use: "
             f"{hconfig.setting_problems_text(dict(wrong))}. Headroom cannot run without "
-            f"them, so each must be given (the standard ones: {sets}), or run "
+            f"them, so each must be given ({'; '.join(how)}), or run "
             "`ascender rules cost-draft` again, which drafts them")
 
 
@@ -322,8 +332,21 @@ def run(args: Any) -> int:
         print(f"--- {p['file']}")
         print(p["text"], end="")
         print()
-        print(f"short code: {p['code']}")
         flags = "".join(f" --set {shlex.quote(s)}" for s in sets)
+        if p["settings_wrong"]:
+            # No short code: `write` refuses this file, so a yes for it is no use.
+            # --set gives any value the draft has; a missing one is a hand edit.
+            fix = "".join(f" --set {k}={hconfig.TOOL_SETTINGS[k]}"
+                          for k, why in p["settings_wrong"].items() if why != "missing")
+            print("no short code: this file cannot be written until each headroom setting "
+                  "is given. Show it again with them" + (", such as:" if fix else
+                                                         " (edit the draft by hand, or run "
+                                                         "`ascender rules cost-draft` again)"))
+            if fix:
+                print(f"  ascender bootstrap cost {bfiles.ws_arg(ws)} --pool "
+                      f"{shlex.quote(args.pool)}{flags}{fix}")
+            return 0
+        print(f"short code: {p['code']}")
         print(f"nothing is written until the owner says yes with the code {p['code']}; then:")
         print(f"  ascender bootstrap cost {bfiles.ws_arg(ws)} --pool "
               f"{shlex.quote(args.pool)}{flags} --write --digest {p['code']} "

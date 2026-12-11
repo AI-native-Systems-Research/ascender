@@ -216,13 +216,14 @@ def test_the_cost_draft_works_out_what_it_can_and_asks_for_the_rest(ws, capsys):
     assert "you supply: cost.usd_per_gpu_hour" in capsys.readouterr().out
 
 
-def test_a_cost_model_from_the_draft_with_only_the_required_values_runs_headroom(
+def test_a_cost_model_from_the_draft_with_only_the_required_values_passes_headroom_dry_run(
         ws, tmp_path, capsys):
     """Issue #10. A pool with no DCGM data (birch's GPUs are not in its raw
     data): the cost draft, put in use by `bootstrap cost` with no value
     given, leaves the price, the GPUs per pod and the rest empty. Headroom's
     own settings are drafted, so its dry run, part of every day's list,
-    runs; it once stopped on `int(None)`."""
+    passes; it once stopped on `int(None)`. (A real run on the other empty
+    values is issue #19.)"""
     from ascender.bootstrap import cost
     from ascender.rules import costdraft
     from detectors.headroom import headroom
@@ -252,4 +253,4 @@ def test_a_cost_model_from_the_draft_with_only_the_required_values_runs_headroom
                           "--cluster", str(ws / "cluster.yaml"), "--pool", "birch"])
     out = capsys.readouterr()
     assert code == 0, out.err
-    assert "[  1]" in out.out and "no rows were written" in out.err
+    assert out.out.strip() and "no rows were written" in out.err

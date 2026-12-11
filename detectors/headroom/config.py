@@ -63,25 +63,30 @@ def _lookup(data: Any, key: str) -> tuple[bool, Any]:
 def setting_problem(value: Any) -> Optional[str]:
     """What is wrong with `value` as one of headroom's settings, or None
     when it is usable: a whole number above 0. The one check every reader
-    uses (CostModel.setting, `bootstrap cost`, `bootstrap status`, the
-    recorder), so none calls a value fine that headroom refuses."""
+    uses (CostModel.setting, headroom's load_pool_cost_model, `bootstrap
+    cost`, `bootstrap status`, the recorder), so none calls a value fine
+    that headroom refuses."""
     if value is None:
         return "empty"
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or value != int(value) or value <= 0):
-        return f"{value!r}, not a whole number above 0"
-    return None
+    wrong = f"{value!r}, not a whole number above 0"
+    if isinstance(value, bool):
+        return wrong
+    if isinstance(value, int):           # any size: never converted to a float
+        return None if value > 0 else wrong
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer() and value > 0:
+        return None
+    return wrong
 
 
 def setting_problems(data: Any) -> dict[str, str]:
-    """{key: what is wrong} for each TOOL_SETTINGS key a cost model holds
-    but headroom cannot use (empty, or not a whole number above 0), in
-    TOOL_SETTINGS order. A key that is not there at all is not listed:
-    reading it raises MissingConstant, as for any other constant."""
+    """{key: what is wrong} for each TOOL_SETTINGS key headroom cannot use
+    in a cost model, in TOOL_SETTINGS order: missing (headroom raises
+    MissingConstant on it), empty, or not a whole number above 0. A
+    `data` that is not a mapping misses every one."""
     out: dict[str, str] = {}
     for key in TOOL_SETTINGS:
         found, value = _lookup(data, key)
-        why = setting_problem(value) if found else None
+        why = setting_problem(value) if found else "missing"
         if why:
             out[key] = why
     return out
@@ -199,7 +204,8 @@ class CostModel:
         """One of headroom's whole-number settings (TOOL_SETTINGS), such as
         `windows.lookback_hours`. A ConfigError, never a TypeError, when the
         cost model leaves it empty or gives something that is not a whole
-        number; no default is substituted."""
+        number above 0 (MissingConstant when it is not there at all); no
+        default is substituted."""
         value = self.const(key)
         why = setting_problem(value)
         if why:
