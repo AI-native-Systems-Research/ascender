@@ -513,15 +513,18 @@ and `cost-models/`, and keeps its own `snapshots/` and detector state. The
 days of record, the verdicts and replay never read it. On a fresh workspace
 the capture first makes the empty `rules/`, `baselines/` and `cost-models/`,
 so the links are always there. Drafts from a capture are written straight
-to the workspace's own folders. If an older version left a real `rules/`,
-`baselines/` or `cost-models/` folder in `so-far/ws/`, the next capture
-moves its files into the workspace's own and says so. If anything is in the
-way (a file the workspace already has with other content, a file where a
-folder belongs, or a workspace folder that leads into `so-far/ws/`), the
-capture stops before it changes anything and names what to move. Only the
-newest capture is kept. A fit from it is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on:
-<day>-so-far`). Counts it gives (requests per second, `unit: count` rule
-values) are scaled by the hours it holds.
+to the workspace's own folders. A capture checks first that nothing is in
+the way of its links, and the preview (without `--digest`) runs the same
+check. If an older version left a real `rules/`, `baselines/` or
+`cost-models/` folder in `so-far/ws/`, or a folder is a file or a broken
+link, the capture stops before it changes anything, and the last capture is
+kept. For a stray folder it says how to remove it (a so-far draft can be
+made again), or which `mv` moves each draft in it to keep. It never moves a
+file into the workspace itself: one that is not a draft would be live there.
+Only the newest capture is kept. A fit from it is its own draft
+(`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on: <day>-so-far`).
+Counts it gives (requests per second, `unit: count` rule values) are
+scaled by the hours it holds.
 
 A baseline entry says how many days it is the median of (`baseline_days`),
 and `baseline_hours` when it came from part of a day. Under 7 days, or

@@ -4,9 +4,7 @@ even if it's less than a day"). No network: a made-up Prometheus answers.
 Every workspace is a scratch folder."""
 from __future__ import annotations
 
-import errno
 import gzip
-import os
 from pathlib import Path
 import json
 from datetime import datetime, timezone
@@ -201,73 +199,96 @@ def _old_capture(ws):
     return p
 
 
-@pytest.mark.parametrize("folder", so_far.FOLDERS)
-def test_a_stray_scratch_folder_is_moved_back_into_the_workspace(ws, folder):
-    said = []
-    _stray(ws, folder=folder)
-    sw = so_far.prepare(ws, out=said.append)
-    assert (ws / folder / DRAFT).read_text() == "fit\n"
-    assert (sw / folder).is_symlink() and (sw / folder / DRAFT).is_file()
-    assert said and "moved 1 file(s)" in said[0] and folder in said[0]
+DRAFT_DIR = "rules/drafts/onboard-p-2026-12-09-so-far"
+MOVE = (f"mkdir -p rules/drafts && mv so-far/ws/{DRAFT_DIR} rules/drafts/")
 
 
-def test_a_stray_copy_the_workspace_has_already_is_dropped(ws):
+def test_a_stray_scratch_folder_stops_with_what_to_do_and_changes_nothing(ws):
+    """Issue #4: an older version wrote so-far drafts into a real
+    so-far/ws/rules/. The capture stops before it clears or makes anything,
+    and says how to remove the folder or which mv keeps each draft."""
+    old = _old_capture(ws)
+    stray = _stray(ws)
+    (ws / "rules").rmdir()                                  # a fresh workspace
+    with pytest.raises(so_far.SoFarError) as got:
+        so_far.prepare(ws)
+    said = str(got.value)
+    assert "nothing was changed, and the last capture is kept" in said
+    assert "rm -r so-far/ws/rules" in said and MOVE in said
+    assert stray.read_text() == "fit\n" and old.is_file()
+    assert not (ws / "rules").exists()                      # not even the empty folder
+
+
+def test_the_printed_commands_do_what_they_say(ws):
+    import re
+    import subprocess
+    _stray(ws)
+    with pytest.raises(so_far.SoFarError) as got:
+        so_far.prepare(ws)
+    cmds = re.findall(r"^ {4}(mkdir -p .*)$", str(got.value), re.M)
+    cmds += [re.search(r"`(rm -r [^`]+)`", str(got.value)).group(1)]
+    for cmd in cmds:
+        subprocess.run(cmd, shell=True, cwd=ws, check=True)
+    sw = so_far.prepare(ws)
+    assert (ws / "rules" / DRAFT).read_text() == "fit\n" and (sw / "rules").is_symlink()
+
+
+def test_files_that_are_not_drafts_are_never_moved_into_the_workspace(ws):
+    """A stray fitted.yaml, cost model or baselines file would be live in the
+    workspace, with no owner yes: the stop names them and moves nothing."""
+    strays = [_stray(ws, folder="rules", rel=Path("fitted.yaml")),
+              _stray(ws, folder="cost-models", rel=Path("p.yaml")),
+              _stray(ws, folder="baselines", rel=Path("p") / "rule-pack.yaml")]
+    with pytest.raises(so_far.SoFarError) as got:
+        so_far.prepare(ws)
+    for p in strays:
+        rel = p.relative_to(ws).as_posix()
+        assert f"{rel} is not a draft" in str(got.value) and p.is_file()
+        assert not (ws / p.relative_to(so_far.scratch(ws))).exists()
+    assert "mv " not in str(got.value)
+
+
+def test_a_baselines_draft_gets_its_own_move(ws):
+    _stray(ws, folder="baselines", rel=Path("p") / "drafts" / "rule-pack.yaml")
+    with pytest.raises(so_far.SoFarError,
+                       match="mkdir -p baselines/p/drafts && mv "
+                             "so-far/ws/baselines/p/drafts/rule-pack.yaml baselines/p/drafts/"):
+        so_far.prepare(ws)
+
+
+def test_a_draft_the_workspace_has_already_is_named_not_moved(ws):
     _stray(ws)
     _put(ws, Path("rules") / DRAFT, "fit\n")
-    said = []
-    sw = so_far.prepare(ws, out=said.append)
-    assert (sw / "rules").is_symlink() and (ws / "rules" / DRAFT).read_text() == "fit\n"
-    assert "1 identical copy dropped" in said[0]
-
-
-def test_a_stray_file_that_clashes_stops_and_moves_nothing(ws):
-    stray = _stray(ws, "scratch\n")
-    other = _stray(ws, "other\n", rel=Path("drafts") / "other.yaml")
-    _put(ws, Path("rules") / DRAFT, "workspace\n")
-    with pytest.raises(so_far.SoFarError, match="fitted.yaml.*Nothing was moved"):
+    with pytest.raises(so_far.SoFarError, match="the workspace has " + DRAFT_DIR + " already"):
         so_far.prepare(ws)
-    assert stray.read_text() == "scratch\n" and other.read_text() == "other\n"
-    assert (ws / "rules" / DRAFT).read_text() == "workspace\n"
-    assert not (ws / "rules" / "drafts" / "other.yaml").exists()
 
 
-def test_a_clash_in_one_folder_moves_nothing_from_the_others_and_keeps_the_capture(ws):
-    """All the folders are checked before anything is moved or cleared."""
+def test_the_preview_says_a_capture_would_stop(ws, capsys):
+    import argparse
+    _stray(ws)
+    args = argparse.Namespace(workspace=str(ws), digest=None, who=None, quote=None)
+    assert so_far._cmd(args) == 0
+    said = capsys.readouterr().out
+    assert "would stop before it changes anything" in said and MOVE in said
+    assert "short code:" in said
+
+
+def test_the_preview_says_nothing_of_a_stop_when_there_is_none(ws, capsys):
+    import argparse
+    so_far._cmd(argparse.Namespace(workspace=str(ws), digest=None, who=None, quote=None))
+    assert "would stop" not in capsys.readouterr().out
+
+
+def test_a_workspace_folder_that_leads_into_scratch_stops_and_keeps_it(ws):
+    """Clearing the old capture would delete what is behind a link into
+    snapshots/."""
     old = _old_capture(ws)
-    first = _stray(ws, "a\n", rel=Path("drafts") / "a.yaml")
-    rel = Path("p") / "drafts" / "rule-pack.yaml"
-    _stray(ws, "scratch\n", folder="baselines", rel=rel)
-    _put(ws, Path("baselines") / rel, "workspace\n")
-    with pytest.raises(so_far.SoFarError, match="rule-pack.yaml"):
-        so_far.prepare(ws)
-    assert first.is_file() and not (ws / "rules" / "drafts" / "a.yaml").exists()
-    assert old.is_file() and so_far.latest(ws) is not None
-
-
-def test_a_file_where_a_workspace_folder_belongs_stops_and_moves_nothing(ws):
-    stray = _stray(ws, rel=Path("drafts") / "a.yaml")
-    late = _stray(ws, rel=Path("drafts") / "x" / "f.yaml")
-    _put(ws, Path("rules") / "drafts", "a file\n")
-    with pytest.raises(so_far.SoFarError, match="which is not a folder"):
-        so_far.prepare(ws)
-    assert stray.is_file() and late.is_file()
-
-
-def test_a_link_inside_a_stray_folder_stops(ws):
-    stray = _stray(ws)
-    (stray.parent / "link.yaml").symlink_to(stray)
-    with pytest.raises(so_far.SoFarError, match="not a plain file"):
-        so_far.prepare(ws)
-    assert stray.is_file() and not (ws / "rules" / DRAFT).exists()
-
-
-def test_a_workspace_folder_that_leads_back_into_scratch_stops_and_keeps_the_only_copy(ws):
-    stray = _stray(ws, "only copy\n")
+    inside = _put(old.parent, Path("myrules") / "fitted.yaml", "only copy\n")
     (ws / "rules").rmdir()
-    (ws / "rules").symlink_to(stray.parents[1])
-    with pytest.raises(so_far.SoFarError, match="leads into"):
+    (ws / "rules").symlink_to(inside.parent)
+    with pytest.raises(so_far.SoFarError, match="leads into the scratch workspace"):
         so_far.prepare(ws)
-    assert stray.read_text() == "only copy\n"
+    assert inside.read_text() == "only copy\n" and old.is_file()
 
 
 @pytest.mark.parametrize("make,match", [
@@ -289,18 +310,6 @@ def test_a_folder_where_a_file_link_belongs_still_stops(ws):
         so_far.prepare(ws)
 
 
-def test_a_workspace_folder_that_leads_anywhere_into_scratch_stops_and_keeps_it(ws):
-    """Not only into its own scratch folder: clearing the old capture would
-    delete what is behind a link into snapshots/."""
-    old = _old_capture(ws)
-    inside = _put(old.parent, Path("myrules") / "fitted.yaml", "only copy\n")
-    (ws / "rules").rmdir()
-    (ws / "rules").symlink_to(inside.parent)
-    with pytest.raises(so_far.SoFarError, match="leads into the scratch workspace"):
-        so_far.prepare(ws)
-    assert inside.read_text() == "only copy\n" and old.is_file()
-
-
 def test_a_file_where_a_scratch_folder_of_its_own_belongs_stops(ws):
     sw = so_far.scratch(ws)
     sw.mkdir(parents=True)
@@ -309,56 +318,3 @@ def test_a_file_where_a_scratch_folder_of_its_own_belongs_stops(ws):
     with pytest.raises(so_far.SoFarError, match="snapshots is not a folder"):
         so_far.prepare(ws)
     assert keep.is_file()
-
-
-def test_a_move_back_that_fails_part_way_says_what_was_moved_and_keeps_the_capture(
-        ws, monkeypatch):
-    old = _old_capture(ws)
-    first = _stray(ws, rel=Path("drafts") / "a.yaml")
-    second = _stray(ws, rel=Path("drafts") / "b.yaml")
-    real_move, calls = so_far.shutil.move, []
-
-    def move(p, to):
-        calls.append(p)
-        if len(calls) == 2:
-            raise PermissionError(13, "Permission denied", str(to))
-        return real_move(p, to)
-
-    monkeypatch.setattr(so_far.shutil, "move", move)
-    with pytest.raises(so_far.SoFarError, match="moved so far: .*a.yaml.*last capture is kept"):
-        so_far.prepare(ws)
-    assert not first.exists() and (ws / "rules" / "drafts" / "a.yaml").is_file()
-    assert second.is_file() and old.is_file()
-    monkeypatch.setattr(so_far.shutil, "move", real_move)
-    so_far.prepare(ws)                                      # capturing again goes on
-    assert (ws / "rules" / "drafts" / "b.yaml").is_file()
-
-
-def test_a_move_back_to_another_disk_copies_then_removes(ws, monkeypatch):
-    def no_rename(*a, **kw):
-        raise OSError(errno.EXDEV, "Invalid cross-device link")
-
-    _stray(ws)
-    monkeypatch.setattr(so_far.os, "rename", no_rename)
-    sw = so_far.prepare(ws)
-    assert (ws / "rules" / DRAFT).read_text() == "fit\n" and (sw / "rules").is_symlink()
-
-
-def test_an_empty_stray_folder_is_removed_and_said_so(ws):
-    (so_far.scratch(ws) / "cost-models" / "drafts").mkdir(parents=True)
-    said = []
-    sw = so_far.prepare(ws, out=said.append)
-    assert (sw / "cost-models").is_symlink()
-    assert said == [f"  removed the empty folder {sw / 'cost-models'} an older version left"]
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
-def test_a_stray_file_that_cannot_be_read_stops_in_words(ws):
-    stray = _stray(ws)
-    _put(ws, Path("rules") / DRAFT, "fit\n")
-    stray.chmod(0)
-    try:
-        with pytest.raises(so_far.SoFarError, match="cannot be read"):
-            so_far.prepare(ws)
-    finally:
-        stray.chmod(0o644)

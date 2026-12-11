@@ -136,7 +136,7 @@ def fresh(tmp_path, monkeypatch):
 
 
 def test_on_a_fresh_workspace_the_drafts_land_where_they_are_printed(fresh):
-    """Issue #1: the capture comes before rules/ exists. The drafts still go
+    """Issue #4: the capture comes before rules/ exists. The drafts still go
     to the workspace's rules/drafts/, `adopt` and `bootstrap cost` find them
     by the printed folder, and the next capture is not stopped."""
     from ascender.bootstrap import cost

@@ -228,7 +228,7 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     label = day + ("-so-far" if capture else "")
     # A so-far one goes straight to the workspace's rules/drafts/, never
     # through the scratch workspace's rules/ link, so the path printed is the
-    # path written (issue #1).
+    # path written (issue #4).
     path = (real if capture else ws) / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
     files.atomic_write_text(path, text)
     return {"schema": SCHEMA, "pool_id": pool_id, "day": day, "path": str(path),

@@ -212,7 +212,7 @@ def learn(workspace: Path, pool_id: str, *, upto: Optional[str] = None,
     facts.baselines_from_dict(draft, pool_id, "draft")       # loads like the real one
     # A so-far draft goes straight to the workspace's baselines/<pool>/drafts/,
     # never through the scratch workspace's baselines/ link, so the paths
-    # given are the paths written (issue #1).
+    # given are the paths written (issue #4).
     folder = (real if capture else ws) / facts.BASELINES_DIR / pool_id / "drafts"
     src = (f"the verdicts of record {days[0]}..{days[-1]}" if days else "no verdict of record")
     if capture:
