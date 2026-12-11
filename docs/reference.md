@@ -525,8 +525,11 @@ draft (it would be live in the workspace, and `rm -r` deletes it), and then
 the `rm -r` that removes the folder, once the preview, run again, gives no
 `mv`; a so-far draft can be made again. It never moves a file into the
 workspace itself.
-Only the newest capture is kept. A fit from it is its own draft
-(`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on: <day>-so-far`).
+Only the newest capture is kept, and the last one is removed only once the
+new one is whole: a capture that stops part way (a read or a write that
+fails, or Ctrl-C) puts the last one back, and the stop says so. A fit
+from it is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`,
+`fitted_on: <day>-so-far`).
 Counts it gives (requests per second, `unit: count` rule values) are
 scaled by the hours it holds.
 
