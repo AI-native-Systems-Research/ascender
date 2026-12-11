@@ -252,26 +252,67 @@ def _lints(fitting):
     return dict(out, ok=out["ok"] and not bad, errors=[*out["errors"], *bad])
 
 
-def test_a_pool_with_no_prefill_role_gets_a_fit_the_rule_pack_lints(ws):
-    # issue #4: an aggregated pool (no prefill role) cannot size these levels,
-    # so its fit must not name a threshold source: the pack's lint would refuse
-    # it and run nothing
+def test_a_pool_with_no_prefill_role_fits_the_prefill_only_rules_off(ws):
+    # issue #14: an aggregated pool (expected_pods with no prefill role) has
+    # zero prefill pods, a fact, not a question. The prefill-only rules are
+    # fitted off with the reason, and "needs a look" does not ask the owner
+    # for expected.prefill. The fit must also keep passing the pack's lint
+    # (issue #4): no threshold source for levels that resolve to nothing.
     _no_prefill_role(ws)
     res, fit = _fit(ws)
     draft = yaml.safe_load(res.fitted.read_text(encoding="utf-8"))
     out = _lints(facts.fitting_from_dict(draft, "maple", "draft"))
     assert out["ok"], out["errors"]
     for rid in PREFILL_SIZED:
+        assert fit[rid]["state"] == "off", rid
         assert fit[rid]["levels"] == {}, rid
+        assert "no prefill role" in fit[rid]["why"], rid
         assert "threshold_source" not in fit[rid], rid
         assert "threshold_note" not in fit[rid], rid
-    assert fit["prefill-pod-scrape-coverage"]["state"] == "on"
-    assert any(x.startswith("prefill-pod-scrape-coverage: ") and "needs expected.prefill" in x
-               for x in res.needs_a_look)
+        assert not any(x.startswith(f"{rid}: ") for x in res.needs_a_look), rid
+    assert not any("needs expected.prefill" in x for x in res.needs_a_look)
     lib = library.load()
     for rid in NOTE_ONLY:
         assert not lib.rules[rid].default.threshold_source, rid
         assert fit[rid]["threshold_note"] == lib.rules[rid].default.note, rid
+
+
+def test_a_pool_with_no_expected_pods_at_all_keeps_asking_the_owner(ws):
+    # issue #14: with no expected_pods in cluster.yaml the counts are unknown,
+    # not zero, so the prefill-only rules stay on with levels that resolve to
+    # nothing, and "needs a look" still asks the owner for them (issue #4's
+    # behaviour, unchanged)
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    pool = next(p for p in doc["pools"] if p["id"] == "maple")
+    del pool["expected_pods"]
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    res, fit = _fit(ws)
+    assert fit["prefill-pod-scrape-coverage"]["state"] == "on"
+    for rid in PREFILL_SIZED:
+        assert "no prefill role" not in fit[rid]["why"], rid
+        assert fit[rid]["levels"] == {}, rid
+        assert "threshold_source" not in fit[rid], rid
+        assert any(x.startswith(f"{rid}: ") and "needs expected.prefill" in x
+                   for x in res.needs_a_look), rid
+
+
+def test_a_prefill_only_pool_fits_the_decode_rule_off(ws):
+    # issue #14, the mirror case: a pool with no decode role has zero decode
+    # pods, so decode-pod-scrape-coverage is off with the reason, not a
+    # question for the owner
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    pool = next(p for p in doc["pools"] if p["id"] == "maple")
+    pool["expected_pods"] = {"prefill": 2}
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    res, fit = _fit(ws)
+    rid = "decode-pod-scrape-coverage"
+    assert fit[rid]["state"] == "off"
+    assert fit[rid]["levels"] == {}
+    assert "no decode role" in fit[rid]["why"]
+    assert not any(x.startswith(f"{rid}: ") for x in res.needs_a_look)
+    # the prefill rules still fit from the pool's expected prefill count
+    assert fit["prefill-pod-scrape-coverage"]["state"] == "on"
+    assert fit["prefill-pod-scrape-coverage"]["levels"] == {"warn_below": 2, "crit_below": 2}
 
 
 def test_a_refit_mends_a_fit_from_before_the_fix_whose_draft_is_gone(ws):

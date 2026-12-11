@@ -16,6 +16,11 @@ Steps, in order:
      every needed metric live    -> on
      can't tell (present only, not checked) -> on, and listed under
                                     "needs a look"
+     every level sized for pod roles the pool does not have
+                                  -> off (expected_pods names no such role;
+                                    with no expected_pods at all the count
+                                    is unknown, not zero, and the missing
+                                    levels stay a question for the owner)
    Levels are the library's defaults, with formulas filled in from
    cluster.yaml (expected servers per role) and the GPU series counted.
 3. Review the objective (objective.yaml, drafted in Phase 2): which rules
@@ -107,19 +112,56 @@ def _unsized(rule: lib_mod.LibRule, levels: Mapping[str, Any]) -> bool:
     return bool(rule.default.threshold_source) and not facts.has_alert_levels(levels)
 
 
+def _sized_roles(rule: lib_mod.LibRule) -> set[str]:
+    """The pod roles the rule's levels are sized from: a formula level like
+    `{of: expected.prefill, ...}` needs the pool's expected pod count for
+    that role (cluster.yaml's `expected_pods`)."""
+    roles: set[str] = set()
+    for level in rule.default.levels.values():
+        if not isinstance(level, Mapping):
+            continue
+        of = str(level.get("of") or "")
+        if of.startswith("expected."):
+            roles.add(of[len("expected."):])
+    return roles
+
+
 def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
              pool_facts: Mapping[str, Optional[float]], *,
              expected_servers: Optional[int] = None,
              library: Optional[lib_mod.Library] = None,
              older_census: Optional[Mapping[str, Any]] = None,
-             counted_servers: Optional[int] = None) -> dict[str, Any]:
+             counted_servers: Optional[int] = None,
+             expected_roles: Optional[set[str]] = None) -> dict[str, Any]:
     """One rule's draft entry for a pool, plus `_look` (why a person should
     look) when onboarding could not tell.
+
+    `expected_roles`: the pod roles cluster.yaml's `expected_pods` names for
+    this pool, or None when it declares no `expected_pods` (then the counts
+    are unknown, not zero). A rule whose alert levels are all sized from
+    roles the pool does not have is fitted `off` (issue #14): it counts pods
+    of a role that cannot be there, so it is not run and needs no look. With
+    no `expected_pods` at all, the counts are the owner's question, and the
+    rule is fitted as its metrics say.
 
     An older EPP build may report a metric under its older name only (the
     library's `older_name`). The rule pack's questions read the new name, so
     such a rule cannot read the pool: it is "blind", with the reason, never
     "off" (the metric is not missing) and never read as 0."""
+    roles = _sized_roles(rule)
+    if roles and expected_roles is not None and roles.isdisjoint(expected_roles):
+        # Every level is sized for pod roles this pool does not have, and no
+        # other alert level survives: the rule can count nothing here. Off,
+        # with the reason; not the owner's question (issue #14).
+        levels = lib_mod.resolve_levels(rule, pool_facts)[0]
+        if not facts.has_alert_levels(levels):
+            name = "/".join(sorted(roles))
+            return {"state": "off",
+                    "why": (f"Onboarding: this pool has no {name} role: cluster.yaml's "
+                            f"expected_pods names {', '.join(sorted(expected_roles)) or 'no roles'}. "
+                            f"The rule is sized for {name} pods; there are none, so it is "
+                            "not run."),
+                    "levels": levels}
     mets = census["metrics"]
     st = {m: mets.get(m, {"status": "not_checked", "days": {}})["status"] for m in rule.needs}
     older: dict[str, tuple[str, Optional[str]]] = {}
@@ -463,7 +505,9 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     for rid in pack:
         entry = fit_rule(lib.rules[rid], census, pf, expected_servers=pool.expected_servers,
                          library=lib, older_census=older_census if older_there else None,
-                         counted_servers=counted)
+                         counted_servers=counted,
+                         expected_roles=(None if pool.expected_pods is None
+                                         else set(pool.expected_pods)))
         for item in entry.pop("_look", []):
             look.append(f"{rid}: {item}")
         fit[rid] = entry
