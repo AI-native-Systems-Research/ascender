@@ -1050,8 +1050,13 @@ W` when the answer can't tell). Only once:
 
 When the loop stopped at a limit, the cheap leads it did not run are
 marked `blocked: needs-go` first: only a new round can run them, and
-trying again is how one starts. The item shows the leads list and what
-each step found. When you answer "try again", the new round's question
+trying again is how one starts. So are the cheap leads this round can't
+run at all: one that needs a method the plan did not name, a capture when
+the finding had all its captures, or a capture when the standing rule
+does not cover capture. Then whether to try again may be asked about
+those leads, even when no lead is `blocked: needs-person`. The item shows
+the leads list, what each step found, and each lead not run in this
+round, with what lets a new round run it. When you answer "try again", the new round's question
 stays short (your note, or the top lead), and the list carries over.
 
 **Spotlights** (`ascender case escalate ID --to spotlights --lead N`).

@@ -994,6 +994,111 @@ def test_try_again_with_no_open_lead_starts_from_the_lead_it_was_about(world):
         "Try again: Why are some servers slow?", None)
 
 
+def _at_verdict(w):
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["stage"] = "verdict"
+    q.save(c)
+    return c
+
+
+def _try_again(w, c, **kw):
+    return stages.ask_try_again(w.ws, c, key=kw.pop("key", "cant-tell"), question="Q?",
+                                why="W", by="t", **kw)
+
+
+def test_try_again_after_a_limit_stop_with_no_person_lead_is_about_the_leads_not_run(world):
+    """The loop stopped at its step limit with a cheap lead left, and no
+    lead only a person knows: whether to try again is asked about the lead
+    the loop did not run, so a new round can run it."""
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=1, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware")],
+               after="the first list")
+    cur = rows(w)
+    mark(w, cur, 1, state="ruled-out", why="the mix is the same")
+    _loop_send(w, cur, ran=1)
+    assert exits.loop_stopped(w.ws, _case(w))["stop"] == "steps"
+    c = _at_verdict(w)
+    refused(lambda: _try_again(w, c), "lead 2 (the GPUs on the slow nodes) is still open",
+            "`blocked: needs-go`")
+    cur = rows(w)
+    mark(w, cur, 2, state="blocked", blocked="needs-go",
+         why="the loop stopped at its limit; a new round can run it")
+    _loop_send(w, cur, after="the loop stopped")
+    c = _case(w)
+    # A value is still asked only about a lead only a person knows.
+    refused(lambda: _ask(w, lead_id=2), "blocked because only a person knows it")
+    path, _evs = _try_again(w, c)
+    body = path.read_text()
+    assert c["blind_spots"][-1]["about_leads"] == [2]
+    assert "whether to try again for lead 2 (the GPUs on the slow nodes)" in body
+    assert "## Not run in this round" in body and "did 1 of 1 steps" in body
+    assert "A new round can run it." in body
+    assert leads.try_again_text(w.ws, w.case_id, None, "Why are some servers slow?",
+                                about=[2]) == (
+        "Try again, starting with lead 2: the GPUs on the slow nodes", 2)
+
+
+def test_an_unattended_cant_tell_after_a_limit_stop_asks_the_owner(world):
+    from ascender import unattended
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=1, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware")],
+               after="the first list")
+    cur = rows(w)
+    mark(w, cur, 1, state="ruled-out", why="the mix is the same")
+    _loop_send(w, cur, ran=1)
+    _loop_send(w, mark(w, rows(w), 2, state="blocked", blocked="needs-go",
+                       why="the loop stopped at its limit"), after="the loop stopped")
+    _at_verdict(w)
+    with pytest.raises(unattended.Refused) as exc:
+        stages.verdict(w.ws, w.case_id, level="cant-tell", reason="R", by="t",
+                       missing=["m"], environ={"ASCENDER_UNATTENDED": "1"})
+    assert "the owner is asked instead" in str(exc.value)
+    assert _case(w)["blind_spots"][-1]["about_leads"] == [2]
+
+
+def test_try_again_is_about_a_capture_the_standing_rule_does_not_cover(world):
+    """No limit stop: the loop can't run a capture lead in this round
+    because the standing rule does not cover capture. Marked needs-go, the
+    owner is asked whether to try again, and told how a new round runs it."""
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=8, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"),
+                   lead("each slow server's own series", "hardware", cost="capture")],
+               after="the first list")
+    _loop_send(w, mark(w, rows(w), 1, state="ruled-out", why="the mix is the same"), ran=1)
+    st = exits._loop_now(w.ws, _case(w))
+    assert st["stop"] == "no-lead" and [b["blocked"] for b in st["block"]] == ["needs-go"]
+    _loop_send(w, mark(w, rows(w), 2, state="blocked", blocked="needs-go",
+                       why="the standing rule does not cover capture"), after="no lead left")
+    assert [h["reason"] for h in exits._loop_now(w.ws, _case(w))["held"]] == ["needs-go"]
+    c = _at_verdict(w)
+    path, _evs = _try_again(w, c)
+    body = path.read_text()
+    assert c["blind_spots"][-1]["about_leads"] == [2]
+    assert "## Not run in this round" in body and "ascender standing-rule on" in body
+
+
+def test_try_again_is_refused_for_a_needs_go_lead_the_loop_could_run(world):
+    """A saved-data lead marked needs-go before any limit: the loop could
+    run it, so it is no lead for a new round, and the ask is refused."""
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=8, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware")],
+               after="the first list")
+    _loop_send(w, mark(w, rows(w), 1, state="ruled-out", why="the mix is the same"), ran=1)
+    _loop_send(w, mark(w, rows(w), 2, state="blocked", blocked="needs-go", why="later"),
+               after="a mark")
+    assert exits._loop_now(w.ws, _case(w))["held"] == []
+    c = _at_verdict(w)
+    refused(lambda: _try_again(w, c), "no lead is (`blocked: needs-person`)")
+
+
 # --------------------------------------------------------------------------- #
 # A lead the session may run, as the loop sees it
 # --------------------------------------------------------------------------- #
@@ -1092,3 +1197,24 @@ def test_cli_value_types_a_number_as_json_would():
     assert exits.cli_value("2026-01-03") == "2026-01-03"
     assert exits.cli_value("true") == "true" and exits.cli_value("NaN") == "NaN"
     assert exits.cli_value(None) is None
+
+
+def test_an_open_lead_this_round_cant_run_is_named_for_a_new_round(world):
+    """The plan's go names no capture method: an open capture lead can't run
+    in this round, and the refusal says to mark it needs-go; then whether
+    to try again is about it."""
+    w = world
+    _running(w, extra="methods: [saved-data]\nloop_limits: {steps: 8, captures: 3}")
+    _loop_send(w, [lead("the senders' mix", "traffic"),
+                   lead("each slow server's own series", "hardware", cost="capture")],
+               after="the first list")
+    _loop_send(w, mark(w, rows(w), 1, state="ruled-out", why="the mix is the same"), ran=1)
+    c = _at_verdict(w)
+    refused(lambda: _try_again(w, c), "This round can't run lead 2 (the plan's go names no "
+            "`telemetry-snapshot`", "mark it `blocked: needs-go`")
+    _loop_send(w, mark(w, rows(w), 2, state="blocked", blocked="needs-go",
+                       why="the plan names no capture"), after="no lead left")
+    c = _case(w)
+    path, _evs = _try_again(w, c)
+    assert c["blind_spots"][-1]["about_leads"] == [2]
+    assert "A new round whose plan names that method can run it." in path.read_text()

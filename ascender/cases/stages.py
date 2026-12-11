@@ -543,10 +543,25 @@ def _with_leads(body_top: str, found: Optional[Mapping[str, Any]],
     if section:
         if about:
             rows = {x.get("id"): x for x in (found or {}).get("leads") or []}
-            names = [f"lead {i} ({rows[i].get('look')})" for i in about if i in rows]
-            if names:
-                body_top += (f"\n\nThis question is about {', '.join(names)}: only a person "
-                             "knows it. Every other lead is closed.")
+            ids = [i for i in about if i in rows]
+
+            def names(part: Sequence[int]) -> str:
+                return ", ".join(f"lead {i} ({rows[i].get('look')})" for i in part)
+            person = [i for i in ids if rows[i].get("blocked") == "needs-person"]
+            # Else a lead only a new round can run (ascender.cases.exits,
+            # new_round): whether to try again is about it.
+            later = [i for i in ids if i not in person]
+            said = []
+            if person:
+                said.append(f"This question is about {names(person)}: only a person "
+                            "knows it.")
+            if later:
+                it = "it" if len(later) == 1 else "them"
+                said.append(f"This question is {'also ' if person else ''}about whether to "
+                            f"try again for {names(later)}: the cheap loop could not run {it} "
+                            "in this round (see \"Not run in this round\").")
+            if said:
+                body_top += "\n\n" + " ".join(said) + " Every other lead is closed."
         return "\n\n".join(x for x in (body_top, section, steps) if x)
     return f"{body_top}\n\n{none}" if none else body_top
 

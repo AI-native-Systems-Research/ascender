@@ -18,10 +18,18 @@ fact_problems). Only once:
 
 When the round's cheap loop stopped at a limit (the steps, the captures, a
 step with no new fact: LIMIT_STOPS), no step can run the open cheap leads it
-did not run in this round, and the way to run them is a new round. They are
-still open, so the ask is refused until they are marked `blocked: needs-go`
-(the refusal says so); the item then names them, under "Not run in this
-round".
+did not run in this round, and the way to run them is a new round. So too
+for a cheap lead this round can't run at all (loop.HELD: a method the plan's
+go does not name, the captures used up, capture not on the standing rule).
+They are still open, so the ask is refused until they are marked `blocked:
+needs-go` (the refusal says so); the item then names them, under "Not run
+in this round", with what lets a new round run each (new_round).
+
+Whether to try again is the owner's choice that starts that new round, so
+`ask-try-again` (and the code's own "can't tell" question) may be about
+those leads (`--lead N`, else every one of them) when no lead is `blocked:
+needs-person`. A value (`ask-value`) is still asked only about a lead only
+a person knows.
 
 The item shows the list and what each step found (leads.render_leads and
 leads.steps_found). A finding with no leads list (one planned before the
@@ -223,6 +231,45 @@ def not_run(rows: Sequence[Mapping[str, Any]], st: Optional[Mapping[str, Any]]
     return out, why
 
 
+#: What lets a new round run a lead this round can't run at all (loop.HELD),
+#: in plain words.
+NEW_ROUND_HOW = {
+    "method": "A new round whose plan names that method can run it.",
+    "captures": ("A new round can run it only under a higher capture limit: the new plan's, "
+                 "up to the one in cluster.yaml (captures count for the whole finding)."),
+    "needs-go": ("The loop runs a capture only while the standing rule covers capture: once "
+                 "you turn it on (`ascender standing-rule on --who NAME`), a new round can "
+                 "run it."),
+}
+
+
+def new_round(rows: Sequence[Mapping[str, Any]], st: Optional[Mapping[str, Any]]
+              ) -> list[dict[str, Any]]:
+    """The cheap leads marked `blocked: needs-go` that only a new round can
+    run, best first: each {"lead": the row, "why": why this round can't run
+    it, "how": what lets a new round run it}. They are the leads the loop did
+    not run because it stopped at a limit (not_run), and those this round
+    can't run at all (loop.state's "held": a method the plan's go does not
+    name, the captures used up, capture not on the standing rule). `st` is
+    the loop's state (_loop_now). [] with none."""
+    if not st or not st.get("on"):
+        return []
+    held = {h.get("lead"): h for h in st.get("held") or []}
+    left, why = not_run(rows, st)
+    ids = {x.get("id") for x in left}
+    out = []
+    for x in rows:
+        if _vetoed(x):
+            continue
+        h = held.get(x.get("id"))
+        if h is not None and h.get("reason") in NEW_ROUND_HOW:
+            out.append({"lead": x, "why": str(h.get("why") or ""),
+                        "how": NEW_ROUND_HOW[str(h["reason"])]})
+        elif x.get("id") in ids:
+            out.append({"lead": x, "why": why, "how": "A new round can run it."})
+    return out
+
+
 def _cheap_open(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [x for x in rows if x.get("state") not in CLOSED
             and str(x.get("cost") or "") in loop_mod.CHEAP]
@@ -239,7 +286,9 @@ def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
 
     Every lead is closed first, also when this round's loop stopped at a
     limit: a cheap lead it did not run is then marked `blocked: needs-go`
-    (only a new round can run it, and the item names it: ask_section)."""
+    (only a new round can run it, and the item names it: ask_section).
+    Without `need_lead` (whether to try again), the question may be about
+    those leads (new_round) when no lead is blocked needs-person."""
     ws = Path(ws)
     rows = _rows(ws, case)
     if rows is None:
@@ -251,7 +300,18 @@ def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
     stopped = loop_stopped(ws, case, st=st)
     open_ = [x for x in live if x.get("state") not in CLOSED]
     if open_:
-        cheap = _cheap_open(open_) if stopped else []
+        if stopped:
+            cheap = _cheap_open(open_)
+            why = str(stopped["why"]).removeprefix("the loop stopped: ")
+            because = (f"The loop stopped ({why}), so it can't run "
+                       + ", ".join(f"lead {x.get('id')}" for x in cheap) + " in this round")
+        else:
+            # Open cheap leads this round can't run at all (loop.HELD).
+            cant = {r.get("lead"): str(r.get("why") or "") for r in st.get("left") or []
+                    if r.get("reason") in loop_mod.HELD}
+            cheap = [x for x in open_ if x.get("id") in cant]
+            because = "This round can't run " + "; ".join(
+                f"lead {x.get('id')} ({cant[x.get('id')]})" for x in cheap)
         rest = [x for x in open_ if x not in cheap]
         text = ("every lead is ruled in, ruled out, set aside or blocked before the owner is "
                 "asked: " + "; ".join(f"{_name(x)} is still {x.get('state') or 'open'}"
@@ -259,11 +319,9 @@ def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
         if not cheap:
             text += " (run it, or mark it with why)"
         else:
-            ids = ", ".join(f"lead {x.get('id')}" for x in cheap)
             it = "it" if len(cheap) == 1 else "them"
-            why = str(stopped["why"]).removeprefix("the loop stopped: ")
-            text += (f". The loop stopped ({why}), so it can't run {ids} in this round: mark "
-                     f"{it} `blocked: needs-go`, with why (a new round can run {it})")
+            text += (f". {because}: mark {it} `blocked: needs-go`, with why (a new round can "
+                     f"run {it})")
             if rest:
                 text += (". Run " + ", ".join(f"lead {x.get('id')}" for x in rest)
                          + ", or mark it with why")
@@ -293,6 +351,9 @@ def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
                         "now" for x in again) + f", {how}")
     person = [x for x in live if x.get("state") == "blocked"
               and x.get("blocked") == "needs-person"]
+    # The cheap leads only a new round can run: whether to try again may be
+    # about them, also with no lead only a person knows.
+    later = [] if need_lead else [int(i["lead"]["id"]) for i in new_round(live, st)]
     about: list[int] = []
     if lead is not None:
         x = _lead(rows, lead)
@@ -300,6 +361,8 @@ def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
             problems.append(f"the question is about lead {lead}, which is not on the list")
         elif _vetoed(x):
             problems.append(f"the question is about {_name(x)}, which the owner vetoed")
+        elif x.get("id") in later:
+            about = [int(x["id"])]
         elif not (x.get("state") == "blocked" and x.get("blocked") == "needs-person"):
             problems.append(
                 f"the question is about a lead blocked because only a person knows it "
@@ -313,6 +376,10 @@ def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
             "a person knows it (`blocked: needs-person`)"
             + (f"; {', '.join(_name(x) for x in person)} {'is' if len(person) == 1 else 'are'}"
                " blocked so" if person else ""))
+    elif not person and later:
+        # The loop could not run these in this round: whether to try again
+        # is about them (the item names them: ask_section).
+        about = later
     elif not person:
         # At the verdict (whether to try again is asked only there): the
         # answer is final, so the way out is a lead, or another verdict.
@@ -334,16 +401,18 @@ def fact_refusal(problems: Sequence[str], what: str) -> str:
 
 def ask_section(ws: Path, case: Mapping[str, Any],
                 environ: Optional[Mapping[str, str]] = None) -> str:
-    """What each step found, for the item, and the leads the loop did not
-    run because of a limit (not_run; empty with neither)."""
+    """What each step found, for the item, and the leads only a new round
+    can run (new_round), each with why and what lets a new round run it
+    (empty with neither)."""
     cid = str(case["case_id"])
     out = leads_mod.steps_found(store.LocalWorkQueue(ws).events(cid))
-    left, why = not_run(_rows(ws, case) or [], _loop_now(ws, case, environ))
-    if left:
+    later = new_round(_rows(ws, case) or [], _loop_now(ws, case, environ))
+    if later:
         out = "\n\n".join(x for x in (out, (
-            "## Not run in this round\n\nThe cheap loop stopped (" + why + "), so it did not "
-            "run " + ", ".join(_name(x) for x in left) + ". Trying again starts a new round, "
-            "which can run them.")) if x)
+            "## Not run in this round\n\nThe cheap loop did not run these leads in this "
+            "round. Trying again starts a new round.\n\n"
+            + "\n".join(f"- {_name(i['lead'])}: {i['why']}. {i['how']}" for i in later)))
+            if x)
     return out
 
 

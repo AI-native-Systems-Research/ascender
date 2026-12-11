@@ -366,10 +366,14 @@ needs-person` (only a person knows it): the code refuses the ask before
 that, and says what is missing. When the loop stopped at a limit (the step
 limit, the capture limit, or a step with no new fact), mark each cheap lead
 it did not run `blocked: needs-go`, with why: only a new round can run it,
-and trying again is the way to start one. The item names those leads. If
-no lead is `blocked: needs-person`, the refusal says so: add what a person
-could tell as a lead blocked so (what it would show), or give a verdict
-other than "can't tell" from what the leads found. Ask the owner instead:
+and trying again is the way to start one. Do the same for a cheap lead
+this round can't run at all (a method the plan did not name, the captures
+used up, capture not on the standing rule). The item names those leads,
+and whether to try again may be about them. If no lead is `blocked:
+needs-person` and none is left for a new round, the refusal says so: add
+what a person could tell as a lead blocked so (what it would show), or
+give a verdict other than "can't tell" from what the leads found. Ask the
+owner instead:
 
     ascender case ask-try-again ID --key K --question Q --why W [--lead N]
 

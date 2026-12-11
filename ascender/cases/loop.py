@@ -116,6 +116,13 @@ CANT_RUN = {
 }
 
 
+#: Why a cheap lead can't run in this round at all (CANT_RUN), so only a new
+#: round can: its plan names the method, its capture limit is higher (captures
+#: count for the whole finding), or the owner has turned capture on in the
+#: standing rule by then (ascender.cases.exits.new_round says which).
+HELD = ("method", "captures", "needs-go")
+
+
 #: The states only a loop step moves a lead to, while the loop runs.
 MOVED_BY_A_STEP = ("ruled-in", "ruled-out", "set-aside")
 
@@ -249,6 +256,11 @@ def state(ws: Path, case: Mapping[str, Any], *, environ: Optional[Mapping[str, s
                                     writes the setup item; needs-go)
      "left": [{lead, look, reason, why}],          open leads the loop
                                     can't run (CANT_RUN), left for the exits
+     "held": [{lead, look, reason, why}],          cheap leads marked
+                                    `blocked: needs-go` that this round can't
+                                    run (HELD: a method the plan's go does not
+                                    name, the captures used up, or capture not
+                                    on the standing rule): a new round can
      "why": "<one plain line>"}"""
     ws = Path(ws)
     if rule_covers is None:
@@ -256,7 +268,7 @@ def state(ws: Path, case: Mapping[str, Any], *, environ: Optional[Mapping[str, s
             return standing_rule.covers(ws, step).ok
     out: dict[str, Any] = {"on": False, "limits": None, "steps": 0, "captures": 0,
                            "last": None, "next": None, "runnable": [], "stop": None,
-                           "block": [], "left": [], "why": ""}
+                           "block": [], "left": [], "held": [], "why": ""}
     if not applies(case):
         return dict(out, why="the cheap loop runs only in a rung 1 study")
     lim = limits(ws, case)
@@ -275,11 +287,19 @@ def state(ws: Path, case: Mapping[str, Any], *, environ: Optional[Mapping[str, s
         return dict(out, stop="ruled-in", ruled_in={"id": x.get("id"), "look": x.get("look")},
                     why=f"lead {x.get('id')} ({x.get('look')}) is ruled in: draft the answer")
     seen: dict[Any, Any] = {}
-    runnable, left, block = [], [], []
+    runnable, left, block, held = [], [], [], []
     for x in rows:
         if leads_mod.mark_of(x) == "veto":
             continue
         st = x.get("state")
+        if st == "blocked" and x.get("blocked") == "needs-go":
+            # Marked for a new round: say why this round can't run it.
+            no = _why_not(x, lim, done, ws=ws, environ=environ, rule_covers=rule_covers,
+                          seen=seen)
+            if no is not None and no[0] in HELD:
+                held.append({"lead": x.get("id"), "look": x.get("look"), "reason": no[0],
+                             "why": no[1]})
+            continue
         if st == "blocked" and x.get("blocked") == "needs-setup" and x.get("need"):
             # A lead that waited for a setup fix that is ready now runs again.
             if not _ability(ws, str(x["need"]), x.get("token_env"), environ, seen).get("ready"):
@@ -298,7 +318,7 @@ def state(ws: Path, case: Mapping[str, Any], *, environ: Optional[Mapping[str, s
                                                 if reason == "needs-setup" else {})})
         else:
             left.append(row)
-    out.update(runnable=[x["id"] for x in runnable], left=left, block=block)
+    out.update(runnable=[x["id"] for x in runnable], left=left, block=block, held=held)
     if done["steps"] >= lim["steps"]:
         return dict(out, stop="steps", why=f"the loop stopped: it did {done['steps']} of "
                                            f"{lim['steps']} steps in this study")

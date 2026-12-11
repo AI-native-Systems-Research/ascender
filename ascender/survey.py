@@ -26,6 +26,15 @@ finding before its plan is written (`ascender move-on` names the step
 It writes `cases/ID/floor.json` and the same file as `floor.json` in each
 of the finding's studies.
 
+The floor is named, not enforced, on purpose: `ascender move-on` names the
+`floor` step while floor_due says it is due, so a session that follows it
+runs the floor before the plan, but `ascender case plan` does not refuse a
+plan without it. The floor's facts are a help to the plan, not a gate on
+it: a plan written without them is still checked and approved as any plan
+is (a person's go or the standing rule's), and the guards on the outcome
+are the leads list's (ascender.cases.leads) and the exits'
+(ascender.cases.exits).
+
 **The toolbox** (`ascender case check ID --tool T`): one check, when the
 agent's own judgment says it helps. Each writes
 `<study>/checks/<n>-<tool>.json`.
