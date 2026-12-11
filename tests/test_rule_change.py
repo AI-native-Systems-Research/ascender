@@ -585,12 +585,17 @@ ADRIFT = "cached-by-source-tier-mix"
 def _lints_to(aws, rule, entry):
     """The rule pack's lint on rules/fitted.yaml with one pool's entry
     replaced by a draft's `to`: what the next daily run would read were it
-    approved."""
+    approved. An entry the pack stops for not linting (`bad_fit_entry`,
+    issue #13: the pass stays ok, only that rule stops) counts as an error,
+    so "ok" means the rule runs."""
     doc = yaml.safe_load(facts.fitted_path(aws).read_text(encoding="utf-8"))
     doc["pools"][APOOL]["rules"][rule] = entry
-    return run_rules._lint_pass(
+    out = run_rules._lint_pass(
         PACK, fitting=facts.fitting_from_dict(doc, APOOL, "the new fit"),
         baselines=facts.load_baselines(aws, APOOL))
+    bad = [f"{r.id}: {r.fit_reason}" for r in out["fitted"]
+           if getattr(r, "fit_code", None) == "bad_fit_entry"]
+    return dict(out, ok=out["ok"] and not bad, errors=[*out["errors"], *bad])
 
 
 def _broken_note():
@@ -625,6 +630,23 @@ def test_a_drift_band_change_on_a_drift_only_rule_writes_no_threshold_source(aws
     assert out["ok"], out["errors"]
     broken = dict(res["to"], threshold_source="hand_picked", threshold_note=_broken_note())
     assert not _lints_to(aws, ADRIFT, broken)["ok"]
+
+
+def test_a_drift_band_change_keeps_a_note_that_names_no_source(aws):
+    # issue #12: with no source, the note says why the rule has no alert
+    # levels (onboarding writes the library's note); a drift band change
+    # keeps it
+    note = "Drift only; no alert levels."
+    path = facts.fitted_path(aws)
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["pools"][APOOL]["rules"][ADRIFT]["threshold_note"] = note
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    res = change.draft(aws, pool=APOOL, rule=ADRIFT, why="the band was too tight",
+                       by="Avery", levels=["baseline_drift_warn_pct=40"], name="drift-note")
+    assert "threshold_source" not in res["to"]
+    assert res["to"]["threshold_note"] == note
+    out = _lints_to(aws, ADRIFT, res["to"])
+    assert out["ok"], out["errors"]
 
 
 # --------------------------------------------------------------------------- #

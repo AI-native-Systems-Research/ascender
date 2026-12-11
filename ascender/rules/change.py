@@ -35,8 +35,10 @@ who and the day, then what it was before and the old reason, so the file
 tells the story too. A level change sets `threshold_source: hand_picked`
 when an alert level is left after it (levels the owner picks are
 hand-picked, not targets, decision Q13); with no alert level left, the
-source and its note are dropped, since the rule pack's lint refuses an
-entry that has a `threshold_source` but no alert levels to describe.
+source is dropped, since the rule pack refuses an entry that has a
+`threshold_source` but no alert levels to describe. The note goes with the
+source; a note on an entry with no source (one that says why the rule has
+no alert levels) stays.
 
 **On stored days.** Off: nothing runs. Each stored day's verdict of record
 for the rule is read, and the days it fired (warn or crit) are listed;
@@ -327,12 +329,11 @@ def _new_fit(old: Mapping[str, Any], *, turn: Optional[str], levels: Mapping[str
             to["threshold_source"] = HAND_PICKED
             to["threshold_note"] = (f"Levels hand-picked by {by} on {day}, not targets "
                                     "(decision Q13).")
-        else:
+        elif to.pop("threshold_source", None) is not None:
             # No alert level is left (a drift band or a saturation threshold
-            # alone is not one), so a source and its note would describe
-            # nothing: the pack's lint refuses such an entry and runs none of
-            # the pool's rules. The old entry's source goes too.
-            to.pop("threshold_source", None)
+            # alone is not one), so the old source and its note would describe
+            # nothing: the rule pack refuses such an entry. With no source, a
+            # note says why the rule has no alert levels, and stays.
             to.pop("threshold_note", None)
     to["why"] = (f"{why.strip()} (changed by {by} on {day}). Before that it was "
                  f"{fit_words(old)}: {str(old.get('why') or '').strip()}")
