@@ -24,16 +24,17 @@ from typing import Any, Mapping, Optional
 
 from detectors.headroom.context import RunContext
 from detectors.headroom.opportunities.base import (
-    NOT_RECORDED, fact_num,
+    NOT_RECORDED, fact_num, given_assumptions,
     ArithmeticStep, Assumption, DarkEntry, GuardResult, Opportunity,
 )
 from detectors.headroom.promql import epp_query, render
 from detectors.headroom.units import (
     gpu_seconds_to_gpu_hours, gpu_seconds_to_usd_per_day, headline_unit,
-    safe_divide, tokens_to_gpu_seconds, worst_tier,
+    prefill_rate, safe_divide, tokens_to_gpu_seconds, worst_tier,
 )
 
 ENTRY_ID = "HL-001-prefix-placement"
+HAIRCUT = "prefix_placement.filtered_inflation_haircut"
 MODEL_VERSION = "1"
 
 # Every metric this model reads. The harness asserts a guard exists for each.
@@ -199,7 +200,7 @@ def words_for(ctx: RunContext, measured: Optional[Mapping[str, Any]] = None
     this pool"."""
     m = dict(measured or {})
     filtered, not_picked = m.get("filtered"), m.get("not_picked")
-    haircut = ctx.const("prefix_placement.filtered_inflation_haircut")
+    haircut = ctx.entry_setting(HAIRCUT)
     if filtered is None or not_picked is None:
         sensitivity = ("Sensitivity: how far the entry moves with this one constant is "
                        f"{NOT_RECORDED}.")
@@ -255,8 +256,11 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     sampled_cap = "modeled" if any(g.state == "sampled" for g in guards) else None
 
     lookback = ctx.lookback
-    haircut = ctx.const("prefix_placement.filtered_inflation_haircut")
-    rate = ctx.const("throughput.prefill_tokens_per_gpu_second")
+    # A setting of this model: skipped, saying why, when the cost model
+    # leaves it empty. The throughput is the owner's: without it the entry
+    # keeps its token figure and shows no GPU-second or dollar one.
+    haircut = ctx.entry_setting(HAIRCUT)
+    rate, no_rate = prefill_rate(ctx.const)
     price = ctx.const("cost.usd_per_gpu_hour")
 
     # Step 1. Prompt tokens through the prefix plugin.
@@ -313,8 +317,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             capped = ceiling
             cap_applied = True
 
-    gpu_seconds = tokens_to_gpu_seconds(capped, "prefill", ctx.const)
-    gpu_hours = gpu_seconds_to_gpu_hours(gpu_seconds)
+    gpu_seconds = (tokens_to_gpu_seconds(capped, "prefill", ctx.const)
+                   if rate is not None else None)
 
     arithmetic = [
         ArithmeticStep(
@@ -349,11 +353,12 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             f"min({adjusted:.0f}, {ceiling:.0f})",
             capped, "tokens/day",
         ))
-    arithmetic.append(ArithmeticStep(
-        "gpu_seconds = recoverable / prefill_tokens_per_gpu_second",
-        f"{capped:.0f} / {rate}",
-        gpu_seconds, "gpu_seconds/day",
-    ))
+    if gpu_seconds is not None:
+        arithmetic.append(ArithmeticStep(
+            "gpu_seconds = recoverable / prefill_tokens_per_gpu_second",
+            f"{capped:.0f} / {rate}",
+            gpu_seconds, "gpu_seconds/day",
+        ))
 
     # The token figure is `modeled` because of the haircut. The GPU-second
     # figure runs through a speculative throughput constant, so worst_tier
@@ -362,13 +367,12 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     tokens_tier = "modeled"
     throughput_tier = ctx.const_tier("throughput.prefill_tokens_per_gpu_second")
     price_tier = ctx.const_tier("cost.usd_per_gpu_hour")
-    tier_map = {
-        "tokens/day": tokens_tier,
-        "gpu_seconds/day": worst_tier(tokens_tier, throughput_tier),
-    }
-
-    secondary: dict[str, float] = {"gpu_seconds/day": gpu_seconds}
-    if ctx.wants_dollars:
+    tier_map = {"tokens/day": tokens_tier}
+    secondary: dict[str, float] = {}
+    if gpu_seconds is not None:
+        tier_map["gpu_seconds/day"] = worst_tier(tokens_tier, throughput_tier)
+        secondary["gpu_seconds/day"] = gpu_seconds
+    if ctx.wants_dollars and gpu_seconds is not None:
         usd = gpu_seconds_to_usd_per_day(gpu_seconds, ctx.const)
         secondary["usd/day"] = usd
         tier_map["usd/day"] = worst_tier(
@@ -391,6 +395,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         "not_picked": safe_divide(not_picked, total_misses, what="not_picked share")
         if total_misses else None})
     caveats = [c.format(**words) for c in CAVEATS]
+    if no_rate:
+        caveats.append(no_rate)
     if cap_applied:
         caveats.append(
             "The model figure exceeded the engine-side ceiling, so the "
@@ -414,7 +420,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             "above by an independent engine-side metric."
         ),
         tier_map=tier_map,
-        assumptions=(
+        assumptions=given_assumptions(
             Assumption("filtered_inflation_haircut", haircut, "ratio",
                        "From the cost model; 0 since R17, when role filtering "
                        "left `filtered`. `filtered` still mixes every filter.",
@@ -464,7 +470,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             # never have to parse prose to learn a fact.
             "cap_applied": cap_applied,
             "engine_side_ceiling_tokens_per_day": ceiling,
-            "gpu_hours_per_day": gpu_hours,
+            "gpu_hours_per_day": (gpu_seconds_to_gpu_hours(gpu_seconds)
+                                  if gpu_seconds is not None else None),
             "recoverable_share_of_prompt_tokens": (
                 safe_divide(capped, prompt_tokens, what="recoverable share")
                 if prompt_tokens else None

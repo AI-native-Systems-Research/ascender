@@ -109,7 +109,7 @@ before any command writes into the workspace.
 | `fit` | For each pool: onboard, explain `report.md`, adopt on the code. If it waits on a finished day (and `logins` is done), ask once: "Start from today's data so far, or wait for the first full day?" For today's data, follow `references/so-far.md`. | The yes for each pool, and that choice. |
 | `baselines` | Show each pool's first baselines file (none yet). Write them on the code. | The yes. |
 | `goals` | For each pool: ask the 6 questions. Offer the starter goals only if asked. Then draft, check, read back, confirm on the code. | Every answer, and the yes. |
-| `cost` | For each pool: run the cost draft. Explain it. Ask for each empty value. Show the file; write it on the code. | Each value (or leaving it empty), and the yes. |
+| `cost` | For each pool: run the cost draft. Explain it. Ask for each empty value, saying what headroom leaves out while it stays empty. Show the file; write it on the code. | Each value (or leaving it empty), and the yes. |
 
 Then the end (below).
 
@@ -445,14 +445,14 @@ is watched. For each pool:
    Offline. It drafts the pool's cost model in
    `rules/drafts/onboard-<pool>-<day>/cost-model.yaml`, says what the
    stored data gives, and what the owner needs to supply.
-2. Explain what it printed. The values are the owner's. An empty price
-   means tokens only, never a dollar figure built on a missing price; an
-   empty `fleet.gpus_per_pod`, no GPU-seconds in HL-002.
+2. Explain what it printed. The values are the owner's. The draft gives
+   headroom's own settings at their standard values.
 3. `ascender bootstrap cost --workspace <folder> --pool P` shows the file
-   and each value still empty (such as `cost.usd_per_gpu_hour`), changing
-   nothing. Ask for each, one at a time; never give or guess one. The draft
-   gives headroom's settings; a judgment constant, throughput or pinned
-   value left empty still stops a real headroom run (#19): say so.
+   and each value still empty, with what headroom leaves out while it is
+   (an empty price: tokens only), changing nothing. Ask for each, one at a
+   time; never give or guess one. Each may be left empty: headroom still
+   runs. Say what is lost, as the preview gives it. A pinned value's date
+   is its own `--set pinned_config.values.<name>.verified_on=<date>`.
 4. Show the file again with their values: one `--set NAME=VALUE` for each
    value they gave, such as
    `ascender bootstrap cost --workspace <folder> --pool P --set cost.usd_per_gpu_hour=2.5`.
@@ -461,7 +461,7 @@ is watched. For each pool:
    `ascender bootstrap cost --workspace <folder> --pool P --set <NAME=VALUE> --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 
 It never replaces a file that is there: that one is the owner's to edit
-by hand. Status notes how many values a cost model still leaves empty.
+by hand. Status notes the values a cost model still leaves empty.
 
 ## The end
 

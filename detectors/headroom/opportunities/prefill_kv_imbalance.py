@@ -23,9 +23,10 @@ from __future__ import annotations
 import math
 
 from detectors.headroom.context import RunContext
-from detectors.headroom.guards import NO_GPUS_PER_POD
+from detectors.headroom.guards import NO_GPUS_PER_POD, usable_gpus_per_pod
 from detectors.headroom.opportunities.base import (
     ArithmeticStep, Assumption, DarkEntry, GuardResult, Opportunity,
+    given_assumptions,
 )
 from detectors.headroom.promql import epp_query, render
 from detectors.headroom.units import (
@@ -242,8 +243,14 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
 
     sampled_cap = "modeled" if any(g.state == "sampled" for g in guards) else None
     lookback = ctx.lookback
-    gate_max = ctx.const("prefill_kv_imbalance.saturation_gate_max_util")
-    gpus_per_pod = ctx.const("fleet.gpus_per_pod")
+    # A gate level is a setting of this model. Left empty, the gate is
+    # unknown (below); given as something that is not a number from 0 to 1,
+    # the entry is skipped and says why, never a TypeError (issue #19).
+    gate_max = ctx.entry_setting(
+        "prefill_kv_imbalance.saturation_gate_max_util", empty_ok=True)
+    pool_sat_max = ctx.entry_setting(
+        "prefill_kv_imbalance.pool_saturation_gate_max", empty_ok=True)
+    gpus_per_pod = usable_gpus_per_pod(ctx.const("fleet.gpus_per_pod"))
     price = ctx.const("cost.usd_per_gpu_hour")
 
     # Step 1. Per-pod prefill KV usage.
@@ -292,7 +299,6 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     # Pool saturation (tool problem #11): a routing change recommended
     # during high load is exactly what must not be acted on. The level is
     # hand-picked (cost_model.yaml), the peer group's HIGH band.
-    pool_sat_max = ctx.const("prefill_kv_imbalance.pool_saturation_gate_max")
     pool_saturation = None
     if pool_sat_max is not None:
         pool_saturation = ctx.query(
@@ -500,7 +506,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             "average dispersion pair)."
         ),
         tier_map=tier_map,
-        assumptions=(
+        assumptions=given_assumptions(
             Assumption("kv_usage_proxies_prefill_work", "yes", "boolean",
                        "Weak. See caveat 1.", "speculative"),
             Assumption("busiest_pod_utilisation_is_sustainable", "yes",

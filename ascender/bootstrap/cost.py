@@ -15,18 +15,24 @@ price, and the rest).
 This command reads the newest of those drafts. Each `--set KEY=VALUE`
 fills in one value, with the owner's answer: KEY is the value's dotted
 path in the draft, such as `cost.usd_per_gpu_hour`. A value left empty
-stays empty: while the price is empty, the pool's headroom shows tokens
-only, never a dollar figure built on a missing price. For now a judgment
-constant, a throughput or a pinned value left empty still stops a real
-headroom run (issue #19), and the preview says so.
+stays empty, and the preview says, for each, what headroom leaves out
+while it is (detectors/headroom/config.py empty_value_effect). With no
+price or no prefill throughput, headroom shows tokens only, never a
+dollar figure built on a missing value. A pinned value not given, or
+given with no date, is never checked for staleness. Headroom runs either
+way (issue #19). A pinned value's date is its own `--set`, such as
+`--set pinned_config.values.engine_ttl.verified_on=2026-09-19`, and must
+be a date (YYYY-MM-DD).
 
-The one exception is headroom's own settings (the observation windows and
-`pinned_config.stale_after_days`, detectors/headroom/config.py
-TOOL_SETTINGS). They are the tool's, not facts only the owner knows, and
-headroom cannot run without them: the draft gives the standard values,
-and a file that would leave one missing, empty or not a whole number
-above 0 (an older draft, a hand edit) is not written, and its preview
-gives no short code.
+Headroom's own settings are the tool's, not facts only the owner knows,
+and the draft gives their standard values. The run-wide ones (the
+observation windows and `pinned_config.stale_after_days`, TOOL_SETTINGS):
+headroom cannot run without them, so a file that would leave one
+missing, empty or not a whole number above 0 (an older draft, a hand
+edit) is not written, and its preview gives no short code. The
+per-entry ones (ENTRY_SETTINGS) may be left empty: the entry that needs
+one is then skipped (an HL-002 gate: HL-002 is suppressed). A `--set` of
+either kind that headroom could not use is refused.
 
 The first form changes nothing: it shows the file that would be written,
 the values still empty, and a short code, the first 12 characters of a
@@ -88,10 +94,14 @@ def _is_note(key: str) -> bool:
 
 def empty_values(doc: Any, at: str = "") -> list[str]:
     """The dotted path of each value a cost model still leaves empty (null).
-    A `{value: null, OWNER: ...}` pair is one value, named by its key."""
+    A `{value: null, OWNER: ...}` pair is one value, named by its key; once
+    its value is given, a missing or empty `verified_on` beside it (the date
+    it was checked) is listed as `<key>.verified_on`."""
     if isinstance(doc, Mapping):
         if "OWNER" in doc and "value" in doc:
-            return [at] if doc.get("value") is None else []
+            if doc.get("value") is None:
+                return [at]
+            return [f"{at}.verified_on"] if doc.get("verified_on") is None else []
         out: list[str] = []
         for k, v in doc.items():
             if _is_note(str(k)):
@@ -137,13 +147,28 @@ def _set(doc: dict, item: str) -> str:
                             "listed in the preview")
         node = node[part]
     last = parts[-1]
-    if not isinstance(node, dict) or last not in node:
+    # A value's date goes beside it, also in a draft made before the date
+    # had its own place.
+    dating = (last == "verified_on" and isinstance(node, dict)
+              and "OWNER" in node and "value" in node)
+    if not isinstance(node, dict) or (last not in node and not dating):
         raise CostError(f"--set {key}: the draft has no {key}; the values still empty are "
                         "listed in the preview")
     val = _parse(key, raw)
+    if dating:
+        if hconfig.verified_date(val) is None:
+            raise CostError(f"--set {key}={raw}: give the date it was checked as YYYY-MM-DD, "
+                            "such as 2026-09-19")
+        node[last] = str(val)
+        return key
     if key in hconfig.TOOL_SETTINGS and hconfig.setting_problem(val):
         raise CostError(f"--set {key}={raw}: a headroom setting is a whole number above 0 "
                         f"(the standard is {hconfig.TOOL_SETTINGS[key]})")
+    if key in hconfig.ENTRY_SETTINGS:
+        why = hconfig.entry_setting_problem(key, val)
+        if why:
+            raise CostError(f"--set {key}={raw}: headroom cannot use {why} (the standard "
+                            f"is {hconfig.ENTRY_SETTINGS[key]['standard']:g})")
     here = node[last]
     if isinstance(here, dict):
         if "OWNER" in here and "value" in here:
@@ -254,12 +279,22 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: str, who:
 
 def _price_note(doc: Mapping[str, Any]) -> list[str]:
     price = (doc.get("cost") or {}).get("usd_per_gpu_hour")
+    rate = (doc.get("throughput") or {}).get("prefill_tokens_per_gpu_second")
     mode = (doc.get("output") or {}).get("default_mode")
     if price is not None and mode == "tokens_only":
         return ["The price is given, but output.default_mode is still tokens_only, so "
                 "headroom shows no dollar figure. To show them, also "
-                "--set output.default_mode=tokens_and_dollars."]
+                "--set output.default_mode=tokens_and_dollars"
+                + ("." if rate is not None else
+                   ", and give throughput.prefill_tokens_per_gpu_second: dollar figures "
+                   "need both.")]
     return []
+
+
+def empty_lines(keys: Sequence[str]) -> list[str]:
+    """One line per value left empty: its key, and what headroom leaves out
+    while it is."""
+    return [f"  {k}: {hconfig.empty_value_effect(k)}" for k in keys]
 
 
 def required_text(wrong: Mapping[str, str]) -> str:
@@ -304,7 +339,10 @@ def run(args: Any) -> int:
             p = res["plan"]
             print(f"written: {p['file']}, from {p['draft']} (event {res['event']})")
             if p["empty"]:
-                print(f"{len(p['empty'])} value(s) still empty: {', '.join(p['empty'])}")
+                print(f"{len(p['empty'])} value(s) still empty. Headroom runs, and leaves "
+                      "out only what needs them:")
+                for line in empty_lines(p["empty"]):
+                    print(line)
             return 0
         p = plan(ws, args.pool, sets)
         if p["state"] == "there":
@@ -319,11 +357,11 @@ def run(args: Any) -> int:
         if p["settings_wrong"]:
             print(f"must be given before it can be written: {required_text(p['settings_wrong'])}")
         if optional:
-            print(f"{len(optional)} value(s) still empty: {', '.join(optional)}. Each "
-                  "is yours to give (--set KEY=VALUE), or to leave empty. While the price is "
-                  "empty, headroom shows tokens only. For now a judgment constant, a "
-                  "throughput or a pinned value left empty still stops a real headroom run "
-                  "(issue #19).")
+            print(f"{len(optional)} value(s) still empty. Each is yours to give "
+                  "(--set KEY=VALUE), or to leave empty: headroom runs either way, and "
+                  "leaves out only what needs it:")
+            for line in empty_lines(optional):
+                print(line)
         elif not p["settings_wrong"]:
             print("every value is filled in")
         for line in _price_note(p["doc"]):

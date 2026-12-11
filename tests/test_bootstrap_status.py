@@ -1003,6 +1003,12 @@ def test_a_cost_model_is_drafted_then_written_with_the_owners_values(setup):
     assert _next(doc) == ("cost", "waiting on you") and row["state"] != "done"
     assert "windows.lookback_hours is empty" in doc["next"]["why"]
     assert any("oak.yaml still leaves 1 value(s) empty" in n for n in row["notes"]), row["notes"]
+    # Issue #19: an empty value never stops headroom; the note says which
+    # empty values headroom reads, and never that a run stops.
+    note = next(n for n in row["notes"] if "oak.yaml still leaves" in n)
+    assert "headroom runs and leaves out only what needs them" in note
+    assert "The ones headroom reads: cost.usd_per_gpu_hour" in note
+    assert "stops" not in note and "#19" not in note
     # Not only an empty one: what headroom refuses, status calls a problem
     # too, a missing one included (headroom raises MissingConstant on it).
     for text, word in ((SETTINGS_YAML.replace("lookback_hours: 24", "lookback_hours: 24h"),

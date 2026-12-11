@@ -23,10 +23,11 @@ from __future__ import annotations
 from detectors.headroom.context import RunContext
 from detectors.headroom.opportunities.base import (
     NOT_RECORDED, ArithmeticStep, Assumption, DarkEntry, GuardResult, Opportunity,
+    given_assumptions,
 )
 from detectors.headroom.promql import epp_query, render
 from detectors.headroom.units import (
-    gpu_seconds_to_gpu_hours, gpu_seconds_to_usd_per_day, safe_divide,
+    gpu_seconds_to_gpu_hours, gpu_seconds_to_usd_per_day, prefill_rate, safe_divide,
     tokens_to_gpu_seconds, worst_tier,
 )
 
@@ -160,10 +161,14 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         )
 
     lookback = ctx.lookback
-    reprefills_per_expiry = ctx.const("nixl_expiry.reprefills_per_expiry")
-    rate = ctx.const("throughput.prefill_tokens_per_gpu_second")
+    # A setting of this model: skipped, saying why, when the cost model
+    # leaves it empty. The throughput and the pinned TTL are the owner's:
+    # without the throughput the entry shows no GPU-second or dollar
+    # figure; without the TTL its words say it is not known.
+    reprefills_per_expiry = ctx.entry_setting("nixl_expiry.reprefills_per_expiry")
+    rate, no_rate = prefill_rate(ctx.const)
     price = ctx.const("cost.usd_per_gpu_hour")
-    engine_ttl = ctx.const("pinned_config.values.engine_ttl.value")
+    engine_ttl = ctx.const_or("pinned_config.values.engine_ttl.value", None)
 
     # Step 1. Expired requests.
     expired = ctx.query("Q1_expired", _sum(EXPIRED, lookback)).require_value()
@@ -189,8 +194,10 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     duplicate_tokens = reprefills * avg_tokens
 
     # Step 6/7.
-    gpu_seconds = tokens_to_gpu_seconds(duplicate_tokens, "prefill", ctx.const)
-    gpu_hours = gpu_seconds_to_gpu_hours(gpu_seconds)
+    gpu_seconds = (tokens_to_gpu_seconds(duplicate_tokens, "prefill", ctx.const)
+                   if rate is not None else None)
+    gpu_hours = (gpu_seconds_to_gpu_hours(gpu_seconds)
+                 if gpu_seconds is not None else None)
 
     arithmetic = [
         ArithmeticStep(
@@ -203,12 +210,13 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             f"{reprefills:.0f} * {avg_tokens:.0f}",
             duplicate_tokens, "tokens/day",
         ),
-        ArithmeticStep(
+    ]
+    if gpu_seconds is not None:
+        arithmetic.append(ArithmeticStep(
             "gpu_seconds = duplicate_tokens / prefill_tokens_per_gpu_second",
             f"{duplicate_tokens:.0f} / {rate}",
             gpu_seconds, "gpu_seconds/day",
-        ),
-    ]
+        ))
 
     # The expiry COUNT is measured. Everything downstream of the causal
     # assumption is speculative, and worst_tier is what carries that forward
@@ -220,13 +228,13 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     tier_map = {
         "requests/day": "measured",
         "tokens/day": worst_tier("measured", causal_tier),
-        "gpu_seconds/day": worst_tier("measured", causal_tier, throughput_tier),
     }
-    secondary: dict[str, float] = {
-        "tokens/day": duplicate_tokens,
-        "gpu_seconds/day": gpu_seconds,
-    }
-    if ctx.wants_dollars:
+    secondary: dict[str, float] = {"tokens/day": duplicate_tokens}
+    if gpu_seconds is not None:
+        tier_map["gpu_seconds/day"] = worst_tier("measured", causal_tier,
+                                                 throughput_tier)
+        secondary["gpu_seconds/day"] = gpu_seconds
+    if ctx.wants_dollars and gpu_seconds is not None:
         usd = gpu_seconds_to_usd_per_day(gpu_seconds, ctx.const)
         secondary["usd/day"] = usd
         tier_map["usd/day"] = worst_tier(
@@ -261,11 +269,17 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         "If the expiries sit on prefill only, on a subset of pods, that "
         "pattern suggests a per-pod condition (node, NIC, peer topology), not "
         "a global config problem.",
-        f"engine_ttl is {engine_ttl}, a PINNED constant and not a live read: "
-        f"this tool does not read the connector's config. If someone changed "
-        f"the TTL, this entry's central puzzle evaporates and the ledger "
-        f"would not know.",
+        (f"engine_ttl is {engine_ttl}, a PINNED constant and not a live read: "
+         f"this tool does not read the connector's config. If someone changed "
+         f"the TTL, this entry's central puzzle evaporates and the ledger "
+         f"would not know." if engine_ttl is not None else
+         "engine_ttl is not given in the pool's cost model "
+         "(pinned_config.values.engine_ttl), and this tool does not read the "
+         "connector's config: whether expiry should happen at all is not known "
+         "for this pool."),
     ]
+    if no_rate:
+        caveats.append(no_rate)
     if expired_7d_per_day is not None and expired_7d_per_day > expired:
         caveats.append(
             f"Today's {expired:.0f} is BELOW the 7d average of "
@@ -310,7 +324,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             "We are guessing what they cost."
         ),
         tier_map=tier_map,
-        assumptions=(
+        assumptions=given_assumptions(
             Assumption("reprefills_per_expiry", reprefills_per_expiry,
                        "re-prefills/expiry",
                        "UNVERIFIED. Could be a partial re-prefill, a failed "

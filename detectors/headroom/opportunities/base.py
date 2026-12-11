@@ -68,6 +68,13 @@ class Assumption:
         }
 
 
+def given_assumptions(*assumptions: "Assumption") -> tuple["Assumption", ...]:
+    """The assumptions with a value. One whose value the cost model leaves
+    empty (the owner's price or throughput, not given yet) was not used,
+    so it is not listed as if it were (issue #19)."""
+    return tuple(a for a in assumptions if a.value is not None)
+
+
 @dataclass(frozen=True)
 class ArithmeticStep:
     """One line of shown work.

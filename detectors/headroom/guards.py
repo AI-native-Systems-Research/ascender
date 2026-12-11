@@ -20,7 +20,8 @@ wrong zero.
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+import math
+from typing import Any, Callable, Optional
 
 from detectors.headroom.opportunities.base import GuardResult
 
@@ -256,8 +257,18 @@ def gpus_per_pod_queries(dcgm_scope: str) -> tuple[str, str]:
 #: What an empty fleet.gpus_per_pod leaves out (a CPU-only pool has no DCGM
 #: to measure it from, and its owner may leave it empty).
 NO_GPUS_PER_POD = (
-    "The cost model leaves fleet.gpus_per_pod empty, so no GPU-second or dollar "
-    "figure that needs it is shown.")
+    "The cost model leaves fleet.gpus_per_pod empty (or gives one that is not a "
+    "number above 0), so no GPU-second or dollar figure that needs it is shown.")
+
+
+def usable_gpus_per_pod(value: Any) -> Optional[float]:
+    """fleet.gpus_per_pod when headroom can use it, a number above 0; else
+    None, read as not given: never a TypeError and never a $0 built on a 0
+    (issue #19)."""
+    if (value is None or isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+        return None
+    return value
 
 
 def configured_gpus_text(configured: Optional[float]) -> str:

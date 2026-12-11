@@ -81,7 +81,14 @@ def test_the_preview_shows_the_file_and_writes_nothing(ws, capsys):
     p = cost.plan(ws, "maple", ["cost.usd_per_gpu_hour=2.5"])
     assert f"short code: {p['code']}" in out
     assert "--- cost-models/maple.yaml" in out
-    assert "2 value(s) still empty: fleet.gpus_per_pod" in out
+    # Each value still empty, with what headroom leaves out while it is
+    # (issue #19): headroom runs either way.
+    assert "2 value(s) still empty. Each is yours to give" in out
+    assert "headroom runs either way" in out
+    assert ("  fleet.gpus_per_pod: no GPU-second or dollar figure for HL-002" in out)
+    assert ("  pinned_config.values.engine_ttl: it is listed as not given and never "
+            "checked for staleness; HL-004 says the TTL is not known") in out
+    assert "issue #19" not in out and "stops a real headroom run" not in out
     assert "must be given" not in out
     assert "filled in from your answers: cost.usd_per_gpu_hour" in out
     assert "--set output.default_mode=tokens_and_dollars" in out    # price given, mode not
@@ -93,12 +100,14 @@ def test_the_preview_shows_the_file_and_writes_nothing(ws, capsys):
 
 def test_the_yes_writes_the_draft_with_the_owners_values(ws):
     sets = ["cost.usd_per_gpu_hour=2.5", "pinned_config.values.engine_ttl=30m",
+            "pinned_config.values.engine_ttl.verified_on=2026-09-19",
             "fleet.gpus_per_pod=8"]
     res = _yes(ws, "maple", sets)
     assert res["state"] == "written"
     doc = yaml.safe_load(facts.cost_model_path(ws, "maple").read_text())
     assert doc["cost"]["usd_per_gpu_hour"] == 2.5
     assert doc["pinned_config"]["values"]["engine_ttl"]["value"] == "30m"
+    assert doc["pinned_config"]["values"]["engine_ttl"]["verified_on"] == "2026-09-19"
     assert doc["fleet"]["gpus_per_pod"] == 8 and doc["fleet"]["servers"] == 4
     assert cost.empty_values(doc) == []
     ev = [json.loads(line) for line in ledger.workspace_events(ws).read_text().splitlines()]
@@ -142,7 +151,9 @@ def test_headroom_settings_left_empty_are_not_written(ws, capsys):
     assert "must be given before it can be written" in out
     assert "--set windows.lookback_hours=24 --set pinned_config.stale_after_days=90" in out
     # The optional values are counted apart from the required ones.
-    assert "3 value(s) still empty: fleet.gpus_per_pod" in out
+    assert "3 value(s) still empty. Each is yours to give" in out
+    assert "  fleet.gpus_per_pod: no GPU-second" in out
+    assert "  windows.lookback_hours:" not in out
     # No short code: a yes for a file `write` refuses is no use.
     assert "\nshort code:" not in out and "--write --digest" not in out
     assert "no short code: this file cannot be written" in out
@@ -278,3 +289,52 @@ def test_the_command_needs_every_part_of_the_yes(ws, capsys):
     assert cli.main([*base, "--who", WHO]) == 2
     assert "go with --write" in capsys.readouterr().out
     assert not (ws / "cost-models").exists()
+
+
+# --------------------------------------------------------------------------- #
+# Issue #19: what each empty value costs, and the --set checks it needs.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("item, says", [
+    ("nixl_expiry.reprefills_per_expiry=0", "not a number above 0"),
+    ("nixl_expiry.reprefills_per_expiry=many", "not a number"),
+    ("request_waste.wasted_prefill_fraction=1.5", "not a number from 0 to 1"),
+])
+def test_a_per_entry_setting_headroom_cannot_use_is_refused(item, says):
+    doc = {"nixl_expiry": {"reprefills_per_expiry": 1.0},
+           "request_waste": {"wasted_prefill_fraction": 0.5}}
+    with pytest.raises(cost.CostError, match=says):
+        cost._set(doc, item)
+    assert cost._set(doc, "nixl_expiry.reprefills_per_expiry=2") == \
+        "nixl_expiry.reprefills_per_expiry"
+    assert doc["nixl_expiry"]["reprefills_per_expiry"] == 2
+
+
+@pytest.mark.parametrize("pair", [
+    {"value": None, "verified_on": None, "OWNER": "give it"},    # the draft now
+    {"value": None, "OWNER": "give it"},                          # an older draft
+])
+def test_a_pinned_value_and_its_date(pair):
+    doc = {"pinned_config": {"values": {"engine_ttl": dict(pair)}}}
+    assert cost.empty_values(doc) == ["pinned_config.values.engine_ttl"]
+    cost._set(doc, "pinned_config.values.engine_ttl=-1")
+    # Given, its date is the one value still empty.
+    assert cost.empty_values(doc) == ["pinned_config.values.engine_ttl.verified_on"]
+    for bad in ("Dec 1", "2026-1-5", "TODO"):
+        with pytest.raises(cost.CostError, match="YYYY-MM-DD"):
+            cost._set(doc, f"pinned_config.values.engine_ttl.verified_on={bad}")
+    cost._set(doc, "pinned_config.values.engine_ttl.verified_on=2026-09-19")
+    assert doc["pinned_config"]["values"]["engine_ttl"]["verified_on"] == "2026-09-19"
+    assert cost.empty_values(doc) == []
+
+
+def test_the_dollar_note_asks_for_the_throughput_too():
+    doc = {"cost": {"usd_per_gpu_hour": 2.5},
+           "throughput": {"prefill_tokens_per_gpu_second": None},
+           "output": {"default_mode": "tokens_only"}}
+    [note] = cost._price_note(doc)
+    assert "throughput.prefill_tokens_per_gpu_second" in note and "need both" in note
+    doc["throughput"]["prefill_tokens_per_gpu_second"] = 1000
+    [note] = cost._price_note(doc)
+    assert "throughput" not in note

@@ -261,6 +261,34 @@ gives the standard values. An empty `fleet.gpus_per_pod` (a CPU-only
 pool, or no DCGM) is allowed: HL-002 then stays in effective pods and
 shows no GPU-second or dollar figure.
 
+Every other value a cost model may leave empty, and a run never stops on
+one (issue #19). What is left out (`empty_value_effect` in config.py):
+
+- `cost.usd_per_gpu_hour` empty (or not a number of 0 or more), or
+  `throughput.prefill_tokens_per_gpu_second` empty (or not a number above
+  0): dollar figures need both, so a `tokens_and_dollars` run runs as
+  `tokens_only` and warns (`price_not_given` or `throughput_not_given`).
+  No dollar total or ranking reads a missing figure as $0. In tokens_only,
+  an entry with no throughput keeps its token and request figures and
+  says why in a caveat.
+- `output.default_mode` empty: `tokens_only`.
+- `fleet.gpus_per_pod` not a number above 0: as if empty (above).
+- In a `tokens_and_dollars` run, an open entry with no dollar figure
+  (HL-002 with no GPUs per pod) is named in a `dollars_missing` warning: it
+  ranks last and is not in the dollar total. A run with no dollar figure at
+  all has no total (`null`), never $0.
+- A per-entry model setting (`ENTRY_SETTINGS` in config.py: the HL-001
+  haircut, HL-003's wasted-prefill fraction, HL-004's re-prefills per
+  expiry) empty or out of range: that entry is skipped, listed under
+  `skipped` with kind `value_not_given` and its reason. An empty HL-002
+  gate level leaves its gate unknown, so HL-002 is suppressed. The cost
+  draft gives each standard value.
+- A pinned value not given, or given with no usable `verified_on` date
+  (YYYY-MM-DD): listed in
+  `pinned_constants` with `given` or `dated` false, warned about
+  (`pinned_constant_not_given`), never stale and never recorded in
+  `pinned_constant_check`. HL-004 says when `engine_ttl` is not known.
+
 ## Who should read AGENT.md
 
 Anyone driving the CLI, human or automated. It covers what to run, how to

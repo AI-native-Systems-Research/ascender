@@ -14,6 +14,7 @@ be tier `measured`.
 
 from __future__ import annotations
 
+import math
 from typing import Callable
 
 from detectors.headroom.errors import ValidationError
@@ -49,6 +50,24 @@ def tokens_to_gpu_seconds(tokens: float, phase: str, const: Callable) -> float:
     else:
         raise ValueError(f"phase must be prefill|decode, got {phase!r}")
     return safe_divide(tokens, rate, what=f"{phase} throughput")
+
+
+def prefill_rate(const: Callable) -> tuple[float | None, str | None]:
+    """(the prefill throughput, None) when the cost model gives a usable
+    one, a number above 0; else (None, the caveat). The throughput is the
+    owner's to give (a literature figure or a benchmark), and the cost draft
+    leaves it empty: an entry then shows no GPU-second or dollar figure,
+    keeps its token and request figures, and says why. Never a crash and
+    never a figure built on a missing rate (issue #19)."""
+    rate = const("throughput.prefill_tokens_per_gpu_second")
+    if (rate is not None and not isinstance(rate, bool)
+            and isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0):
+        return rate, None
+    what = ("leaves throughput.prefill_tokens_per_gpu_second empty" if rate is None
+            else f"gives throughput.prefill_tokens_per_gpu_second as {rate!r}, not a "
+                 f"number above 0")
+    return None, (f"The cost model {what}, so this entry shows no GPU-second or "
+                  f"dollar figure: those need prefill tokens per GPU-second.")
 
 
 def gpu_seconds_to_usd_per_day(gpu_seconds: float, const: Callable) -> float:
