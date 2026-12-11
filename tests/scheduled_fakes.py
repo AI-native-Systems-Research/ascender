@@ -28,6 +28,8 @@ the runtime recorded. Nothing here lists or stops a process.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shlex
 from pathlib import Path
@@ -75,6 +77,25 @@ def fill(command: str, values: Mapping[str, str], extra: Sequence[str] = ()) -> 
     left = [t for t in out if t in ("L", "R", "P", "K", "Q", "W", "yes|no")]
     assert not left, f"the command still holds placeholders {left}: {command}"
     return out + list(extra)
+
+
+#: A made-up study's leads when it can't tell (ascender.cases.stages.check_leads).
+LEADS = {
+    "checked": [{"look": "each decode pod's memory use in the saved days",
+                 "found": "even across pods; no pod stands out"}],
+    "leads": [
+        {"look": "the decode pods' config", "shows": "the KV cache size they run",
+         "uses": "a read-only capture of the decode deployment", "cost": "read-only-capture",
+         "likely": "high", "saw": "the answer turns on the KV cache size"},
+        {"look": "the server start-up log", "shows": "the KV cache size the server chose",
+         "uses": "the saved log tails", "cost": "saved-data", "likely": "medium",
+         "saw": "the saved log tails start after the server came up",
+         "not_yet": "the saved tails hold no start-up lines; the next snapshot may"},
+        {"look": "a simulator run at two KV sizes", "shows": "whether the size changes the answer",
+         "uses": "the simulator", "cost": "simulator-run", "likely": "low",
+         "saw": "the gain depends on how much fits in memory"},
+    ],
+}
 
 
 def run_case_command(ws: Path, argv: Sequence[str]):
@@ -142,6 +163,12 @@ class Session:
                                          out=lambda s: None)
             elif words[1:3] == ["case", "sync"]:
                 stages.sync(self.w.ws, words[3], appr=self.appr, by=BY)
+            elif words[1:3] in (["rules", "baselines-refresh"], ["rules", "early-refit"]):
+                # The early-baselines steps (merged after this driver was
+                # written): run them as the tick would, with the real command.
+                from ascender import cli
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cli.main(words[1:] + ["--workspace", str(self.w.ws)])
             else:
                 raise AssertionError(f"a first step the driver does not know: {f}")
 
@@ -208,11 +235,14 @@ class Session:
                 # The skill: "can't tell" is never given unattended; ask
                 # whether to try again (2026-12-02: not a blind spot).
                 n = len(self.asked) + 1
+                leads = w.study(cid) / f"leads-{n}.json"
+                leads.write_text(json.dumps(LEADS), encoding="utf-8")
                 a = run_case_command(ws, [
                     "ascender", "case", "ask-try-again", cid, "--key",
                     f"cant-tell:kv-size-{n}", "--question", "What KV cache size do the "
                     "decode pods run? If nobody knows, Ascender can try again by capturing "
-                    "the decode pods' config.", "--why", "the answer turns on it"])
+                    "the decode pods' config.", "--why", "the answer turns on it",
+                    "--leads", str(leads)])
                 run_cli._ask_try_again(ws, a)
                 bs = store.LocalWorkQueue(ws).get(cid)["blind_spots"][-1]
                 self.asked.append(bs["item_id"])

@@ -460,6 +460,17 @@ def plain_item(p: Optional[Mapping[str, Any]], *, finding: Optional[str] = None)
         if finding:
             said = f'<a href="{e(case_link(finding))}">{said}</a>'
         rows.append(f'<p><b>What it affects:</b> {said}</p>')
+    leads = p.get("leads") or {}
+    if leads.get("checked"):
+        rows.append('<p><b>What Ascender already checked:</b></p><ul>'
+                    + "".join(f"<li>{e(x)}</li>" for x in leads["checked"]) + "</ul>")
+    if leads.get("leads"):
+        rows.append('<p><b>Where Ascender would look next</b> (it would start with the '
+                    'first; your note can add one or pick another):</p><ul class="leads">'
+                    + "".join(f"<li>{e(x)}</li>" for x in leads["leads"]) + "</ul>")
+    if leads.get("few_why"):
+        lead_in = "Only these leads" if leads.get("leads") else "No leads"
+        rows.append(f'<p class="muted small">{lead_in}, because: {e(leads["few_why"])}</p>')
     return f'<div class="plain">{"".join(rows)}</div>'
 
 

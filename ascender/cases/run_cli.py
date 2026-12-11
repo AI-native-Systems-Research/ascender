@@ -24,11 +24,13 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case verdict ID --level L --reason R [--condition K=V] [--evidence F]
                      [--workaround yes|no] [--missing M] [--why FIELD=REASON]
                      (unattended, `--level cant-tell` is refused: it always asks the owner)
-    ascender case ask-value ID --key K --question Q --why W
+    ascender case ask-value ID --key K --question Q --why W [--leads FILE]
     ascender case supply ID --key K (--value V | --unknown) --who W
-    ascender case ask-try-again ID --key K --question Q --why W   at the verdict, when the
-                     answer can't tell: ask whether the owner knows what is missing, whether
-                     to try again, or to end it (a blind spot asks only for a fact)
+    ascender case ask-try-again ID --key K --question Q --why W --leads FILE   at the
+                     verdict, when the answer can't tell: ask whether the owner knows what is
+                     missing, whether to try again, or to end it (a blind spot asks only for
+                     a fact). FILE (JSON, in the study) is what Ascender already checked and
+                     3 to 5 places it would look next, first one first
     ascender case try-again ID --key K --choice supply|try-again|end [--value V] [--note N]
                      --who W     the owner's answer to it, in chat
     ascender case hand-score ID --who W            after the owner filled hand-score.md
@@ -268,7 +270,8 @@ def _verdict(ws, a):
 def _ask_value(ws, a):
     q = store.LocalWorkQueue(ws)
     case = q.get(a.case_id)
-    path, evs = stages.ask_value(ws, case, key=a.key, question=a.question, why=a.why, by=a.by)
+    path, evs = stages.ask_value(ws, case, key=a.key, question=a.question, why=a.why, by=a.by,
+                                 leads=stages.read_leads(a.leads, min_leads=1))
     q.save(case)
     q.add_events(a.case_id, evs)
     print(f"inbox: {path}")
@@ -277,8 +280,13 @@ def _ask_value(ws, a):
 def _ask_try_again(ws, a):
     q = store.LocalWorkQueue(ws)
     case = q.get(a.case_id)
+    leads = stages.read_leads(a.leads)
+    if leads is None:
+        raise stages.StageError(
+            "give --leads FILE: what Ascender already checked and 3 to 5 places it would look "
+            "next, first one first (the tick skill's \"Can't tell is always asked\" says how)")
     path, evs = stages.ask_try_again(ws, case, key=a.key, question=a.question, why=a.why,
-                                     by=a.by)
+                                     by=a.by, leads=leads)
     q.save(case)
     q.add_events(a.case_id, evs)
     print(f"inbox: {path}")
@@ -621,6 +629,8 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     p.add_argument("--key", required=True)
     p.add_argument("--question", required=True)
     p.add_argument("--why", required=True)
+    p.add_argument("--leads", default=None,
+                   help="optional JSON file: where Ascender would look if nobody knows")
     p = cmd("supply", _supply, "the owner supplies a value, in chat", by=False)
     p.add_argument("--key", required=True)
     p.add_argument("--value", default=None)
@@ -632,6 +642,9 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     p.add_argument("--key", required=True)
     p.add_argument("--question", required=True)
     p.add_argument("--why", required=True)
+    p.add_argument("--leads", default=None,
+                   help="JSON file in the study: {checked: [{look, found}], leads: [{look, "
+                        "shows, uses, cost, likely, saw, not_yet?}], few_why?}; needed")
     p = cmd("try-again", _try_again, "the owner's answer to a try-again question, in chat",
             by=False)
     p.add_argument("--key", required=True)

@@ -239,7 +239,8 @@ read-only and merge their own key into `collection.json`. After each result,
 add a `## Step log` entry to `plan.md` (interpretation, remaining
 uncertainty, next step or stopping reason, expected information gain,
 limits). Then stop, ask the owner, or propose one next step as a new request
-with its own card and go. Nothing chains automatically, and stopping needs
+with its own card and go. When the cause is still open, don't stop at one
+idea: run the free checks first, then write leads (`references/leads.md`). Nothing chains automatically, and stopping needs
 no launch. Start the answer from the drafted claims, keeping only each claim's five contract keys
 (`id, metric, value, condition, evidence`) and dropping draft-only fields such
 as `verified` and `candidate_id`. Detail: `references/answer-contract.md`.

@@ -502,6 +502,28 @@ def _item_title(it: Mapping[str, Any], words: Optional[str] = None) -> str:
                 str(it["item_id"]))
 
 
+def item_leads(ws: Path, it: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The leads a question brought (ascender.cases.stages.check_leads), as
+    plain lines for the page: {"checked": [line], "leads": [line], "few_why"},
+    or None when it brought none, or its finding can't be read."""
+    cid = it.get("case_id")
+    if not cid or not _SAFE_NAME.match(str(cid)) or cid in (".", ".."):
+        return None
+    try:
+        case = store.LocalWorkQueue(ws).get(str(cid))
+    except (OSError, ValueError, KeyError):
+        return None
+    b = next((x for x in case.get("blind_spots") or [] if isinstance(x, Mapping)
+              and x.get("item_id") == it.get("item_id") and x.get("leads")), None)
+    if b is None:
+        return None
+    from ascender.cases import stages   # here: stages reads this module at run time
+    doc = b["leads"]
+    return {"checked": [f"{c['look']}: {c['found']}" for c in doc.get("checked") or []],
+            "leads": [stages.lead_line(n, x) for n, x in enumerate(doc.get("leads") or [], 1)],
+            "few_why": doc.get("few_why")}
+
+
 def item_plain_for(ws: Path, it: Mapping[str, Any], words: Optional[str] = None
                    ) -> dict[str, Any]:
     """One item in plain words (ascender.plain.item_plain), with the notes'
@@ -530,6 +552,7 @@ def item_plain_for(ws: Path, it: Mapping[str, Any], words: Optional[str] = None
     said = plain.item_note(notes, iid)
     if said:
         out["ask"] = said
+    out["leads"] = item_leads(ws, it)
     kind = str(it.get("kind") or "")
     what = GO_WHAT.get(kind, "give your go") if kind in GO_KINDS \
         else INPUT_WHAT.get(kind, "answer a question")
@@ -1189,6 +1212,13 @@ def _place(f: dict[str, Any], case: Mapping[str, Any], ref: dict[str, Any]) -> N
     if step is None:
         step = _now_step(f["steps"])
     ref["step"] = step
+    # Where Ascender would look next, when the question brought leads
+    # (ascender.cases.stages.check_leads): the map names how many and the
+    # first one; the page shows them all.
+    b = next((x for x in case.get("blind_spots") or [] if isinstance(x, Mapping)
+              and x.get("item_id") == ref["item_id"] and x.get("leads")), None)
+    if b is not None:
+        ref["leads"] = b["leads"]
     next(s for s in f["steps"] if s["step"] == step)["waits"].append(ref)
 
 
@@ -1929,7 +1959,19 @@ def _wait_line(w: Mapping[str, Any], where: str = "", affects: str = "") -> str:
         ask = GO_ASK.get(w["kind"], "give your go?")
         code = f", code {w['short_code']}" if w.get("short_code") else ""
         return f"YOUR GO: {ask}{where}{affects} Item {w['item_id']}{code}: {how}"
-    return f"YOUR INPUT: {w['what']}{where}.{affects} Item {w['item_id']}: {how}"
+    return f"YOUR INPUT: {w['what']}{where}.{affects}{leads_words(w.get('leads'))} " \
+           f"Item {w['item_id']}: {how}"
+
+
+def leads_words(doc: Optional[Mapping[str, Any]]) -> str:
+    """A question's leads in a few words, for the map: how many, and the
+    one Ascender would do first. Empty with none."""
+    leads = (doc or {}).get("leads") or []
+    if not leads:
+        return " Ascender brings no leads." if doc else ""
+    n = len(leads)
+    return (f" Ascender brings {n} lead{'s' if n != 1 else ''}; it would start with: "
+            f"{leads[0]['look']}.")
 
 
 def _cost_number(v: Any) -> bool:

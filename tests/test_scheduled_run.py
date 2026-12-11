@@ -518,7 +518,10 @@ def test_try_again_sets_the_round_aside_and_plans_again(world, monkeypatch):
         ("open", "open", None, None)
     (r,) = c["rounds"]
     assert r["answer"] and "capture the decode pods' config" in r["why"]
-    assert c["questions"][-1]["text"] == "Try again: capture the decode pods' config"
+    assert c["questions"][-1]["text"].startswith(
+        "Try again. The owner's note (do this first, or as it says): capture the decode "
+        "pods' config")
+    assert "Ascender's leads from the last round" in c["questions"][-1]["text"]
     assert c["blind_spots"][-1]["answered"]["choice"] == "try-again"
     kinds = [e["kind"] for e in _events(w, w.case_id)]
     assert kinds[-3:] == ["try-again-choice", "set-aside", "stage"]

@@ -95,7 +95,7 @@ MAP_STEP = {"pickup": None, "baselines": None, "refit": None, "apply": None, "st
 #: and whether to try again"). It writes a try-again item (owner, 2026-12-02:
 #: a blind spot asks only for a fact), so the finding then stops as
 #: "question" and the map counts it as waiting on you.
-ASK_CMD = "`ascender case ask-try-again {id} --key K --question Q --why W`"
+ASK_CMD = "`ascender case ask-try-again {id} --key K --question Q --why W --leads FILE`"
 #: What the agent does first, for each step (None: the command alone).
 AGENT_WORK = {
     "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2), ending with "
@@ -127,8 +127,8 @@ AGENT_WORK = {
     "verdict": "Choose the verdict's level and reason from the final answer, with every "
                "condition the finding holds under, and whether a workaround exists. Give "
                "each ledger field the verdict asks for, or why it has none (--why "
-               "FIELD=REASON). If the answer can't tell, give no verdict: ask the owner "
-               "with " + ASK_CMD + ".",
+               "FIELD=REASON). If the answer can't tell: no verdict; run the free checks, "
+               "then ask with " + ASK_CMD + ".",
 }
 #: The command that records each step ({id}: the finding).
 COMMANDS = {

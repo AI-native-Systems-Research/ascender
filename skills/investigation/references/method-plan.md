@@ -120,6 +120,14 @@ The plan ends with a `## Step log`. After each method's result, add an entry:
 - **Next step or stopping reason.** Stop when the answer is good enough or
   nothing affordable would change it; stopping needs no launch. Ask the owner
   when the question itself is unclear. Otherwise propose **one** next step.
+- **Leads**, when what is still open is the cause (the study saw what
+  happened, not why). Not having a cheap next step is not "nothing
+  affordable would change it". First run every free, read-only check that
+  bears on it (saved data, the code checked out) and log each one. Then
+  list 3 to 5 leads, the best first, each tied to something the study saw
+  (`leads.md`). For an Ascender finding, they go to `leads.json` and the
+  question to the owner. Proposing one next step for a launch still means
+  one request and one go.
 - **Expected information gain** of that step: what it could change in the
   answer.
 - **Limits** that apply (iterations, advisory cost and time).

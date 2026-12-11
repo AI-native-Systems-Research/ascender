@@ -199,7 +199,7 @@ whether the rule is on, what it covers, and the cost limit):
 
    Then a blank line and the details: what it costs (or is worth), how sure
    we are, and what is still unknown. For a "can't tell", say what would
-   answer it. No rule, decision or flag IDs, no commit hashes, round
+   answer it, and where Ascender would look first. No rule, decision or flag IDs, no commit hashes, round
    numbers, and explain any technical word (the file's word list helps).
    Never write a state, a step or a "waits on you" in the notes: the map
    says that, from the records. The notes are written again each time the
@@ -296,9 +296,10 @@ A helper hands back, in its reply, one of:
   --condition K=V`), plus `--why FIELD=REASON` for each ledger field that
   has no value; for a stale step, `--choice C --because B --evidence F`;
 - when the answer can't tell, the question it would ask: `ascender case
-  ask-try-again ID --key K --question Q --why W` (see "Can't tell" is
-  always asked, below), or `ascender case ask-value ID --key K --question
-  Q --why W` for a fact only;
+  ask-try-again ID --key K --question Q --why W --leads FILE`, with FILE
+  written in the study (see "Can't tell" is always asked, below), or
+  `ascender case ask-value ID --key K --question Q --why W` for a fact
+  only;
 - when the finding's plan, or the owner's note, says to wait for a day's
   data (say, "start only once the snapshots for Dec 3 and Dec 4 are
   saved") and that day is not saved yet: `ascender case wait-for ID --day
@@ -329,11 +330,34 @@ what was done.
 The owner decides whether to try again. Unattended, a verdict of
 "can't tell" (`--level cant-tell`) is refused by the code, and the code
 then asks the owner itself, once, with a general question built from the
-verdict's reason and `--missing` list. Your own question is clearer, so
-when the answer can't tell, don't give that verdict. Ask the owner
-instead:
+verdict's reason and `--missing` list, and no leads. Your own question is
+clearer, so when the answer can't tell, don't give that verdict. Look
+first, bring leads, then ask.
 
-    ascender case ask-try-again ID --key K --question Q --why W
+**1. Look first.** Before you ask anyone, run every free, read-only
+check that bears on what is still open: saved snapshot data and the code
+already checked out. Nothing new is read from the cluster for this. Use
+the investigation skill's `references/leads.md` for where to look. Write
+each check and what it found in the study's step log. A check that
+answers the question ends the "can't tell": give the verdict instead.
+
+**2. Bring leads.** Write `leads.json` in the study (its fields are in
+the investigation skill's `references/leads.md`, section 3): what you
+checked in step 1, and 3 to 5 next places to look, the one you would do
+first at the top. Each says
+where to look, what it would show, the data or code it reads, what it
+costs, how likely it seems, and what the study saw that points there. A
+free lead (saved data or code) still on the list says why it could not
+run yet; the command refuses it otherwise. Fewer than 3 needs a reason.
+
+**3. Ask, and show the leads.** Then ask the owner:
+
+    ascender case ask-try-again ID --key K --question Q --why W --leads FILE
+
+The item, the page and the map show the leads, so the owner can add one,
+pick another first or steer, instead of starting from nothing. On
+`try-again`, the new round's question starts from the owner's note and
+these leads, and lists what was already checked so it is not done again.
 
 The item always offers the same three choices: `supply` (the owner knows
 what is missing and gives it; the finding comes back at the verdict with
@@ -343,11 +367,14 @@ back to Open to be studied again; the owner's note may say how), and
 
 - `K`: a short name for what is missing (say `cant-tell:p95-under-load`).
   Use a new name each time you ask.
-- `Q`, in plain words (`plain-words.md`): what is missing, as a fact the
-  owner might know, and what Ascender would do if it tried again. Say "How
-  slow are the slowest 1 in 20 requests on chat-a when it is busy? If
-  nobody knows, Ascender can try again by capturing an hour of its
-  latency.", not "Can you give the p95 under load for chat-a?".
+- `Q`, in plain words (`plain-words.md`): what is missing, as a fact
+  only a person would know (a deploy, what a sender's team changed, a
+  target), and what Ascender would do first if it tried again (lead 1, in
+  a few words; the item lists all the leads under `Q`). Say "How slow are
+  the slowest 1 in 20 requests on chat-a when it is busy? If nobody knows,
+  Ascender can try again by capturing an hour of its latency.", not "Can
+  you give the p95 under load for chat-a?". Don't ask the owner for data
+  Ascender already saved: look at it yourself (step 1).
 - `W`: why the answer could not tell, in one plain line.
 
 Don't write the choices into `Q` as your own yes/no question ("Should
@@ -600,8 +627,8 @@ versions against the pool's findings:
     `ascender case` command it gives for a finding's step (`open`, `plan`,
     `sync`, `rung3`, `ask-launch`, `draft`, `verdict`, `action`,
     `finish-reopen`), and
-    `ascender case ask-try-again ID --key K --question Q --why W` when an
-    answer can't tell, `ascender case ask-value ID --key K --question Q
+    `ascender case ask-try-again ID --key K --question Q --why W --leads
+    FILE` when an answer can't tell, `ascender case ask-value ID --key K --question Q
     --why W` for a fact only, and `ascender case wait-for ID --day D --why
     W` when the plan or the owner says to wait for a day's data (it records
     a wait, not the owner's choice);
