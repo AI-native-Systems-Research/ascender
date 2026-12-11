@@ -76,7 +76,8 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     """Write the draft and return {"path", "inferred": [...], "owner": [...]}.
 
     `so_far`: from the newest "so far" capture (`ascender record so-far`),
-    beside its onboarding draft (rules/drafts/onboard-<pool>-<day>-so-far/).
+    beside its onboarding draft in the workspace's
+    rules/drafts/onboard-<pool>-<day>-so-far/.
     Requests per second are then over the hours the capture holds."""
     real = Path(workspace).resolve()
     capture = None
@@ -225,9 +226,10 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
             "# data; nothing was borrowed from another pool and no number was guessed.\n"
             + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
     label = day + ("-so-far" if capture else "")
-    path = ws / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
-    files.atomic_write_text(path, text)      # a so-far one through the scratch rules/ link
-    if capture:
-        path = real / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
+    # A so-far one goes straight to the workspace's rules/drafts/, never
+    # through the scratch workspace's rules/ link, so the path printed is the
+    # path written (issue #4).
+    path = (real if capture else ws) / DRAFTS / f"onboard-{pool_id}-{label}" / "cost-model.yaml"
+    files.atomic_write_text(path, text)
     return {"schema": SCHEMA, "pool_id": pool_id, "day": day, "path": str(path),
             "inferred": inferred, "owner": owner}

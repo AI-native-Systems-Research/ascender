@@ -18,12 +18,28 @@ recorded into its own scratch workspace, never into the days of record:
     so-far/ws/cluster.yaml, recording.yaml, objective.yaml, shape.yaml,
               tiers.yaml, stalls.yaml, rules/, baselines/, cost-models/
                                    links to the workspace's own (so what is
-                                   drafted from it lands in the workspace's
-                                   rules/drafts/ and baselines/<pool>/drafts/)
+                                   adopted later is seen through them); the
+                                   folders are made in the workspace first
+                                   when missing, so their links are always there
     so-far/ws/snapshots/<day>/     the capture, with so-far.json (the moment,
                                    the hours of data, who said go)
     so-far/ws/tool-state/          the detectors' own state for it (a fresh
                                    chain; the real state is never read or written)
+
+The drafts fitted from it are written straight to the workspace's own
+rules/drafts/ and baselines/<pool>/drafts/, never through the links (issue
+#4). Everything in the way is checked before a capture changes anything, and
+the preview runs the same check: a so-far/ or so-far/ws that is a link (its
+clearing would delete what it leads to), a scratch rules/, baselines/ or
+cost-models/ that is a real folder (an older version wrote so-far drafts into
+a real rules/ when the workspace had none yet), a file or a broken link where
+a workspace folder belongs, a workspace folder that leads into scratch, or a
+folder that a capture must clear or make something in but cannot (its
+permissions). Any of them stops the capture, and any last capture is kept. A
+capture never moves anything into the workspace itself: for a stray folder
+the stop gives the mv that keeps each draft, names each file that is not a
+draft (it would be live in the workspace, and rm -r deletes it), and then
+the rm -r, once a second look gives no mv.
 
 Only the newest capture is kept: a new one clears the scratch snapshots and
 state first. The daily run, the verdicts of record, replay and every check
@@ -67,9 +83,11 @@ INFO = "so-far.json"
 SCHEMA = "so-far/1"
 CAPTURED = "so-far-captured"
 CODE_LEN = 12
-#: What the scratch workspace links to in the workspace (each only when there).
+#: The folders the scratch workspace links to; made in the workspace when missing.
+FOLDERS = ("rules", "baselines", "cost-models")
+#: What the scratch workspace links to in the workspace (a file only when there).
 LINKS = ("cluster.yaml", "recording.yaml", "objective.yaml", "shape.yaml", "tiers.yaml",
-         "stalls.yaml", "rules", "baselines", "cost-models")
+         "stalls.yaml") + FOLDERS
 #: The scratch workspace's own folders, cleared before each capture.
 OWN = ("snapshots", "tool-state", "runs")
 DETECTORS = Path(__file__).resolve().parents[2] / "detectors"
@@ -138,31 +156,227 @@ def plan(ws: Path, *, now: Optional[datetime] = None) -> dict[str, Any]:
             "cluster_id": cluster.cluster_id, "sha256": sha, "code": sha[:CODE_LEN]}
 
 
+def _not_a_folder_on_the_way(ws: Path, to: Path) -> Optional[Path]:
+    """The first path from `to`'s folder up to the workspace that is there
+    but is not a folder (a file or a broken link), or None."""
+    for q in [to.parent, *to.parent.parents]:
+        if q == ws:
+            return None
+        if os.path.lexists(q) and not q.is_dir():
+            return q
+    return None
+
+
+def _stranded(dst: Path, sw: Path, ws: Path) -> str:
+    """What to do about the scratch folder `dst`, a real folder where a link
+    belongs: the mv that keeps each draft in it (first), each file that is not
+    a draft (it would be live in the workspace, and `rm -r` deletes it), what
+    cannot be read, and then the rm -r that removes the folder, once a second
+    look gives no mv (a move that failed would leave its draft to rm -r)."""
+    import shlex
+
+    def rel(p: Path) -> str:
+        return shlex.quote(p.relative_to(ws).as_posix())
+
+    # Where a draft sits: rules/drafts/<draft>, baselines/<pool>/drafts/<draft>.
+    drafts_at = {"rules": 0, "baselines": 1}.get(dst.name)
+    keep: list[Path] = []
+    other: list[Path] = []
+    unread: list[Path] = []
+    found: list[Path] = []
+    for root, dirs, names in os.walk(dst, onerror=lambda e: unread.append(Path(e.filename))):
+        found += [Path(root, n) for n in dirs + names]
+    for p in sorted(found):
+        parts = p.relative_to(dst).parts
+        in_drafts = drafts_at is not None and len(parts) > drafts_at + 1 \
+            and parts[drafts_at] == "drafts"
+        if in_drafts:
+            if len(parts) == drafts_at + 2:
+                keep.append(p)                  # one draft: a folder or file in drafts/
+        elif not (p.is_dir() and not p.is_symlink()):
+            other.append(p)
+    lines = [f"{rel(dst)} is a real folder where a link to {dst.name}/ belongs"
+             + (" (an older version wrote so-far drafts into it)." if keep else ".")
+             + f" From {ws}:"]
+    # A workspace drafts folder that leads back into scratch (a workaround for
+    # issue #4) would make each draft look kept already, and rm -r would then
+    # delete the only copy.
+    scratch_ws = sw.resolve()
+    into = sorted({(ws / p.relative_to(sw)).parent for p in keep
+                   if (ws / p.relative_to(sw)).parent.resolve().is_relative_to(scratch_ws)})
+    lines += [f"      {rel(p)} cannot be read; check its permissions" for p in unread]
+    lines += [f"      {rel(q)} in the workspace leads into so-far/ws; make it a folder of "
+              "its own" for q in into]
+    if unread or into:
+        lines.append(f"    then look inside {rel(dst)} again before you remove it")
+        return "\n".join(lines)
+    if keep:
+        lines.append("    to keep its drafts, first:")
+    for p in keep:
+        to = ws / p.relative_to(sw)
+        way = _not_a_folder_on_the_way(ws, to)
+        if os.path.lexists(to):
+            lines.append(f"      {rel(p)}: the workspace has {rel(to)} already; compare them "
+                         "and keep the one you want there")
+        elif way is not None:
+            lines.append(f"      {rel(p)}: {rel(way)} in the workspace is not a folder, so it "
+                         "cannot go there")
+        else:
+            lines.append(f"      mkdir -p {rel(to.parent)} && mv -n {rel(p)} {rel(to.parent)}/")
+    if other:
+        lines.append("    these are not drafts: in the workspace they would be live, and "
+                     "`rm -r` deletes them, so look at each first:")
+        lines += [f"      {rel(p)}" for p in other]
+    if keep:
+        lines.append(f"    then run `ascender record so-far` again; once it gives no mv here, "
+                     f"remove it: rm -r {rel(dst)}")
+        lines.append("    (a draft not kept can be made again with `ascender rules "
+                     "onboard|cost-draft|baselines --pool P --so-far`)")
+    else:
+        lines.append(f"    then remove it: rm -r {rel(dst)}")
+    return "\n".join(lines)
+
+
+_W_X = os.W_OK | os.X_OK
+
+
+def _uncleared(top: Path) -> list[Path]:
+    """The folders in `top` (itself too) that clearing it could not empty:
+    each must be readable, writable and searchable. Links are not followed."""
+    need = os.R_OK | _W_X
+    if not os.access(top, need):
+        return [top]
+    out: list[Path] = []
+    for root, dirs, _ in os.walk(top, onerror=lambda e: out.append(Path(e.filename))):
+        bad = [d for d in dirs if not Path(root, d).is_symlink()
+               and not os.access(Path(root, d), need)]
+        out += [Path(root, d) for d in bad]
+        dirs[:] = [d for d in dirs if d not in bad]
+    return out
+
+
+def blockers(ws: Path) -> list[str]:
+    """What is in the way of clearing and linking the scratch workspace, each
+    with what to do. Empty when a capture can go ahead. Changes nothing."""
+    try:
+        return _blockers(Path(ws).resolve())
+    except PermissionError as exc:          # Python 3.11 and 3.12 raise it from is_dir()
+        return [f"{exc.filename} cannot be looked at; check its permissions and those of "
+                "the folders it is in"]
+
+
+def _blockers(ws: Path) -> list[str]:
+    sw = scratch(ws)
+    # The scratch workspace must be a folder of its own in the workspace:
+    # clearing a linked one would delete what it leads to (even the days of
+    # record, through so-far/ws -> the workspace).
+    for q in (ws / ROOT, sw):
+        if q.is_symlink():
+            return [f"{q} is a link; remove the link (a capture makes the folder)"]
+        if os.path.lexists(q) and not q.is_dir():
+            return [f"{q} is not a folder; move it away (a capture makes the folder)"]
+    problems: list[str] = []
+    # What is missing in the workspace (made there before anything is cleared).
+    missing: list[str] = [] if (ws / ROOT).is_dir() else [str(ROOT)]
+    # A capture makes so-far/ws when missing, then clears and relinks in it: a
+    # folder that does not let it would stop it part way, after a clear.
+    if (ws / ROOT).is_dir() and not os.access(ws / ROOT, os.X_OK if sw.is_dir() else _W_X):
+        problems.append(f"{ws / ROOT} cannot be written to; check its permissions")
+    if sw.is_dir() and not os.access(sw, _W_X):
+        problems.append(f"{sw} cannot be written to; check its permissions")
+    for name in OWN:
+        p = sw / name
+        if p.is_symlink():
+            problems.append(f"{p} is a link; a capture never clears a linked folder, so "
+                            "remove the link")
+        elif p.exists() and not p.is_dir():
+            problems.append(f"{p} is not a folder; move it away first")
+        elif p.is_dir():
+            problems += [f"{q} cannot be emptied, and a capture clears it first; check its "
+                         "permissions" for q in _uncleared(p)]
+    for name in LINKS:
+        dst = sw / name
+        if name not in FOLDERS and os.path.lexists(dst) and not (dst.is_symlink()
+                                                                 or dst.is_file()):
+            problems.append(f"{dst} is not a link; move it away first")
+    scratch_ws = sw.resolve()
+    for name in FOLDERS:
+        src, dst = ws / name, sw / name
+        if src.is_symlink() and not src.exists():
+            problems.append(f"{src} is a link to {os.readlink(src)}, which is not there; "
+                            "remove the link (a capture makes the folder)")
+            continue
+        if src.exists():
+            if not src.is_dir():
+                problems.append(f"{src} is not a folder; move it away (a capture makes the "
+                                "folder)")
+                continue
+            # A workspace folder must not lead into the scratch workspace (or
+            # hold it): clearing scratch would then change it too.
+            s = src.resolve()
+            if s.is_relative_to(scratch_ws) or scratch_ws.is_relative_to(s):
+                problems.append(f"{src} leads into the scratch workspace {sw}; make it a "
+                                "folder of its own")
+                continue
+        else:
+            missing.append(name)
+        if dst.is_symlink() or not dst.exists():
+            continue
+        if not dst.is_dir():
+            problems.append(f"{dst} is not a link; move it away first")
+            continue
+        problems.append(_stranded(dst, sw, ws))
+    if missing and not os.access(ws, _W_X):
+        problems.append(f"{ws} cannot be written to, so {', '.join(missing)} cannot be made "
+                        "there; check its permissions")
+    return problems
+
+
 def _link(sw: Path, ws: Path) -> None:
     for name in LINKS:
         src, dst = ws / name, sw / name
         if dst.is_symlink() or dst.is_file():
             dst.unlink()
-        elif dst.is_dir():
-            raise SoFarError(f"{dst} is a folder, not a link; move it away first")
         if src.exists():
             dst.symlink_to(os.path.relpath(src, sw))
 
 
 def prepare(ws: Path) -> Path:
     """The scratch workspace, emptied of any older capture, linked to the
-    workspace's config. Removes only its own folders, by their own paths."""
+    workspace's config. Everything in the way (`blockers`) is checked first,
+    and the workspace's folders are made before anything is cleared, so a
+    stop keeps any last capture. In scratch it removes its own folders (by
+    their own paths), its old links, and a plain file where a link to a
+    config file belongs. In the workspace it only makes a missing rules/,
+    baselines/ or cost-models/ (issue #4)."""
     ws = Path(ws).resolve()
     sw = scratch(ws)
-    sw.mkdir(parents=True, exist_ok=True)
-    for name in OWN:
-        p = sw / name
-        if p.is_symlink():
-            raise SoFarError(f"{p} is a link; a capture never clears a linked folder")
-        if p.is_dir():
-            shutil.rmtree(p)
-    _link(sw, ws)
-    (sw / "snapshots").mkdir()
+    problems = blockers(ws)
+    if problems:
+        raise SoFarError("nothing was changed, and any last capture is kept, because of:\n"
+                         + "\n".join(f"  - {p}" for p in problems) + "\nThen capture again.")
+    try:
+        sw.mkdir(parents=True, exist_ok=True)
+        for name in FOLDERS:
+            (ws / name).mkdir(exist_ok=True)
+    except OSError as exc:
+        raise SoFarError(f"could not make {exc.filename} ({exc.strerror}); nothing was "
+                         "cleared, and any last capture is kept") from exc
+    try:
+        for name in OWN:
+            p = sw / name
+            if p.is_dir():
+                shutil.rmtree(p)
+    except OSError as exc:
+        raise SoFarError(f"clearing the last capture stopped part way ({exc.strerror}: "
+                         f"{exc.filename}); fix that, then capture again") from exc
+    try:
+        _link(sw, ws)
+        (sw / "snapshots").mkdir()
+    except OSError as exc:
+        raise SoFarError(f"the last capture was cleared, but linking the scratch workspace "
+                         f"stopped ({exc.strerror}: {exc.filename}); fix that, then capture "
+                         "again") from exc
     return sw
 
 
@@ -312,6 +526,12 @@ def _cmd(args: argparse.Namespace) -> int:
                   f"{', '.join(p['pools'])}.")
             print("It is kept apart from the days of record (so-far/ws/), and only the newest "
                   "capture is kept.")
+            stops = blockers(ws)
+            if stops:
+                print("A capture now would stop before it changes anything, until these are "
+                      "fixed:")
+                for line in stops:
+                    print(f"  - {line}")
             print(f"short code: {p['code']}")
             print(f"nothing is read until the owner says yes with the code {p['code']}; then:")
             print(f"  ascender record so-far --digest {p['code']} --who <name> "

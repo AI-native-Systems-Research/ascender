@@ -508,12 +508,27 @@ ascender rules baselines-adopt --pool P     # what changes, and a short code
 `record so-far` reads the last 24 hours up to now, asked at now instead of
 23:59:59. It needs your yes: the daily run's pre-approval covers finished
 days only. It is kept in `so-far/ws/`, a scratch workspace that links to
-your `cluster.yaml`, `rules/`, `baselines/` and `cost-models/` and keeps
-its own `snapshots/` and detector state. The days of record, the verdicts
-and replay never read it. Only the newest capture is kept. A fit from it
-is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on:
-<day>-so-far`). Counts it gives (requests per second, `unit: count` rule
-values) are scaled by the hours it holds.
+your config files (`cluster.yaml` and the rest), `rules/`, `baselines/`
+and `cost-models/`, and keeps its own `snapshots/` and detector state. The
+days of record, the verdicts and replay never read it. On a fresh workspace
+the capture first makes the empty `rules/`, `baselines/` and `cost-models/`,
+so the links are always there. Drafts from a capture are written straight
+to the workspace's own folders. A capture checks first that nothing is in
+the way, and the preview (without `--digest`) runs the same check. The
+capture stops before it changes anything, and any last capture is kept, if
+an older version left a real `rules/`, `baselines/` or `cost-models/` folder
+in `so-far/ws/`; if your own one is a file, a broken link or a link into
+`so-far/ws/`; if `so-far/` or `so-far/ws/` is a link; or if a folder it must
+clear or make something in cannot be written to. For a stray folder it
+gives the `mv` that keeps each draft first, names each file that is not a
+draft (it would be live in the workspace, and `rm -r` deletes it), and then
+the `rm -r` that removes the folder, once the preview, run again, gives no
+`mv`; a so-far draft can be made again. It never moves a file into the
+workspace itself.
+Only the newest capture is kept. A fit from it is its own draft
+(`rules/drafts/onboard-<pool>-<day>-so-far/`, `fitted_on: <day>-so-far`).
+Counts it gives (requests per second, `unit: count` rule values) are
+scaled by the hours it holds.
 
 A baseline entry says how many days it is the median of (`baseline_days`),
 and `baseline_hours` when it came from part of a day. Under 7 days, or
