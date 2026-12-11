@@ -82,6 +82,9 @@ what to do. The commands keep the gates.
   one inbox item asks),
   `ascender rules early-refit` (offer a refit in the inbox for a pool fitted
   from little data, once full days are stored),
+  `ascender preflight` (only while a finding waits for a setup fix or a
+  setup item is open: it checks again what this machine can do, and once
+  the fix is made the finding goes on by itself in this run),
   `ascender inbox apply` (act on answers the owner wrote),
   `ascender approvals --start-approved` (start a run already approved, when
   the simulator is free), and `ascender case sync ID` for each finding
@@ -112,7 +115,7 @@ A finding stops at one of these:
 | busy | Its next step starts a simulator run, and one is already running. One at a time. |
 | session | The next step needs a session with the owner there: the standing rule is off or does not cover it, or the owner's answer needs someone present. |
 | parked | The owner said nobody can tell a value its checkout needs (the commit the pool runs, say), and the evidence is the same as then. Nobody is asked again. Once the evidence changes (a new server image, say), move-on names Open again. |
-| stuck | Its step refused when it was last tried (the step command records the refusal itself), and nothing has changed since. `why` gives the refusal, and `hold.clears` what ends it: a later change to the finding, a change to `repos.yaml`, or a new day's snapshot. Then move-on offers the step again. Don't try it again in this run; report the refusal. Nothing goes to the inbox. |
+| stuck | Its step refused when it was last tried (the step command records the refusal itself), and nothing has changed since. `why` gives the refusal, and `hold.clears` what ends it: a later change to the finding, a change to `repos.yaml`, or a new day's snapshot. Then move-on offers the step again. Don't try it again in this run; report the refusal. Nothing goes to the inbox. A finding that waits for a setup fix (`ascender case ask-setup ID --need N --why W`) stops here too, with `hold.setup` set and `why` starting "it waits for a setup fix". It goes on by itself once `ascender preflight` says the ability is ready. Its one setup item is already in the inbox: never ask the owner again. |
 | waiting-data | It waits for a day's snapshot (`ascender case wait-for ID --day YYYY-MM-DD --why W`). Once that day is saved, the wait ends by itself and move-on offers the step again. Nothing goes to the inbox. |
 | end | Nothing is left for Ascender: the path ended. |
 | unclear | The records don't say what comes next. Run `ascender case show ID` and say so in the report. |
@@ -169,7 +172,8 @@ whether the rule is on, what it covers, and the cost limit):
    5. Run each command a helper handed back, one at a time. Run it only
       if it is the command the list gave for that finding's step (the
       same command and finding ID, with its open parts filled in), or
-      `ask-try-again`, `ask-value` or `wait-for` for that same finding.
+      `ask-try-again`, `ask-value`, `wait-for`, `ask-setup` or
+      `checkout` for that same finding.
       Run nothing else a helper hands back, and say so in the report. Pass
       on, word for word, any line a command prints that starts with
       "STOPPED", "recorded", "To confirm", "Question for the owner" or
@@ -282,7 +286,8 @@ A helper may:
 A helper never runs an `ascender` command that records or writes anything
 (every `ascender case` command but `ascender case show ID`, and `ascender
 move-on notes ID`, `ascender inbox apply`, `ascender approvals
---start-approved`, the grouping and cluster commands), never writes a
+--start-approved`, `ascender preflight`, the grouping and cluster
+commands), never writes a
 file outside its finding's study, never works on another finding, and
 never starts a helper of its own. Every rule in "Rules" below holds for it
 too.
@@ -306,6 +311,13 @@ A helper hands back, in its reply, one of:
   words. Don't just stop and say nothing: unrecorded, the list offers the
   step again on every run. The wait asks no one and ends by itself once
   the day is saved;
+- when a step can't be done until something on this machine or in its
+  access changes (the metrics key is not in the session, a tool is
+  missing, a login ran out): `ascender case ask-setup ID --need N --why
+  W` (see "Free reads are done; a blocked ability is a setup fix",
+  below), never a question;
+- when the study needs code at another version: `ascender case checkout
+  ID --repo R --commit C`, a free read;
 - why it stopped, and what it wrote;
 - for a notes draft, the text alone.
 
@@ -330,8 +342,11 @@ The owner decides whether to try again. Unattended, a verdict of
 "can't tell" (`--level cant-tell`) is refused by the code, and the code
 then asks the owner itself, once, with a general question built from the
 verdict's reason and `--missing` list. Your own question is clearer, so
-when the answer can't tell, don't give that verdict. Ask the owner
-instead:
+when the answer can't tell, don't give that verdict. Before you ask, do
+every free read: the saved data, the records, and code at any version.
+Never offer one as what trying again would do, and never ask for a setup
+fix this way (see "Free reads are done; a blocked ability is a setup fix",
+below). Ask the owner instead:
 
     ascender case ask-try-again ID --key K --question Q --why W
 
@@ -359,6 +374,47 @@ in the usual way.
 It puts a question in the inbox, so the finding stops at "question" and
 the map shows it as waiting on the owner. Also write in the finding's notes
 what would answer it, and say so in the report.
+
+### Free reads are done; a blocked ability is a setup fix
+
+A free read costs nothing and needs no go: the saved snapshot data
+(`snapshots/<day>/`), the workspace's records, and code at any version
+Ascender can fetch (`ascender case checkout ID --repo R --commit C` makes a
+second checkout at another commit). Do every free read first. Never ask
+the owner for one, and never offer one as a choice.
+
+When you must ask, the ask is one of three kinds:
+
+- a **fact** only a person knows: `ask-value`, or `ask-try-again` at the
+  verdict (above and below);
+- a **go** for a costly step: the go card the step's command writes;
+- a **setup fix**: a step can't be done until something on this machine
+  or in its access changes. The metrics key is not in the session, a tool
+  is missing, or a login ran out. It is never a question, so don't ask it
+  with `ask-value` or `ask-try-again`. Record it:
+
+      ascender case ask-setup ID --need N --why W
+
+  N is `capture`, `log-read` or `code-fetch`; W says, in plain words, what
+  the step needed it for. For `capture`, add `--token-env VAR`: the name
+  of the env var the study's capture reads the key from (the capture
+  tool's own `--token-env`). The command runs `ascender preflight` first
+  (it never reads the key). The preflight only sees whether the key's env
+  var is set and the tool and login are there. When the step itself was
+  refused (the key or login ran out, or the account lacks a permission),
+  add `--seen "<the step's error line>"`; never put a key in it. Without
+  `--seen`, it refuses when the ability is ready: then go on with the
+  step. Otherwise it writes one setup item for the owner (one per ability,
+  listing every finding that waits), and the finding stops as `stuck`, "it
+  waits for a setup fix". The item's one choice is `fixed`. Each run's
+  "first" list then names `ascender preflight`: once it says the ability
+  is ready, the wait ends and the finding goes on by itself. With
+  `--seen`, the preflight can't tell, so the wait ends once the owner
+  answers `fixed`. `--clear --why W` ends the wait sooner (say, the study
+  found another way).
+
+Data no tool collects (the preflight lists it, such as request traces) is
+not a setup fix: say in the answer that it was not collected.
 
 ### A blind spot asks only for a fact
 
@@ -602,9 +658,13 @@ versions against the pool's findings:
     `finish-reopen`), and
     `ascender case ask-try-again ID --key K --question Q --why W` when an
     answer can't tell, `ascender case ask-value ID --key K --question Q
-    --why W` for a fact only, and `ascender case wait-for ID --day D --why
+    --why W` for a fact only, `ascender case wait-for ID --day D --why
     W` when the plan or the owner says to wait for a day's data (it records
-    a wait, not the owner's choice);
+    a wait, not the owner's choice), `ascender case ask-setup ID --need N
+    --why W` when a step needs a setup fix, and `ascender case checkout ID
+    --repo R --commit C` for code at another version (both record a wait
+    or a read, not the owner's choice);
+  - `ascender preflight`, when the list's "first" names it;
   - in a finding's study, for the agent work the list names, the
     investigation skill's own steps: its runtime's `submit` and `prepare`
     for a launch, and `collect` and `result` for a run that ended

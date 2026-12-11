@@ -44,6 +44,21 @@ saved, the wait ends by itself and the step is offered again. `--clear`
 ends it sooner. The case's `due` list was not used: when a `due` day comes,
 the tick writes an inbox item, and a wait must not ask anyone.
 
+**Waiting for a setup fix** (cheap-step rules, phase 1). `ascender case
+ask-setup ID --need N --why W` (ascender.cases.stages.ask_setup) records
+that a step can't be done until something on the host or in its access is
+fixed (the finding's `wait_setup` field), and writes one `setup` item for
+the owner (ascender.preflight). `setup_hold` holds the finding in the stuck
+state (stop `stuck`, its hold marked `setup`), saying "it waits for a setup
+fix", until the newest preflight (`preflight.json`) says the ability is
+ready (for capture: with the env var the wait names). Then the hold is
+gone, and the step is offered again: the scheduled run's `ascender
+preflight` (move-on names it in "first" while a finding waits) ends the
+wait itself, and so does the owner's `fixed` answer. A wait whose step saw
+the problem itself (`--seen`: a key or login that was refused) needs the
+owner's `fixed` too, since the preflight can't see it. A wait holds only
+at the stage it was asked at.
+
 Reads only, except `record_refusal` and `wait_for`. Imports nothing heavy
 at the top: ascender.moving_on asks `stuck` and `waiting` for every finding.
 """
@@ -295,6 +310,58 @@ def record_no_change(ws: Path, case_id: str, command: str,
     if command in QUIET_OK or before is None or before_step(ws, case_id) != before:
         return None
     return record_refusal(ws, case_id, command, NO_CHANGE, by=by, environ=environ)
+
+
+# --------------------------------------------------------------------------- #
+# Waiting for a setup fix
+# --------------------------------------------------------------------------- #
+
+#: The few words a finding held for a setup fix shows (the map's top part).
+SETUP_SHORT = "waits for a setup fix"
+
+
+def setup_hold(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Whether the finding waits for a setup fix: it has a `wait_setup`
+    asked at the stage it is at now (preflight.wait_of), and no preflight
+    since lets it go (preflight.lets_go: ready for the env var the wait
+    names; a wait whose step saw the problem itself also needs the owner's
+    `fixed`). Then {kind: "stuck", setup: the ability, item_id, why, short,
+    reason, since, clears}; else None. Reads only (preflight.json and the
+    case)."""
+    from ascender import preflight
+    w = preflight.wait_of(case)
+    if w is None:
+        return None
+    need = str(w["need"])
+    ab = preflight.ability(ws, need, w.get("token_env"))
+    if preflight.lets_go(ab, w):
+        return None
+    words = preflight.ABILITY_WORDS.get(need, need)
+    reason = " ".join(str(w.get("why") or "").split()) or "no reason given"
+    iid = w.get("item_id")
+    item = f"setup item {iid}" if iid else "the setup item"
+    if w.get("seen") and w.get("owner_fixed"):
+        found = f"the step saw: {str(w['seen']).rstrip('.')}"
+        clears = (f"The owner said it is fixed, but Ascender's check (`ascender preflight`) "
+                  f"still says {need} is not ready here. It ends by itself once the check "
+                  f"says {need} is ready: each scheduled run checks again. To end the wait "
+                  f"sooner: `ascender case ask-setup {case['case_id']} --clear --why W`.")
+    elif w.get("seen"):
+        found = f"the step saw: {str(w['seen']).rstrip('.')}"
+        clears = (f"The step saw this itself, and Ascender's check (`ascender preflight`) "
+                  f"can't see it. It ends once the owner fixes it and answers {item} `fixed`, "
+                  f"and the check says {need} is ready. To end the wait sooner: `ascender "
+                  f"case ask-setup {case['case_id']} --clear --why W`.")
+    else:
+        found = str((ab or {}).get("why") or "no preflight has checked it yet").rstrip(".")
+        clears = (f"Ends by itself once Ascender's check (`ascender preflight`) says "
+                  f"{need} is ready: fix what {item} says. Each scheduled run checks "
+                  f"again; answering the item `fixed` checks at once. To end the wait "
+                  f"sooner: `ascender case ask-setup {case['case_id']} --clear --why W`.")
+    return {"kind": "stuck", "setup": need, "item_id": iid, "short": SETUP_SHORT,
+            "reason": reason, "since": w.get("at"), "token_env": w.get("token_env"),
+            "why": f"it waits for a setup fix: {words} is not ready ({found}). {reason}",
+            "clears": clears}
 
 
 # --------------------------------------------------------------------------- #

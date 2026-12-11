@@ -5,7 +5,7 @@
 moving-on step after the tick:
 
 1. runs the list's `first` steps through the real functions
-   (apply_mod.apply, apply_mod.start_approved, stages.sync);
+   (apply_mod.apply, apply_mod.start_approved, stages.sync, preflight.run);
 2. lists (moving_on.next_steps, with the session's environment);
 3. takes the first finding that may go on, reads its approved facts
    (memory.for_case), and does its step through the real stage functions.
@@ -134,6 +134,12 @@ class Session:
             if words[1:3] == ["cluster", "pick-up"]:
                 from ascender import cluster_pickup
                 cluster_pickup.pick_up(self.w.ws, out=lambda s: None)
+            elif words[1:3] == ["rules", "baselines-refresh"]:
+                from ascender.rules import baselines_update
+                baselines_update.refresh(self.w.ws, out=lambda s: None)
+            elif words[1:3] == ["rules", "early-refit"]:
+                from ascender.rules import early_refit
+                early_refit.check(self.w.ws, out=lambda s: None)
             elif words[1:3] == ["inbox", "apply"]:
                 apply_mod.apply(self.w.ws, by=BY, tools=self.tools, appr=self.appr,
                                 environ=self.environ, out=lambda s: None)
@@ -142,6 +148,12 @@ class Session:
                                          out=lambda s: None)
             elif words[1:3] == ["case", "sync"]:
                 stages.sync(self.w.ws, words[3], appr=self.appr, by=BY)
+            elif words[1:] == ["preflight"]:
+                # What this machine can do, in the session's own environment.
+                # The reach check is a no-op connect: no network.
+                from ascender import preflight
+                preflight.run(self.w.ws, by=BY, environ=self.environ,
+                              connect_=lambda host, port, timeout: None)
             else:
                 raise AssertionError(f"a first step the driver does not know: {f}")
 

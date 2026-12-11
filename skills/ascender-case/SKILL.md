@@ -70,6 +70,10 @@ a question, a running test, or the end (findings guide design, owner
    again once the finding, `repos.yaml` or the newest snapshot day changes.
    Waiting-data: it waits for a day's snapshot (`ascender case wait-for ID --day YYYY-MM-DD --why W`);
    it goes on by itself once that day is saved. Neither asks the owner.
+   A finding that waits for a setup fix is stuck too, and its `why` says
+   "it waits for a setup fix": it goes on by itself once `ascender
+   preflight` says the ability is ready. Its one setup item is already in
+   the inbox; ask nothing more.
 2. Run `ascender memory facts --case ID`. These are the approved facts for
    this finding: its cluster, its components and its conditions. Read them,
    and use only these: a draft fact, or one not on the list, is not yet
@@ -86,6 +90,28 @@ a question, a running test, or the end (findings guide design, owner
    saved yet, record it: `ascender case wait-for ID --day YYYY-MM-DD --why
    W` (more `--day` for more days; `--clear --why W` ends it sooner). It
    records a wait, not the owner's choice, so it is fine unattended.
+
+   **Free reads are done, never offered.** Saved snapshot data, the
+   workspace's records and code at any version Ascender can fetch cost
+   nothing and need no go: do them first, and never ask the owner for one
+   or offer one as a choice. For code at another version (say, the router
+   another day ran): `ascender case checkout ID --repo R --commit C`. When
+   you must ask, it is one of three kinds: a **fact** only a person knows
+   (`ascender case ask-value ID --key K --question Q --why W`, or
+   `ask-try-again` at the verdict), a
+   **go** for a costly step (its go card), or a **setup fix**. A setup fix
+   is a step that can't be done until something on this machine or in its
+   access changes (the metrics key is not in the session, a tool is
+   missing, a login ran out). It is never a question: record it with
+   `ascender case ask-setup ID --need N --why W` (N: `capture`,
+   `log-read` or `code-fetch`; for `capture`, `--token-env VAR` names the
+   env var the study's capture reads the key from). It runs the preflight,
+   writes one setup item for the owner, and the finding waits until the
+   preflight says the ability is ready (`--clear --why W` ends it sooner).
+   When the step itself was refused (a key or login that ran out, or a
+   permission the account lacks), the preflight can't see it: add
+   `--seen "<the step's error line>"`, and the wait ends once the owner
+   answers `fixed`. Both may run unattended.
 5. After it stops, write Ascender's notes on what the finding means:
    `ascender move-on notes ID`, with the text on stdin, in plain words as
    the `ascender-tick` skill's `plain-words.md` says. Start with the

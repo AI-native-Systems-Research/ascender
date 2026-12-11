@@ -59,7 +59,7 @@ def _code_choices():
             ("rung3-results", "ready"), ("rung3-results", "abandon"),
             ("blind-spot", "supply"), ("blind-spot", "unknown"),
             ("hand-score", "scored"), ("due", "run"), ("due", "later"),
-            ("grouping-unsure", "say")]
+            ("grouping-unsure", "say"), ("setup", "fixed")]
     return out
 
 

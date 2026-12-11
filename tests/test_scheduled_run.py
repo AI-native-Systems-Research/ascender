@@ -147,7 +147,7 @@ def test_with_the_rule_off_it_stops_at_the_plans_go_then_at_the_study(world, mon
     w.answer(iid, item=iid, choice="go", code=w.item(iid)["short_code"], who="Avery")
     s2 = Session(w)
     s2.run()
-    assert s2.firsts[:2] == ["ascender cluster pick-up", "ascender inbox apply"]
+    assert s2.firsts[0] == "ascender cluster pick-up" and "ascender inbox apply" in s2.firsts
     assert s2.done == []
     assert s2.stops()[w.case_id] == ("session", "study")
     c = _case(w, w.case_id)

@@ -58,6 +58,15 @@ memory facts --case ID`, named on every step).
     end       nothing is left for Ascender: the path ended
     unclear   the records don't say what comes next; `ascender case show ID`
 
+A finding that waits for a setup fix (`ascender case ask-setup`: a metrics
+key, a tool or a login the host lacks) stops as `stuck` too, its hold
+marked `setup`, and says "it waits for a setup fix", not "your input
+waits": a setup fix is not a question (ascender.cases.holds.setup_hold).
+While one waits, or a setup item is open, "first" names `ascender
+preflight`: it checks the host again, and once the ability is ready it
+ends the wait, so the finding goes on by itself in the same run (and it
+closes a setup item no finding waits for any more).
+
 With the standing rule off (the default), a scheduled session does what it
 did before the rule: act on your inbox answers, start a launch you already
 approved, open a finding, draft its plan, write a rung 3 hand-off, draft
@@ -152,6 +161,8 @@ COMMANDS = {
     "finish-reopen": "ascender case finish-reopen {id}",
 }
 FACTS = "ascender memory facts --case {id}"
+#: Run first while a finding waits for a setup fix (ascender.preflight).
+PREFLIGHT = "ascender preflight"
 #: Run first (once a run) for a finding that asked you for a commit at Open.
 RECHECK_COMMITS = "ascender case recheck-commits {id}"
 NOTES = "ascender move-on notes {id}"
@@ -208,7 +219,9 @@ class MoveOnError(ValueError):
 #    "items": [item_id],                    what waits on you, when it stops there
 #    "hold": {"kind": "stuck" | "waiting-data", "why", "short", "clears", ...} | None,
 #                                           stuck or waiting-data: what holds it, in a
-#                                           few words (short), and what lets it go on
+#                                           few words (short), and what lets it go on;
+#                                           "setup": the ability, when it waits for a
+#                                           setup fix (holds.setup_hold)
 #    "owner_note": "<text>" | None}         the owner sent the plan back (at its go or
 #                                           the run's) and no plan was drafted since:
 #                                           their note, or None (also with no note);
@@ -432,7 +445,7 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                 step, stop, why = _step_for(f, case, rule_covers=rule_covers)
                 if step is None:
                     return _stop(e, stop or "unclear", why)
-                wait = holds.waiting(ws, case)
+                wait = holds.setup_hold(ws, case) or holds.waiting(ws, case)
                 if parked is not None and step == "open":
                     why = parked["why"]
                 nobody = _nobody_can_tell(case) if step == "verdict" else []
@@ -507,6 +520,11 @@ def next_steps(workspace: Path, *, case_id: Optional[str] = None,
                                                        "standing rule; else the inbox asks)"},
              {"command": COMMANDS["refit"], "why": "offer a refit for a pool fitted from "
                                                    "little data, once full days are stored"},
+             *([{"command": PREFLIGHT, "why": "check again what this machine can do: a "
+                                              "finding waits for a setup fix, and goes on "
+                                              "once the check says it is ready"}]
+               if any((e.get("hold") or {}).get("setup") for e in entries)
+               or any(o.get("kind") == "setup" for o in whole.get("other") or []) else []),
              {"command": COMMANDS["apply"], "why": "act on the answers you wrote"},
              {"command": COMMANDS["start"], "why": "start a run you already approved, when "
                                                    "the simulator is free"}]
@@ -553,6 +571,8 @@ STOP_TEXT = {
     "end": "nothing is left for Ascender",
     "unclear": "the records don't say what comes next",
 }
+#: A stuck finding whose hold is a setup fix (holds.setup_hold) says so.
+SETUP_STOP_TEXT = "it waits for a setup fix"
 
 
 def _cmd_text(command: str) -> str:
@@ -610,6 +630,8 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
         else:
             stop = e.get("stop") or "unclear"
             said, why = STOP_TEXT.get(stop, stop), str(e.get("why") or "")
+            if (e.get("hold") or {}).get("setup"):
+                said = SETUP_STOP_TEXT
             if why.startswith(said):
                 out.append(f"  Stops: {why}.")
             else:

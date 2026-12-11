@@ -486,6 +486,135 @@ def ask_try_again(ws: Path, case: dict[str, Any], *, key: str, question: str, wh
     return path, evs
 
 
+# --------------------------------------------------------------------------- #
+# A setup fix (cheap-step rules, phase 1)
+# --------------------------------------------------------------------------- #
+#
+# An ask is one of three kinds: a fact only a person knows (a blind spot, a
+# try-again), a go for a costly step (the go cards), or a setup fix: a step
+# Ascender can't do until something on the host or in its access changes (a
+# metrics key missing from the session, no tool, a login). A setup fix is
+# never a question: it writes one `setup` item (ascender.preflight) and the
+# finding waits, held as stuck (holds.setup_hold), until the preflight says
+# the ability is ready. A free read (saved snapshot data, the workspace's
+# records, code at any version Ascender can fetch: `ascender case checkout`)
+# is never asked at all.
+
+WAITS_FOR_SETUP = "waits-for-setup"
+#: The same kind as ascender.preflight.SETUP_WAIT_ENDED.
+SETUP_WAIT_ENDED = "setup-wait-ended"
+
+
+def ask_setup(ws: Path, case_id: str, *, need: str, why: str, by: str,
+              token_env: Optional[str] = None, seen: Optional[str] = None,
+              environ: Optional[Mapping[str, str]] = None, probe: bool = True,
+              connect_: Any = None) -> dict[str, Any]:
+    """The finding waits for a setup fix of `need` (one of
+    preflight.ABILITIES). The preflight runs first, in this session (for
+    capture, with `token_env`: the env var the study's capture uses).
+
+    When it says the ability is ready and the step saw nothing it can't
+    see, there is nothing to wait for, and this is refused. `seen` is what
+    the step itself saw (its error line: a key or login that was refused,
+    or a permission the account lacks). The preflight can't see that, so it
+    is recorded even when the preflight says ready, and the wait then needs
+    the owner's `fixed` (preflight.lets_go).
+
+    Else the wait is recorded (`wait_setup`: the need, the env var's NAME,
+    what the step saw, and the stage it was asked at; a `waits-for-setup`
+    event) and the one setup item for `need` is written, or written again
+    naming this finding too. Asked again the same way: the item is brought
+    up to date, and nothing else changes. May run unattended: it records a
+    wait, not the owner's choice. Returns {state, case, item_id, found,
+    hold}."""
+    from ascender import preflight
+    from ascender.cases import holds
+    ws = Path(ws)
+    if need not in preflight.ABILITIES:
+        raise StageError(f"--need is one of {', '.join(preflight.ABILITIES)}, not {need!r}")
+    why = " ".join(str(why or "").split())
+    if not why:
+        raise StageError("say what the step needed it for (--why)")
+    if token_env and need != "capture":
+        raise StageError("--token-env is for --need capture only")
+    seen = preflight.seen_text(seen)
+    q = _q(ws)
+    case = q.get(case_id)
+    if case.get("status") != "open":
+        raise StageError(f"finding {case_id} is done ({store.ended_words(case)}); nothing "
+                         "waits")
+    try:
+        var = preflight.token_env_name(token_env) if need == "capture" else None
+        res = preflight.run(ws, by=f"ascender case ask-setup ({by})", environ=environ,
+                            token_env=var, probe=probe, connect_=connect_)
+    except preflight.PreflightError as exc:
+        raise StageError(str(exc)) from None
+    found = dict(res["doc"]["abilities"][need])
+    if found["ready"] and not seen:
+        raise StageError(f"the preflight says {need} is ready now ({found['why']}), so there "
+                         "is no setup fix to wait for: go on with the step. If the step "
+                         "itself was refused (a key or login that ran out, or a permission "
+                         "the account lacks), the preflight can't see that: ask again with "
+                         "--seen and the step's error line. Nothing was recorded.")
+    if found["ready"]:
+        found["why"] = (f"the step saw: {seen.rstrip('.')} (the preflight can't check this; "
+                        f"it says: {found['why']})")
+        found["fix"] = ("Fix what the step saw (for example, log in again, or give the "
+                        "account the permission it lacks), in the session that runs Ascender, "
+                        f"then answer this item `{preflight.FIXED}`.")
+    case = q.get(case_id)
+    old = preflight.wait_of(case)
+    same = bool(old) and (old.get("need"), old.get("token_env"), old.get("seen")) == (
+        need, var, seen)
+    state = "already" if same else "waiting"
+    if state == "waiting":
+        case["wait_setup"] = {"need": need, "why": why, "by": str(by), "at": ledger.now_text(),
+                              "item_id": None, "stage": case.get("stage"), "token_env": var,
+                              "seen": seen}
+        q.save(case)
+    iid = preflight.write_setup_item(ws, need, why=case["wait_setup"]["why"], found=found,
+                                     by=by)
+    if state == "waiting":
+        case["wait_setup"]["item_id"] = iid
+        q.save(case)
+        q.add_events(case_id, [_ev(WAITS_FOR_SETUP, case, who=str(by), source="agent",
+                                   at=case["wait_setup"]["at"],
+                                   key=[WAITS_FOR_SETUP, need, case["wait_setup"]["at"]],
+                                   detail={"need": need, "why": why, "item_id": iid,
+                                           "token_env": var, "seen": seen,
+                                           "found": found["why"]})])
+        # It waited for another ability before: that item is closed when no
+        # finding waits for it now.
+        preflight.close_unwaited(ws, by=f"ascender case ask-setup ({by})",
+                                 why=f"{case_id} waits for {need} instead")
+    return {"state": state, "case": case, "item_id": iid, "found": found,
+            "hold": holds.setup_hold(ws, case)}
+
+
+def clear_setup(ws: Path, case_id: str, *, why: str, by: str) -> dict[str, Any]:
+    """End a finding's wait for a setup fix before the preflight says it is
+    ready (say, the study found another way). Its setup item is closed too
+    when no other finding waits for it. Refused when it waits for none."""
+    from ascender import preflight
+    ws = Path(ws)
+    why = " ".join(str(why or "").split())
+    if not why:
+        raise StageError("say why the wait ends (--why)")
+    q = _q(ws)
+    case = q.get(case_id)
+    old = case.get("wait_setup")
+    if not isinstance(old, Mapping) or not old.get("need"):
+        raise StageError(f"finding {case_id} waits for no setup fix; nothing to end")
+    case["wait_setup"] = None
+    q.save(case)
+    need = str(old["need"])
+    q.add_events(case_id, [_ev(SETUP_WAIT_ENDED, case, who=str(by), source="agent",
+                               detail={"need": need, "item_id": old.get("item_id"),
+                                       "why": why})])
+    closed = preflight.close_unwaited(ws, by=f"ascender case ask-setup ({by})", why=why)
+    return {"case": case, "closed": closed}
+
+
 def try_again(ws: Path, case_id: str, *, key: str, choice: str, who: str, source: str,
               value: Optional[str] = None, note: Optional[str] = None,
               item_id: Optional[str] = None, tools: Optional[tools_mod.StudyTools] = None,
@@ -1029,26 +1158,13 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
             continue
         repo = dict(repo, clone=have["clone"])
         if have["made"] or got.get("clone_made"):
-            evs.append(_ev("cloned", case, who=by, source="agent",
-                           key=["cloned", repo["name"], repo["clone"]],
-                           detail={"repo": repo["name"], "url": repo.get("url"),
-                                   "clone": repo["clone"], "note": have["note"]}))
+            evs.append(_cloned_ev(case, repo, have, by=by))
         evs += _not_needed(ws, case, f"clone:{repo['name']}", by=by,
                            result=f"there is a clone now: {repo['clone']}")
-        if _git("-C", repo["clone"], "remote", "get-url", "origin").returncode != 0:
-            raise StageError(f"the clone {repo['clone']} has no `origin` remote; the study "
-                             "needs one (set-up rule)")
-        full = _has_commit(repo["clone"], got["commit"])
-        fetched: dict[str, Any] = {}
-        if full is None:
-            fetched = checkouts.fetch_commit(repo["clone"], got["commit"])
-            full = fetched["full"]
-            if full is not None:
-                evs.append(_ev("fetched", case, who=by, source="agent",
-                               key=["fetched", repo["name"], full],
-                               detail={"repo": repo["name"], "clone": repo["clone"],
-                                       "commit": full, "asked_for": got["commit"],
-                                       "origin": fetched["origin"]}))
+        _need_origin(repo["clone"])
+        full, fetched, more = _get_commit(case, repo["name"], repo["clone"], got["commit"],
+                                          by=by)
+        evs += more
         if full is None:
             fetch_key = f"fetch:{repo['name']}:{got['commit']}"
             if is_held(fetch_key):
@@ -1089,17 +1205,7 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
     many = len(plan) > 1
     for repo, comp in plan:
         wt = ws / WORKTREES / case_id / repo["name"]
-        if wt.exists():
-            head = _git("-C", str(wt), "rev-parse", "HEAD").stdout.strip()
-            if head != repo["commit"]:
-                raise StageError(f"{wt} exists at {head}, not {repo['commit']}; it was not "
-                                 "made by this step")
-        else:
-            wt.parent.mkdir(parents=True, exist_ok=True)
-            r = _git("-C", repo["clone"], "worktree", "add", "--detach", str(wt),
-                     repo["commit"])
-            if r.returncode != 0:
-                raise StageError(f"git worktree add failed: {r.stderr.strip()}")
+        _add_worktree(repo["clone"], wt, repo["commit"])
         rel_wt = str(wt.relative_to(ws))
         # A removed checkout made again (a reopened finding) is a new row.
         if not any(c["path"] == rel_wt and not c.get("removed")
@@ -1140,6 +1246,128 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
     q.save(case)
     q.add_events(case_id, evs + ([ev] if ev else []))
     return {"state": "opened", "case": case}
+
+
+# The checkout steps Open and `ascender case checkout` share.
+
+
+def _cloned_ev(case: Mapping[str, Any], row: Mapping[str, Any], have: Mapping[str, Any], *,
+               by: str) -> dict[str, Any]:
+    """The `cloned` event for a clone made from repos.yaml's url."""
+    return _ev("cloned", case, who=by, source="agent", key=["cloned", row["name"], have["clone"]],
+               detail={"repo": row["name"], "url": row.get("url"), "clone": have["clone"],
+                       "note": have["note"]})
+
+
+def _need_origin(clone: str) -> None:
+    if _git("-C", clone, "remote", "get-url", "origin").returncode != 0:
+        raise StageError(f"the clone {clone} has no `origin` remote; the study needs one "
+                         "(set-up rule)")
+
+
+def _get_commit(case: Mapping[str, Any], repo: str, clone: str, commit: str, *,
+                by: str) -> tuple[Optional[str], dict[str, Any], list[dict[str, Any]]]:
+    """The full sha of `commit` in the clone; one the clone lacks is fetched
+    by its sha from the clone's origin (ascender.checkouts.fetch_commit),
+    with a `fetched` event. (full or None, the fetch's result or {} when no
+    fetch was needed, events)."""
+    full = _has_commit(clone, commit)
+    if full is not None:
+        return full, {}, []
+    fetched = checkouts.fetch_commit(clone, commit)
+    full = fetched["full"]
+    if full is None:
+        return None, fetched, []
+    return full, fetched, [_ev("fetched", case, who=by, source="agent",
+                               key=["fetched", repo, full],
+                               detail={"repo": repo, "clone": clone, "commit": full,
+                                       "asked_for": commit, "origin": fetched["origin"]})]
+
+
+def _add_worktree(clone: str, wt: Path, full: str) -> bool:
+    """A detached worktree of the clone at `full`, at `wt`. True when made
+    now; False when it is there already. Refused when `wt` is at another
+    commit (this step did not make it)."""
+    if wt.exists():
+        head = _git("-C", str(wt), "rev-parse", "HEAD").stdout.strip()
+        if head != full:
+            raise StageError(f"{wt} exists at {head}, not {full}; it was not made by this step")
+        return False
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    r = _git("-C", clone, "worktree", "add", "--detach", str(wt), full)
+    if r.returncode != 0:
+        raise StageError(f"git worktree add failed: {r.stderr.strip()}")
+    return True
+
+
+EXTRA_CHECKOUT = "extra-checkout"
+
+
+def checkout_version(ws: Path, case_id: str, *, repo: str, commit: str, by: str,
+                     why: Optional[str] = None) -> dict[str, Any]:
+    """A second checkout of one repo for the same finding, at another
+    commit (say, the router version another day ran): a free read, so it is
+    never asked of the owner. The same rules as Open: the repo comes from
+    repos.yaml, its clone is made when repos.yaml gives a url, a commit the
+    clone lacks is fetched by its sha from the clone's `origin` (objects
+    only: no branch moves, no setting changes; ascender.checkouts), and the
+    checkout is a detached worktree in `worktrees/<finding>/`. Kept in
+    `extra_checkouts` (the finding's own checkouts stay as Open made them),
+    removed with them when the finding is done. May run unattended. Refused
+    when the finding is done or paused, still at Open (Open makes its own
+    checkout first), or the commit can't be had (and says why). Returns
+    {state: made|already|same, path, commit, case}."""
+    ws = Path(ws)
+    q = _q(ws)
+    case = q.get(case_id)
+    if case["status"] != "open":
+        raise StageError(f"finding {case_id} is done ({store.ended_words(case)})")
+    not_paused(case)
+    if case["stage"] == "open":
+        raise StageError(f"{case_id} is at Open: Open makes the finding's own checkout first "
+                         f"(`ascender case open {case_id}`)")
+    commit = str(commit or "").strip().lower()
+    if not versions.COMMIT.match(commit):
+        raise StageError(f"{commit!r} is not a commit (7 to 40 hex digits)")
+    try:
+        row = next((r for r in versions.load_repos(ws) if r["name"] == repo), None)
+    except versions.VersionError as exc:
+        raise StageError(str(exc)) from None
+    if row is None:
+        raise StageError(f"no repo {repo!r} in {versions.REPOS_FILE}")
+    have = versions.ensure_clone(ws, row)
+    if have["clone"] is None:
+        raise StageError(f"no clone of {repo} to read from: {have['why']}")
+    clone = have["clone"]
+    evs: list[dict] = [_cloned_ev(case, row, have, by=by)] if have["made"] else []
+    _need_origin(clone)
+    full, fetched, more = _get_commit(case, repo, clone, commit, by=by)
+    evs += more
+    if full is None:
+        q.add_events(case_id, evs)
+        raise StageError(f"commit {commit} of {repo} is not in the clone {clone}, and "
+                         f"Ascender could not fetch it from its origin "
+                         f"({fetched['origin'] or 'none'}): {fetched['why']}")
+    own = next((c for c in case.get("checkouts") or [] if c.get("repo") == repo
+                and c.get("commit") == full and not c.get("removed")), None)
+    if own is not None:
+        q.add_events(case_id, evs)
+        return {"state": "same", "path": own["path"], "commit": full, "case": case}
+    wt = ws / WORKTREES / case_id / f"{repo}-at-{full[:12]}"
+    rel = str(wt.relative_to(ws))
+    state = "made" if _add_worktree(clone, wt, full) else "already"
+    why = " ".join(str(why or "").split()) or None
+    if not any(c["path"] == rel and not c.get("removed")
+               for c in case.get("extra_checkouts") or []):
+        case.setdefault("extra_checkouts", []).append(
+            {"repo": repo, "path": rel, "clone": clone, "commit": full, "why": why,
+             "created_at": ledger.now_text(), "by": str(by), "removed": None})
+        evs.append(_ev(EXTRA_CHECKOUT, case, who=by, source="agent", key=["created", rel],
+                       detail={"action": "created", "repo": repo, "path": rel,
+                               "commit": full, "why": why}))
+        q.save(case)
+    q.add_events(case_id, evs)
+    return {"state": state, "path": rel, "commit": full, "case": case}
 
 
 # --------------------------------------------------------------------------- #
@@ -2233,7 +2461,7 @@ def remove_checkouts(ws: Path, case: dict[str, Any], *, tools: tools_mod.StudyTo
     """Remove each checkout that groundwork says is safe to remove (A19)."""
     notes, evs = [], []
     studies = [Path(ws) / s["path"] for s in case.get("studies") or []]
-    for c in case.get("checkouts") or []:
+    for c in list(case.get("checkouts") or []) + list(case.get("extra_checkouts") or []):
         if c.get("removed"):
             continue
         path = Path(ws) / c["path"]

@@ -244,6 +244,34 @@ no launch. Start the answer from the drafted claims, keeping only each claim's f
 (`id, metric, value, condition, evidence`) and dropping draft-only fields such
 as `verified` and `candidate_id`. Detail: `references/answer-contract.md`.
 
+**Free reads are done, never offered.** A free read costs nothing and
+needs no go: the saved snapshot data (`snapshots/<day>/`), the workspace's
+records, and code at any version you can fetch. For an Ascender finding,
+`ascender case checkout ID --repo R --commit C` makes a second checkout at
+another commit (say, the router version another day ran), fetched the way
+Open fetches. Do every free read before you ask anyone, and never offer
+one to the owner as a choice or a question.
+
+**The three kinds of ask.** When you must ask, know which kind it is:
+
+- a **fact** only a person knows (a change nobody recorded, a target):
+  `ascender case ask-value ID --key K --question Q --why W`, or
+  `ask-try-again` at the verdict;
+- a **go** for a costly step: its go card, as above;
+- a **setup fix**: a step you can't do until something on the host or in
+  its access changes (the metrics key is not in the session, a tool is
+  missing, a login ran out). It is never a question. `ascender preflight`
+  says what is ready, and never reads the key. For an Ascender finding,
+  record it with `ascender case ask-setup ID --need N --why W` (N is
+  `capture`, `log-read` or `code-fetch`; for `capture`, add `--token-env
+  VAR`, the env var your capture reads the key from). It writes one setup
+  item for the owner, and the finding waits until the preflight says it is
+  ready; then it goes on by itself. When the step itself was refused (a
+  key or login that ran out, or a permission the account lacks), the
+  preflight can't see it: add `--seen "<the step's error line>"`, and the
+  wait ends once the owner answers `fixed`. Data no tool collects (the preflight lists it) is
+  not a setup fix: say in the answer that it was not collected.
+
 ### 6. Answer — GATE
 
 Draft `draft/answer.json` with exactly `{answer, deliverable, repro, claims}`.

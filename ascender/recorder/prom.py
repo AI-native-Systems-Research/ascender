@@ -123,6 +123,18 @@ def scrub_obj(obj: Any, secret: str) -> Any:
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
+def token_env_problem(var: str, environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Why the token env var `var` can't be used, or None when it holds a
+    value. Only whether it is set and not empty is looked at: the value is
+    never kept, printed or returned. The capture tool
+    (ascender.investigation.capture_prom, --token-env) and Ascender's
+    preflight (ascender/preflight.py) both ask this, so both say the same."""
+    env = os.environ if environ is None else environ
+    if not env.get(var):
+        return f"env var {var} is unset or empty"
+    return None
+
+
 @dataclass
 class PromSettings:
     url: str

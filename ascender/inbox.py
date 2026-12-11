@@ -87,6 +87,11 @@ SCHEMA = "inbox-item/1"
 #: cluster.yaml (ascender.cluster_change) is the owner's go, `cluster-change`
 #: (owner, 2026-12-02): a card with a short code, like a launch; it names no
 #: finding, and Ascender checks it itself (not the investigation runtime).
+#: `setup` (cheap-step rules, phase 1): Ascender can't do a step until
+#: something on the host or in its access changes (a metrics key missing
+#: from the session, a tool or a login). It is not a question: its one
+#: choice is `fixed`, and answering it runs the preflight again
+#: (ascender.preflight). It names no finding; its text lists those that wait.
 KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "goal-not-known",
          "change-recheck", "metric-change", "pool-change", "epp-rollout", "staleness",
@@ -94,7 +99,7 @@ KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "rung3-approval", "blind-spot", "hand-score", "code-review", "objective-change",
          "handoff", "follow-up", "rung3-results", "fact-approval", "rule-approval",
          "rule-promotion", "rule-change", "try-again", "cluster-change", "baselines-update",
-         "early-refit")
+         "early-refit", "setup")
 #: Go kinds: a card with a short code; the answer is `go` with that code.
 #: All but `cluster-change` are checked by groundwork's runtime, not read
 #: here; `cluster-change` by ascender.cluster_change.
@@ -231,28 +236,45 @@ def finding_title(workspace: Path, case_id: Optional[str]) -> Optional[str]:
 def write_item(workspace: Path, *, day: str, kind: str, key: Any, title: str, body: str,
                choices: Sequence[Mapping[str, str]], cluster_id: str, pool_id: str,
                case_id: Optional[str] = None, refs: Iterable[str] = (),
-               created_by: str = "ascender tick", at: Optional[str] = None
+               created_by: str = "ascender tick", at: Optional[str] = None,
+               header: Optional[Mapping[str, Any]] = None, replace: bool = False
                ) -> tuple[Path, bool]:
     """(path, written). An item with the same ID is left as it is.
 
     With `case_id`, the heading names the finding first
     (`finding_heading`, the title read from its case.json), so `title`
     says only what is asked: do not repeat the finding's ID or title in it.
-    An item with no finding keeps `title` as given."""
+    An item with no finding keeps `title` as given.
+
+    `header`: more fields for the item's header (a lower-case key the
+    writer does not set itself). `replace`: an item with the same ID that
+    still waits on the owner (no answer file, not handled) is written
+    again with this text, keeping when it was made; one the owner answered
+    is left as it is. Only for an item that is not a go: a go card is
+    locked to its bytes."""
     if kind not in KINDS:
         raise InboxError(f"kind must be one of {KINDS}, not {kind!r}")
     if not choices:
         raise InboxError("an inbox item needs at least one choice")
+    if replace and kind in GO_KINDS:
+        raise InboxError("a go item is never written again: its go is locked to its bytes")
     iid = item_id(day, kind, key)
     path = _safe_target(workspace, inbox_dir(workspace) / f"{iid}.md")
     if path.is_file():
-        return path, False
+        if not replace or status(workspace, {"item_id": iid}) != "open":
+            return path, False
+        at = str(read_item(path).get("created_at") or "") or at
     answer = answers_dir(workspace) / f"{iid}.yaml"
     head = {"schema": SCHEMA, "item_id": iid, "kind": kind, "day": day,
             "cluster_id": cluster_id, "pool_id": pool_id, "case_id": case_id,
             "created_at": at or ledger.now_text(), "created_by": created_by,
             "choices": [str(c["choice"]) for c in choices], "refs": list(refs),
             "answer_file": str(answer.relative_to(Path(workspace)))}
+    for k, v in (header or {}).items():
+        if k in head or not HEADER_KEY_RE.match(str(k)):
+            raise InboxError(f"header field {k!r}: the writer sets it, or it is not a "
+                             "lower-case key")
+        head[str(k)] = v
     heading = (finding_heading(str(case_id), finding_title(workspace, case_id), title)
                if case_id else title)
     lines = render_header(head) + [f"# {heading}", "", body.rstrip(), "", "## Choices", ""]

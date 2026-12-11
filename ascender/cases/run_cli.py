@@ -47,6 +47,16 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case wait-for ID --day D [--day D2] --why W   the finding waits until each
                      day's snapshot is saved (`ascender move-on` stops it as waiting-data
                      until then); safe unattended; `--clear --why W` ends it sooner
+    ascender case ask-setup ID --need N --why W [--token-env VAR] [--seen TEXT]   a step
+                     can't be done until something on the host or in its access is fixed
+                     (N: capture, log-read or code-fetch): the preflight runs, one setup item
+                     goes to the owner, and the finding waits, held as stuck, until the
+                     preflight says N is ready (for capture, with env var VAR); `--seen`:
+                     the step's own error, which the preflight can't check, so the wait also
+                     needs the owner's `fixed`; safe unattended; `--clear --why W` ends it
+    ascender case checkout ID --repo R --commit C [--why W]   a second checkout of repo R
+                     at commit C for the same finding (code at another version is a free
+                     read: fetched as Open fetches, never asked); safe unattended
     ascender case rung3 ID [--study S]             a config-only rung 3 case: groundwork's evidence
                      check, then the hand-off and its own rung 3 go card to the inbox (Phase 7)
     ascender case rung3-go ID --quote Q --who W    the owner's rung 3 go, typed in chat
@@ -404,6 +414,37 @@ def _wait_for(ws, a):
     print(f"{a.case_id}: waits for data. {res['wait']['clears']}")
 
 
+def _ask_setup(ws, a):
+    if a.clear:
+        if a.need or a.token_env or a.seen:
+            raise stages.StageError("--clear ends the wait: give no --need, --token-env or "
+                                    "--seen with it")
+        res = stages.clear_setup(ws, a.case_id, why=a.why, by=a.by)
+        print(f"{a.case_id}: it waits for no setup fix now; the next run offers its step again")
+        for iid in res["closed"]:
+            print(f"closed: setup item {iid} (no finding waits for it now)")
+        return
+    if not a.need:
+        raise stages.StageError("say which ability the step needs (--need)")
+    res = stages.ask_setup(ws, a.case_id, need=a.need, why=a.why, by=a.by,
+                           token_env=a.token_env, seen=a.seen, probe=not a.no_probe)
+    print(f"{a.case_id}: waits for a setup fix: {res['found']['why']}.")
+    print(f"inbox: {res['item_id']} (setup: not a question; its one choice is `fixed`)")
+    if res["hold"]:
+        print(f"Goes on: {res['hold']['clears']}")
+
+
+def _checkout(ws, a):
+    res = stages.checkout_version(ws, a.case_id, repo=a.repo, commit=a.commit, by=a.by,
+                                  why=a.why)
+    if res["state"] == "same":
+        print(f"{a.case_id}: its own checkout is already at {res['commit'][:12]}: "
+              f"{res['path']}")
+        return
+    print(f"{a.case_id}: checkout {res['path']} at {res['commit'][:12]}"
+          + (" (already there)" if res["state"] == "already" else ""))
+
+
 def _rung3(ws, a):
     from ascender.cases import rung3
     res = rung3.prepare(ws, a.case_id, by=a.by, study=a.study)
@@ -679,6 +720,29 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
                    help="the day whose snapshot it waits for (again for more days)")
     p.add_argument("--why", required=True, help="why it waits (the plan's or the owner's words)")
     p.add_argument("--clear", action="store_true", help="end the wait before the day is saved")
+    p = cmd("ask-setup", _ask_setup, "a step can't be done until something on this machine "
+            "or in its access is fixed: one setup item for the owner, and the finding waits "
+            "until the preflight says it is ready (safe unattended); --clear ends it")
+    from ascender import preflight
+    p.add_argument("--need", choices=preflight.ABILITIES, default=None,
+                   help="the ability the step needs")
+    p.add_argument("--why", required=True, help="what the step needed it for")
+    p.add_argument("--token-env", default=None, metavar="VAR",
+                   help="for capture: the NAME of the env var the study's capture reads the "
+                        f"key from (default {preflight.DEFAULT_TOKEN_ENV}); never its value")
+    p.add_argument("--seen", default=None, metavar="TEXT",
+                   help="the step's own error, when it was refused in a way the preflight "
+                        "can't check (a key or login that ran out, a permission the account "
+                        "lacks); the wait then ends on the owner's `fixed`. Never put a key "
+                        "in it")
+    p.add_argument("--clear", action="store_true", help="end the wait before it is fixed")
+    p.add_argument("--no-probe", action="store_true",
+                   help="don't check that Prometheus answers on its port")
+    p = cmd("checkout", _checkout, "a second checkout of one repo at another commit, for "
+            "the same finding (fetched as Open fetches; safe unattended)")
+    p.add_argument("--repo", required=True, help="the repo, as repos.yaml names it")
+    p.add_argument("--commit", required=True, help="the commit (7 to 40 hex digits)")
+    p.add_argument("--why", default=None, help="what the study reads it for")
     # Phase 7: the rung 3 hand-off.
     cmd("rung3", _rung3, "check the evidence, write the rung 3 hand-off, put its go in the "
         "inbox", study=True)

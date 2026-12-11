@@ -231,6 +231,19 @@ OTHER_EVENTS = (
      "`ascender case wait-for`"),
     ("wait-for-data-ended", "a finding's wait for data ended by hand, before its days were "
      "saved", "`ascender case wait-for --clear`"),
+    # Setup fixes and free reads (cheap-step rules, phase 1).
+    ("waits-for-setup", "a finding held until a setup fix is made (a metrics key, a tool or "
+     "a login this machine lacks); one setup item tells the owner", "`ascender case ask-setup`"),
+    ("setup-fixed", "the preflight says the ability a finding waited for is ready, so its "
+     "wait ended and it goes on", "`ascender preflight`, or the owner's `fixed` answer"),
+    ("setup-wait-ended", "a finding's wait for a setup fix ended without the fix: ended by "
+     "hand, or the finding moved to another stage", "`ascender case ask-setup --clear`, or "
+     "`ascender preflight`"),
+    ("setup-said-fixed", "the owner said a setup fix is made while the preflight still "
+     "said not ready; their `fixed` is kept, so the finding goes on once a later preflight "
+     "says ready", "the owner's `fixed` answer"),
+    ("extra-checkout", "a second checkout of a repo at another commit, for the same finding "
+     "(a free read, never asked)", "`ascender case checkout`"),
     ("rung3-imported", "results from the owner's test cluster imported as a linked study, "
      "and the sim2real gain measured", "Phase 7 (`ascender case rung3-import`)"),
     ("rung3-abandoned", "the owner said no results will come; the finding moves on without "

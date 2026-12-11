@@ -226,6 +226,13 @@ KINDS: dict[str, dict[str, Any]] = {
         "ask": "Ascender can't tell whether one of your goals was met on {day}.",
         "affects": "That goal shows as \"not known\" until this is fixed.",
         "choices": {}},
+    "setup": {
+        "ask": "Ascender can't do a step until something on this machine, or in its access, "
+               "is fixed (a key, a tool or a login). The item says what, and how to fix it. "
+               "There is nothing to decide.",
+        "affects": "The findings the item lists wait until it is fixed. They go on by "
+                   "themselves once Ascender's check says it works.",
+        "choices": {"fixed": "I fixed it: check again now"}},
     "early-refit": {
         "ask": "A pool's daily checks were set up from very little data. Now there are full "
                "days. Re-tune them?",
@@ -323,6 +330,7 @@ NEED_TAG = {
     **{k: "Tell" for k in ("blind-spot", "traffic-stop", "goal-not-known", "rung3-results",
                            "hand-score")},
     "handoff": "Pass on",
+    "setup": "Fix",
 }
 NO_SHORT = "Ascender has not written a short summary yet. It does on its next run."
 

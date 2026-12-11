@@ -377,6 +377,7 @@ INPUT_WHAT = {
     "goal-not-known": "say how to check a goal", "objective-change": "check a goal change",
     "baselines-update": "approve better early baselines",
     "early-refit": "re-tune checks set up from little data",
+    "setup": "fix something on this machine or in its access",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -399,6 +400,7 @@ AFFECTS = {
     "objective-change": "goals and the order may change",
     "baselines-update": "how far from typical a day must be before Ascender warns",
     "early-refit": "what the pool's daily checks warn about",
+    "setup": "the findings it lists wait until it is fixed",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.
@@ -1250,7 +1252,12 @@ def _needs_session(ws: Path, findings: Mapping[str, dict[str, Any]],
         if e.get("stop") in ("stuck", "waiting-data") and hold:
             f["state"] = e["stop"]
             f["hold"] = dict(hold)
-            if e["stop"] == "stuck":
+            if hold.get("setup"):
+                # A wait for a setup fix (`ascender case ask-setup`) is held
+                # as stuck, but says what it waits for.
+                why = str(hold.get("why")).rstrip(".")
+                f["state_text"] = why[:1].upper() + why[1:] + "."
+            elif e["stop"] == "stuck":
                 f["state_text"] = "Stuck: " + str(hold.get("why")).rstrip(".") + "."
             else:
                 f["state_text"] = (f"Waits for data {hold.get('short')}: "
