@@ -203,7 +203,7 @@
 
     <section id="case">
       <h2>Inside a finding</h2>
-      <p class="sub">A finding can take days. After each tick the scheduled run moves it on, step after step, until it reaches a go, a question, a running test, or its end. The map shows the same steps.</p>
+      <p class="sub">A finding can take days. After each tick the scheduled run moves it on, step after step, until it reaches a go, a question, a setup fix, a running test, or its end. The map shows the same steps.</p>
       <div class="track">
         <div class="st auto"><div class="dot">👁️</div><b>Seen</b><small>the days its flags showed up</small></div>
         <div class="st agent"><div class="dot">🧩</div><b>Grouped</b><small>flags with one cause, and why</small></div>
@@ -215,6 +215,15 @@
         <div class="st agent"><div class="dot">📤</div><b>Work item</b><small>hand-off or issue, drafted</small></div>
       </div>
       <p>The files keep their old names, so nothing that reads them breaks: each finding is a folder <code>cases/&lt;id&gt;/</code> with its <code>case.json</code>, and its ID is its <code>case_id</code>. Inside, the steps are called stages (<code>open</code>, <code>plan</code>, <code>plan-review</code>, <code>run</code>, <code>draft-answer</code>, <code>verdict</code>, <code>action</code>, <code>follow-up</code>).</p>
+      <h3>How a study works</h3>
+      <p>Ascender does every cheap step it may before it takes a costly step or asks you.</p>
+      <div class="grid c2">
+        <div class="card"><div class="icon i-safe">🧱</div><h3>The floor</h3><p>At the start of the Test plan step, three checks run on the saved data: when it started, every server or some, and what changed near the start. They are facts, each with its file, and name no cause. <code>ascender case floor ID</code> writes <code>floor.json</code>. No approval needed.</p></div>
+        <div class="card"><div class="icon i-agent">🧭</div><h3>The leads list</h3><p>With the plan, the agent writes its list of places to look, best first, in <code>leads.json</code>. It covers more than one kind of cause. A lead is ruled in or out only with a file that holds the evidence, and no lead is ever dropped. You can pin or veto one.</p></div>
+        <div class="card"><div class="icon i-safe">🔁</div><h3>The cheap loop</h3><p>With no simulator, the study takes one lead at a time: saved data, code, and (under the standing rule) a read-only capture. It may run toolbox checks (<code>ascender case check ID --tool router</code>, and others) that write files the answer can cite. It stops when a lead is ruled in, when none it may run is left, or at its limits: 8 steps and 3 captures unless <code>cluster.yaml</code> says others, or a step that found nothing new.</p></div>
+        <div class="card"><div class="icon i-stop">🚪</div><h3>The exits</h3><p>Then the code checks the next step first: ask you a fact (only once every lead is closed), or start a new round for Spotlights (always your go), a simulator run (only for a setting BLIS can model), or a rung 3 hand-off. If the simulator can't model it and rung 3 does not fit, the answer names the idea as untested.</p></div>
+      </div>
+      <p>One round is one plan and one go. At each approval the plan is copied to <code>plan.approved.md</code>, and the part above its step log is fixed: a new method or more steps need a new round. A missing key or tool is a setup fix, never a question: <code>ascender preflight</code> finds it, and the finding goes on by itself once it is fixed.</p>
       <p>Ascender's notes on a finding ("what it means": the cost, how sure we are, what is still unknown) are in <code>cases/&lt;id&gt;/guide-notes.md</code>. The map and the page show them, marked as Ascender's. They never hold a state: only the map says that.</p>
 
       <h3>The evidence ladder</h3>
@@ -231,7 +240,7 @@
 
     <section id="tools">
       <h2>Where Nous, BLIS and Spotlights fit</h2>
-      <p class="sub">They are used at one step only: the test run. They are outside tools that you install. Ascender does not include them. The finding's test plan picks which ones to use, and the answer cites what they found.</p>
+      <p class="sub">They are used at one step only: the test run. They are outside tools that you install. Ascender does not include them. The finding's test plan picks which ones to use, and the answer cites what they found. Most findings start with the cheap steps (code reading and saved data); a costly tool comes in a new round, when the leads point at it.</p>
       <figure class="figure">
         <svg viewBox="0 0 1000 400" role="img" aria-label="The test plan picks methods: code reading, telemetry, Spotlights, or Nous in BLIS. Each feeds the answer. A Nous win can lead to sim2real prep and a test on your own cluster.">
           <defs>
@@ -296,7 +305,7 @@
 
       <table>
         <tr><th style="width:140px">Tool</th><th>What it is</th><th style="width:210px">Good for</th><th style="width:190px">Needs your go</th></tr>
-        <tr><td>🔦 <b>Spotlights</b></td><td>An engine that reads one or more code modules, at the commit the pool runs, and lists ideas to improve them. Each idea has a file and line, and a guess at how much it helps. About $3–5 and an hour per module.</td><td>"What in this code could make X better?" It gives leads, not proof. Its guess is never used as a number in the answer.</td><td><span class="tag you">always</span> The standing rule does not cover it.</td></tr>
+        <tr><td>🔦 <b>Spotlights</b></td><td>An engine that reads one or more code modules, at the commit the pool runs, and lists ideas to improve them. Each idea has a file and line, and a guess at how much it helps. About $3–5 and an hour per module.</td><td>"What in this code could make X better?" It gives hints to check, not proof. Its guess is never used as a number in the answer.</td><td><span class="tag you">always</span> The standing rule does not cover it.</td></tr>
         <tr><td>🧪 <b>BLIS</b></td><td>A simulator of llm-d serving (from inference-sim). It runs a workload against a model of the servers and the EPP, and measures latency and throughput. No real GPUs.</td><td>Settings it can model. Before a plan uses it, a check asks "can BLIS model this setting?" If not, the plan leaves it out and says why. It is never faked.</td><td>Runs only through Nous, so Nous's rule applies.</td></tr>
         <tr><td>🧪 <b>Nous</b></td><td>An experiment runner. It turns a question into hypotheses, runs each one as BLIS runs, compares them, and writes down what it learned (its "principles"). One Nous campaign is one simulator run, in Ascender's words.</td><td>"Does setting X beat setting Y?" with measured numbers. This is rung 2. Hours of run time, and tens of GB on disk.</td><td><span class="tag agent">over your cost limit</span> Under it, with the standing rule on, it starts by itself.</td></tr>
         <tr><td>🌉 <b>sim2real</b></td><td>A tool that turns a simulator win into a real llm-d deployment. Ascender only prepares its input bundle. It never deploys.</td><td>After a Nous win, or a config-only finding, that is worth a real test. This is rung 3: you run it on your own test cluster.</td><td><span class="tag you">always, with you there</span></td></tr>

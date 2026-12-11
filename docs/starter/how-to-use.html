@@ -80,7 +80,7 @@
         <div class="card"><h3>“Walk me through my findings.”</h3><p>Follows <code>ascender-guide</code>. It opens with "N decisions wait on you", then takes each finding that needs you, and asks whether to go on after three.</p></div>
         <div class="card"><h3>“What's waiting on me?”</h3><p>The same skill. It shows the map's top part and what each waiting item asks.</p></div>
         <div class="card"><h3>“Run the Ascender tick.”</h3><p>Follows <code>ascender-tick</code>: the tick, the grouping, then the moving-on step. The report starts with what waits on you.</p></div>
-        <div class="card"><h3>“Move finding &lt;id&gt; on now.”</h3><p>Does its next steps in this session, instead of waiting for the scheduled run. It still stops at a go or a question.</p></div>
+        <div class="card"><h3>“Move finding &lt;id&gt; on now.”</h3><p>Does its next steps in this session, instead of waiting for the scheduled run. It still stops at a go, a question or a setup fix.</p></div>
         <div class="card"><h3>“Run the sweep on pool alpha.”</h3><p>Follows <code>ascender-sweep</code>. Anything it sees comes back as a draft fact or draft rule.</p></div>
         <div class="card"><h3>“Go through the Ascender inbox with me.”</h3><p>Follows <code>ascender-inbox</code>: every item waiting on you, one at a time.</p></div>
       </div>
@@ -123,6 +123,7 @@
             <tr><td><code>ascender ui</code></td><td>The page: the "Findings" page (what waits on you, then every finding), the inbox.</td></tr>
             <tr><td><code>ascender cases</code></td><td>The findings in progress, most important goal first. <code>--all</code> adds the done ones.</td></tr>
             <tr><td><code>ascender case show ID</code></td><td>One finding's record: its step, flags, events.</td></tr>
+            <tr><td><code>ascender case leads ID</code></td><td>One finding's leads list: the places to look, best first, and the state of each.</td></tr>
             <tr><td><code>ascender inbox</code></td><td>Items waiting on you. <code>--all</code> adds handled ones.</td></tr>
             <tr><td><code>ascender approvals</code></td><td>Every go and launch: who, when, from chat, the inbox, the page, or under the standing rule.</td></tr>
             <tr><td><code>ascender standing-rule show</code></td><td>Is the standing rule on, since when, what it covers, and your cost limit.</td></tr>
@@ -137,6 +138,7 @@
             <tr><td><code>ascender move-on</code></td><td>Each finding's next step, and whether this session may do it. Reads only. <code>--case ID</code> for one.</td></tr>
             <tr><td><code>ascender inbox apply</code></td><td>Act on every answer you wrote in <code>inbox/answers/</code>, once each. The answers are your choices, already made, so this records none of its own: the scheduled run runs it first.</td></tr>
             <tr><td><code>ascender move-on notify</code></td><td>The scheduled run's last step: the daily view's top again, and your notify command, if you set one.</td></tr>
+            <tr><td><code>ascender preflight</code></td><td>What a study can do on this machine (capture, log read, code fetch), and what to fix. It never reads a key. The scheduled run runs it while a finding waits for a setup fix.</td></tr>
             <tr><td><code>ascender snapshot</code></td><td>Only the daily snapshot and each new day's verdict.</td></tr>
             <tr><td><code>ascender goals --day D</code></td><td>Check each pool's goals against one saved day. Offline.</td></tr>
             <tr><td><code>ascender detect</code></td><td>Run each detector once per pool. <code>--from-snapshot</code> runs from a saved day with no network.</td></tr>
@@ -153,6 +155,7 @@
             <tr><td><code>ascender case merge|split|close|reopen</code></td><td>Fix how flags were grouped, or end a finding.</td></tr>
             <tr><td><code>ascender case close ID --as nothing-to-do --reason R --who NAME --end-items</code></td><td>"Not worth it": end a finding as nothing to do, and mark what it waited on as not needed.</td></tr>
             <tr><td><code>ascender case review ID --decision rework --note N --who NAME</code></td><td>"Change the plan": send the plan back with your note.</td></tr>
+            <tr><td><code>ascender case leads ID --pin N --who NAME</code></td><td>Pin lead N to the top of a finding's leads list. <code>--veto N</code> stops Ascender from running it; <code>--clear N</code> takes your mark off. Or write <code>pin lead N</code> or <code>veto lead N</code> in an answer's note.</td></tr>
             <tr><td><code>ascender case act ID --choice rejected --note N --who NAME</code></td><td>"Reject the work item": undo a work item Ascender drafted, before it is filed. The finding ends as rejected.</td></tr>
             <tr><td><code>ascender case reopen ID --reason R --who NAME</code></td><td>"Reopen it": a finding that ended goes back in progress.</td></tr>
             <tr><td><code>ascender knowledge reject PATH --digest D --note N --who NAME</code></td><td>"Reject the decision fact": undo a decision fact Ascender approved under the standing rule.</td></tr>
@@ -199,11 +202,12 @@ on 2026-11-21?</pre></div>
           <p>Then run <code>ascender inbox apply</code>, or leave it for the scheduled run. It acts on each answer once and says what it did. On the page or in chat, your answer is acted on at once.</p>
         </div>
       </div>
-      <p>With the standing rule on, fewer items come: Ascender approves its own plans, answers and small runs. What stays is a go for something costly, or a question that is truly unclear.</p>
+      <p>With the standing rule on, fewer items come: Ascender approves its own plans, answers and small runs. What stays is a go for something costly, a question that is truly unclear, or a setup fix. Ascender never asks you for data it has saved or code it can fetch.</p>
+      <p>A <strong>setup</strong> item is not a question. A step needs something on your machine or in its access (the metrics key in the session, a tool, a login). The item says what, how to fix it, and which findings wait. Its one choice is <code>fixed</code>: that runs <code>ascender preflight</code> again, and the findings go on by themselves.</p>
       <h3>Kinds of items you will see</h3>
       <div class="pill-row">
         <span class="tag you">launch go</span><span class="tag you">rung 3 go</span><span class="tag you">issue go ("File it")</span><span class="tag you">plan go (rule off)</span><span class="tag you">draft answer go (rule off)</span>
-        <span class="tag agent">blind-spot value</span><span class="tag agent">grouping question</span><span class="tag agent">finding paused as stale</span>
+        <span class="tag agent">blind-spot value</span><span class="tag agent">try again?</span><span class="tag agent">grouping question</span><span class="tag agent">finding paused as stale</span><span class="tag agent">setup fix</span>
         <span class="tag once">EPP rollout</span><span class="tag once">metric change</span><span class="tag once">new namespace with traffic</span>
         <span class="tag auto">fact approval</span><span class="tag auto">rule approval</span><span class="tag auto">rule promotion</span><span class="tag auto">code-diff review</span>
       </div>
@@ -261,11 +265,12 @@ on 2026-11-21?</pre></div>
       <h2>What still needs you</h2>
       <p class="sub">Whatever the standing rule says.</p>
       <div class="grid c2">
-        <div class="card"><div class="icon i-you">💸</div><h3>A costly run</h3><p>A simulator run over the cost limit, with no estimate, or with no limit set. Any launch that is not a simulator run.</p></div>
+        <div class="card"><div class="icon i-you">💸</div><h3>A costly run</h3><p>A simulator run over the cost limit, with no estimate, or with no limit set. Any launch that is not a simulator run, such as a Spotlights search of the code.</p></div>
         <div class="card"><div class="icon i-you">🧪</div><h3>Rung 3</h3><p>A sim2real hand-off to your test cluster. It needs your cluster and your people, and someone present.</p></div>
         <div class="card"><div class="icon i-you">📣</div><h3>Filing on GitHub</h3><p>"File it" on a drafted issue. It is public and can't be taken back, so it needs your go, with you there.</p></div>
         <div class="card"><div class="icon i-you">📚</div><h3>Facts and the shared library</h3><p>A fact the sweep drafts (every later finding trusts it), and promoting a rule to the shared library.</p></div>
-        <div class="card"><div class="icon i-agent">❔</div><h3>"Can't tell"</h3><p>A result that can't say. You choose whether to try again, and what would answer it.</p></div>
+        <div class="card"><div class="icon i-agent">❔</div><h3>"Can't tell"</h3><p>A result that can't say. You are asked only once every lead Ascender could check is closed. You choose whether to try again, and what would answer it. The item shows the leads list.</p></div>
+        <div class="card"><div class="icon i-agent">🔧</div><h3>A setup fix</h3><p>A step needs something on your machine: the metrics key in the session, a tool, a login. Fix it, then answer the item <code>fixed</code>. There is nothing to decide.</p></div>
         <div class="card"><div class="icon i-agent">🧩</div><h3>What only you know</h3><p>A fact Ascender can't find (the commit a pool runs, the day a hand-off shipped), or a grouping it can't decide.</p></div>
       </div>
       <p>Ascender never changes the cluster.</p>
@@ -277,11 +282,12 @@ on 2026-11-21?</pre></div>
         <tr><th></th><th>Attended (you are there)</th><th>Scheduled (<code>ASCENDER_UNATTENDED=1</code>)</th></tr>
         <tr><td>Tick, snapshot, grouping</td><td>✅</td><td>✅</td></tr>
         <tr><td>Act on your answers; start a run you already approved</td><td>✅</td><td>✅ marked <code>WHILE UNATTENDED</code></td></tr>
-        <tr><td>Check out the code, draft the plan, a rung 3 hand-off, the work item, Ascender's notes</td><td>✅</td><td>✅ files only</td></tr>
+        <tr><td>Check out the code, run the floor, draft the plan and the leads list, a rung 3 hand-off, the work item, Ascender's notes</td><td>✅</td><td>✅ files only</td></tr>
         <tr><td>Do the study, give the verdict</td><td>✅</td><td>✅ only under the standing rule</td></tr>
         <tr><td>Make the draft answer final</td><td>✅ after your go, or under the standing rule</td><td>✅ only under the standing rule</td></tr>
         <tr><td>A simulator run under the cost limit</td><td>✅ under the standing rule</td><td>✅ only under the standing rule</td></tr>
         <tr><td>A "can't tell" verdict</td><td>✅</td><td>❌ asks you</td></tr>
+        <tr><td>Pin or veto a lead (<code>case leads --pin</code> or <code>--veto</code>; a pin in your answer's note is acted on like any answer)</td><td>✅ with your <code>--who</code></td><td>❌ refused</td></tr>
         <tr><td>Give a go; a rung 3 go</td><td>✅ yours only</td><td>❌ never</td></tr>
         <tr><td>Merge, split, close, reopen, ask</td><td>✅ with your <code>--who</code></td><td>❌ refused</td></tr>
         <tr><td>Turn the standing rule on or off</td><td>✅ you, yourself</td><td>❌ refused</td></tr>

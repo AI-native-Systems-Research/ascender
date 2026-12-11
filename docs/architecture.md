@@ -107,7 +107,7 @@ with the owner there.
 | 2. Check | Runs the three detectors (rule pack, peer group, headroom) and the goal, SLO, shape, tier, router and stall checks, offline, on the saved day | `detectors/`, `ascender/goals.py`, `slo.py`, `shape.py`, `tiers.py`, `routers.py`, `stalls.py` (with `steps.py`) | `snapshots/<day>/verdict/` |
 | 3. Flag | Turns each thing worth a look into a flag. A flag whose cause is already known joins that finding; the rest wait | `ascender/signals.py` | `signals/<day>.json` |
 | 4. Group | The agent groups the waiting flags: one suspected cause per finding | `references/grouping.md`, `ascender group draft`, then `apply` | `cases/<id>/` |
-| 5. Move on | Takes each finding forward until it needs a go or an answer, or is done | `ascender move-on`, `ascender/cases/`, `ascender/investigation/` | `cases/<id>/`, `runs/` |
+| 5. Move on | Takes each finding forward until it needs a go, an answer or a setup fix, or is done | `ascender move-on`, `ascender/cases/`, `ascender/survey.py`, `ascender/preflight.py`, `ascender/investigation/` | `cases/<id>/`, `runs/` |
 | 6. Report | Lists what waits on the owner and where each finding is, and runs your notify command | `ascender/inbox.py`, `view.py`, `guide.py`, `ui/`, `notify.py` | `inbox/`, `views/<day>.md` |
 
 Steps 1 to 3 are one command, `ascender tick`. Only step 1 talks to the
@@ -116,14 +116,38 @@ cluster; every step after it reads saved files.
 ## A finding's path
 
 ```
-open → plan → plan review → test → answer → verdict → work item → follow-up
+open → floor → plan → plan review → test → answer → verdict → work item → follow-up
 ```
 
 A finding ends as a work item (a hand-off for your operators, or a
 drafted issue for llm-d) or as "nothing to do". It stops on the way only
-for a go (a costly test) or a question only you can answer. How much it
-does alone depends on two settings you choose: the standing rule and the
-cost limit (see [getting-started.md](getting-started.md)).
+for a go (a costly test), a question only you can answer, or a setup fix
+(something on your machine a step needs, such as the metrics key). How
+much it does alone depends on two settings you choose: the standing rule
+and the cost limit (see [getting-started.md](getting-started.md)).
+
+**The floor** is a step of its own, between open and plan. Three checks
+run on the saved data: when it started (onset), every server or some
+(spread), and what changed near the start (change). They are facts, each
+with the file that holds it, and they name no cause. The step needs no
+approval. The code is `ascender/survey.py`; `ascender case floor ID` runs
+it and writes `cases/<id>/floor.json`. The same file holds the toolbox:
+checks the agent may run during the test (`ascender case check ID --tool
+load-and-mix|router|measurement|compare`), each writing a file the answer
+can cite.
+
+**The test** works a list of leads, the places to look, best first
+(`ascender/cases/leads.py`, kept in `cases/<id>/leads.json`). In a test
+with no simulator, the cheap loop (`ascender/cases/loop.py`) runs one
+lead at a time on saved data, code and, if allowed, a read-only capture.
+It stops when a lead is ruled in, when no lead it may run is left, or at
+its limits (`guide.loop_limits` in `cluster.yaml`). Then the study leaves
+by an exit the code checks first (`ascender/cases/exits.py`): ask you a
+fact, or start a new round for Spotlights, a simulator run or a rung 3
+hand-off. Free reads (saved data, records, code) are never asked; a
+missing key or tool is a setup fix, found by `ascender preflight`
+(`ascender/preflight.py`). See "How a finding is studied" in
+[reference.md](reference.md).
 
 ## Code layout
 

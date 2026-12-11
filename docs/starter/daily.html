@@ -73,7 +73,7 @@
         <div class="slot"><div class="card">
           <span class="tag agent">agent · optional</span>
           <h3>Push a finding on now</h3>
-          <p>Press "Do this now" on the page: the next scheduled run does that step first. Or ask your agent to move the finding on now, in chat. It still stops at a go or a question.</p>
+          <p>Press "Do this now" on the page: the next scheduled run does that step first. Or ask your agent to move the finding on now, in chat. It still stops at a go, a question or a setup fix.</p>
         </div></div>
       </div>
     </section>
@@ -88,6 +88,7 @@
         <tr><td><code>by Ascender, under the standing rule</code></td><td>Ascender approved a step itself (a plan, an answer, a small run).</td><td>Nothing. <code>ascender approvals</code> lists each one, if you want to check.</td></tr>
         <tr><td><code>To confirm …</code></td><td>Something needs your yes before it goes on.</td><td>Read it; answer on the page or in chat.</td></tr>
         <tr><td><code>Question for the owner …</code></td><td>The loop isn't sure, and won't guess.</td><td>Answer the item it names.</td></tr>
+        <tr><td><code>it waits for a setup fix</code></td><td>A step needs something on this machine or in its access: the metrics key in the session, a tool, a login. It is not a question.</td><td>Do what the <code>setup</code> item says, then answer it <code>fixed</code>. The finding goes on by itself.</td></tr>
         <tr><td><code>TOKEN FOUND</code></td><td>A snapshot scan found something that looks like a secret.</td><td>Look now. Find where it came from.</td></tr>
         <tr><td><code>problem …</code></td><td>A step could not finish.</td><td>Read the reason; the next run picks up where this stopped.</td></tr>
         <tr><td>Login token looks expired</td><td>Prometheus or kubectl said 401 / 403.</td><td>Refresh your token or log in again. Metrics catch up later; config and logs for a day older than a day are lost.</td></tr>
@@ -124,9 +125,9 @@
         <tr><th style="width:150px">Step</th><th>Ascender</th><th>You</th></tr>
         <tr><td>Seen, grouped</td><td>Groups flags with one cause, and writes down why.</td><td>Only if the grouping is unclear.</td></tr>
         <tr><td>Code checked out</td><td>Checks out the code at the commit the pool runs.</td><td>Supply the commit, if it can't find it.</td></tr>
-        <tr><td>Test plan</td><td>Writes <code>plan.md</code>: method, rung, predicted gain, side effects, cost.</td><td>Under the standing rule: nothing. With it off: <span class="tag you">approve · edit · rework · deny</span></td></tr>
-        <tr><td>Test run</td><td>A plan with no simulator goes straight on. A simulator run under your cost limit starts by itself, under the standing rule.</td><td><span class="tag you">go</span> for a run over the limit (or with no estimate or no limit), and for rung 3</td></tr>
-        <tr><td>Answer</td><td>Writes <code>answer.json</code>; every claim cites a file.</td><td>If it says "can't tell": whether to try again. With the rule off: finalize or send back.</td></tr>
+        <tr><td>Test plan</td><td>First the floor: three checks on saved data (when it started, which servers, what changed), in <code>floor.json</code>. Then <code>plan.md</code>: method, rung, predicted gain, side effects, cost, and the cheap loop's methods and limits. And the leads list: the places to look, best first.</td><td>Under the standing rule: nothing. With it off: <span class="tag you">approve · edit · rework · deny</span></td></tr>
+        <tr><td>Test run</td><td>A plan with no simulator runs the cheap loop: one lead at a time, on saved data, code and (under the standing rule) a read-only capture. Each step is added to the plan's step log. It stops when a lead is ruled in, when no lead it may run is left, or at a limit. A simulator run under your cost limit starts by itself, under the standing rule.</td><td><span class="tag you">go</span> for a run over the limit (or with no estimate or no limit), for Spotlights, and for rung 3. A setup fix, if a step needs one.</td></tr>
+        <tr><td>Answer</td><td>Writes <code>answer.json</code>; every claim cites a file.</td><td>If it says "can't tell": whether to try again. You are asked only once every lead it could check is closed. Write <code>pin lead N</code> or <code>veto lead N</code> in your note to steer the next round. With the rule off: finalize or send back.</td></tr>
         <tr><td>Verdict</td><td>Records the level, reason and conditions. Drafts the decision fact (approved under the standing rule).</td><td>—</td></tr>
         <tr><td>Work item</td><td>Drafts <code>handoff.md</code> for operators, or <code>issue.md</code>. Files nothing.</td><td>Hand it to the operators, or <span class="tag you">File it</span></td></tr>
         <tr><td>Follow-up</td><td>The tick checks about a week after a hand-off ships.</td><td>Judge it only if it can't tell.</td></tr>
@@ -169,6 +170,7 @@
         <tr><td>A detector exits 3 and names a credential or library</td><td>Run from a clean shell with <code>.venv</code>. Don't unset a credential just to get past it; use a shell that never had it.</td></tr>
         <tr><td>"Can't tell which workspace"</td><td>Pass <code>--workspace PATH</code> or set <code>$ASCENDER_WORKSPACE</code>.</td></tr>
         <tr><td>A day was missed</td><td>Just run the tick again. It catches up on every day due while Prometheus still holds it. Missed recordings are listed in <code>snapshots/missed.jsonl</code>.</td></tr>
+        <tr><td>A finding waits for a setup fix</td><td>The <code>setup</code> item says what is missing (say, the metrics key is not in the scheduled run's session). Fix it where the scheduled run sees it, then run <code>ascender preflight</code> or answer the item <code>fixed</code>. The finding goes on by itself. If the item says a step saw the problem itself (a key or login that ran out), answer it <code>fixed</code>: the preflight can't check that, so the finding waits for your answer.</td></tr>
         <tr><td>A finding waits for a commit</td><td>The local clone lacks it, and Ascender could not fetch it from the clone's origin (it tries by itself). The item says why. Fix what it names (a wrong origin, say), or fetch the commit as the item shows, then answer it.</td></tr>
         <tr><td>A command refuses with "unattended"</td><td>That command records your choice. Run it in an attended session.</td></tr>
         <tr><td>Your notify command didn't run</td><td><code>ascender move-on notify --dry-run</code> says what would run, or why not. A decision is told only once, even when the command failed.</td></tr>
