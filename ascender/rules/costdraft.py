@@ -14,6 +14,12 @@ the same layout as an existing cost model:
   per-opportunity judgment constants, the pinned config values kubectl
   cannot read. Never a guessed number.
 
+Headroom's own settings (the observation windows and
+`pinned_config.stale_after_days`, detectors/headroom/config.py
+TOOL_SETTINGS) are not facts about the pool: they are drafted with the
+tool's standard values, with that provenance, and the owner may change
+them. A cost model may not leave one empty.
+
 `output.default_mode` is `tokens_only` while the price is not supplied, so
 the pool's headroom never shows a dollar figure built on a missing price.
 
@@ -33,9 +39,13 @@ import yaml
 
 from ascender.rules import discover
 from detectors.core import files, scope, traffic
+from detectors.headroom.config import TOOL_SETTINGS
 
 SCHEMA = "cost-draft/1"
 DRAFTS = Path("rules") / "drafts"
+SETTINGS_PROVENANCE = ("headroom's standard setting (detectors/headroom/config.py "
+                       "TOOL_SETTINGS); change it with --set if this pool needs another. "
+                       "Not a fact to look up, and never left empty.")
 
 
 class CostDraftError(RuntimeError):
@@ -206,20 +216,25 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                           "OWNER": "judgment constant; confirm for this pool"},
         "nixl_expiry": {"reprefills_per_expiry": None,
                         "OWNER": "judgment constant; confirm for this pool"},
-        "pinned_config": {"stale_after_days": None, "values": {
+        "pinned_config": {"stale_after_days": TOOL_SETTINGS["pinned_config.stale_after_days"],
+                          "stale_after_days_provenance": SETTINGS_PROVENANCE,
+                          "values": {
             k: _owner("kubectl cannot read it; give the value and the date")
             for k in ("engine_ttl", "enable_mfu_metrics", "kv_cache_metrics_sample",
                       "latency_predictor_enabled")}},
-        "windows": {"window_hours": None, "epoch_utc": "1970-01-01T00:00:00Z",
-                    "lookback_hours": None, "guard_window_days": None,
-                    "absent_window_hours": None,
-                    "OWNER": "the headroom tool's windows; give the same as the other pools "
-                             "unless this pool needs others"},
+        "windows": {"window_hours": TOOL_SETTINGS["windows.window_hours"],
+                    "epoch_utc": "1970-01-01T00:00:00Z",
+                    "lookback_hours": TOOL_SETTINGS["windows.lookback_hours"],
+                    "guard_window_days": TOOL_SETTINGS["windows.guard_window_days"],
+                    "absent_window_hours": TOOL_SETTINGS["windows.absent_window_hours"],
+                    "provenance": SETTINGS_PROVENANCE, "tier": "modeled"},
         "output": {"default_mode": "tokens_only",
                    "why": "no price is supplied yet, so no dollar figure"},
     }
-    owner.append("windows.*: the observation windows (a tool setting; usually the same as "
-                 "the other pools)")
+    inferred.append("windows.* and pinned_config.stale_after_days: headroom's standard "
+                    "settings (" + ", ".join(f"{k.split('.')[-1]} {v}"
+                                             for k, v in TOOL_SETTINGS.items())
+                    + "); change one with --set if this pool needs another")
     text = (f"# DRAFT cost model for pool {pool_id} (namespace {ns}), from {src}.\n"
             "# Not in use. Fill every null (each says OWNER: what to give), then copy this\n"
             f"# file to cost-models/{pool_id}.yaml. Values here were worked out from stored\n"

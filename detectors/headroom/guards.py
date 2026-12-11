@@ -253,20 +253,45 @@ def gpus_per_pod_queries(dcgm_scope: str) -> tuple[str, str]:
     )
 
 
+#: What an empty fleet.gpus_per_pod leaves out (a CPU-only pool has no DCGM
+#: to measure it from, and its owner may leave it empty).
+NO_GPUS_PER_POD = (
+    "The cost model leaves fleet.gpus_per_pod empty, so no GPU-second or dollar "
+    "figure that needs it is shown.")
+
+
+def configured_gpus_text(configured: Optional[float]) -> str:
+    """What the dollar figures use for GPUs per pod, unchecked this run."""
+    if configured is None:
+        return NO_GPUS_PER_POD
+    return (f"Dollar figures use the configured fleet.gpus_per_pod="
+            f"{configured:g}, unchecked this run.")
+
+
 def check_gpus_per_pod(series: Optional[float], pods: Optional[float],
-                       configured: float) -> Optional[dict]:
-    """A warning dict if the measured GPUs/pod is unknown or differs."""
+                       configured: Optional[float]) -> Optional[dict]:
+    """A warning dict if the measured GPUs/pod is unknown or differs, or the
+    cost model does not give it. The measured value is never substituted
+    for an empty configured one."""
     if not series or not pods:
         return {
             "code": "gpus_per_pod_unmeasured", "level": "warn",
             "text": (
                 "Could not measure GPUs per pod from DCGM "
-                f"(series={series}, pods={pods}). Dollar figures use the "
-                f"configured fleet.gpus_per_pod={configured:g}, unchecked "
-                f"this run."
+                f"(series={series}, pods={pods}). "
+                + configured_gpus_text(configured)
             ),
         }
     measured = series / pods
+    if configured is None:
+        return {
+            "code": "gpus_per_pod_not_given", "level": "warn",
+            "text": (
+                f"DCGM shows {series:g} GPUs over {pods:g} pods = "
+                f"{measured:.2f} GPUs per pod. {NO_GPUS_PER_POD} Give it in "
+                f"the cost model to see them."
+            ),
+        }
     if abs(measured - float(configured)) > 1e-9:
         return {
             "code": "gpus_per_pod_mismatch", "level": "warn",

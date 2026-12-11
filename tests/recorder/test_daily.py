@@ -59,6 +59,39 @@ def test_a_day_with_a_failed_reply_is_due_again(ws):
     assert not daily.day_complete(ws, date(2026, 11, 17))
 
 
+def test_a_pool_left_out_for_a_broken_facts_file_keeps_the_day_due(ws):
+    """Review of #10: a pool left out of the list because a facts file of
+    its is there but broken (a headroom setting headroom cannot use) keeps
+    the day due, for that pool, until it is fixed. Never complete for good."""
+    from ascender.recorder import lists
+    _complete_day(ws, "2026-11-17")
+    snap = ws / "snapshots" / "2026-11-17"
+    lists._set_pool_notes(snap, {"q": "cost-models/q.yaml has 1 headroom setting(s) ..."})
+    assert set(lists.pools_left_out(snap)) == {"q"}
+    assert not daily.day_complete(ws, date(2026, 11, 17))
+    assert not daily.day_complete(ws, date(2026, 11, 17), ["p", "q"])
+    assert daily.day_complete(ws, date(2026, 11, 17), ["p"])     # q's part only
+    assert daily.days_due(ws, today=date(2026, 11, 18)) == [date(2026, 11, 17)]
+    # Once the build lists the pool again, the note goes and the day is done.
+    lists._set_pool_notes(snap, {})
+    assert lists.pools_left_out(snap) == {} and daily.day_complete(ws, date(2026, 11, 17))
+    assert not (snap / "not_collected.json").exists()
+
+
+def test_the_snapshot_record_keeps_the_recorders_notes(ws):
+    """The snapshot rewrites not_collected.json with a pool on every entry;
+    a second rewrite must still keep the recorder's notes that hold a day due."""
+    from ascender.recorder import lists
+    from ascender.snapshot import not_collected as nc
+    _complete_day(ws, "2026-11-17")
+    snap = ws / "snapshots" / "2026-11-17"
+    lists._set_pool_notes(snap, {"q": "broken"})
+    for _ in range(2):
+        nc.write(snap, nc.build(snap, pools=["p"], reasons={}))
+    assert set(lists.pools_left_out(snap)) == {"q"}
+    assert not daily.day_complete(ws, date(2026, 11, 17))
+
+
 def test_missing_recording_yaml_is_an_error(ws):
     (ws / "recording.yaml").unlink()
     with pytest.raises(SystemExit):
@@ -178,6 +211,40 @@ def test_the_daily_run_asks_the_traffic_questions_before_building_the_list(ws, m
     # Asked once a day, never again by record_day.
     day18 = [q.query for q in client.asked if q.time == "2026-11-18T23:59:59Z"]
     assert all(day18.count(t) == 1 for t in first)
+
+
+def test_the_daily_run_says_which_pool_was_left_out_and_notes_the_day_missed(ws, monkeypatch):
+    """Review of #10: the run names the pool and why, and missed.jsonl says
+    the day is held for a left-out pool, not "N items not collected" (the
+    recorder's own notes are not items) nor the fallback reason."""
+    from ascender.recorder import lists
+    _complete_day(ws, "2026-11-17")
+    _fixed_today(monkeypatch)
+    monkeypatch.setattr(record, "client_from_workspace", lambda w: _OkClient())
+    real_write = lists.write_snapshot
+
+    def write(d, w, det, questions=None):
+        q = Question(tool="rule_pack", label="x", kind="instant",
+                     time=f"{d.isoformat()}T23:59:59Z",
+                     query='max(vllm:num_requests_running{namespace="ns1"})')
+        snap = real_write(d, w, det, questions=[q])
+        lists._set_pool_notes(snap, {"q": "its dry run failed (made up)"})
+        return snap
+    monkeypatch.setattr(lists, "write_snapshot", write)
+    monkeypatch.setattr(rawdata, "export_days", lambda *a, **k: 0)
+    monkeypatch.setattr(record, "probe_retention", lambda w, **k: None)
+    said = []
+    assert daily.run_daily(ws, pause_s=0, out=said.append) == 1
+    text = "\n".join(said)
+    assert "pool q is left out of 2026-11-18's list: left out of the day's list: " \
+           "its dry run failed (made up)" in text
+    missed = [json.loads(l) for l in (ws / "snapshots" / "missed.jsonl").read_text().splitlines()]
+    assert [m["day"] for m in missed] == ["2026-11-18", "2026-11-19"]
+    for m in missed:
+        assert "pool(s) q left out of the list" in m["why"], m["why"]
+        assert "items not collected" not in m["why"] and "not complete yet" not in m["why"]
+    assert daily.days_due(ws, today=date(2026, 11, 20)) == [date(2026, 11, 18),
+                                                            date(2026, 11, 19)]
 
 
 # --- which workspace, when --workspace is not given ---------------------------

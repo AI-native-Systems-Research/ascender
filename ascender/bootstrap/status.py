@@ -1055,11 +1055,15 @@ def check_cost(ctx: Context) -> Check:
     values, on their yes). Done only when every pool is watched
     (ascender/pool_state.py). A value left empty is a note, not a stop: the
     values are the owner's to give, and an empty price only means headroom
-    shows tokens, not dollars."""
+    shows tokens, not dollars. Headroom's own settings are the exception
+    (detectors/headroom/config.py TOOL_SETTINGS): one left empty is a
+    problem, as is one that is not a whole number above 0 (the same check
+    headroom makes), since headroom cannot run without it."""
     import yaml
     from ascender import pool_state
     from ascender.bootstrap import cost
     from detectors.core import facts
+    from detectors.headroom.config import setting_problems, setting_problems_text
     ws = ctx.ws
     if ws is None or ctx.cluster is None:
         return Check(False, "needs cluster.yaml first")
@@ -1083,11 +1087,18 @@ def check_cost(ctx: Context) -> Check:
             bad.append(f"{pid}: cost-models/{pid}.yaml must be a mapping")
             continue
         have.append(pid)
-        left = cost.empty_values(doc)
+        required = setting_problems(doc)
+        if required:
+            bad.append(f"{pid}: cost-models/{pid}.yaml has {len(required)} headroom "
+                       f"setting(s) headroom cannot use, and it cannot run without them: "
+                       f"{setting_problems_text(required)}")
+        left = [k for k in cost.empty_values(doc) if k not in required]
         if left:
             notes.append(f"cost-models/{pid}.yaml still leaves {len(left)} value(s) empty; "
-                         "headroom shows no dollar figure built on a missing price")
-    fix = "edit that file by hand until it loads"
+                         "headroom shows no dollar figure built on a missing price, and for "
+                         "now a judgment constant, throughput or pinned value left empty "
+                         "still stops a real headroom run (issue #19)")
+    fix = "edit that file by hand until it loads and gives every headroom setting"
     if bad:
         return Check(False, "a cost model has a problem: " + "; ".join(bad), owner=True,
                      who="you", how=fix, notes=notes)

@@ -12,6 +12,7 @@ never shows up in the report's assumptions block.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -33,6 +34,68 @@ PRICE_LEAF = PRICE_KEY.split(".", 1)[1]
 #: It is still read for a while; the tick rewrites a workspace's cost models
 #: to PRICE_KEY (ascender/rules/costkey.py).
 OLD_PRICE_LEAF = re.compile(r"^[a-z0-9]+_usd_per_gpu_hour$")
+
+#: Headroom's own settings, each a whole number, with its standard value.
+#: They are the tool's, not facts about the pool only its owner knows, so
+#: `ascender rules cost-draft` writes these values into each draft (where
+#: they are declared, with provenance, and the owner may change them) and a
+#: cost model may not leave one empty. Nothing here fills one in: an empty
+#: one is a ConfigError, never a default.
+TOOL_SETTINGS: dict[str, int] = {
+    "windows.window_hours": 24,
+    "windows.lookback_hours": 24,
+    "windows.guard_window_days": 7,
+    "windows.absent_window_hours": 24,
+    "pinned_config.stale_after_days": 90,
+}
+
+
+def _lookup(data: Any, key: str) -> tuple[bool, Any]:
+    """(found, value) of a dotted key in nested mappings."""
+    node = data
+    for part in key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False, None
+        node = node[part]
+    return True, node
+
+
+def setting_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as one of headroom's settings, or None
+    when it is usable: a whole number above 0. The one check every reader
+    uses (CostModel.setting, headroom's load_pool_cost_model, `bootstrap
+    cost`, `bootstrap status`, the recorder), so none calls a value fine
+    that headroom refuses."""
+    if value is None:
+        return "empty"
+    wrong = f"{value!r}, not a whole number above 0"
+    if isinstance(value, bool):
+        return wrong
+    if isinstance(value, int):           # any size: never converted to a float
+        return None if value > 0 else wrong
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer() and value > 0:
+        return None
+    return wrong
+
+
+def setting_problems(data: Any) -> dict[str, str]:
+    """{key: what is wrong} for each TOOL_SETTINGS key headroom cannot use
+    in a cost model, in TOOL_SETTINGS order: missing (headroom raises
+    MissingConstant on it), empty, or not a whole number above 0. A
+    `data` that is not a mapping misses every one."""
+    out: dict[str, str] = {}
+    for key in TOOL_SETTINGS:
+        found, value = _lookup(data, key)
+        why = setting_problem(value) if found else "missing"
+        if why:
+            out[key] = why
+    return out
+
+
+def setting_problems_text(problems: dict[str, str]) -> str:
+    """`key is <what is wrong> (headroom's standard: N)` for each, joined."""
+    return ", ".join(f"{k} is {why} (headroom's standard: {TOOL_SETTINGS[k]})"
+                     for k, why in problems.items())
 
 
 def old_price_leaves(data: Any) -> list[str]:
@@ -137,9 +200,26 @@ class CostModel:
             return sec["decode_tier"]
         return sec.get("tier", "speculative")
 
+    def setting(self, key: str) -> int:
+        """One of headroom's whole-number settings (TOOL_SETTINGS), such as
+        `windows.lookback_hours`. A ConfigError, never a TypeError, when the
+        cost model leaves it empty or gives something that is not a whole
+        number above 0 (MissingConstant when it is not there at all); no
+        default is substituted."""
+        value = self.const(key)
+        why = setting_problem(value)
+        if why:
+            standard = TOOL_SETTINGS.get(key)
+            hint = f" (headroom's standard is {standard})" if standard is not None else ""
+            raise ConfigError(
+                f"the cost model's {key} is {why}. It is a headroom setting, not a "
+                f"fact to look up: give a whole number above 0 in "
+                f"cost-models/<pool>.yaml{hint}. None is filled in.")
+        return int(value)
+
     @property
     def window_hours(self) -> int:
-        return int(self.const("windows.window_hours"))
+        return self.setting("windows.window_hours")
 
     @property
     def default_mode(self) -> str:
@@ -154,7 +234,7 @@ class CostModel:
         cluster, so observation windows are the wrong unit.
         """
         now = as_of or core_timing.utc_now()
-        stale_after = int(self.const("pinned_config.stale_after_days"))
+        stale_after = self.setting("pinned_config.stale_after_days")
         out: list[dict] = []
         for key, body in self.const("pinned_config.values").items():
             verified = body.get("verified_on")

@@ -102,13 +102,20 @@ def build(folder: Path, *, pools: Iterable[str], reasons: Mapping[str, str],
 
 def recorder_entries_only(folder: Path) -> list[dict[str, str]]:
     """Only the recorder's own entries from not_collected.json (it writes
-    them without a "pool" key, as a plain list). Ours are rebuilt each time."""
+    them without a "pool" key, as a plain list). Ours are rebuilt each time.
+    The recorder's notes that keep a day due (a reused list, a pool left
+    out: lists.is_recorder_note) are kept even once a record of ours has
+    given them a pool, so a second record of the day never drops one."""
+    from ascender.recorder.lists import is_recorder_note
     p = folder / FILE
     if not p.is_file():
         return []
     doc = json.loads(p.read_text(encoding="utf-8"))
+    if not isinstance(doc, list):    # never read as "nothing missing", never overwritten
+        raise ValueError(f"{p} is not a list of entries; fix it by hand")
     return [entry(str(e["what"]), str(e["why"])) for e in doc if isinstance(e, Mapping)
-            and e.get("what") and e.get("why") and "pool" not in e]
+            and e.get("what") and e.get("why")
+            and ("pool" not in e or is_recorder_note(str(e["what"])))]
 
 
 def _dedupe(items: list[dict[str, str]]) -> list[dict[str, str]]:

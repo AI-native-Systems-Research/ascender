@@ -36,6 +36,9 @@ from ascender.bootstrap import guard, status, steps
 ROOT = Path(__file__).resolve().parents[1]
 CTX = "made-up/api-demo:6443/me"
 SERVER = "https://api.demo.example.test:6443"
+#: Headroom's own settings, as a cost model gives them (the standard values).
+SETTINGS_YAML = ("windows:\n  window_hours: 24\n  lookback_hours: 24\n  guard_window_days: 7\n"
+                 "  absent_window_hours: 24\npinned_config:\n  stale_after_days: 90\n")
 FAKE_KUBE_TOKEN = "sha256~BootstrapStatusMadeUpTokenAbCdEf0123"
 FAKE_WRITE_CRED = "made-up-write-credential-value-7f3a9"
 DAYS = f8.days(3)
@@ -192,7 +195,8 @@ class Setup:
         (self.ws / "cost-models").mkdir(exist_ok=True)
         for p in pools:
             (self.ws / "cost-models" / f"{p}.yaml").write_text(
-                "fleet:\n  gpu_count: 2\noutput:\n  default_mode: tokens_only\n")
+                "fleet:\n  gpu_count: 2\noutput:\n  default_mode: tokens_only\n"
+                + SETTINGS_YAML)
 
     def goals(self, status_word: str = "draft"):
         def g(pid):
@@ -968,7 +972,7 @@ def test_a_cost_model_is_drafted_then_written_with_the_owners_values(setup):
         (d / "cost-model.yaml").write_text(
             "fleet:\n  gpus_per_pod: 2\n  gpu_price:\n    value: null\n"
             "    OWNER: the price per GPU hour\n"
-            "cost:\n  usd_per_gpu_hour: null\n  OWNER: the price\n")
+            "cost:\n  usd_per_gpu_hour: null\n  OWNER: the price\n" + SETTINGS_YAML)
     doc = setup.status()
     assert _next(doc) == ("cost", "next")
     assert "waits for your values and your yes" in doc["next"]["why"]
@@ -987,6 +991,28 @@ def test_a_cost_model_is_drafted_then_written_with_the_owners_values(setup):
     (setup.ws / "cost-models" / "oak.yaml").write_text("- a list\n")
     doc = setup.status()
     assert _next(doc) == ("cost", "waiting on you") and "oak" in doc["next"]["why"]
+    # Issue #10: a cost model that leaves one of headroom's own settings
+    # empty is a problem, not a note: headroom cannot run on it.
+    # The price left empty too: that one stays a note, and the setting is
+    # counted once, as a problem, never also as an empty value.
+    (setup.ws / "cost-models" / "oak.yaml").write_text(
+        SETTINGS_YAML.replace("lookback_hours: 24", "lookback_hours: null")
+        + "cost:\n  usd_per_gpu_hour: null\n")
+    doc = setup.status()
+    row = _row(doc, "cost")
+    assert _next(doc) == ("cost", "waiting on you") and row["state"] != "done"
+    assert "windows.lookback_hours is empty" in doc["next"]["why"]
+    assert any("oak.yaml still leaves 1 value(s) empty" in n for n in row["notes"]), row["notes"]
+    # Not only an empty one: what headroom refuses, status calls a problem
+    # too, a missing one included (headroom raises MissingConstant on it).
+    for text, word in ((SETTINGS_YAML.replace("lookback_hours: 24", "lookback_hours: 24h"),
+                        "windows.lookback_hours is '24h', not a whole number above 0"),
+                       (SETTINGS_YAML.replace("  guard_window_days: 7\n", ""),
+                        "windows.guard_window_days is missing")):
+        (setup.ws / "cost-models" / "oak.yaml").write_text(text)
+        doc = setup.status()
+        assert _next(doc) == ("cost", "waiting on you")
+        assert word in doc["next"]["why"], doc["next"]["why"]
 
 
 @pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")

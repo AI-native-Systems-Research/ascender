@@ -16,7 +16,17 @@ This command reads the newest of those drafts. Each `--set KEY=VALUE`
 fills in one value, with the owner's answer: KEY is the value's dotted
 path in the draft, such as `cost.usd_per_gpu_hour`. A value left empty
 stays empty: while the price is empty, the pool's headroom shows tokens
-only, never a dollar figure built on a missing price.
+only, never a dollar figure built on a missing price. For now a judgment
+constant, a throughput or a pinned value left empty still stops a real
+headroom run (issue #19), and the preview says so.
+
+The one exception is headroom's own settings (the observation windows and
+`pinned_config.stale_after_days`, detectors/headroom/config.py
+TOOL_SETTINGS). They are the tool's, not facts only the owner knows, and
+headroom cannot run without them: the draft gives the standard values,
+and a file that would leave one missing, empty or not a whole number
+above 0 (an older draft, a hand edit) is not written, and its preview
+gives no short code.
 
 The first form changes nothing: it shows the file that would be written,
 the values still empty, and a short code, the first 12 characters of a
@@ -44,6 +54,7 @@ import yaml
 from ascender import ledger, unattended
 from ascender.bootstrap import files as bfiles
 from detectors.core import facts, scope
+from detectors.headroom import config as hconfig
 
 WRITTEN = "bootstrap-cost-written"
 CODE_LEN = 12
@@ -130,6 +141,9 @@ def _set(doc: dict, item: str) -> str:
         raise CostError(f"--set {key}: the draft has no {key}; the values still empty are "
                         "listed in the preview")
     val = _parse(key, raw)
+    if key in hconfig.TOOL_SETTINGS and hconfig.setting_problem(val):
+        raise CostError(f"--set {key}={raw}: a headroom setting is a whole number above 0 "
+                        f"(the standard is {hconfig.TOOL_SETTINGS[key]})")
     here = node[last]
     if isinstance(here, dict):
         if "OWNER" in here and "value" in here:
@@ -181,6 +195,7 @@ def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
     if len(set(given)) != len(given):
         raise CostError("--set names the same value twice; give each value once")
     empty = empty_values(doc)
+    wrong = hconfig.setting_problems(doc)
     body = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
     text = (f"# Cost model for pool {pool_id}, from {src}.\n"
             "# Put in use by `ascender bootstrap cost` on the owner's yes. "
@@ -190,7 +205,8 @@ def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
     sha = _sha(json.dumps({"pool": pool_id, "file": rel, "text": _sha(text.encode("utf-8"))},
                           sort_keys=True).encode("utf-8"))
     return {"state": "todo", "cluster_id": cluster_id, "file": rel, "draft": str(src),
-            "text": text, "set": given, "empty": empty, "doc": doc,
+            "text": text, "set": given, "empty": empty, "settings_wrong": wrong,
+            "doc": doc,
             "sha256": sha, "code": sha[:CODE_LEN]}
 
 
@@ -209,6 +225,8 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: str, who:
     p = plan(ws, pool_id, sets)
     if p["state"] == "there":
         return {"state": "already", "plan": p}
+    if p["settings_wrong"]:
+        raise CostError(required_text(p["settings_wrong"]) + "; nothing was written")
     want = str(digest or "").strip().lower()
     if len(want) < CODE_LEN or not p["sha256"].startswith(want):
         raise CostError(f"the short code of what would be written is {p['code']}, the answer "
@@ -242,6 +260,24 @@ def _price_note(doc: Mapping[str, Any]) -> list[str]:
                 "headroom shows no dollar figure. To show them, also "
                 "--set output.default_mode=tokens_and_dollars."]
     return []
+
+
+def required_text(wrong: Mapping[str, str]) -> str:
+    """Why a file with a headroom setting headroom cannot use (missing,
+    empty, or not a whole number above 0) is not written, and how to give
+    them: --set for a value the draft holds, a hand edit for one it lacks."""
+    sets = " ".join(f"--set {k}={hconfig.TOOL_SETTINGS[k]}"
+                    for k, why in wrong.items() if why != "missing")
+    lacks = [k for k, why in wrong.items() if why == "missing"]
+    how = []
+    if sets:
+        how.append(f"the standard ones: {sets}")
+    if lacks:
+        how.append(f"the draft has no {', '.join(lacks)}: add each to the draft by hand")
+    return (f"the file would have {len(wrong)} headroom setting(s) headroom cannot use: "
+            f"{hconfig.setting_problems_text(dict(wrong))}. Headroom cannot run without "
+            f"them, so each must be given ({'; '.join(how)}), or run "
+            "`ascender rules cost-draft` again, which drafts them")
 
 
 def run(args: Any) -> int:
@@ -279,11 +315,16 @@ def run(args: Any) -> int:
               f"are there. This puts the draft {p['draft']} in use as {p['file']}.")
         if p["set"]:
             print(f"filled in from your answers: {', '.join(p['set'])}")
-        if p["empty"]:
-            print(f"{len(p['empty'])} value(s) still empty: {', '.join(p['empty'])}. Each "
+        optional = [k for k in p["empty"] if k not in p["settings_wrong"]]
+        if p["settings_wrong"]:
+            print(f"must be given before it can be written: {required_text(p['settings_wrong'])}")
+        if optional:
+            print(f"{len(optional)} value(s) still empty: {', '.join(optional)}. Each "
                   "is yours to give (--set KEY=VALUE), or to leave empty. While the price is "
-                  "empty, headroom shows tokens only.")
-        else:
+                  "empty, headroom shows tokens only. For now a judgment constant, a "
+                  "throughput or a pinned value left empty still stops a real headroom run "
+                  "(issue #19).")
+        elif not p["settings_wrong"]:
             print("every value is filled in")
         for line in _price_note(p["doc"]):
             print(line)
@@ -291,8 +332,21 @@ def run(args: Any) -> int:
         print(f"--- {p['file']}")
         print(p["text"], end="")
         print()
-        print(f"short code: {p['code']}")
         flags = "".join(f" --set {shlex.quote(s)}" for s in sets)
+        if p["settings_wrong"]:
+            # No short code: `write` refuses this file, so a yes for it is no use.
+            # --set gives any value the draft has; a missing one is a hand edit.
+            fix = "".join(f" --set {k}={hconfig.TOOL_SETTINGS[k]}"
+                          for k, why in p["settings_wrong"].items() if why != "missing")
+            print("no short code: this file cannot be written until each headroom setting "
+                  "is given. Show it again with them" + (", such as:" if fix else
+                                                         " (edit the draft by hand, or run "
+                                                         "`ascender rules cost-draft` again)"))
+            if fix:
+                print(f"  ascender bootstrap cost {bfiles.ws_arg(ws)} --pool "
+                      f"{shlex.quote(args.pool)}{flags}{fix}")
+            return 0
+        print(f"short code: {p['code']}")
         print(f"nothing is written until the owner says yes with the code {p['code']}; then:")
         print(f"  ascender bootstrap cost {bfiles.ws_arg(ws)} --pool "
               f"{shlex.quote(args.pool)}{flags} --write --digest {p['code']} "
