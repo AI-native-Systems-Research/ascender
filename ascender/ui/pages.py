@@ -19,7 +19,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from urllib.parse import quote, urlencode
 
 from ascender import guide, plain
-from ascender.cases import edit
+from ascender.cases import edit, leads as leads_mod
 from ascender.ui import md
 
 BRAND_SVG = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14.5" y="1" width="3" '
@@ -386,6 +386,9 @@ def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> s
     if v.get("busy_lines"):
         parts.append(_section("Busy periods (the goal on each busy window)",
                               _busy_lines(v["busy_lines"]), open_=True, sid="busy"))
+    lv = v.get("leads")
+    parts.append(_section(f"Leads ({len(lv['lines'])})" if lv else "Leads", leads_section(lv),
+                          open_=bool(lv), sid="leads"))
     parts.append(_section(f"Timeline ({len(v['events'])} events)", _timeline(v["events"]),
                           sid="timeline"))
     parts.append(_section("Why these flags are one finding (grouping.md)",
@@ -460,7 +463,44 @@ def plain_item(p: Optional[Mapping[str, Any]], *, finding: Optional[str] = None)
         if finding:
             said = f'<a href="{e(case_link(finding))}">{said}</a>'
         rows.append(f'<p><b>What it affects:</b> {said}</p>')
+    leads = p.get("leads") or {}
+    if leads.get("checked"):
+        rows.append('<p><b>What Ascender already checked:</b></p><ul>'
+                    + "".join(f"<li>{e(x)}</li>" for x in leads["checked"]) + "</ul>")
+    if leads.get("leads"):
+        rows.append(f'<p><b>Ascender\'s leads</b> ({e(leads.get("summary"))}; you can pin a '
+                    'lead to the top or veto one: write <code>pin lead N</code> or '
+                    '<code>veto lead N</code> in your note):</p><ol class="leads">'
+                    + "".join(f"<li>{e(x)}</li>" for x in leads["leads"]) + "</ol>")
     return f'<div class="plain">{"".join(rows)}</div>'
+
+
+def leads_section(v: Optional[Mapping[str, Any]]) -> str:
+    """The finding's leads list and its history (ascender.cases.leads.page_view):
+    each lead in plain words, best first, then why each one moved, update by
+    update."""
+    if not v:
+        return ('<p class="muted">No leads list yet. Ascender writes one with the first '
+                'plan.</p>')
+    out = [f'<p>{e(v["summary"])} <span class="muted small">(version {e(v.get("version"))}, '
+           f'<code>{e(v["file"])}</code>)</span></p>',
+           '<ol class="leads">' + "".join(f"<li>{e(x)}</li>" for x in v["lines"]) + "</ol>"]
+    if v.get("kinds_ruled_out"):
+        out.append("<p>Kinds of cause ruled out:</p><ul>"
+                   + "".join(f"<li>{e(x)}</li>" for x in v["kinds_ruled_out"]) + "</ul>")
+    if v.get("checked"):
+        out.append("<p>Already checked:</p><ul>"
+                   + "".join(f"<li>{e(x)}</li>" for x in v["checked"]) + "</ul>")
+    rows = []
+    for h in v.get("history") or []:
+        lines = "".join(f"<li>{e(x)}</li>" for x in h["lines"])
+        rows.append(f'<li><span class="muted small">{e(_day(h.get("at")))}, {e(h.get("who"))}'
+                    f'</span> {e(h["what"])}' + (f"<ul>{lines}</ul>" if lines else "")
+                    + "</li>")
+    if rows:
+        out.append('<h4>How the list changed</h4><ol class="leads-history">' + "".join(rows)
+                   + "</ol>")
+    return "".join(out)
 
 
 def full_text_html(words: Any) -> str:
@@ -1336,6 +1376,9 @@ def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
     else:
         rows.append(("What it means", f'<span class="muted">{e(guide.NO_NOTES)}</span>'))
     rows.append(("Worth", e(f.get("worth") or "not known yet")))
+    if f.get("leads"):
+        rows.append(("Leads", f'{e(leads_mod.summary_words(f["leads"]))} '
+                              '<a href="#leads">(the list)</a>'))
     rows.append(("Now", e(f["state_text"])))
     facts = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
     refs = _waits_by_id(f)

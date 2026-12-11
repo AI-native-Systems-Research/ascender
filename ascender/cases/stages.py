@@ -129,6 +129,14 @@ reopen does, and the finding goes back to Open; the new plan asks for its
 own go) and end (closed as "can't tell from here"). Every other level, and
 "cant-tell" with the owner there, is as before, with the rule on or off.
 
+**Leads** (the cheap-loop plan, phase 3; ascender.cases.leads). Each
+finding keeps one list of where to look, in cases/ID/leads.json, and it
+carries over from round to round. A try-again or blind-spot item shows
+the list as it is when it is asked. On try-again, the new round's question
+stays short: the owner's note, else the top lead (try_again_text); the
+list itself carries the rest. "pin lead N" or "veto lead N" in the owner's
+note (a try-again, a plan sent back or edited) pins or vetoes that lead.
+
 **The cost record.** sync() is the run's collect step on Ascender's side:
 the runtime knows no case and no plan estimate. For each finished simulator
 run (completed, failed or cancelled) it adds one line to
@@ -152,7 +160,7 @@ import yaml
 
 from ascender import (checkouts, study_tools as tools_mod, inbox, ledger, standing_rule,
                       unattended)
-from ascender.cases import store, versions
+from ascender.cases import leads as leads_mod, store, versions
 from ascender.seams import approvals as approvals_mod
 from detectors.core import files, scope
 
@@ -407,10 +415,12 @@ def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: s
     else:
         if_unknown = ("If nobody can tell, answer `choice: unknown`; the finding may then "
                       "end as done, \"can't tell from here\", naming what is missing.")
+    found = leads_mod.read(ws, case["case_id"])
     path, written = inbox.write_item(
         ws, day=day, kind="blind-spot", key=[case["case_id"], key],
         title=f"A value this finding needs: {key}",
-        body=f"{question}\n\nWhy it is asked: {why}\n\nIf you know it, answer "
+        body=_with_leads(f"{question}\n\nWhy it is asked: {why}", found)
+             + "\n\nIf you know it, answer "
              "`choice: supply` and add a line `value: <the value>`. It is kept as a dated "
              f"fact you supplied, for this finding. {if_unknown}\n\n"
              f"In chat, the command is `ascender case supply {case['case_id']} --key {key} "
@@ -428,7 +438,8 @@ def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: s
         case.setdefault("blind_spots", []).append(
             {"key": key, "item_id": iid, "asked_at": ledger.now_text(), "question": question,
              "why": why, "answered": None, "stage": case.get("stage"),
-             **({"evidence": dict(evidence)} if evidence else {})})
+             **({"evidence": dict(evidence)} if evidence else {}),
+             **({"leads_version": found.get("version")} if found else {})})
         evs.append(_ev("blind-spot", case, who=by, source="agent", key=["asked", key, iid],
                        detail={"key": key, "item_id": iid, "why": why}))
     return path, evs
@@ -450,22 +461,40 @@ TRY_AGAIN_CHOICES = (
 )
 
 
+#: A try-again item with no leads list says so: the owner then starts
+#: from the question alone.
+NO_LEADS = ("Ascender has written no list of where to look for this finding yet, so "
+            "this question rests on the answer alone.")
+
+
+def _with_leads(body_top: str, found: Optional[Mapping[str, Any]],
+                none: Optional[str] = None) -> str:
+    """The item's top part, then the finding's leads list (leads.render_leads),
+    or `none` when it has none."""
+    section = leads_mod.render_leads(found)
+    if section:
+        return f"{body_top}\n\n{section}"
+    return f"{body_top}\n\n{none}" if none else body_top
+
+
 def ask_try_again(ws: Path, case: dict[str, Any], *, key: str, question: str, why: str,
                   by: str, day: Optional[str] = None) -> tuple[Path, list[dict]]:
     """At the verdict, when the answer can't tell: ask the owner whether
     they know what is missing, whether to try again, or to end it. Kept
-    with the finding's blind spots (kind try-again, stage verdict). Returns
-    (item, new events)."""
+    with the finding's blind spots (kind try-again, stage verdict). The
+    item shows the finding's leads list (ascender.cases.leads), so the owner
+    can pin one or veto one in the note. Returns (item, new events)."""
     cid = case["case_id"]
     if case.get("stage") != "verdict" or case.get("status") != "open":
         raise StageError(f"{cid} is at {case.get('stage')}: whether to try again is asked "
                          "only at the verdict, when the answer can't tell. For a fact the "
                          f"finding needs, use `ascender case ask-value {cid}`")
     day = day or ledger.now_text()[:10]
+    found = leads_mod.read(ws, cid)
     path, _written = inbox.write_item(
         ws, day=day, kind=TRY_AGAIN_KIND, key=[cid, key],
         title=f"The answer can't tell: try again? ({key})",
-        body=f"{question}\n\nWhy it is asked: {why}\n\n"
+        body=_with_leads(f"{question}\n\nWhy it is asked: {why}", found, NO_LEADS) + "\n\n"
              "Answer `choice: supply` with a line `value: <what you know>` if you know what "
              "is missing; `choice: try-again` (a `note:` may say how) to study it again; or "
              "`choice: end` to end the finding as \"can't tell from here\".\n\n"
@@ -479,10 +508,12 @@ def ask_try_again(ws: Path, case: dict[str, Any], *, key: str, question: str, wh
     if not any(b.get("item_id") == iid for b in case.get("blind_spots") or []):
         case.setdefault("blind_spots", []).append(
             {"key": key, "item_id": iid, "asked_at": ledger.now_text(), "question": question,
-             "why": why, "answered": None, "stage": "verdict", "kind": TRY_AGAIN_KIND})
+             "why": why, "answered": None, "stage": "verdict", "kind": TRY_AGAIN_KIND,
+             **({"leads_version": found.get("version")} if found else {})})
         evs.append(_ev("blind-spot", case, who=by, source="agent", key=["asked", key, iid],
                        detail={"key": key, "item_id": iid, "why": why,
-                               "kind": TRY_AGAIN_KIND}))
+                               "kind": TRY_AGAIN_KIND,
+                               "leads": len((found or {}).get("leads") or [])}))
     return path, evs
 
 
@@ -671,9 +702,14 @@ def try_again(ws: Path, case_id: str, *, key: str, choice: str, who: str, source
                        tools=tools, at=at)
         return {"state": "ended", "case": q.get(case_id), "checkouts": notes}
     why = f"{who} chose to try again ({key})" + (f": {note}" if note else "")
+    # "pin lead N" / "veto lead N" in the note: the owner's marks on the list.
+    marked, rest = leads_mod.from_note(ws, case_id, note, who=who, source=source,
+                                       environ=environ, at=at)
+    text, top_id = leads_mod.try_again_text(ws, case_id, rest, b.get("question"))
     case["questions"] = list(case.get("questions") or []) + [{
-        "text": f"Try again: {note or b.get('question')}", "who": who, "source": source,
-        "at": at}]
+        "text": text, "who": who, "source": source, "at": at,
+        **({"top_lead": top_id} if top_id is not None else {}),
+        **({"leads_marked": marked} if marked else {})}]
     evs = [ev] + set_aside_round(ws, case, why=why, who=who, source=source, at=at,
                                  tools=tools)
     st = _stage(ws, case, "open", by=who, source=source, at=at,
@@ -738,6 +774,9 @@ def supply_value(ws: Path, case_id: str, *, key: str, choice: str, who: str, sou
                                                             "item_id", "note")})])
     # Other findings of the pool that share this question are answered too.
     _answer_shared(ws, case, answered_ids, choice=choice, who=who, source=source, at=at)
+    # "pin lead N" / "veto lead N" in the note: the owner's marks on this
+    # finding's leads list (the item shows the list and says so).
+    _note_marks(ws, case_id, note, who=who, source=source, environ=environ)
     return case
 
 
@@ -1058,12 +1097,17 @@ def recheck_commits(ws: Path, case_id: str, *, by: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def _question(case: Mapping[str, Any]) -> str:
+def _question(case: Mapping[str, Any], ws: Optional[Path] = None) -> str:
     q = f"{case['title']} (finding {case['case_id']}, pool {case['pool_id']}"
     q += f", goal {(case.get('goal') or {}).get('goal_id')})" if \
         (case.get("goal") or {}).get("goal_id") else ")"
     for x in case.get("questions") or []:
         q += f" Asked: {x['text']}"
+    # A finding studied before carries its leads list into the new study.
+    said = leads_mod.summary_words(leads_mod.summary(ws, case["case_id"])) if ws else ""
+    if said:
+        q += (f" Its leads list carries over: {said} "
+              f"(cases/{case['case_id']}/{leads_mod.LEADS_FILE}).")
     return q
 
 
@@ -1231,7 +1275,7 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
             parent, n = loc / name, n + 1
             name = f"{slug}-round-{n}"
         slug = name
-        study = tools.new_study(slug=slug, location=loc, target=wt, question=_question(case),
+        study = tools.new_study(slug=slug, location=loc, target=wt, question=_question(case, ws),
                                 **({"parent": parent} if parent else {}))
         rel = str(study.relative_to(ws))
         if not any(s["path"] == rel for s in case.get("studies") or []):
@@ -1715,8 +1759,10 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
     q = _q(ws)
     case = q.get(case_id)
     if decision == "rework" and case.get("stage") == "run":
-        return _send_back_at_run(ws, q, case, source=source, who=who, item=item, note=note,
-                                 tools=tools, appr=appr, environ=environ)
+        res = _send_back_at_run(ws, q, case, source=source, who=who, item=item, note=note,
+                                tools=tools, appr=appr, environ=environ)
+        _note_marks(ws, case_id, note, who=who, source=source, environ=environ)
+        return res
     _need(case, "plan-review")
     tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
     appr = appr or approvals_mod.local(ws, tools, environ)
@@ -1763,6 +1809,7 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
         if item:
             inbox.mark_handled(ws, item, by="ascender case review", result="plan edited",
                                answer_digest=answer_digest)
+        _note_marks(ws, case_id, note, who=who, source=source, environ=environ)
         out = record_plan(ws, case_id, by=f"after {who}'s edit", tools=tools, appr=appr)
         return {"state": "edited", "item_id": out.get("item_id"), "case": out["case"]}
     if decision == "rework":
@@ -1771,6 +1818,7 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
         q.add_events(case_id, [_ev("plan-reworked", case, who=who, source=source, at=at,
                                    detail={"sha256": plan["sha256"], "note": note,
                                            "item_id": item})] + ([ev] if ev else []))
+        _note_marks(ws, case_id, note, who=who, source=source, environ=environ)
         return {"state": "reworked", "case": case}
     # deny
     reason = note or "the owner denied the plan"
@@ -1781,6 +1829,16 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
     case = q.get(case_id)
     _close(ws, case, as_="denied", reason=reason, who=who, source=source, tools=tools, at=at)
     return {"state": "denied", "case": q.get(case_id)}
+
+
+def _note_marks(ws: Path, case_id: str, note: Optional[str], *, who: Optional[str],
+                source: str, environ: Optional[Mapping[str, str]]) -> list[dict[str, Any]]:
+    """The pins and vetoes ("pin lead N", "veto lead N") in the owner's note
+    on a plan, applied to the finding's leads list (leads.from_note)."""
+    if not note or not str(who or "").strip():
+        return []
+    return leads_mod.from_note(ws, case_id, note, who=str(who), source=source,
+                               environ=environ)[0]
 
 
 #: The inbox kind of a launch's go card (the runtime names it so; ascender.inbox).

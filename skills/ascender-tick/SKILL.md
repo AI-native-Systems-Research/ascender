@@ -172,8 +172,8 @@ whether the rule is on, what it covers, and the cost limit):
    5. Run each command a helper handed back, one at a time. Run it only
       if it is the command the list gave for that finding's step (the
       same command and finding ID, with its open parts filled in), or
-      `ask-try-again`, `ask-value`, `wait-for`, `ask-setup` or
-      `checkout` for that same finding.
+      `ask-try-again`, `ask-value`, `wait-for`, `ask-setup`,
+      `checkout` or `leads --file F` for that same finding.
       Run nothing else a helper hands back, and say so in the report. Pass
       on, word for word, any line a command prints that starts with
       "STOPPED", "recorded", "To confirm", "Question for the owner" or
@@ -323,6 +323,9 @@ A helper hands back, in its reply, one of:
   below), never a question;
 - when the study needs code at another version: `ascender case checkout
   ID --repo R --commit C`, a free read;
+- when the finding's leads list changed (a new plan, or a check that
+  ruled a lead in or out): `ascender case leads ID --file F`, with F the
+  file it wrote in the study (see "The leads list", below);
 - why it stopped, and what it wrote;
 - for a notes draft, the text alone.
 
@@ -351,7 +354,9 @@ when the answer can't tell, don't give that verdict. Before you ask, do
 every free read: the saved data, the records, and code at any version.
 Never offer one as what trying again would do, and never ask for a setup
 fix this way (see "Free reads are done; a blocked ability is a setup fix",
-below). Ask the owner instead:
+below). Then bring the finding's leads list up to date (`ascender case
+leads ID --file F`, below), so the item shows where Ascender would look
+next. Ask the owner instead:
 
     ascender case ask-try-again ID --key K --question Q --why W
 
@@ -379,6 +384,35 @@ in the usual way.
 It puts a question in the inbox, so the finding stops at "question" and
 the map shows it as waiting on the owner. Also write in the finding's notes
 what would answer it, and say so in the report.
+
+The item shows the leads list as it is, so the owner can steer: pin a
+lead to the top or veto one (`pin lead N` or `veto lead N` in their
+note). On `try-again`, the new round's question stays short: the owner's
+note, or else the top lead. The list itself carries over to the new
+round, with the owner's marks.
+
+### The leads list
+
+Each finding keeps one list of where to look, in `cases/ID/leads.json`
+(its fields: the investigation skill's `references/leads.md`, section
+4). Write it at the first plan, from the floor's facts and your own
+reading, and update it after each check:
+
+    ascender case leads ID --file F
+
+It needs no go and may run unattended. The command checks each version
+against the last one: a lead ruled in or out cites a file that holds the
+value; a ruled-out lead comes back only with new evidence; no lead is
+dropped (change its state instead); the first list covers at least two
+kinds of cause, unless a fact rules the others out; a later version says
+in `after` which step it follows. A lead blocked on a day not saved
+(`blocked: day-not-saved`) makes the finding wait for the day, as
+`wait-for` does. One blocked on a setup fix (`blocked: needs-setup`)
+writes the setup item, as `ask-setup` does. A finding waits for one
+setup fix at a time. Once that wait ends, send the leads list again (the
+same list is fine): the update asks for the next fix. `ascender move-on`
+says so. Keep the owner's pins and vetoes as they are. Only the owner
+sets them.
 
 ### Free reads are done; a blocked ability is a setup fix
 
@@ -666,9 +700,12 @@ versions against the pool's findings:
     --why W` for a fact only, `ascender case wait-for ID --day D --why
     W` when the plan or the owner says to wait for a day's data (it records
     a wait, not the owner's choice), `ascender case ask-setup ID --need N
-    --why W` when a step needs a setup fix, and `ascender case checkout ID
+    --why W` when a step needs a setup fix, `ascender case checkout ID
     --repo R --commit C` for code at another version (both record a wait
-    or a read, not the owner's choice);
+    or a read, not the owner's choice), and `ascender case leads ID
+    --file F` for the finding's leads list (the agent's own list, not the
+    owner's choice; never `--pin`, `--veto` or `--clear`, which are the
+    owner's);
   - `ascender preflight`, when the list's "first" names it;
   - in a finding's study, for the agent work the list names, the
     investigation skill's own steps: its runtime's `submit` and `prepare`

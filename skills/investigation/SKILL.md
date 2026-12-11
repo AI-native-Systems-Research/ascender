@@ -185,7 +185,11 @@ finding, `ascender move-on` names the `floor` step before this one. Run
 its `floor.json`: when it started, every server or some, and what
 changed. Start from those facts. Then `## Where to look
 and why`: your own plan for where to look, and why (step 5 names the
-toolbox).
+toolbox). For an Ascender finding, record the same places as the
+finding's leads list: `ascender case leads ID --file F` (the fields are in
+`references/leads.md`, section 4). The list lives with the finding, not in
+`plan.md`, and carries over to the next round. The first list covers at
+least two kinds of cause, unless a fact already rules the others out.
 It is revised after every result in its `## Step log`. Pushing back is
 allowed and can end the study here: unfalsifiable as posed, data we can't
 get, already answered, or a pure lookup. BLIS-unrepresentable questions
@@ -299,6 +303,19 @@ cause. You pick what to run, if anything, from what the floor and your
 own reading show: it is a help, not a list to work through, and not a
 fence. `references/leads.md` says where people usually look for each kind
 of symptom. Write each check, and what it found, in the step log.
+
+**The leads list, for an Ascender finding.** After each check, update the
+list: `ascender case leads ID --file F`, with `after` saying which step
+it follows and what it found. Change a lead's state; never drop one. A
+lead is ruled in or out only with `evidence`: the file that holds it and
+the value in it, checked as an answer's claim is. A ruled-out lead comes
+back only with evidence it has not cited yet. A lead you can't check from
+here is `blocked`: `day-not-saved` (with `days`) makes the finding wait
+for the snapshot, and `needs-setup` (with `need`) writes the setup item,
+as `ask-setup` does. A finding waits for one setup fix at a time: once
+that wait ends, send the list again (the same list is fine), and the
+update asks for the next fix. The owner may pin a lead to the top or veto
+one: keep their marks as they are.
 
 ### 6. Answer — GATE
 

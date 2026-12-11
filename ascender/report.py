@@ -246,6 +246,12 @@ OTHER_EVENTS = (
     ("setup-said-fixed", "the owner said a setup fix is made while the preflight still "
      "said not ready; their `fixed` is kept, so the finding goes on once a later preflight "
      "says ready", "the owner's `fixed` answer"),
+    # The leads list (the cheap-loop plan, phase 3).
+    ("leads-updated", "a new version of the finding's leads list (where to look, and how "
+     "each lead stands), checked against the last one (cases/<id>/leads.json)",
+     "`ascender case leads --file`"),
+    ("leads-owner", "the owner pinned a lead to the top, vetoed one, or cleared it",
+     "`ascender case leads --pin/--veto/--clear`, or the owner's note"),
     ("extra-checkout", "a second checkout of a repo at another commit, for the same finding "
      "(a free read, never asked)", "`ascender case checkout`"),
     ("rung3-imported", "results from the owner's test cluster imported as a linked study, "

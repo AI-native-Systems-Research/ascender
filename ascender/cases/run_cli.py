@@ -30,6 +30,15 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case check ID --tool T [options]      one toolbox check (load-and-mix, router,
                      measurement, compare) on saved data: <study>/checks/<n>-<tool>.json,
                      a file the study can cite; no go (ascender/survey.py)
+    ascender case leads ID --file F [--study S]     the finding's leads list, a new version
+                     (cases/ID/leads.json and a `leads-updated` event), checked against the
+                     last one: a lead ruled in or out cites a file that holds it, a ruled-out
+                     lead comes back only with new evidence, no lead is dropped, the first
+                     list covers two kinds of cause; blocked on a day holds the finding as
+                     wait-for does, blocked on a setup fix as ask-setup does; safe unattended
+    ascender case leads ID (--pin N | --veto N | --clear N) --who W [--note N]   the
+                     owner pins a lead to the top, vetoes one, or clears it, in chat
+    ascender case leads ID                         show the list
     ascender case ask-value ID --key K --question Q --why W
     ascender case supply ID --key K (--value V | --unknown) --who W
     ascender case ask-try-again ID --key K --question Q --why W   at the verdict, when the
@@ -768,6 +777,9 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     # The cheap-loop plan, phase 2: the floor and the toolbox (ascender/survey.py).
     from ascender import survey
     survey.add_case_commands(cmd)
+    # The cheap-loop plan, phase 3: the leads list (ascender/cases/leads.py).
+    from ascender.cases import leads
+    leads.add_case_commands(cmd)
 
 
 def add_top(top: "argparse._SubParsersAction") -> None:

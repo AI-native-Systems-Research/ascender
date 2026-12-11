@@ -16,7 +16,8 @@ moving-on step after the tick:
    The verdict is given through the command the list names, filled in as
    the skill says (`fill`), parsed by the real CLI parser, so a form that
    misses a field the verdict needs fails here. A "can't tell" is asked,
-   as the skill says, with `ascender case ask-value`, never given;
+   as the skill says: the leads list is brought up to date (`ascender case
+   leads`, LEADS), then `ascender case ask-try-again`; it is never given;
 4. lists again, until no finding may go on, or a finding names the same
    step twice in a row (then it stops there too).
 
@@ -75,6 +76,30 @@ def fill(command: str, values: Mapping[str, str], extra: Sequence[str] = ()) -> 
     left = [t for t in out if t in ("L", "R", "P", "K", "Q", "W", "yes|no")]
     assert not left, f"the command still holds placeholders {left}: {command}"
     return out + list(extra)
+
+
+#: A made-up study's leads list when it can't tell (ascender.cases.leads):
+#: two kinds of cause, the best first.
+LEADS = {
+    "after": "the study read the saved days and the checked-out code",
+    "checked": [{"look": "each decode pod's memory use in the saved days",
+                 "found": "even across pods; no pod stands out"}],
+    "leads": [
+        {"look": "the decode pods' config", "shows": "the KV cache size they run, either way",
+         "uses": "a read-only capture of the decode deployment", "cost": "capture",
+         "likely": "high", "saw": "the answer turns on the KV cache size",
+         "kind": "software-settings"},
+        {"look": "the prompt length mix in the saved days",
+         "shows": "whether longer prompts fill the cache", "uses": "the saved token series",
+         "cost": "saved-data", "likely": "medium", "saw": "the gain depends on what fits",
+         "kind": "traffic", "state": "set-aside",
+         "why": "the saved days show the same mix before and after"},
+        {"look": "a simulator run at two KV sizes",
+         "shows": "whether the size changes the answer", "uses": "the simulator",
+         "cost": "simulator", "likely": "low",
+         "saw": "the gain depends on how much fits in memory", "kind": "software-settings"},
+    ],
+}
 
 
 def run_case_command(ws: Path, argv: Sequence[str]):
@@ -220,8 +245,14 @@ class Session:
             from ascender.cases import run_cli
             level = self.cfg(cid)["level"]
             if level == "cant-tell":
-                # The skill: "can't tell" is never given unattended; ask
-                # whether to try again (2026-12-02: not a blind spot).
+                # The skill: "can't tell" is never given unattended; bring
+                # the leads list up to date, then ask whether to try again
+                # (2026-12-02: not a blind spot).
+                f = w.study(cid) / "leads-update.json"
+                f.write_text(json.dumps(LEADS, indent=1))
+                a = run_case_command(ws, ["ascender", "case", "leads", cid, "--file", str(f),
+                                          "--by", BY])
+                assert a.func(a) == 0, f"`ascender case leads {cid} --file F` stopped"
                 n = len(self.asked) + 1
                 a = run_case_command(ws, [
                     "ascender", "case", "ask-try-again", cid, "--key",

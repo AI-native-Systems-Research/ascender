@@ -158,6 +158,71 @@ Ask the owner only for what a person knows: a deploy that was not
 recorded, what a sender's team changed, a target. Never ask for data
 Ascender saved.
 
+## 4. The leads list
+
+For an Ascender finding, the places to look are also the finding's
+leads list, in `cases/ID/leads.json`. It lives with the finding, not
+with a study, so it carries over from round to round. Write a new
+version with:
+
+    ascender case leads ID --file F
+
+F is a JSON file (write it in the study):
+
+```json
+{"after": "step 3: compared the slow servers with the others",
+ "leads": [
+   {"id": 1, "look": "the node the slow servers share",
+    "shows": "if a server moved off it got fast, it is the machine",
+    "uses": "checks/2-compare.json", "cost": "saved-data", "likely": "high",
+    "saw": "the two slow servers share one node", "kind": "hardware",
+    "state": "open"},
+   {"id": 2, "look": "the router's spread", "shows": "whether work piled up",
+    "uses": "the router check", "cost": "saved-data", "likely": "low",
+    "saw": "the floor saw no change", "kind": "router",
+    "state": "ruled-out", "why": "work spreads as before",
+    "evidence": [{"file": "checks/1-router.json", "value": 0.03}]}
+ ],
+ "kinds_ruled_out": [],
+ "checked": [{"look": "each server's memory use", "found": "even"}]}
+```
+
+Each lead:
+
+| Field | What it holds |
+|---|---|
+| `id` | its number; it keeps it for good. Leave it out for a new lead |
+| `look`, `shows`, `uses`, `saw` | where to look, what it would show either way, what it reads, what points there |
+| `cost` | `saved-data`, `code`, `capture`, `simulator`, `spotlights` or `person` |
+| `likely` | `high`, `medium` or `low` |
+| `kind` | the kind of cause: `traffic`, `hardware`, `router`, `software-settings` or `measurement` |
+| `state` | `open`, `ruled-in`, `ruled-out`, `set-aside` or `blocked`, with `why` for all but open |
+| `evidence` | for ruled in or out: `[{"file", "value"}]`, a file in the study (or a snapshot file by its full path) that holds the value |
+| `blocked` | why it can't be checked from here: `day-not-saved` (give `days`), `not-collected-and-not-capturable`, `needs-person`, `needs-go` or `needs-setup` (give `need`: `capture`, `log-read` or `code-fetch`; for capture, `token_env`) |
+
+The list is in the order you would work it, best first. The command
+checks each version against the last one, and refuses it when:
+
+- a lead is ruled in or out without a file that holds the value (the
+  same check as an answer's claim);
+- a ruled-out lead comes back with no evidence it has not cited yet;
+- a lead is missing: change its state instead of dropping it;
+- the first list covers fewer than two kinds of cause, and
+  `kinds_ruled_out` does not say, for each other kind, which fact ruled
+  it out (`kind`, `why`, `evidence`);
+- a later version does not say in `after` which step it follows.
+
+A lead blocked on `day-not-saved` makes the finding wait until the day
+is saved, as `ascender case wait-for` does. One blocked on `needs-setup`
+writes the setup item, as `ascender case ask-setup` does. A finding
+waits for one setup fix at a time. Once that wait ends, send the list
+again (the same list is fine): the update asks for the next fix, and
+`ascender move-on` says so. The owner may
+pin a lead to the top or veto one (`pin lead N` or `veto lead N` in a
+note, or `ascender case leads ID --pin N --who W`). Keep their marks as
+they are: the command refuses a change to them. The finding's page shows
+the list and how it changed, update by update.
+
 ## Made-up example
 
 A study on pool oak found replies got slower from one morning on. The

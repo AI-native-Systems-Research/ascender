@@ -109,7 +109,8 @@ ASK_CMD = "`ascender case ask-try-again {id} --key K --question Q --why W`"
 AGENT_WORK = {
     "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2): its "
             "`## What we know` from the floor's facts (floor.json in the study), then "
-            "`## Where to look and why`, ending with its `## Case ledger` block.",
+            "`## Where to look and why`, ending with its `## Case ledger` block. Then "
+            "record the leads: `ascender case leads` with `--file F`.",
     "rung3": "Write the sim2real bundle in the study (sim2real/baseline.yaml and "
              "sim2real/overlays/NAME.yaml; the investigation skill's references/sim2real.md).",
     "study": "Do the study the plan names (code reading or recorded telemetry; the "
@@ -137,9 +138,12 @@ AGENT_WORK = {
     "verdict": "Choose the verdict's level and reason from the final answer, with every "
                "condition the finding holds under, and whether a workaround exists. Give "
                "each ledger field the verdict asks for, or why it has none (--why "
-               "FIELD=REASON). If the answer can't tell, give no verdict: ask the owner "
-               "with " + ASK_CMD + ".",
+               "FIELD=REASON). If it can't tell: no verdict; update the leads "
+               "(`ascender case leads`), then ask with " + ASK_CMD + ".",
 }
+#: The steps where the agent works the finding's study, and so may send its
+#: leads list again (ascender.cases.leads.setup_not_asked).
+LEADS_STEPS = ("plan", "study", "collect", "draft", "verdict")
 #: The command that records each step ({id}: the finding).
 COMMANDS = {
     "pickup": "ascender cluster pick-up",
@@ -469,6 +473,18 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
         e["agent_work"] = None
     elif step == "plan" and sent_back is not None:
         e["agent_work"] = _redraft_work(sent_back["note"])
+    if wait is None and e["agent_work"] and step in LEADS_STEPS:
+        # A lead waited its turn for a setup fix while another fix held the
+        # finding; that wait is over now, so the next leads update asks.
+        from ascender.cases import leads as leads_mod
+        ids = leads_mod.setup_not_asked(ws, case)
+        if ids:
+            e["agent_work"] = (
+                f"First, send the leads list again (`ascender case leads {cid} --file F`; "
+                f"the same list is fine): lead{'s' if len(ids) > 1 else ''} "
+                f"{', '.join(map(str, ids))} "
+                f"{'waits' if len(ids) == 1 else 'wait'} for a setup fix Ascender has not "
+                "asked for yet, and the update asks for it. Then: " + e["agent_work"])
     if wait is not None:
         return _hold(e, wait, step=step)
     held = holds.stuck(ws, case, step)
