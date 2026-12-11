@@ -50,6 +50,9 @@ def day_complete(workspace: Path, day: date, pools: Optional[list[str]] = None) 
         return False
     if lists.list_was_reused(folder):
         return False        # recorded from another day's list; build the real one
+    left = lists.pools_left_out(folder)
+    if left and (pools is None or set(left) & set(pools)):
+        return False        # a pool left out for a broken facts file; ask it once fixed
     try:
         qs = record.day_questions(day.isoformat(), workspace)
     except FileNotFoundError:
@@ -113,11 +116,20 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
                     continue
                 out(f"  recording {d} with {used}'s list, re-timed. The day stays due: once "
                     "the list builds again, the next run asks only what is still missing.")
+            left = lists.pools_left_out(workspace / "snapshots" / d.isoformat())
+            for pid, why in left.items():
+                out(f"  pool {pid} is left out of {d}'s list: {why}.")
             m = record.record_day(d.isoformat(), workspace, pause_s=pause_s, out=out)
             failed = [x for x in m.not_collected if x["what"] not in ("retention probe",)]
             rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
             if rc or failed or not day_complete(workspace, d):
-                why = "export stopped" if rc else f"{len(failed)} items not collected"
+                if rc:
+                    why = "export stopped"
+                elif failed or not left:
+                    why = f"{len(failed)} items not collected"
+                else:
+                    why = (f"pool(s) {', '.join(left)} left out of the list (a broken facts "
+                           "file)")
                 _note_missed(workspace, d, why)
                 bad += 1
                 if _auth_failed(workspace, d):

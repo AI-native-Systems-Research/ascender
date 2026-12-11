@@ -509,9 +509,11 @@ def unfitted_pools(cluster_path: Path, pool_ids: Iterable[str]) -> dict[str, str
     list leaves the pool out and says why; the other pools are listed as
     usual. Nothing is borrowed from another pool.
 
-    A cost model that leaves one of headroom's settings empty
-    (detectors/headroom/config.py TOOL_SETTINGS) is left out the same way:
-    headroom's dry run would stop on it. The day is still recorded."""
+    A cost model with a headroom setting headroom cannot use (empty, or not
+    a whole number above 0: detectors/headroom/config.py setting_problems)
+    is left out the same way, since headroom's dry run would stop on it.
+    Unlike a fact not there yet, that file is broken (`broken_facts`): the
+    day stays due for the pool until it is fixed."""
     from detectors.core import facts as core_facts
     ws = Path(cluster_path).parent
     out: dict[str, str] = {}
@@ -523,33 +525,37 @@ def unfitted_pools(cluster_path: Path, pool_ids: Iterable[str]) -> dict[str, str
         except core_facts.FactsError as exc:
             out[pid] = str(exc)
             continue
-        empty = _empty_settings(path)
-        if empty:
-            out[pid] = empty
+        wrong = _unusable_settings(path)
+        if wrong:
+            out[pid] = wrong
     return out
 
 
-def _empty_settings(path: Path) -> Optional[str]:
-    """Why headroom cannot run on the cost model at `path` because it leaves
-    one of headroom's settings empty, or None. A file that does not load is
-    not judged here: headroom's dry run says why, as before."""
-    from detectors.headroom.config import empty_settings, empty_settings_text
+def _unusable_settings(path: Path) -> Optional[str]:
+    """Why headroom cannot run on the cost model at `path` because of one of
+    its own settings (empty, or not a whole number above 0), or None. The
+    same check headroom makes (CostModel.setting). A file that does not load
+    is not judged here: headroom's dry run says why, as before."""
+    from detectors.headroom.config import setting_problems, setting_problems_text
     try:
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
         return None
-    empty = empty_settings(doc)
-    if not empty:
+    wrong = setting_problems(doc)
+    if not wrong:
         return None
-    return (f"{path} leaves {len(empty)} headroom setting(s) empty: "
-            f"{empty_settings_text(empty)}; give each in that file")
+    return (f"{path} has {len(wrong)} headroom setting(s) headroom cannot use: "
+            f"{setting_problems_text(wrong)}; give each, a whole number above 0, in "
+            "that file")
 
 
 def broken_facts(workspace: Path, pool_ids: Iterable[str]) -> dict[str, str]:
     """{pool: why} for each pool with a facts file that is there but does
-    not load: rules/fitted.yaml (as a whole, or the pool's own entry) or
-    its baselines file. A fact that is simply not there yet (no file, or no
-    entry for the pool) is not broken: that is a pool still onboarding."""
+    not load: rules/fitted.yaml (as a whole, or the pool's own entry), its
+    baselines file, or its cost model with a headroom setting headroom
+    cannot use (`_unusable_settings`). A fact that is simply not there yet
+    (no file, or no entry for the pool) is not broken: that is a pool still
+    onboarding."""
     from detectors.core import facts as core_facts
     ws = Path(workspace)
     out: dict[str, str] = {}
@@ -578,6 +584,11 @@ def broken_facts(workspace: Path, pool_ids: Iterable[str]) -> dict[str, str]:
                 core_facts.load_baselines(ws, pid)
         except core_facts.FactsError as exc:
             out[pid] = str(exc)
+            continue
+        cost = Path(ws) / core_facts.COST_MODELS_DIR / f"{pid}.yaml"
+        wrong = _unusable_settings(cost) if cost.is_file() else None
+        if wrong:
+            out[pid] = wrong
     return out
 
 
@@ -801,6 +812,9 @@ class Built:
     questions: list[Question]
     traffic: Optional[dict[str, str]] = None   # pool -> which EPPs the list asked, and why
     unlisted: dict[str, str] = field(default_factory=dict)  # pool -> why it is not listed
+    #: The unlisted pools whose facts are there but broken (`broken_facts`):
+    #: the day stays due for each until it is fixed (`pools_left_out`).
+    broken: dict[str, str] = field(default_factory=dict)
 
 
 def _runs(dry_tool: dict[str, Any]) -> list[dict[str, Any]]:
@@ -838,12 +852,13 @@ def _build(day: date, detectors_dir: Path, workspace: Optional[Path],
             wanted = set(pool_ids)
             info = dict(info, pool_ids=[p for p in info["pool_ids"] if p in wanted],
                         unlisted={p: w for p, w in info["unlisted"].items() if p in wanted})
+        # A facts file that is there but does not load (a hand edit gone
+        # wrong) is not a new pool: the day stays due until the file is
+        # fixed, and the pool's detector questions are asked then. With no
+        # other pool to list, stop, so the day takes the fallback; else the
+        # others are listed and the pool is noted (write_snapshot).
+        broken = broken_facts(Path(info["cluster"]).parent, info["unlisted"])
         if not info["pool_ids"]:
-            # A facts file that is there but does not load (a hand edit
-            # gone wrong) is not a new pool: stop, so the day takes the
-            # fallback and stays due until the file is fixed, and its
-            # detector questions are asked then.
-            broken = broken_facts(Path(info["cluster"]).parent, info["unlisted"])
             if broken or not info["unlisted"]:
                 raise RuntimeError("no declared pool can be listed: " + "; ".join(
                     f"{pid}: {broken.get(pid, why)}" for pid, why in info["unlisted"].items()))
@@ -863,6 +878,7 @@ def _build(day: date, detectors_dir: Path, workspace: Optional[Path],
         built.traffic = info["traffic"]
         built.unlisted = dict(info["unlisted"])
         built.unlisted.update({p: f"its dry run failed ({why})" for p, why in failed.items()})
+        built.broken = broken
         return built
 
 
@@ -1009,7 +1025,8 @@ def _scope_values(tool: str, cluster_path: Path, lookback: str,
 
 
 def variables(day: date, detectors_dir: Path,
-              workspace: Optional[Path] = None) -> dict[str, str]:
+              workspace: Optional[Path] = None, *,
+              left_out: Optional[Mapping[str, str]] = None) -> dict[str, str]:
     """The values filled into the query templates, for the manifest.
 
     Since Phase 1 step 5 every cluster name comes from cluster.yaml
@@ -1021,9 +1038,18 @@ def variables(day: date, detectors_dir: Path,
 
     With one pool, the keys the Phase 0 recorder wrote (`rule_pack.namespace`,
     `peer_group.{NS}`, `headroom.epp_scope`, ...) are kept, with the same
-    rendered values, so manifests stay comparable day to day."""
+    rendered values, so manifests stay comparable day to day.
+
+    `left_out`: {pool: why} the day's build also left out (a dry run that
+    failed, `Built.unlisted`). Those pools are noted as unlisted, as the
+    ones whose facts are missing are, and nothing of theirs is read."""
     d = Path(detectors_dir)
     with cluster_for_day(day, workspace, d) as (cluster, info):
+        if left_out:
+            out = {**info["unlisted"], **{p: w for p, w in left_out.items()
+                                          if p not in info["unlisted"]}}
+            info = dict(info, unlisted=out,
+                        pool_ids=[p for p in info["pool_ids"] if p not in out])
         return _variables(day, d, Path(info["cluster"]), cluster, info)
 
 
@@ -1077,16 +1103,23 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
 
     # headroom: each pool's own cost model, beside cluster.yaml (Phase 1 step 8)
     from detectors.core import facts as core_facts
+    from detectors.headroom.config import CostModel
+    from detectors.headroom.errors import ConfigError
     for pid in ids:
         cm = yaml.safe_load(core_facts.cost_model_path(Path(cluster).parent, pid)
                             .read_text(encoding="utf-8")) or {}
+        try:
+            # As headroom reads it: never a default (CostModel.setting).
+            lookback = f"{CostModel(cm).setting('windows.lookback_hours')}h"
+        except ConfigError as exc:   # left out of the list already; say so, never stop
+            v[f"unlisted.{pid}"] = v.get(f"unlisted.{pid}") or f"cost model: {exc}"
+            continue
         windows = cm.get("windows") or {}
         prefix = "headroom." if len(ids) == 1 else f"headroom.{pid}."
         for k in ("window_hours", "lookback_hours", "guard_window_days",
                   "absent_window_hours", "default_mode"):
             if k in windows:
                 v[f"{prefix}windows.{k}"] = str(windows[k])
-        lookback = f"{int(windows.get('lookback_hours') or 24)}h"
         for k, val in _scope_values("headroom", cluster, lookback, [pid]).items():
             v[prefix + k[len("headroom."):]] = val
 
@@ -1129,17 +1162,63 @@ def _atomic_write(path: Path, text: str) -> None:
 LIST_NOT_BUILT = "question list"
 
 
+#: The not_collected.json entry for a pool left out of the day's list
+#: because a facts file of its is there but broken (Built.broken): this
+#: prefix and the pool id. The pool is in `what` because the snapshot's
+#: record keeps only `what` and `why` of the recorder's entries.
+POOL_LEFT_OUT = "questions of pool "
+
+
+def is_recorder_note(what: str) -> bool:
+    """The recorder's own not_collected.json entries, which keep a day due
+    (daily.day_complete): a reused list, a pool left out."""
+    return what == LIST_NOT_BUILT or what.startswith(POOL_LEFT_OUT)
+
+
 def _not_collected_path(snap: Path) -> Path:
     return snap / "not_collected.json"
+
+
+def _entries(snap: Path) -> list[dict[str, Any]]:
+    p = _not_collected_path(Path(snap))
+    if not p.is_file():
+        return []
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    return [e for e in doc if isinstance(e, Mapping)] if isinstance(doc, list) else []
+
+
+def pools_left_out(snap: Path) -> dict[str, str]:
+    """{pool: why} for each pool the day's list left out because a facts
+    file of its is broken. The day stays due for each until it is fixed;
+    then the next run builds the list with the pool and asks its questions."""
+    out: dict[str, str] = {}
+    for e in _entries(snap):
+        what = str(e.get("what") or "")
+        if what.startswith(POOL_LEFT_OUT):
+            out[what[len(POOL_LEFT_OUT):]] = str(e.get("why") or "")
+    return out
+
+
+def _set_pool_notes(snap: Path, broken: Mapping[str, str]) -> None:
+    """Put the left-out entry for each pool in `broken` in not_collected.json,
+    and take away any other pool's, keeping every other entry."""
+    entries = [e for e in _entries(snap)
+               if not str(e.get("what") or "").startswith(POOL_LEFT_OUT)]
+    for pid, why in sorted(broken.items()):
+        entries.append({"what": f"{POOL_LEFT_OUT}{pid}",
+                        "why": f"left out of the day's list: {why}. The day stays due "
+                               "until it is fixed; then its questions are asked"})
+    p = _not_collected_path(snap)
+    if entries:
+        _atomic_write(p, json.dumps(entries, indent=1, sort_keys=True) + "\n")
+    elif p.is_file():
+        p.unlink()
 
 
 def list_was_reused(snap: Path) -> bool:
     """True when the day's questions.jsonl is another day's list, reused
     because this day's could not be built (see write_fallback_snapshot)."""
-    p = _not_collected_path(Path(snap))
-    if not p.is_file():
-        return False
-    return any(e.get("what") == LIST_NOT_BUILT for e in json.loads(p.read_text(encoding="utf-8")))
+    return any(e.get("what") == LIST_NOT_BUILT for e in _entries(snap))
 
 
 def _set_list_note(snap: Path, note: Optional[dict[str, str]]) -> None:
@@ -1221,18 +1300,26 @@ def write_fallback_snapshot(day: date, workspace: Path, why: str) -> Optional[st
 
 
 def write_snapshot(day: date, workspace: Path, detectors_dir: Path,
-                   questions: Optional[list[Question]] = None) -> Path:
+                   questions: Optional[list[Question]] = None, *,
+                   built: Optional[Built] = None) -> Path:
+    """Write the day's list, its variables and config-used. Built here
+    unless `built` (or only `questions`) is given. With a build, each pool
+    it left out because a facts file of its is broken is noted in
+    not_collected.json (`pools_left_out`), so the day stays due for it."""
     snap = Path(workspace) / "snapshots" / day.isoformat()
     snap.mkdir(parents=True, exist_ok=True)
-    qs = questions if questions is not None else build_questions(day, detectors_dir, workspace)
+    if questions is None and built is None:
+        built = _build(day, Path(detectors_dir), Path(workspace) if workspace else None)
+    qs = questions if questions is not None else built.questions
 
     _write_questions(snap / "questions.jsonl", qs)
 
     # The variable values the questions were built with. record.py puts
     # them in manifest.json; without this file the day is "not collected".
     _atomic_write(snap / "variables.json",
-                  json.dumps(variables(day, detectors_dir, workspace), indent=1,
-                             sort_keys=True) + "\n")
+                  json.dumps(variables(day, detectors_dir, workspace,
+                                       left_out=built.unlisted if built else None),
+                             indent=1, sort_keys=True) + "\n")
 
     # config-used: build beside, then swap in.
     final = snap / "config-used"
@@ -1261,6 +1348,8 @@ def write_snapshot(day: date, workspace: Path, detectors_dir: Path,
         if staging.exists():
             shutil.rmtree(staging)
     _set_list_note(snap, None)          # the day's own list is built now
+    if built is not None:
+        _set_pool_notes(snap, built.broken)
     return snap
 
 
@@ -1278,8 +1367,9 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path]:
 
 def _cmd_list(args: argparse.Namespace) -> int:
     ws, det = _paths(args)
-    qs = build_questions(args.day, det, ws)
-    snap = write_snapshot(args.day, ws, det, qs)
+    built = _build(args.day, det, ws)
+    qs = built.questions
+    snap = write_snapshot(args.day, ws, det, built=built)
     counts = {t: sum(1 for q in qs if q.tool == t) for t in TOOLS}
     print(f"wrote {snap / 'questions.jsonl'}: {len(qs)} questions {counts}")
     return 0

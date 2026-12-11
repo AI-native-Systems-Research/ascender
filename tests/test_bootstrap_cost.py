@@ -133,7 +133,8 @@ def test_headroom_settings_left_empty_are_not_written(ws, capsys):
     settings empty, so one is never written that way."""
     _old_draft(ws)
     p = cost.plan(ws, "maple")
-    assert p["required_empty"] == ["windows.lookback_hours", "pinned_config.stale_after_days"]
+    assert p["settings_wrong"] == {"windows.lookback_hours": "empty",
+                                   "pinned_config.stale_after_days": "empty"}
     assert cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"]) == 0
     out = capsys.readouterr().out
     assert "must be given before it can be written" in out

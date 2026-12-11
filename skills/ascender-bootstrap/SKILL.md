@@ -445,14 +445,14 @@ is watched. For each pool:
    Offline. It drafts the pool's cost model in
    `rules/drafts/onboard-<pool>-<day>/cost-model.yaml`, says what the
    stored data gives, and what the owner needs to supply.
-2. Explain what it printed. The values are the owner's. While the price
-   is empty, headroom shows tokens only, never a dollar figure built on a
-   missing price; while `fleet.gpus_per_pod` is, no GPU-second figure.
+2. Explain what it printed. The values are the owner's. An empty price
+   means tokens only, never a dollar figure built on a missing price; an
+   empty `fleet.gpus_per_pod`, no GPU-seconds in HL-002.
 3. `ascender bootstrap cost --workspace <folder> --pool P` shows the file
    and each value still empty (such as `cost.usd_per_gpu_hour`), changing
-   nothing. Ask the owner for each, one at a time; never give or guess one.
-   They may leave any empty but headroom's settings (`windows.*`,
-   `pinned_config.stale_after_days`): the draft gives the standard ones.
+   nothing. Ask for each, one at a time; never give or guess one. The draft
+   gives headroom's settings; a judgment constant, throughput or pinned
+   value left empty still stops a real headroom run (#19): say so.
 4. Show the file again with their values: one `--set NAME=VALUE` for each
    value they gave, such as
    `ascender bootstrap cost --workspace <folder> --pool P --set cost.usd_per_gpu_hour=2.5`.

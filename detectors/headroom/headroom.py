@@ -52,7 +52,7 @@ from detectors.core import timing as core_timing
 from detectors.headroom import promql
 from detectors.headroom import state_names
 from detectors.headroom.config import (
-    CostModel, Manifest, empty_settings, empty_settings_text,
+    CostModel, Manifest, setting_problems, setting_problems_text,
 )
 from detectors.headroom.errors import (
     ConfigError, LedgerError, PreflightError, PrometheusUnreachable,
@@ -148,12 +148,13 @@ def load_pool_cost_model(cluster: "core_scope.Cluster", pool_id: str) -> "CostMo
     except core_facts.FactsError as exc:
         raise ConfigError(str(exc)) from exc
     cost = CostModel.load(path)
-    empty = empty_settings(cost.data)
-    if empty:
+    wrong = setting_problems(cost.data)
+    if wrong:
         raise ConfigError(
-            f"{path} leaves {len(empty)} headroom setting(s) empty: "
-            f"{empty_settings_text(empty)}. They are the tool's settings, not facts "
-            "to look up, and none is filled in here: give each in that file.")
+            f"{path} has {len(wrong)} headroom setting(s) headroom cannot use: "
+            f"{setting_problems_text(wrong)}. They are the tool's settings, not facts "
+            "to look up, and none is filled in here: give each, a whole number above "
+            "0, in that file.")
     return cost
 
 

@@ -30,25 +30,45 @@ def _workspace(tmp_path, **windows):
 
 
 def test_the_settings_and_their_standard_values():
-    from detectors.headroom.config import TOOL_SETTINGS, CostModel, empty_settings
+    from detectors.headroom.config import TOOL_SETTINGS, CostModel, setting_problems
 
     cost = CostModel.load(helpers.TESTDATA / "cost-models" / "maple.yaml")
-    assert empty_settings(cost.data) == []
+    assert setting_problems(cost.data) == {}
     # The test pool's cost model gives the standard values.
     assert {k: cost.setting(k) for k in TOOL_SETTINGS} == TOOL_SETTINGS
 
 
-def test_an_empty_setting_is_listed_and_an_absent_one_is_not():
-    from detectors.headroom.config import empty_settings
+def test_an_unusable_setting_is_listed_and_an_absent_one_is_not():
+    from detectors.headroom.config import setting_problems
 
-    doc = {"windows": {"window_hours": None, "lookback_hours": 24},
-           "pinned_config": {"stale_after_days": None}}
-    assert empty_settings(doc) == ["windows.window_hours", "pinned_config.stale_after_days"]
-    assert empty_settings({}) == []
+    doc = {"windows": {"window_hours": None, "lookback_hours": 24,
+                       "guard_window_days": "7d", "absent_window_hours": 1.5},
+           "pinned_config": {"stale_after_days": 0}}
+    assert setting_problems(doc) == {
+        "windows.window_hours": "empty",
+        "windows.guard_window_days": "'7d', not a whole number above 0",
+        "windows.absent_window_hours": "1.5, not a whole number above 0",
+        "pinned_config.stale_after_days": "0, not a whole number above 0"}
+    assert setting_problems({}) == {}
+    # A whole number written as 24.0 is one.
+    assert setting_problems({"windows": {"lookback_hours": 24.0}}) == {}
+
+
+@pytest.mark.parametrize("value", [None, 0, -1, 1.5, "24h", True, float("inf"), float("nan")])
+def test_every_reader_uses_the_one_check(value):
+    """`bootstrap status` and the recorder call a value fine only when
+    headroom's setting() takes it (review of #10)."""
+    from detectors.headroom.config import CostModel, setting_problem, setting_problems
+    from detectors.headroom.errors import ConfigError
+
+    assert setting_problem(value)
+    assert "windows.lookback_hours" in setting_problems({"windows": {"lookback_hours": value}})
+    with pytest.raises(ConfigError):
+        CostModel({"windows": {"lookback_hours": value}}).setting("windows.lookback_hours")
 
 
 @pytest.mark.parametrize("value,word", [
-    (None, "leaves windows.lookback_hours empty"),
+    (None, "windows.lookback_hours is empty"),
     ("a day", "whole number above 0"),
     (1.5, "whole number above 0"),
     (0, "whole number above 0"),
@@ -73,9 +93,9 @@ def test_the_pools_cost_model_names_every_empty_setting(tmp_path):
     with pytest.raises(ConfigError) as exc:
         headroom.load_pool_cost_model(cluster, "maple")
     text = str(exc.value)
-    assert "leaves 2 headroom setting(s) empty" in text
-    assert "windows.lookback_hours (headroom's standard: 24)" in text
-    assert "windows.guard_window_days (headroom's standard: 7)" in text
+    assert "has 2 headroom setting(s) headroom cannot use" in text
+    assert "windows.lookback_hours is empty (headroom's standard: 24)" in text
+    assert "windows.guard_window_days is empty (headroom's standard: 7)" in text
 
 
 def test_the_dry_run_stops_with_a_config_error_not_a_type_error(tmp_path, capsys):
@@ -87,7 +107,7 @@ def test_the_dry_run_stops_with_a_config_error_not_a_type_error(tmp_path, capsys
                           "--cluster", str(ws / "cluster-test.yaml"), "--pool", "maple"])
     err = capsys.readouterr().err
     assert code == headroom.EXIT_CONFIG, err
-    assert "windows.lookback_hours (headroom's standard: 24)" in err
+    assert "windows.lookback_hours is empty (headroom's standard: 24)" in err
     assert "TypeError" not in err
 
 

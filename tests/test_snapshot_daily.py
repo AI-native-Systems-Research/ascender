@@ -323,6 +323,21 @@ def test_an_incomplete_day_holds_back_every_later_verdict(ws, run_env):
     assert any("later verdicts wait" in l for l in lines)
 
 
+def test_a_day_held_back_by_a_left_out_pool_says_which_and_why(ws, run_env):
+    """Review of #10: the tick says why a day waits, not only variables.json."""
+    from ascender.recorder import lists
+    run_env["complete"].discard(DAYS[1])
+    (ws / "snapshots" / DAYS[1]).mkdir(parents=True, exist_ok=True)
+    lists._set_pool_notes(ws / "snapshots" / DAYS[1],
+                          {"maple": "cost-models/maple.yaml has 1 headroom setting(s) "
+                                    "headroom cannot use"})
+    run_env["record_fn"] = lambda w: 1
+    rc, lines = _run(ws, run_env)
+    assert rc == 1
+    assert any("later verdicts wait" in l and "pool maple is left out of its list" in l
+               and "headroom setting" in l for l in lines), lines
+
+
 def test_an_expired_kubectl_login_is_reported_and_the_rest_still_runs(ws, run_env):
     _add_kube_block(ws)
     a = answers()

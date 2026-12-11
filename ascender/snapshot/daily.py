@@ -112,7 +112,10 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
         if after is not None and s <= after:
             continue
         if not will_be_complete(s):
-            return days, f"{s} is not complete yet; later verdicts wait for it"
+            from ascender.recorder import lists as rlists
+            left = rlists.pools_left_out(ws / "snapshots" / s)
+            why = "".join(f"; pool {p} is left out of its list: {w}" for p, w in left.items())
+            return days, f"{s} is not complete yet; later verdicts wait for it{why}"
         days.append(s)
     return days, None
 

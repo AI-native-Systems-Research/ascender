@@ -226,7 +226,7 @@ def test_a_cost_model_from_the_draft_with_only_the_required_values_runs_headroom
     from ascender.bootstrap import cost
     from ascender.rules import costdraft
     from detectors.headroom import headroom
-    from detectors.headroom.config import TOOL_SETTINGS, CostModel, empty_settings
+    from detectors.headroom.config import TOOL_SETTINGS, CostModel, setting_problems
     rows = {"servers": [({"namespace": "birch-serving"}, 2)],
             "epp_pools_fallback": [({"namespace": "birch-serving", "name": "birch-pool",
                                      "job": "birch-serving/birch-epp", "pod": "birch-epp-a-1"},
@@ -236,12 +236,12 @@ def test_a_cost_model_from_the_draft_with_only_the_required_values_runs_headroom
     doc = costdraft.draft(ws, "birch")
     assert not any(x.startswith("windows") for x in doc["owner"])
     p = cost.plan(ws, "birch")
-    assert p["required_empty"] == [] and "fleet.gpus_per_pod" in p["empty"]
+    assert p["settings_wrong"] == {} and "fleet.gpus_per_pod" in p["empty"]
     res = cost.write(ws, "birch", digest=p["code"], who="Robin", quote=f"yes {p['code']}",
                      environ={})
     assert res["state"] == "written"
     cm = CostModel.load(facts.cost_model_path(ws, "birch"))
-    assert empty_settings(cm.data) == []
+    assert setting_problems(cm.data) == {}
     assert {k: cm.setting(k) for k in TOOL_SETTINGS} == TOOL_SETTINGS
     assert cm.const("fleet.gpus_per_pod") is None and cm.const("cost.usd_per_gpu_hour") is None
     capsys.readouterr()

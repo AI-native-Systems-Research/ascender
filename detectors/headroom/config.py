@@ -12,6 +12,7 @@ never shows up in the report's assumptions block.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -59,21 +60,37 @@ def _lookup(data: Any, key: str) -> tuple[bool, Any]:
     return True, node
 
 
-def empty_settings(data: Any) -> list[str]:
-    """The TOOL_SETTINGS keys a cost model holds but leaves empty (null),
-    in TOOL_SETTINGS order. A key that is not there at all is not listed:
+def setting_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as one of headroom's settings, or None
+    when it is usable: a whole number above 0. The one check every reader
+    uses (CostModel.setting, `bootstrap cost`, `bootstrap status`, the
+    recorder), so none calls a value fine that headroom refuses."""
+    if value is None:
+        return "empty"
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value != int(value) or value <= 0):
+        return f"{value!r}, not a whole number above 0"
+    return None
+
+
+def setting_problems(data: Any) -> dict[str, str]:
+    """{key: what is wrong} for each TOOL_SETTINGS key a cost model holds
+    but headroom cannot use (empty, or not a whole number above 0), in
+    TOOL_SETTINGS order. A key that is not there at all is not listed:
     reading it raises MissingConstant, as for any other constant."""
-    out = []
+    out: dict[str, str] = {}
     for key in TOOL_SETTINGS:
         found, value = _lookup(data, key)
-        if found and value is None:
-            out.append(key)
+        why = setting_problem(value) if found else None
+        if why:
+            out[key] = why
     return out
 
 
-def empty_settings_text(keys: list[str]) -> str:
-    """`key (headroom's standard: N)` for each key, joined."""
-    return ", ".join(f"{k} (headroom's standard: {TOOL_SETTINGS[k]})" for k in keys)
+def setting_problems_text(problems: dict[str, str]) -> str:
+    """`key is <what is wrong> (headroom's standard: N)` for each, joined."""
+    return ", ".join(f"{k} is {why} (headroom's standard: {TOOL_SETTINGS[k]})"
+                     for k, why in problems.items())
 
 
 def old_price_leaves(data: Any) -> list[str]:
@@ -184,17 +201,14 @@ class CostModel:
         cost model leaves it empty or gives something that is not a whole
         number; no default is substituted."""
         value = self.const(key)
-        standard = TOOL_SETTINGS.get(key)
-        hint = f" (headroom's standard is {standard})" if standard is not None else ""
-        if value is None:
+        why = setting_problem(value)
+        if why:
+            standard = TOOL_SETTINGS.get(key)
+            hint = f" (headroom's standard is {standard})" if standard is not None else ""
             raise ConfigError(
-                f"the cost model leaves {key} empty. It is a headroom setting, not "
-                f"a fact to look up: give it in cost-models/<pool>.yaml{hint}.")
-        if isinstance(value, bool) or not isinstance(value, (int, float)) \
-                or value != int(value) or value <= 0:
-            raise ConfigError(
-                f"the cost model's {key} is {value!r}; it must be a whole number "
-                f"above 0{hint}.")
+                f"the cost model's {key} is {why}. It is a headroom setting, not a "
+                f"fact to look up: give a whole number above 0 in "
+                f"cost-models/<pool>.yaml{hint}. None is filled in.")
         return int(value)
 
     @property
