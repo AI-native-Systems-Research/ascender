@@ -5,6 +5,7 @@ Every workspace is a scratch folder."""
 from __future__ import annotations
 
 import gzip
+import os
 from pathlib import Path
 import json
 from datetime import datetime, timezone
@@ -200,67 +201,159 @@ def _old_capture(ws):
 
 
 DRAFT_DIR = "rules/drafts/onboard-p-2026-12-09-so-far"
-MOVE = (f"mkdir -p rules/drafts && mv so-far/ws/{DRAFT_DIR} rules/drafts/")
+MOVE = f"mkdir -p rules/drafts && mv -n so-far/ws/{DRAFT_DIR} rules/drafts/"
+
+
+def _stop(ws):
+    """The capture's stop message; the stop must change nothing."""
+    with pytest.raises(so_far.SoFarError) as got:
+        so_far.prepare(ws)
+    return str(got.value)
+
+
+def _run_the_commands(ws, said):
+    """Run the commands a stop gives, as given, from the workspace."""
+    import re
+    import subprocess
+    cmds = re.findall(r"^ {6}(mkdir -p .*)$", said, re.M)
+    cmds += re.findall(r"then remove it: (rm -r \S+)", said)
+    assert cmds
+    for cmd in cmds:
+        subprocess.run(cmd, shell=True, cwd=ws, check=True)
 
 
 def test_a_stray_scratch_folder_stops_with_what_to_do_and_changes_nothing(ws):
     """Issue #4: an older version wrote so-far drafts into a real
-    so-far/ws/rules/. The capture stops before it clears or makes anything,
-    and says how to remove the folder or which mv keeps each draft."""
+    so-far/ws/rules/. The capture stops before it clears or makes anything:
+    first the mv that keeps each draft, then the rm -r."""
     old = _old_capture(ws)
     stray = _stray(ws)
     (ws / "rules").rmdir()                                  # a fresh workspace
-    with pytest.raises(so_far.SoFarError) as got:
-        so_far.prepare(ws)
-    said = str(got.value)
-    assert "nothing was changed, and the last capture is kept" in said
-    assert "rm -r so-far/ws/rules" in said and MOVE in said
+    said = _stop(ws)
+    assert "nothing was changed, and any last capture is kept" in said
+    assert MOVE in said and said.index(MOVE) < said.index("rm -r so-far/ws/rules")
     assert stray.read_text() == "fit\n" and old.is_file()
     assert not (ws / "rules").exists()                      # not even the empty folder
 
 
-def test_the_printed_commands_do_what_they_say(ws):
-    import re
-    import subprocess
-    _stray(ws)
-    with pytest.raises(so_far.SoFarError) as got:
-        so_far.prepare(ws)
-    cmds = re.findall(r"^ {4}(mkdir -p .*)$", str(got.value), re.M)
-    cmds += [re.search(r"`(rm -r [^`]+)`", str(got.value)).group(1)]
-    for cmd in cmds:
-        subprocess.run(cmd, shell=True, cwd=ws, check=True)
+@pytest.mark.parametrize("strays,kept", [
+    ({"rules": [DRAFT]}, [Path("rules") / DRAFT]),
+    ({"rules": [Path("drafts") / "loose.yaml"]}, [Path("rules/drafts/loose.yaml")]),
+    ({"rules": [Path("drafts") / "with space" / "f.yaml"]},
+     [Path("rules/drafts/with space/f.yaml")]),
+    ({"rules": [DRAFT], "baselines": [Path("p/drafts/rule-pack.yaml"), Path("p/rule-pack.yaml")],
+      "cost-models": [Path("p.yaml")]},
+     [Path("rules") / DRAFT, Path("baselines/p/drafts/rule-pack.yaml")]),
+], ids=["a-draft-folder", "a-draft-file", "a-space", "all-three-mixed"])
+def test_the_printed_commands_do_what_they_say(ws, strays, kept):
+    """Run as given, the commands keep the drafts, never put a file that is
+    not a draft into the workspace, and the next capture goes ahead."""
+    for folder, rels in strays.items():
+        for rel in rels:
+            _stray(ws, folder=folder, rel=rel)
+    _run_the_commands(ws, _stop(ws))
     sw = so_far.prepare(ws)
-    assert (ws / "rules" / DRAFT).read_text() == "fit\n" and (sw / "rules").is_symlink()
+    for rel in kept:
+        assert (ws / rel).read_text() == "fit\n"
+    assert not (ws / "baselines" / "p" / "rule-pack.yaml").exists()
+    assert not (ws / "cost-models" / "p.yaml").exists()
+    for folder in so_far.FOLDERS:
+        assert (sw / folder).is_symlink()
 
 
-def test_files_that_are_not_drafts_are_never_moved_into_the_workspace(ws):
+def test_files_that_are_not_drafts_are_named_and_get_no_mv(ws):
     """A stray fitted.yaml, cost model or baselines file would be live in the
-    workspace, with no owner yes: the stop names them and moves nothing."""
+    workspace, with no owner yes: the stop names each, says rm -r deletes
+    them, and gives no mv for them."""
     strays = [_stray(ws, folder="rules", rel=Path("fitted.yaml")),
               _stray(ws, folder="cost-models", rel=Path("p.yaml")),
               _stray(ws, folder="baselines", rel=Path("p") / "rule-pack.yaml")]
-    with pytest.raises(so_far.SoFarError) as got:
-        so_far.prepare(ws)
+    said = _stop(ws)
+    assert "they would be live, and `rm -r` deletes them" in said and "mv " not in said
     for p in strays:
-        rel = p.relative_to(ws).as_posix()
-        assert f"{rel} is not a draft" in str(got.value) and p.is_file()
+        assert f"      {p.relative_to(ws).as_posix()}\n" in said + "\n" and p.is_file()
         assert not (ws / p.relative_to(so_far.scratch(ws))).exists()
-    assert "mv " not in str(got.value)
 
 
-def test_a_baselines_draft_gets_its_own_move(ws):
+def test_a_mixed_baselines_folder_moves_only_the_draft(ws):
     _stray(ws, folder="baselines", rel=Path("p") / "drafts" / "rule-pack.yaml")
-    with pytest.raises(so_far.SoFarError,
-                       match="mkdir -p baselines/p/drafts && mv "
-                             "so-far/ws/baselines/p/drafts/rule-pack.yaml baselines/p/drafts/"):
-        so_far.prepare(ws)
+    _stray(ws, folder="baselines", rel=Path("p") / "rule-pack.yaml")
+    said = _stop(ws)
+    assert ("mkdir -p baselines/p/drafts && mv -n so-far/ws/baselines/p/drafts/rule-pack.yaml "
+            "baselines/p/drafts/") in said
+    assert "      so-far/ws/baselines/p/rule-pack.yaml\n" in said
+    assert "mv -n so-far/ws/baselines/p/rule-pack.yaml" not in said
 
 
-def test_a_draft_the_workspace_has_already_is_named_not_moved(ws):
+def test_a_draft_the_workspace_has_already_gets_no_mv(ws):
+    stray = _stray(ws, "scratch\n", folder="baselines", rel=Path("p/drafts/rule-pack.yaml"))
+    mine = _put(ws, Path("baselines/p/drafts/rule-pack.yaml"), "workspace\n")
+    said = _stop(ws)
+    assert "the workspace has baselines/p/drafts/rule-pack.yaml already; compare them" in said
+    assert "mv " not in said
+    assert stray.read_text() == "scratch\n" and mine.read_text() == "workspace\n"
+
+
+def test_a_draft_with_a_file_in_its_way_gets_no_mv(ws):
     _stray(ws)
-    _put(ws, Path("rules") / DRAFT, "fit\n")
-    with pytest.raises(so_far.SoFarError, match="the workspace has " + DRAFT_DIR + " already"):
-        so_far.prepare(ws)
+    _put(ws, Path("rules") / "drafts", "a file\n")
+    said = _stop(ws)
+    assert "rules/drafts in the workspace is not a folder" in said and "mv " not in said
+
+
+def test_an_empty_stray_folder_stops_and_keeps_the_capture(ws):
+    old = _old_capture(ws)
+    (so_far.scratch(ws) / "rules" / "drafts").mkdir(parents=True)
+    said = _stop(ws)
+    assert "then remove it: rm -r so-far/ws/rules" in said and old.is_file()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_stray_folder_that_cannot_be_read_is_said_so(ws):
+    _stray(ws)
+    locked = so_far.scratch(ws) / "rules" / "drafts"
+    locked.chmod(0)
+    try:
+        said = _stop(ws)
+    finally:
+        locked.chmod(0o755)
+    assert "so-far/ws/rules/drafts cannot be read" in said and "rm -r" not in said
+
+
+@pytest.mark.parametrize("own", so_far.OWN)
+def test_a_link_where_a_scratch_folder_of_its_own_belongs_stops(ws, tmp_path, own):
+    """Clearing the old capture never follows a link."""
+    old = _old_capture(ws) if own != "snapshots" else None
+    target = _put(tmp_path / "elsewhere", Path("keep.txt"), "keep\n")
+    (so_far.scratch(ws) / own).parent.mkdir(parents=True, exist_ok=True)
+    (so_far.scratch(ws) / own).symlink_to(target.parent)
+    assert "is a link; a capture never clears a linked folder" in _stop(ws)
+    assert target.read_text() == "keep\n" and (old is None or old.is_file())
+
+
+@pytest.mark.parametrize("where", ["so-far", "so-far/ws"])
+def test_a_scratch_workspace_that_is_a_link_stops_and_keeps_the_days_of_record(ws, where):
+    """so-far/ws -> the workspace: clearing it would delete snapshots/, the
+    days of record."""
+    record_day = _put(ws, Path("snapshots") / "2026-12-08" / "series.txt", "of record\n")
+    link = ws / where
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(ws if where == "so-far/ws" else ws / "elsewhere")
+    assert so_far.blockers(ws)
+    said = _stop(ws)
+    assert f"{link} is a link" in said and record_day.read_text() == "of record\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes everywhere")
+def test_a_workspace_that_cannot_be_written_to_stops_and_keeps_the_capture(ws):
+    old = _old_capture(ws)
+    (ws / "rules").rmdir()
+    ws.chmod(0o555)
+    try:
+        said = _stop(ws)
+    finally:
+        ws.chmod(0o755)
+    assert "cannot be written to" in said and old.is_file()
 
 
 def test_the_preview_says_a_capture_would_stop(ws, capsys):
@@ -275,6 +368,7 @@ def test_the_preview_says_a_capture_would_stop(ws, capsys):
 
 def test_the_preview_says_nothing_of_a_stop_when_there_is_none(ws, capsys):
     import argparse
+    assert so_far.blockers(ws) == []
     so_far._cmd(argparse.Namespace(workspace=str(ws), digest=None, who=None, quote=None))
     assert "would stop" not in capsys.readouterr().out
 
@@ -286,8 +380,7 @@ def test_a_workspace_folder_that_leads_into_scratch_stops_and_keeps_it(ws):
     inside = _put(old.parent, Path("myrules") / "fitted.yaml", "only copy\n")
     (ws / "rules").rmdir()
     (ws / "rules").symlink_to(inside.parent)
-    with pytest.raises(so_far.SoFarError, match="leads into the scratch workspace"):
-        so_far.prepare(ws)
+    assert "leads into the scratch workspace" in _stop(ws)
     assert inside.read_text() == "only copy\n" and old.is_file()
 
 
@@ -299,15 +392,13 @@ def test_a_workspace_folder_that_is_a_file_or_a_dangling_link_stops_clearly(ws, 
     old = _old_capture(ws)
     (ws / "rules").rmdir()
     make(ws / "rules")
-    with pytest.raises(so_far.SoFarError, match=match):
-        so_far.prepare(ws)
-    assert old.is_file()
+    assert match in _stop(ws) and old.is_file()
 
 
 def test_a_folder_where_a_file_link_belongs_still_stops(ws):
+    old = _old_capture(ws)
     (so_far.scratch(ws) / "cluster.yaml").mkdir(parents=True)
-    with pytest.raises(so_far.SoFarError, match="not a link; move it away"):
-        so_far.prepare(ws)
+    assert "is not a link; move it away" in _stop(ws) and old.is_file()
 
 
 def test_a_file_where_a_scratch_folder_of_its_own_belongs_stops(ws):
@@ -315,6 +406,4 @@ def test_a_file_where_a_scratch_folder_of_its_own_belongs_stops(ws):
     sw.mkdir(parents=True)
     (sw / "snapshots").write_text("x")
     keep = _put(sw, Path("tool-state") / "state.json", "{}")
-    with pytest.raises(so_far.SoFarError, match="snapshots is not a folder"):
-        so_far.prepare(ws)
-    assert keep.is_file()
+    assert "snapshots is not a folder" in _stop(ws) and keep.is_file()

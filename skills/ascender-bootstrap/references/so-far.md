@@ -19,6 +19,10 @@ If they choose today's data:
    `ascender record so-far --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
    It is kept apart from the days of record (`so-far/ws/`), and says how
    many hours of data each pool has.
+   If the preview or the capture says a capture would stop, show the owner
+   what it says and the commands it gives, and run them only on their yes:
+   `rm -r` deletes whatever in that folder was not moved first, including a
+   file it names as not a draft. Then capture again (steps 1 and 2).
 3. Status now counts it for `fit` and `cost`. Do them as SKILL.md says,
    with `--so-far`:
    `ascender rules onboard --workspace <folder> --pool P --so-far` and
