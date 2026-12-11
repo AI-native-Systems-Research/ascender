@@ -711,6 +711,7 @@ SESSION_STEPS: dict[str, Optional[str]] = {
     "start": None,       # `ascender approvals --start-approved`: a go already given
     "sync": None,        # `ascender case sync`: copy the runtime's records (approves nothing)
     "open": None,        # check out the code, make the study
+    "floor": None,       # the floor's checks on saved data (approves nothing)
     "plan": None,        # draft the plan (the rule, when on, approves it in record_plan)
     "rung3": None,       # write a rung 3 hand-off (files only; its go stays the owner's)
     "action": None,      # draft the work item (files nothing)
@@ -737,6 +738,7 @@ SESSION_STEPS: dict[str, Optional[str]] = {
 SESSION_TEXT = {
     "apply": "acting on the answers you wrote", "start": "starting a run you already approved",
     "sync": "copying a run's records into the finding", "open": "checking out the code",
+    "floor": "checking when it started, which servers, and what changed, from saved data",
     "plan": "drafting the test plan", "rung3": "writing a hand-off for your test cluster",
     "action": "drafting the work item", "notes": "writing Ascender's notes",
     "stale": "looking at the change that paused it, and recommending what to do",

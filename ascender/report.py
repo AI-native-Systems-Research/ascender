@@ -98,6 +98,10 @@ OTHER_EVENTS = (
     ("cloned", "Ascender's own bare clone of a repo made, from the url repos.yaml gives, in "
      "its clones folder", "Phase 4 (Open) and Phase 5 (`ascender changes code-review`)"),
     ("study", "the finding's study made in its folder", "Phase 4 (Open)"),
+    ("floor-run", "the floor's checks ran on saved data before the plan: when it started, "
+     "which servers, what changed (cases/<id>/floor.json)", "`ascender case floor`"),
+    ("check-run", "a toolbox check ran on saved data for a study, as a file it can cite "
+     "(<study>/checks/)", "`ascender case check`"),
     ("blind-spot", "the owner asked for a value the finding needs (not collected, or inferred)",
      "Phase 4 (Open, or any step)"),
     ("try-again-choice", "the owner's answer at a \"can't tell\" verdict: try again (the "
@@ -254,6 +258,13 @@ OTHER_EVENTS = (
      "the owner (`ascender standing-rule on`, attended only)"),
     ("standing-rule-off", "the owner turned the standing rule off: every step asks again, "
      "as before the rule", "the owner (`ascender standing-rule off`, attended only)"),
+    # Early baselines and the traffic check.
+    ("baselines-adopted", "a pool's new baselines put in use: what changed, what was kept, "
+     "and the backup of the old file", "`ascender rules baselines-refresh` or the owner's yes"),
+    ("so-far-captured", "a capture of the day so far saved, after the owner's yes: who, "
+     "their words, the hours read", "`ascender record so-far` (chat)"),
+    ("epps-measured-widened", "the first day the traffic check measured every EPP of a pool "
+     "that had traffic", "the change check (ascender.changes.run)"),
 )
 #: Every official event kind.
 EVENT_KINDS = tuple(sorted({k for _m, _q, kinds, _w in METRICS for k in kinds}

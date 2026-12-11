@@ -352,6 +352,9 @@ def test_a_send_back_with_no_note_still_asks_for_a_redraft(world):
 def test_a_plan_never_sent_back_keeps_todays_work(world):
     w = world
     stages.open_case(w.ws, w.case_id, by="test agent", tools=w.tools())
+    assert _entry(w)["step"] == "floor"             # the floor runs before the plan
+    from ascender import survey
+    survey.floor(w.ws, w.case_id, by="test agent")
     e = _entry(w)
     assert e["step"] == "plan" and e["owner_note"] is None
     assert e["agent_work"] == M.AGENT_WORK["plan"]

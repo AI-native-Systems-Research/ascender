@@ -96,7 +96,7 @@ NEEDS_SOMEONE = ("issue-approval", "rung3-approval")
 RUN_FINISHED = ("completed", "failed", "cancelled")
 #: The step of the map's path each step of the run moves on.
 MAP_STEP = {"pickup": None, "baselines": None, "refit": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
-            "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
+            "floor": "plan", "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
             "collect": "answer", "draft": "answer", "verdict": "verdict",
             "action": "work-item", "notes": None, "stale": None, "finish-reopen": None}
 #: How the session asks when the answer can't tell (design, "Your input":
@@ -107,8 +107,9 @@ MAP_STEP = {"pickup": None, "baselines": None, "refit": None, "apply": None, "st
 ASK_CMD = "`ascender case ask-try-again {id} --key K --question Q --why W`"
 #: What the agent does first, for each step (None: the command alone).
 AGENT_WORK = {
-    "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2), ending with "
-            "its `## Case ledger` block.",
+    "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2): its "
+            "`## What we know` from the floor's facts (floor.json in the study), then "
+            "`## Where to look and why`, ending with its `## Case ledger` block.",
     "rung3": "Write the sim2real bundle in the study (sim2real/baseline.yaml and "
              "sim2real/overlays/NAME.yaml; the investigation skill's references/sim2real.md).",
     "study": "Do the study the plan names (code reading or recorded telemetry; the "
@@ -148,6 +149,7 @@ COMMANDS = {
     "start": "ascender approvals --start-approved",
     "sync": "ascender case sync {id}",
     "open": "ascender case open {id}",
+    "floor": "ascender case floor {id}",
     "plan": "ascender case plan {id}",
     "rung3": "ascender case rung3 {id}",
     "launch": "ascender case ask-launch {id} --prep P",
@@ -445,6 +447,12 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                 step, stop, why = _step_for(f, case, rule_covers=rule_covers)
                 if step is None:
                     return _stop(e, stop or "unclear", why)
+                if step == "plan":
+                    # The floor (ascender/survey.py) runs before the round's plan.
+                    from ascender import survey
+                    due = survey.floor_due(ws, case)
+                    if due is not None:
+                        step, why = "floor", due
                 wait = holds.setup_hold(ws, case) or holds.waiting(ws, case)
                 if parked is not None and step == "open":
                     why = parked["why"]

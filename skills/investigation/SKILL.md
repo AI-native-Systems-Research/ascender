@@ -179,6 +179,13 @@ It starts with `## In plain words`: four lines for the owner, in everyday
 words (what we want to find out, what it affects, what it costs, what you
 suggest), with no method names, metric names, IDs or hashes. The go card
 shows them first.
+Then `## What we know`: facts only, each with its file. For an Ascender
+finding, `ascender move-on` names the `floor` step before this one. Run
+`ascender case floor ID` yourself (it needs no go). Then the study holds
+its `floor.json`: when it started, every server or some, and what
+changed. Start from those facts. Then `## Where to look
+and why`: your own plan for where to look, and why (step 5 names the
+toolbox).
 It is revised after every result in its `## Step log`. Pushing back is
 allowed and can end the study here: unfalsifiable as posed, data we can't
 get, already answered, or a pure lookup. BLIS-unrepresentable questions
@@ -271,6 +278,27 @@ one to the owner as a choice or a question.
   preflight can't see it: add `--seen "<the step's error line>"`, and the
   wait ends once the owner answers `fixed`. Data no tool collects (the preflight lists it) is
   not a setup fix: say in the answer that it was not collected.
+
+**The toolbox, for an Ascender finding.** Besides doing the free reads
+yourself, you may run `ascender case check ID --tool T` (run from
+`<repo>`), with T one of:
+
+- `load-and-mix`: did load, prompt length, reply length, new (uncached)
+  prompt text, or one sender's or tier's share change?
+- `router`: did work spread less evenly over the servers?
+- `measurement`: did what is counted change (the routers in use, the
+  saved metric names, what was not saved, gaps)?
+- `compare`: any saved series, these servers against those, or these
+  hours or days against those (`--metric M`, and `--servers`, `--hours`
+  or `--against-day`).
+
+Each check does the math and writes `checks/<n>-<tool>.json` in the
+study. Each fact in it names its file and field, and the file passes the
+answer validator, so a claim can cite it as it is. None of them names a
+cause. You pick what to run, if anything, from what the floor and your
+own reading show: it is a help, not a list to work through, and not a
+fence. `references/leads.md` says where people usually look for each kind
+of symptom. Write each check, and what it found, in the step log.
 
 ### 6. Answer — GATE
 

@@ -156,7 +156,7 @@ whether the rule is on, what it covers, and the cost limit):
    round:
    1. Run `ascender move-on` (the "first" commands, and the last round,
       changed things). Take each finding the list says may go on.
-   2. A step with no agent work (`open`, `action`, `finish-reopen`, say):
+   2. A step with no agent work (`open`, `floor`, `action`, `finish-reopen`, say):
       run its command yourself now, one after the other.
    3. A step with agent work: start one helper for that finding, all at
       once. If your agent can't run helpers side by side, or limits how
@@ -281,12 +281,17 @@ A helper may:
   the runtime's `submit`, `prepare`, `collect` and `result` for that
   study, its read-only checks, and the capture tool when `ascender
   standing-rule show` lists capture;
+- run the toolbox checks on saved data for its own finding: `ascender
+  case check ID --tool T` (the tools the investigation skill's step 5
+  names). A check writes only a file in that study's `checks/` folder and
+  one event; it records no step;
 - for a `stale` step: look, as its agent work says, and decide.
 
 A helper never runs an `ascender` command that records or writes anything
-(every `ascender case` command but `ascender case show ID`, and `ascender
-move-on notes ID`, `ascender inbox apply`, `ascender approvals
---start-approved`, `ascender preflight`, the grouping and cluster
+(every `ascender case` command but `ascender case show ID` and `ascender
+case check ID --tool T`, and `ascender move-on notes ID`, `ascender inbox
+apply`, `ascender approvals --start-approved`, `ascender preflight`, the
+grouping and cluster
 commands), never writes a
 file outside its finding's study, never works on another finding, and
 never starts a helper of its own. Every rule in "Rules" below holds for it
@@ -653,8 +658,8 @@ versions against the pool's findings:
     `ascender move-on requests --close`, `ascender move-on notify` (and
     `--dry-run`), and the commands the list names:
     `ascender inbox apply`, `ascender approvals --start-approved`, and the
-    `ascender case` command it gives for a finding's step (`open`, `plan`,
-    `sync`, `rung3`, `ask-launch`, `draft`, `verdict`, `action`,
+    `ascender case` command it gives for a finding's step (`open`, `floor`,
+    `plan`, `sync`, `rung3`, `ask-launch`, `draft`, `verdict`, `action`,
     `finish-reopen`), and
     `ascender case ask-try-again ID --key K --question Q --why W` when an
     answer can't tell, `ascender case ask-value ID --key K --question Q
@@ -671,7 +676,9 @@ versions against the pool's findings:
     (`<repo>/.venv/bin/python -m ascender.investigation.runtime
     --study <study> ...`), and
     its read-only checks (`sim_check`, `doctor`, `validate_answer`,
-    `study_status`). Never the runtime's `approve`, `launch`, `inbox-item`,
+    `study_status`), and the toolbox checks on saved data
+    (`ascender case check ID --tool router`, and the other tools its
+    step 5 names). Never the runtime's `approve`, `launch`, `inbox-item`,
     `cancel`, `recover` or `reconcile`: Ascender's own `ascender case`
     commands approve and start a run, under the rule or after the owner's
     go.

@@ -24,6 +24,12 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case verdict ID --level L --reason R [--condition K=V] [--evidence F]
                      [--workaround yes|no] [--missing M] [--why FIELD=REASON]
                      (unattended, `--level cant-tell` is refused: it always asks the owner)
+    ascender case floor ID [--metric M]            the floor: when it started, which servers,
+                     what changed, from saved data (cases/ID/floor.json and a copy in
+                     the study); `ascender move-on` names it before the plan; no go
+    ascender case check ID --tool T [options]      one toolbox check (load-and-mix, router,
+                     measurement, compare) on saved data: <study>/checks/<n>-<tool>.json,
+                     a file the study can cite; no go (ascender/survey.py)
     ascender case ask-value ID --key K --question Q --why W
     ascender case supply ID --key K (--value V | --unknown) --who W
     ascender case ask-try-again ID --key K --question Q --why W   at the verdict, when the
@@ -759,6 +765,9 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
             "will come", by=False)
     p.add_argument("--who", required=True)
     p.add_argument("--note", default=None)
+    # The cheap-loop plan, phase 2: the floor and the toolbox (ascender/survey.py).
+    from ascender import survey
+    survey.add_case_commands(cmd)
 
 
 def add_top(top: "argparse._SubParsersAction") -> None:

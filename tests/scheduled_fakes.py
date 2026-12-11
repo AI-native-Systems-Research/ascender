@@ -200,6 +200,9 @@ class Session:
             return stages.sync(ws, cid, appr=self.appr, by=BY)
         if step == "open":
             return stages.open_case(ws, cid, by=BY, tools=self.tools)
+        if step == "floor":
+            from ascender import survey
+            return survey.floor(ws, cid, by=BY)
         if step == "plan":
             case = store.LocalWorkQueue(ws).get(cid)
             if case["stage"] != "plan-review":       # else: the plan is written; record again

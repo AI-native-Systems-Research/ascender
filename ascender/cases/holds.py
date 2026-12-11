@@ -9,8 +9,8 @@ still looked healthy. Two holds fix that, both modelled on `parked`
 changes. Neither writes an inbox item or tells the owner (`ascender move-on
 notify`): the map and the page are enough (owner's decision).
 
-**Stuck.** When a step command of `ascender case` refuses (open, plan,
-draft, verdict, action, ask-launch, sync, rung3, finish-reopen: the ones
+**Stuck.** When a step command of `ascender case` refuses (open, floor,
+plan, draft, verdict, action, ask-launch, sync, rung3, finish-reopen: the ones
 `ascender move-on` names), run_cli records a `step-stopped` event in the
 finding's events.jsonl: the step, the refusal text, the time, the stage,
 the newest snapshot day and the sha256 of repos.yaml (`record_refusal`).
@@ -87,6 +87,7 @@ COMMAND_STEPS: dict[str, tuple[str, ...]] = {
     "open": ("open",), "plan": ("plan",), "draft": ("study", "collect", "draft"),
     "verdict": ("verdict",), "action": ("action",), "ask-launch": ("launch",),
     "sync": ("sync",), "rung3": ("rung3",), "finish-reopen": ("finish-reopen",),
+    "floor": ("floor",),
 }
 #: Steps whose quiet run is normal, so it is never recorded as "nothing changed".
 QUIET_OK = ("sync",)
