@@ -96,6 +96,17 @@ def _days(m: Mapping[str, Any]) -> str:
 _THERE = ("live", "zero", "flat", "present")
 
 
+def _unsized(rule: lib_mod.LibRule, levels: Mapping[str, Any]) -> bool:
+    """True when the library names a threshold source for the rule but none of
+    its alert levels resolved for this pool. A formula level whose pool fact
+    is unknown is left out (no prefill role: no `expected.prefill`), and when
+    that leaves no alert level, the source and its note would describe
+    nothing. The pack's lint refuses such an entry and runs none of the
+    pool's rules, so the entry names neither. The levels left out are listed
+    under "needs a look"."""
+    return bool(rule.default.threshold_source) and not facts.has_alert_levels(levels)
+
+
 def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
              pool_facts: Mapping[str, Optional[float]], *,
              expected_servers: Optional[int] = None,
@@ -128,7 +139,7 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
                     "name, so this rule cannot read the pool. It is not judged; reading the "
                     "older name needs a rule change."),
             "levels": lib_mod.resolve_levels(rule, pool_facts)[0]}
-        if rule.default.threshold_source:
+        if rule.default.threshold_source and not _unsized(rule, entry["levels"]):
             entry["threshold_source"] = rule.default.threshold_source
         entry["_look"] = [f"older EPP build: {', '.join(o for o, _n in older.values())} "
                           f"instead of {', '.join(older)}"]
@@ -180,7 +191,9 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
     if zero_ok and state == "on":
         why += f" {', '.join(zero_ok)} is at zero, which is fine for this rule."
     entry: dict[str, Any] = {"state": state, "why": "Onboarding: " + why}
-    if rule.default.threshold_source:
+    levels, problems = lib_mod.resolve_levels(rule, pool_facts)
+    unsized = _unsized(rule, levels)
+    if rule.default.threshold_source and not unsized:
         entry["threshold_source"] = rule.default.threshold_source
     note = rule.default.note
     size = rule.default.sized_for.get("expected_servers")
@@ -200,9 +213,8 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
         note = f"{note} {extra}" if note else extra
         look.append(f"levels sized for {size} servers, pool's server count not declared"
                     + (f" ({counted_servers} counted)" if counted_servers is not None else ""))
-    if note:
+    if note and not unsized:
         entry["threshold_note"] = note
-    levels, problems = lib_mod.resolve_levels(rule, pool_facts)
     if problems:
         look += problems
     entry["levels"] = levels

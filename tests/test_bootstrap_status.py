@@ -751,6 +751,28 @@ def test_a_snapshot_that_stopped_part_way_is_not_done(setup):
 
 
 @pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")
+def test_day_folders_before_the_recording_start_are_not_counted(setup):
+    """A day folder from before recording.yaml's start (an import from
+    before setup) is not one the snapshot records: it never holds the step
+    back, and a note says it is not counted."""
+    from datetime import date, timedelta
+    setup.upto("snapshot")
+    first = date.fromisoformat(DAYS[0])
+    old = [(first - timedelta(days=n)).isoformat() for n in (3, 2)]
+    for day in old:                            # started, never complete
+        (setup.ws / "snapshots" / day).mkdir(parents=True)
+    row = _row(setup.status(), "snapshot")
+    assert row["state"] == "done", row
+    assert f"({len(DAYS)} complete day(s) stored)" in row["why"]
+    assert any(n.startswith(f"2 day folder(s) before the recording start {DAYS[0]} "
+                            f"({old[0]} to {old[1]})") for n in row["notes"]), row["notes"]
+    # A missing day from the start on is still said.
+    setup.complete.discard(DAYS[1])
+    row = _row(setup.status(), "snapshot")
+    assert row["state"] != "done" and DAYS[1] in row["why"] and old[0] not in row["why"]
+
+
+@pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")
 def test_newer_finished_days_not_recorded_yet_are_a_note(setup, monkeypatch):
     from datetime import date, timedelta
     setup.upto("snapshot")
