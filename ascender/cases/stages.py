@@ -156,9 +156,23 @@ own go) and end (closed as "can't tell from here"). Every other level, and
 finding keeps one list of where to look, in cases/ID/leads.json, and it
 carries over from round to round. A try-again or blind-spot item shows
 the list as it is when it is asked. On try-again, the new round's question
-stays short: the owner's note, else the top lead (try_again_text); the
-list itself carries the rest. "pin lead N" or "veto lead N" in the owner's
+stays short: the owner's note, else the top open lead, else the lead the
+question was about (try_again_text); the list itself carries the rest. "pin lead N" or "veto lead N" in the owner's
 note (a try-again, a plan sent back or edited) pins or vetoes that lead.
+
+**The exits** (the cheap-loop plan, phase 5; ascender.cases.exits). With a
+leads list, ask_value and ask_try_again ask the owner a fact only once
+every lead is ruled in, ruled out, set aside or blocked, no lead the
+session may run is open, and the question is about a lead blocked
+needs-person; the item shows the list and what each step found. A question
+at Open about the checkout asks as before. escalate leaves a rung 1 study
+for a Spotlights search, a simulator run or a rung 3 hand-off as a new
+round (set_aside_round, then back to Plan with `escalation` on the
+finding), each only when its conditions hold; record_plan checks the new
+plan against it, and a Spotlights round's plan is never approved under the
+standing rule. An idea the simulator can't model, with no rung 3 hand-off,
+is named as untested (exits.untested), and draft_ready refuses a draft
+that does not name it.
 
 **The cost record.** sync() is the run's collect step on Ascender's side:
 the runtime knows no case and no plan estimate. For each finished simulator
@@ -437,11 +451,24 @@ def _ask_cant_tell(ws: Path, case_id: str, *, reason: Optional[str],
 
 def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: str,
               by: str, day: Optional[str] = None,
-              evidence: Optional[Mapping[str, Any]] = None) -> tuple[Path, list[dict]]:
+              evidence: Optional[Mapping[str, Any]] = None, lead: Any = None,
+              about_checkout: bool = False,
+              environ: Optional[Mapping[str, str]] = None) -> tuple[Path, list[dict]]:
     """Write a blind-spot item; the owner answers `choice: supply` with
     `value: ...`, or `choice: unknown`. `evidence` is what the question
     rests on (versions.question_evidence): an "unknown" keeps it, and
-    holds until it changes (versions.held_now). Returns (item, new events)."""
+    holds until it changes (versions.held_now). Returns (item, new events).
+
+    A fact is asked only after every cheap step (ascender.cases.exits,
+    fact_problems): with a leads list, every lead is closed, none the
+    session may run is open, and the question names its lead (`lead`),
+    one blocked because only a person knows it. Refused (StageError)
+    otherwise, naming what is missing; nothing is written. A question at
+    Open about the checkout (`about_checkout`: the commit, the clone) is not
+    about a lead, and asks as before."""
+    gate = None if about_checkout else _fact_gate(ws, case, lead, need_lead=True,
+                                                  what="asking the owner for a value",
+                                                  environ=environ)
     day = day or ledger.now_text()[:10]
     if evidence:
         if_unknown = ("If nobody can tell, answer `choice: unknown`: the finding is parked, "
@@ -451,11 +478,12 @@ def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: s
     else:
         if_unknown = ("If nobody can tell, answer `choice: unknown`; the finding may then "
                       "end as done, \"can't tell from here\", naming what is missing.")
-    found = leads_mod.read(ws, case["case_id"])
+    found = leads_mod.read(ws, case["case_id"]) if not about_checkout else None
     path, written = inbox.write_item(
         ws, day=day, kind="blind-spot", key=[case["case_id"], key],
         title=f"A value this finding needs: {key}",
-        body=_with_leads(f"{question}\n\nWhy it is asked: {why}", found)
+        body=_with_leads(f"{question}\n\nWhy it is asked: {why}", found,
+                         steps=_steps(ws, case, found, environ), about=gate)
              + "\n\nIf you know it, answer "
              "`choice: supply` and add a line `value: <the value>`. It is kept as a dated "
              f"fact you supplied, for this finding. {if_unknown}\n\n"
@@ -475,9 +503,11 @@ def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: s
             {"key": key, "item_id": iid, "asked_at": ledger.now_text(), "question": question,
              "why": why, "answered": None, "stage": case.get("stage"),
              **({"evidence": dict(evidence)} if evidence else {}),
-             **({"leads_version": found.get("version")} if found else {})})
+             **({"leads_version": found.get("version")} if found else {}),
+             **({"about_leads": gate} if gate else {})})
         evs.append(_ev("blind-spot", case, who=by, source="agent", key=["asked", key, iid],
-                       detail={"key": key, "item_id": iid, "why": why}))
+                       detail={"key": key, "item_id": iid, "why": why,
+                               **({"about_leads": gate} if gate else {})}))
     return path, evs
 
 
@@ -504,33 +534,77 @@ NO_LEADS = ("Ascender has written no list of where to look for this finding yet,
 
 
 def _with_leads(body_top: str, found: Optional[Mapping[str, Any]],
-                none: Optional[str] = None) -> str:
-    """The item's top part, then the finding's leads list (leads.render_leads),
-    or `none` when it has none."""
+                none: Optional[str] = None, *, steps: str = "",
+                about: Optional[Sequence[int]] = None) -> str:
+    """The item's top part, then the lead the question is about (`about`),
+    the finding's leads list (leads.render_leads) and what each step found
+    (`steps`: leads.steps_found), or `none` when it has no list."""
     section = leads_mod.render_leads(found)
     if section:
-        return f"{body_top}\n\n{section}"
+        if about:
+            rows = {x.get("id"): x for x in (found or {}).get("leads") or []}
+            names = [f"lead {i} ({rows[i].get('look')})" for i in about if i in rows]
+            if names:
+                body_top += (f"\n\nThis question is about {', '.join(names)}: only a person "
+                             "knows it. Every other lead is closed.")
+        return "\n\n".join(x for x in (body_top, section, steps) if x)
     return f"{body_top}\n\n{none}" if none else body_top
 
 
+def _steps(ws: Path, case: Mapping[str, Any], found: Optional[Mapping[str, Any]],
+           environ: Optional[Mapping[str, str]] = None) -> str:
+    """What each step found, for an item that shows the leads list, and
+    the leads the loop did not run because it stopped at a limit."""
+    if not found:
+        return ""
+    from ascender.cases import exits as exits_mod
+    return exits_mod.ask_section(ws, case, environ)
+
+
+def _fact_gate(ws: Path, case: Mapping[str, Any], lead: Any, *, need_lead: bool, what: str,
+               environ: Optional[Mapping[str, str]]) -> Optional[list[int]]:
+    """A fact is asked only after every cheap step (ascender.cases.exits,
+    fact_problems). Refuses (StageError) naming each missing condition;
+    returns the leads the question is about, or None with no leads list."""
+    from ascender.cases import exits as exits_mod
+    got = exits_mod.fact_problems(ws, case, lead, need_lead=need_lead, environ=environ)
+    if got is None:
+        if lead is not None:
+            raise StageError(f"{case['case_id']} has no leads list, so the question can't be "
+                             f"about lead {lead}; leave --lead out")
+        return None
+    problems, about = got
+    if problems:
+        raise StageError(exits_mod.fact_refusal(problems, what))
+    return about
+
+
 def ask_try_again(ws: Path, case: dict[str, Any], *, key: str, question: str, why: str,
-                  by: str, day: Optional[str] = None) -> tuple[Path, list[dict]]:
+                  by: str, day: Optional[str] = None, lead: Any = None,
+                  environ: Optional[Mapping[str, str]] = None) -> tuple[Path, list[dict]]:
     """At the verdict, when the answer can't tell: ask the owner whether
     they know what is missing, whether to try again, or to end it. Kept
     with the finding's blind spots (kind try-again, stage verdict). The
-    item shows the finding's leads list (ascender.cases.leads), so the owner
-    can pin one or veto one in the note. Returns (item, new events)."""
+    item shows the finding's leads list (ascender.cases.leads) and what each
+    step found, so the owner can pin one or veto one in the note. With a
+    list, it is asked only after every cheap step, about a lead only a
+    person knows (`lead`, else every lead blocked so; ascender.cases.exits);
+    refused (StageError) otherwise, naming what is missing. Returns (item,
+    new events)."""
     cid = case["case_id"]
     if case.get("stage") != "verdict" or case.get("status") != "open":
         raise StageError(f"{cid} is at {case.get('stage')}: whether to try again is asked "
                          "only at the verdict, when the answer can't tell. For a fact the "
                          f"finding needs, use `ascender case ask-value {cid}`")
+    gate = _fact_gate(ws, case, lead, need_lead=False,
+                      what="asking the owner whether to try again", environ=environ)
     day = day or ledger.now_text()[:10]
     found = leads_mod.read(ws, cid)
     path, _written = inbox.write_item(
         ws, day=day, kind=TRY_AGAIN_KIND, key=[cid, key],
         title=f"The answer can't tell: try again? ({key})",
-        body=_with_leads(f"{question}\n\nWhy it is asked: {why}", found, NO_LEADS) + "\n\n"
+        body=_with_leads(f"{question}\n\nWhy it is asked: {why}", found, NO_LEADS,
+                         steps=_steps(ws, case, found, environ), about=gate) + "\n\n"
              "Answer `choice: supply` with a line `value: <what you know>` if you know what "
              "is missing; `choice: try-again` (a `note:` may say how) to study it again; or "
              "`choice: end` to end the finding as \"can't tell from here\".\n\n"
@@ -545,11 +619,13 @@ def ask_try_again(ws: Path, case: dict[str, Any], *, key: str, question: str, wh
         case.setdefault("blind_spots", []).append(
             {"key": key, "item_id": iid, "asked_at": ledger.now_text(), "question": question,
              "why": why, "answered": None, "stage": "verdict", "kind": TRY_AGAIN_KIND,
-             **({"leads_version": found.get("version")} if found else {})})
+             **({"leads_version": found.get("version")} if found else {}),
+             **({"about_leads": gate} if gate else {})})
         evs.append(_ev("blind-spot", case, who=by, source="agent", key=["asked", key, iid],
                        detail={"key": key, "item_id": iid, "why": why,
                                "kind": TRY_AGAIN_KIND,
-                               "leads": len((found or {}).get("leads") or [])}))
+                               "leads": len((found or {}).get("leads") or []),
+                               **({"about_leads": gate} if gate else {})}))
     return path, evs
 
 
@@ -741,7 +817,8 @@ def try_again(ws: Path, case_id: str, *, key: str, choice: str, who: str, source
     # "pin lead N" / "veto lead N" in the note: the owner's marks on the list.
     marked, rest = leads_mod.from_note(ws, case_id, note, who=who, source=source,
                                        environ=environ, at=at)
-    text, top_id = leads_mod.try_again_text(ws, case_id, rest, b.get("question"))
+    text, top_id = leads_mod.try_again_text(ws, case_id, rest, b.get("question"),
+                                                about=b.get("about_leads"))
     case["questions"] = list(case.get("questions") or []) + [{
         "text": text, "who": who, "source": source, "at": at,
         **({"top_lead": top_id} if top_id is not None else {}),
@@ -885,7 +962,8 @@ def ask_commit(ws: Path, case: dict[str, Any], *, key: str, question: str, why: 
         return (inbox.inbox_dir(ws) / f"{asked['item_id']}.md",
                 _share_question(ws, case, key=key, other=other, asked=asked, by=by, why=why,
                                 evidence=evidence))
-    return ask_value(ws, case, key=key, question=question, why=why, by=by, evidence=evidence)
+    return ask_value(ws, case, key=key, question=question, why=why, by=by, evidence=evidence,
+                     about_checkout=True)
 
 
 def _answer_shared(ws: Path, case: Mapping[str, Any], item_ids: set[str], *, choice: str,
@@ -1231,7 +1309,7 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
                           "url, or make a clone yourself and name it as `clone:` in "
                           f"{versions.REPOS_FILE}; then answer `choice: supply` with `value: "
                           "cloned`; or `unknown` if it can't be had."),
-                why="the checkout is made from a local clone", by=by,
+                why="the checkout is made from a local clone", by=by, about_checkout=True,
                 evidence=versions.question_evidence(ws, case, f"clone:{repo['name']}"))
             evs += more
             waits.append(f"{repo['name']}: no clone ({have['why']}); asked in {path.name}")
@@ -1264,6 +1342,7 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
                           "answer `choice: supply` with `value: fetched`; or `unknown` if it "
                           f"can't be had. {wrong}").rstrip(),
                 why="the checkout must be at the commit the pool runs", by=by,
+                about_checkout=True,
                 evidence=versions.question_evidence(ws, case, fetch_key))
             evs += more
             waits.append(f"{repo['name']}: commit {got['commit']} is not in the clone and the "
@@ -1609,6 +1688,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     plan_md = sp / "plan.md"
     doc = read_ledger_block(plan_md)
     errs = check_plan_fields(doc, tools)
+    from ascender.cases import exits as exits_mod
+    errs += exits_mod.plan_problems(case, doc)    # a round started by an escalation
     if errs:
         raise StageError(f"{plan_md}: " + "; ".join(errs))
     if case_id not in plan_md.read_text(encoding="utf-8"):
@@ -1627,6 +1708,10 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
                          f"({dropped[0]['dropped']}); draft it again from the new baseline "
                          "snapshot")
     rule = standing_rule.check_plan(ws)
+    owner_only = exits_mod.owner_only(case, doc)
+    if owner_only and rule.ok:
+        # A Spotlights round: never approved under the rule (owner's D4).
+        rule = standing_rule.Grant(False, standing_rule.PLAN, owner_only)
     said = _owner_said(ws, case, "plan", digest) if rule.ok else None
     if old.get("sha256") == digest and case["stage"] == "plan-review":
         if said:
@@ -1662,6 +1747,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
             asks.append(f"asks you: {exc}")      # not approved under the rule: as before
         else:
             case = q.get(case_id)
+    if owner_only:
+        asks.append(f"asks you: {owner_only}")
     if used is None:
         card = appr.ask_go(case, sp, "plan", plan_md)
         iid = Path(card["item_path"]).stem
@@ -2076,11 +2163,15 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
         out = record_plan(ws, case_id, by=f"after {who}'s edit", tools=tools, appr=appr)
         return {"state": "edited", "item_id": out.get("item_id"), "case": out["case"]}
     if decision == "rework":
+        from ascender.cases import exits as exits_mod
+        esc_to = exits_mod.set_sent_back(case, who=who, at=at, note=note)
         ev = _stage(ws, case, "plan", by=who, source=source, at=at, why="plan sent back")
         q.save(case)
         q.add_events(case_id, [_ev("plan-reworked", case, who=who, source=source, at=at,
                                    detail={"sha256": plan["sha256"], "note": note,
-                                           "item_id": item})] + ([ev] if ev else []))
+                                           "item_id": item,
+                                           **({"escalation_sent_back": esc_to} if esc_to
+                                              else {})})] + ([ev] if ev else []))
         _note_marks(ws, case_id, note, who=who, source=source, environ=environ)
         return {"state": "reworked", "case": case}
     # deny
@@ -2149,13 +2240,16 @@ def _send_back_at_run(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], *
         "sha256": plan["sha256"], "approved": approved, "sent_back_at": at,
         "sent_back_exact": exact, "sent_back_by": who, "note": note}]
     plan["approved"] = None
+    from ascender.cases import exits as exits_mod
+    esc_to = exits_mod.set_sent_back(case, who=who, at=at, note=note)
     ev = _stage(ws, case, "plan", by=who, source=source, at=at,
                 why="plan sent back at the run's go, before any run")
     q.save(case)
     q.add_events(cid, [_ev("plan-reworked", case, who=who, source=source, at=at,
                            detail={"sha256": plan["sha256"], "note": note, "item_id": None,
                                    "after_approval": True,
-                                   "approved_copy": (approved or {}).get("copy")})]
+                                   "approved_copy": (approved or {}).get("copy"),
+                                   **({"escalation_sent_back": esc_to} if esc_to else {})})]
                  + ([ev] if ev else []))
     # Its open launch cards were for the old plan (also one answered and not
     # acted on yet: the send-back is the newer choice).
@@ -2465,6 +2559,12 @@ def _draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str],
     draft = sp / "draft" / "answer.json"
     if not draft.is_file():
         raise StageError(f"no draft answer at {draft}")
+    from ascender.cases import exits as exits_mod
+    unnamed = exits_mod.draft_problems(case, draft.read_text(encoding="utf-8"))
+    if unnamed:
+        raise StageError(f"{draft} does not name each idea this round could not test "
+                         "(`ascender case untested`): name it as untested, with the reason, "
+                         "for the operators: " + "; ".join(unnamed))
     # The run was collected before its answer was drafted: copy it in now,
     # so its cost line is written (module docstring, "The cost record").
     case = sync(ws, case_id, appr=appr, by=f"ascender case draft ({by})")
@@ -2649,7 +2749,15 @@ def verdict(ws: Path, case_id: str, *, level: str, reason: str, by: str,
     if level == "cant-tell":
         name = unattended.which(environ)
         if name:
-            asked = _ask_cant_tell(ws, case_id, reason=reason, missing=missing, by=by)
+            try:
+                asked = _ask_cant_tell(ws, case_id, reason=reason, missing=missing, by=by)
+            except StageError as exc:
+                # The leads are not closed yet (ascender.cases.exits): the owner
+                # is not asked, and the study goes on first.
+                raise StageError(
+                    f"a \"can't tell\" verdict asks the owner, and this session runs "
+                    f"unattended ({name} is set), so it is refused. No verdict was written, "
+                    f"and the owner is not asked yet: {exc}") from None
             raise unattended.Refused(
                 f"a \"can't tell\" verdict always asks the owner what would answer it and "
                 f"whether to try again ({standing_rule.DECIDED}), and this session runs "
@@ -2848,7 +2956,8 @@ def _close(ws: Path, case: dict[str, Any], *, as_: str, reason: str, who: str, s
 #: item. A reopen moves each into the finding's `rounds` (kept, never
 #: deleted), so the finding runs again like a new one: a new plan, run,
 #: draft answer and verdict.
-ROUND_FIELDS = ("draft", "answer", "verdict", "rung3", "hand_score", "action", "follow_up")
+ROUND_FIELDS = ("draft", "answer", "verdict", "rung3", "hand_score", "action", "follow_up",
+                "escalation", "untested")
 ROUND_LISTS = ("approvals", "launches")
 #: A study in these states has ended (investigation/study_status.py): nothing
 #: moves out of them, so a reopened finding gets a follow-up study.
@@ -2975,6 +3084,94 @@ def finish_reopen(ws: Path, case_id: str, *, by: str,
     q.save(case)
     q.add_events(case_id, evs + ([ev] if ev else []))
     return {"state": "set-aside", "case": case, "round": case["rounds"][-1]["round"]}
+
+
+# --------------------------------------------------------------------------- #
+# Escalate: a new round for a costly step (the cheap-loop plan, phase 5)
+# --------------------------------------------------------------------------- #
+
+
+def escalate(ws: Path, case_id: str, *, to: str, lead: Any, by: str,
+             measured: Optional[Mapping[str, Any]] = None, rung3_case: Any = None,
+             tools: Optional[tools_mod.StudyTools] = None) -> dict[str, Any]:
+    """Leave a rung 1 study for a costly step, as a new round (ascender.
+    cases.exits): `to` is spotlights, simulator or rung3. First the plan's
+    scope must be as approved (check_scope), then every condition of that
+    exit must hold; a refusal names each one missing, and writes nothing.
+
+    Then the new round's request is written in the study (exits/round-N-
+    TO.json), the round is set aside (set_aside_round, as a reopen does: its
+    approved plan, its loop steps), the finding goes back to Plan with
+    `escalation` on it ({to, rung, lead, setting | module and look_for,
+    request, round, at, by}), and one `escalated` event is written. The
+    leads list carries over by itself (it lives with the finding). The new
+    plan must match it (record_plan): its rung, its setting, its method. A
+    Spotlights round's plan always asks the owner; a rung 2 plan is approved
+    under the standing rule's plan step when that is on, and its first run
+    under the cost limit under the launch step (ask_launch). May run
+    unattended: it approves nothing. Returns {state, to, rung, round,
+    request, next, case}."""
+    from ascender.cases import exits as exits_mod
+    ws = Path(ws)
+    if to not in exits_mod.ESCALATE_TO:
+        raise StageError(f"--to is one of {', '.join(exits_mod.ESCALATE_TO)}, not {to!r}")
+    q = _q(ws)
+    case = q.get(case_id)
+    _need(case, "run")
+    words = exits_mod.EXIT_WORDS[to]
+    if case.get("rung") != 1:
+        raise StageError(f"escalating to {words} starts a new round from a rung 1 study; "
+                         f"{case_id}'s plan is at rung {case.get('rung')}")
+    busy = [str(l.get("inv_id")) for l in case.get("launches") or []
+            if isinstance(l, Mapping) and l.get("state") in IN_FLIGHT]
+    if busy:
+        raise StageError(f"{case_id} has a launch in flight ({', '.join(busy)}); escalate "
+                         "after it ends")
+    started = case.get("escalation")
+    if isinstance(started, Mapping) and started.get("to") == to:
+        then = ("the owner sent its plan back, so this round's plan is the owner's call"
+                if started.get("sent_back") else
+                f"do it in this round (`ascender move-on --case {case_id}` names the step)")
+        raise StageError(
+            f"escalating to {words} is refused: this round was started for it (round "
+            f"{started.get('round')}, lead {started.get('lead')}); {then}. Nothing was "
+            "written.")
+    try:
+        check_scope(ws, case)
+    except StageError as exc:
+        raise StageError(f"escalating to {words} is refused: {exc}") from None
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    problems, info = exits_mod.problems_for(ws, case, to, lead, tools=tools,
+                                            measured=measured, rung3_case=rung3_case)
+    if problems:
+        raise StageError(f"escalating to {words} is refused: " + "; ".join(problems)
+                         + ". Nothing was written.")
+    rows = (leads_mod.read(ws, case_id) or {}).get("leads") or []
+    x = next(r for r in rows if r.get("id") == leads_mod.lead_number(lead))
+    at = ledger.now_text()
+    sp = study_path(ws, case, (case.get("plan") or {}).get("study"))
+    why = f"escalated to {words} for lead {x['id']} ({x.get('look')})"
+    evs = set_aside_round(ws, case, why=why, who=by, source="agent", at=at, tools=tools)
+    n = len(case.get("rounds") or []) + 1
+    request = exits_mod.write_request(ws, case, to, x, info, study=sp, round_n=n, by=by,
+                                      at=at)
+    rung = exits_mod.ESCALATE_TO[to]
+    case["escalation"] = {
+        "to": to, "rung": rung, "lead": x["id"], "look": x.get("look"), "round": n,
+        "request": request, "at": at, "by": by,
+        **{k: info[k] for k in ("setting", "module", "look_for") if info.get(k)},
+        **({"sim_check": info["sim_check"]} if info.get("sim_check") else {}),
+        **({"measured": info["measured"]} if info.get("measured") else {}),
+        "leads_version": (leads_mod.read(ws, case_id) or {}).get("version")}
+    ev = _ev("escalated", case, who=by, source="agent", at=at,
+             key=[exits_mod.ESCALATED_EVENT, n, to, x["id"]],
+             detail=dict(case["escalation"], why=why))
+    st = _stage(ws, case, "plan", by=by, at=at,
+                why=f"a new round at rung {rung}: {why}")
+    q.save(case)
+    q.add_events(case_id, evs + [ev] + ([st] if st else []))
+    return {"state": "escalated", "to": to, "rung": rung, "round": n, "request": request,
+            "next": exits_mod.next_text(case_id, to), "case": case}
 
 
 # --------------------------------------------------------------------------- #

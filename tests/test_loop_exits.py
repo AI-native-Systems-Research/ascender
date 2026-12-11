@@ -1,0 +1,1094 @@
+"""The study's exits (the cheap-loop plan, phase 5; ascender/cases/exits.py).
+
+Each exit is checked by code before it happens, and each refusal says which
+condition is missing:
+
+- ask the owner a fact (stages.ask_value, stages.ask_try_again, and the
+  code's own "can't tell" question): only once every lead is ruled in,
+  ruled out, set aside or blocked, no lead the session may run is open, and
+  the question is about a lead blocked needs-person. The item shows the
+  list and what each step found;
+- Spotlights: the traffic, hardware, software-settings and measurement
+  leads ruled out or blocked, a code lead that names a module in the
+  checkout and what to look for, doctor says Spotlights is available. A new
+  round, whose plan always asks the owner (D4);
+- the simulator: a software-settings lead that names one setting, sim_check
+  says yes, the problem measured on the cluster (a cited fact), a goal. A
+  new round at rung 2, approved under the rule's plan step when it is on;
+- can't model it: a rung 3 hand-off when the hand-off check passes, else
+  the answer names the idea as untested, with the reason.
+
+Temp workspaces only (tests/phase4_fakes.World). Made-up leads, check files
+and settings. The simulator check, doctor and the hand-off check are fakes
+on the study tools. The only processes are the fake runtime's own, stopped
+by World.cleanup.
+"""
+from __future__ import annotations
+
+import copy
+import json
+
+import pytest
+import yaml
+
+from ascender import inbox, moving_on as M, preflight, standing_rule as SR, study_tools
+from ascender.cases import apply as apply_mod, exits, leads, stages, store
+from phase4_fakes import world  # noqa: F401  (fixture)
+from scheduled_fakes import run_case_command
+
+SETTING = "max-num-seqs"
+ANSWER = {"answer": "The servers wait on their batch size.", "deliverable": "reading",
+          "repro": "read the saved days", "claims": []}
+
+
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def _case(w):
+    return store.LocalWorkQueue(w.ws).get(w.case_id)
+
+
+def _events(w, kind):
+    return [e for e in store.LocalWorkQueue(w.ws).events(w.case_id) if e["kind"] == kind]
+
+
+def _go(w, iid):
+    w.answer(iid, item=iid, choice="go", code=w.item(iid)["short_code"], who="Avery")
+    assert apply_mod.apply(w.ws, tools=w.tools(), out=lambda s: None)["left"] == []
+
+
+def _running(w, extra=""):
+    """Open, a rung 1 plan (with no loop, unless `extra` names one),
+    approved by the owner: at its run."""
+    assert stages.open_case(w.ws, w.case_id, by="t", tools=w.tools())["state"] == "opened"
+    w.write_plan(extra=extra)
+    res = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    _go(w, res["item_id"])
+    assert _case(w)["stage"] == "run"
+
+
+def lead(look, kind, cost="saved-data", **more):
+    return dict({"look": look, "shows": f"whether {look} explains it, either way",
+                 "uses": "the saved series", "cost": cost, "likely": "medium",
+                 "saw": "a few servers are slow, with no change", "kind": kind}, **more)
+
+
+LEADS = [
+    lead("the senders' mix", "traffic"),
+    lead("the GPUs on the slow nodes", "hardware"),
+    lead("the router's picker", "router", cost="code", module="picker",
+         look_for="how it weighs each server"),
+    lead("the batch size setting", "software-settings", cost="simulator", setting=SETTING),
+    lead("how the latency is counted", "measurement"),
+    lead("what the team changed that day", "software-settings", cost="person"),
+]
+
+
+def cite(w, name, value):
+    """A made-up check file in the study, as a toolbox check writes one."""
+    d = w.study() / "checks"
+    d.mkdir(exist_ok=True)
+    (d / f"{name}.json").write_text(json.dumps({"tool": name, "facts": [
+        {"what": "made up", "value": value}]}, indent=1))
+    return {"file": f"checks/{name}.json", "value": value}
+
+
+def send(w, rows, after="a step"):
+    return leads.update(w.ws, w.case_id, {"after": after, "leads": rows}, by="t",
+                        probe=False)
+
+
+def rows(w):
+    return copy.deepcopy(leads.read(w.ws, w.case_id)["leads"])
+
+
+def mark(w, cur, lid, **fields):
+    x = next(r for r in cur if r["id"] == lid)
+    if fields.get("state") == "ruled-out" and "evidence" not in fields:
+        fields["evidence"] = [cite(w, f"lead-{lid}", 1.0 + lid)]
+    x.update(fields)
+    return cur
+
+
+def closed(w, *, person=True, keep_open=()):
+    """Every lead closed: 1, 2, 5 ruled out; 3 (router) ruled out; 4 blocked
+    needs-go; 6 blocked needs-person (or set aside)."""
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    cur = rows(w)
+    for lid in (1, 2, 3, 5):
+        if lid not in keep_open:
+            mark(w, cur, lid, state="ruled-out", why=f"lead {lid}'s check shows nothing off")
+    if 4 not in keep_open:
+        mark(w, cur, 4, state="blocked", blocked="needs-go", why="a simulator run needs a go")
+    if 6 not in keep_open:
+        mark(w, cur, 6, **({"state": "blocked", "blocked": "needs-person",
+                            "why": "only the team knows what they changed"} if person else
+                           {"state": "set-aside", "why": "nothing points there now"}))
+    send(w, cur, after="the router check: work spreads evenly")
+
+
+def fakes(monkeypatch, *, answer="yes", spotlights=True, enough=True):
+    """The study tools' simulator check, doctor and hand-off check, faked."""
+    monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s: {
+        "setting": s, "answer": answer, "why": f"made-up map says {answer}", "entry": "x"})
+    monkeypatch.setattr(study_tools.StudyTools, "methods", lambda self, c: {
+        "spotlights-static": {"available": True} if spotlights else
+        {"available": False, "reason": "spotlights-engine not found"}})
+    monkeypatch.setattr(study_tools.StudyTools, "rung3_check", lambda self, sp, o: {
+        "enough": enough, "checks": {} if enough else {"setting_linked": ["setting.link: "
+                                                                          "required"]}})
+
+
+def refused(fn, *words):
+    with pytest.raises(stages.StageError) as exc:
+        fn()
+    text = str(exc.value)
+    for w_ in words:
+        assert w_ in text, text
+    return text
+
+
+# --------------------------------------------------------------------------- #
+# Ask the owner a fact
+# --------------------------------------------------------------------------- #
+
+
+def _ask(w, lead_id=6, key="team-change"):
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    path, evs = stages.ask_value(w.ws, c, key=key, question="What did the team change?",
+                                 why="only they know", by="t", lead=lead_id)
+    q.save(c)
+    q.add_events(w.case_id, evs)
+    return path, c
+
+
+def test_a_fact_is_asked_once_every_lead_is_closed_and_shows_what_each_step_found(world):
+    w = world
+    _running(w)
+    closed(w)
+    path, c = _ask(w)
+    body = path.read_text()
+    assert "This question is about lead 6 (what the team changed that day)" in body
+    assert "## Ascender's leads (6, 0 open)" in body
+    assert "## What each step found" in body
+    assert "After the router check: work spreads evenly" in body
+    b = c["blind_spots"][-1]
+    assert b["about_leads"] == [6]
+    assert _events(w, "blind-spot")[-1]["detail"]["about_leads"] == [6]
+
+
+def test_a_fact_is_refused_while_a_lead_is_open(world):
+    w = world
+    _running(w)
+    closed(w, keep_open=(1,))
+    before = sorted(inbox.inbox_dir(w.ws).glob("*.md"))
+    refused(lambda: _ask(w), "every lead is ruled in, ruled out, set aside or blocked",
+            "lead 1 (the senders' mix) is still open", "Nothing was written")
+    assert sorted(inbox.inbox_dir(w.ws).glob("*.md")) == before
+
+
+def test_a_fact_is_refused_while_a_setup_fix_is_ready_now(world, monkeypatch):
+    w = world
+    _running(w)
+    closed(w)
+    cur = rows(w)
+    cur.append(lead("each slow server's own series", "hardware", cost="capture",
+                    state="blocked", blocked="needs-setup", need="capture",
+                    why="the metrics key is not in the session"))
+    send(w, cur, after="capture is not ready")
+    monkeypatch.setattr(preflight, "check_ability",
+                        lambda *a, **k: {"ready": True, "why": "made up: ready"})
+    refused(lambda: _ask(w), "no lead the session may run is left open",
+            "lead 7 (each slow server's own series) waited for a setup fix (capture) that is "
+            "ready now")
+
+
+def test_a_fact_must_name_a_lead_blocked_needs_person(world):
+    w = world
+    _running(w)
+    closed(w)
+    refused(lambda: _ask(w, lead_id=None), "say which lead the question is about (--lead N)",
+            "lead 6 (what the team changed that day) is blocked so")
+    refused(lambda: _ask(w, lead_id=1), "blocked because only a person knows it",
+            "lead 1 (the senders' mix) is ruled out")
+    refused(lambda: _ask(w, lead_id=9), "lead 9, which is not on the list")
+
+
+def test_try_again_with_no_lead_blocked_needs_person_is_refused(world):
+    w = world
+    _running(w)
+    closed(w, person=False)
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["stage"] = "verdict"
+    q.save(c)
+    refused(lambda: stages.ask_try_again(w.ws, c, key="cant-tell", question="Q?", why="W",
+                                         by="t"),
+            "no lead is (`blocked: needs-person`)", "add it as a lead blocked so",
+            "give another verdict")
+    assert "draft the answer" not in refused(
+        lambda: stages.ask_try_again(w.ws, c, key="cant-tell", question="Q?", why="W", by="t"))
+
+
+def test_an_unattended_cant_tell_with_no_person_lead_has_a_way_out_at_the_verdict(world):
+    """Every lead ruled out or set aside, none blocked needs-person: the
+    code's own question is refused, and the way out works at the verdict:
+    add the fact a person could tell as a lead, then the owner is asked."""
+    from ascender import unattended
+    w = world
+    _running(w)
+    closed(w, person=False)
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["stage"] = "verdict"
+    q.save(c)
+    env = {"ASCENDER_UNATTENDED": "1"}
+    refused(lambda: stages.verdict(w.ws, w.case_id, level="cant-tell", reason="R", by="t",
+                                   missing=["m"], environ=env),
+            "the owner is not asked yet", "add it as a lead blocked so",
+            f"ascender case leads {w.case_id} --file F")
+    send(w, mark(w, rows(w), 6, state="blocked", blocked="needs-person",
+                 why="only the team knows what they changed"), after="the verdict")
+    with pytest.raises(unattended.Refused) as exc:
+        stages.verdict(w.ws, w.case_id, level="cant-tell", reason="R", by="t",
+                       missing=["m"], environ=env)
+    assert "the owner is asked instead" in str(exc.value)
+    assert _case(w)["blind_spots"][-1]["about_leads"] == [6]
+
+
+def test_try_again_is_about_the_leads_blocked_needs_person(world):
+    w = world
+    _running(w)
+    closed(w)
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["stage"] = "verdict"
+    path, _evs = stages.ask_try_again(w.ws, c, key="cant-tell", question="Q?", why="W",
+                                      by="t")
+    assert "This question is about lead 6" in path.read_text()
+    assert c["blind_spots"][-1]["about_leads"] == [6]
+
+
+def test_an_unattended_cant_tell_is_not_asked_while_a_lead_is_open(world):
+    w = world
+    _running(w)
+    closed(w, keep_open=(2,))
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["stage"] = "verdict"
+    q.save(c)
+    before = sorted(inbox.inbox_dir(w.ws).glob("*.md"))
+    refused(lambda: stages.verdict(w.ws, w.case_id, level="cant-tell", reason="R", by="t",
+                                   missing=["m"], environ={"ASCENDER_UNATTENDED": "1"}),
+            "the owner is not asked yet", "lead 2 (the GPUs on the slow nodes) is still open")
+    assert sorted(inbox.inbox_dir(w.ws).glob("*.md")) == before
+    assert _case(w).get("verdict") is None
+
+
+def test_a_finding_with_no_leads_list_asks_a_fact_as_before(world):
+    w = world
+    _running(w)
+    path, c = _ask(w, lead_id=None)
+    assert path.is_file() and "about_leads" not in c["blind_spots"][-1]
+    refused(lambda: _ask(w, lead_id=2, key="other"), "has no leads list")
+
+
+def test_the_cli_names_the_missing_condition(world, capsys):
+    w = world
+    _running(w)
+    closed(w, keep_open=(1,))
+    a = run_case_command(w.ws, ["ascender", "case", "ask-value", w.case_id, "--key", "k",
+                                "--question", "Q?", "--why", "W", "--lead", "6"])
+    assert a.func(a) == 1
+    assert "lead 1 (the senders' mix) is still open" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# Spotlights
+# --------------------------------------------------------------------------- #
+
+
+def _spot(w):
+    return stages.escalate(w.ws, w.case_id, to="spotlights", lead=3, by="t", tools=w.tools())
+
+
+def test_spotlights_starts_a_new_round_whose_plan_always_asks_the_owner(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    res = _spot(w)
+    c = _case(w)
+    assert (res["state"], res["rung"], c["stage"]) == ("escalated", 1, "plan")
+    esc = c["escalation"]
+    assert (esc["to"], esc["lead"], esc["module"]) == ("spotlights", 3, "picker")
+    req = json.loads((w.ws / res["request"]).read_text())
+    assert req["semantics"] == {"include": ["picker"], "hints": ["how it weighs each server"]}
+    # The Spotlights runtime takes the module name as written.
+    from ascender.investigation.runtime.adapters import spotlights_static
+    assert all(spotlights_static.QN_RE.match(m) for m in req["semantics"]["include"])
+    assert c["rounds"][-1]["why"].startswith("escalated to a Spotlights search")
+    assert _events(w, "escalated")[-1]["detail"]["lead"] == 3
+    assert len(leads.read(w.ws, w.case_id)["leads"]) == 6     # the list carries over
+    # move-on names the new round's plan (the floor ran before the first round).
+    from ascender import survey
+    monkeypatch.setattr(survey, "floor_due", lambda ws, case: None)
+    e = M.next_steps(w.ws, case_id=w.case_id)["findings"][0]
+    assert e["step"] == "plan" and "started for a Spotlights search" in e["agent_work"]
+    # A plan that does not name spotlights-static is refused.
+    w.write_plan()
+    refused(lambda: stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools()),
+            "its methods name spotlights-static")
+    # With the rule on, the plan still asks the owner (D4).
+    SR.turn_on(w.ws, who="Avery", environ={})
+    w.write_plan(extra="methods: [code-reading, spotlights-static]")
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    assert out["state"] == "drafted" and out["item_id"]
+    assert any("never the standing rule" in x for x in out["why"])
+
+
+def test_spotlights_is_refused_while_another_kind_of_cause_is_open(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3, 1))
+    refused(lambda: _spot(w), "ruled out or blocked first",
+            "lead 1 (the senders' mix) is open", "Nothing was written")
+    assert _case(w)["stage"] == "run" and not _events(w, "escalated")
+
+
+def test_spotlights_is_refused_when_the_module_is_not_in_the_checkout(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    cur = mark(w, rows(w), 3, module="pkg/no_such_module")
+    send(w, cur)
+    refused(lambda: _spot(w), "module pkg/no_such_module is not in the checkout")
+
+
+@pytest.mark.parametrize("module", ["picker.go", "pkg/no-such-module", "Picker"])
+def test_spotlights_is_refused_for_a_module_name_spotlights_does_not_take(world, monkeypatch,
+                                                                         module):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    send(w, mark(w, rows(w), 3, module=module))
+    refused(lambda: _spot(w), f"module {module} is not a name Spotlights takes",
+            "say, pkg/router", "Nothing was written")
+    assert not (w.study() / "exits").exists()
+
+
+def test_spotlights_is_refused_when_the_lead_says_not_what_to_look_for(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    del cur[2]["look_for"]
+    send(w, cur, after="the first list")
+    cur = rows(w)
+    for lid in (1, 2, 5):
+        mark(w, cur, lid, state="ruled-out", why="nothing off")
+    mark(w, cur, 4, state="blocked", blocked="needs-go", why="needs a go")
+    mark(w, cur, 6, state="blocked", blocked="needs-person", why="only they know")
+    send(w, cur)
+    refused(lambda: _spot(w), "does not say what to look for")
+
+
+def test_spotlights_is_refused_when_doctor_says_it_is_not_available(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, spotlights=False)
+    _running(w)
+    closed(w, keep_open=(3,))
+    refused(lambda: _spot(w), "doctor says Spotlights (spotlights-static) is not available",
+            "spotlights-engine not found")
+
+
+def test_an_escalation_is_refused_when_the_plan_scope_changed(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    plan = w.study() / "plan.md"
+    plan.write_text(plan.read_text().replace("rung: 1", "rung: 2"))
+    refused(lambda: _spot(w), "escalating to a Spotlights search of the code is refused",
+            "changed its scope")
+
+
+# --------------------------------------------------------------------------- #
+# The simulator (BLIS)
+# --------------------------------------------------------------------------- #
+
+
+def _sim(w, measured="default"):
+    if measured == "default":
+        measured = cite(w, "onset", 2.5)
+    return stages.escalate(w.ws, w.case_id, to="simulator", lead=4, by="t",
+                           measured=measured, tools=w.tools())
+
+
+SIM_PLAN = f"sim_check:\n  - {{setting: {SETTING}, answer: \"yes\"}}"
+
+
+def test_the_simulator_starts_a_rung_2_round_approved_under_the_rule(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    res = _sim(w)
+    c = _case(w)
+    assert (res["rung"], c["stage"], c["escalation"]["setting"]) == (2, "plan", SETTING)
+    assert c["escalation"]["measured"] == {"file": "checks/onset.json", "value": 2.5}
+    # The new plan is at rung 2, naming the setting.
+    w.write_plan()
+    refused(lambda: stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools()),
+            "the plan is at rung 2, not 1")
+    SR.turn_on(w.ws, who="Avery", environ={})
+    w.write_plan(rung=2, extra=SIM_PLAN)
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    assert out["state"] == "approved-under-rule"
+    assert _case(w)["rung"] == 2 and _case(w)["stage"] == "run"
+
+
+def test_the_simulator_is_refused_when_the_lead_names_no_setting(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    del cur[3]["setting"]
+    send(w, cur, after="the first list")
+    refused(lambda: _sim(w), "lead 4 (the batch size setting) names no setting to change")
+
+
+def test_the_simulator_is_refused_when_the_lead_names_two_settings(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    cur[3]["setting"] = f"{SETTING}, chunk size"
+    send(w, cur, after="the first list")
+    refused(lambda: _sim(w), "names more than one setting")
+
+
+def test_the_simulator_is_refused_when_the_lead_is_not_about_settings(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: stages.escalate(w.ws, w.case_id, to="simulator", lead=1, by="t",
+                                    measured=cite(w, "onset", 2.5), tools=w.tools()),
+            "lead 1 (the senders' mix) is about traffic")
+
+
+def test_the_simulator_is_refused_when_sim_check_says_no(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="not established")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _sim(w), "sim_check says 'not established'", "--to rung3",
+            "ascender case untested")
+
+
+def test_the_simulator_is_refused_without_a_measured_fact(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _sim(w, measured=None), "the problem was measured on the real cluster")
+    (w.study() / "notes.json").write_text('{"guess": 2.5}')
+    refused(lambda: _sim(w, measured={"file": "notes.json", "value": 2.5}),
+            "notes.json is not a measured fact from the cluster")
+    cite(w, "onset", 2.5)
+    refused(lambda: _sim(w, measured={"file": "checks/onset.json", "value": 9.75}),
+            "does not hold the value 9.75")
+
+
+def test_the_simulator_is_refused_when_the_finding_names_no_goal(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["goal"] = {"goal_id": None}
+    q.save(c)
+    refused(lambda: _sim(w), "the finding names a goal")
+
+
+# --------------------------------------------------------------------------- #
+# Can't model it: rung 3, or named as untested
+# --------------------------------------------------------------------------- #
+
+
+def _r3():
+    return {"kind": "config",
+            "problem": {"measured": True, "summary": "slow servers", "evidence": ["x.json"]},
+            "setting": {"name": SETTING, "link": "made-up link", "evidence": ["x.json"]},
+            "goal": {"pool": "p1", "id": "ttft-p95", "predicted_gain": "-10%"},
+            "side_effects": ["tpot p95"],
+            "cost": {"estimate": "two GPU-hours", "amount": 2, "unit": "GPU-hours"},
+            "measure": {"metric": "ttft", "stat": "p95"},
+            "algorithm": {"name": "batch-try", "image": "registry.example.invalid/epp:1"}}
+
+
+def _rung3(w, r3="default"):
+    (w.ws / "objective.yaml").write_text(yaml.safe_dump({"goals": []}))
+    return stages.escalate(w.ws, w.case_id, to="rung3", lead=4, by="t",
+                           rung3_case=_r3() if r3 == "default" else r3, tools=w.tools())
+
+
+def test_rung3_starts_a_new_round_when_the_hand_off_check_passes(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    res = _rung3(w)
+    assert (res["rung"], _case(w)["stage"]) == (3, "plan")
+    assert (w.study() / "sim2real" / "rung3-case.json").is_file()
+    w.write_plan(rung=2, extra=SIM_PLAN)
+    refused(lambda: stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools()),
+            "the plan is at rung 3, not 2")
+
+
+def test_rung3_is_refused_when_the_simulator_can_model_it(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="yes")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _rung3(w), "sim_check says yes", "--to simulator")
+
+
+def test_rung3_is_refused_when_the_hand_off_check_fails(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no", enough=False)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _rung3(w), "not enough evidence for rung 3",
+            "setting.link: required", "Nothing was written")
+    assert not (w.study() / "sim2real" / "rung3-case.json").exists()
+    refused(lambda: _rung3(w, r3=None), "give the rung 3 case")
+    assert _case(w)["stage"] == "run"
+
+
+def test_a_refused_rung3_puts_the_old_case_file_back(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no", enough=False)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    old = w.study() / "sim2real" / "rung3-case.json"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text('{"made": "up, from an earlier plan"}\n')
+    refused(lambda: _rung3(w), "not enough evidence for rung 3")
+    assert old.read_text() == '{"made": "up, from an earlier plan"}\n'
+
+
+def test_an_untested_idea_must_be_named_in_the_draft(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    res = exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
+    assert res["state"] == "recorded"
+    assert "no rung 3 case was written" in res["idea"]["why"]
+    assert _events(w, "idea-untested")[-1]["detail"]["setting"] == SETTING
+    assert exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())["state"] == \
+        "already"
+    d = w.study() / "draft"
+    d.mkdir(exist_ok=True)
+    (d / "answer.json").write_text(json.dumps(ANSWER))
+    refused(lambda: stages.draft_ready(w.ws, w.case_id, by="t", tools=w.tools()),
+            "does not name each idea this round could not test", SETTING)
+    (d / "answer.json").write_text(json.dumps(dict(
+        ANSWER, answer=f"Untested: {SETTING}; the simulator can't model it.")))
+    assert stages.draft_ready(w.ws, w.case_id, by="t", tools=w.tools())["state"] == "drafted"
+
+
+def test_untested_is_refused_when_the_simulator_can_model_it(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="yes")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    with pytest.raises(store.CaseError) as exc:
+        exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
+    assert "sim_check says yes" in str(exc.value) and "--to simulator" in str(exc.value)
+
+
+def test_untested_is_refused_when_the_hand_off_check_passes(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    (w.ws / "objective.yaml").write_text(yaml.safe_dump({"goals": []}))
+    with pytest.raises(store.CaseError) as exc:
+        exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools(), rung3_case=_r3())
+    assert "the exit is a rung 3 hand-off" in str(exc.value)
+    assert not _case(w).get("untested")
+
+
+def test_the_exit_commands_are_wired(world, monkeypatch, capsys):
+    w = world
+    fakes(monkeypatch, answer="no")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    a = run_case_command(w.ws, ["ascender", "case", "escalate", w.case_id, "--to",
+                                "simulator", "--lead", "4"])
+    assert a.func(a) == 1
+    out = capsys.readouterr().out
+    assert "STOPPED: escalating to a simulator run (BLIS) is refused" in out
+    assert "sim_check says 'no'" in out and "measured on the real cluster" in out
+    a = run_case_command(w.ws, ["ascender", "case", "untested", w.case_id, "--lead", "4"])
+    assert a.func(a) == 0
+    assert f"{SETTING} is untested" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# More missing conditions, one test each
+# --------------------------------------------------------------------------- #
+
+
+def _no_floor(monkeypatch):
+    from ascender import survey
+    monkeypatch.setattr(survey, "floor_due", lambda ws, case: None)
+
+
+def _entry(w):
+    return M.next_steps(w.ws, case_id=w.case_id)["findings"][0]
+
+
+def test_a_fact_about_a_vetoed_lead_is_refused(world):
+    w = world
+    _running(w)
+    closed(w)
+    leads.mark(w.ws, w.case_id, 6, "veto", who="Avery", source="chat", environ={})
+    refused(lambda: _ask(w), "lead 6 (what the team changed that day), which the owner vetoed",
+            "asking the owner for a value is refused")
+
+
+def test_spotlights_is_refused_when_the_lead_is_not_a_code_lead(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    send(w, mark(w, rows(w), 3, cost="saved-data"))
+    refused(lambda: _spot(w), "the lead is a code lead", "costs saved-data",
+            "Nothing was written")
+    assert not (w.study() / "exits").exists()
+
+
+def test_spotlights_is_refused_with_no_leads_list(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    refused(lambda: _spot(w), "the finding has no leads list")
+
+
+def test_spotlights_is_refused_when_the_study_has_no_checkout(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["studies"][0]["checkout"] = None
+    q.save(c)
+    refused(lambda: _spot(w), "the study has no checkout to find module picker in")
+
+
+def test_spotlights_is_refused_for_a_lead_ruled_out(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w)                                   # lead 3 is ruled out
+    refused(lambda: _spot(w), "lead 3 (the router's picker) is ruled out")
+
+
+def test_spotlights_is_refused_for_a_vetoed_lead(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    leads.mark(w.ws, w.case_id, 3, "veto", who="Avery", source="chat", environ={})
+    refused(lambda: _spot(w), "lead 3 (the router's picker) is vetoed")
+
+
+@pytest.mark.parametrize("module", ["*", "pkg/*", ".", "./picker.go", "pick?r.go", "[p]"])
+def test_a_module_must_name_one_folder_or_file(world, module):
+    w = world
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    cur[2]["module"] = module
+    with pytest.raises(store.CaseError) as exc:
+        send(w, cur, after="the first list")
+    assert "never an absolute path, a pattern" in str(exc.value)
+
+
+def test_a_spotlights_round_runs_the_search_after_the_owners_go(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _no_floor(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    res = _spot(w)
+    w.write_plan(extra="methods: [code-reading, spotlights-static]")
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    _go(w, out["item_id"])
+    assert _case(w)["stage"] == "run"
+    e = _entry(w)
+    assert e["step"] == "launch", e
+    assert "Spotlights search of the code for lead 3" in e["agent_work"]
+    assert res["request"] in e["agent_work"]
+    assert f"ascender case ask-launch {w.case_id} --prep P" in e["agent_work"]
+    # The same exit can't start again from the round it started.
+    before = len(_case(w)["rounds"])
+    refused(lambda: _spot(w), "this round was started for it", "Nothing was written")
+    assert len(_case(w)["rounds"]) == before
+
+
+def test_the_owner_may_send_an_escalated_plan_back_without_it(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    _spot(w)
+    w.write_plan(extra="methods: [code-reading, spotlights-static]")
+    stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    stages.review_plan(w.ws, w.case_id, "rework", source="chat", who="Avery",
+                       note="no Spotlights; read the code by hand", environ={})
+    c = _case(w)
+    assert c["escalation"]["sent_back"]["by"] == "Avery"
+    ev = [e for e in _events(w, "plan-reworked")][-1]
+    assert ev["detail"]["escalation_sent_back"] == "spotlights"
+    # With the rule on, a plan that still names Spotlights asks the owner (D4).
+    SR.turn_on(w.ws, who="Avery", environ={})
+    w.write_plan(extra="methods: [code-reading, spotlights-static]")
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    assert out["state"] == "drafted" and any("never the standing rule" in x
+                                             for x in out["why"])
+    # A plan without Spotlights is recorded, and approved under the rule.
+    w.write_plan(extra="methods: [code-reading]")
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    assert out["state"] == "approved-under-rule", out
+
+
+def test_rung3_is_refused_when_the_case_changes_another_setting(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    r3 = _r3()
+    r3["setting"]["name"] = "chunk-size"
+    refused(lambda: _rung3(w, r3=r3), "the rung 3 case changes chunk-size, not the lead's "
+            f"setting {SETTING}")
+    assert not (w.study() / "sim2real").exists()
+
+
+def test_rung3_is_refused_without_the_objective_file(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: stages.escalate(w.ws, w.case_id, to="rung3", lead=4, by="t",
+                                    rung3_case=_r3(), tools=w.tools()),
+            "the evidence check needs the goals")
+
+
+def test_rung3_is_refused_when_its_goal_is_for_another_pool(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    r3 = _r3()
+    r3["goal"]["pool"] = "p9"
+    refused(lambda: _rung3(w, r3=r3), "rung3_case.goal.pool is 'p9', not this finding's")
+
+
+def test_escalate_is_refused_before_the_run(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    refused(lambda: _spot(w), "is at open, not run")
+
+
+def test_escalate_is_refused_from_a_study_that_is_not_rung_1(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["rung"] = 2
+    q.save(c)
+    refused(lambda: _spot(w), "starts a new round from a rung 1 study", "at rung 2")
+
+
+def test_escalate_is_refused_while_a_launch_is_in_flight(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["launches"] = [{"inv_id": "inv-made-up", "state": "running"}]
+    q.save(c)
+    refused(lambda: _spot(w), "has a launch in flight (inv-made-up)")
+
+
+def test_a_rung_2_round_first_run_under_the_limit_starts_under_the_rule(world, monkeypatch):
+    """escalate --to simulator, the plan approved under the rule's plan step,
+    then ask_launch under its launch step: the finding's first run, under the
+    cost limit, starts with no go."""
+    from ascender.seams import approvals as approvals_mod
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    _sim(w)
+    SR.turn_on(w.ws, who="Avery", environ={})
+    doc = yaml.safe_load((w.ws / "cluster.yaml").read_text())
+    doc["guide"] = {"free_run_limit": {"hours": 1, "dollars": 5}}
+    (w.ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    p = w.write_plan(rung=2, extra=SIM_PLAN)
+    p.write_text(p.read_text().replace(
+        'cost_estimate: "none at rung 1; a fake launch costs nothing"',
+        'cost_estimate: "about 10 min, $1"'))
+    assert stages.record_plan(w.ws, w.case_id, by="t",
+                              tools=w.tools())["state"] == "approved-under-rule"
+    prep = w.prepared()
+    appr = approvals_mod.local(w.ws, w.tools())
+    res = stages.ask_launch(w.ws, w.case_id, prep["prep_id"], appr=appr)
+    assert res["state"] == "approved-under-rule" and res["launched"], res
+    w.wait_done(w.study(), res["launched"]["inv_id"])
+
+
+def test_study_tools_methods_reads_doctor_for_a_checkout(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import sys
+    from phase4_fakes import make_clone
+    clone, _commit = make_clone(tmp_path / "repo")
+    # doctor reads no config and finds no engine of this machine: a temp
+    # home and config folder, and a PATH of the system folders, git's and
+    # this Python's only (as tests/investigation/test_doctor_inprocess.py).
+    for name in ("home", "cfg"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("INVESTIGATION_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("PATH", os.pathsep.join(dict.fromkeys(
+        [*os.defpath.split(os.pathsep), os.path.dirname(shutil.which("git")),
+         os.path.dirname(sys.executable)])))
+    tools = study_tools.StudyTools(workspace=tmp_path)
+    got = tools.methods(clone)
+    assert exits.SPOTLIGHTS_METHOD in got
+    assert "available" in got[exits.SPOTLIGHTS_METHOD]
+    (tmp_path / "plain").mkdir()
+    with pytest.raises(study_tools.ToolError, match="not inside a git repo"):
+        tools.methods(tmp_path / "plain")
+
+
+# --------------------------------------------------------------------------- #
+# The fact exit after the loop stopped at a limit
+# --------------------------------------------------------------------------- #
+
+
+LOOP_PLAN = ("methods: [saved-data, code-reading, telemetry-snapshot]\n"
+             "loop_limits: {{steps: {steps}, captures: {captures}}}")
+PERSON = lead("what the team changed that day", "software-settings", cost="person",
+              state="blocked", blocked="needs-person", why="only the team knows")
+
+
+def _loop_send(w, cur, ran=None, after="a loop step"):
+    doc = {"after": after, "leads": cur}
+    if ran is not None:
+        doc["ran"] = ran
+    return leads.update(w.ws, w.case_id, doc, by="t", probe=False)
+
+
+def _limit_ask(w, not_run=(2,)):
+    """After a limit stop: refused while the leads the loop did not run are
+    open, with the way out (mark them needs-go); asked once they are."""
+    text = refused(lambda: _ask(w, lead_id=3), "lead 2 (the GPUs on the slow nodes) is still "
+                   "open", "so it can't run", "`blocked: needs-go`", "Nothing was written")
+    cur = rows(w)
+    for lid in not_run:
+        mark(w, cur, lid, state="blocked", blocked="needs-go",
+             why="the loop stopped at its limit; a new round can run it")
+    _loop_send(w, cur, after="the loop stopped")
+    path, _c = _ask(w, lead_id=3)
+    body = path.read_text()
+    assert "## Not run in this round" in body
+    assert "lead 2 (the GPUs on the slow nodes)" in body
+    assert "Every other lead is closed." in body and ", 0 open)" in body
+    return text, body
+
+
+def test_a_fact_is_asked_after_the_loop_stopped_at_its_step_limit(world):
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=1, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware"), dict(PERSON)],
+               after="the first list")
+    cur = rows(w)
+    mark(w, cur, 1, state="ruled-out", why="the mix is the same")
+    _loop_send(w, cur, ran=1)
+    assert exits.loop_stopped(w.ws, _case(w))["stop"] == "steps"
+    text, body = _limit_ask(w)
+    assert "did 1 of 1 steps" in text and "did 1 of 1 steps" in body
+
+
+def test_a_fact_is_asked_after_a_step_with_no_new_fact(world):
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=8, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware"), dict(PERSON)],
+               after="the first list")
+    _loop_send(w, rows(w), ran=1, after="the mix check: nothing new")
+    assert exits.loop_stopped(w.ws, _case(w))["stop"] == "no-new-fact"
+    _limit_ask(w, not_run=(1, 2))
+
+
+def test_a_fact_is_asked_after_the_loop_reached_its_capture_limit(world):
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=8, captures=0))
+    _loop_send(w, [lead("the senders' mix", "traffic", cost="capture"),
+                   lead("the GPUs on the slow nodes", "hardware", cost="capture"),
+                   dict(PERSON)], after="the first list")
+    assert exits.loop_stopped(w.ws, _case(w))["stop"] == "captures"
+    _limit_ask(w, not_run=(1, 2))
+
+
+def test_before_a_limit_an_open_lead_still_stops_the_ask(world):
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=8, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware"), dict(PERSON)],
+               after="the first list")
+    assert exits.loop_stopped(w.ws, _case(w)) is None
+    refused(lambda: _ask(w, lead_id=3), "lead 1 (the senders' mix) is still open",
+            "run it, or mark it with why")
+
+
+def test_try_again_with_no_open_lead_starts_from_the_lead_it_was_about(world):
+    w = world
+    _running(w, extra=LOOP_PLAN.format(steps=1, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware"), dict(PERSON)],
+               after="the first list")
+    cur = rows(w)
+    mark(w, cur, 1, state="ruled-out", why="the mix is the same")
+    _loop_send(w, cur, ran=1)
+    # While lead 2 is open, the new round starts from it.
+    assert leads.try_again_text(w.ws, w.case_id, None, "Why are some servers slow?",
+                                about=[3]) == (
+        "Try again, starting with lead 2: the GPUs on the slow nodes", 2)
+    _limit_ask(w)
+    # Every lead closed: from the lead the question was about, still short.
+    assert leads.try_again_text(w.ws, w.case_id, None, "Why are some servers slow?",
+                                about=[3]) == (
+        "Try again, starting with lead 3: what the team changed that day", 3)
+    assert leads.try_again_text(w.ws, w.case_id, None, "Why are some servers slow?") == (
+        "Try again: Why are some servers slow?", None)
+
+
+# --------------------------------------------------------------------------- #
+# A lead the session may run, as the loop sees it
+# --------------------------------------------------------------------------- #
+
+
+def _setup_ready(w, monkeypatch):
+    """Loop on; leads 1 and 2 ruled out, lead 3 a person's; lead 4 a capture
+    that waited for a setup fix, which is ready now."""
+    _running(w, extra=LOOP_PLAN.format(steps=8, captures=3))
+    _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
+                                                             "hardware"), dict(PERSON)],
+               after="the first list")
+    for lid in (1, 2):
+        _loop_send(w, mark(w, rows(w), lid, state="ruled-out", why="nothing off there"),
+                   ran=lid)
+    cur = rows(w)
+    cur.append(lead("each slow server's own series", "hardware", cost="capture",
+                    state="blocked", blocked="needs-setup", need="capture",
+                    why="the metrics key is not in the session"))
+    _loop_send(w, cur, after="capture is not ready")
+    monkeypatch.setattr(preflight, "check_ability",
+                        lambda *a, **k: {"ready": True, "why": "made up: ready"})
+
+
+def test_a_setup_fix_ready_now_stops_the_ask_when_the_loop_may_run_it(world, monkeypatch):
+    w = world
+    _setup_ready(w, monkeypatch)
+    SR.turn_on(w.ws, who="Avery", environ={})          # it covers capture
+    refused(lambda: _ask(w, lead_id=3), "no lead the session may run is left open",
+            "lead 4 (each slow server's own series) waited for a setup fix (capture)",
+            "so run it first")
+
+
+def test_a_setup_fix_ready_now_the_loop_may_not_run_does_not_stop_the_ask(world, monkeypatch):
+    """The rule does not cover capture, so the loop would not run lead 4
+    (it needs a go): the ask does not name it as a step to take."""
+    w = world
+    _setup_ready(w, monkeypatch)
+    path, c = _ask(w, lead_id=3)
+    assert c["blind_spots"][-1]["about_leads"] == [3]
+
+
+# --------------------------------------------------------------------------- #
+# Spotlights with the standing rule on: the go waits on the owner (D4)
+# --------------------------------------------------------------------------- #
+
+
+def test_move_on_stops_at_the_go_of_a_spotlights_plan_with_the_rule_on(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _no_floor(monkeypatch)
+    _running(w)
+    closed(w, keep_open=(3,))
+    _spot(w)
+    SR.turn_on(w.ws, who="Avery", environ={})
+    w.write_plan(extra="methods: [code-reading, spotlights-static]")
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    assert out["state"] == "drafted" and out["item_id"]
+    e = _entry(w)
+    assert (e["stop"], e["step"], e["may_go_on"]) == ("go", None, False), e
+    assert "a go waits on you" in e["why"] and out["item_id"] in e["items"]
+    assert stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())["state"] == "already"
+    assert _entry(w)["stop"] == "go"
+
+
+# --------------------------------------------------------------------------- #
+# The simulator exit's measured fact, from the command line
+# --------------------------------------------------------------------------- #
+
+
+def test_the_cli_checks_a_measured_number_as_a_number(world, monkeypatch, capsys):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    d = w.study() / "checks"
+    d.mkdir(exist_ok=True)
+    (d / "1-onset.json").write_text(json.dumps({"day": "2026-01-03", "p95": 12.53}))
+    for wrong in ("2", "6", "2.5", "0.4"):
+        a = run_case_command(w.ws, ["ascender", "case", "escalate", w.case_id, "--to",
+                                    "simulator", "--lead", "4", "--measured",
+                                    "checks/1-onset.json", "--value", wrong])
+        assert a.func(a) == 1, wrong
+        assert f"does not hold the value {wrong}" in capsys.readouterr().out
+    assert _case(w)["stage"] == "run"
+    a = run_case_command(w.ws, ["ascender", "case", "escalate", w.case_id, "--to",
+                                "simulator", "--lead", "4", "--measured",
+                                "checks/1-onset.json", "--value", "12.53"])
+    assert a.func(a) == 0, capsys.readouterr().out
+    assert _case(w)["escalation"]["measured"] == {"file": "checks/1-onset.json",
+                                                  "value": 12.53}
+
+
+def test_cli_value_types_a_number_as_json_would():
+    assert exits.cli_value("2") == 2 and exits.cli_value("0.41") == 0.41
+    assert exits.cli_value("2026-01-03") == "2026-01-03"
+    assert exits.cli_value("true") == "true" and exits.cli_value("NaN") == "NaN"
+    assert exits.cli_value(None) is None

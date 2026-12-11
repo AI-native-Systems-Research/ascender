@@ -255,6 +255,13 @@ OTHER_EVENTS = (
      "`ascender case leads --file` with \"ran\""),
     ("leads-owner", "the owner pinned a lead to the top, vetoed one, or cleared it",
      "`ascender case leads --pin/--veto/--clear`, or the owner's note"),
+    # The study's exits (the cheap-loop plan, phase 5).
+    ("escalated", "a rung 1 study left for a costly step as a new round: a Spotlights "
+     "search, a simulator run or a rung 3 hand-off; the round was set aside and the "
+     "finding went back to plan, carrying its leads", "`ascender case escalate`"),
+    ("idea-untested", "the simulator can't model a lead's setting and there is no rung 3 "
+     "hand-off, so the answer names the idea as untested, with the reason",
+     "`ascender case untested`"),
     ("extra-checkout", "a second checkout of a repo at another commit, for the same finding "
      "(a free read, never asked)", "`ascender case checkout`"),
     ("rung3-imported", "results from the owner's test cluster imported as a linked study, "

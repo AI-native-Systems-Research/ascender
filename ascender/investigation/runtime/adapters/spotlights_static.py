@@ -90,7 +90,7 @@ ENGINE = "spotlights-engine"
 PIN_KEY = "spotlights-pin"         # doctor's key; the value comes from lock.json
 CAPABILITY = "spotlights-static"
 
-QN_RE = re.compile(r"^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$")
+from ..contracts import QN_RE  # noqa: E402,F401  (one home for the name shape)
 CODEX_MODEL_RE = re.compile(U.fact("spotlights", "codex_model_re"))
 CLAUDE_MODEL_RE = re.compile(U.fact("spotlights", "claude_model_re"))
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")

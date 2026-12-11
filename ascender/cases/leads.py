@@ -29,6 +29,10 @@ round to round: it lives with the finding, not with a study.
     blocked one of BLOCKED, when the state is blocked; `days` with
             day-not-saved (YYYY-MM-DD), `need` with needs-setup (one of
             preflight.ABILITIES; `token_env` and `seen` as for ask-setup)
+    setting, module, look_for   optional, for the study's exits
+            (ascender.cases.exits): the one setting a software-settings
+            lead would change; the folder or file in the checkout a code
+            lead points at, and what to look for there
 
 The list is in the order Ascender would do it, best first. The owner may
 pin a lead to the top or veto one, with `ascender case leads ID --pin N
@@ -140,6 +144,13 @@ BLOCKED = {
 }
 #: Every lead names these, each in plain words.
 FIELDS = ("look", "shows", "uses", "cost", "likely", "saw", "kind")
+#: What a lead may name for the study's exits (ascender.cases.exits):
+#: `setting`, the one setting a software-settings lead would change (the
+#: simulator and rung 3 exits, and an idea named as untested); `module`, the
+#: folder or file in the checkout a code lead points at (slash-form, from the
+#: checkout's top), and `look_for`, what to look for there (the Spotlights
+#: exit). Optional, one line each.
+EXIT_FIELDS = ("setting", "module", "look_for")
 MIN_KINDS = 2
 #: The owner's marks on a lead.
 MARKS = ("pin", "veto")
@@ -468,6 +479,16 @@ def _one(x: Mapping[str, Any], n: int, problems: list[str]) -> dict[str, Any]:
             seen = preflight.seen_text(x.get("seen"))
             if seen:
                 lead["seen"] = seen
+    for k in EXIT_FIELDS:
+        if one_line(x.get(k)):
+            lead[k] = one_line(x.get(k))
+    mod = lead.get("module")
+    if mod and (mod.startswith(("/", "~")) or "\\" in mod
+                or any(part in (".", "..") for part in mod.split("/"))
+                or any(c in mod for c in "*?[]")):
+        problems.append(f"{name}: \"module\" is one folder or file in the checkout, "
+                        "slash-form from its top (say, pkg/router), never an absolute path, "
+                        "a pattern (*, ?, [ ]), or one with \".\" or \"..\"")
     if "owner" in x:
         lead["owner_given"] = x.get("owner")
     return lead
@@ -756,7 +777,7 @@ def changes(last: Optional[Mapping[str, Any]], leads: Sequence[Mapping[str, Any]
                       if isinstance(e, Mapping) and _cite_key(e, top) not in pk]
             if new_ev:
                 c["evidence"] = new_ev
-            if any(p.get(k) != x.get(k) for k in FIELDS) and len(c) == 2:
+            if any(p.get(k) != x.get(k) for k in FIELDS + EXIT_FIELDS) and len(c) == 2:
                 c["edited"] = True
             if mark_of(p) != mark_of(x):
                 c.update(mark_from=mark_of(p), mark_to=mark_of(x))
@@ -1049,6 +1070,11 @@ def lead_line(n: int, lead: Mapping[str, Any]) -> str:
            f"Kind of cause: {KINDS.get(lead.get('kind'), lead.get('kind'))}. "
            f"Now: {state_words(lead)}")
     out += f", because {lead['why']}." if lead.get("why") else "."
+    if lead.get("setting"):
+        out += f" The setting it would change: {lead['setting']}."
+    if lead.get("module"):
+        out += f" Where in the code: {lead['module']}" + (
+            f", looking for {lead['look_for']}." if lead.get("look_for") else ".")
     files = [str(e.get("file")) for e in lead.get("evidence") or [] if e.get("file")]
     if files:
         out += f" It cites: {', '.join(files)}."
@@ -1144,7 +1170,9 @@ def change_line(c: Mapping[str, Any]) -> str:
 
 def history(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The list's history, oldest first, from the finding's events: one row
-    per update, {"at", "who", "what", "lines"}."""
+    per update, {"at", "who", "version", "kind", "what", "lines"}; "kind" is
+    "first" (the first list), "step" (an update after it), "loop" (a loop
+    step that changed nothing) or "owner" (the owner's pin or veto)."""
     from ascender.cases.loop import LOOP_EVENT
     out = []
     for ev in events:
@@ -1152,7 +1180,7 @@ def history(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if ev.get("kind") == LOOP_EVENT and d.get("list_same"):
             # A loop step that left the list as it was.
             out.append({"at": ev.get("at"), "who": ev.get("who"),
-                        "version": d.get("leads_version"),
+                        "version": d.get("leads_version"), "kind": "loop",
                         "what": f"Loop step {d.get('step')} (lead {d.get('lead')}) changed "
                                 f"nothing: {d.get('after')}", "lines": []})
             continue
@@ -1162,13 +1190,32 @@ def history(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
             w = {"pin": "pinned", "veto": "vetoed"}.get(str(d.get("mark")), "cleared the mark on")
             what = f"{ev.get('who')} {w} lead {d.get('lead')} ({d.get('look')})" + (
                 f": {d['note']}" if d.get("note") else "")
+            kind = "owner"
         elif int(d.get("version") or 0) == 1:
             what = "The first list" + (f", after {d['after']}" if d.get("after") else "")
+            kind = "first"
         else:
             what = f"After {d.get('after') or 'a step'}"
+            kind = "step"
         out.append({"at": ev.get("at"), "who": ev.get("who"), "version": d.get("version"),
-                    "what": what, "lines": [change_line(c) for c in d.get("changes") or []]})
+                    "kind": kind, "what": what, "lines": [change_line(c) for c in d.get("changes") or []]})
     return out
+
+
+def steps_found(events: Iterable[Mapping[str, Any]]) -> str:
+    """What each step found, in Markdown, for an item that asks the owner
+    (ascender.cases.exits: a fact is asked only once every lead is closed):
+    each update of the list after the first, with what it found and how the
+    leads moved (history). The first list and the owner's own pins and
+    vetoes are not steps. Empty when no step was recorded."""
+    rows = [r for r in history(events) if r.get("kind") in ("step", "loop")]
+    if not rows:
+        return ""
+    out = ["## What each step found", ""]
+    for r in rows:
+        out.append(f"- {r['what']}")
+        out += [f"  - {line}" for line in r.get("lines") or []]
+    return "\n".join(out)
 
 
 def page_view(ws: Path, case_id: str,
@@ -1205,15 +1252,26 @@ def setup_not_asked(ws: Path, case: Mapping[str, Any]) -> list[int]:
 
 
 def try_again_text(ws: Path, case_id: str, note: Optional[str],
-                   question: Optional[str]) -> tuple[str, Optional[int]]:
+                   question: Optional[str], about: Optional[Sequence[int]] = None
+                   ) -> tuple[str, Optional[int]]:
     """The new round's question on try-again, kept short: the owner's note;
-    else the top lead; else the old question. (The leads list carries over
-    by itself: it lives with the finding.) Returns (text, the top lead's
-    id or None)."""
+    else the top open lead; else the lead the answered question was about
+    (`about`: the try-again item's about_leads, ascender.cases.exits); else
+    the old question. (The leads list carries over by itself: it lives with
+    the finding.) Returns (text, the top lead's id or None).
+
+    The owner is asked only once no lead is open (ascender.cases.exits), so
+    with no note there is most often no open lead: the new round then starts
+    from the lead only a person knew, which the owner's answer bears on."""
     note = one_line(note) or None
-    t = top(read(ws, case_id))
+    doc = read(ws, case_id)
+    t = top(doc)
     if note:
         return f"Try again: {note}", (t or {}).get("id")
+    if t is None and about:
+        rows = {x.get("id"): x for x in (doc or {}).get("leads") or []
+                if mark_of(x) != "veto"}
+        t = next((dict(rows[i]) for i in about if i in rows), None)
     if t:
         return f"Try again, starting with lead {t['id']}: {t['look']}", t["id"]
     return f"Try again: {question}", None
@@ -1321,7 +1379,8 @@ def add_case_commands(cmd: Callable[..., Any]) -> None:
             "or the owner pins or vetoes a lead (--pin/--veto/--clear N --who W)", study=True)
     p.add_argument("--file", default=None, metavar="F",
                    help="JSON: {after, ran, leads: [{id, look, shows, uses, cost, likely, "
-                        "saw, kind, state, why, evidence, blocked, days, need, token_env}], "
+                        "saw, kind, state, why, evidence, blocked, days, need, token_env, setting, "
+                        "module, look_for}], "
                         "kinds_ruled_out, checked}; \"ran\": N makes it a step of the cheap "
                         "loop (the lead it ran)")
     p.add_argument("--pin", default=None, metavar="N",

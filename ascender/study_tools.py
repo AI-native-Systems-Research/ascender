@@ -6,8 +6,9 @@ from a fixed list (ascender/groundwork.py, now gone). Now every one is a
 plain function call in this process, with the checks the program had:
 
     study files    new_study, study_status (state), hand_score
-    read only      sim_check, checkouts.safe_to_remove, the rung 3 evidence
-                   check (sim2real_handoff check), sim2real_handoff show
+    read only      sim_check, doctor's methods, checkouts.safe_to_remove,
+                   the rung 3 evidence check (sim2real_handoff check),
+                   sim2real_handoff show
     answers        finalize_answer (the draft's recorded go, then the copy)
     rung 3 files   sim2real_handoff prepare, import_sim2real (files only:
                    neither runs sim2real or reaches a cluster or registry)
@@ -141,6 +142,16 @@ class StudyTools:
         except (SC.MapError, U.UpstreamError) as exc:
             raise ToolError(f"sim_check: {exc}") from None
         return SC.check(setting, doc, map_path)
+
+    @_tool_call
+    def methods(self, checkout: Path) -> dict[str, Any]:
+        """Which methods doctor says are available for this checkout (its
+        `methods` block; offline, so it reaches no code host). Reads only."""
+        from ascender.investigation import doctor
+        r = doctor.collect(cwd=Path(checkout), offline=True)
+        if r is None:
+            raise ToolError(f"doctor: {checkout} is not inside a git repo")
+        return dict(r.get("methods") or {})
 
     @_tool_call
     def safe_to_remove(self, checkout: Path, studies: Sequence[Path]) -> dict[str, Any]:

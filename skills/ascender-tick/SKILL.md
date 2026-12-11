@@ -310,8 +310,9 @@ A helper hands back, in its reply, one of:
   has no value; for a stale step, `--choice C --because B --evidence F`;
 - when the answer can't tell, the question it would ask: `ascender case
   ask-try-again ID --key K --question Q --why W` (see "Can't tell" is
-  always asked, below), or `ascender case ask-value ID --key K --question
-  Q --why W` for a fact only;
+  always asked, below; `[--lead N]`), or `ascender case ask-value ID --key
+  K --question Q --why W --lead N` for a fact only (`--lead N` is needed
+  when the finding has a leads list);
 - when the finding's plan, or the owner's note, says to wait for a day's
   data (say, "start only once the snapshots for Dec 3 and Dec 4 are
   saved") and that day is not saved yet: `ascender case wait-for ID --day
@@ -359,9 +360,18 @@ Never offer one as what trying again would do, and never ask for a setup
 fix this way (see "Free reads are done; a blocked ability is a setup fix",
 below). Then bring the finding's leads list up to date (`ascender case
 leads ID --file F`, below), so the item shows where Ascender would look
-next. Ask the owner instead:
+next. The owner is asked only once every lead is ruled in, ruled out, set
+aside or blocked, no lead you may run is open, and a lead is `blocked:
+needs-person` (only a person knows it): the code refuses the ask before
+that, and says what is missing. When the loop stopped at a limit (the step
+limit, the capture limit, or a step with no new fact), mark each cheap lead
+it did not run `blocked: needs-go`, with why: only a new round can run it,
+and trying again is the way to start one. The item names those leads. If
+no lead is `blocked: needs-person`, the refusal says so: add what a person
+could tell as a lead blocked so (what it would show), or give a verdict
+other than "can't tell" from what the leads found. Ask the owner instead:
 
-    ascender case ask-try-again ID --key K --question Q --why W
+    ascender case ask-try-again ID --key K --question Q --why W [--lead N]
 
 The item always offers the same three choices: `supply` (the owner knows
 what is missing and gives it; the finding comes back at the verdict with
@@ -391,8 +401,11 @@ what would answer it, and say so in the report.
 The item shows the leads list as it is, so the owner can steer: pin a
 lead to the top or veto one (`pin lead N` or `veto lead N` in their
 note). On `try-again`, the new round's question stays short: the owner's
-note, or else the top lead. The list itself carries over to the new
-round, with the owner's marks.
+note, or else the top open lead, or else the lead the question was about
+(the one only a person knew: the owner is asked only once no lead is
+open). The list itself carries over to the new round, with the owner's
+marks. With no lead open, the new round's first step is to send the list
+again, opening the leads the owner's answer bears on.
 
 ### The leads list
 
@@ -499,7 +512,8 @@ not a setup fix: say in the answer that it was not collected.
 
 ### A blind spot asks only for a fact
 
-A blind spot (`ascender case ask-value ID --key K --question Q --why W`)
+A blind spot (`ascender case ask-value ID --key K --question Q --why W
+[--lead N]`; `--lead N` is needed when the finding has a leads list)
 takes only `supply` (a value) or `unknown`. Use it only for a fact the owner may know and can say in a few
 words: a commit, a setting, whether a sidecar retries. Never for a yes/no
 decision or permission:
@@ -737,9 +751,14 @@ versions against the pool's findings:
     `ascender case` command it gives for a finding's step (`open`, `floor`,
     `plan`, `sync`, `rung3`, `ask-launch`, `draft`, `verdict`, `action`,
     `finish-reopen`), and
-    `ascender case ask-try-again ID --key K --question Q --why W` when an
-    answer can't tell, `ascender case ask-value ID --key K --question Q
-    --why W` for a fact only, `ascender case wait-for ID --day D --why
+    `ascender case ask-try-again ID --key K --question Q --why W [--lead
+    N]` when an answer can't tell, `ascender case ask-value ID --key K
+    --question Q --why W [--lead N]` for a fact only (`--lead N` is needed
+    when the finding has a leads list), `ascender case escalate ID --to
+    spotlights|simulator|rung3 --lead N` and `ascender case untested ID
+    --lead N` when the cheap loop stopped and the list names an exit (they
+    approve nothing: an escalation starts a new round back at plan, and
+    its go is asked as any plan's), `ascender case wait-for ID --day D --why
     W` when the plan or the owner says to wait for a day's data (it records
     a wait, not the owner's choice), `ascender case ask-setup ID --need N
     --why W` when a step needs a setup fix, `ascender case checkout ID

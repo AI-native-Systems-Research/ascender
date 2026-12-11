@@ -208,6 +208,42 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
+def case_problems(case: Mapping[str, Any], r3: Any) -> list[str]:
+    """What is wrong with the rung 3 case `r3` (the plan's rung3_case) for
+    this finding: its fields (check_case_fields), then its goal's pool.
+    Empty: none. Used by prepare and by the rung 3 exit
+    (ascender.cases.exits)."""
+    errs = check_case_fields(r3)
+    if errs:
+        return errs
+    if r3["goal"].get("pool") not in (None, case["pool_id"]):
+        return [f"rung3_case.goal.pool is {r3['goal']['pool']!r}, not this finding's pool "
+                f"{case['pool_id']}"]
+    return []
+
+
+def evidence_problems(ws: Path, sp: Path, r3: Mapping[str, Any], tools: Any
+                      ) -> tuple[list[str], dict[str, Any]]:
+    """The hand-off's evidence check (the investigation's G6): the rung 3
+    case is written to the study's CASE_FILE (the check reads it there),
+    then tools.rung3_check runs on it against OBJECTIVE. Returns (problems,
+    the check's result); no problems: it passes. A study tool error is the
+    caller's. Used by prepare and by the rung 3 exit (ascender.cases.exits),
+    which puts the case file back when it does not pass."""
+    objective = Path(ws) / OBJECTIVE
+    if not objective.is_file():
+        return [f"no {objective}: the evidence check needs the goals the predicted gain "
+                "must matter for"], {}
+    _write_if_changed(Path(sp) / CASE_FILE,
+                      json.dumps(case_json(r3), indent=2, sort_keys=True) + "\n")
+    chk = dict(tools.rung3_check(Path(sp), objective))
+    if not chk.get("enough"):
+        failed = {k: v for k, v in (chk.get("checks") or {}).items() if v}
+        return ["not enough evidence for rung 3 (the investigation's G6 check): " + "; ".join(
+            f"{k}: {', '.join(map(str, v))}" for k, v in failed.items())], chk
+    return [], chk
+
+
 # --------------------------------------------------------------------------- #
 # 1. The hand-off
 # --------------------------------------------------------------------------- #
@@ -239,12 +275,9 @@ def prepare(ws: Path, case_id: str, *, by: str, study: Optional[str] = None,
     if case.get("rung") != 3:
         raise Rung3Error(f"{case_id}'s approved plan is at rung {case.get('rung')}, not 3")
     r3 = (plan.get("fields") or {}).get("rung3_case")
-    errs = check_case_fields(r3)
+    errs = case_problems(case, r3)
     if errs:
         raise Rung3Error("; ".join(errs))
-    if r3["goal"].get("pool") not in (None, case["pool_id"]):
-        raise Rung3Error(f"rung3_case.goal.pool is {r3['goal']['pool']!r}, not this finding's "
-                         f"pool {case['pool_id']}")
     plan_md = ws / plan["file"]
     if not plan_md.is_file() or stages._sha(plan_md) != plan["approved"].get("sha256"):
         raise Rung3Error(f"{plan_md} changed since the owner approved it; the hand-off is made "
@@ -253,18 +286,11 @@ def prepare(ws: Path, case_id: str, *, by: str, study: Optional[str] = None,
     rel_sp = str(sp.relative_to(ws))
     _code_unchanged(ws, case, _study_row(case, rel_sp))
     objective = ws / OBJECTIVE
-    if not objective.is_file():
-        raise Rung3Error(f"no {objective}: the evidence check needs the goals the predicted "
-                         "gain must matter for")
     tools = tools or tools_mod.StudyTools(workspace=ws)
     appr = appr or approvals_mod.local(ws, tools)
-    _write_if_changed(sp / CASE_FILE, json.dumps(case_json(r3), indent=2, sort_keys=True)
-                      + "\n")
-    chk = tools.rung3_check(sp, objective)
-    if not chk.get("enough"):
-        failed = {k: v for k, v in (chk.get("checks") or {}).items() if v}
-        raise Rung3Error("not enough evidence for rung 3 (the investigation's G6 check): " + "; ".join(
-            f"{k}: {', '.join(v)}" for k, v in failed.items()))
+    errs, chk = evidence_problems(ws, sp, r3, tools)
+    if errs:
+        raise Rung3Error("; ".join(errs))
     alg = r3["algorithm"]
     try:
         out = tools.rung3_prepare(sp, objective, name=alg["name"], image=alg["image"])

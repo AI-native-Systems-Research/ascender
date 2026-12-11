@@ -42,11 +42,25 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case leads ID (--pin N | --veto N | --clear N) --who W [--note N]   the
                      owner pins a lead to the top, vetoes one, or clears it, in chat
     ascender case leads ID                         show the list
-    ascender case ask-value ID --key K --question Q --why W
+    ascender case ask-value ID --key K --question Q --why W [--lead N]   a fact only a
+                     person knows; with a leads list, only once every lead is ruled in, ruled
+                     out, set aside or blocked, none the session may run is open, and N is
+                     a lead blocked needs-person (ascender/cases/exits.py)
     ascender case supply ID --key K (--value V | --unknown) --who W
-    ascender case ask-try-again ID --key K --question Q --why W   at the verdict, when the
-                     answer can't tell: ask whether the owner knows what is missing, whether
-                     to try again, or to end it (a blind spot asks only for a fact)
+    ascender case ask-try-again ID --key K --question Q --why W [--lead N]   at the
+                     verdict, when the answer can't tell: ask whether the owner knows what is
+                     missing, whether to try again, or to end it (a blind spot asks only for
+                     a fact); with a leads list, refused as ask-value is
+    ascender case escalate ID --to spotlights|simulator|rung3 --lead N [--measured F
+                     --value V] [--rung3-case F]   leave a rung 1 study for a costly step as
+                     a new round, each refused until its conditions are met: Spotlights (the
+                     other kinds of cause ruled out or blocked, a code lead's module in the
+                     checkout, doctor says available; its go always asks the owner); the
+                     simulator (one setting sim_check says yes for, the problem measured, a
+                     goal: rung 2); rung 3 (sim_check no, the hand-off check passes)
+    ascender case untested ID --lead N [--rung3-case F]   the simulator can't model the
+                     lead's setting and there is no rung 3 hand-off: the answer names it as
+                     untested, with the reason (the draft is refused until it does)
     ascender case try-again ID --key K --choice supply|try-again|end [--value V] [--note N]
                      --who W     the owner's answer to it, in chat
     ascender case hand-score ID --who W            after the owner filled hand-score.md
@@ -296,7 +310,8 @@ def _verdict(ws, a):
 def _ask_value(ws, a):
     q = store.LocalWorkQueue(ws)
     case = q.get(a.case_id)
-    path, evs = stages.ask_value(ws, case, key=a.key, question=a.question, why=a.why, by=a.by)
+    path, evs = stages.ask_value(ws, case, key=a.key, question=a.question, why=a.why, by=a.by,
+                                 lead=a.lead)
     q.save(case)
     q.add_events(a.case_id, evs)
     print(f"inbox: {path}")
@@ -306,7 +321,7 @@ def _ask_try_again(ws, a):
     q = store.LocalWorkQueue(ws)
     case = q.get(a.case_id)
     path, evs = stages.ask_try_again(ws, case, key=a.key, question=a.question, why=a.why,
-                                     by=a.by)
+                                     by=a.by, lead=a.lead)
     q.save(case)
     q.add_events(a.case_id, evs)
     print(f"inbox: {path}")
@@ -676,10 +691,14 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     p.add_argument("--missing", action="append")
     p.add_argument("--why", action="append", metavar="FIELD=REASON",
                    help="why a ledger field is empty")
-    p = cmd("ask-value", _ask_value, "ask the owner for a value the finding needs")
+    p = cmd("ask-value", _ask_value, "ask the owner for a value the finding needs (with a "
+            "leads list: only once every lead is closed, about a lead only a person knows)")
     p.add_argument("--key", required=True)
     p.add_argument("--question", required=True)
     p.add_argument("--why", required=True)
+    p.add_argument("--lead", default=None, metavar="N",
+                   help="the lead blocked needs-person the question is about (needed when "
+                        "the finding has a leads list)")
     p = cmd("supply", _supply, "the owner supplies a value, in chat", by=False)
     p.add_argument("--key", required=True)
     p.add_argument("--value", default=None)
@@ -687,10 +706,14 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     p.add_argument("--who", required=True)
     p.add_argument("--note", default=None)
     p = cmd("ask-try-again", _ask_try_again, "at the verdict, when the answer can't tell: "
-            "ask the owner whether to try again")
+            "ask the owner whether to try again (with a leads list: only once every lead is "
+            "closed)")
     p.add_argument("--key", required=True)
     p.add_argument("--question", required=True)
     p.add_argument("--why", required=True)
+    p.add_argument("--lead", default=None, metavar="N",
+                   help="the lead blocked needs-person it is about (default: every lead "
+                        "blocked so)")
     p = cmd("try-again", _try_again, "the owner's answer to a try-again question, in chat",
             by=False)
     p.add_argument("--key", required=True)
@@ -783,6 +806,9 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     # The cheap-loop plan, phase 3: the leads list (ascender/cases/leads.py).
     from ascender.cases import leads
     leads.add_case_commands(cmd)
+    # The cheap-loop plan, phase 5: the study's exits (ascender/cases/exits.py).
+    from ascender.cases import exits
+    exits.add_case_commands(cmd)
 
 
 def add_top(top: "argparse._SubParsersAction") -> None:

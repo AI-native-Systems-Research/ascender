@@ -1,0 +1,900 @@
+"""The study's exits (the cheap-loop plan, phase 5).
+
+When the cheap loop (ascender.cases.loop) stops and no lead is ruled in,
+the study leaves by one of these exits. Each is checked by code before it
+happens, and a refusal names every condition that is missing.
+
+**Ask the owner a fact** (stages.ask_value and stages.ask_try_again call
+fact_problems). Only once:
+
+- every lead is ruled in, ruled out, set aside or blocked (a lead the
+  owner vetoed is the owner's call, and does not count);
+- no lead the session may run is open: a lead that waited for a setup fix
+  that is ready now runs first;
+- the question is about a lead `blocked: needs-person` (only a person
+  knows it). `ask-value` names it (`--lead N`); `ask-try-again`, and the
+  code's own "can't tell" question, may name it, else it is about every
+  lead blocked so.
+
+When the round's cheap loop stopped at a limit (the steps, the captures, a
+step with no new fact: LIMIT_STOPS), no step can run the open cheap leads it
+did not run in this round, and the way to run them is a new round. They are
+still open, so the ask is refused until they are marked `blocked: needs-go`
+(the refusal says so); the item then names them, under "Not run in this
+round".
+
+The item shows the list and what each step found (leads.render_leads and
+leads.steps_found). A finding with no leads list (one planned before the
+list, or a value asked at Open about the checkout) asks as before.
+
+**Spotlights** (`ascender case escalate ID --to spotlights --lead N`).
+Allowed when the traffic, hardware, software-settings and measurement
+leads are ruled out or blocked; the lead is a code lead (cost `code` or
+`spotlights`) that names a `module` that is in the checkout and says what to
+look for (`look_for`); and doctor says Spotlights (`spotlights-static`) is
+available. Then the round is set aside, the new round's request is written
+in the study (exits/round-N-spotlights.json), and the new plan names
+`spotlights-static`. The new plan's go always asks the owner, never the
+standing rule (owner's D4; so does any plan that names `spotlights-static`),
+and so does its run (only a simulator run is ever approved under the rule).
+After the go, the round's run is the Spotlights search: ascender.moving_on
+names the launch step (write the request from the exit's file, submit,
+prepare, `ascender case ask-launch`), not the cheap loop's study.
+
+**Simulator (BLIS)** (`--to simulator --lead N --measured F --value V`).
+Allowed when a software-settings lead names one setting to change
+(`setting`), sim_check says yes for it, the problem was measured on the
+real cluster (a cited fact: a saved snapshot file, the floor's or a
+check's file, or a capture in the study's telemetry/, holding the value,
+by the answer's own check), and the finding names a goal. Then the round is
+set aside and the new round is at rung 2, carrying the leads list (it lives
+with the finding). Its plan is approved under the standing rule's `plan`
+step when that is on, and its run under `launch` when it fits the cost
+limit and is the finding's first run (stages.record_plan, ask_launch).
+
+**Can't model it.** When sim_check says no or not established for the
+setting:
+
+- a rung 3 hand-off (`--to rung3 --lead N --rung3-case F`), when the
+  sim2real hand-off check (G6) passes on the rung 3 case F (it is written to
+  the study's sim2real/rung3-case.json, which the check reads); the new round
+  is at rung 3, and its hand-off needs the owner's own go (ascender.cases.
+  rung3);
+- otherwise the answer names the idea as untested, with the reason, for the
+  operators (`ascender case untested ID --lead N`): the idea is recorded on
+  the finding, and the draft answer is refused until it names the setting.
+
+Every escalation first checks that the plan's scope is as approved
+(stages.check_scope). It starts a new round from a rung 1 study at its run:
+the old round is set aside (stages.set_aside_round, as a reopen does), the
+finding goes back to Plan with `escalation` on it, and record_plan checks
+the new plan against it (the rung, the setting, the method). One
+`escalated` event; an idea named untested is one `idea-untested` event.
+The same exit is refused from the round it started. When the owner sends
+that round's plan back, the escalation is marked `sent_back` (set_sent_back,
+named in the `plan-reworked` event): the new plan no longer has to match it,
+so the owner may say "no Spotlights".
+
+A refused exit writes nothing: the rung 3 case file the hand-off check
+reads is put back as it was when the check does not pass.
+
+Imports nothing heavy at the top.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import math
+from pathlib import Path
+from typing import Any, Mapping, Optional, Sequence
+
+from ascender import ledger
+from ascender.cases import leads as leads_mod, loop as loop_mod, store
+
+#: The exits that start a new round, and the rung each new round is at.
+ESCALATE_TO = {"spotlights": 1, "simulator": 2, "rung3": 3}
+#: Each exit in plain words.
+EXIT_WORDS = {"fact": "asking the owner a fact", "spotlights": "a Spotlights search of the code",
+              "simulator": "a simulator run (BLIS)", "rung3": "a rung 3 hand-off",
+              "untested": "naming the idea as untested"}
+#: The method a Spotlights round names (doctor.METHODS).
+SPOTLIGHTS_METHOD = "spotlights-static"
+#: The kinds of cause ruled out or blocked before Spotlights.
+SPOTLIGHTS_KINDS = ("traffic", "hardware", "software-settings", "measurement")
+#: The lead costs that point at the code.
+CODE_COSTS = ("code", "spotlights")
+#: The states a lead is closed in, for a fact asked of the owner.
+CLOSED = ("ruled-in", "ruled-out", "set-aside", "blocked")
+#: The cheap loop's stops at a limit (ascender.cases.loop.STOPS): the cheap
+#: leads it did not run are left for a new round, so they are marked
+#: `blocked: needs-go` before the owner is asked.
+LIMIT_STOPS = ("steps", "no-new-fact", "captures")
+#: The events (ascender/report.py lists them).
+ESCALATED_EVENT = "escalated"
+UNTESTED_EVENT = "idea-untested"
+#: Where the new round's request is written, in the study.
+REQUESTS = "exits"
+REQUEST_SCHEMA = "exit-request/1"
+#: Where a measured fact may sit, in the study: the floor, a toolbox check,
+#: a capture.
+MEASURED_IN_STUDY = ("floor.json", "checks", "telemetry")
+
+
+class ExitError(store.CaseError):
+    pass
+
+
+# --------------------------------------------------------------------------- #
+# Small readers
+# --------------------------------------------------------------------------- #
+
+
+def _rows(ws: Path, case: Mapping[str, Any]) -> Optional[list[dict[str, Any]]]:
+    """The finding's leads, or None when it has no list."""
+    doc = leads_mod.read(ws, str(case["case_id"]))
+    if not doc or not doc.get("leads"):
+        return None
+    return [dict(x) for x in doc["leads"]]
+
+
+def _name(x: Mapping[str, Any]) -> str:
+    return f"lead {x.get('id')} ({leads_mod.one_line(x.get('look'))})"
+
+
+def _vetoed(x: Mapping[str, Any]) -> bool:
+    return leads_mod.mark_of(x) == "veto"
+
+
+def _lead(rows: Sequence[Mapping[str, Any]], lead: Any) -> Optional[dict[str, Any]]:
+    lid = leads_mod.lead_number(lead)
+    return next((dict(x) for x in rows if x.get("id") == lid), None) if lid else None
+
+
+def study_row(case: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+    """The study the plan is in (else the one study), with its checkout."""
+    rows = [s for s in case.get("studies") or [] if isinstance(s, Mapping)
+            and s.get("role") != "sim2real"]
+    want = (case.get("plan") or {}).get("study")
+    for s in rows:
+        if s.get("path") == want:
+            return s
+    return rows[0] if len(rows) == 1 else None
+
+
+def _study(ws: Path, case: Mapping[str, Any]) -> Path:
+    row = study_row(case)
+    if row is None:
+        raise ExitError(f"{case['case_id']} has no study to leave from")
+    return Path(ws) / str(row["path"])
+
+
+def _one_setting(setting: str) -> bool:
+    """One setting, not a list of them."""
+    low = f" {setting.lower()} "
+    return not any(c in setting for c in ",;") and " and " not in low and " or " not in low
+
+
+# --------------------------------------------------------------------------- #
+# Ask the owner a fact
+# --------------------------------------------------------------------------- #
+
+
+def _loop_now(ws: Path, case: Mapping[str, Any],
+              environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """The cheap loop's state for this round (loop.state), read as at the
+    run: also at the draft and the verdict (the round's loop record and
+    approved plan are still there)."""
+    view = dict(case)
+    if view.get("status") == "open" and view.get("stage") in ("run", "draft-answer",
+                                                              "verdict"):
+        view["stage"] = "run"
+    return loop_mod.state(Path(ws), view, environ=environ)
+
+
+def loop_stopped(ws: Path, case: Mapping[str, Any],
+                 environ: Optional[Mapping[str, str]] = None,
+                 st: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """The cheap loop's state when this round's loop stopped at a limit
+    (LIMIT_STOPS), else None. `st`: the state read already (_loop_now)."""
+    st = dict(st) if st is not None else _loop_now(ws, case, environ)
+    return st if st.get("on") and st.get("stop") in LIMIT_STOPS else None
+
+
+def not_run(rows: Sequence[Mapping[str, Any]], st: Optional[Mapping[str, Any]]
+            ) -> tuple[list[Mapping[str, Any]], str]:
+    """The cheap leads the loop did not run because of a limit, marked
+    `blocked: needs-go` for a new round, and that limit in plain words. `st`
+    is the loop's state (_loop_now). A limit: the loop stopped at one
+    (LIMIT_STOPS), or, for a capture lead, the finding had all the captures
+    the loop allows (once those leads are marked, the loop's own stop is "no
+    lead it may run"). ([], "") with none."""
+    if not st or not st.get("on"):
+        return [], ""
+    lim = st.get("limits") or {}
+    stop = st.get("stop") in LIMIT_STOPS
+    capped = int(st.get("captures") or 0) >= int(lim.get("captures") or 0)
+    out = [x for x in rows if not _vetoed(x) and x.get("state") == "blocked"
+           and x.get("blocked") == "needs-go" and str(x.get("cost") or "") in loop_mod.CHEAP
+           and (stop or (capped and x.get("cost") == "capture"))]
+    if not out:
+        return [], ""
+    why = (str(st.get("why") or "").removeprefix("the loop stopped: ") if stop
+           else loop_mod.STOPS["captures"])
+    return out, why
+
+
+def _cheap_open(rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [x for x in rows if x.get("state") not in CLOSED
+            and str(x.get("cost") or "") in loop_mod.CHEAP]
+
+
+def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
+                  need_lead: bool = False,
+                  environ: Optional[Mapping[str, str]] = None
+                  ) -> Optional[tuple[list[str], list[int]]]:
+    """Whether a fact may be asked of the owner now (module docstring).
+    None when the finding has no leads list (it asks as before). Else
+    (problems, the leads the question is about); no problems: it may be
+    asked. `need_lead`: the question must name its lead (ask-value).
+
+    Every lead is closed first, also when this round's loop stopped at a
+    limit: a cheap lead it did not run is then marked `blocked: needs-go`
+    (only a new round can run it, and the item names it: ask_section)."""
+    ws = Path(ws)
+    rows = _rows(ws, case)
+    if rows is None:
+        return None
+    cid = str(case["case_id"])
+    problems: list[str] = []
+    live = [x for x in rows if not _vetoed(x)]
+    st = _loop_now(ws, case, environ)
+    stopped = loop_stopped(ws, case, st=st)
+    open_ = [x for x in live if x.get("state") not in CLOSED]
+    if open_:
+        cheap = _cheap_open(open_) if stopped else []
+        rest = [x for x in open_ if x not in cheap]
+        text = ("every lead is ruled in, ruled out, set aside or blocked before the owner is "
+                "asked: " + "; ".join(f"{_name(x)} is still {x.get('state') or 'open'}"
+                                      for x in open_))
+        if not cheap:
+            text += " (run it, or mark it with why)"
+        else:
+            ids = ", ".join(f"lead {x.get('id')}" for x in cheap)
+            it = "it" if len(cheap) == 1 else "them"
+            why = str(stopped["why"]).removeprefix("the loop stopped: ")
+            text += (f". The loop stopped ({why}), so it can't run {ids} in this round: mark "
+                     f"{it} `blocked: needs-go`, with why (a new round can run {it})")
+            if rest:
+                text += (". Run " + ", ".join(f"lead {x.get('id')}" for x in rest)
+                         + ", or mark it with why")
+        problems.append(text)
+    # A lead the session may run now: one that waited for a setup fix that
+    # is ready now. With the loop on, loop.state says which (its rules: the
+    # plan's methods, the capture limit, the standing rule); after a limit
+    # stop, no lead runs in this round.
+    if st.get("on"):
+        ids = set() if stopped else set(st.get("runnable") or [])
+        again = [x for x in live if x.get("state") == "blocked" and x.get("id") in ids]
+        how = ("so run it first" if case.get("stage") == "run" else
+               "so run it first; past the run, mark it `blocked: needs-go`, with why (a new "
+               "round can run it)")
+    else:
+        seen: dict[Any, Any] = {}
+        again = [x for x in live if x.get("state") == "blocked"
+                 and x.get("blocked") == "needs-setup" and x.get("need")
+                 and loop_mod._ability(ws, str(x["need"]), x.get("token_env"), environ,
+                                       seen).get("ready")]
+        how = ("so run it first if the plan's go covers it; else mark it `blocked: "
+               "needs-go`, with why")
+    if again:
+        problems.append(
+            "no lead the session may run is left open: "
+            + "; ".join(f"{_name(x)} waited for a setup fix ({x.get('need')}) that is ready "
+                        "now" for x in again) + f", {how}")
+    person = [x for x in live if x.get("state") == "blocked"
+              and x.get("blocked") == "needs-person"]
+    about: list[int] = []
+    if lead is not None:
+        x = _lead(rows, lead)
+        if x is None:
+            problems.append(f"the question is about lead {lead}, which is not on the list")
+        elif _vetoed(x):
+            problems.append(f"the question is about {_name(x)}, which the owner vetoed")
+        elif not (x.get("state") == "blocked" and x.get("blocked") == "needs-person"):
+            problems.append(
+                f"the question is about a lead blocked because only a person knows it "
+                f"(`blocked: needs-person`), and {_name(x)} is "
+                f"{leads_mod.state_words(x)}")
+        else:
+            about = [int(x["id"])]
+    elif need_lead:
+        problems.append(
+            "say which lead the question is about (--lead N): a lead blocked because only "
+            "a person knows it (`blocked: needs-person`)"
+            + (f"; {', '.join(_name(x) for x in person)} {'is' if len(person) == 1 else 'are'}"
+               " blocked so" if person else ""))
+    elif not person:
+        # At the verdict (whether to try again is asked only there): the
+        # answer is final, so the way out is a lead, or another verdict.
+        problems.append(
+            "the question is about a lead blocked because only a person knows it, and no "
+            "lead is (`blocked: needs-person`). If a person could tell what is missing, add "
+            "it as a lead blocked so, saying what it would show (`ascender case leads "
+            f"{cid} --file F`), then ask again. If nobody can, the leads found enough to "
+            "give another verdict: give that one")
+    else:
+        about = [int(x["id"]) for x in person]
+    return problems, about
+
+
+def fact_refusal(problems: Sequence[str], what: str) -> str:
+    return (f"{what} is refused: a fact is asked of the owner only after every cheap step: "
+            + "; ".join(problems) + ". Nothing was written.")
+
+
+def ask_section(ws: Path, case: Mapping[str, Any],
+                environ: Optional[Mapping[str, str]] = None) -> str:
+    """What each step found, for the item, and the leads the loop did not
+    run because of a limit (not_run; empty with neither)."""
+    cid = str(case["case_id"])
+    out = leads_mod.steps_found(store.LocalWorkQueue(ws).events(cid))
+    left, why = not_run(_rows(ws, case) or [], _loop_now(ws, case, environ))
+    if left:
+        out = "\n\n".join(x for x in (out, (
+            "## Not run in this round\n\nThe cheap loop stopped (" + why + "), so it did not "
+            "run " + ", ".join(_name(x) for x in left) + ". Trying again starts a new round, "
+            "which can run them.")) if x)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# The escalations: Spotlights, the simulator, rung 3
+# --------------------------------------------------------------------------- #
+
+
+def _code_lead(ws: Path, case: Mapping[str, Any], x: Optional[Mapping[str, Any]], lead: Any,
+               problems: list[str]) -> Optional[str]:
+    """The checkout's folder or file the code lead names, when it is there."""
+    if x is None:
+        problems.append(f"lead {lead} is not on the leads list")
+        return None
+    if str(x.get("cost")) not in CODE_COSTS:
+        problems.append(f"Spotlights searches the code, so the lead is a code lead (cost "
+                        f"code or spotlights); {_name(x)} costs {x.get('cost')}")
+    if _vetoed(x) or x.get("state") == "ruled-out":
+        problems.append(f"{_name(x)} is {'vetoed' if _vetoed(x) else 'ruled out'}")
+    if not x.get("look_for"):
+        problems.append(f"{_name(x)} does not say what to look for (\"look_for\" in the leads "
+                        "list)")
+    module = x.get("module")
+    if not module:
+        problems.append(f"{_name(x)} names no module (\"module\": the folder or file in the "
+                        "checkout, slash-form)")
+        return None
+    from ascender.investigation.runtime import contracts as RC
+    if not RC.is_module_name(str(module)):
+        # The Spotlights request names it as is (semantics.include), and the
+        # runtime takes only this shape (contracts.QN_RE, which the adapter
+        # uses too).
+        problems.append(
+            f"module {module} is not a name Spotlights takes: parts of lower-case letters, "
+            "digits and _, joined by / (say, pkg/router: the folder pkg/router, or the file "
+            "pkg/router.go), with no file ending, dot or dash")
+        return None
+    row = study_row(case) or {}
+    if not row.get("checkout"):
+        problems.append(f"the study has no checkout to find module {module} in")
+        return None
+    top = (Path(ws) / str(row["checkout"])).resolve()
+    p = (top / str(module)).resolve()
+    try:
+        p.relative_to(top)
+    except ValueError:
+        problems.append(f"module {module} is outside the checkout")
+        return None
+    if p == top:
+        problems.append(f"module {module} is the whole checkout: name a folder or file in it")
+        return None
+    if not (p.exists() or any(p.parent.glob(glob.escape(p.name) + ".*"))):
+        problems.append(f"module {module} is not in the checkout ({row['checkout']})")
+        return None
+    return str(module)
+
+
+def _setting_lead(x: Optional[Mapping[str, Any]], lead: Any, problems: list[str]
+                  ) -> Optional[str]:
+    """The one setting the software-settings lead names."""
+    if x is None:
+        problems.append(f"lead {lead} is not on the leads list")
+        return None
+    if x.get("kind") != "software-settings":
+        problems.append(f"the lead is a software-settings lead that names one setting to "
+                        f"change; {_name(x)} is about {x.get('kind')}")
+    if _vetoed(x) or x.get("state") == "ruled-out":
+        problems.append(f"{_name(x)} is {'vetoed' if _vetoed(x) else 'ruled out'}")
+    setting = leads_mod.one_line(x.get("setting"))
+    if not setting:
+        problems.append(f"{_name(x)} names no setting to change (\"setting\" in the leads "
+                        "list)")
+        return None
+    if not _one_setting(setting):
+        problems.append(f"{_name(x)} names more than one setting ({setting}): name one")
+        return None
+    return setting
+
+
+def _sim_check(tools: Any, setting: str, problems: list[str]) -> dict[str, Any]:
+    from ascender import study_tools as tools_mod
+    try:
+        return dict(tools.sim_check(setting))
+    except (tools_mod.ToolError, tools_mod.Refused) as exc:
+        problems.append(f"sim_check could not answer for {setting}: {exc}")
+        return {"setting": setting, "answer": None, "why": str(exc)}
+
+
+def _measured(ws: Path, sp: Path, measured: Optional[Mapping[str, Any]],
+              problems: list[str]) -> Optional[dict[str, Any]]:
+    """The fact that the problem was measured on the real cluster: a saved
+    snapshot file, or the floor's, a check's or a capture's file in the study,
+    holding the value by the answer's own check (leads.evidence_problem)."""
+    if not measured or not measured.get("file"):
+        problems.append("the problem was measured on the real cluster: cite that fact "
+                        "(--measured FILE --value V: a saved snapshot file, the floor's or a "
+                        "check's file, or a capture in the study's telemetry/)")
+        return None
+    from ascender.investigation import validate_answer as va
+    item = {"file": str(measured["file"]), "value": measured.get("value")}
+    p = va.resolve_path(item["file"], sp).resolve()
+    where = None
+    for base in [Path(ws).resolve() / "snapshots"] + [sp.resolve() / n
+                                                       for n in MEASURED_IN_STUDY]:
+        if p == base or base in p.parents:
+            where = base
+            break
+    if where is None:
+        problems.append(f"{item['file']} is not a measured fact from the cluster: cite a saved "
+                        "snapshot file, the floor's or a check's file, or a capture in the "
+                        "study's telemetry/")
+        return None
+    why = leads_mod.evidence_problem(item, sp)
+    if why:
+        problems.append(f"the measured fact: {why}")
+        return None
+    return item
+
+
+def _goal(case: Mapping[str, Any], problems: list[str]) -> Optional[str]:
+    g = (case.get("goal") or {}).get("goal_id")
+    if not g:
+        problems.append("the finding names a goal (goals.json): the simulator run is measured "
+                        "against it")
+    return g
+
+
+def spotlights_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any
+                        ) -> tuple[list[str], dict[str, Any]]:
+    rows = _rows(ws, case) or []
+    problems: list[str] = []
+    if not rows:
+        problems.append("the finding has no leads list, so nothing says the cause is in the "
+                        "code")
+    left = [x for x in rows if x.get("kind") in SPOTLIGHTS_KINDS and not _vetoed(x)
+            and x.get("state") not in ("ruled-out", "blocked")]
+    if left:
+        problems.append("the traffic, hardware, software-settings and measurement leads are "
+                        "ruled out or blocked first: " + "; ".join(
+                            f"{_name(x)} is {leads_mod.state_words(x)}" for x in left))
+    x = _lead(rows, lead)
+    module = _code_lead(ws, case, x, lead, problems) if rows else None
+    info: dict[str, Any] = {"module": module, "look_for": (x or {}).get("look_for")}
+    row = study_row(case) or {}
+    if row.get("checkout"):
+        from ascender import study_tools as tools_mod
+        try:
+            m = (tools.methods(Path(ws) / str(row["checkout"])) or {}).get(SPOTLIGHTS_METHOD) \
+                or {}
+        except (tools_mod.ToolError, tools_mod.Refused) as exc:
+            m = {"available": False, "reason": f"doctor could not tell: {exc}"}
+        if not m.get("available"):
+            problems.append(f"doctor says Spotlights ({SPOTLIGHTS_METHOD}) is not available: "
+                            f"{m.get('reason') or 'no reason given'}")
+    return problems, info
+
+
+def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
+                       measured: Optional[Mapping[str, Any]]
+                       ) -> tuple[list[str], dict[str, Any]]:
+    rows = _rows(ws, case) or []
+    problems: list[str] = []
+    setting = _setting_lead(_lead(rows, lead), lead, problems)
+    sc: dict[str, Any] = {}
+    if setting:
+        sc = _sim_check(tools, setting, problems)
+        if sc.get("answer") is not None and sc.get("answer") != "yes":
+            problems.append(
+                f"sim_check says {sc.get('answer')!r} for {setting}, not yes "
+                f"({leads_mod.one_line(sc.get('why')) or 'no reason given'}). The simulator "
+                "can't model it: a rung 3 hand-off (--to rung3) if its check passes, else "
+                f"name it as untested (`ascender case untested {case['case_id']} --lead "
+                f"{lead}`)")
+    fact = _measured(ws, _study(ws, case), measured, problems)
+    goal = _goal(case, problems)
+    return problems, {"setting": setting, "sim_check": _sim_text(sc), "measured": fact,
+                      "goal": goal}
+
+
+def _sim_text(sc: Mapping[str, Any]) -> dict[str, Any]:
+    return {"answer": sc.get("answer"), "why": leads_mod.one_line(sc.get("why")) or None,
+            "entry": sc.get("entry")} if sc else {}
+
+
+def _rung3_check(ws: Path, case: Mapping[str, Any], r3: Any, setting: Optional[str], *,
+                 tools: Any, problems: list[str], keep: bool = True) -> bool:
+    """The sim2real hand-off check (G6) on the rung 3 case `r3`, as the
+    hand-off itself runs it (rung3.case_problems, rung3.evidence_problems:
+    written to the study's sim2real/rung3-case.json first). True when it
+    passes; else its failures are added to `problems`. The case file is
+    kept only when the check passes and `keep` is set: else the study's file
+    is put back as it was (or removed when there was none), so a refusal
+    writes nothing."""
+    from ascender import study_tools as tools_mod
+    from ascender.cases import rung3
+    from ascender.investigation import sim_check as SC
+    errs = rung3.case_problems(case, r3)
+    if errs:
+        problems += [f"the rung 3 case: {e}" for e in errs]
+        return False
+    name = str(((r3.get("setting") or {}).get("name")) or "")
+    if setting and SC.norm(name) != SC.norm(setting):
+        problems.append(f"the rung 3 case changes {name}, not the lead's setting {setting}")
+        return False
+    sp = _study(ws, case)
+    path = sp / rung3.CASE_FILE
+    old = path.read_bytes() if path.is_file() else None
+    made_dir = not path.parent.exists()
+    ok = False
+    try:
+        errs, _chk = rung3.evidence_problems(ws, sp, r3, tools)
+    except (tools_mod.ToolError, tools_mod.Refused) as exc:
+        problems.append(f"the sim2real hand-off check could not run: {exc}")
+    else:
+        ok = not errs
+        problems += errs
+    finally:
+        if not (ok and keep):
+            _put_back(path, old, made_dir)
+    return ok
+
+
+def _put_back(path: Path, old: Optional[bytes], made_dir: bool) -> None:
+    """The study's rung 3 case file as it was before the check."""
+    from detectors.core import files
+    if old is not None:
+        if path.read_bytes() != old:
+            files.atomic_write_bytes(path, old)
+        return
+    path.unlink(missing_ok=True)
+    if made_dir:
+        try:
+            path.parent.rmdir()
+        except OSError:
+            pass
+
+
+def rung3_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
+                   rung3_case: Any) -> tuple[list[str], dict[str, Any]]:
+    rows = _rows(ws, case) or []
+    problems: list[str] = []
+    setting = _setting_lead(_lead(rows, lead), lead, problems)
+    sc: dict[str, Any] = {}
+    if setting:
+        sc = _sim_check(tools, setting, problems)
+        if sc.get("answer") == "yes":
+            problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
+                            "the exit is a simulator run (--to simulator)")
+    if rung3_case is None:
+        problems.append("give the rung 3 case (--rung3-case FILE: the plan's rung3_case, as "
+                        "YAML or JSON), for the sim2real hand-off check")
+    elif not problems:
+        _rung3_check(ws, case, rung3_case, setting, tools=tools, problems=problems)
+    return problems, {"setting": setting, "sim_check": _sim_text(sc),
+                      "rung3_case": rung3_case if isinstance(rung3_case, Mapping) else None}
+
+
+def problems_for(ws: Path, case: Mapping[str, Any], to: str, lead: Any, *, tools: Any,
+                 measured: Optional[Mapping[str, Any]] = None, rung3_case: Any = None
+                 ) -> tuple[list[str], dict[str, Any]]:
+    if to == "spotlights":
+        return spotlights_problems(ws, case, lead, tools=tools)
+    if to == "simulator":
+        return simulator_problems(ws, case, lead, tools=tools, measured=measured)
+    if to == "rung3":
+        return rung3_problems(ws, case, lead, tools=tools, rung3_case=rung3_case)
+    raise ExitError(f"--to is one of {', '.join(ESCALATE_TO)}, not {to!r}")
+
+
+def write_request(ws: Path, case: Mapping[str, Any], to: str, lead: Mapping[str, Any],
+                  info: Mapping[str, Any], *, study: Path, round_n: int, by: str,
+                  at: str) -> str:
+    """The new round's request, in the study (`study`): what the exit
+    found, for the new plan (and, for Spotlights, the runtime request the
+    agent writes from it). Returns its path in the workspace."""
+    from detectors.core import files
+    sp = Path(study)
+    p = sp / REQUESTS / f"round-{round_n}-{to}.json"
+    doc = {"schema": REQUEST_SCHEMA, "case_id": case["case_id"], "to": to,
+           "rung": ESCALATE_TO[to], "round": round_n, "at": at, "by": by,
+           "lead": {k: lead.get(k) for k in ("id", "look", "kind", "cost", "state", "why")
+                    + leads_mod.EXIT_FIELDS if lead.get(k) is not None},
+           "leads_version": (leads_mod.read(ws, case["case_id"]) or {}).get("version"),
+           **{k: v for k, v in info.items() if v not in (None, {}, [])}}
+    if to == "spotlights":
+        doc["method"] = SPOTLIGHTS_METHOD
+        doc["semantics"] = {"include": [info.get("module")],
+                            "hints": [info.get("look_for")] if info.get("look_for") else []}
+    p.parent.mkdir(parents=True, exist_ok=True)
+    files.atomic_write_json(p, doc, indent=1, sort_keys=True)
+    return str(p.relative_to(ws))
+
+
+def plan_problems(case: Mapping[str, Any], doc: Mapping[str, Any]) -> list[str]:
+    """The new round's plan against its escalation (stages.record_plan):
+    the rung, the setting (simulator and rung 3) and the method
+    (Spotlights). Empty with no escalation, and once the owner sent the
+    round's plan back (`sent_back`, set_sent_back): its shape is the
+    owner's call then."""
+    from ascender.investigation import sim_check as SC
+    esc = case.get("escalation")
+    if not isinstance(esc, Mapping) or not esc.get("to") or esc.get("sent_back"):
+        return []
+    to, rung = str(esc["to"]), ESCALATE_TO.get(str(esc["to"]))
+    words = f"this round was started for {EXIT_WORDS.get(to, to)} (lead {esc.get('lead')})"
+    errs = []
+    if doc.get("rung") != rung:
+        errs.append(f"{words}, so the plan is at rung {rung}, not {doc.get('rung')}")
+    setting = esc.get("setting")
+    if to == "simulator" and setting:
+        names = [SC.norm(str((x or {}).get("setting") or "")) for x in doc.get("sim_check") or []
+                 if isinstance(x, Mapping)]
+        if SC.norm(setting) not in names:
+            errs.append(f"{words}: its sim_check lists the setting {setting}")
+    if to == "rung3" and setting:
+        name = str((((doc.get("rung3_case") or {}).get("setting") or {}).get("name")) or "")
+        if SC.norm(name) != SC.norm(setting):
+            errs.append(f"{words}: its rung3_case changes the setting {setting}")
+    if to == "spotlights":
+        if SPOTLIGHTS_METHOD not in (doc.get("methods") or []):
+            errs.append(f"{words}: its methods name {SPOTLIGHTS_METHOD}")
+    return errs
+
+
+def owner_only(case: Mapping[str, Any], doc: Optional[Mapping[str, Any]] = None
+               ) -> Optional[str]:
+    """Why the plan always asks the owner, or None: a Spotlights round (one
+    an exit started for it, or a plan whose methods name it) is never
+    approved under the standing rule (owner's D4)."""
+    esc = case.get("escalation")
+    methods = (doc or {}).get("methods")
+    if (isinstance(esc, Mapping) and esc.get("to") == "spotlights"
+            and not esc.get("sent_back")) \
+            or (isinstance(methods, list) and SPOTLIGHTS_METHOD in methods):
+        return ("a Spotlights round always waits for your go, never the standing rule "
+                "(your decision D4)")
+    return None
+
+
+def set_sent_back(case: dict[str, Any], *, who: str, at: str,
+                  note: Optional[str]) -> Optional[str]:
+    """The owner sent the plan of a round an exit started back: the
+    escalation stays on the finding (what started the round), but the new
+    plan no longer has to match it (plan_problems), so the owner may say
+    "no Spotlights". Returns the exit it was for, or None with none."""
+    esc = case.get("escalation")
+    if not isinstance(esc, Mapping) or not esc.get("to") or esc.get("sent_back"):
+        return None
+    case["escalation"] = dict(esc, sent_back={"at": at, "by": who, "note": note})
+    return str(esc["to"])
+
+
+def spotlights_round(case: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+    """The escalation, when this round is a Spotlights search: an exit
+    started it for one, and its approved plan names spotlights-static
+    (ascender.moving_on then names the Spotlights launch at the run)."""
+    esc = case.get("escalation")
+    plan = case.get("plan") or {}
+    methods = (plan.get("fields") or {}).get("methods") or []
+    if isinstance(esc, Mapping) and esc.get("to") == "spotlights" and plan.get("approved") \
+            and SPOTLIGHTS_METHOD in methods:
+        return esc
+    return None
+
+
+def launch_text(case_id: str, esc: Mapping[str, Any]) -> str:
+    """The run step of a Spotlights round, in plain words."""
+    return (f"This round is the Spotlights search of the code for lead {esc.get('lead')} "
+            f"({esc.get('look')}). Write the Spotlights request from {esc.get('request')} "
+            "(its `semantics`: the module and what to look for), then submit and prepare it "
+            "(the investigation skill, step 4), and run "
+            f"`ascender case ask-launch {case_id} --prep P` with the prep ID it gives. Its go "
+            "always asks the owner, never the standing rule.")
+
+
+def next_text(case_id: str, to: str) -> str:
+    """What comes next after an escalation, in plain words."""
+    if to == "spotlights":
+        return (f"Write the new round's plan.md, naming {SPOTLIGHTS_METHOD} in its methods "
+                f"(`ascender case plan {case_id}`). Its go always asks the owner. After the "
+                "go, write the Spotlights request from the exit's request file, submit and "
+                f"prepare it, and `ascender case ask-launch {case_id} --prep P`: the run's "
+                "go asks the owner too.")
+    if to == "simulator":
+        return (f"Write the new round's plan.md at rung 2, with the setting in its sim_check "
+                f"(`ascender case plan {case_id}`). Under the standing rule's plan step, "
+                "Ascender approves it; then prepare the run and `ascender case ask-launch "
+                f"{case_id} --prep P`: under the rule's launch step, a first run under the "
+                "cost limit starts without asking.")
+    return (f"Write the new round's plan.md at rung 3, with the same rung3_case "
+            f"(`ascender case plan {case_id}`), then `ascender case rung3 {case_id}`: the "
+            "hand-off needs the owner's own go.")
+
+
+# --------------------------------------------------------------------------- #
+# Can't model it, and no rung 3: name the idea as untested
+# --------------------------------------------------------------------------- #
+
+
+def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
+             rung3_case: Any = None) -> dict[str, Any]:
+    """Record that the answer names this idea as untested, with the reason,
+    for the operators: the lead's setting can't be modelled (sim_check no or
+    not established) and the rung 3 hand-off check does not pass (or no rung
+    3 case was written). The draft answer is then refused until it names the
+    setting (stages.draft_ready). May run unattended: it records the agent's
+    own finding. Returns {"state": "recorded" | "already", "idea", "case"}."""
+    from ascender import study_tools as tools_mod
+    from ascender.cases import rung3, stages
+    ws = Path(ws)
+    q = store.LocalWorkQueue(ws)
+    case = q.get(case_id)
+    stages._need(case, "run")
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    rows = _rows(ws, case) or []
+    problems: list[str] = []
+    setting = _setting_lead(_lead(rows, lead), lead, problems)
+    sc: dict[str, Any] = {}
+    if setting:
+        sc = _sim_check(tools, setting, problems)
+        if sc.get("answer") == "yes":
+            problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
+                            f"the exit is a simulator run (`ascender case escalate {case_id} "
+                            f"--to simulator --lead {lead}`)")
+    if problems:
+        raise ExitError("naming the idea as untested is refused: " + "; ".join(problems)
+                        + ". Nothing was written.")
+    sp = _study(ws, case)
+    r3 = rung3_case
+    if r3 is None and (sp / rung3.CASE_FILE).is_file():
+        try:
+            r3 = json.loads((sp / rung3.CASE_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            r3 = None
+    if r3 is None:
+        r3_why = "no rung 3 case was written, so the sim2real hand-off check can't pass"
+    else:
+        failed: list[str] = []
+        if _rung3_check(ws, case, r3, setting, tools=tools, problems=failed, keep=False):
+            raise ExitError(
+                "naming the idea as untested is refused: the sim2real hand-off check passes, "
+                f"so the exit is a rung 3 hand-off (`ascender case escalate {case_id} --to "
+                f"rung3 --lead {lead} --rung3-case F`). Nothing was written.")
+        r3_why = "; ".join(failed)
+    lid = int(_lead(rows, lead)["id"])
+    case = q.get(case_id)
+    ideas = [dict(x) for x in case.get("untested") or [] if isinstance(x, Mapping)]
+    old = next((x for x in ideas if x.get("lead") == lid and x.get("setting") == setting), None)
+    idea = {"lead": lid, "setting": setting, "sim_check": _sim_text(sc), "rung3": r3_why,
+            "why": (f"the simulator can't model {setting} (sim_check: {sc.get('answer')}"
+                    + (f", {_sim_text(sc).get('why')}" if _sim_text(sc).get("why") else "")
+                    + f"), and there is no rung 3 hand-off ({r3_why})"),
+            "study": str(sp.relative_to(ws))}
+    if old is not None and {k: old.get(k) for k in idea} == idea:
+        return {"state": "already", "idea": old, "case": case}
+    at = ledger.now_text()
+    idea.update(at=at, by=str(by))
+    ideas = [x for x in ideas if x is not old] + [idea]
+    case["untested"] = ideas
+    q.save(case)
+    q.add_events(case_id, [stages._ev(UNTESTED_EVENT, case, who=str(by), source="agent", at=at,
+                                      key=[UNTESTED_EVENT, lid, setting, at],
+                                      detail=dict(idea))])
+    return {"state": "recorded", "idea": idea, "case": case}
+
+
+def draft_problems(case: Mapping[str, Any], text: str) -> list[str]:
+    """Each idea named untested in this round that the draft answer does not
+    name (its setting), in plain words."""
+    from ascender.investigation import sim_check as SC
+    low = SC.norm(text)
+    return [f"{x.get('setting')} (lead {x.get('lead')}: {x.get('why')})"
+            for x in case.get("untested") or [] if isinstance(x, Mapping)
+            and x.get("setting") and SC.norm(str(x["setting"])) not in low]
+
+
+# --------------------------------------------------------------------------- #
+# The commands
+# --------------------------------------------------------------------------- #
+
+
+def _load(path: Optional[str]) -> Any:
+    if not path:
+        return None
+    import yaml
+    try:
+        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise ExitError(f"{path} can't be read as YAML or JSON: "
+                        f"{' '.join(str(exc).split())}") from None
+    if isinstance(doc, Mapping) and isinstance(doc.get("rung3_case"), Mapping):
+        doc = doc["rung3_case"]
+    return doc
+
+
+def cli_value(v: Optional[str]) -> Any:
+    """A value given on the command line, typed as JSON would type it: a
+    number is a number, so the measured fact gets the answer's number check
+    (a standalone number, in any of its printed forms), not a search for
+    the text (a "2" in a date). Anything else stays text."""
+    if v is None:
+        return None
+    try:
+        x = json.loads(v)
+    except ValueError:
+        return v
+    from ascender.investigation import validate_answer as va
+    return x if va.is_number(x) and math.isfinite(x) else v
+
+
+def _escalate_cli(ws: Path, a: Any) -> int:
+    from ascender.cases import stages
+    measured = {"file": a.measured, "value": cli_value(a.value)} if a.measured else None
+    res = stages.escalate(ws, a.case_id, to=a.to, lead=a.lead, by=a.by, measured=measured,
+                          rung3_case=_load(a.rung3_case))
+    print(f"{a.case_id}: escalated to {EXIT_WORDS[a.to]}: round {res['round']} is at rung "
+          f"{res['rung']}, back at plan")
+    print(f"request: {res['request']}")
+    print(f"next: {res['next']}")
+    return 0
+
+
+def _untested_cli(ws: Path, a: Any) -> int:
+    res = untested(ws, a.case_id, lead=a.lead, by=a.by, rung3_case=_load(a.rung3_case))
+    x = res["idea"]
+    print(f"{a.case_id}: {'already recorded' if res['state'] == 'already' else 'recorded'}: "
+          f"{x['setting']} is untested: {x['why']}")
+    print("next: the draft answer names it as untested, with the reason, for the operators")
+    return 0
+
+
+def add_case_commands(cmd: Any) -> None:
+    """`ascender case escalate` and `ascender case untested`, made with the
+    case commands' own maker (ascender/cases/run_cli.py)."""
+    p = cmd("escalate", _escalate_cli, "leave a rung 1 study for a costly step: a Spotlights "
+            "search, a simulator run or a rung 3 hand-off, as a new round (each refused "
+            "until its conditions are met)")
+    p.add_argument("--to", required=True, choices=tuple(ESCALATE_TO))
+    p.add_argument("--lead", required=True, metavar="N", help="the lead it is for")
+    p.add_argument("--measured", default=None, metavar="FILE",
+                   help="simulator: the file that shows the problem was measured on the "
+                        "cluster, from the study's folder (checks/N-T.json, floor.json, "
+                        "telemetry/...), or an absolute path (a saved snapshot file)")
+    p.add_argument("--value", default=None,
+                   help="simulator: the value in that file (a number is checked as a number)")
+    p.add_argument("--rung3-case", default=None, metavar="FILE",
+                   help="rung 3: the hand-off's reasons (YAML or JSON, the shape of the "
+                        "plan's rung3_case), for the hand-off check")
+    p = cmd("untested", _untested_cli, "the simulator can't model a lead's setting and there "
+            "is no rung 3 hand-off: the answer names it as untested, with the reason")
+    p.add_argument("--lead", required=True, metavar="N", help="the software-settings lead")
+    p.add_argument("--rung3-case", default=None, metavar="FILE",
+                   help="the hand-off's reasons (the shape of the plan's rung3_case), "
+                        "when they were written")

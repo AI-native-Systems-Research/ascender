@@ -109,6 +109,18 @@ def block_on_day(row, day, why):
     row.update(state="blocked", blocked="day-not-saved", days=[day], why=why)
 
 
+def closed_for_asking(w):
+    """Every lead closed, lead 3 one only a person knows: a fact may be
+    asked of the owner now (ascender.cases.exits)."""
+    r = rows(w)
+    r[0].update(state="ruled-out", why="the slow servers are on other nodes too",
+                evidence=[{"file": "checks/1-compare.json", "value": 1.02}])
+    r[1].update(state="set-aside", why="nothing points at the router now")
+    r[2].update(state="blocked", blocked="needs-person",
+                why="only the senders' team knows what they sent that day")
+    later(w, r)
+
+
 def close(w):
     q = store.LocalWorkQueue(w.root)
     c = q.get(CID)
@@ -658,10 +670,11 @@ def test_a_note_pins_or_vetoes_a_lead(ws):
 @pytest.mark.parametrize("choice", ["supply", "unknown"])
 def test_a_blind_spot_answer_note_pins_or_vetoes_a_lead(ws, choice):
     first(ws)
+    closed_for_asking(ws)
     q = store.LocalWorkQueue(ws.root)
     c = q.get(CID)
     path, evs = stages.ask_value(ws.root, c, key="k1", question="Was a deploy made that "
-                                 "day?", why="nothing recorded says", by="t")
+                                 "day?", why="nothing recorded says", by="t", lead=3)
     q.save(c)
     q.add_events(CID, evs)
     assert "`pin lead N` or `veto lead N`" in path.read_text(encoding="utf-8")
@@ -760,8 +773,11 @@ def test_the_question_shows_the_leads_everywhere(world, monkeypatch):
     (bs,) = _case(w)["blind_spots"]
     assert bs["leads_version"] == 1
     words = Path(w.item(iid)["path"]).read_text(encoding="utf-8")
-    assert "## Ascender's leads (3, 2 open)" in words
-    assert "Ascender would start with lead 1: the decode pods' config." in words
+    # Every lead is closed before the owner is asked (ascender.cases.exits),
+    # and the question is about the lead only a person knows.
+    assert "## Ascender's leads (3, 0 open)" in words
+    assert "No lead is open now." in words
+    assert "This question is about lead 1 (the decode pods' config)" in words
     assert "3. Lead 3: a simulator run at two KV sizes." in words
     assert "`pin lead N` or `veto lead N`" in words
     assert "## What Ascender already checked" in words
@@ -771,8 +787,7 @@ def test_the_question_shows_the_leads_everywhere(world, monkeypatch):
     # the map: how many, and the one Ascender would start with
     text = "\n".join(guide.render(guide.build_map(w.ws)))
     line = next(l for l in text.splitlines() if iid in l and "YOUR INPUT" in l)
-    assert "Ascender has 3 leads (2 open); it would start with: the decode pods' config." \
-        in line
+    assert "Ascender has 3 leads (0 open)" in line
     # the page: every lead, in the plain block
     it = inbox.find_item(w.ws, iid)
     html = pages.plain_item(guide.item_plain_for(w.ws, it))
@@ -818,7 +833,8 @@ def test_try_again_starts_from_the_note_and_the_list_carries_over(world, monkeyp
     q = c["questions"][-1]
     # short: the owner's note (its pin applied), not the whole list
     assert q["text"] == "Try again: and also look at node moves"
-    assert q["leads_marked"] == [{"lead": 3, "mark": "pin"}] and q["top_lead"] == 3
+    # No lead is open when the owner is asked, so none is on top.
+    assert q["leads_marked"] == [{"lead": 3, "mark": "pin"}] and "top_lead" not in q
     doc = leads.read(w.ws, w.case_id)
     assert doc["leads"][0]["id"] == 3 and leads.mark_of(doc["leads"][0]) == "pin"
     (ev,) = [e for e in store.LocalWorkQueue(w.ws).events(w.case_id)
@@ -839,13 +855,17 @@ def test_a_try_again_supply_note_pins_a_lead(world, monkeypatch):
     assert doc["leads"][0]["id"] == 3 and leads.mark_of(doc["leads"][0]) == "pin"
 
 
-def test_try_again_with_no_note_starts_from_the_top_lead(world, monkeypatch):
+def test_try_again_with_no_note_starts_from_the_lead_it_was_about(world, monkeypatch):
     w = world
     iid = _asked(w, monkeypatch)
     w.answer(iid, item=iid, choice="try-again", who="Avery")
     assert apply_mod.apply(w.ws, tools=w.tools(True), out=lambda x: None)["left"] == []
-    assert _case(w)["questions"][-1]["text"] == \
-        "Try again, starting with lead 1: the decode pods' config"
+    # The owner is asked only once no lead is open (ascender.cases.exits), so
+    # with no note the new round starts from the lead the question was
+    # about, and stays short.
+    q = _case(w)["questions"][-1]
+    assert q["text"] == "Try again, starting with lead 1: the decode pods' config"
+    assert q["top_lead"] == 1
 
 
 def test_with_no_list_try_again_keeps_the_old_question(ws):
@@ -859,14 +879,15 @@ def test_a_blind_spot_shows_the_list_too(ws):
     path, _ = stages.ask_value(ws.root, c, key="other", question="q", why="w", by="t")
     assert "Ascender's leads" not in path.read_text(encoding="utf-8")
     first(ws)
+    closed_for_asking(ws)
     c = q.get(CID)
     path, evs = stages.ask_value(ws.root, c, key="decode-retries", question="Does the "
                                  "routing sidecar retry a reply request?",
-                                 why="the code allows both", by="t")
+                                 why="the code allows both", by="t", lead=3)
     q.save(c)
     q.add_events(CID, evs)
     assert "1. Lead 1: the node the slow servers share." in path.read_text(encoding="utf-8")
-    assert q.get(CID)["blind_spots"][-1]["leads_version"] == 1
+    assert q.get(CID)["blind_spots"][-1]["leads_version"] == 2
 
 
 def test_the_events_are_known_kinds():

@@ -192,6 +192,15 @@ finding's leads list: `ascender case leads ID --file F` (the fields are in
 least two kinds of cause, unless a fact already rules the others out.
 At rung 1, the plan's `## Case ledger` names `methods` and `loop_limits`,
 so its go covers the cheap loop (step 5).
+A lead may name what an exit needs (step 5, "The exits"): `setting`, the
+one setting a software-settings lead would change, and `module` and
+`look_for`, the folder or file in the checkout a code lead points at and
+what to look for there. A round that an exit started (`ascender case
+escalate`) is planned at the exit's rung, with the same question and leads:
+`ascender move-on` names what the exit found (`exits/round-N-TO.json` in the
+study). Its plan names the exit's setting in `sim_check` (rung 2) or
+`rung3_case` (rung 3), or `spotlights-static` in `methods` (Spotlights);
+`ascender case plan` refuses one that doesn't.
 It is revised after every result in its `## Step log`. Pushing back is
 allowed and can end the study here: unfalsifiable as posed, data we can't
 get, already answered, or a pure lookup. BLIS-unrepresentable questions
@@ -239,6 +248,14 @@ designs, calibrates and runs the experiments itself. Don't pre-build configs,
 workloads or a driver. Detail: `references/runtime-protocol.md`,
 `references/nous-blis.md`, `references/spotlights.md`.
 
+For an Ascender finding, a Spotlights run or a simulator run comes from an
+exit of a rung 1 study (step 5, "The exits"): a new round whose plan names
+it. Write the request from the exit's file (`exits/round-N-TO.json`: the
+lead, its module and what to look for, or its setting). A Spotlights run's
+go always asks the owner, and so does its round's plan, also with the
+standing rule on. A first simulator run under the cost limit is approved
+under the rule when it covers launches (gate 1).
+
 **Spotlights telemetry-driven** (`signal-pipeline`) is unavailable: it has no
 checked launch path (A17). Plan static Spotlights instead. Spotlights output
 goes to the runs dir; the study keeps only what it cites.
@@ -268,8 +285,9 @@ one to the owner as a choice or a question.
 **The three kinds of ask.** When you must ask, know which kind it is:
 
 - a **fact** only a person knows (a change nobody recorded, a target):
-  `ascender case ask-value ID --key K --question Q --why W`, or
-  `ask-try-again` at the verdict;
+  `ascender case ask-value ID --key K --question Q --why W [--lead N]`, or
+  `ask-try-again ... [--lead N]` at the verdict (`--lead N` is needed for
+  `ask-value` when the finding has a leads list);
 - a **go** for a costly step: its go card, as above;
 - a **setup fix**: a step you can't do until something on the host or in
   its access changes (the metrics key is not in the session, a tool is
@@ -360,6 +378,44 @@ step is refused when they changed. A step that needs a method the plan
 did not name (Spotlights, a simulator run) needs a new round, with a new
 plan and its own go.
 
+**The exits, for an Ascender finding.** When the loop stops and no lead is
+ruled in, leave by one of these. Ascender checks each one first, and a
+refusal says which condition is missing:
+
+- **Ask the owner a fact** (`ascender case ask-value ID --key K --question
+  Q --why W --lead N`, or `ask-try-again` at the verdict). Only once every
+  lead is ruled in, ruled out, set aside or blocked, no lead you may run is
+  open, and lead N is `blocked: needs-person`: only a person knows it.
+  If the loop stopped at a limit, mark each cheap lead it did not run
+  `blocked: needs-go`, with why: only a new round can run it (the owner's
+  try-again). The item shows the list, what each step found, and the leads
+  not run in this round.
+- **Spotlights** (`ascender case escalate ID --to spotlights --lead N`).
+  Only once the traffic, hardware, software-settings and measurement leads
+  are ruled out or blocked, lead N is a code lead whose `module` is in the
+  checkout and says what to look for (`look_for`), and doctor says
+  Spotlights is available. Its round's plan and its run always wait for
+  the owner's go. After the plan's go, the round's run is the search:
+  write the Spotlights request from the exit's file, submit and prepare
+  it (step 4), then `ascender case ask-launch ID --prep P`.
+- **A simulator run** (`--to simulator --lead N --measured F --value V`).
+  Only once lead N is a software-settings lead that names one `setting`,
+  `sim_check` says yes for it, F (a saved snapshot file, the floor's or a
+  check's file, or a capture) holds the value that shows the problem was
+  measured on the cluster, and the finding has a goal. The new round is at
+  rung 2.
+- **Can't model it**: `sim_check` says no or not established. Then a
+  rung 3 hand-off (`--to rung3 --lead N --rung3-case F`) if its check
+  passes (step 8). Otherwise `ascender case untested ID --lead N`: the
+  answer names the idea as untested, with the reason, for the operators.
+  The draft is refused until it names the setting.
+
+An escalation sets the round aside and starts a new one at its rung, back
+at plan, with the same question and the same leads. The same exit can't
+start again from the round it started. If the owner sends that round's
+plan back, the new plan follows the owner's note; it need not match the
+exit any more.
+
 ### 6. Answer — GATE
 
 Draft `draft/answer.json` with exactly `{answer, deliverable, repro, claims}`.
@@ -400,7 +456,12 @@ After a Nous win, if the owner wants a path to a real validation, prepare
 knob overlay, plus the printed register command. A config-only finding may get
 a rung 3 hand-off without a simulator win only when
 `python -m ascender.investigation.sim2real_handoff check` passes its five evidence checks; the
-hand-off needs its own go, with the cost shown. Results come back with
+hand-off needs its own go, with the cost shown. For an Ascender finding,
+this is the "can't model it" exit (step 5): when `sim_check` says no or not
+established for the lead's setting, `ascender case escalate ID --to rung3
+--lead N --rung3-case F` runs that check on F and, if it passes, starts a
+rung 3 round. If it does not pass, name the idea as untested instead
+(`ascender case untested ID --lead N`), with the reason. Results come back with
 `python -m ascender.investigation.import_sim2real` into a follow-up study. Detail:
 `references/sim2real.md`.
 

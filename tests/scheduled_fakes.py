@@ -89,16 +89,18 @@ def fill(command: str, values: Mapping[str, str], extra: Sequence[str] = ()) -> 
 
 
 #: A made-up study's leads list when it can't tell (ascender.cases.leads):
-#: two kinds of cause, the best first.
+#: two kinds of cause, the best first. Every lead is closed, and lead 1 is
+#: one only a person knows, so the owner may be asked (ascender.cases.exits).
 LEADS = {
     "after": "the study read the saved days and the checked-out code",
     "checked": [{"look": "each decode pod's memory use in the saved days",
                  "found": "even across pods; no pod stands out"}],
     "leads": [
         {"look": "the decode pods' config", "shows": "the KV cache size they run, either way",
-         "uses": "a read-only capture of the decode deployment", "cost": "capture",
+         "uses": "what the team set for the decode pods", "cost": "person",
          "likely": "high", "saw": "the answer turns on the KV cache size",
-         "kind": "software-settings"},
+         "kind": "software-settings", "state": "blocked", "blocked": "needs-person",
+         "why": "no saved day holds the size the team set; only they know it"},
         {"look": "the prompt length mix in the saved days",
          "shows": "whether longer prompts fill the cache", "uses": "the saved token series",
          "cost": "saved-data", "likely": "medium", "saw": "the gain depends on what fits",
@@ -107,7 +109,8 @@ LEADS = {
         {"look": "a simulator run at two KV sizes",
          "shows": "whether the size changes the answer", "uses": "the simulator",
          "cost": "simulator", "likely": "low",
-         "saw": "the gain depends on how much fits in memory", "kind": "software-settings"},
+         "saw": "the gain depends on how much fits in memory", "kind": "software-settings",
+         "state": "blocked", "blocked": "needs-go", "why": "a simulator run needs its own go"},
     ],
 }
 
