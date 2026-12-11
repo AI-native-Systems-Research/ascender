@@ -518,7 +518,8 @@ the way, and the preview (without `--digest`) runs the same check. The
 capture stops before it changes anything, and any last capture is kept, if
 an older version left a real `rules/`, `baselines/` or `cost-models/` folder
 in `so-far/ws/`; if your own one is a file, a broken link or a link into
-`so-far/ws/`; if `so-far/` or `so-far/ws/` is a link; or if a folder it must
+`so-far/ws/`; if `so-far/`, `so-far/ws/` or a `.last` folder in it is a
+link; or if a folder it must
 clear or make something in cannot be written to. For a stray folder it
 gives the `mv` that keeps each draft first, names each file that is not a
 draft (it would be live in the workspace, and `rm -r` deletes it), and then
@@ -527,7 +528,9 @@ the `rm -r` that removes the folder, once the preview, run again, gives no
 workspace itself.
 Only the newest capture is kept, and the last one is removed only once the
 new one is whole: a capture that stops part way (a read or a write that
-fails, or Ctrl-C) puts the last one back, and the stop says so. A fit
+fails, or Ctrl-C) puts the last one back, and the `STOPPED` line says
+whether it is kept. One that is killed leaves it in `so-far/ws/.last/`, and
+the next capture puts it back first. A fit
 from it is its own draft (`rules/drafts/onboard-<pool>-<day>-so-far/`,
 `fitted_on: <day>-so-far`).
 Counts it gives (requests per second, `unit: count` rule values) are
