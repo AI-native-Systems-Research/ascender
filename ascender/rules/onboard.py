@@ -101,8 +101,8 @@ def _unsized(rule: lib_mod.LibRule, levels: Mapping[str, Any]) -> bool:
     its alert levels resolved for this pool. A formula level whose pool fact
     is unknown is left out (no prefill role: no `expected.prefill`), and when
     that leaves no alert level, the source and its note would describe
-    nothing. The pack's lint refuses such an entry and runs none of the
-    pool's rules, so the entry names neither. The levels left out are listed
+    nothing. The rule pack refuses such an entry (it stops that rule:
+    `bad_fit_entry`), so the entry names neither. The levels left out are listed
     under "needs a look"."""
     return bool(rule.default.threshold_source) and not facts.has_alert_levels(levels)
 

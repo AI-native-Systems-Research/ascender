@@ -124,8 +124,8 @@ def _person_wrote(cur: Mapping[str, Any], new: Mapping[str, Any]) -> Optional[st
 def _sourced_without_levels(fit: Mapping[str, Any]) -> bool:
     """An entry that names a threshold source but has no alert level for it to
     describe. Onboarding wrote this shape for a level it could not size
-    before it learned not to; the pack's lint refuses it and runs none of the
-    pool's rules. Its note is not a person's choice to keep, so a refit
+    before it learned not to; the rule pack refuses it and stops that rule
+    (`bad_fit_entry`). Its note is not a person's choice to keep, so a refit
     replaces it."""
     return bool(fit.get("threshold_source")) and \
         not facts.has_alert_levels(fit.get("levels") or {})

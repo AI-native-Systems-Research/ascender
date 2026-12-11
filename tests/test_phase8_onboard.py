@@ -240,9 +240,16 @@ def _no_prefill_role(ws):
 
 
 def _lints(fitting):
+    """The pack's lint on the pool's fit, with an entry that does not lint
+    counted as an error too. Since issue #13 such an entry stops only its
+    rule (`bad_fit_entry`) and the pass stays ok, but these tests ask whether
+    the fit is clean, so a stopped entry still fails them."""
     pb = facts.baselines_from_dict({"schema": facts.BASELINES_SCHEMA, "pool": "maple",
                                     "rules": {}}, "maple")
-    return run_rules._lint_pass(PACK, fitting=fitting, baselines=pb)
+    out = run_rules._lint_pass(PACK, fitting=fitting, baselines=pb)
+    bad = [f"{r.id}: {r.fit_reason}" for r in out["fitted"]
+           if r.fit_code == run_rules.STOP_BAD_FIT_ENTRY]
+    return dict(out, ok=out["ok"] and not bad, errors=[*out["errors"], *bad])
 
 
 def test_a_pool_with_no_prefill_role_gets_a_fit_the_rule_pack_lints(ws):
@@ -279,6 +286,7 @@ def test_a_refit_mends_a_fit_from_before_the_fix_whose_draft_is_gone(ws):
     pool["fitted_on"] = "2026-01-01"                   # no draft folder for that day
     lib = library.load()
     for rid in PREFILL_SIZED:
+        pool["rules"][rid]["state"] = "on"             # as onboarding wrote it then
         pool["rules"][rid]["threshold_source"] = lib.rules[rid].default.threshold_source
         pool["rules"][rid]["threshold_note"] = lib.rules[rid].default.note
     (ws / "rules" / "fitted.yaml").write_text(yaml.safe_dump(old, sort_keys=False),

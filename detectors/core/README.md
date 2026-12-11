@@ -877,7 +877,9 @@ Missing is never zero, and nothing is borrowed from another pool:
   rule; `not_fitted_reason`). A rule that is on with no `levels` mapping is
   not fitted either (the rule pack stops it and says to write the levels, or
   `levels: {}` for a rule that only reports): missing levels are never "no
-  levels".
+  levels". An `on` entry whose levels, threshold source or note fail the
+  rule pack's fit lint is stopped the same way, for that rule only (issue
+  13): one bad entry never stops the pool's other rules.
 - No baselines file for the pool: `FactsError` (it cannot tell "none yet"
   from "lost"; an empty `rules: {}` says none yet). A rule with no entry has
   no baseline for the pool, shown as none. If its fitting checks drift
