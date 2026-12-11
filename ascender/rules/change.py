@@ -32,8 +32,13 @@ numbers (true or false for expect_zero and expect_nonzero; `none` takes a
 level away); the new fit passes facts.fitting_from_dict; it differs from
 the old one; a reason is given. The new fit's `why` is the owner's reason,
 who and the day, then what it was before and the old reason, so the file
-tells the story too. A level change sets `threshold_source: hand_picked`:
-levels the owner picks are hand-picked, not targets (decision Q13).
+tells the story too. A level change sets `threshold_source: hand_picked`
+when an alert level is left after it (levels the owner picks are
+hand-picked, not targets, decision Q13); with no alert level left, the
+source is dropped, since the rule pack refuses an entry that has a
+`threshold_source` but no alert levels to describe. The note goes with the
+source; a note on an entry with no source (one that says why the rule has
+no alert levels) stays.
 
 **On stored days.** Off: nothing runs. Each stored day's verdict of record
 for the rule is read, and the days it fired (warn or crit) are listed;
@@ -320,9 +325,16 @@ def _new_fit(old: Mapping[str, Any], *, turn: Optional[str], levels: Mapping[str
             else:
                 lv[k] = v
         to["levels"] = lv
-        to["threshold_source"] = HAND_PICKED
-        to["threshold_note"] = (f"Levels hand-picked by {by} on {day}, not targets (decision "
-                                "Q13).")
+        if facts.has_alert_levels(lv):
+            to["threshold_source"] = HAND_PICKED
+            to["threshold_note"] = (f"Levels hand-picked by {by} on {day}, not targets "
+                                    "(decision Q13).")
+        elif to.pop("threshold_source", None) is not None:
+            # No alert level is left (a drift band or a saturation threshold
+            # alone is not one), so the old source and its note would describe
+            # nothing: the rule pack refuses such an entry. With no source, a
+            # note says why the rule has no alert levels, and stays.
+            to.pop("threshold_note", None)
     to["why"] = (f"{why.strip()} (changed by {by} on {day}). Before that it was "
                  f"{fit_words(old)}: {str(old.get('why') or '').strip()}")
     return _plain(to)
