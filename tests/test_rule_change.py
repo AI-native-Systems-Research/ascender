@@ -542,6 +542,35 @@ def test_sweep_finish_accepts_a_redraft_that_supersedes_the_older_card(ws):
     assert inbox.handled(ws)[first["item"]]["result"] == f"replaced by change-{second['name']}"
 
 
+@pytest.mark.parametrize("newer", ["not-drafted", "current-alternative"])
+def test_sweep_finish_refuses_a_supersede_that_change_did_not_write(ws, newer):
+    """A supersede event and closed row that the sweep's session wrote by
+    hand, not Ascender's code, are flagged: the newer draft was not drafted
+    in this run, or the card it closes is still current (an alternative the
+    owner may approve) (issue #15)."""
+    first = _off(ws, by="Avery")                    # current, waits on the owner
+    run = sweep.prepare(ws, POOL, by="sweep-agent", workers=1)["run"]
+    if newer == "not-drafted":
+        by_name, by_sha = "made-up", "0" * 64
+    else:
+        second = _off(ws, by="sweep-agent", name="other", why="another reason")
+        assert second["superseded"] == []             # change keeps the alternative
+        by_name, by_sha = second["name"], second["sha256"]
+    ledger.append(ledger.workspace_events(ws), [ledger.make(
+        change.SUPERSEDED, who="sweep-agent", source="agent", cluster_id="madeup",
+        pool_id=POOL, key=["superseded", first["name"], first["sha256"], by_name],
+        detail={"name": first["name"], "sha256": first["sha256"], "pool": POOL,
+                "rule": RULE, "draft": first["folder"], "item": first["item"],
+                "why": "by hand", "superseded_by": by_name,
+                "superseded_by_sha256": by_sha})])
+    inbox.mark_handled(ws, first["item"], by=change.CLOSED_BY,
+                       result=f"replaced by change-{by_name}", answer_digest=None)
+    doc = sweep.finish(ws, run, by="sweep-agent")
+    assert not doc["ok"]
+    assert any("rule-change-superseded" in x for x in doc["not_allowed"]), doc["not_allowed"]
+    assert any("handled" in x for x in doc["not_allowed"]), doc["not_allowed"]
+
+
 # --------------------------------------------------------------------------- #
 # The text edit of one entry
 # --------------------------------------------------------------------------- #

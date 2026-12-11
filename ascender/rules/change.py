@@ -400,6 +400,50 @@ def _out_of_date(ws: Path, dr: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def card_draft(ws: Path, it: Mapping[str, Any]) -> Optional[tuple[str, str, str, str]]:
+    """(name, sha256, pool, rule) of the change draft a rule-change inbox
+    card asks about, or None when it is not such a card. The name comes
+    from the card's one ref and the sha256 from its `Draft sha256:` line;
+    the pool and rule from the draft itself when its folder still reads at
+    that sha256, else from the card's words."""
+    if it.get("kind") != ITEM_KIND:
+        return None
+    refs = list(it.get("refs") or [])
+    if len(refs) != 1 or not Path(refs[0]).name.startswith(PREFIX):
+        return None
+    try:
+        text = Path(it["path"]).read_text(encoding="utf-8")
+    except (KeyError, OSError):
+        return None
+    m = re.search(r"^Draft sha256: `([0-9a-f]{64})`$", text, re.MULTILINE)
+    if not m:
+        return None
+    name, digest = Path(refs[0]).name[len(PREFIX):], m.group(1)
+    try:
+        dr = load(ws, name)
+    except (ChangeError, ValueError):
+        dr = None
+    if dr is not None and dr["sha256"] == digest:
+        return name, digest, str(dr["pool"]), str(dr["rule"])
+    asked = re.search(r"asks to change the rule `([^`]+)` for pool `([^`]+)`", text)
+    if not asked:
+        return None
+    return name, digest, asked.group(2), asked.group(1)
+
+
+def replaced_why(ws: Path, name: str, digest: str) -> Optional[str]:
+    """Why the draft `name` at `digest` may be replaced by a newer one, or
+    None when it is still current (approve would take it as it is now, so
+    it may be an alternative and its card stays)."""
+    try:
+        dr = load(ws, name)
+    except (ChangeError, ValueError):
+        dr = None
+    if dr is None or dr["sha256"] != digest:
+        return "the draft it names is gone, or its folder cannot be read"
+    return _out_of_date(ws, dr)
+
+
 def _supersede_older(ws: Path, dr: Mapping[str, Any], *, cluster_id: str,
                      by: str) -> list[str]:
     """A draft made or approved for one pool and rule (dr) replaces every
@@ -411,45 +455,24 @@ def _supersede_older(ws: Path, dr: Mapping[str, Any], *, cluster_id: str,
     ws = Path(ws)
     out = []
     for it in inbox.items(ws):
-        if it.get("kind") != ITEM_KIND or it.get("pool_id") != dr["pool"]:
+        if it.get("pool_id") != dr["pool"] or inbox.status(ws, it) == "handled":
             continue
-        if inbox.status(ws, it) == "handled":
+        asks = card_draft(ws, it)
+        if asks is None:
             continue
-        refs = list(it.get("refs") or [])
-        if len(refs) != 1 or not Path(refs[0]).name.startswith(PREFIX):
+        name, digest, pool, rule = asks
+        if pool != dr["pool"] or rule != dr["rule"]:
             continue
-        text = Path(it["path"]).read_text(encoding="utf-8")
-        m = re.search(r"^Draft sha256: `([0-9a-f]{64})`$", text, re.MULTILINE)
-        asked = re.search(r"asks to change the rule `([^`]+)` for pool `([^`]+)`", text)
-        if not m or not asked or asked.group(2) != dr["pool"] \
-                or asked.group(1) != dr["rule"]:
-            continue
-        name, digest = Path(refs[0]).name[len(PREFIX):], m.group(1)
         if name == dr["name"] and digest == dr["sha256"]:
             continue                                  # this draft's own card
-        why: Optional[str] = None
-        if name != dr["name"]:
-            # Another folder: current (an alternative, not replaced) only
-            # when it still reads as this very draft and approve would take
-            # it as it is now.
-            try:
-                old = load(ws, name)
-            except (ChangeError, ValueError):
-                old = None
-            if old is not None and old["sha256"] == digest:
-                why = _out_of_date(ws, old)
-                if why is None:
-                    continue                 # still current: an alternative
+        why = replaced_why(ws, name, digest)
         if why is None:
-            # A card under this draft's own name at another sha256, a folder
-            # re-drafted under another name, or one that cannot be read: the
-            # draft the card names is gone.
-            why = "the draft it names is gone, or its folder cannot be read"
+            continue                     # still current: an alternative
         ledger.append(ledger.workspace_events(ws), [ledger.make(
             SUPERSEDED, who=by, source="agent", cluster_id=cluster_id, pool_id=dr["pool"],
             key=["superseded", name, digest, dr["name"]],
             detail={"name": name, "sha256": digest, "pool": dr["pool"], "rule": dr["rule"],
-                    "draft": refs[0], "item": str(it["item_id"]), "why": why,
+                    "draft": str(it["refs"][0]), "item": str(it["item_id"]), "why": why,
                     "superseded_by": dr["name"],
                     "superseded_by_sha256": dr["sha256"]})])
         inbox.mark_handled(ws, str(it["item_id"]), by=CLOSED_BY,
