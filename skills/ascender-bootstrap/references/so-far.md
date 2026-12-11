@@ -18,7 +18,9 @@ If they choose today's data:
 2. With the owner's yes:
    `ascender record so-far --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
    It is kept apart from the days of record (`so-far/ws/`), and says how
-   many hours of data each pool has.
+   many hours of data each pool has. If it stops part way (Prometheus
+   cannot be reached, say), the last capture is kept, and the `STOPPED`
+   line says so.
    If the preview or the capture says a capture would stop, show the owner
    what it says and the commands it gives, and run them only on their yes:
    `rm -r` deletes whatever in that folder was not moved first, including a

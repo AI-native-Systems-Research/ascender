@@ -25,6 +25,9 @@ recorded into its own scratch workspace, never into the days of record:
                                    the hours of data, who said go)
     so-far/ws/tool-state/          the detectors' own state for it (a fresh
                                    chain; the real state is never read or written)
+    so-far/ws/.last/               the last capture, while a new one is recorded
+                                   (.last.part/ while it is moved there,
+                                   .last.back/ while it is moved back)
 
 The drafts fitted from it are written straight to the workspace's own
 rules/drafts/ and baselines/<pool>/drafts/, never through the links (issue
@@ -41,9 +44,14 @@ the stop gives the mv that keeps each draft, names each file that is not a
 draft (it would be live in the workspace, and rm -r deletes it), and then
 the rm -r, once a second look gives no mv.
 
-Only the newest capture is kept: a new one clears the scratch snapshots and
-state first. The daily run, the verdicts of record, replay and every check
-read `snapshots/` only, so they never see it.
+Only the newest capture is kept. A new one first moves the last one into
+so-far/ws/.last/, and removes it only once its own so-far.json is written;
+a capture that stops part way (a read or a write that fails, or Ctrl-C)
+removes what it wrote and puts the last one back (issue #21). A capture
+that is killed leaves the last one aside, and the next capture puts it
+back (or removes it, when the killed one was whole) before anything else.
+The daily run, the verdicts of record, replay and every check read
+`snapshots/` only, so they never see it.
 
 Fitting, the cost draft and baselines read it with `--so-far`
 (`ascender rules onboard|cost-draft|baselines --so-far`). Run it once before
@@ -88,8 +96,16 @@ FOLDERS = ("rules", "baselines", "cost-models")
 #: What the scratch workspace links to in the workspace (a file only when there).
 LINKS = ("cluster.yaml", "recording.yaml", "objective.yaml", "shape.yaml", "tiers.yaml",
          "stalls.yaml") + FOLDERS
-#: The scratch workspace's own folders, cleared before each capture.
+#: The scratch workspace's own folders, the capture itself.
 OWN = ("snapshots", "tool-state", "runs")
+#: Where the last capture waits while a new one is recorded (in so-far/ws).
+LAST = ".last"
+#: Where it is moved first; renamed to LAST once all of it is there.
+LAST_PART = ".last.part"
+#: Where it is moved back from, once what a stopped capture wrote is removed.
+LAST_BACK = ".last.back"
+#: What a capture that stopped or was killed part way can leave in so-far/ws.
+LEFT = (LAST_PART, LAST, LAST_BACK)
 DETECTORS = Path(__file__).resolve().parents[2] / "detectors"
 
 
@@ -276,10 +292,11 @@ def _blockers(ws: Path) -> list[str]:
         if os.path.lexists(q) and not q.is_dir():
             return [f"{q} is not a folder; move it away (a capture makes the folder)"]
     problems: list[str] = []
-    # What is missing in the workspace (made there before anything is cleared).
+    # What is missing in the workspace (made there before anything is moved).
     missing: list[str] = [] if (ws / ROOT).is_dir() else [str(ROOT)]
-    # A capture makes so-far/ws when missing, then clears and relinks in it: a
-    # folder that does not let it would stop it part way, after a clear.
+    # A capture makes so-far/ws when missing, then moves the last capture
+    # aside and relinks in it: a folder that does not let it would stop it
+    # part way.
     if (ws / ROOT).is_dir() and not os.access(ws / ROOT, os.X_OK if sw.is_dir() else _W_X):
         problems.append(f"{ws / ROOT} cannot be written to; check its permissions")
     if sw.is_dir() and not os.access(sw, _W_X):
@@ -292,8 +309,17 @@ def _blockers(ws: Path) -> list[str]:
         elif p.exists() and not p.is_dir():
             problems.append(f"{p} is not a folder; move it away first")
         elif p.is_dir():
-            problems += [f"{q} cannot be emptied, and a capture clears it first; check its "
-                         "permissions" for q in _uncleared(p)]
+            problems += [f"{q} cannot be emptied, and a capture removes it once a new one "
+                         "is whole; check its permissions" for q in _uncleared(p)]
+    for last in (sw / name for name in LEFT):
+        if last.is_symlink():
+            problems.append(f"{last} is a link; a capture never clears a linked folder, so "
+                            "remove the link")
+        elif os.path.lexists(last) and not last.is_dir():
+            problems.append(f"{last} is not a folder; move it away first")
+        elif last.is_dir():
+            problems += [f"{q} cannot be emptied, and a capture may remove it; check its "
+                         "permissions" for q in _uncleared(last)]
     for name in LINKS:
         dst = sw / name
         if name not in FOLDERS and os.path.lexists(dst) and not (dst.is_symlink()
@@ -342,12 +368,15 @@ def _link(sw: Path, ws: Path) -> None:
 
 
 def prepare(ws: Path) -> Path:
-    """The scratch workspace, emptied of any older capture, linked to the
-    workspace's config. Everything in the way (`blockers`) is checked first,
-    and the workspace's folders are made before anything is cleared, so a
-    stop keeps any last capture. In scratch it removes its own folders (by
-    their own paths), its old links, and a plain file where a link to a
-    config file belongs. In the workspace it only makes a missing rules/,
+    """The scratch workspace, its last capture moved into `.last/`, linked to
+    the workspace's config. Everything in the way (`blockers`) is checked
+    first, and the workspace's folders are made before anything is moved, so
+    a stop keeps any last capture. `capture` removes `.last/` once the new
+    capture is whole, or puts it back when it stops; a `.last/`,
+    `.last.part/` or `.last.back/` left by a capture that was killed is dealt
+    with first (`_recover`). In scratch it
+    also removes its old links, and a plain file where a link to a config
+    file belongs. In the workspace it only makes a missing rules/,
     baselines/ or cost-models/ (issue #4)."""
     ws = Path(ws).resolve()
     sw = scratch(ws)
@@ -361,23 +390,145 @@ def prepare(ws: Path) -> Path:
             (ws / name).mkdir(exist_ok=True)
     except OSError as exc:
         raise SoFarError(f"could not make {exc.filename} ({exc.strerror}); nothing was "
-                         "cleared, and any last capture is kept") from exc
+                         "moved, and any last capture is kept") from exc
     try:
-        for name in OWN:
-            p = sw / name
-            if p.is_dir():
-                shutil.rmtree(p)
+        _recover(sw)
     except OSError as exc:
-        raise SoFarError(f"clearing the last capture stopped part way ({exc.strerror}: "
-                         f"{exc.filename}); fix that, then capture again") from exc
+        raise SoFarError(f"an earlier capture that stopped part way left {_left(sw)}, and "
+                         f"dealing with it stopped ({exc.strerror}: {exc.filename}); nothing "
+                         "else was changed; fix that, then capture again") from exc
+    try:
+        _set_aside(sw)
+    except OSError as exc:
+        undo = ""
+        try:
+            _undo_part(sw)
+        except OSError as again:
+            undo = f", and moving it back stopped too ({again.strerror}: {again.filename})"
+        raise SoFarError(f"setting the last capture aside stopped ({exc.strerror}: "
+                         f"{exc.filename}){undo}; {_where_last(sw)}; fix that, then capture "
+                         "again") from exc
     try:
         _link(sw, ws)
         (sw / "snapshots").mkdir()
     except OSError as exc:
-        raise SoFarError(f"the last capture was cleared, but linking the scratch workspace "
-                         f"stopped ({exc.strerror}: {exc.filename}); fix that, then capture "
-                         "again") from exc
+        _put_back(sw, exc)
+        raise SoFarError(f"linking the scratch workspace stopped ({exc.strerror}: "
+                         f"{exc.filename}), and any last capture is kept; fix that, then "
+                         "capture again") from exc
     return sw
+
+
+def _complete(sw: Path) -> bool:
+    """Whether the scratch workspace holds a whole capture (its so-far.json)."""
+    root = sw / "snapshots"
+    return root.is_dir() and any(root.glob(f"20*-*-*/{INFO}"))
+
+
+def _left(sw: Path) -> str:
+    """The folders a stopped capture left in scratch, by path."""
+    found = [str(sw / name) for name in LEFT if (sw / name).is_dir()]
+    return ", ".join(found) or "nothing"
+
+
+def _waiting(sw: Path) -> list[Path]:
+    """Where the last capture waits to be put back: a `.last/` next to a
+    whole capture is not one (that capture is the newest, `.last/` is old)."""
+    return [sw / name for name in LEFT
+            if (sw / name).is_dir() and not (name == LAST and _complete(sw))]
+
+
+def _where_last(sw: Path) -> str:
+    waiting = _waiting(sw)
+    if waiting:
+        return (f"the last capture is in {', '.join(map(str, waiting))}, and the next "
+                "capture puts it back first")
+    return "any last capture is kept"
+
+
+def _why(exc: BaseException) -> str:
+    """An exception in a few words (Ctrl-C has no message of its own)."""
+    return str(exc) or type(exc).__name__
+
+
+def _set_aside(sw: Path) -> None:
+    """Move the last capture (the scratch workspace's own folders) into
+    `.last/`, where it stays until a new capture is whole. They are moved
+    into `.last.part/` first, so a `.last/` always holds all of it."""
+    part = sw / LAST_PART
+    part.mkdir()
+    for name in OWN:
+        if (sw / name).is_dir():
+            os.replace(sw / name, part / name)
+    os.replace(part, sw / LAST)
+
+
+def _undo_part(sw: Path) -> None:
+    """Move back what a set-aside that stopped part way had moved. Nothing
+    new has been written yet, so nothing is removed."""
+    _move_back(sw, sw / LAST_PART)
+
+
+def _move_back(sw: Path, src: Path) -> None:
+    """Move each of the scratch workspace's own folders back from `src`
+    (one that is not there already), then remove the empty `src`."""
+    if not src.is_dir():
+        return
+    for name in OWN:
+        if (src / name).is_dir() and not os.path.lexists(sw / name):
+            os.replace(src / name, sw / name)
+    src.rmdir()
+
+
+def _put_back_now(sw: Path) -> None:
+    """Remove what a stopped capture wrote, then move the last capture back.
+    `.last/` is renamed `.last.back/` once nothing new is left, so a
+    `.last.back/` only ever holds the last capture: a stop part way leaves
+    it for the next capture to finish moving back, with nothing removed."""
+    if (sw / LAST).is_dir():
+        for name in OWN:
+            if (sw / name).is_dir():
+                shutil.rmtree(sw / name)
+        os.replace(sw / LAST, sw / LAST_BACK)
+    _move_back(sw, sw / LAST_BACK)
+
+
+def _put_back(sw: Path, cause: BaseException) -> None:
+    """`_put_back_now`, after a capture stopped on `cause`. SoFarError (from
+    `cause`) when that stops too, saying where the last capture is."""
+    try:
+        _put_back_now(sw)
+    except OSError as exc:
+        raise SoFarError(f"the capture stopped ({_why(cause)}), and putting the last "
+                         f"capture back stopped too ({exc.strerror}: {exc.filename}); "
+                         f"{_where_last(sw)}") from cause
+
+
+def _drop_last(sw: Path, out: Callable[[str], None]) -> None:
+    """Remove the last capture once the new one is whole. A stop here does
+    not undo the new capture; the next capture tries again."""
+    try:
+        if (sw / LAST).is_dir():
+            shutil.rmtree(sw / LAST)
+    except OSError as exc:
+        out(f"  the last capture could not be removed from {sw / LAST} ({exc.strerror}); "
+            "the next capture removes it")
+
+
+def _recover(sw: Path) -> None:
+    """What a capture killed part way left, dealt with before a new one: a
+    `.last.part/` (set aside part way) and a `.last.back/` (put back part
+    way) are moved back, and nothing in them is removed. A `.last/` is
+    removed when the scratch workspace holds a whole capture (the new one
+    was whole), else put back."""
+    _undo_part(sw)
+    _move_back(sw, sw / LAST_BACK)
+    if not (sw / LAST).is_dir():
+        return
+    if _complete(sw):
+        shutil.rmtree(sw / LAST)
+    else:
+        _put_back_now(sw)
 
 
 def data_hours(snapshot: Path, moment: str, namespaces: Iterable[str]) -> Optional[float]:
@@ -440,37 +591,52 @@ def capture(ws: Path, *, digest: str, who: str, quote: str, client: Any = None,
     sw = prepare(ws)
     day, moment = p["day"], p["moment"]
     d = date.fromisoformat(day)
-    own = client is None
-    client = _Counting(client or record.client_from_workspace(sw))
-    try:
-        with lists.moment_override(day, moment):
-            record.ask_traffic_first(day, sw, client=client, pause_s=pause_s, out=out)
-            qs = build(d, sw) if build is not None else None
-            lists.write_snapshot(d, sw, DETECTORS, questions=qs)
-            m = record.record_day(day, sw, client=client, pause_s=pause_s, out=out)
-            rawdata.export_day(sw, d, client=client, pause_s=pause_s, out=out)
-    finally:
-        if own:
-            client.close()
     snap = sw / "snapshots" / day
-    cluster = scope.load_cluster(ws / "cluster.yaml")
-    hours = {pid: data_hours(snap, moment, [cluster.pool(pid).namespace])
-             for pid in cluster.pool_ids()}
-    verdict: Optional[str] = None
-    if run_verdict:
-        verdict = _verdict(sw, day, out, run_detect)
-    info = {"schema": SCHEMA, "day": day, "moment": moment, "from": p["from"],
-            "hours": hours, "pools": p["pools"], "who": who, "code": p["code"],
-            "requests": client.asked,
-            "not_collected": len(m.not_collected), "verdict": verdict}
-    files.atomic_write_text(snap / INFO, json.dumps(info, indent=1, sort_keys=True) + "\n")
-    ledger.append(ledger.workspace_events(ws), [ledger.make(
-        CAPTURED, who=who, source="chat", cluster_id=cluster.cluster_id, pool_id="_cluster",
-        detail={"day": day, "moment": moment, "from": p["from"], "hours": hours,
-                "short_code": p["code"], "sha256": p["sha256"], "quote": str(quote),
+    # The last capture waits in .last/ until this one's so-far.json is
+    # written; any stop before that puts it back (issue #21).
+    try:
+        own = client is None
+        client = _Counting(client or record.client_from_workspace(sw))
+        try:
+            with lists.moment_override(day, moment):
+                record.ask_traffic_first(day, sw, client=client, pause_s=pause_s, out=out)
+                qs = build(d, sw) if build is not None else None
+                lists.write_snapshot(d, sw, DETECTORS, questions=qs)
+                m = record.record_day(day, sw, client=client, pause_s=pause_s, out=out)
+                rawdata.export_day(sw, d, client=client, pause_s=pause_s, out=out)
+        finally:
+            if own:
+                client.close()
+        cluster = scope.load_cluster(ws / "cluster.yaml")
+        hours = {pid: data_hours(snap, moment, [cluster.pool(pid).namespace])
+                 for pid in cluster.pool_ids()}
+        verdict: Optional[str] = None
+        if run_verdict:
+            verdict = _verdict(sw, day, out, run_detect)
+        info = {"schema": SCHEMA, "day": day, "moment": moment, "from": p["from"],
+                "hours": hours, "pools": p["pools"], "who": who, "code": p["code"],
                 "requests": client.asked,
-                "host": p["host"], "snapshot": snap.relative_to(ws).as_posix()})])
-    return dict(info, snapshot=str(snap))
+                "not_collected": len(m.not_collected), "verdict": verdict}
+        files.atomic_write_text(snap / INFO, json.dumps(info, indent=1, sort_keys=True) + "\n")
+    except BaseException as exc:
+        _put_back(sw, exc)
+        raise
+    # The new capture is whole from here: a stop no longer puts the last one
+    # back. The event goes first, so the owner's yes is kept even if removing
+    # a big last capture is cut short.
+    got = dict(info, snapshot=str(snap))
+    try:
+        ledger.append(ledger.workspace_events(ws), [ledger.make(
+            CAPTURED, who=who, source="chat", cluster_id=cluster.cluster_id,
+            pool_id="_cluster",
+            detail={"day": day, "moment": moment, "from": p["from"], "hours": hours,
+                    "short_code": p["code"], "sha256": p["sha256"], "quote": str(quote),
+                    "requests": client.asked,
+                    "host": p["host"], "snapshot": snap.relative_to(ws).as_posix()})])
+    except (OSError, ValueError) as exc:
+        got["not_logged"] = _why(exc)
+    _drop_last(sw, out)
+    return got
 
 
 def _verdict(sw: Path, day: str, out: Callable[[str], None],
@@ -545,8 +711,13 @@ def _cmd(args: argparse.Namespace) -> int:
     except (SoFarError, unattended.Refused, scope.ScopeError, OSError, SafetyError,
             rawdata.StopExport) as exc:
         print(f"STOPPED: {exc}")
+        if args.digest is not None:
+            print(f"  {_kept(ws)}")
         return 2
     print(f"recorded today so far ({got['moment']}) into {got['snapshot']}")
+    if got.get("not_logged"):
+        print(f"  but the {CAPTURED} event (who said go, and their words) could not be "
+              f"written to the workspace's events: {got['not_logged']}")
     for pid, h in got["hours"].items():
         print(f"  pool {pid}: " + (f"{h:g} hours of data" if h is not None else
                                    "no raw data for its namespace"))
@@ -554,6 +725,21 @@ def _cmd(args: argparse.Namespace) -> int:
     print("next: `ascender rules onboard --pool P --so-far` to fit a pool from it, or "
           "`ascender rules baselines --pool P --so-far` once the rules ran on it")
     return 0
+
+
+def _kept(ws: Path) -> str:
+    """What a stopped capture left: the last capture, or where it waits."""
+    try:
+        waiting = _waiting(scratch(ws))
+        if waiting:
+            return (f"the last capture is in {', '.join(map(str, waiting))}; the next "
+                    "capture puts it back first")
+        got = latest(ws)
+    except (OSError, ValueError) as exc:
+        return f"the last capture could not be read ({_why(exc)})"
+    if got is not None:
+        return f"the last capture ({got['moment']}) is kept"
+    return "there was no earlier capture"
 
 
 def register(sub: "argparse._SubParsersAction") -> None:

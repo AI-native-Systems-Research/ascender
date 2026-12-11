@@ -15,6 +15,7 @@ import pytest
 from ascender import ledger, unattended
 from ascender.recorder import lists, rawdata, record, so_far
 from ascender.recorder.model import Reply
+from ascender.recorder.prom import SafetyError
 
 NOW = datetime(2026, 12, 9, 10, 5, 30, tzinfo=timezone.utc)
 MOMENT = "2026-12-09T10:05:00Z"
@@ -67,8 +68,8 @@ class _Prom:
 def _go(ws, **kw):
     code = so_far.plan(ws, now=NOW)["code"]
     return so_far.capture(ws, digest=code, who=WHO, quote=f"yes {code}", client=kw.pop(
-        "client", _Prom()), now=NOW, build=lambda d, sw: [], pause_s=0, out=lambda s: None,
-        **kw)
+        "client", _Prom()), now=NOW, build=lambda d, sw: [], pause_s=0,
+        out=kw.pop("out", lambda s: None), **kw)
 
 
 def test_the_plan_reads_nothing_and_gives_a_short_code(ws):
@@ -110,6 +111,7 @@ def test_a_new_capture_replaces_the_old_one(ws):
     old.write_text("x")
     _go(ws)
     assert not old.exists()
+    assert not (so_far.scratch(ws) / so_far.LAST).exists()  # the last one is gone
     assert (ws / "rules").is_dir()                          # the linked folder is untouched
 
 
@@ -508,9 +510,337 @@ def test_a_special_file_where_a_link_belongs_is_named_rightly(ws):
     assert "so-far/ws/rules is not a link; move it away first" in _stop(ws)
 
 
-def test_a_failure_after_the_clear_says_the_capture_was_cleared(ws, monkeypatch):
+def test_a_failure_while_linking_puts_the_last_capture_back(ws, monkeypatch):
+    old = _old_capture(ws)
+
     def fail(sw, ws):
         raise OSError(28, "No space left on device", str(sw / "cluster.yaml"))
     monkeypatch.setattr(so_far, "_link", fail)
-    assert "the last capture was cleared, but linking the scratch workspace stopped" in \
-        _stop(ws)
+    said = _stop(ws)
+    assert "linking the scratch workspace stopped" in said
+    assert "any last capture is kept" in said
+    assert old.is_file() and not (so_far.scratch(ws) / so_far.LAST).exists()
+
+
+# --------------------------------------------------------------------------- #
+# A capture that stops part way keeps the last capture (issue #21)
+# --------------------------------------------------------------------------- #
+
+class _Failing(_Prom):
+    """Answers like _Prom until `at` (the first question, or the first range
+    question of the export), then raises `exc`."""
+
+    def __init__(self, exc, at="first"):
+        super().__init__()
+        self.exc, self.at = exc, at
+
+    def ask(self, q):
+        if self.at == "first" or q.kind == "range":
+            raise self.exc
+        return super().ask(q)
+
+
+def _what_is_left(ws):
+    sw = so_far.scratch(ws)
+    days = sorted(p.name for p in (sw / "snapshots").iterdir()) \
+        if (sw / "snapshots").is_dir() else []
+    return days, (sw / so_far.LAST).exists()
+
+
+STOPS = [OSError(111, "Connection refused"), SafetyError("refused before sending"),
+         rawdata.StopExport("too many series"), KeyboardInterrupt()]
+
+
+@pytest.mark.parametrize("at", ["first", "export"])
+@pytest.mark.parametrize("exc", STOPS, ids=lambda e: type(e).__name__)
+def test_a_capture_that_stops_while_reading_keeps_the_last_one(ws, exc, at):
+    _go(ws)
+    snap = so_far.scratch(ws) / "snapshots" / "2026-12-09"
+    marker = snap / "kept.txt"
+    marker.write_text("x")
+    info = (snap / so_far.INFO).read_text()
+    with pytest.raises(type(exc)):
+        _go(ws, client=_Failing(exc, at))
+    assert so_far.latest(ws)["moment"] == MOMENT
+    assert marker.is_file() and (snap / so_far.INFO).read_text() == info
+    assert _what_is_left(ws) == (["2026-12-09"], False)
+    assert (so_far.scratch(ws) / "rules").is_symlink()       # still a scratch workspace
+
+
+def test_a_capture_whose_last_write_fails_keeps_the_last_one(ws, monkeypatch):
+    old = _old_capture(ws)
+    real = so_far.files.atomic_write_text
+
+    def write(path, text, *a, **kw):
+        if Path(path).name == so_far.INFO:
+            raise OSError(28, "No space left on device", str(path))
+        return real(path, text, *a, **kw)
+    monkeypatch.setattr(so_far.files, "atomic_write_text", write)
+    with pytest.raises(OSError):
+        _go(ws)
+    assert old.is_file() and _what_is_left(ws) == (["2026-12-08"], False)
+    assert not [e for e in ledger.read(ledger.workspace_events(ws))
+                if e["kind"] == so_far.CAPTURED]
+
+
+def test_a_first_capture_that_stops_leaves_nothing_behind(ws):
+    with pytest.raises(OSError):
+        _go(ws, client=_Failing(OSError(111, "Connection refused"), "export"))
+    assert so_far.latest(ws) is None
+    assert _what_is_left(ws) == ([], False)
+
+
+def _killed_part_way(ws):
+    """What a capture killed part way leaves: the last capture in .last/,
+    and a new day with no so-far.json."""
+    old = _old_capture(ws)
+    sw = so_far.scratch(ws)
+    _put(sw, Path("tool-state") / "chain.json", "{}")
+    _put(sw, Path("runs") / "run.json", "{}")
+    (sw / so_far.LAST).mkdir()
+    for name in so_far.OWN:
+        (sw / name).rename(sw / so_far.LAST / name)
+    _put(sw, Path("snapshots") / "2026-12-09" / "series" / "part.json.gz", "x")
+    _put(sw, Path("tool-state") / "new.json", "{}")
+    return old
+
+
+def _all_of_the_old_capture(ws):
+    sw = so_far.scratch(ws)
+    return ((sw / "snapshots" / "2026-12-08" / so_far.INFO).is_file()
+            and (sw / "tool-state" / "chain.json").is_file()
+            and (sw / "runs" / "run.json").is_file())
+
+
+def test_a_last_capture_left_aside_by_a_killed_capture_is_put_back(ws):
+    _killed_part_way(ws)
+    with pytest.raises(OSError):
+        _go(ws, client=_Failing(OSError(111, "Connection refused")))
+    assert _all_of_the_old_capture(ws) and _what_is_left(ws) == (["2026-12-08"], False)
+    assert not (so_far.scratch(ws) / "tool-state" / "new.json").exists()
+
+
+def test_a_set_aside_that_stops_part_way_moves_back_and_removes_nothing(ws, monkeypatch):
+    """snapshots/ is moved, then moving tool-state/ fails: both stay as they
+    were (tool-state/ is the last capture's, not a new one to remove)."""
+    old = _old_capture(ws)
+    sw = so_far.scratch(ws)
+    state = _put(sw, Path("tool-state") / "chain.json", "{}")
+    real = os.replace
+
+    def replace(src, dst):
+        if Path(src).name == "tool-state":
+            raise OSError(5, "Input/output error", str(src))
+        return real(src, dst)
+    monkeypatch.setattr(so_far.os, "replace", replace)
+    said = _stop(ws)
+    assert "setting the last capture aside stopped" in said and "any last capture is kept" \
+        in said
+    assert old.is_file() and state.is_file()
+    assert not (sw / so_far.LAST).exists() and not (sw / so_far.LAST_PART).exists()
+
+
+def test_a_set_aside_killed_part_way_is_moved_back_first(ws):
+    old = _old_capture(ws)
+    sw = so_far.scratch(ws)
+    state = _put(sw, Path("tool-state") / "chain.json", "{}")
+    (sw / so_far.LAST_PART).mkdir()
+    (sw / "snapshots").rename(sw / so_far.LAST_PART / "snapshots")
+    with pytest.raises(OSError):
+        _go(ws, client=_Failing(OSError(111, "Connection refused")))
+    assert old.is_file() and state.is_file()
+    assert not (sw / so_far.LAST).exists() and not (sw / so_far.LAST_PART).exists()
+
+
+def test_a_last_capture_left_aside_is_removed_once_a_new_one_is_whole(ws):
+    _killed_part_way(ws)
+    _go(ws)
+    assert _what_is_left(ws) == (["2026-12-09"], False)
+    assert so_far.latest(ws)["moment"] == MOMENT
+
+
+@pytest.mark.parametrize("name", so_far.LEFT)
+def test_a_linked_last_folder_stops_before_anything_changes(ws, tmp_path, name):
+    old = _old_capture(ws)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (so_far.scratch(ws) / name).symlink_to(elsewhere)
+    said = _stop(ws)
+    assert "nothing was changed" in said and f"{name} is a link" in said
+    assert old.is_file() and elsewhere.is_dir()
+
+
+@pytest.mark.parametrize("name", so_far.LEFT)
+def test_a_file_where_a_last_folder_belongs_stops(ws, name):
+    old = _old_capture(ws)
+    (so_far.scratch(ws) / name).write_text("x")
+    said = _stop(ws)
+    assert "nothing was changed" in said and f"{name} is not a folder" in said
+    assert old.is_file()
+
+
+def test_the_stop_says_the_last_capture_is_kept(ws, monkeypatch, capsys):
+    import argparse
+    _go(ws)
+    capsys.readouterr()
+    monkeypatch.setattr(record, "client_from_workspace",
+                        lambda sw: _Failing(OSError(111, "Connection refused")))
+    code = so_far.plan(ws)["code"]
+    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    assert so_far._cmd(args) == 2
+    said = capsys.readouterr().out
+    assert "STOPPED: [Errno 111] Connection refused" in said
+    assert f"the last capture ({MOMENT}) is kept" in said
+    assert so_far.latest(ws)["moment"] == MOMENT
+
+
+def test_the_stop_says_when_there_was_no_earlier_capture(ws, monkeypatch, capsys):
+    import argparse
+    monkeypatch.setattr(record, "client_from_workspace",
+                        lambda sw: _Failing(OSError(111, "Connection refused")))
+    code = so_far.plan(ws)["code"]
+    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    assert so_far._cmd(args) == 2
+    assert "there was no earlier capture" in capsys.readouterr().out
+
+
+def _old_capture_with_state(ws):
+    old = _old_capture(ws)
+    sw = so_far.scratch(ws)
+    _put(sw, Path("tool-state") / "chain.json", "{}")
+    _put(sw, Path("runs") / "run.json", "{}")
+    return old
+
+
+def _fail_once(monkeypatch, module, name, when):
+    """Make module.name raise OSError(5) the first time `when(path)` holds."""
+    real = getattr(module, name)
+    done = []
+
+    def fake(src, *a, **kw):
+        if not done and when(Path(src)):
+            done.append(src)
+            raise OSError(5, "Input/output error", str(src))
+        return real(src, *a, **kw)
+    monkeypatch.setattr(module, name, fake)
+    return done
+
+
+@pytest.mark.parametrize("where", ["removing", "moving"])
+def test_a_put_back_that_stops_part_way_loses_nothing_on_the_next_capture(
+        ws, monkeypatch, where):
+    """The put-back stops (removing the new snapshots/, or moving the old
+    tool-state/ back after snapshots/ is back); the next capture must finish
+    it, not take the old so-far.json for a whole new capture and remove the
+    rest of the last one."""
+    _old_capture_with_state(ws)
+    sw = so_far.scratch(ws)
+    if where == "removing":
+        done = _fail_once(monkeypatch, so_far.shutil, "rmtree",
+                          lambda p: p == sw / "snapshots")
+    else:
+        done = _fail_once(monkeypatch, so_far.os, "replace",
+                          lambda p: p == sw / so_far.LAST_BACK / "tool-state")
+    with pytest.raises(so_far.SoFarError, match="putting the last capture back stopped too"):
+        _go(ws, client=_Failing(OSError(111, "Connection refused")))
+    assert done
+    with pytest.raises(OSError):
+        _go(ws, client=_Failing(OSError(111, "Connection refused")))
+    assert _all_of_the_old_capture(ws) and _what_is_left(ws) == (["2026-12-08"], False)
+    assert not (sw / so_far.LAST_BACK).exists()
+
+
+def test_a_put_back_that_stops_after_ctrl_c_names_it(ws, monkeypatch):
+    _old_capture_with_state(ws)
+    sw = so_far.scratch(ws)
+    _fail_once(monkeypatch, so_far.os, "replace",
+               lambda p: p == sw / so_far.LAST_BACK / "snapshots")
+    with pytest.raises(so_far.SoFarError) as got:
+        _go(ws, client=_Failing(KeyboardInterrupt()))
+    said = str(got.value)
+    assert "the capture stopped (KeyboardInterrupt)" in said
+    assert f"the last capture is in {sw / so_far.LAST_BACK}" in said
+
+
+def test_a_capture_killed_after_its_so_far_json_drops_the_last_one(ws):
+    _go(ws)
+    sw = so_far.scratch(ws)
+    _put(sw, Path(so_far.LAST) / "snapshots" / "2026-12-08" / so_far.INFO, "{}")
+    _go(ws)
+    assert _what_is_left(ws) == (["2026-12-09"], False)
+    assert so_far.latest(ws)["moment"] == MOMENT
+
+
+def test_a_last_capture_that_cannot_be_removed_keeps_the_new_one(ws, monkeypatch):
+    _old_capture_with_state(ws)
+    sw = so_far.scratch(ws)
+    _fail_once(monkeypatch, so_far.shutil, "rmtree", lambda p: p == sw / so_far.LAST)
+    said = []
+    got = _go(ws, out=said.append)
+    assert (Path(got["snapshot"]) / so_far.INFO).is_file() and "not_logged" not in got
+    assert any("the next capture removes it" in line for line in said)
+    assert len([e for e in ledger.read(ledger.workspace_events(ws))
+                if e["kind"] == so_far.CAPTURED]) == 1
+    _go(ws)
+    assert _what_is_left(ws) == (["2026-12-09"], False)
+
+
+def test_an_old_leftover_that_cannot_be_removed_stops_and_keeps_the_capture(ws, monkeypatch):
+    """A whole capture with a stale .last/ next to it: the stop says so, and
+    does not claim the last capture waits in .last/."""
+    _go(ws)
+    sw = so_far.scratch(ws)
+    _put(sw, Path(so_far.LAST) / "snapshots" / "2026-12-08" / so_far.INFO, "{}")
+    _fail_once(monkeypatch, so_far.shutil, "rmtree", lambda p: p == sw / so_far.LAST)
+    said = _stop(ws)
+    assert "an earlier capture that stopped part way left" in said
+    assert "dealing with it stopped" in said and "puts it back" not in said
+    assert so_far.latest(ws)["moment"] == MOMENT
+    assert so_far._kept(ws) == f"the last capture ({MOMENT}) is kept"
+
+
+def test_a_capture_whose_event_cannot_be_written_is_still_a_capture(ws, monkeypatch, capsys):
+    import argparse
+    _go(ws)
+
+    def append(path, events):
+        raise OSError(28, "No space left on device", str(path))
+    monkeypatch.setattr(ledger, "append", append)
+    got = _go(ws)
+    assert got["not_logged"].startswith("[Errno 28] No space left on device")
+    assert so_far.latest(ws)["moment"] == MOMENT
+    assert _what_is_left(ws) == (["2026-12-09"], False)       # the last one is gone
+    monkeypatch.setattr(so_far, "capture", lambda ws, **kw: got)
+    code = so_far.plan(ws)["code"]
+    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    assert so_far._cmd(args) == 0
+    said = capsys.readouterr().out
+    assert "STOPPED" not in said and "event (who said go" in said
+
+
+def _stop_via_cli(ws, monkeypatch, capsys, exc=None):
+    import argparse
+    monkeypatch.setattr(record, "client_from_workspace",
+                        lambda sw: _Failing(exc or OSError(111, "Connection refused")))
+    code = so_far.plan(ws)["code"]
+    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    assert so_far._cmd(args) == 2
+    return capsys.readouterr().out
+
+
+def test_the_stop_names_where_the_last_capture_waits(ws, monkeypatch, capsys):
+    _old_capture_with_state(ws)
+    sw = so_far.scratch(ws)
+    _fail_once(monkeypatch, so_far.os, "replace",
+               lambda p: p == sw / so_far.LAST_BACK / "snapshots")
+    said = _stop_via_cli(ws, monkeypatch, capsys)
+    assert "STOPPED: the capture stopped ([Errno 111] Connection refused)" in said
+    assert f"  the last capture is in {sw / so_far.LAST_BACK}; the next capture puts it " \
+        "back first" in said
+
+
+def test_the_stop_says_when_the_last_capture_cannot_be_read(ws, monkeypatch, capsys):
+    _old_capture(ws).write_text("{not json")
+    said = _stop_via_cli(ws, monkeypatch, capsys)
+    assert "STOPPED: [Errno 111] Connection refused" in said
+    assert "the last capture could not be read" in said
