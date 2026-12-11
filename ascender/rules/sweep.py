@@ -77,7 +77,16 @@ not the sweep's, and is not flagged: a `rule-fit-changed` or
 `rule-change-rejected` event of this run from a human source (chat, the
 inbox, the page), its change draft's files (rules/drafts/change-<name>/),
 its `rule-change-drafted` event, its new rule-change inbox item, the
-item marked handled, and an `inbox-answered` event for it. rules/fitted.yaml
+item marked handled, and an `inbox-answered` event for it. A change draft
+of this run (or the owner's approval in it) may also supersede an older
+draft of the same pool and rule that could no longer be approved: its
+`rule-change-superseded` event and the row that closes the older card
+(`ascender rules change`, no answer, the result naming the new draft) are
+not flagged either, but only when finish can check each: the newer draft
+was drafted (or approved) in this run, the card is a rule-change card
+asking about the older draft for that pool and rule, and the older draft
+can no longer be approved. Any other supersede event or closed row is
+flagged. rules/fitted.yaml
 may then change only along the chain of these writes and the standing
 rule's approvals, in the order the events were written: each one's sha256
 before is the one the last left. A change recorded late (`record`) writes
@@ -443,6 +452,7 @@ def finish(ws: Path, run: str, *, by: str) -> dict[str, Any]:
                    for i in inbox.items(ws) if i.get("kind") == change_mod.ITEM_KIND
                    and len(i.get("refs") or []) == 1 and i["refs"][0] in owner_refs}
     handled_rel = (inbox.inbox_dir(ws) / inbox.HANDLED).relative_to(ws).as_posix()
+    superseded, superseded_events = _superseded_items(ws, evs, owner)
     for rel in changed:
         if rel == ledger.workspace_events(ws).relative_to(ws).as_posix():
             continue
@@ -462,7 +472,8 @@ def finish(ws: Path, run: str, *, by: str) -> dict[str, Any]:
         if rel in owner_items and rel not in old:
             continue
         if rel == handled_rel and _handled_ok(ws, before, set(owner_items.values()),
-                                              _closed_under_rule(ws, ruled, old)):
+                                              _closed_under_rule(ws, ruled, old),
+                                              superseded):
             continue
         if _FACT.match(rel) and _is_draft_fact(ws, rel) and \
                 (rel not in old or old_was_draft(before, rel)):
@@ -479,7 +490,8 @@ def finish(ws: Path, run: str, *, by: str) -> dict[str, Any]:
         if e["kind"] == "inbox-answered" and e.get("source") in ledger.HUMAN_SOURCES and \
                 det.get("item_id") in set(owner_items.values()):
             continue
-        if e["kind"] not in ALLOWED_EVENTS and e["event_id"] not in ruled_events:
+        if e["kind"] not in ALLOWED_EVENTS and e["event_id"] not in ruled_events and \
+                e["event_id"] not in superseded_events:
             not_allowed.append(f"event {e['event_id']}: {e['kind']} by {e.get('who')} "
                                f"({e.get('source')})")
     problems = []
@@ -643,12 +655,15 @@ def _closed_under_rule(ws: Path, ruled: list[Mapping[str, Any]],
 
 
 def _handled_ok(ws: Path, before: Mapping[str, Any], allowed: set[str],
-                closed: Mapping[str, str]) -> bool:
+                closed: Mapping[str, str], superseded: Mapping[str, str]) -> bool:
     """inbox/handled.json changed only by new rows: for the owner's items in
-    `allowed`, or for an item in `closed` marked handled by `ascender rules
-    propose` with no answer and the result naming its approval event. No
+    `allowed`, for an item in `closed` marked handled by `ascender rules
+    propose` with no answer and the result naming its approval event, or for
+    an item in `superseded` marked handled by `ascender rules change` with
+    no answer and the result naming the draft that replaced it. No
     row there before changed or went. A run prepared before handled.json was
     saved in before.json cannot tell: no."""
+    from ascender.rules import change as change_mod
     from ascender.rules import drafts
     if "handled" not in before:
         return False
@@ -662,8 +677,51 @@ def _handled_ok(ws: Path, before: Mapping[str, Any], allowed: set[str],
         if k in closed and row.get("by") == drafts.CLOSED_BY and \
                 row.get("result") == closed[k] and row.get("answer_digest") is None:
             continue
+        if k in superseded and row.get("by") == change_mod.CLOSED_BY and \
+                row.get("result") == superseded[k] and row.get("answer_digest") is None:
+            continue
         return False
     return True
+
+
+def _superseded_items(ws: Path, evs: list[dict[str, Any]],
+                      owner: list[dict[str, Any]]) -> tuple[dict[str, str], set[str]]:
+    """The supersedes of this run that Ascender's own code would write
+    (ascender.rules.change._supersede_older): ({item ID: the result its
+    handled row must name}, {their event IDs}). A `rule-change-superseded`
+    event counts only when the newer draft it names was drafted in this run
+    (or approved by the owner in it), for the same pool and rule; the card
+    it closes is a rule-change card that asks about the replaced draft, for
+    that pool and rule; and that draft can no longer be approved. Any other
+    such event, and the row that closes its card, is not the sweep's."""
+    from ascender.rules import change as change_mod
+    newer = {(str(d.get("name")), str(d.get("sha256")), str(d.get("pool")),
+              str(d.get("rule")))
+             for d in ([e.get("detail") or {} for e in evs
+                        if e.get("kind") == change_mod.DRAFTED] +
+                       [e.get("detail") or {} for e in owner
+                        if e.get("kind") == change_mod.CHANGED])}
+    cards = {str(i.get("item_id")): i for i in inbox.items(ws)}
+    items: dict[str, str] = {}
+    ids: set[str] = set()
+    for e in evs:
+        if e.get("kind") != change_mod.SUPERSEDED:
+            continue
+        det = e.get("detail") or {}
+        name, digest = str(det.get("name")), str(det.get("sha256"))
+        pool, rule, item = str(det.get("pool")), str(det.get("rule")), str(det.get("item"))
+        by_name, by_sha = str(det.get("superseded_by")), str(det.get("superseded_by_sha256"))
+        if (by_name, by_sha, pool, rule) not in newer or (name, digest) == (by_name, by_sha):
+            continue
+        card = cards.get(item)
+        if card is None or card.get("pool_id") != pool or \
+                change_mod.card_draft(ws, card) != (name, digest, pool, rule):
+            continue
+        if change_mod.replaced_why(ws, name, digest) is None:
+            continue                         # still current: not the sweep's to close
+        items[item] = f"replaced by change-{by_name}"
+        ids.add(str(e["event_id"]))
+    return items, ids
 
 
 def _fit_chain(ruled: list[Mapping[str, Any]], was: Optional[str],

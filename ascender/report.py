@@ -175,6 +175,9 @@ OTHER_EVENTS = (
      "`ascender rules change approve` or `record` (chat or the inbox)"),
     ("rule-change-rejected", "the owner said no to a rule change; no file changed",
      "`ascender rules change reject` (chat or the inbox)"),
+    ("rule-change-superseded", "an older change draft for the same pool and rule that could "
+     "no longer be approved, marked replaced by a newer draft; its inbox card is closed",
+     "`ascender rules change draft` or `approve`"),
     ("cluster-change-drafted", "a change to cluster.yaml drafted beside the file (a proposed "
      "file, its diff and what it widens) and put in the inbox as a go card; no file changed",
      "`ascender cluster change draft`, or a declare, retire or fix pool-change answer"),
