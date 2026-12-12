@@ -672,11 +672,14 @@ def ask_setup(ws: Path, case_id: str, *, need: str, why: str, by: str,
     capture, with `token_env`: the env var the study's capture uses).
 
     When it says the ability is ready and the step saw nothing it can't
-    see, there is nothing to wait for, and this is refused. `seen` is what
-    the step itself saw (its error line: a key or login that was refused,
-    or a permission the account lacks). The preflight can't see that, so it
-    is recorded even when the preflight says ready, and the wait then needs
-    the owner's `fixed` (preflight.lets_go).
+    see, there is nothing to wait for, and this is refused. A metrics key
+    that is set but refused (it ran out, or has no access) shows in the
+    preflight as not ready, so it needs no `seen`. `seen` is what the step
+    itself saw that the preflight still can't check (its error line: say, a
+    log-read login that was refused, or a permission the preflight does not
+    test), and anything at all with `probe` False (`--no-probe`: the key is
+    not tried). It is recorded even when the preflight says ready, and the
+    wait then needs the owner's `fixed` (preflight.lets_go).
 
     Else the wait is recorded (`wait_setup`: the need, the env var's NAME,
     what the step saw, and the stage it was asked at; a `waits-for-setup`
@@ -709,11 +712,22 @@ def ask_setup(ws: Path, case_id: str, *, need: str, why: str, by: str,
         raise StageError(str(exc)) from None
     found = dict(res["doc"]["abilities"][need])
     if found["ready"] and not seen:
+        if need != "capture":
+            key = ""
+        elif probe:
+            key = ("A metrics key that ran out or has no access shows here as not ready, "
+                   "so it needs no --seen. ")
+        else:
+            key = ("This ran with --no-probe, so the metrics key was not tried. If the "
+                   "step's key was refused, ask again without --no-probe: the preflight "
+                   "then tries the key and shows a refused key as not ready, so it needs "
+                   "no --seen. If you can't probe, ask again with --seen. ")
         raise StageError(f"the preflight says {need} is ready now ({found['why']}), so there "
-                         "is no setup fix to wait for: go on with the step. If the step "
-                         "itself was refused (a key or login that ran out, or a permission "
-                         "the account lacks), the preflight can't see that: ask again with "
-                         "--seen and the step's error line. Nothing was recorded.")
+                         f"is no setup fix to wait for: go on with the step. {key}If the "
+                         "step itself was refused in a way the preflight can't check (a "
+                         "log-read login that was refused, or a permission the preflight "
+                         "does not test), ask again with --seen and the step's error line. "
+                         "Nothing was recorded.")
     if found["ready"]:
         found["why"] = (f"the step saw: {seen.rstrip('.')} (the preflight can't check this; "
                         f"it says: {found['why']})")

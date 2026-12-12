@@ -56,10 +56,13 @@ fix", until the newest preflight (`preflight.json`) says the ability is
 ready (for capture: with the env var the wait names). Then the hold is
 gone, and the step is offered again: the scheduled run's `ascender
 preflight` (move-on names it in "first" while a finding waits) ends the
-wait itself, and so does the owner's `fixed` answer. A wait whose step saw
-the problem itself (`--seen`: a key or login that was refused) needs the
-owner's `fixed` too, since the preflight can't see it. A wait holds only
-at the stage it was asked at.
+wait itself, and so does the owner's `fixed` answer. A metrics key that
+ran out or has no access shows in the preflight as not ready, so its wait
+needs no `--seen`. A wait whose step saw the problem itself (`--seen`: say,
+a log-read login that was refused, or a permission the preflight does not
+test) needs the owner's `fixed` too, since the preflight can't see it. So
+does a wait asked with `--seen` on a `--no-probe` run (that run did not try
+the key). A wait holds only at the stage it was asked at.
 
 Reads only, except `record_refusal` and `wait_for`. Imports nothing heavy
 at the top: ascender.moving_on asks `stuck` and `waiting` for every finding.

@@ -254,9 +254,42 @@ def test_ask_setup_is_refused_when_the_ability_is_ready(ws, monkeypatch, capsys)
     assert run(ws, "case", "ask-setup", "oak-1", "--need", "capture", "--token-env", KEY_ENV, "--why", WHY) == 1
     out = capsys.readouterr().out
     assert "preflight says capture is ready now" in out and "Nothing was recorded" in out
+    # The preflight tries the key, so a key that ran out needs no --seen; --seen
+    # is for what it can't check.
+    assert "A metrics key that ran out or has no access shows here as not ready" in out
+    assert "so it needs no --seen" in out and "log-read login that was refused" in out
+    assert "a key or login that ran out" not in out
     assert FAKE_KEY not in out
     assert setup_items(ws) == []
     assert store.LocalWorkQueue(ws.root).get("oak-1").get("wait_setup") is None
+
+
+def test_ask_setup_with_no_probe_says_the_key_was_not_tried(ws, monkeypatch, capsys):
+    """With --no-probe the key is not tried, so the refusal says to ask
+    again without --no-probe first, and --seen only when it can't probe."""
+    at_run(ws, "oak-1")
+    monkeypatch.setenv(KEY_ENV, FAKE_KEY)
+    assert run(ws, "case", "ask-setup", "oak-1", "--need", "capture", "--token-env", KEY_ENV,
+               "--why", WHY, "--no-probe") == 1
+    out = capsys.readouterr().out
+    assert "This ran with --no-probe, so the metrics key was not tried" in out
+    assert "ask again without --no-probe" in out
+    assert "If you can't probe, ask again with --seen" in out
+    assert "shows here as not ready" not in out and "Nothing was recorded" in out
+    assert FAKE_KEY not in out
+    assert setup_items(ws) == []
+
+
+def test_the_seen_help_says_a_refused_key_needs_no_seen(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["case", "ask-setup", "--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert ("A metrics key that ran out or has no access shows in the preflight as not "
+            "ready, so it needs no --seen") in out
+    assert "log-read login that was refused" in out and "--no-probe (the key is not tried)" in out
+    assert "a key or login that ran out" not in out
+    assert ("send nothing: don't check that Prometheus answers on its port, and don't try "
+            "the metrics key with a small read-only query") in out
 
 
 def test_ask_setup_refuses_a_bad_need_no_reason_or_a_done_finding(ws):
@@ -357,14 +390,15 @@ def test_an_answered_item_no_finding_waits_for_is_done_when_applied(ws):
     assert res["done"] == [f"{iid}: no finding waits for it now; nothing to do"]
 
 
-def test_a_refused_login_the_preflight_cant_see_waits_for_the_owners_fixed(ws, monkeypatch,
-                                                                         capsys):
-    """The key is set, so the preflight says ready, but the step was refused
-    (the key ran out). The step says what it saw; the wait ends on the
-    owner's `fixed`, not on the preflight alone."""
+def test_a_refused_permission_the_preflight_cant_see_waits_for_the_owners_fixed(
+        ws, monkeypatch, capsys):
+    """The key is set and the preflight's test query is taken, so it says
+    ready, but the step was refused (a permission one of its queries needs
+    that the test query does not). The step says what it saw; the wait ends
+    on the owner's `fixed`, not on the preflight alone."""
     at_run(ws, "oak-1")
     monkeypatch.setenv(KEY_ENV, FAKE_KEY)
-    seen = "capture_prom: HTTP 401 Unauthorized from the query endpoint"
+    seen = "capture_prom: HTTP 403 Forbidden for one range query"
     assert run(ws, "case", "ask-setup", "oak-1", "--need", "capture", "--token-env", KEY_ENV,
                "--why", WHY, "--seen", seen) == 0
     out = capsys.readouterr().out

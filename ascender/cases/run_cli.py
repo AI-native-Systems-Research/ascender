@@ -773,12 +773,15 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
                         f"key from (default {preflight.DEFAULT_TOKEN_ENV}); never its value")
     p.add_argument("--seen", default=None, metavar="TEXT",
                    help="the step's own error, when it was refused in a way the preflight "
-                        "can't check (a key or login that ran out, a permission the account "
-                        "lacks); the wait then ends on the owner's `fixed`. Never put a key "
-                        "in it")
+                        "can't check (a log-read login that was refused, a permission the "
+                        "preflight does not test), or with --no-probe (the key is not "
+                        "tried); the wait then ends on the owner's `fixed`. A metrics key "
+                        "that ran out or has no access shows in the preflight as not "
+                        "ready, so it needs no --seen. Never put a key in it")
     p.add_argument("--clear", action="store_true", help="end the wait before it is fixed")
     p.add_argument("--no-probe", action="store_true",
-                   help="don't check that Prometheus answers on its port")
+                   help="send nothing: don't check that Prometheus answers on its port, "
+                        "and don't try the metrics key with a small read-only query")
     p = cmd("checkout", _checkout, "a second checkout of one repo at another commit, for "
             "the same finding (fetched as Open fetches; safe unattended)")
     p.add_argument("--repo", required=True, help="the repo, as repos.yaml names it")
