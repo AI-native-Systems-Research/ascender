@@ -833,9 +833,11 @@ capture|log-read|code-fetch --why W`. For `capture`, `--token-env VAR`
 names the env var the study's capture reads the key from (default
 `PROM_TOKEN`). Only the name is kept, never the key. The command runs the
 preflight first. When it says the ability is ready, the command refuses
-and records nothing: the step just goes on. But the step itself may have
-been refused in a way the preflight can't see (a key that ran out, a
-permission the account lacks). Then `--seen TEXT` records the step's own
+and records nothing: the step just goes on. A key that ran out or has no
+access makes the preflight say not ready (its test query is refused), so
+that needs no `--seen`. But the step itself may have been refused in a
+way the preflight can't see (a login that ran out, a permission the test
+query did not need). Then `--seen TEXT` records the step's own
 error, and the wait ends only on your `fixed`. `--clear` ends a wait
 sooner (say, the study found another way).
 
@@ -860,7 +862,7 @@ three abilities, and says for each one whether it is ready, and why:
 
 | Ability | Ready when |
 | --- | --- |
-| `capture` | the capture tool is there; `cluster.yaml` names a Prometheus URL the tool takes; the session holds no setting the tool refuses (a write-capable credential, say); the metrics key's env var is set (not needed for a Prometheus on this machine); and the host answers on its port (a plain connect: nothing is sent) |
+| `capture` | the capture tool is there; `cluster.yaml` names a Prometheus URL the tool takes; the session holds no setting the tool refuses (a write-capable credential, say); the metrics key's env var is set (not needed for a Prometheus on this machine); the host answers on its port; and Prometheus answers one small read-only query sent with the key (a refused key, an HTTP error and a timeout each say so) |
 | `log-read` | the cluster tool (`kubectl`) is on PATH, `cluster.yaml` has a `kubernetes: {context, server}` block, and your kubeconfig's context points at that server |
 | `code-fetch` | `git` is on PATH, and `repos.yaml` names at least one repo |
 
@@ -870,11 +872,14 @@ not collected.
 
 - `--token-env VAR` names the metrics key's env var (default
   `PROM_TOKEN`). Each env var a waiting finding names is checked too.
-- `--no-probe` leaves out the connect to Prometheus. Whether it answers
-  is then not checked, so this run ends no finding's wait for capture.
-  `--json` gives the same as data.
-- **No secret is read.** The key's env var is checked for being set,
-  never read out. The kubeconfig's logins are never read.
+- `--no-probe` sends nothing: no connect to Prometheus and no query.
+  Whether it answers, and whether it takes the key, is then not checked,
+  so this run ends no finding's wait for capture. `--json` gives the
+  same as data.
+- **No secret is shown or saved.** The key is sent only in the one test
+  query, by the capture tool's own client, which reads it from the env
+  var when it sends the request. It is never printed, written, or kept
+  in an error. The kubeconfig's logins are never read.
 - It writes `preflight.json` in the workspace, with the env var's name
   only. Then each finding that waited for an ability that is ready now
   goes on (a `setup-fixed` event), and a setup item no finding waits for
@@ -883,8 +888,9 @@ not collected.
 It checks the session it runs in, so a key set only in your own shell
 does not help the scheduled run. Run it yourself after you fix something,
 or leave it to the next scheduled run. If the item says a step saw the
-problem itself (a key or login that ran out), answer it `fixed`: the
-preflight can't check that, so the finding waits for your answer.
+problem itself (a login that ran out, or a permission the test query did
+not need), answer it `fixed`: the preflight can't check that, so the
+finding waits for your answer.
 
 ### The floor (`ascender case floor ID`)
 
@@ -916,6 +922,12 @@ Each does the math on saved data and writes a file the study can cite,
 | `router` | Did work spread less evenly over the servers? |
 | `measurement` | Did what is counted change: the routers in use, the saved metric names, what was not saved, the goal's windows, gaps? |
 | `compare` | Any saved series: these servers against those, or these hours or days against those |
+
+In `load-and-mix`, requests whose router series have no value for the
+label are not a sender or tier. They stay in the total as one group,
+`no label`, and facts say how many there were. That group is never "the
+value whose share changed most". If a real value is spelled `no label`,
+the group gets brackets, like `(no label)`, and a fact names it.
 
 For example, `ascender case check ID --tool compare --metric M --servers
 POD,POD --hours 7-12`. The other options are `--label`, `--against`,
@@ -1062,7 +1074,15 @@ stays short (your note, or the top lead), and the list carries over.
 
 **Spotlights** (`ascender case escalate ID --to spotlights --lead N`).
 Allowed when the `traffic`, `hardware`, `software-settings` and
-`measurement` leads are ruled out or blocked; the lead is a code lead that
+`measurement` leads are ruled out or blocked, and each of those four kinds
+of cause is cleared: a lead of that kind is ruled out or blocked, or the
+leads list has a `kinds_ruled_out` entry for it, with why and a cited file
+that still holds the value. A kind with no lead at all is not cleared, and
+the refusal names each kind that is not. Once the cheap loop has no step
+left, such a kind is cleared by a new lead of that kind marked `blocked:
+needs-go`, with why, so a new round can run it. A lead you vetoed does not
+stop the exit, but it does not clear its kind either. (The `router` kind is not
+one of the four.) Also, the lead is a code lead that
 names a `module` in the checkout and what to look for (`look_for`); and
 doctor says Spotlights is ready. Then the round is set aside, the request
 is written in the study (`exits/round-N-spotlights.json`), and the
