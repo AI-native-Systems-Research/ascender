@@ -1155,6 +1155,92 @@ def test_load_and_mix_share_with_one_router_not_saved_that_day(ws):
     assert other in _unknown(doc, "load_and_mix")[f"shares on {FLAGGED[1]}"]
 
 
+def _router_rows(ws: Path, per_day: Mapping[str, Mapping[Optional[str], float]]) -> None:
+    """The router's request series per day: priority value (None: a series
+    with no priority label) -> requests a step."""
+    for day, per in per_day.items():
+        rows = [tf.counter(day, tf.epp_labels() if v is None else tf.epp_labels(priority=v),
+                           lambda t, n=n: n) for v, n in per.items()]
+        tf.write_series(ws, day, "llm_d_epp_request_total", rows)
+        seal(ws, day)
+
+
+#: Steps in a made-up day's counter (the first point is its start).
+_RISES = 86400 // 30 - 1
+
+
+def test_load_and_mix_share_with_series_that_have_no_label(ws):
+    """Some router series have no priority label. Their requests stay in
+    the total as "no label" (never a tier called "None"), facts say how many
+    there were, and the value whose share changed most is a real one even
+    when the unlabelled share moved more."""
+    before = {"0": 30.0, "1": 10.0, None: 40.0}
+    after = {"0": 35.0, "1": 25.0, None: 20.0}
+    _router_rows(ws, {d: (after if d in FLAGGED else before) for d in DAYS})
+    doc = survey.check(ws, CASE, "load-and-mix", opts=survey.Options(label="priority"))["doc"]
+    sh = doc["load_and_mix"]["data"]["share_by"]
+    assert all("None" not in day for day in sh["days"].values())
+    assert sh["before"] == {"0": 0.375, "1": 0.125, "no label": 0.5}
+    assert sh["after"] == {"0": 0.4375, "1": 0.3125, "no label": 0.25}
+    assert sh["change"]["no label"] == -0.25 and sh["most_changed"] == "1"
+    assert sh["no_label_key"] == "no label"
+    assert sh["no_label_requests"] == {d: int((after if d in FLAGGED else before)[None]
+                                              * _RISES) for d in DAYS}
+    total = int(2 * 40 * _RISES + 2 * 20 * _RISES)
+    assert sh["no_label_requests_total"] == total
+    assert fact(doc, "load_and_mix", "requests with no priority label on the days read"
+                )["value"] == total
+    assert fact(doc, "load_and_mix", f"requests with no priority label on {FLAGGED[0]}"
+                )["value"] == 20 * _RISES
+    assert fact(doc, "load_and_mix", "the priority value whose share changed most"
+                )["value"] == "1"
+    why = _unknown(doc, "load_and_mix")[f"the priority of {total} requests on the days read"]
+    assert "no priority label" in why and "'no label'" in why
+    assert doc["not_cited"] == []
+    assert_cites(doc, ["load_and_mix"], study(ws))
+
+
+def test_load_and_mix_share_keeps_real_none_and_no_label_values_apart(ws):
+    """Real priority values spelled "None" and "no label", and series with
+    no priority label: three groups. The unlabelled group's key is
+    "(no label)", and a fact says so."""
+    _router_rows(ws, {d: {"None": 10.0, "no label": 10.0, None: 20.0} for d in DAYS})
+    doc = survey.check(ws, CASE, "load-and-mix", opts=survey.Options(label="priority"))["doc"]
+    sh = doc["load_and_mix"]["data"]["share_by"]
+    assert sh["days"][FLAGGED[0]] == {"(no label)": 0.5, "None": 0.25, "no label": 0.25}
+    assert sh["no_label_key"] == "(no label)"
+    assert sh["no_label_requests_total"] == 4 * 20 * _RISES
+    assert fact(doc, "load_and_mix", "the key for requests with no priority label"
+                )["value"] == "(no label)"
+    assert sh["most_changed"] in ("None", "no label")
+    assert doc["not_cited"] == []
+    assert_cites(doc, ["load_and_mix"], study(ws))
+
+
+def test_load_and_mix_share_counts_a_null_label_value_as_no_label(ws):
+    """A hand-made file with a JSON null as the priority value: those
+    requests stay in the total, in the "no label" group, not dropped."""
+    for d in DAYS:
+        rows = [tf.counter(d, tf.epp_labels(priority="0"), lambda t: 30.0),
+                tf.counter(d, dict(tf.epp_labels(), priority=None), lambda t: 10.0)]
+        tf.write_series(ws, d, "llm_d_epp_request_total", rows)
+        seal(ws, d)
+    doc = survey.check(ws, CASE, "load-and-mix", opts=survey.Options(label="priority"))["doc"]
+    sh = doc["load_and_mix"]["data"]["share_by"]
+    assert sh["days"][FLAGGED[0]] == {"0": 0.75, "no label": 0.25}
+    assert sh["no_label_requests_total"] == 4 * 10 * _RISES
+    assert sh["most_changed"] == "0"
+    assert doc["not_cited"] == []
+    assert_cites(doc, ["load_and_mix"], study(ws))
+
+
+def test_load_and_mix_share_with_every_series_labelled_has_no_no_label_note(ws):
+    doc = survey.check(ws, CASE, "load-and-mix")["doc"]
+    sh = doc["load_and_mix"]["data"]["share_by"]
+    assert "no_label_requests" not in sh and "no label" not in sh["after"]
+    assert not [f for f in facts_of(doc, "load_and_mix") if "no priority label" in f["what"]]
+
+
 @pytest.mark.parametrize("entry", [
     {"epps_in_use": [], "epp_rules_stopped": True, "traffic_status": "unknown"}, None])
 def test_measurement_a_day_with_no_router_named_is_not_a_router_change(ws, entry):

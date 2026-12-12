@@ -1549,7 +1549,14 @@ def tool_load_and_mix(ctx: Context, opts: Options) -> Section:
 
 def _share(ctx: Context, sec: Section, opts: Options, labels: Any) -> None:
     """One label's share of the router's requests (labels.share_by), before
-    and on the flag days."""
+    and on the flag days.
+
+    A router series with no value for the label is not a sender or tier
+    called "None" (share_by names it so): its requests stay in the total, as
+    one group "no label", and a fact says how many there were. A real value
+    spelled "None" stays its own value. If a real value is spelled "no
+    label", the group's key gets brackets until it is not a real value, and
+    a fact names the key used."""
     from ascender import goals
     d = sec.data
     look = _first_look(ctx, EPP_REQUESTS, "the router's requests", side="router")
@@ -1568,7 +1575,33 @@ def _share(ctx: Context, sec: Section, opts: Options, labels: Any) -> None:
         sec.unknown("one sender's or tier's share", f"{look.metric} has no sender or tier "
                     "label (say one with --label)")
         return
-    shares: dict[str, dict[str, Any]] = {}
+
+    def split_none(day: str, epp: str, elabel: str) -> tuple[float, float, int]:
+        """(increase of series with no value for `label`, increase and count
+        of series whose value is the text "None"): share_by puts both under
+        "None". No value: the label is missing, or a JSON null in a broken or
+        hand-made file. Same sum as share_by (a reset counts its new value).
+        A later fix: share_by says itself which series had no value."""
+        pts: dict[tuple, list[tuple[float, float]]] = {}
+        for _m, f in labels.series_files(ctx.snap(day), look.folder):
+            for r in labels._results(f):
+                m = r.get("metric", {})
+                if m.get(elabel) != epp or str(m.get(label)) != "None":
+                    continue
+                pts.setdefault(tuple(sorted(m.items())), []).extend(
+                    (float(t), float(v)) for t, v in r.get("values", []))
+        none_inc, real_inc, real_n = 0.0, 0.0, 0
+        for key, p in pts.items():
+            p.sort()
+            inc = sum((b - a) if b >= a else b for (_, a), (_, b) in zip(p, p[1:]))
+            if dict(key).get(label) is not None:
+                real_inc, real_n = real_inc + inc, real_n + 1
+            else:
+                none_inc += inc
+        return none_inc, real_inc, real_n
+
+    real: dict[str, dict[str, float]] = {}
+    unlabelled: dict[str, float] = {}
     for day in ctx.before + ctx.days:
         view = ctx.view(day)
         epps = list((view.epp_match or {}).get("values") or view.epps or []) if view else []
@@ -1581,11 +1614,18 @@ def _share(ctx: Context, sec: Section, opts: Options, labels: Any) -> None:
             sec.unknown(f"shares on {day}", f"{look.metric} not saved that day")
             continue
         by: dict[str, float] = {}
+        none = 0.0
         unread = []
         for e in epps:
             got = labels.share_by(ctx.snap(day), look.folder, label, epp=e, epp_label=elabel)
             if not got:
                 unread.append(e)
+            if "None" in got:
+                no_inc, real_inc, real_n = split_none(day, e, elabel)
+                none += round(no_inc)
+                got = {k: v for k, v in got.items() if k != "None"}
+                if real_n:
+                    got["None"] = {"increase": round(real_inc)}
             for v, row in got.items():
                 by[v] = by.get(v, 0.0) + float(row["increase"])
         if unread:
@@ -1593,10 +1633,19 @@ def _share(ctx: Context, sec: Section, opts: Options, labels: Any) -> None:
             sec.unknown(f"shares on {day}", f"{look.metric} not saved for "
                         f"{', '.join(unread)} that day (a router in use)")
             continue
-        tot = sum(by.values())
-        if not tot:
+        if not sum(by.values()) + none:
             sec.unknown(f"shares on {day}", f"no {label} requests read for the pool that day")
             continue
+        real[day], unlabelled[day] = by, none
+    # The group's key is never a real value of the label.
+    no = "no label"
+    while any(no in by for by in real.values()):
+        no = f"({no})"
+    shares: dict[str, dict[str, Any]] = {}
+    for day, by in real.items():
+        if unlabelled[day]:
+            by = dict(by, **{no: unlabelled[day]})
+        tot = sum(by.values())
         shares[day] = {v: _r(x / tot) for v, x in sorted(by.items())}
     values = sorted({v for s in shares.values() for v in s})
     before = {v: _r(_mean(shares[x].get(v, 0.0) for x in ctx.before if x in shares))
@@ -1607,7 +1656,25 @@ def _share(ctx: Context, sec: Section, opts: Options, labels: Any) -> None:
               else None for v in values}
     d["share_by"] = {"label": label, "metric": look.metric, "days": shares, "before": before,
                      "after": after, "change": change}
-    moved = sorted((v for v in values if change[v] is not None),
+    n_none = int(sum(unlabelled.values()))
+    if n_none:
+        sb = d["share_by"]
+        sb["no_label_key"] = no
+        sb["no_label_requests"] = {x: int(n) for x, n in sorted(unlabelled.items())}
+        sb["no_label_requests_total"] = n_none
+        sec.fact(f"requests with no {label} label on the days read (in the total, "
+                 f"as {no!r})", n_none, at="share_by.no_label_requests_total")
+        for x, n in sorted(unlabelled.items()):
+            sec.fact(f"requests with no {label} label on {x}", int(n),
+                     at=f"share_by.no_label_requests.{x}")
+        if no != "no label":
+            sec.fact(f"the key for requests with no {label} label (a real {label} value "
+                     "is 'no label')", no, at="share_by.no_label_key")
+        sec.unknown(f"the {label} of {n_none} requests on the days read",
+                    f"their router series have no {label} label; they count in the total "
+                    f"as {no!r}, not as a {label} value")
+    # The unlabelled group is not a sender or tier: it is never "the value".
+    moved = sorted((v for v in values if change[v] is not None and v != no),
                    key=lambda v: (-abs(change[v]), v))
     if moved:
         v = moved[0]
