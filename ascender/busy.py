@@ -522,6 +522,15 @@ def find_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, settings: Mappi
     edge = edge_for(ws, cluster, pool_id, day, s, series, who)
     out["edge"] = dict(edge)
     cut = edge["saturation"]
+    # With no saturation all day, no waiting for capacity says the step is
+    # calm only when the router's flow control is known to be off. When it
+    # is on (or not known), the EPP may hold requests back, so the servers
+    # do not queue, and a step with no waiting is not read.
+    fc_on: Optional[str] = None
+    if sat_why is not None and cap is not None:
+        from ascender import flow_control
+        fc_on = flow_control.pool_day(ws, cluster, pool_id, day, series=series).get("on")
+    waiting_alone = sat_why is not None and fc_on == "off"
     marks: list[Optional[bool]] = []
     why_at: list[tuple[bool, bool]] = []
     sat_gaps = 0
@@ -530,11 +539,11 @@ def find_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, settings: Mappi
         c = cap[i] if cap is not None else None
         hot = v is not None and v >= cut - 1e-12
         waits = c is not None and c > 0
-        # Saturation is read this day but not at this step: no waiting for
-        # capacity says nothing (the EPP holds requests back, so the servers
-        # do not queue), so the step is not read unless requests waited.
-        if (v is None and c is None) or (sat_why is None and v is None and not waits):
-            sat_gaps += v is None and sat_why is None and c is not None
+        # Saturation not read at this step: no waiting for capacity says
+        # nothing (the EPP holds requests back, so the servers do not
+        # queue), so the step is not read unless requests waited.
+        if (v is None and c is None) or (v is None and not waits and not waiting_alone):
+            sat_gaps += v is None and c is not None
             marks.append(None)
             why_at.append((False, False))
             continue
@@ -589,17 +598,25 @@ def find_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, settings: Mappi
             out["why"] = "no step of the day could be read"
         elif not wins:
             out["result"] = "none"
-        elif out["steps"]["pressure"] >= ALL_DAY_SHARE * read:
+        elif out["steps"]["pressure"] >= ALL_DAY_SHARE * read and \
+                (sat_why is None or waiting_alone):
+            # (with only the waiting steps read, every step read is busy:
+            # whether the day was busy most of the time is not known)
             out["result"] = "all day"
             out["note"] = (f"busy most of the day ({out['steps']['pressure']} of {read} steps "
                            "read): a capacity question for the tier check and the rules")
         else:
             out["result"] = "found"
         notes = []
-        if sat_why is not None:
+        if waiting_alone:
             notes.append(f"no saturation data ({sat_why}): pressure windows come from "
-                         "capacity waiting alone")
-        if sat_gaps:
+                         "capacity waiting alone (flow control is off)")
+        elif sat_why is not None:
+            notes.append(f"no saturation data ({sat_why}) and flow control is "
+                         f"{'on' if fc_on in ('on', 'mixed') else 'not known'}: only steps "
+                         "where requests waited for capacity are read; the rest are not "
+                         "read, not calm")
+        if sat_gaps and not sat_why:
             notes.append(f"saturation was not read in {sat_gaps} steps with no request "
                          "waiting for capacity: those steps are not read, not calm")
         if read < STEPS:
@@ -791,7 +808,7 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
         if res == "not known":
             part = f"busy periods not known ({p.get('why')})"
         elif res == "none":
-            part = "no busy period today"
+            part = none_words(p)
         else:
             part = (f"{len(wins)} busy period(s), {_minutes(wins):g} min: "
                     + ", ".join(f"{w['start_text']}-{w['end_text']}" for w in wins) + " UTC")

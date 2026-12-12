@@ -398,3 +398,46 @@ def test_none_on_a_part_read_day_says_only_the_steps_read():
     assert busy.none_words({"steps": {"read": busy.STEPS}}) == "no busy period today"
     assert busy.none_words({"steps": {"read": 1440}}) == (
         "no busy period in the 1440 of the day's 2880 steps read (the rest was not read)")
+
+
+def test_a_dark_saturation_day_with_flow_control_on_is_not_read_as_calm(ws, tmp_path):
+    """Saturation is saved on other days but its folder is gone on this one.
+    With flow control on, the EPP may hold requests back, so no request
+    waiting for capacity says nothing: only waiting steps are read."""
+    import shutil
+    write_day(ws, busy_spans=[(hm("14:00"), hm("14:30"))], waiting=[], config="none")
+    tf.write_config(ws, DAY, {tf.EPP: tf.epp_config()})
+    assert pool(busy.find_day(ws, DAY))["result"] == "found"
+    shutil.rmtree(ws / "snapshots" / DAY / "series" / tm.SAT)
+    p = pool(busy.find_day(ws, DAY))
+    assert p["result"] == "not known" and p["steps"]["read"] == 0
+    assert "flow control is on" in " ".join(p["notes"])
+    # some requests waited: those steps are read, the rest are not calm
+    other = tmp_path / "ws2"
+    write_day(other, sat=False, waiting=[(hm("09:00"), hm("09:30"))], config="none")
+    tf.write_config(other, DAY, {tf.EPP: tf.epp_config()})
+    q = pool(busy.find_day(other, DAY))
+    assert q["result"] == "found" and q["steps"]["read"] == q["steps"]["pressure"] == 60
+    assert busy.none_words({"steps": {"read": 0}}) != "no busy period today"
+
+
+def test_a_dark_saturation_day_with_no_config_is_not_read_as_calm(ws):
+    write_day(ws, sat=False, waiting=[], config="none")
+    p = pool(busy.find_day(ws, DAY))
+    assert p["result"] == "not known"
+    assert "flow control is not known" in " ".join(p["notes"])
+
+
+def test_the_words_people_see_on_a_part_read_none_day_say_only_the_steps_read(ws):
+    """goals.set_words, busy.lines and the evidence strip use the stored why,
+    not "no busy period today", when only part of the day was read."""
+    from ascender import evidence, goals
+    part = "no busy period in the 1440 of the day's 2880 steps read (the rest was not read)"
+    assert goals.set_words("pressure", {"result": "none", "why": part}) == part
+    assert goals.set_words("pressure", {"result": "none"}) == "no busy period today"
+    doc = {"pools": {tf.POOL: {"result": "none", "steps": {"read": 1440}}}}
+    assert busy.lines(doc) == [f"{tf.POOL}: {part}"]
+    _spans, note = evidence._busy_json_spans(doc["pools"][tf.POOL], DAY)
+    assert note == part
+    full = {"result": "none", "steps": {"read": busy.STEPS}}
+    assert evidence._busy_json_spans(full, DAY)[1] == "no busy period that day"

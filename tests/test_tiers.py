@@ -506,3 +506,17 @@ def test_a_holdback_day_with_no_histogram_does_not_say_no_holdback(ws):
     assert p["flow_control"]["on"] == "on" and p["ceilings"] == {}
     assert "no priority holdback" not in p["levels"].get("note", "")
     assert "not read" in p["levels"]["from"]
+
+
+def test_a_target_at_a_level_whose_steps_were_not_read_is_not_a_small_count(ws):
+    """The TTFT points of the whole busy window are lost: the tier target
+    check at that level is not known because nothing was read, not because
+    of "fewer than N requests"."""
+    write_day(ws, **SQUEEZED)
+    objective(ws, target="< 4 s")
+    _lose(ws, tm.TTFT + "_bucket", BUSY[0], BUSY[1])
+    _doc, p = check(ws)
+    rows = [c for c in p["checks"]["targets"] if c["level"] == BUSY_LEVEL]
+    assert rows and all(r["result"] == "not known" for r in rows)
+    assert all("was read" in r["why"] and "fewer than" not in r["why"] for r in rows)
+    assert all(r["requests"] is None for r in rows)

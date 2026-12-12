@@ -759,7 +759,8 @@ def set_words(name: str, b: Mapping[str, Any]) -> str:
     where = SET_WORDS.get(name, f"in the {name} windows")
     res = b.get("result")
     if res == "none":
-        return "no busy period today"
+        # the why says when only part of the day was read
+        return str(b.get("why") or "no busy period today")
     if res == "not known":
         return f"not known {where} ({b.get('why')})"
     if name == "peak":

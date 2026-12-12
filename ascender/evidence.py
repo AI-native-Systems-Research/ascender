@@ -260,6 +260,9 @@ def _busy_json_spans(bp: Mapping[str, Any], day: str) -> tuple[list[dict[str, fl
             continue
         spans.append({"start": max(a, t0), "end": min(b, t_end)})
     if not spans:
+        if bp.get("result") == "none":
+            from ascender import busy
+            return [], busy.none_words(bp).replace("today", "that day")
         return [], "no busy period that day"
     spans.sort(key=lambda x: x["start"])
     mins = round(sum(x["end"] - x["start"] for x in spans) / 60.0, 1)
