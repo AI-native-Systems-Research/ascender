@@ -197,17 +197,46 @@ def test_the_tick_never_calls_an_owner_choice(tick_code):
     assert "ascender.cases.edit" not in tick_code
 
 
+#: Deny-rule tables that may name the answers folder, by file path under
+#: ascender/ and the names they are assigned to. ascender/bootstrap/guard.py
+#: holds the rules that stop an agent from writing there
+#: ("Edit(/inbox/answers/**)" and the rest) in RULES, and their plain words in
+#: WORDS, so those strings forbid the folder instead of writing in it.
+ANSWERS_ALLOWED = {"bootstrap/guard.py": {"RULES", "WORDS"}}
+
+
+def _allowed_tables(tree: ast.AST, names: set[str]) -> set[int]:
+    """The ids of every node inside a top-level assignment to one of names."""
+    out = set()
+    for stmt in getattr(tree, "body", []):
+        if isinstance(stmt, ast.Assign):
+            targets = stmt.targets
+        elif isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id in names for t in targets):
+            out.update(id(n) for n in ast.walk(stmt))
+    return out
+
+
 def test_no_code_writes_in_the_inbox_answers_folder():
     """Only ascender/inbox.py names the answers folder, and only to show it.
     Docstrings may explain it (the investigation runtime's approval.py
-    describes how an owner's answer file is read)."""
+    describes how an owner's answer file is read). ascender/bootstrap/guard.py
+    may name it too, but only in its RULES and WORDS tables: those strings are
+    the deny rules that forbid writing there. Any other string in guard.py is
+    still checked, and the allowance is by full path, so a guard.py anywhere
+    else is checked in full."""
     hits = []
     for f in sorted((ROOT / "ascender").rglob("*.py")):
         tree = ast.parse(f.read_text(encoding="utf-8"))
         docs = _docstrings(tree)
+        allowed = _allowed_tables(
+            tree, ANSWERS_ALLOWED.get(f.relative_to(ROOT / "ascender").as_posix(), set()))
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str) \
-                    and id(node) not in docs \
+                    and id(node) not in docs and id(node) not in allowed \
                     and (node.value == "answers" or "inbox/answers" in node.value) \
                     and f.name != "inbox.py":
                 hits.append(f"{f.relative_to(ROOT)}:{node.lineno}")
