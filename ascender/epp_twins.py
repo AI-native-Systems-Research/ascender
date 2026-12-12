@@ -72,8 +72,11 @@ def activity(series: wr.Series, day: str, namespace: str, label: str
     out = {}
     for e, n in sorted(req.items()):
         c = cnt.get(e)
+        t = tok.get(e)
+        # No tokens read (the _sum series not saved for this EPP) is not 0
+        # tokens: a 0.0 here would make the EPP look like the prefill side.
         out[e] = {"requests": n,
-                  "answer_mean": (tok.get(e, 0.0) / c) if c else None}
+                  "answer_mean": (t / c) if c and t is not None else None}
     return out
 
 

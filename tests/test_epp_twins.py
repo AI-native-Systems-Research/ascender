@@ -20,7 +20,8 @@ def ws(tmp_path):
     return w
 
 
-def write_day(ws, day=DAY, *, decode_rate=3000.0, others=(), prefill_answers=1.0):
+def write_day(ws, day=DAY, *, decode_rate=3000.0, others=(), prefill_answers=1.0,
+              no_sum=()):
     """Both EPPs carry tier 40's 3000 requests an hour (the decode one
     `decode_rate`). The prefill one: non-streaming, 1-token answers."""
     snap = fk.write_day(ws, day, drop=DROP)
@@ -36,8 +37,8 @@ def write_day(ws, day=DAY, *, decode_rate=3000.0, others=(), prefill_answers=1.0
                       lambda h, n=n: {4.0: 0.9 * n, 5.0: 0.97 * n, 8.0: n, INF: n})
     _write(snap, "llm_d_epp_request_ttft_seconds_bucket", rows)
     _write(snap, "llm_d_epp_request_output_tokens_sum",
-           [(PREFILL, _dense(day, 3000.0 * prefill_answers))]
-           + [(e, _dense(day, n * 300.0)) for e, n in epps[1:]])
+           [(e, v) for e, v in [(PREFILL, _dense(day, 3000.0 * prefill_answers))]
+            + [(e, _dense(day, n * 300.0)) for e, n in epps[1:]] if e not in no_sum])
     _write(snap, "llm_d_epp_request_output_tokens_count",
            [(e, _dense(day, n)) for e, n in epps])
     hist = _hist(day, dict(PREFILL, priority="40"),
@@ -217,3 +218,13 @@ def test_goals_and_shape_on_a_two_router_day_add_both_routers(ws):
     p.write_text(_json.dumps(s))
     v = shape.check_day(ws, DAY)["pools"]["pine"]
     assert v["values"]["answer_tokens_p50"]["parts"]["40"] == pytest.approx(256.0)
+
+
+def test_an_epp_whose_answer_tokens_were_not_saved_is_not_taken_for_the_prefill_side(ws):
+    """Its request count is read but its _sum series is not: the answer size
+    is not known, so it is not 0 tokens, and the EPP in use is kept."""
+    write_day(ws, prefill_answers=300.0)       # the EPP in use is a user side
+    assert goals.check_day(ws, DAY)["pools"]["pine"].get("epp_swaps") in (None, [])
+    write_day(ws, prefill_answers=300.0, no_sum=(PREFILL,))
+    swaps = goals.check_day(ws, DAY)["pools"]["pine"].get("epp_swaps") or []
+    assert not [s for s in swaps if s.get("used") == "pine-epp-dec"], swaps
