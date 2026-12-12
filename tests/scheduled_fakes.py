@@ -47,7 +47,7 @@ from typing import Any, Mapping, Optional, Sequence
 import yaml
 
 from ascender import moving_on
-from ascender.cases import action, apply as apply_mod, stages, store
+from ascender.cases import action, apply as apply_mod, leads as leads_mod, stages, store
 from ascender.seams import approvals as approvals_mod, memory
 from phase4_fakes import PLAN
 
@@ -91,22 +91,24 @@ def fill(command: str, values: Mapping[str, str], extra: Sequence[str] = ()) -> 
 #: A made-up study's leads list when it can't tell (ascender.cases.leads):
 #: two kinds of cause, the best first. Every lead is closed, and lead 1 is
 #: one only a person knows, so the owner may be asked (ascender.cases.exits).
+#: Each lead names its id, so the same list sent again (a later round's
+#: "can't tell") is an update of the same leads (an old lead carries its id).
 LEADS = {
     "after": "the study read the saved days and the checked-out code",
     "checked": [{"look": "each decode pod's memory use in the saved days",
                  "found": "even across pods; no pod stands out"}],
     "leads": [
-        {"look": "the decode pods' config", "shows": "the KV cache size they run, either way",
+        {"id": 1, "look": "the decode pods' config", "shows": "the KV cache size they run, either way",
          "uses": "what the team set for the decode pods", "cost": "person",
          "likely": "high", "saw": "the answer turns on the KV cache size",
          "kind": "software-settings", "state": "blocked", "blocked": "needs-person",
          "why": "no saved day holds the size the team set; only they know it"},
-        {"look": "the prompt length mix in the saved days",
+        {"id": 2, "look": "the prompt length mix in the saved days",
          "shows": "whether longer prompts fill the cache", "uses": "the saved token series",
          "cost": "saved-data", "likely": "medium", "saw": "the gain depends on what fits",
          "kind": "traffic", "state": "set-aside",
          "why": "the saved days show the same mix before and after"},
-        {"look": "a simulator run at two KV sizes",
+        {"id": 3, "look": "a simulator run at two KV sizes",
          "shows": "whether the size changes the answer", "uses": "the simulator",
          "cost": "simulator", "likely": "low",
          "saw": "the gain depends on how much fits in memory", "kind": "software-settings",
@@ -261,7 +263,9 @@ class Session:
                 (w.study(cid) / "plan.md").write_text(
                     plan_text(cid, rung=c["rung"], estimate=c["estimate"],
                               ledger=c.get("ledger", "")))
-                if c.get("leads"):
+                # The plan's leads are the first list: once a list exists, its
+                # leads (sent with no ids) would be new leads with old looks.
+                if c.get("leads") and leads_mod.read(ws, cid) is None:
                     assert self.send_leads(cid, c["leads"]) == 0, \
                         f"`ascender case leads {cid} --file F` stopped at the plan"
             return stages.record_plan(ws, cid, by=BY, tools=self.tools, appr=self.appr)

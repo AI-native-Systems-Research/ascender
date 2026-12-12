@@ -318,6 +318,12 @@ def test_a_ruled_out_lead_does_not_come_back_as_a_new_one(ws):
         with pytest.raises(leads.LeadsError, match="is lead 2, which was ruled out: bring "
                                                    "lead 2 back by its id"):
             later(ws, rows(ws) + [again], after="step 3: read the router's log")
+    # Sent in its place with no id, it is lead 2 sent with no id.
+    r = rows(ws)
+    r[1] = lead("the router's spread", "router")
+    with pytest.raises(leads.LeadsError, match="the lead 'the router's spread' has no id: "
+                                               "it is lead 2, give it \"id\": 2"):
+        later(ws, r, after="step 3: read the router's log")
     assert len(leads.read(ws.root, CID)["leads"]) == 3
 
 
@@ -431,11 +437,27 @@ def test_kinds_ruled_out_carry_over(ws):
     assert len(leads.read(ws.root, CID)["kinds_ruled_out"]) == 3
 
 
-def test_a_lead_with_no_id_is_the_old_lead_of_the_same_look(ws):
-    first(ws)
+def test_an_old_lead_sent_with_no_id_is_refused_with_its_id(ws):
+    # Once a list exists, a lead with no id is new; one whose look is an old
+    # lead's (spelled another way, or not) is refused, named with its id.
+    first(ws)                                  # the first list needs no ids
     doc = copy.deepcopy(FIRST)
+    doc["leads"][1]["look"] = "The router's spread."
     doc["leads"].append(lead("the GPU clocks on that node", "hardware", cost="capture"))
-    res = later(ws, doc["leads"], after="step 2: the node check found nothing more")
+    with pytest.raises(leads.LeadsError) as exc:
+        later(ws, doc["leads"], after="step 2: the node check found nothing more")
+    text = str(exc.value)
+    for n, look in ((1, "the node the slow servers share"), (2, "The router's spread."),
+                    (3, "the load and its mix")):
+        assert f"the lead '{look}' has no id: it is lead {n}, give it \"id\": {n}" in text
+    assert "dropped" not in text and "GPU clocks" not in text
+    assert leads.read(ws.root, CID)["version"] == 1
+    # A copy of an old lead next to it, with no id, needs a look of its own.
+    with pytest.raises(leads.LeadsError, match="lead 1 has that look already"):
+        later(ws, rows(ws) + [lead("the node the slow servers share", "hardware")])
+    # With their ids, the old leads are the same; the new one is lead 4.
+    new = rows(ws) + [lead("the GPU clocks on that node", "hardware", cost="capture")]
+    res = later(ws, new, after="step 2: the node check found nothing more")
     assert [x["id"] for x in leads.read(ws.root, CID)["leads"]] == [1, 2, 3, 4]
     assert [(c["lead"], c.get("added")) for c in res["changes"]] == [(4, True)]
 

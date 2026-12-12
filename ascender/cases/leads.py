@@ -52,10 +52,14 @@ last version before anything is written:
   citation under citations/ matches its source). Every item it cites is
   checked, also one it cited before (the file may have changed since);
   on other leads, evidence that is new is checked;
+- once a list exists, an old lead carries its id: a lead with no id is a
+  new lead, and one whose `look` is an old lead's (spelled another way, or
+  not) is refused with the id to give it. The first list needs no ids. An
+  old row with no id (a hand-edited file) is kept by its look, as before;
 - a ruled-out lead comes back only with evidence it has not cited yet.
   One citation is one file and value however they are spelled
   ("./checks/1.json" or the full path; 1.02 or "1.02"), and a new lead
-  that rewords a ruled-out lead's `look` is that lead;
+  (with an id of its own) whose `look` is a ruled-out lead's is that lead;
 - an update or a mark is refused when leads.json is there but can't be
   read, or is gone while the finding's events say it had a list
   (last_version): starting over would lose the old leads;
@@ -82,10 +86,14 @@ names the lead it ran (`"ran": N`) is one step of the cheap loop. Before
 anything is written, it checks that the plan's scope is as approved
 (stages.check_scope) and that the loop may run that lead now. Then it is
 counted in case.json's `loop`, added to the plan's step log, and written as
-one `loop-step` event (also when the list itself is the same: then the
-step cited no new fact, and the loop stops). While the loop runs, an
-update without "ran" may only add open leads and mark leads blocked, and
-a lead new in any update is not ruled in or out yet (loop.check_update).
+one `loop-step` event. A step that changes nothing on the list (no lead
+changed state, no new citation, no new lead, no new `kinds_ruled_out`
+entry) is refused, and no step is counted. The step record keeps what it
+settled (loop.step_did), and the loop stops after a step that cited no new
+fact and settled nothing (loop.useful). While the loop runs, an update
+without "ran" may only add open leads, mark leads blocked, and add a
+`kinds_ruled_out` entry that cites only files the list already cites; a
+lead new in any update is not ruled in or out yet (loop.check_update).
 Only a loop step is a step command for the stuck state: any other update
 that refuses, or sends the same list, holds nothing.
 
@@ -164,6 +172,14 @@ _NOT_BEFORE = re.compile(r"\b(?:don['\u2019]?t|do not|never|not|no)\s*$", re.I)
 
 class LeadsError(store.CaseError):
     pass
+
+
+#: A loop step ("ran") that changes nothing on the list is refused.
+EMPTY_STEP = ("leads: this loop step changes nothing on the list: no lead changed state, "
+              "none cites a new fact, no lead is new, and no kind of cause is newly ruled "
+              "out. Check each lead's id: an old lead keeps its id (\"id\": N). A step that "
+              "found nothing either way sets its lead aside (or marks it blocked) and says "
+              "why in \"after\". Nothing was written, and no loop step was counted")
 
 
 def one_line(v: Any) -> str:
@@ -372,13 +388,19 @@ def _base(e: Mapping[str, Any], top: Optional[Path], default: Optional[Path]
 def _cite_key(e: Mapping[str, Any], top: Optional[Path] = None,
               base: Optional[Path] = None) -> str:
     """The evidence as one key, however it is spelled: the file it names
-    (read from `base`, else its own recorded root; inside the workspace
-    `top`, as a path from there), and the value (_value_key).
-    "./checks/1.json" and the same file by its full path are one citation."""
+    (_file_key), and the value (_value_key). "./checks/1.json" and the same
+    file by its full path are one citation."""
+    return json.dumps([_file_key(e, top, base), _value_key(e.get("value"))])
+
+
+def _file_key(e: Mapping[str, Any], top: Optional[Path] = None,
+              base: Optional[Path] = None) -> str:
+    """The file an evidence item names, as one spelling: read from `base`,
+    else its own recorded root; inside the workspace `top`, as a path from
+    there."""
     f = e.get("file")
-    v = _value_key(e.get("value"))
     if not isinstance(f, str) or not f.strip():
-        return json.dumps([str(f), v])
+        return str(f)
     p = Path(f.strip())
     if base is None:
         base = _base(e, top, None)
@@ -394,7 +416,27 @@ def _cite_key(e: Mapping[str, Any], top: Optional[Path] = None,
                 p = p.relative_to(Path(top).resolve())
             except (OSError, ValueError):
                 pass
-    return json.dumps([os.path.normpath(str(p)), v])
+    return os.path.normpath(str(p))
+
+
+def files_cited(doc: Optional[Mapping[str, Any]], top: Optional[Path] = None) -> set[str]:
+    """Every file the list cites (_file_key, each item read from its own
+    recorded root, inside the workspace `top`): each lead's citations
+    (`cited`) and evidence, and each `kinds_ruled_out` entry's evidence.
+    A `kinds_ruled_out` entry that cites only these files cites no new fact
+    (ascender.cases.loop.check_update)."""
+    out: set[str] = set()
+    for x in (doc or {}).get("leads") or []:
+        if isinstance(x, Mapping):
+            for e in list(x.get("cited") or []) + list(x.get("evidence") or []):
+                if isinstance(e, Mapping) and isinstance(e.get("file"), str):
+                    out.add(_file_key(e, top))
+    for k in (doc or {}).get("kinds_ruled_out") or []:
+        if isinstance(k, Mapping):
+            for e in k.get("evidence") or []:
+                if isinstance(e, Mapping) and isinstance(e.get("file"), str):
+                    out.add(_file_key(e, top))
+    return out
 
 
 def _raw_key(e: Mapping[str, Any]) -> str:
@@ -618,21 +660,36 @@ def check_leads(doc: Any, last: Optional[Mapping[str, Any]], root: Path, *,
             seen.add(lid)
         given.append((lid, _one(x, n, problems)))
     next_id = max(list(old) + list(seen) + [0]) + 1
-    # A lead given with no id is the old lead of the same `look`, if one is
-    # not named already; else a new lead.
-    by_look = {_look_key(x.get("look")): i for i, x in old.items() if i not in seen}
+    # Once a list exists, an old lead carries its id: a lead given with no
+    # id is always a new lead, and one whose `look` is an old lead's is
+    # refused (no guessing: a typo must not turn old leads into new ones).
+    # The first list needs no ids. An old row with no id (a hand-edited
+    # file) is not in `old`: it is kept by its look, as before (below).
+    by_look = {_look_key(x.get("look")): i for i, x in old.items()}
     leads = []
+    unnamed: set[int] = set()       # old leads a lead with no id stands for
+    no_id: set[int] = set()         # the new ids those leads were given
     for lid, lead in given:
         if lid is None:
-            lid = by_look.pop(_look_key(lead["look"]), None)
-            if lid is None:
-                lid, next_id = next_id, next_id + 1
+            was = by_look.get(_look_key(lead["look"])) if lead["look"] else None
+            if was is not None and was in seen and old[was].get("state") == "ruled-out":
+                was = None          # a ruled-out lead again: refused below
+            if was is not None:
+                unnamed.add(was)
+                problems.append(
+                    f"the lead '{lead['look']}' has no id: it is lead {was}, give it "
+                    f"\"id\": {was}" if was not in seen else
+                    f"the lead '{lead['look']}' has no id, and lead {was} has that look "
+                    "already: a new lead needs a look of its own")
+            lid, next_id = next_id, next_id + 1
             seen.add(lid)
+            if was is not None:
+                no_id.add(lid)
         leads.append(dict(lead, id=lid))
     dropped = "a lead stays on the list and changes state instead (set-aside, or " \
               "ruled-out with the file that shows it)"
     for lid, prev in sorted(old.items()):
-        if lid not in seen:
+        if lid not in seen and lid not in unnamed:
             problems.append(f"lead {lid} ({prev.get('look')}) was dropped: {dropped}")
     # An old lead with no id (a hand-edited file) is kept by its `look`.
     looks = {_look_key(x["look"]) for _, x in given}
@@ -646,7 +703,7 @@ def check_leads(doc: Any, last: Optional[Mapping[str, Any]], root: Path, *,
                  if x.get("state") == "ruled-out"}
     for x in leads:
         was = out_looks.get(_look_key(x["look"]))
-        if x["id"] not in old and was is not None and x["look"]:
+        if x["id"] not in old and x["id"] not in no_id and was is not None and x["look"]:
             problems.append(f"lead {x['id']} ({x['look']}) is lead {was}, which was ruled "
                             f"out: bring lead {was} back by its id instead (\"id\": {was}); "
                             "it comes back only with evidence it has not cited yet")
@@ -913,7 +970,12 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
         if not res["after"]:
             raise LeadsError("leads: a loop step says what it found (\"after\")")
         step_lead = loop.check_step(ws, case, doc["ran"], environ=environ)
-    loop.check_update(ws, case, last, res, ran=step_lead is not None)
+        did = loop.step_did(last, res["leads"], res["kinds_ruled_out"], top_dir)
+        if not did["changed"]:
+            # Nothing on the list changed (a lead sent with the wrong id, say):
+            # counting it would end the loop on a step that recorded nothing.
+            raise LeadsError(EMPTY_STEP)
+    loop.check_update(ws, case, last, res, ran=step_lead is not None, top=top_dir)
     blocks = {x["id"] for x in res["new_blocks"]}
     # The setup fix to ask for now, if any.
     setups = [x for x in res["leads"] if x.get("state") == "blocked"
@@ -927,15 +989,9 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
         need = ask["need"] if ask else None
     not_asked = [x["id"] for x in setups if x["need"] != need and not x.get("asked")]
     if last and not changed and ask is None:
-        same = {"state": "same", "doc": last, "changes": [], "setup": None,
+        # (Never a loop step: one that changes nothing was refused above.)
+        return {"state": "same", "doc": last, "changes": [], "setup": None,
                 "not_asked": not_asked, "wait": None, "loop": None}
-        if step_lead is not None:
-            # The same list after a step: the step is still counted, with no
-            # new fact (so the loop stops after it).
-            same["loop"] = loop.record_step(ws, q, case_id, step_lead, after=res["after"],
-                                            lines=[], facts=0, same=True,
-                                            leads_version=last.get("version"), by=str(by))
-        return same
     # The holds, before anything is written: a setup ask that refuses
     # (the ability is ready) refuses the whole update.
     setup = wait = None
@@ -975,9 +1031,7 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
            "study": root_name, "leads": res["leads"],
            "kinds_ruled_out": res["kinds_ruled_out"], "checked": res["checked"]}
     ch = changes(last, new["leads"], top_dir)
-    facts = None
     if step_lead is not None:
-        facts = loop.new_facts(last, new["leads"])
         n = loop.counts(q.get(case_id))["steps"] + 1
         if changed:
             new["after"] = f"loop step {n} (lead {step_lead['id']}): {res['after']}"
@@ -995,12 +1049,15 @@ def update(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str,
                                        **({"not_asked": not_asked} if not_asked else {}),
                                        **({"wait_days": wait["days"]} if wait else {}),
                                        **({"loop_step": {"lead": step_lead["id"],
-                                                         "new_facts": facts}}
+                                                         "new_facts": did["facts"],
+                                                         "settled": did["settled"],
+                                                         "kinds_ruled_out": did["kinds"]}}
                                           if step_lead is not None else {})})])
     looped = None
     if step_lead is not None:
         looped = loop.record_step(ws, q, case_id, step_lead, after=res["after"],
-                                  lines=[change_line(c) for c in ch], facts=facts or 0,
+                                  lines=[change_line(c) for c in ch], facts=did["facts"],
+                                  settled=did["settled"], kinds=did["kinds"],
                                   leads_version=new["version"], by=str(by))
     return {"state": "updated", "doc": new, "changes": ch, "setup": setup,
             "not_asked": not_asked, "wait": wait, "loop": looped}
@@ -1226,13 +1283,15 @@ def history(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The list's history, oldest first, from the finding's events: one row
     per update, {"at", "who", "version", "kind", "what", "lines"}; "kind" is
     "first" (the first list), "step" (an update after it), "loop" (a loop
-    step that changed nothing) or "owner" (the owner's pin or veto)."""
+    step that changed nothing, recorded before such a step was refused) or
+    "owner" (the owner's pin or veto)."""
     from ascender.cases.loop import LOOP_EVENT
     out = []
     for ev in events:
         d = ev.get("detail") or {}
         if ev.get("kind") == LOOP_EVENT and d.get("list_same"):
-            # A loop step that left the list as it was.
+            # A loop step that left the list as it was (an old record: such
+            # a step is refused now).
             out.append({"at": ev.get("at"), "who": ev.get("who"),
                         "version": d.get("leads_version"), "kind": "loop",
                         "what": f"Loop step {d.get('step')} (lead {d.get('lead')}) changed "
@@ -1372,10 +1431,10 @@ def _cli(ws: Path, a: Any) -> int:
                  probe=not a.no_probe)
     doc = res["doc"]
     if res["state"] == "same":
-        print(f"{a.case_id}: the leads list is the same as version {doc.get('version')}"
-              + ("" if res.get("loop") else "; nothing written"))
+        # (Never a loop step: one that changes nothing is refused.)
+        print(f"{a.case_id}: the leads list is the same as version {doc.get('version')}; "
+              "nothing written")
         _print_not_asked(doc, res)
-        _print_loop(ws, a.case_id, res)
         return 0
     print(f"{a.case_id}: leads list version {doc['version']}: "
           f"{summary_words(summary(ws, a.case_id))}")
@@ -1410,8 +1469,10 @@ def _print_loop(ws: Path, case_id: str, res: Mapping[str, Any]) -> None:
         return
     from ascender.cases import loop
     d = looped["event"]["detail"]
+    settled = len(d.get("settled") or [])
     print(f"loop step {looped['step']} recorded (lead {d.get('lead')}, "
-          f"{d.get('new_facts')} new fact{'s' if d.get('new_facts') != 1 else ''} cited); "
+          f"{d.get('new_facts')} new fact{'s' if d.get('new_facts') != 1 else ''} cited, "
+          f"{settled} lead{'s' if settled != 1 else ''} settled); "
           f"step log: {d.get('step_log')}")
     st = loop.state(ws, store.LocalWorkQueue(ws).get(case_id))
     print(st["why"][:1].upper() + st["why"][1:] + ".")

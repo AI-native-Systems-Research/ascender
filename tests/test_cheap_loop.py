@@ -295,15 +295,131 @@ def test_the_loop_stops_at_the_capture_limit(world, monkeypatch):
     assert case(w)["loop"]["captures"] == 1
 
 
-def test_the_loop_stops_after_a_step_with_no_new_fact(world, monkeypatch):
+def test_a_step_that_sets_its_lead_aside_with_no_new_fact_keeps_the_loop_going(
+        world, monkeypatch):
+    """A step that settles a lead is of use, even with no new fact."""
     w = world
     setup(w, monkeypatch)
     s = session(w, THREE, rule_out_each(w, facts=False))
     s.run()
-    first, end = s.studies()[:2]
-    assert first["loop"]["next"]["id"] == 1
-    assert end["loop"]["stop"] == "no-new-fact" and "cited no new fact" in end["why"]
-    assert case(w)["loop"]["last"]["new_facts"] == 0
+    st = s.studies()
+    assert [e["loop"]["next"]["id"] for e in st[:3]] == [1, 2, 3]
+    assert st[3]["loop"]["stop"] == "no-lead"
+    last = case(w)["loop"]["last"]
+    assert last["new_facts"] == 0 and last["settled"] == [{"lead": 3, "to": "set-aside"}]
+    assert "- Leads settled: lead 1 (set aside)" in (w.study() / "plan.md").read_text()
+
+
+def test_the_loop_stops_after_a_step_that_cited_no_new_fact_and_settled_no_lead(
+        world, monkeypatch):
+    """A step that only adds an open lead changes the list (so it is taken),
+    but cites no new fact and settles nothing: the loop stops after it."""
+    w = world
+    _at_run(w, monkeypatch, THREE)
+    cur = rows(w) + [lead("the slow servers' nodes", "hardware")]
+    res = leads.update(w.ws, w.case_id, {"after": "the router check: a new idea, nothing "
+                                                  "either way yet", "ran": 1, "leads": cur},
+                       by=BY)
+    assert res["loop"]["step"] == 1
+    last = case(w)["loop"]["last"]
+    assert (last["new_facts"], last["settled"], last["kinds_ruled_out"]) == (0, [], [])
+    st = loop.state(w.ws, case(w))
+    assert st["stop"] == "no-new-fact" and st["next"] is None
+    assert st["why"].endswith("(step 1, lead 1) cited no new fact and settled no lead")
+    assert loop.STOPS["no-new-fact"] == "its last step cited no new fact and settled no lead"
+    assert "- Leads settled: none" in (w.study() / "plan.md").read_text()
+    with pytest.raises(store.CaseError, match="no more loop steps"):
+        leads.update(w.ws, w.case_id, {"after": "again", "ran": 1, "leads": rows(w)}, by=BY)
+
+
+def test_a_step_that_rules_a_lead_out_with_facts_it_already_cited_keeps_the_loop_open(
+        world, monkeypatch):
+    w = world
+    _at_run(w, monkeypatch, THREE)
+    # Step 1 cites a fact for lead 1 and leaves it open.
+    cur = rows(w)
+    fact = cite(w, "1-router", "each server's share of the mean", 0.98)
+    cur[0].update(evidence=[fact])
+    leads.update(w.ws, w.case_id, {"after": "the router check, part one", "ran": 1,
+                                   "leads": cur}, by=BY)
+    # Step 2 rules it out with that same fact: no new fact, but it settles it.
+    cur = rows(w)
+    cur[0].update(state="ruled-out", why="the router spreads work evenly")
+    res = leads.update(w.ws, w.case_id, {"after": "the router check: work spreads evenly",
+                                         "ran": 1, "leads": cur}, by=BY)
+    assert res["loop"]["step"] == 2
+    d = res["loop"]["event"]["detail"]
+    assert d["new_facts"] == 0 and d["settled"] == [{"lead": 1, "to": "ruled-out"}]
+    st = loop.state(w.ws, case(w))
+    assert st["stop"] is None and st["next"]["id"] == 2
+    assert "- Leads settled: lead 1 (ruled out)" in (w.study() / "plan.md").read_text()
+
+
+def test_rewording_an_old_kind_ruled_out_is_no_change(world, monkeypatch):
+    """An old `kinds_ruled_out` entry reworded, or with its file spelled
+    another way, rules no new kind out: a step that does only that is
+    refused, and one that also settles a lead does not log the kind again.
+    An item that cites a new file is a new fact."""
+    w = world
+    _at_run(w, monkeypatch, THREE)
+    cur = rows(w)
+    cur[0].update(state="ruled-out", why="the router spreads work evenly",
+                  evidence=[cite(w, "1-router", "each server's share of the mean", 0.98)])
+    gpus = cite(w, "9-gpus", "each GPU's error count", 0)
+    hw = {"kind": "hardware", "why": "the GPUs are fine", "evidence": [gpus]}
+    res = leads.update(w.ws, w.case_id, {"after": "the router check", "ran": 1, "leads": cur,
+                                         "kinds_ruled_out": [hw]}, by=BY)
+    d = res["loop"]["event"]["detail"]
+    assert (d["new_facts"], d["kinds_ruled_out"]) == (2, ["hardware"])
+    before = leads.read(w.ws, w.case_id)
+    for k in (dict(hw, why="the GPUs are fine, all of them"),
+              dict(hw, evidence=[dict(gpus, file="./checks/9-gpus.json")])):
+        with pytest.raises(store.CaseError, match="changes nothing on the list"):
+            leads.update(w.ws, w.case_id, {"after": "the load check", "ran": 2,
+                                           "leads": rows(w), "kinds_ruled_out": [k]}, by=BY)
+    assert leads.read(w.ws, w.case_id) == before and case(w)["loop"]["steps"] == 1
+    # With a lead settled, the step counts, but rules no kind out again.
+    cur = rows(w)
+    cur[1].update(state="ruled-out", why="the mix is flat",
+                  evidence=[cite(w, "2-mix", "the long prompts' share", 0.1)])
+    res = leads.update(w.ws, w.case_id, {
+        "after": "the load check: the mix is flat", "ran": 2, "leads": cur,
+        "kinds_ruled_out": [dict(hw, why="the GPUs are fine, all of them")]}, by=BY)
+    d = res["loop"]["event"]["detail"]
+    assert (d["new_facts"], d["kinds_ruled_out"]) == (1, [])
+    assert d["settled"] == [{"lead": 2, "to": "ruled-out"}]
+    plan = (w.study() / "plan.md").read_text()
+    assert plan.count("kind of cause ruled out: hardware") == 1
+    # An old kind's new item citing a new file is a new fact: of use.
+    nodes = cite(w, "10-nodes", "each node's restarts", 0)
+    res = leads.update(w.ws, w.case_id, {
+        "after": "the count check: the nodes are fine too", "ran": 3, "leads": rows(w),
+        "kinds_ruled_out": [dict(hw, evidence=[gpus, nodes])]}, by=BY)
+    d = res["loop"]["event"]["detail"]
+    assert (d["new_facts"], d["settled"], d["kinds_ruled_out"]) == (1, [], [])
+    assert loop.state(w.ws, case(w))["stop"] is None
+
+
+def test_an_old_step_record_with_no_new_fact_still_stops_the_loop(world, monkeypatch):
+    """A step record from before `settled` was kept counts its facts only."""
+    w = world
+    _at_run(w, monkeypatch, THREE)
+    cur = rows(w)
+    cur[0].update(state="set-aside", why="the saved days don't say either way")
+    leads.update(w.ws, w.case_id, {"after": "the router check", "ran": 1, "leads": cur},
+                 by=BY)
+    assert loop.state(w.ws, case(w))["stop"] is None
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    for k in ("settled", "kinds_ruled_out"):
+        c["loop"]["last"].pop(k)
+    q.save(c)
+    st = loop.state(w.ws, q.get(w.case_id))
+    assert st["stop"] == "no-new-fact"
+    assert st["why"].endswith("(step 1, lead 1) cited no new fact")
+    c["loop"]["last"]["new_facts"] = 1
+    q.save(c)
+    assert loop.state(w.ws, q.get(w.case_id))["stop"] is None
 
 
 def test_the_loop_stops_when_no_lead_it_may_run_is_left(world, monkeypatch):
@@ -321,23 +437,71 @@ def test_the_loop_stops_when_no_lead_it_may_run_is_left(world, monkeypatch):
     assert "Leads it could not run: lead 3" in end["agent_work"]
 
 
-def test_the_same_list_after_a_step_still_counts_with_no_new_fact(world, monkeypatch):
+def test_a_loop_step_that_changes_nothing_is_refused_and_not_counted(world, monkeypatch):
     w = world
-    setup(w, monkeypatch)
+    _at_run(w, monkeypatch, THREE)
+    before = leads.read(w.ws, w.case_id)
+    plan = (w.study() / "plan.md").read_text()
+    # The same list; then one only reranked and reworded: nothing changed.
+    cur = rows(w)
+    moved = [cur[0], cur[2], cur[1]]
+    moved[1] = dict(moved[1], saw="the floor says a few servers are slow")
+    for doc in ({"after": "the saved days say nothing new", "ran": 1, "leads": rows(w)},
+                {"after": "reranked", "ran": 1, "leads": moved}):
+        with pytest.raises(store.CaseError) as exc:
+            leads.update(w.ws, w.case_id, doc, by=BY)
+        text = str(exc.value)
+        for words in ("changes nothing on the list", "Check each lead's id",
+                      "sets its lead aside (or marks it blocked) and says why in \"after\"",
+                      "no loop step was counted"):
+            assert words in text, text
+    assert leads.read(w.ws, w.case_id) == before
+    assert (w.study() / "plan.md").read_text() == plan
+    assert events(w, loop.LOOP_EVENT) == [] and not case(w).get("loop")
+    assert loop.state(w.ws, case(w))["next"]["id"] == 1
+    # The page still shows an old record of a step that changed nothing.
+    old = {"kind": loop.LOOP_EVENT, "at": "2999-01-01T00:00:00Z", "who": BY,
+           "detail": {"list_same": True, "step": 1, "lead": 1, "after": "nothing new"}}
+    (h,) = leads.history([old])
+    assert h["kind"] == "loop" and h["what"].startswith("Loop step 1 (lead 1) changed nothing")
 
-    def agent(s, e):
-        return {"after": "the saved days say nothing new", "ran": e["loop"]["next"]["id"],
-                "leads": rows(w)}
 
-    s = session(w, THREE, agent)
-    s.run()
-    first, end = s.studies()[:2]
-    assert end["loop"]["stop"] == "no-new-fact"
-    (ev,) = events(w, loop.LOOP_EVENT)
-    assert ev["detail"]["list_same"] is True and ev["detail"]["new_facts"] == 0
-    assert len(events(w, leads.LEADS_EVENT)) == 1            # only the first list
-    hist = leads.history(store.LocalWorkQueue(w.ws).events(w.case_id))
-    assert hist[-1]["what"].startswith("Loop step 1 (lead 1) changed nothing")
+SIX = [lead("the router's spread over the servers", "router"),
+       lead("the load and its mix", "traffic"),
+       lead("what is counted for the slow servers", "measurement"),
+       lead("the slow servers' nodes", "hardware"),
+       lead("a change near the start", "software-settings"),
+       lead("the prompt lengths of the slow servers' work", "traffic")]
+
+
+def test_a_step_whose_old_leads_lack_ids_is_refused_then_the_corrected_one_counts(
+        world, monkeypatch):
+    """The typo: a step rules lead 1 out but sends leads 2 to 6 with no id.
+    Refused, naming each lead and its id, with no step counted; the same
+    step with the ids is the loop's step 1."""
+    w = world
+    _at_run(w, monkeypatch, SIX)
+    before = leads.read(w.ws, w.case_id)
+    cur = rows(w)
+    cur[0].update(state="ruled-out", why="the router spreads work evenly",
+                  evidence=[cite(w, "1-router", "each server's share of the mean", 0.98)])
+    typo = [cur[0]] + [{k: v for k, v in x.items() if k != "id"} for x in cur[1:]]
+    with pytest.raises(store.CaseError) as exc:
+        leads.update(w.ws, w.case_id, {"after": "the router check", "ran": 1,
+                                       "leads": typo}, by=BY)
+    text = str(exc.value)
+    for x in cur[1:]:
+        assert (f"the lead '{x['look']}' has no id: it is lead {x['id']}, give it "
+                f"\"id\": {x['id']}") in text, text
+    assert "dropped" not in text
+    assert leads.read(w.ws, w.case_id) == before
+    assert events(w, loop.LOOP_EVENT) == [] and not case(w).get("loop")
+    res = leads.update(w.ws, w.case_id, {"after": "the router check", "ran": 1, "leads": cur},
+                       by=BY)
+    assert res["loop"]["step"] == 1 and res["loop"]["event"]["detail"]["new_facts"] == 1
+    assert [x["id"] for x in rows(w)] == [1, 2, 3, 4, 5, 6]
+    st = loop.state(w.ws, case(w))
+    assert st["stop"] is None and st["next"]["id"] == 2
 
 
 # --------------------------------------------------------------------------- #

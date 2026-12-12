@@ -115,7 +115,7 @@ A finding stops at one of these:
 | busy | Its next step starts a simulator run, and one is already running. One at a time. |
 | session | The next step needs a session with the owner there: the standing rule is off or does not cover it, or the owner's answer needs someone present. |
 | parked | The owner said nobody can tell a value its checkout needs (the commit the pool runs, say), and the evidence is the same as then. Nobody is asked again. Once the evidence changes (a new server image, say), move-on names Open again. |
-| stuck | Its step refused when it was last tried (the step command records the refusal itself), and nothing has changed since. `why` gives the refusal, and `hold.clears` what ends it: a later change to the finding, a change to `repos.yaml`, or a new day's snapshot. Then move-on offers the step again. Don't try it again in this run; report the refusal. Nothing goes to the inbox. A finding that waits for a setup fix (`ascender case ask-setup ID --need N --why W`) stops here too, with `hold.setup` set and `why` starting "it waits for a setup fix". It goes on by itself once `ascender preflight` says the ability is ready. Its one setup item is already in the inbox: never ask the owner again. |
+| stuck | Its step refused when it was last tried (the step command records the refusal itself), and nothing has changed since. `why` gives the refusal, and `hold.clears` what ends it: a later change to the finding, a change to `repos.yaml`, or a new day's snapshot. Then move-on offers the step again. Don't try it again in this run; report the refusal. One exception: a loop step (`ascender case leads ID --file F` with `"ran"`) refused because an old lead has no id, or because it changes nothing on the list, wrote nothing. Fix the file as the refusal says and send it once more in this run; if that is refused too, stop and report it. Nothing goes to the inbox. A finding that waits for a setup fix (`ascender case ask-setup ID --need N --why W`) stops here too, with `hold.setup` set and `why` starting "it waits for a setup fix". It goes on by itself once `ascender preflight` says the ability is ready. Its one setup item is already in the inbox: never ask the owner again. |
 | waiting-data | It waits for a day's snapshot (`ascender case wait-for ID --day YYYY-MM-DD --why W`). Once that day is saved, the wait ends by itself and move-on offers the step again. Nothing goes to the inbox. |
 | end | Nothing is left for Ascender: the path ended. |
 | unclear | The records don't say what comes next. Run `ascender case show ID` and say so in the report. |
@@ -364,7 +364,8 @@ next. The owner is asked only once every lead is ruled in, ruled out, set
 aside or blocked, no lead you may run is open, and a lead is `blocked:
 needs-person` (only a person knows it): the code refuses the ask before
 that, and says what is missing. When the loop stopped at a limit (the step
-limit, the capture limit, or a step with no new fact), mark each cheap lead
+limit, the capture limit, or a step that cited no new fact and settled no
+lead), mark each cheap lead
 it did not run `blocked: needs-go`, with why: only a new round can run it,
 and trying again is the way to start one. Do the same for a cheap lead
 this round can't run at all (a method the plan did not name, the captures
@@ -443,8 +444,17 @@ case leads ID --file F`. The helper works that lead (saved data or code;
 a capture only when the standing rule covers capture and the preflight
 says capture is ready; only the lead the step names, since a step that
 names another lead is refused), and hands back the leads list with `"ran": N` and
-`after` (what the step found), each new fact with its file. You run the
-command; it counts the step and adds it to the plan's step log. Then list
+`after` (what the step found), each new fact with its file, and every old
+lead with its `"id"` (a lead with no id is a new one, and one with an old
+lead's `look` is refused, naming the id to give it). You run the
+command; it counts the step and adds it to the plan's step log. A step
+that changes nothing on the list (no lead's state, no new fact, no new
+lead, no new `kinds_ruled_out` entry) is refused and not counted: check
+each lead's id, and if the step found nothing either way, set its lead
+aside (or mark it blocked) and say why in `after`. These two refusals
+(a missing id, a step that changes nothing) write nothing, so fix the
+file and send it once more in this run, even though the finding shows as
+`stuck` (the stuck row's one exception). Then list
 again after each loop step. The `study` step comes back with the next
 lead and a higher step number: that is not "the same step" (step 2.6),
 so take it.
@@ -460,7 +470,9 @@ The loop stops, and the list says why:
   leads found;
 - a limit: the most steps in the study or captures for the finding
   (cluster.yaml's `guide.loop_limits`, or the plan's own, if lower), or a
-  step that cited no new fact. The step is to draft the answer.
+  step that cited no new fact and settled no lead (moved none to ruled in,
+  ruled out, set aside or blocked, and ruled no kind of cause out). The
+  step is to draft the answer.
 
 No notice goes out while the loop runs: the map and the finding's page
 show where it stands. A loop step is refused when the plan's scope
@@ -469,8 +481,10 @@ ledger` block); the finding then stops as `stuck`. A step that needs a
 method the plan did not name needs a new plan, with its own go. Never edit
 the plan's scope to get past it. While the loop runs, only a loop step
 (with `"ran"`) rules a lead in or out, sets one aside, or cites a new
-fact. A leads update without `"ran"` may only add open leads or mark
-leads blocked. A lead added halfway goes in as `open`, with what it would
+fact. A leads update without `"ran"` may only add open leads, mark
+leads blocked, or add a `kinds_ruled_out` entry whose evidence is a file
+the list already cites (no new fact, so also once the loop has no step
+left). A lead added halfway goes in as `open`, with what it would
 show either way; a later step runs it.
 
 ### Free reads are done; a blocked ability is a setup fix

@@ -329,7 +329,9 @@ of symptom. Write each check, and what it found, in the step log.
 
 **The leads list, for an Ascender finding.** After each check, update the
 list: `ascender case leads ID --file F`, with `after` saying which step
-it follows and what it found. Change a lead's state; never drop one. A
+it follows and what it found. Change a lead's state; never drop one.
+Give every old lead its `"id"`: a lead with no id is a new one, and one
+with an old lead's `look` is refused. A
 lead is ruled in or out only with `evidence`: the file that holds it and
 the value in it, checked as an answer's claim is. A ruled-out lead comes
 back only with evidence it has not cited yet. A lead you can't check from
@@ -343,8 +345,11 @@ one: keep their marks as they are.
 **The cheap loop and the exits, for an Ascender finding.** In a rung 1
 study whose plan names `methods` and `loop_limits`, work the leads one
 cheap step at a time: take the lead `ascender move-on` names, run it, and
-send the list with `"ran": N`. The loop stops at a lead ruled in, at no
-lead you may run, or at a limit. Then leave by an exit Ascender checks
+send the list with `"ran": N`. A step that changes nothing on the list is
+refused: if it found nothing either way, set its lead aside (or block it)
+and say why in `after`. The loop stops at a lead ruled in, at no lead you
+may run, or at a limit (one is a step that cited no new fact and settled
+no lead). Then leave by an exit Ascender checks
 first: ask the owner a fact, Spotlights, a simulator run, or "can't
 model it". The plan's scope stays as approved; a new method needs a new
 round. The turn, the stops and each exit's conditions:

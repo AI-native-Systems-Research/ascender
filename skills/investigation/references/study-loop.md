@@ -25,9 +25,17 @@ loop: do the study as before. Each turn:
 3. Send the leads list with `"ran": N` and `after` (what the step found),
    citing each new fact's file: `ascender case leads ID --file F`. Ascender
    counts the step and adds it to the plan's step log. Don't write that
-   entry yourself. Only a loop step rules a lead in or out, sets one
-   aside, or cites a new fact: without `"ran"`, an update may only add
-   open leads or mark leads blocked.
+   entry yourself. Give every old lead its `"id"`: a lead with no id is a
+   new lead, and one with an old lead's `look` is refused with the id to
+   give it. A step must change the list: a lead's state, a new fact, a new
+   lead, or a new `kinds_ruled_out` entry (a kind not ruled out before,
+   or a file not cited before; rewording an old entry changes nothing).
+   A step that changes nothing is refused and not counted. If the step found nothing either way, set its
+   lead aside (or mark it blocked) and say why in `after`. Only a loop
+   step rules a lead in or out, sets one aside, or cites a new fact:
+   without `"ran"`, an update may only add open leads, mark leads
+   blocked, or add a `kinds_ruled_out` entry whose evidence is a file the
+   list already cites.
 
 The loop stops, and `ascender move-on` says why, when:
 
@@ -37,8 +45,11 @@ The loop stops, and `ascender move-on` says why, when:
   ready; that writes the setup item, and the finding goes on by itself
   once it is fixed), then draft the answer from what the leads found;
 - it reaches a limit: the most steps in the study, the most captures for
-  the finding, or a step that cited no new fact. Draft the answer from
-  what the leads found.
+  the finding, or a step that cited no new fact and settled no lead. A
+  step settles a lead when it moves it to ruled in, ruled out, set aside
+  or blocked; ruling out a kind of cause counts too. So a step that rules
+  a lead out with facts it already cited keeps the loop going. Draft the
+  answer from what the leads found.
 
 The question and the plan's scope don't change mid-study: everything
 above `## Step log`, and the case ledger block, stays as approved. A loop
@@ -69,11 +80,13 @@ refusal says which condition is missing:
   lead of that kind ruled out or blocked, or a `kinds_ruled_out` entry for
   it in the leads list (`{kind, why, evidence: [{file, value}]}`, the file
   still holding the value). A kind with no lead at all is not cleared: rule
-  it out with a `kinds_ruled_out` entry (while the loop runs, in the update
-  of the step that found it, with `"ran": N`), or add a lead and run it.
-  Once the loop has no step left (a limit), neither works: add a lead of
-  that kind marked `blocked: needs-go`, with why, so a new round can run
-  it. A vetoed lead does not clear its kind. The router kind is not one of
+  it out with a `kinds_ruled_out` entry, or add a lead and run it. While
+  the loop runs, an entry that cites a new file goes in the update of the
+  step that found it, with `"ran": N`. An entry whose evidence is a file
+  the leads list already cites is no new fact: send it without `"ran"`,
+  also once the loop has no step left. When no cited file shows it and
+  the loop has no step left (a limit), add a lead of that kind marked
+  `blocked: needs-go`, with why, so a new round can run it. A vetoed lead does not clear its kind. The router kind is not one of
   the four.
   Also, lead N is a code lead whose `module` is in the
   checkout and says what to look for (`look_for`), and doctor says

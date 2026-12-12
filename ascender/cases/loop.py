@@ -14,10 +14,16 @@ to the owner. Inside one rung 1 study (no simulator), the agent loops:
 3. It sends the leads list with what the step found, naming the lead it
    ran (`"ran": N`): `ascender case leads ID --file F`. That update is
    checked as every update is (phase 3), and it is the loop's step: this
-   module counts it, and adds an entry to the plan's step log.
+   module counts it, and adds an entry to the plan's step log. A step that
+   changes nothing on the list (no lead changed state, no new fact, no new
+   lead, no kind of cause newly ruled out) is refused, and not counted: a
+   step that found nothing either way sets its lead aside (or blocks it)
+   and says why.
 4. It stops when a lead is ruled in (draft the answer), when no lead it may
    run is left (the exits), or at a limit: the most steps in one study, the
-   most captures for one finding, or a step that cited no new fact.
+   most captures for one finding, or a step that was of no use: it cited
+   no new fact, settled no lead (moved none to ruled-in, ruled-out,
+   set-aside or blocked) and ruled no kind of cause out (useful).
 
 **The go covers the loop.** One round is one plan.md and one go. The loop
 runs only when the approved plan names, in its case ledger, the methods it
@@ -39,9 +45,11 @@ as before.
 counted in (the round is the plan's approval: its sha256 and when it was
 given, round_key), the steps in it, the captures for the finding (all its
 studies and rounds), and the last step (its lead, its cost, how many new
-facts it cited). A new round starts its step count again, also when it
-uses the same study folder (a reopen, a plan sent back at the run's go, a
-re-baseline): its plan has its own go. Captures count for the whole
+facts it cited, the leads it settled and the kinds of cause it ruled out;
+a record from before those were kept counts its new facts only). A new
+round starts its step count again, also when it uses the same study folder
+(a reopen, a plan sent back at the run's go, a re-baseline): its plan has
+its own go. Captures count for the whole
 finding. Each step writes one `loop-step` event and one entry in the plan's
 step log. No notice is sent while the loop runs (owner's D6): the map and
 the page show where it stands, and the end of the loop is what the next
@@ -49,11 +57,13 @@ step reports.
 
 **Only a loop step moves a lead** while the loop runs. An update without
 `"ran"` may add open leads and mark leads blocked (what the move-on step
-asks when no lead may run), but it may not rule a lead in or out, set one
-aside, or cite a new fact: that would skip the limits and the scope check
-(check_update). A lead added halfway is sent as open first, with what it
-would show either way, and is run by a later step: a new lead is never
-ruled in or out in the update that adds it.
+asks when no lead may run), and rule a kind of cause out with a file the
+list already cites (no new fact, so also once the loop has used its step
+limit), but it may not rule a lead in or out, set one aside, or cite a new
+fact: that would skip the limits and the scope check (check_update). A
+lead added halfway is sent as open first, with what it would show either
+way, and is run by a later step: a new lead is never ruled in or out in the
+update that adds it.
 
 **A lead ruled in an earlier round** (it carries over in leads.json) does
 not stop the new round's loop: the earlier round's answer was not enough.
@@ -77,7 +87,6 @@ next step.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -105,7 +114,7 @@ STOPS = {
     "list-unreadable": "the leads list can't be read",
     "steps": "it reached the most steps for one study",
     "captures": "it reached the most captures for one finding",
-    "no-new-fact": "its last step cited no new fact",
+    "no-new-fact": "its last step cited no new fact and settled no lead",
 }
 #: Why one open lead can't be a loop step now, in plain words.
 CANT_RUN = {
@@ -126,6 +135,9 @@ HELD = ("method", "captures", "needs-go")
 
 #: The states only a loop step moves a lead to, while the loop runs.
 MOVED_BY_A_STEP = ("ruled-in", "ruled-out", "set-aside")
+#: A step that moves a lead to one of these settles it: the step was of use
+#: even with no new fact (state: the loop goes on after it).
+SETTLED = MOVED_BY_A_STEP + ("blocked",)
 
 
 class LoopError(store.CaseError):
@@ -328,10 +340,13 @@ def state(ws: Path, case: Mapping[str, Any], *, environ: Optional[Mapping[str, s
         return dict(out, stop="steps", why=f"the loop stopped: it did {done['steps']} of "
                                            f"{lim['steps']} steps in this study")
     last = done["last"]
-    if last is not None and not last.get("new_facts"):
+    if last is not None and not useful(last):
+        # A step record from before `settled` was kept says only its facts.
+        what = ("cited no new fact and settled no lead" if "settled" in last
+                else "cited no new fact")
         return dict(out, stop="no-new-fact",
                     why=f"the loop stopped: its last step (step {last.get('step')}, lead "
-                        f"{last.get('lead')}) cited no new fact")
+                        f"{last.get('lead')}) {what}")
     if runnable:
         x = runnable[0]
         return dict(out, next=x, why=f"next lead: lead {x['id']}, {x.get('look')} (step "
@@ -345,6 +360,16 @@ def state(ws: Path, case: Mapping[str, Any], *, environ: Optional[Mapping[str, s
                     why=f"the loop stopped: {_captures_text(done, lim, 'had')}, and only "
                         "capture leads are left")
     return dict(out, stop="no-lead", why="the loop stopped: no lead it may run is left")
+
+
+def useful(last: Mapping[str, Any]) -> bool:
+    """Whether a loop step was of use, so the loop goes on after it: it
+    cited a new fact, settled a lead (moved it to ruled-in, ruled-out,
+    set-aside or blocked) or ruled a kind of cause out. A step record from
+    before `settled` was kept counts its new facts only."""
+    if last.get("new_facts"):
+        return True
+    return bool(last.get("settled") or last.get("kinds_ruled_out"))
 
 
 def round_ended(ev: Mapping[str, Any]) -> bool:
@@ -435,12 +460,15 @@ def check_step(ws: Path, case: Mapping[str, Any], ran: Any, *,
 
 
 def check_update(ws: Path, case: Mapping[str, Any], last: Optional[Mapping[str, Any]],
-                 res: Mapping[str, Any], *, ran: bool) -> None:
+                 res: Mapping[str, Any], *, ran: bool, top: Optional[Path] = None) -> None:
     """While the loop runs for this study: a lead new in this update is not
     ruled in or out yet (its test comes before its check), and an update
     with no `"ran"` moves no lead to ruled-in, ruled-out or set-aside and
-    cites no new fact (module docstring). `res` is the checked update
-    (leads.check_leads). Refuses (LoopError); nothing is written."""
+    cites no new fact (module docstring). It may add a `kinds_ruled_out`
+    entry whose evidence is only files the list already cites (no new
+    fact; read inside the workspace `top`, default `ws`). `res` is the
+    checked update (leads.check_leads). Refuses (LoopError); nothing is
+    written."""
     if last is None or not applies(case) or not limits(ws, case)["on"]:
         return
     old = {x.get("id"): x for x in last.get("leads") or [] if isinstance(x, Mapping)}
@@ -456,22 +484,85 @@ def check_update(ws: Path, case: Mapping[str, Any], last: Optional[Mapping[str, 
         return
     moved = [x for x in rows if x.get("state") in MOVED_BY_A_STEP
              and (old.get(x.get("id")) or {}).get("state") != x.get("state")]
-    kinds = {json.dumps(k, sort_keys=True) for k in last.get("kinds_ruled_out") or []}
-    new_kinds = [k for k in res.get("kinds_ruled_out") or []
-                 if json.dumps(k, sort_keys=True) not in kinds]
+    # A kind ruled out with a file the list already cites is no new fact,
+    # so it needs no step (also once the loop has used its step limit).
+    top = Path(top) if top is not None else Path(ws).resolve()
+    known = leads_mod.files_cited(last, top)
+    new_kinds = [k for k in _changed_kinds(last, res.get("kinds_ruled_out"))
+                 if not k.get("evidence") or any(
+                     not isinstance(e, Mapping) or e.get("bad")
+                     or leads_mod._file_key(e, top) not in known
+                     for e in k.get("evidence") or [])]
     facts = new_facts(last, rows)
     if moved or facts or new_kinds:
         what = "; ".join(
             [f"lead {x.get('id')} is {leads_mod.STATES.get(x['state'], x['state'])} now"
              for x in moved]
             + ([f"{facts} new fact{'s' if facts != 1 else ''} cited"] if facts else [])
-            + ([f"a kind of cause ruled out ({', '.join(str(k.get('kind')) for k in new_kinds)})"]
+            + ([f"a kind of cause ruled out with a file the list does not cite yet "
+                 f"({', '.join(str(k.get('kind')) for k in new_kinds)})"]
                if new_kinds else []))
         raise LoopError(
             f"leads: while the cheap loop runs, only a loop step moves a lead or cites a new "
             f"fact ({what}). Name the lead the step ran (\"ran\": N), so it counts against "
-            "the loop's limits. Without \"ran\", an update may only add open leads or mark "
-            "leads blocked")
+            "the loop's limits. Without \"ran\", an update may only add open leads, mark "
+            "leads blocked, or rule a kind of cause out with a file the list already cites")
+
+
+def _changed_kinds(last: Optional[Mapping[str, Any]], kinds: Any) -> list[dict[str, Any]]:
+    """The `kinds_ruled_out` entries not in the last version as given
+    (leads._kind_key: the root an item was cited from does not count): new
+    ones, and old ones reworded or with an item added."""
+    had = {leads_mod._kind_key(k) for k in (last or {}).get("kinds_ruled_out") or []
+           if isinstance(k, Mapping)}
+    return [dict(k) for k in kinds or []
+            if isinstance(k, Mapping) and leads_mod._kind_key(k) not in had]
+
+
+def _new_kinds(last: Optional[Mapping[str, Any]], kinds: Any) -> list[str]:
+    """The kinds of cause newly ruled out: named in `kinds` and not in the
+    last version's `kinds_ruled_out`. An old kind reworded is not new."""
+    had = {str(k.get("kind")) for k in (last or {}).get("kinds_ruled_out") or []
+           if isinstance(k, Mapping)}
+    return [n for n in dict.fromkeys(str(k.get("kind")) for k in kinds or []
+                                     if isinstance(k, Mapping)) if n not in had]
+
+
+def _kind_facts(last: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
+                kinds: Any, top: Optional[Path]) -> int:
+    """How many files the `kinds_ruled_out` entries cite that neither the
+    last version nor this update's leads cite (leads._file_key, inside the
+    workspace `top`): new facts, as a lead's new citation is."""
+    known = leads_mod.files_cited(last, top) | leads_mod.files_cited({"leads": rows}, top)
+    new = {leads_mod._file_key(e, top) for k in _changed_kinds(last, kinds)
+           for e in k.get("evidence") or []
+           if isinstance(e, Mapping) and not e.get("bad") and isinstance(e.get("file"), str)}
+    return len(new - known)
+
+
+def step_did(last: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
+             kinds: Any, top: Optional[Path] = None) -> dict[str, Any]:
+    """What a loop step's update did to the list: {"facts" (new facts
+    cited: new_facts, and files a `kinds_ruled_out` entry cites first),
+    "settled" ([{lead, to}]: old leads it moved to a SETTLED state),
+    "moved" (old leads whose state changed), "added" (new lead ids),
+    "kinds" (the kinds of cause newly ruled out, by name: an old entry
+    reworded, or spelled another way, rules nothing new out), "changed"
+    (any of these)}. A step that changed none of these is refused
+    (leads.update); one that cited no new fact and settled nothing ends
+    the loop after it (useful). `top`: the workspace, for file spellings."""
+    old = {x.get("id"): x for x in (last or {}).get("leads") or [] if isinstance(x, Mapping)}
+    rows = [x for x in rows if isinstance(x, Mapping)]
+    moved = [x for x in rows if x.get("id") in old
+             and old[x.get("id")].get("state") != x.get("state")]
+    settled = [{"lead": x.get("id"), "to": x.get("state")} for x in moved
+               if x.get("state") in SETTLED]
+    added = [x.get("id") for x in rows if x.get("id") not in old]
+    new_k = _new_kinds(last, kinds)
+    facts = new_facts(last, rows) + _kind_facts(last, rows, kinds, top)
+    return {"facts": facts, "settled": settled, "moved": [x.get("id") for x in moved],
+            "added": added, "kinds": new_k,
+            "changed": bool(facts or moved or added or new_k)}
 
 
 def new_facts(last: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]) -> int:
@@ -482,7 +573,18 @@ def new_facts(last: Optional[Mapping[str, Any]], rows: Sequence[Mapping[str, Any
     return sum(max(0, len(x.get("cited") or []) - old.get(x.get("id"), 0)) for x in rows)
 
 
+def settled_words(settled: Sequence[Mapping[str, Any]], kinds: Sequence[str]) -> str:
+    """"lead 2 (ruled out); kind of cause ruled out: traffic", or "none"."""
+    bits = [f"lead {s.get('lead')} ({leads_mod.STATES.get(str(s.get('to')), s.get('to'))})"
+            for s in settled]
+    if kinds:
+        bits.append(f"kind{'s' if len(kinds) != 1 else ''} of cause ruled out: "
+                    + ", ".join(kinds))
+    return "; ".join(bits) or "none"
+
+
 def _entry(n: int, lead: Mapping[str, Any], *, after: str, lines: Sequence[str], facts: int,
+           settled: Sequence[Mapping[str, Any]], kinds: Sequence[str],
            done: Mapping[str, Any], lim: Mapping[str, Any], at: str) -> str:
     one = leads_mod.one_line
     cost = str(lead.get("cost") or "")
@@ -494,6 +596,7 @@ def _entry(n: int, lead: Mapping[str, Any], *, after: str, lines: Sequence[str],
         f"- What it found: {one(after)}",
         f"- How the leads changed: {' '.join(lines) if lines else 'no change'}",
         f"- New facts cited: {facts}",
+        f"- Leads settled: {settled_words(settled, kinds)}",
         f"- Limits: step {n} of at most {lim['steps']}; {done['captures']} of "
         f"{lim['captures']} captures for the finding",
         "", ""])
@@ -525,11 +628,13 @@ def log_step(ws: Path, case: Mapping[str, Any], text: str) -> str:
 
 def record_step(ws: Path, q: store.LocalWorkQueue, case_id: str, lead: Mapping[str, Any], *,
                 after: str, lines: Sequence[str], facts: int, leads_version: Any, by: str,
-                same: bool = False) -> dict[str, Any]:
+                settled: Sequence[Mapping[str, Any]] = (),
+                kinds: Sequence[str] = ()) -> dict[str, Any]:
     """Count one loop step in case["loop"], add it to the plan's step log,
-    and write one `loop-step` event (`same`: the list was left as it was,
-    so no `leads-updated` event goes with it). Returns {"step", "captures",
-    "event"}."""
+    and write one `loop-step` event. The step record keeps what the step
+    settled (`settled`: [{lead, to}], the leads it moved to a SETTLED state;
+    `kinds_ruled_out`: the kinds of cause it ruled out), so state can tell
+    a step of use (useful). Returns {"step", "captures", "event"}."""
     ws = Path(ws)
     case = q.get(case_id)
     lim = limits(ws, case)
@@ -538,11 +643,14 @@ def record_step(ws: Path, q: store.LocalWorkQueue, case_id: str, lead: Mapping[s
     n = done["steps"] + 1
     capture = lead.get("cost") == "capture"
     done = dict(done, captures=done["captures"] + (1 if capture else 0))
-    text = _entry(n, lead, after=after, lines=lines, facts=facts, done=done, lim=lim, at=at)
+    settled = [{"lead": s.get("lead"), "to": s.get("to")} for s in settled]
+    kinds = [str(k) for k in kinds]
+    text = _entry(n, lead, after=after, lines=lines, facts=facts, settled=settled, kinds=kinds,
+                  done=done, lim=lim, at=at)
     plan_file = log_step(ws, case, text)
     last = {"step": n, "lead": lead.get("id"), "look": lead.get("look"),
-            "cost": lead.get("cost"), "new_facts": int(facts), "at": at,
-            "leads_version": leads_version}
+            "cost": lead.get("cost"), "new_facts": int(facts), "settled": settled,
+            "kinds_ruled_out": kinds, "at": at, "leads_version": leads_version}
     rnd = round_key(case)
     case["loop"] = {"study": plan_study(case), "round": rnd, "steps": n,
                     "captures": done["captures"], "last": last}
@@ -551,10 +659,11 @@ def record_step(ws: Path, q: store.LocalWorkQueue, case_id: str, lead: Mapping[s
                      key=["loop-step", plan_study(case), rnd, n], at=at,
                      detail={"step": n, "lead": lead.get("id"), "look": lead.get("look"),
                              "cost": lead.get("cost"), "new_facts": int(facts),
+                             "settled": settled, "kinds_ruled_out": kinds,
                              "captures": done["captures"], "after": after,
                              "leads_version": leads_version, "study": plan_study(case),
                              "round": rnd,
-                             "step_log": plan_file, "list_same": bool(same),
+                             "step_log": plan_file,
                              "limits": {k: lim[k] for k in standing_rule.LOOP_PARTS}})
     q.save(case)
     q.add_events(case_id, [ev])

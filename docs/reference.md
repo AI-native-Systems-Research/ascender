@@ -971,6 +971,10 @@ against the last one, and refuses with every problem at once:
   value, by the same check as an answer's claims;
 - a ruled-out lead comes back only with evidence it has not cited before;
 - no lead is dropped: it changes state instead;
+- once a list exists, every old lead carries its `id`: a lead with no id
+  is a new lead, and one whose `look` is an old lead's is refused, naming
+  the id to give it (the first list needs no ids; an old row with no id,
+  from a hand-edited file, is still matched by its look);
 - the first list covers at least two kinds of cause, unless a fact already
   rules the others out (`kinds_ruled_out` says which, why, and the file);
 - every state but `open` says why, and each later version says which step
@@ -1012,7 +1016,12 @@ steps:
 2. Run it: read the saved data or the code, run a toolbox check, or
    capture.
 3. Send the leads list with what the step found, naming the lead it ran
-   (`"ran": N` in the file). The update is checked as every update is.
+   (`"ran": N` in the file). The update is checked as every update is. A
+   step that changes nothing on the list (no lead's state, no new fact,
+   no new lead, no new `kinds_ruled_out` entry; rewording an old entry,
+   or spelling its file another way, is no change) is refused, and no step
+   is counted: a step that found nothing either way sets its lead aside
+   (or blocks it) and says why in `after`.
 4. Stop when:
    - a lead is ruled in: draft the answer from it;
    - no lead it may run is left: go to the exits (a capture lead that
@@ -1020,7 +1029,10 @@ steps:
      writes the setup item);
    - a limit is reached: the most steps in the study, the most captures
      for the finding (see "The cheap loop's limits"), or a step that cited
-     no new fact.
+     no new fact and settled no lead. A step settles a lead when it moves
+     it to ruled in, ruled out, set aside or blocked; ruling out a kind of
+     cause counts too. The step's record and its step log entry ("Leads
+     settled: ...") say what it settled.
 
 `ascender move-on` shows where the loop stands: while it runs, the step is
 `study`, with "next lead: lead N, ..." and the step number. Each step adds
@@ -1078,9 +1090,13 @@ Allowed when the `traffic`, `hardware`, `software-settings` and
 of cause is cleared: a lead of that kind is ruled out or blocked, or the
 leads list has a `kinds_ruled_out` entry for it, with why and a cited file
 that still holds the value. A kind with no lead at all is not cleared, and
-the refusal names each kind that is not. Once the cheap loop has no step
-left, such a kind is cleared by a new lead of that kind marked `blocked:
-needs-go`, with why, so a new round can run it. A lead you vetoed does not
+the refusal names each kind that is not. While the cheap loop runs, an
+entry that cites a new file comes with a loop step (`"ran": N`); one whose
+evidence is a file the leads list already cites is no new fact, so an
+update without `"ran"` may add it, also once the loop has no step left.
+When no cited file shows it and the loop has no step left, such a kind is
+cleared by a new lead of that kind marked `blocked: needs-go`, with why,
+so a new round can run it. A lead you vetoed does not
 stop the exit, but it does not clear its kind either. (The `router` kind is not
 one of the four.) Also, the lead is a code lead that
 names a `module` in the checkout and what to look for (`look_for`); and

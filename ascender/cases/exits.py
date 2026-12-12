@@ -17,13 +17,14 @@ fact_problems). Only once:
   lead blocked so.
 
 When the round's cheap loop stopped at a limit (the steps, the captures, a
-step with no new fact: LIMIT_STOPS), no step can run the open cheap leads it
-did not run in this round, and the way to run them is a new round. So too
-for a cheap lead this round can't run at all (loop.HELD: a method the plan's
-go does not name, the captures used up, capture not on the standing rule).
-They are still open, so the ask is refused until they are marked `blocked:
-needs-go` (the refusal says so); the item then names them, under "Not run
-in this round", with what lets a new round run each (new_round).
+step that cited no new fact and settled no lead: LIMIT_STOPS), no step can
+run the open cheap leads it did not run in this round, and the way to run
+them is a new round. So too for a cheap lead this round can't run at all
+(loop.HELD: a method the plan's go does not name, the captures used up,
+capture not on the standing rule). They are still open, so the ask is
+refused until they are marked `blocked: needs-go` (the refusal says so);
+the item then names them, under "Not run in this round", with what lets a
+new round run each (new_round).
 
 Whether to try again is the owner's choice that starts that new round, so
 `ask-try-again` (and the code's own "can't tell" question) may be about
@@ -627,9 +628,12 @@ def spotlights_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: 
                 "it to the leads list: {kind, why, evidence: [{file, value}]}, citing a file "
                 f"that holds the value (`ascender case leads {case['case_id']} --file F`). "
                 "While the cheap loop runs, only a loop step's update (\"ran\": N) rules a "
-                "lead out or adds an entry; once the loop has no step left, add a lead of "
-                "that kind marked blocked instead (\"blocked\": \"needs-go\", with why), so "
-                "a new round can run it")
+                "lead out or adds an entry that cites a new file; an update without \"ran\" "
+                "may add an entry whose evidence is a file the leads list already cites (no "
+                "new fact, so no loop step is needed, also once the loop has no step left). "
+                "Once the loop has no step left and no file the list cites shows it, add a "
+                "lead of that kind marked blocked instead (\"blocked\": \"needs-go\", with "
+                "why), so a new round can run it")
     x = _lead(rows, lead)
     module = _code_lead(ws, case, x, lead, problems) if rows else None
     info: dict[str, Any] = {"module": module, "look_for": (x or {}).get("look_for")}

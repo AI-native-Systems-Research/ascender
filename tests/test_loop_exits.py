@@ -942,6 +942,36 @@ def test_an_entry_sent_again_keeps_the_study_it_was_cited_from(tmp_path):
     assert leads.kind_ruled_out_problem(entry, ws, ws / "studies" / "b") is None
 
 
+def test_an_old_entry_sent_again_as_it_was_keeps_its_study(tmp_path):
+    # Round A rules hardware out from studies/a; round B sends that entry
+    # again as it was. Its item keeps studies/a (and is not read from
+    # studies/b, whose file holds another value); the same file and value
+    # under another kind is cited from studies/b.
+    ws = tmp_path / "ws"
+    for name, value in (("a", 3.0), ("b", 4.0)):
+        d = ws / "studies" / name / "checks"
+        d.mkdir(parents=True)
+        (d / "x.json").write_text(json.dumps({"facts": [{"value": value}]}))
+    hw = {"kind": "hardware", "why": "the GPU check shows nothing off",
+          "evidence": [{"file": "checks/x.json", "value": 3.0}]}
+    first = leads.check_leads(
+        {"after": "the first list", "leads": copy.deepcopy(CODE_ONLY),
+         "kinds_ruled_out": [copy.deepcopy(hw)]},
+        None, ws / "studies" / "a", saved=lambda d: False, root_name="studies/a", top=ws)
+    last = {"leads": first["leads"], "kinds_ruled_out": first["kinds_ruled_out"],
+            "study": "studies/a"}
+    ms = {"kind": "measurement", "why": "the counts match",
+          "evidence": [{"file": "checks/x.json", "value": 4.0}]}
+    second = leads.check_leads(
+        {"after": "round B", "leads": copy.deepcopy(first["leads"]),
+         "kinds_ruled_out": [copy.deepcopy(hw), ms]},
+        last, ws / "studies" / "b", saved=lambda d: False, root_name="studies/b", top=ws)
+    got = {k["kind"]: [e["root"] for e in k["evidence"]] for k in second["kinds_ruled_out"]}
+    assert got == {"hardware": ["studies/a"], "measurement": ["studies/b"]}
+    for k in second["kinds_ruled_out"]:
+        assert leads.kind_ruled_out_problem(k, ws, ws / "studies" / "b") is None
+
+
 def test_an_entry_with_no_study_says_to_cite_the_fact_again(world, monkeypatch):
     # An entry saved before entries named their study is read from the
     # list's last study; when its file is not there, the refusal says what
@@ -970,6 +1000,47 @@ def test_an_entry_with_no_study_says_to_cite_the_fact_again(world, monkeypatch):
             "cite the fact again from a file in this study")
 
 
+def test_after_the_loop_limit_a_kind_is_ruled_out_with_a_file_the_list_cites(world,
+                                                                           monkeypatch):
+    # An entry whose evidence is a file the leads list already cites is no
+    # new fact: an update without "ran" adds it, also once the loop has no
+    # step left. One that cites a new file still needs a loop step.
+    w = world
+    fakes(monkeypatch)
+    _running(w, extra=LOOP_PLAN.format(steps=1, captures=3))
+    _loop_send(w, copy.deepcopy(CODE_ONLY), after="the first list")
+    cur = rows(w)
+    mark(w, cur, 1, state="ruled-out", why="the mix is the same")
+    _loop_send(w, cur, ran=1)
+    assert exits.loop_stopped(w.ws, _case(w))["stop"] == "steps"
+    text = refused(lambda: _spot_code(w), "these 3 are not",
+                   "an update without \"ran\" may add an entry whose evidence is a file the "
+                   "leads list already cites", "no loop step is needed")
+    cited = {"file": "checks/lead-1.json", "value": 2.0}       # lead 1's own fact
+    known = [{"kind": k, "why": f"the mix check also shows the {k} is as before",
+              "evidence": [dict(cited)]} for k in ("hardware", "software-settings")]
+    with pytest.raises(store.CaseError, match="with a file the list does not cite yet "
+                                              r"\(measurement\)"):
+        leads.update(w.ws, w.case_id, {"after": "x", "leads": rows(w),
+                                       "kinds_ruled_out": known + [_kind_out(w, "measurement")]},
+                     by="t", probe=False)
+    assert leads.read(w.ws, w.case_id)["kinds_ruled_out"] == []
+    known.append({"kind": "measurement", "why": "the mix check counts every request",
+                  "evidence": [{"file": "./checks/lead-1.json", "value": 2.0}]})
+    res = leads.update(w.ws, w.case_id, {"after": "the mix check rules out three kinds",
+                                         "leads": rows(w), "kinds_ruled_out": known},
+                       by="t", probe=False)
+    assert res["state"] == "updated" and res["loop"] is None
+    assert _case(w)["loop"]["steps"] == 1
+    # A value the file does not hold is still refused.
+    bad = copy.deepcopy(known) + [{"kind": "traffic", "why": "x",
+                                   "evidence": [{"file": "checks/lead-1.json", "value": 9.5}]}]
+    with pytest.raises(store.CaseError, match="does not hold the value 9.5"):
+        leads.update(w.ws, w.case_id, {"after": "x", "leads": rows(w),
+                                       "kinds_ruled_out": bad}, by="t", probe=False)
+    assert _spot_code(w)["state"] == "escalated"
+
+
 def test_after_the_loop_limit_a_blocked_lead_clears_a_kind(world, monkeypatch):
     # Once the loop has no step left, neither a "ran" step nor a new
     # kinds_ruled_out entry is taken: a lead of that kind marked blocked
@@ -981,7 +1052,7 @@ def test_after_the_loop_limit_a_blocked_lead_clears_a_kind(world, monkeypatch):
     cur = rows(w)
     mark(w, cur, 1, state="ruled-out", why="the mix is the same")
     _loop_send(w, cur, ran=1)
-    text = refused(lambda: _spot_code(w), "these 3 are not", "once the loop has no step left",
+    text = refused(lambda: _spot_code(w), "these 3 are not", "Once the loop has no step left",
                    "\"blocked\": \"needs-go\"")
     assert "four kinds of cause besides the code" not in text
     cur = rows(w)
@@ -1229,9 +1300,11 @@ def test_a_fact_is_asked_after_a_step_with_no_new_fact(world):
     _loop_send(w, [lead("the senders' mix", "traffic"), lead("the GPUs on the slow nodes",
                                                              "hardware"), dict(PERSON)],
                after="the first list")
-    _loop_send(w, rows(w), ran=1, after="the mix check: nothing new")
+    # The step only adds an open lead: no new fact, no lead settled.
+    _loop_send(w, rows(w) + [lead("the prompt lengths", "traffic")], ran=1,
+               after="the mix check: nothing either way, and a new idea")
     assert exits.loop_stopped(w.ws, _case(w))["stop"] == "no-new-fact"
-    _limit_ask(w, not_run=(1, 2))
+    _limit_ask(w, not_run=(1, 2, 4))
 
 
 def test_a_fact_is_asked_after_the_loop_reached_its_capture_limit(world):
