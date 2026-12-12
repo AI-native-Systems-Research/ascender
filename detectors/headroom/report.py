@@ -435,6 +435,10 @@ def _lines_totals(doc: dict) -> list[str]:
         out.append(f"- Sum of ACTIONABLE $/day: "
                    f"${t['sum_usd_per_day_actionable']:,.2f} — "
                    f"{t['sum_usd_per_day_note']}")
+    elif (doc.get("run") or {}).get("mode") == "tokens_and_dollars":
+        # No entry has a dollar figure: say so, so the line's absence is
+        # never read as $0.
+        out.append(f"- Sum of ACTIONABLE $/day: none — {t['sum_usd_per_day_note']}")
     if t.get("sum_tokens_per_day") is not None:
         out.append(f"- Sum of tokens/day: {t['sum_tokens_per_day']:,.0f} — "
                    f"{t['sum_tokens_per_day_note']}")

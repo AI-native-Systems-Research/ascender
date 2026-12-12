@@ -20,7 +20,6 @@ wrong zero.
 
 from __future__ import annotations
 
-import math
 from typing import Any, Callable, Optional
 
 from detectors.headroom.opportunities.base import GuardResult
@@ -265,10 +264,9 @@ def usable_gpus_per_pod(value: Any) -> Optional[float]:
     """fleet.gpus_per_pod when headroom can use it, a number above 0; else
     None, read as not given: never a TypeError and never a $0 built on a 0
     (issue #19)."""
-    if (value is None or isinstance(value, bool) or not isinstance(value, (int, float))
-            or not math.isfinite(value) or value <= 0):
-        return None
-    return value
+    from detectors.headroom.config import positive_problem
+
+    return None if positive_problem(value) else value
 
 
 def configured_gpus_text(configured: Optional[float]) -> str:

@@ -260,3 +260,34 @@ def test_made_up_replies_by_shape():
     two = r("n", "q", "5m", "two")
     assert two.values == (2.0, 1.0)
     assert len(two.labelled("pod")) == 2
+
+
+def test_empty_entry_settings_leave_the_dry_runs_list_whole():
+    """A cost model that leaves every per-entry setting empty (an older
+    draft) still lists every question: each entry reads its settings after
+    its questions, so the daily recording keeps the replies a day needs
+    once the owner gives them. The one question left out is HL-002's KV
+    share at the gate, whose text holds the gate level."""
+    import copy
+
+    from detectors.headroom.config import ENTRY_SETTINGS
+
+    full = _texts(_dry_run_list())
+    cost = CostModel.load(COST_MODEL)
+    data = copy.deepcopy(cost.data)
+    for key in ENTRY_SETTINGS:
+        section, leaf = key.split(".")
+        data[section][leaf] = None
+    promql.DRY_RUN_CAPTURE = []
+    try:
+        headroom._dry_run_collect(argparse.Namespace(at=AT, window_hours=None),
+                                  CostModel(data), Manifest.load(), "tokens_and_dollars")
+        empty = _texts(promql.DRY_RUN_CAPTURE)
+    finally:
+        promql.DRY_RUN_CAPTURE = None
+    assert empty <= full
+    missing = full - empty
+    assert len(missing) == 1, missing
+    gate = cost.const("prefill_kv_imbalance.saturation_gate_max_util")
+    assert missing == {normalize_query(prefill_kv_imbalance._share_kv_at_gate(
+        f"{cost.setting('windows.lookback_hours')}h", gate))}

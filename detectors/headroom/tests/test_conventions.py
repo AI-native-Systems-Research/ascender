@@ -340,14 +340,29 @@ def test_an_empty_kv_gate_level_is_unknown_and_its_question_is_not_asked(fixture
     assert "saturation_gate_max_util is empty" in entry.suppressed_reason
     assert "Q5_kv_share_at_gate" not in _asked_names(ctx)
     assert not any("None" in r.query for r in fixture.requests)
-    # Past a failed gate nothing more is asked.
+    # The gate cannot pass without its level, so the questions past it are
+    # asked here: a recorded day has their replies once the level is given.
+    assert {"Q4_cv", "Q7_tokens_per_pod"} <= set(_asked_names(ctx))
+
+
+def test_past_a_gate_that_fails_on_its_levels_nothing_more_is_asked(fixture):
+    """With both levels given, a gate that fails on the data asks nothing
+    past it, as before."""
+    from detectors.headroom.opportunities import prefill_kv_imbalance
+
+    _pool_saturation(fixture, 0.95)
+    ctx = make_ctx(fixture)
+    entry = prefill_kv_imbalance.run(ctx)
+    assert entry.status == "suppressed"
+    assert entry.suppressed_reason.startswith("saturated")
     assert "Q4_cv" not in _asked_names(ctx)
 
 
-def test_an_empty_pool_saturation_level_is_unknown_and_not_asked(fixture):
-    """The cost model leaves pool_saturation_gate_max empty. Its answer
-    could not be used, so the question is not asked, and the gate fails
-    as UNKNOWN; it is never compared with an empty level."""
+def test_an_empty_pool_saturation_level_is_unknown_but_still_asked(fixture):
+    """The cost model leaves pool_saturation_gate_max empty. The gate fails
+    as UNKNOWN; it is never compared with an empty level. Its question
+    does not hold the level, so it is still asked: a dry run lists it, and
+    a recorded day has its answer once the level is given."""
     from detectors.headroom.opportunities import prefill_kv_imbalance
 
     _pool_saturation(fixture, 0.30)
@@ -357,9 +372,8 @@ def test_an_empty_pool_saturation_level_is_unknown_and_not_asked(fixture):
     assert entry.status == "suppressed"
     assert entry.suppressed_reason.startswith("saturation unknown")
     assert "pool_saturation_gate_max is empty" in entry.suppressed_reason
-    assert "Q5_pool_saturation" not in _asked_names(ctx)
-    assert not any("llm_d_epp_flow_control_pool_saturation" in r.query
-                   for r in fixture.requests)
+    assert "Q5_pool_saturation" in _asked_names(ctx)
+    assert "0.300" not in entry.suppressed_reason
 
 
 def test_with_both_gate_levels_set_both_gate_questions_are_asked(fixture):

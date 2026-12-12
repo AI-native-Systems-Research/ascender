@@ -1065,7 +1065,8 @@ def check_cost(ctx: Context) -> Check:
     from ascender.bootstrap import cost
     from detectors.core import facts
     from detectors.headroom.config import (
-        empty_value_effect, setting_problems, setting_problems_text,
+        OWNER_VALUES, empty_value_effect, entry_setting_problems, load_yaml_text,
+        owner_value_problem, setting_problems, setting_problems_text,
     )
     ws = ctx.ws
     if ws is None or ctx.cluster is None:
@@ -1082,7 +1083,7 @@ def check_cost(ctx: Context) -> Check:
                 bare.append(pid)
             continue
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load_yaml_text(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, yaml.YAMLError) as exc:
             bad.append(f"{pid}: {_load_why(f'cost-models/{pid}.yaml', exc)}")
             continue
@@ -1103,6 +1104,21 @@ def check_cost(ctx: Context) -> Check:
                          "dollar figure)"
                          + (f". The ones headroom reads: {', '.join(read)}" if read else "")
                          + ". Give one by editing that file")
+        # Given, but not usable: headroom runs, and reads each as not given
+        # (an entry setting: that entry is skipped). A bad output.default_mode
+        # stops every headroom run for the pool, so that one is a problem.
+        unusable = {**entry_setting_problems(doc),
+                    **{k: why for k in OWNER_VALUES
+                       if (why := owner_value_problem(k, cost._get(doc, k)))}}
+        if "output.default_mode" in unusable:
+            bad.append(f"{pid}: cost-models/{pid}.yaml gives output.default_mode as "
+                       f"{unusable.pop('output.default_mode')}, so headroom cannot run")
+        if unusable:
+            notes.append(f"cost-models/{pid}.yaml gives {len(unusable)} value(s) headroom "
+                         "cannot use: "
+                         + ", ".join(f"{k} is {why}" for k, why in unusable.items())
+                         + ". Headroom runs and reads each as not given (an entry "
+                         "setting: that entry is skipped). Fix it by editing that file")
     fix = "edit that file by hand until it loads and gives every headroom setting"
     if bad:
         return Check(False, "a cost model has a problem: " + "; ".join(bad), owner=True,

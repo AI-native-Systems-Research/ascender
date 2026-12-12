@@ -143,6 +143,75 @@ def entry_setting_problem(key: str, value: Any) -> Optional[str]:
     return None
 
 
+def entry_setting_problems(data: Any) -> dict[str, str]:
+    """{key: why} for each ENTRY_SETTINGS key a cost model gives as
+    something its entry cannot use (left empty is not listed: that is
+    allowed, and empty_value_effect says what it costs)."""
+    out: dict[str, str] = {}
+    for key in ENTRY_SETTINGS:
+        found, value = _lookup(data, key)
+        why = entry_setting_problem(key, value) if found else None
+        if why and why != "empty":
+            out[key] = why
+    return out
+
+
+#: The two run modes. `output.default_mode` in a cost model is one of them.
+MODES = ("tokens_only", "tokens_and_dollars")
+
+
+def price_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as the GPU-hour price, or None when
+    headroom can use it (a number of 0 or more): "empty", or why not."""
+    if value is None:
+        return "empty"
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0):
+        return f"{value!r}, not a number of 0 or more"
+    return None
+
+
+def positive_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as a number headroom divides or multiplies
+    by (the prefill throughput, GPUs per pod), or None when it is usable,
+    a number above 0: "empty", or why not."""
+    if value is None:
+        return "empty"
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+        return f"{value!r}, not a number above 0"
+    return None
+
+
+def mode_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as `output.default_mode`, or None. Left
+    empty is fine: headroom then runs as tokens_only."""
+    if value is None or value in MODES:
+        return None
+    return f"{value!r}, not {' or '.join(MODES)}"
+
+
+#: The values only the owner gives that headroom reads, each with the
+#: check headroom makes when it reads it (mode_for_price, units.prefill_rate,
+#: guards.usable_gpus_per_pod, CostModel.default_mode). `bootstrap cost`
+#: refuses a `--set` these refuse, so a value it writes is one headroom uses.
+OWNER_VALUES: dict[str, Any] = {
+    "cost.usd_per_gpu_hour": price_problem,
+    "throughput.prefill_tokens_per_gpu_second": positive_problem,
+    "fleet.gpus_per_pod": positive_problem,
+    "output.default_mode": mode_problem,
+}
+
+
+def owner_value_problem(key: str, value: Any) -> Optional[str]:
+    """Why headroom cannot use `value` for the OWNER_VALUES `key`, or None
+    (also for a key it does not check). Empty is not a problem here: an
+    owner's value may be left empty (empty_value_effect)."""
+    check = OWNER_VALUES.get(key)
+    why = check(value) if check else None
+    return None if why == "empty" else why
+
+
 def _short(entry_id: str) -> str:
     return entry_id.split("-", 2)[0] + "-" + entry_id.split("-", 2)[1]
 
@@ -230,11 +299,36 @@ def _with_price_key(data: dict, where: str) -> dict:
     return {**data, "cost": {**cost, PRICE_LEAF: cost[old[0]]}}
 
 
+class _DatesAsText(yaml.SafeLoader):
+    """yaml.SafeLoader, but a date that is not a real day (an unquoted
+    `verified_on: 2026-02-30`, typed by hand) stays text instead of
+    stopping the load with a ValueError. verified_date then reads it as
+    no date: the value's age is not known, as for a quoted one."""
+
+
+def _date_or_text(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    try:
+        return yaml.SafeLoader.construct_yaml_timestamp(loader, node)
+    except ValueError:
+        return loader.construct_scalar(node)
+
+
+_DatesAsText.add_constructor("tag:yaml.org,2002:timestamp", _date_or_text)
+
+
+def load_yaml_text(text: str) -> Any:
+    """yaml.safe_load for a cost model: the same, except that a date that is
+    not a real day loads as text (_DatesAsText). Every reader of a cost
+    model uses it (headroom, `bootstrap cost`, `bootstrap status`, the
+    recorder), so none stops on a value the others read as undated."""
+    return yaml.load(text, Loader=_DatesAsText)
+
+
 def _load_yaml(path: Path) -> dict:
     if not path.exists():
         raise ConfigError(f"required config file is missing: {path}")
     try:
-        data = yaml.safe_load(path.read_text())
+        data = load_yaml_text(path.read_text())
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path.name} is not valid YAML: {exc}") from exc
     if not isinstance(data, dict):

@@ -1019,6 +1019,29 @@ def test_a_cost_model_is_drafted_then_written_with_the_owners_values(setup):
         doc = setup.status()
         assert _next(doc) == ("cost", "waiting on you")
         assert word in doc["next"]["why"], doc["next"]["why"]
+    # A value given by hand that headroom cannot use: an entry setting out
+    # of range or a price below 0 is a note (headroom runs, and skips the
+    # entry or reads the price as not given); a mode that is not one is a
+    # problem (every run stops on it).
+    (setup.ws / "cost-models" / "oak.yaml").write_text(
+        SETTINGS_YAML + "nixl_expiry:\n  reprefills_per_expiry: -1\n"
+        "cost:\n  usd_per_gpu_hour: -3\n")
+    row = _row(setup.status(), "cost")
+    note = next(n for n in row["notes"] if "cannot use" in n)
+    assert "nixl_expiry.reprefills_per_expiry is -1, not a number above 0" in note
+    assert "cost.usd_per_gpu_hour is -3, not a number of 0 or more" in note
+    (setup.ws / "cost-models" / "oak.yaml").write_text(
+        SETTINGS_YAML + "output:\n  default_mode: dollars\n")
+    doc = setup.status()
+    assert _next(doc) == ("cost", "waiting on you")
+    assert "output.default_mode as 'dollars'" in doc["next"]["why"], doc["next"]["why"]
+    # An unquoted date that is not a real day loads (as no date), never a
+    # stop: headroom reads it as undated too.
+    (setup.ws / "cost-models" / "oak.yaml").write_text(SETTINGS_YAML.replace(
+        "pinned_config:", "pinned_config:\n  values:\n    engine_ttl:\n      value: -1\n"
+        "      verified_on: 2026-02-30\n      OWNER: give it", 1))
+    row = _row(setup.status(), "cost")
+    assert any("engine_ttl.verified_on" in n for n in row["notes"]), row["notes"]
 
 
 @pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")

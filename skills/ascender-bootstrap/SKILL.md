@@ -449,7 +449,8 @@ is watched. For each pool:
    headroom's own settings at their standard values.
 3. `ascender bootstrap cost --workspace <folder> --pool P` shows the file
    and each value still empty, with what headroom leaves out while it is
-   (an empty price: tokens only), changing nothing. Ask for each, one at a
+   (an empty price or prefill throughput: tokens only; the draft leaves
+   both empty), changing nothing. Ask for each, one at a
    time; never give or guess one. Each may be left empty: headroom still
    runs. Say what is lost, as the preview gives it. A pinned value's date
    is its own `--set pinned_config.values.<name>.verified_on=<date>`.

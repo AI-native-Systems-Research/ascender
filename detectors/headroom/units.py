@@ -14,7 +14,6 @@ be tier `measured`.
 
 from __future__ import annotations
 
-import math
 from typing import Callable
 
 from detectors.headroom.errors import ValidationError
@@ -59,9 +58,10 @@ def prefill_rate(const: Callable) -> tuple[float | None, str | None]:
     leaves it empty: an entry then shows no GPU-second or dollar figure,
     keeps its token and request figures, and says why. Never a crash and
     never a figure built on a missing rate (issue #19)."""
+    from detectors.headroom.config import positive_problem
+
     rate = const("throughput.prefill_tokens_per_gpu_second")
-    if (rate is not None and not isinstance(rate, bool)
-            and isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0):
+    if positive_problem(rate) is None:
         return rate, None
     what = ("leaves throughput.prefill_tokens_per_gpu_second empty" if rate is None
             else f"gives throughput.prefill_tokens_per_gpu_second as {rate!r}, not a "

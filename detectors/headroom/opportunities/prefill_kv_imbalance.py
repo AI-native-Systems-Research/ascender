@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import math
 
+from detectors.headroom.config import entry_setting_problem
 from detectors.headroom.context import RunContext
 from detectors.headroom.guards import NO_GPUS_PER_POD, usable_gpus_per_pod
 from detectors.headroom.opportunities.base import (
@@ -36,6 +37,10 @@ from detectors.headroom.units import (
 
 ENTRY_ID = "HL-002-prefill-kv-imbalance"
 MODEL_VERSION = "1"
+
+#: The gate levels, settings of this model in the pool's cost model.
+GATE_KEY = "prefill_kv_imbalance.saturation_gate_max_util"
+POOL_GATE_KEY = "prefill_kv_imbalance.pool_saturation_gate_max"
 
 METRICS = (
     "vllm:kv_cache_usage_perc",
@@ -243,13 +248,6 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
 
     sampled_cap = "modeled" if any(g.state == "sampled" for g in guards) else None
     lookback = ctx.lookback
-    # A gate level is a setting of this model. Left empty, the gate is
-    # unknown (below); given as something that is not a number from 0 to 1,
-    # the entry is skipped and says why, never a TypeError (issue #19).
-    gate_max = ctx.entry_setting(
-        "prefill_kv_imbalance.saturation_gate_max_util", empty_ok=True)
-    pool_sat_max = ctx.entry_setting(
-        "prefill_kv_imbalance.pool_saturation_gate_max", empty_ok=True)
     gpus_per_pod = usable_gpus_per_pod(ctx.const("fleet.gpus_per_pod"))
     price = ctx.const("cost.usd_per_gpu_hour")
 
@@ -286,23 +284,39 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     # is already the bottleneck, so the balanced-fleet counterfactual is off.
     #
     # A gate level left empty in the pool's cost model cannot be compared
-    # with. Its question is then not asked (its answer could not be used),
-    # and that gate input is UNKNOWN, so the gate fails.
+    # with, so that gate input is UNKNOWN and the gate fails. The KV share
+    # question holds the level, so with none it is not asked.
     max_usage = ctx.query("Q5_max_usage", _max_usage(lookback)).value
-    kv_share = None
-    if gate_max is not None:
-        kv_share = ctx.query(
-            "Q5_kv_share_at_gate", _share_kv_at_gate(lookback, gate_max)).value
     preemptions = ctx.query("Q5_preemptions", _preemptions(lookback)).value
     waiting_capacity_share = ctx.query(
         "Q5_waiting_capacity_share", _share_waiting_capacity(lookback)).value
     # Pool saturation (tool problem #11): a routing change recommended
-    # during high load is exactly what must not be acted on. The level is
-    # hand-picked (cost_model.yaml), the peer group's HIGH band.
-    pool_saturation = None
-    if pool_sat_max is not None:
-        pool_saturation = ctx.query(
-            "Q5_pool_saturation", _pool_saturation(lookback)).value
+    # during high load is exactly what must not be acted on. Its question
+    # does not hold the level, so it is asked whatever the level is.
+    pool_saturation = ctx.query(
+        "Q5_pool_saturation", _pool_saturation(lookback)).value
+
+    # A gate level is a setting of this model, in the pool's cost model
+    # (the pool saturation level's standard is the peer group's HIGH band).
+    # Read after the questions that do not hold it, so a dry run (and the
+    # daily recording built from it) still lists them. Left empty, the gate
+    # is unknown (below). Given as something that is not a number from 0
+    # to 1, the entry is skipped and says why, never a TypeError (issue
+    # #19). Either way the gate cannot pass, so the questions a day past
+    # the gate asks are asked here: a recorded day can then be modelled
+    # once the level is given.
+    if any(entry_setting_problem(k, ctx.const(k)) for k in (GATE_KEY, POOL_GATE_KEY)):
+        ctx.query("Q4_cv", _cv_query())
+        ctx.query("Q7_tokens_per_pod", _tokens_per_pod(lookback))
+    gate_max = ctx.entry_setting(GATE_KEY, empty_ok=True)
+    pool_sat_max = ctx.entry_setting(POOL_GATE_KEY, empty_ok=True)
+    if pool_sat_max is None:
+        pool_saturation = None              # no level to compare it with
+    # This question holds the level, so it waits for one.
+    kv_share = None
+    if gate_max is not None:
+        kv_share = ctx.query(
+            "Q5_kv_share_at_gate", _share_kv_at_gate(lookback, gate_max)).value
 
     sustained = sustained_share(ctx)
     unknown = [name for name, v in (
@@ -344,8 +358,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     if pool_saturation is not None and pool_saturation >= pool_sat_max:
         gate_failures.append(
             f"pool saturation p99 over {lookback} = {pool_saturation:.3f}, "
-            f"at or above {pool_sat_max:g} (hand-picked: the peer group's "
-            f"HIGH band)"
+            f"at or above {pool_sat_max:g} ({POOL_GATE_KEY} in the pool's "
+            f"cost model)"
         )
 
     if gate_failures:

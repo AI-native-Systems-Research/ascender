@@ -458,3 +458,142 @@ def test_only_a_yyyy_mm_dd_date_is_a_date(text):
 
     assert verified_date(text) is None
     assert str(verified_date("2026-09-19")) == "2026-09-19"
+
+
+# ── review of PR #25 ─────────────────────────────────────────────────────
+
+def test_hl004_calls_the_ttl_infinite_only_when_it_is(fixture):
+    """The words that say the TTL is infinite (the action, the first
+    caveat, the dark entry's reason) follow the pinned value: infinite only
+    at -1, not known when it is not given, pinned at its value otherwise."""
+    from detectors.headroom.opportunities import nixl_expiry
+
+    def entry(ttl):
+        return nixl_expiry.run(make_ctx(
+            fixture, overrides={"pinned_config.values.engine_ttl.value": ttl}))
+
+    infinite, unknown, finite = entry(-1), entry(None), entry(30)
+    assert "It is already infinite" in infinite.recommended_action
+    assert "with an infinite engine_ttl" in infinite.caveats[0]
+    for e in (unknown, finite):
+        assert "already infinite" not in e.recommended_action
+        assert "with an infinite engine_ttl" not in e.caveats[0]
+    assert "not known" in unknown.recommended_action and "not given" in unknown.caveats[0]
+    assert "pinned at 30" in finite.recommended_action and "pinned at 30" in finite.caveats[0]
+    assert "infinite" in nixl_expiry.ttl_words(-1)["dark_why"]
+    assert "infinite" not in nixl_expiry.ttl_words(30)["dark_why"]
+    assert "not given" in nixl_expiry.ttl_words(None)["dark_why"]
+    assert "-1, meaning infinite" not in nixl_expiry.ttl_words(None)["dark_why"]
+
+
+def test_a_bare_pinned_value_is_given_to_hl004_and_to_the_pinned_list(fixture):
+    """`engine_ttl: -1`, with no {value:, verified_on:} around it: given
+    (and undated) in the pinned list, and given to HL-004 too."""
+    from detectors.headroom.config import CostModel
+    from detectors.headroom.opportunities import nixl_expiry
+
+    doc = _cost_doc()
+    doc["pinned_config"]["values"]["engine_ttl"] = -1
+    [p] = [p for p in CostModel(doc).pinned_constants() if p["key"] == "engine_ttl"]
+    assert (p["given"], p["dated"], p["value"]) == (True, False, -1)
+    entry = nixl_expiry.run(make_ctx(
+        fixture, overrides={"pinned_config.values.engine_ttl": -1}))
+    assert "engine_ttl" in {a.key for a in entry.assumptions}
+    assert "It is already infinite" in entry.recommended_action
+
+
+def test_a_dated_value_not_given_is_never_stale_and_listed_as_not_given():
+    """A date with no value: still not given. It has an age, but a value
+    that is not there is never stale and never recorded."""
+    from detectors.headroom.config import CostModel
+    from detectors.headroom.headroom import pinned_not_given_warning
+
+    doc = _cost_doc()
+    doc["pinned_config"]["values"]["engine_ttl"] = {
+        "value": None, "verified_on": "2000-01-01", "OWNER": "give it"}
+    as_of = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    pinned = {p["key"]: p for p in CostModel(doc).pinned_constants(as_of)}
+    ttl = pinned["engine_ttl"]
+    assert (ttl["given"], ttl["dated"]) == (False, True)
+    assert ttl["age_days"] > ttl["stale_after_days"] and not ttl["is_stale"]
+    warning = pinned_not_given_warning(list(pinned.values()))
+    assert "engine_ttl" in warning["text"]
+
+
+def test_a_dark_hl003_with_its_setting_empty_stays_dark(fixture):
+    """No outcome counter: HL-003 is dark, and an empty
+    wasted_prefill_fraction does not turn that into a skip."""
+    from detectors.headroom.opportunities import request_waste
+    from detectors.headroom.opportunities.base import DarkEntry
+
+    entry = request_waste.run(make_ctx(
+        fixture, overrides={"request_waste.wasted_prefill_fraction": None}))
+    assert isinstance(entry, DarkEntry)
+
+
+@pytest.mark.parametrize("key, entry_id", [
+    ("prefix_placement.filtered_inflation_haircut", "HL-001-prefix-placement"),
+    ("request_waste.wasted_prefill_fraction", "HL-003-request-waste"),
+    ("nixl_expiry.reprefills_per_expiry", "HL-004-nixl-expiry"),
+])
+def test_an_entry_with_its_setting_empty_still_asks_its_questions(fixture, key, entry_id):
+    """Each entry reads its setting after its questions, so a recorded day
+    holds every reply the entry needs once the owner gives it."""
+    _outcome_present(fixture)
+    model = _models()[entry_id]
+    given = make_ctx(fixture)
+    model.run(given)
+    empty = make_ctx(fixture, overrides={key: None})
+    with pytest.raises(ValueNotGiven):
+        model.run(empty)
+    assert [q["name"] for q in empty.queries_run] == [q["name"] for q in given.queries_run]
+
+
+def test_an_unquoted_date_that_is_not_a_day_loads_as_no_date(tmp_path):
+    """`verified_on: 2026-02-30`, unquoted and typed by hand: the cost model
+    still loads, and the value is undated, as a quoted one is."""
+    from detectors.headroom.config import CostModel
+
+    text = (helpers.TESTDATA / "cost-models" / "maple.yaml").read_text()
+    doc = yaml.safe_load(text)
+    doc["pinned_config"]["values"]["engine_ttl"]["verified_on"] = "DATE"
+    path = tmp_path / "maple.yaml"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False).replace("'DATE'", "2026-02-30")
+                    .replace("DATE", "2026-02-30"))
+    with pytest.raises(ValueError):
+        yaml.safe_load(path.read_text())
+    pinned = {p["key"]: p for p in CostModel.load(path).pinned_constants()}
+    assert (pinned["engine_ttl"]["given"], pinned["engine_ttl"]["dated"]) == (True, False)
+
+
+def test_a_mode_in_the_cost_model_that_is_not_one_is_named_as_the_cost_models(
+        wired, tmp_path, capsys):
+    """The run stops, and says the mode came from the cost model, not from
+    a --mode flag nobody passed."""
+    def change(doc):
+        doc["output"]["default_mode"] = "dollars"
+
+    _fixture, state_dir = wired
+    code, _doc = _run(state_dir, _workspace(tmp_path, change))
+    captured = capsys.readouterr()
+    assert code != 0
+    said = captured.out + captured.err
+    assert "output.default_mode in the pool's cost model" in said, said
+    assert "--mode must" not in said
+
+
+def test_the_report_says_there_is_no_dollar_total_not_nothing():
+    """report.md, like the JSON: no total in a dollars run is said, so the
+    missing line is never read as $0."""
+    from detectors.headroom.report import _lines_totals
+
+    totals = {"open_entries": 0, "dark_entries": 0, "suppressed_entries": 0,
+              "entries_by_tier": {}, "sum_usd_per_day_actionable": None,
+              "sum_usd_per_day_note": "No open entry has a dollar figure, so there is no "
+                                      "total. This is not $0.",
+              "sum_tokens_per_day": None, "fully_measured_entries": 0,
+              "fully_measured_note": ""}
+    lines = "\n".join(_lines_totals({"totals": totals, "run": {"mode": "tokens_and_dollars"}}))
+    assert "Sum of ACTIONABLE $/day: none" in lines and "not $0" in lines
+    lines = "\n".join(_lines_totals({"totals": totals, "run": {"mode": "tokens_only"}}))
+    assert "ACTIONABLE" not in lines

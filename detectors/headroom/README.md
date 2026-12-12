@@ -266,8 +266,9 @@ one (issue #19). What is left out (`empty_value_effect` in config.py):
 
 - `cost.usd_per_gpu_hour` empty (or not a number of 0 or more), or
   `throughput.prefill_tokens_per_gpu_second` empty (or not a number above
-  0): dollar figures need both, so a `tokens_and_dollars` run runs as
-  `tokens_only` and warns (`price_not_given` or `throughput_not_given`).
+  0): headroom shows dollar figures only when both are given, so a
+  `tokens_and_dollars` run runs as `tokens_only` and warns
+  (`price_not_given`, or `throughput_not_given` when the price is given).
   No dollar total or ranking reads a missing figure as $0. In tokens_only,
   an entry with no throughput keeps its token and request figures and
   says why in a caveat.

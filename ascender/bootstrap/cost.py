@@ -32,7 +32,10 @@ missing, empty or not a whole number above 0 (an older draft, a hand
 edit) is not written, and its preview gives no short code. The
 per-entry ones (ENTRY_SETTINGS) may be left empty: the entry that needs
 one is then skipped (an HL-002 gate: HL-002 is suppressed). A `--set` of
-either kind that headroom could not use is refused.
+either kind that headroom could not use is refused, and so is one of the
+owner's values that headroom reads but could not use (a price below 0, a
+throughput or GPUs per pod of 0, an `output.default_mode` that is not a
+mode: hconfig.OWNER_VALUES, the checks headroom itself makes).
 
 The first form changes nothing: it shows the file that would be written,
 the values still empty, and a short code, the first 12 characters of a
@@ -95,13 +98,16 @@ def _is_note(key: str) -> bool:
 def empty_values(doc: Any, at: str = "") -> list[str]:
     """The dotted path of each value a cost model still leaves empty (null).
     A `{value: null, OWNER: ...}` pair is one value, named by its key; once
-    its value is given, a missing or empty `verified_on` beside it (the date
-    it was checked) is listed as `<key>.verified_on`."""
+    its value is given, a `verified_on` beside it (the date it was checked)
+    that is missing, empty or not a date (YYYY-MM-DD) is listed as
+    `<key>.verified_on`: headroom reads it as undated too
+    (hconfig.verified_date)."""
     if isinstance(doc, Mapping):
         if "OWNER" in doc and "value" in doc:
             if doc.get("value") is None:
                 return [at]
-            return [f"{at}.verified_on"] if doc.get("verified_on") is None else []
+            return ([f"{at}.verified_on"]
+                    if hconfig.verified_date(doc.get("verified_on")) is None else [])
         out: list[str] = []
         for k, v in doc.items():
             if _is_note(str(k)):
@@ -119,8 +125,10 @@ def _parse(key: str, raw: str) -> Any:
     if not raw:
         raise CostError(f"--set {key}=: give a value after the =")
     try:
-        val = yaml.safe_load(raw)
-    except yaml.YAMLError:
+        # A date that is not a real day (2026-02-30) loads as text; the
+        # date check below then refuses it in words.
+        val = hconfig.load_yaml_text(raw)
+    except (yaml.YAMLError, ValueError):
         val = raw
     if isinstance(val, (date, datetime)):
         val = raw
@@ -169,6 +177,10 @@ def _set(doc: dict, item: str) -> str:
         if why:
             raise CostError(f"--set {key}={raw}: headroom cannot use {why} (the standard "
                             f"is {hconfig.ENTRY_SETTINGS[key]['standard']:g})")
+    why = hconfig.owner_value_problem(key, val)
+    if why:
+        raise CostError(f"--set {key}={raw}: headroom cannot use {why}; it would read it "
+                        "as not given")
     here = node[last]
     if isinstance(here, dict):
         if "OWNER" in here and "value" in here:
@@ -209,7 +221,7 @@ def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
                         f"cost-draft --pool {pool_id}` first")
     src = DRAFTS / found[-1] / DRAFT_FILE
     try:
-        doc = yaml.safe_load((ws / src).read_text(encoding="utf-8"))
+        doc = hconfig.load_yaml_text((ws / src).read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
         raise CostError(f"{src} does not load as YAML; run `ascender rules cost-draft --pool "
                         f"{pool_id}` again") from None
@@ -221,16 +233,22 @@ def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
         raise CostError("--set names the same value twice; give each value once")
     empty = empty_values(doc)
     wrong = hconfig.setting_problems(doc)
+    # A hand edit of the draft is checked too: headroom runs on it, and
+    # reads each of these as not given (or skips the entry).
+    unusable = {**hconfig.entry_setting_problems(doc),
+                **{k: why for k in hconfig.OWNER_VALUES
+                   if (why := hconfig.owner_value_problem(k, _get(doc, k)))}}
     body = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
     text = (f"# Cost model for pool {pool_id}, from {src}.\n"
             "# Put in use by `ascender bootstrap cost` on the owner's yes. "
             + (f"{len(empty)} value(s) still empty.\n" if empty else "Every value is filled in.\n")
             + body)
-    yaml.safe_load(text)                       # it must load as written
+    hconfig.load_yaml_text(text)               # it must load as written
     sha = _sha(json.dumps({"pool": pool_id, "file": rel, "text": _sha(text.encode("utf-8"))},
                           sort_keys=True).encode("utf-8"))
     return {"state": "todo", "cluster_id": cluster_id, "file": rel, "draft": str(src),
             "text": text, "set": given, "empty": empty, "settings_wrong": wrong,
+            "unusable": unusable,
             "doc": doc,
             "sha256": sha, "code": sha[:CODE_LEN]}
 
@@ -277,18 +295,37 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: str, who:
 # --------------------------------------------------------------------------- #
 
 
+def _get(doc: Any, key: str) -> Any:
+    """The value at a dotted key, or None when it is not there."""
+    for part in key.split("."):
+        if not isinstance(doc, Mapping):
+            return None
+        doc = doc.get(part)
+    return doc
+
+
 def _price_note(doc: Mapping[str, Any]) -> list[str]:
-    price = (doc.get("cost") or {}).get("usd_per_gpu_hour")
-    rate = (doc.get("throughput") or {}).get("prefill_tokens_per_gpu_second")
-    mode = (doc.get("output") or {}).get("default_mode")
-    if price is not None and mode == "tokens_only":
+    price_ok = hconfig.price_problem(_get(doc, hconfig.PRICE_KEY)) is None
+    rate_ok = hconfig.positive_problem(_get(doc, hconfig.PREFILL_RATE_KEY)) is None
+    mode = _get(doc, "output.default_mode")
+    if price_ok and mode in (None, "tokens_only"):
         return ["The price is given, but output.default_mode is still tokens_only, so "
                 "headroom shows no dollar figure. To show them, also "
                 "--set output.default_mode=tokens_and_dollars"
-                + ("." if rate is not None else
-                   ", and give throughput.prefill_tokens_per_gpu_second: dollar figures "
-                   "need both.")]
+                + ("." if rate_ok else
+                   ", and give throughput.prefill_tokens_per_gpu_second: headroom shows "
+                   "dollar figures only when both are given.")]
     return []
+
+
+def _unusable_effect(key: str) -> str:
+    """What headroom does with a value it cannot use, at the dotted `key`."""
+    if key == "output.default_mode":
+        return "every headroom run for the pool stops on it"
+    if key in hconfig.ENTRY_SETTINGS:
+        entry = hconfig.ENTRY_SETTINGS[key]["entry"]
+        return f"{entry} is skipped, and says why"
+    return f"headroom reads it as not given ({hconfig.empty_value_effect(key)})"
 
 
 def empty_lines(keys: Sequence[str]) -> list[str]:
@@ -364,6 +401,9 @@ def run(args: Any) -> int:
                 print(line)
         elif not p["settings_wrong"]:
             print("every value is filled in")
+        for key, why in p["unusable"].items():
+            print(f"headroom cannot use {key}: it is {why}; {_unusable_effect(key)}. "
+                  "Give it with --set")
         for line in _price_note(p["doc"]):
             print(line)
         print()

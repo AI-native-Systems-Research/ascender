@@ -102,7 +102,10 @@ class RunContext:
             f"give it in cost-models/<pool>.yaml. Nothing is filled in."))
 
     def const_or(self, key: str, default: Any) -> Any:
-        """Only for genuinely optional per-entry settings, e.g. close floors."""
+        """A constant the cost model may leave out: `default` when it is not
+        there (a pinned value the owner has not given, say, or a close
+        floor). Never for a value an entry needs to model: that is
+        const() or entry_setting()."""
         try:
             return self.const_fn(key)
         except MissingConstant:

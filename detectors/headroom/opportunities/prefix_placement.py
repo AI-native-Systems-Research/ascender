@@ -256,12 +256,6 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     sampled_cap = "modeled" if any(g.state == "sampled" for g in guards) else None
 
     lookback = ctx.lookback
-    # A setting of this model: skipped, saying why, when the cost model
-    # leaves it empty. The throughput is the owner's: without it the entry
-    # keeps its token figure and shows no GPU-second or dollar one.
-    haircut = ctx.entry_setting(HAIRCUT)
-    rate, no_rate = prefill_rate(ctx.const)
-    price = ctx.const("cost.usd_per_gpu_hour")
 
     # Step 1. Prompt tokens through the prefix plugin.
     prompt_tokens = ctx.query("Q1_prompt_tokens", _q1(lookback)).require_value()
@@ -296,6 +290,16 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
 
     role_mix = ctx.query("Q6_role_mix", _q6(lookback)).labelled("endpoint_role")
     override_share = ctx.query("Q7_override_share", _q7(lookback)).value
+
+    # A setting of this model: skipped, saying why, when the cost model
+    # leaves it empty. Read after the questions, so a dry run (and the
+    # daily recording built from it) still lists them all, and a recorded
+    # day can be modelled once the setting is given. The throughput is the
+    # owner's: without it the entry keeps its token figure and shows no
+    # GPU-second or dollar one.
+    haircut = ctx.entry_setting(HAIRCUT)
+    rate, no_rate = prefill_rate(ctx.const)
+    price = ctx.const("cost.usd_per_gpu_hour")
 
     # Step 4. Raw placement share.
     raw_placement = filtered + not_picked

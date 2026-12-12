@@ -29,7 +29,8 @@ the pool's headroom never shows a dollar figure built on a missing price.
 
 Written to rules/drafts/onboard-<pool>-<day>/cost-model.yaml (temp +
 rename; the same inputs give the same bytes). Nothing in use is written:
-the owner fills the OWNER values and copies it to cost-models/<pool>.yaml.
+`ascender bootstrap cost` fills in the owner's values (--set) and, on the
+owner's yes, writes it as cost-models/<pool>.yaml.
 """
 from __future__ import annotations
 

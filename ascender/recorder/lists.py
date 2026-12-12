@@ -536,9 +536,11 @@ def _unusable_settings(path: Path) -> Optional[str]:
     not load, is not a mapping, or one of headroom's own settings is
     missing, empty or not a whole number above 0. The same check headroom
     makes (load_pool_cost_model, CostModel.setting)."""
-    from detectors.headroom.config import setting_problems, setting_problems_text
+    from detectors.headroom.config import (
+        load_yaml_text, setting_problems, setting_problems_text,
+    )
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = load_yaml_text(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError) as exc:
         return f"{path} does not load ({type(exc).__name__}); fix it by hand"
     if not isinstance(doc, Mapping):

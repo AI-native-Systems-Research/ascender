@@ -235,6 +235,16 @@ def test_refused_unattended(ws, monkeypatch, capsys):
     ("cost.usd_per_gpu_hour=null", "give one value"),
     ("cost.usd_per_gpu_hour=", "give a value"),
     ("cost.usd_per_gpu_hour", "KEY=VALUE"),
+    # A date that is not a real day: refused in words, never a traceback.
+    ("pinned_config.values.engine_ttl.verified_on=2026-02-30", "YYYY-MM-DD"),
+    ("pinned_config.values.engine_ttl.verified_on=2026-13-01", "YYYY-MM-DD"),
+    # An owner's value headroom reads but could not use (it would read it
+    # as not given, or, for the mode, stop every run).
+    ("output.default_mode=dollars", "not tokens_only or tokens_and_dollars"),
+    ("cost.usd_per_gpu_hour=$2.50", "not a number of 0 or more"),
+    ("cost.usd_per_gpu_hour=-3", "not a number of 0 or more"),
+    ("fleet.gpus_per_pod=0", "not a number above 0"),
+    ("fleet.gpus_per_pod=eight", "not a number above 0"),
 ])
 def test_a_wrong_value_stops_on_one_line(ws, capsys, item, word):
     before = _files(ws)
@@ -321,7 +331,7 @@ def test_a_pinned_value_and_its_date(pair):
     cost._set(doc, "pinned_config.values.engine_ttl=-1")
     # Given, its date is the one value still empty.
     assert cost.empty_values(doc) == ["pinned_config.values.engine_ttl.verified_on"]
-    for bad in ("Dec 1", "2026-1-5", "TODO"):
+    for bad in ("Dec 1", "2026-1-5", "TODO", "2026-02-30", "2026-13-01"):
         with pytest.raises(cost.CostError, match="YYYY-MM-DD"):
             cost._set(doc, f"pinned_config.values.engine_ttl.verified_on={bad}")
     cost._set(doc, "pinned_config.values.engine_ttl.verified_on=2026-09-19")
@@ -334,7 +344,52 @@ def test_the_dollar_note_asks_for_the_throughput_too():
            "throughput": {"prefill_tokens_per_gpu_second": None},
            "output": {"default_mode": "tokens_only"}}
     [note] = cost._price_note(doc)
-    assert "throughput.prefill_tokens_per_gpu_second" in note and "need both" in note
+    assert "throughput.prefill_tokens_per_gpu_second" in note and "both are given" in note
     doc["throughput"]["prefill_tokens_per_gpu_second"] = 1000
     [note] = cost._price_note(doc)
     assert "throughput" not in note
+
+
+@pytest.mark.parametrize("verified_on", [None, "", "2026/09/19", "2026-02-30", "TODO"])
+def test_an_undated_value_is_listed_as_headroom_reads_it(verified_on):
+    """empty_values lists a given value's date whenever headroom reads it as
+    undated (config.verified_date), not only when it is missing."""
+    from detectors.headroom.config import verified_date
+    doc = {"pinned_config": {"values": {"engine_ttl": {
+        "value": -1, "verified_on": verified_on, "OWNER": "give it"}}}}
+    assert verified_date(verified_on) is None
+    assert cost.empty_values(doc) == ["pinned_config.values.engine_ttl.verified_on"]
+
+
+@pytest.mark.parametrize("item", [
+    "output.default_mode=tokens_and_dollars", "output.default_mode=tokens_only",
+    "cost.usd_per_gpu_hour=0", "cost.usd_per_gpu_hour=2.5",
+    "throughput.prefill_tokens_per_gpu_second=2600", "fleet.gpus_per_pod=8",
+])
+def test_an_owners_value_headroom_can_use_is_taken(item):
+    doc = {"output": {"default_mode": "tokens_only"}, "cost": {"usd_per_gpu_hour": None},
+           "throughput": {"prefill_tokens_per_gpu_second": None},
+           "fleet": {"gpus_per_pod": None}}
+    assert cost._set(doc, item) == item.split("=")[0]
+
+
+@pytest.mark.parametrize("raw", ["0", "-5", "fast", "true"])
+def test_a_throughput_headroom_cannot_use_is_refused(raw):
+    doc = {"throughput": {"prefill_tokens_per_gpu_second": None}}
+    with pytest.raises(cost.CostError, match="not a number above 0"):
+        cost._set(doc, f"throughput.prefill_tokens_per_gpu_second={raw}")
+    assert doc["throughput"]["prefill_tokens_per_gpu_second"] is None
+
+
+def test_a_hand_edited_value_headroom_cannot_use_is_named_in_the_preview(ws, capsys):
+    import copy
+    doc = copy.deepcopy(DRAFT)
+    doc["fleet"]["gpus_per_pod"] = 0
+    doc["nixl_expiry"] = {"reprefills_per_expiry": -1}
+    _draft(ws, "maple", "2099-01-01", doc)
+    p = cost.plan(ws, "maple")
+    assert set(p["unusable"]) == {"fleet.gpus_per_pod", "nixl_expiry.reprefills_per_expiry"}
+    cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"])
+    out = capsys.readouterr().out
+    assert "headroom cannot use fleet.gpus_per_pod" in out
+    assert "HL-004-nixl-expiry is skipped" in out

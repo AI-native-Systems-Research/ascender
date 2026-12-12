@@ -307,9 +307,10 @@ short:
   no dollar figure (`price_not_given`, `throughput_not_given`), or a pinned
   value not checked (`pinned_constant_not_given`).
   An entry whose own model setting is empty is listed under `skipped`
-  with kind `value_not_given` (an empty HL-002 gate level: HL-002 is
-  suppressed, its saturation unknown). Say what is missing and who gives
-  it; it is setup, not a cluster finding.
+  with kind `value_not_given`. The one exception is an empty HL-002 gate
+  level: HL-002 is not skipped but suppressed, its saturation unknown.
+  Say what is missing and who gives it; it is setup, not a cluster
+  finding.
 - **`kv_block_*_seconds` histograms missing from decode.**
   `--kv-cache-metrics-sample 0.01` is prefill-only by design.
 - **`llm_d_epp_flow_control_stale_endpoints` non-zero.** This means

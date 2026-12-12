@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
-import math
 import os
 import re
 import sys
@@ -53,10 +52,9 @@ from detectors.core import timing as core_timing
 from detectors.headroom import promql
 from detectors.headroom import state_names
 from detectors.headroom.config import (
-    PREFILL_RATE_KEY, PRICE_KEY, CostModel, Manifest, setting_problems,
-    setting_problems_text,
+    PREFILL_RATE_KEY, PRICE_KEY, CostModel, Manifest, positive_problem, price_problem,
+    setting_problems, setting_problems_text,
 )
-from detectors.headroom.units import prefill_rate
 from detectors.headroom.errors import (
     ConfigError, LedgerError, PreflightError, PrometheusUnreachable,
     QueryError, ReplayMismatch, ScopeUnavailable, StateError, StatusError,
@@ -1256,8 +1254,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     manifest = Manifest.load()
     mode = args.mode or cost.default_mode
     if mode not in ("tokens_only", "tokens_and_dollars"):
+        where = ("--mode" if args.mode else
+                 "output.default_mode in the pool's cost model "
+                 "(cost-models/<pool>.yaml)")
         raise ConfigError(
-            f"--mode must be tokens_only or tokens_and_dollars; got {mode!r}")
+            f"{where} must be tokens_only or tokens_and_dollars; got {mode!r}")
     mode, price_warning = mode_for_price(mode, cost)
 
     if getattr(args, "dry_run", False):
@@ -1275,6 +1276,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"\n# {len(captured)} queries across the five opportunity models "
               f"plus guards.\n# No socket was opened, no request was sent, and "
               f"no rows were written.", file=sys.stderr)
+        if price_warning:
+            # The questions listed are the tokens_only run's: say why.
+            print(f"# {price_warning['text']}", file=sys.stderr)
         return 0
 
     snapshot = promql.SNAPSHOT
@@ -1852,9 +1856,10 @@ def check_out_folder(args: argparse.Namespace) -> None:
 
 
 def mode_for_price(mode: str, cost: "CostModel") -> tuple[str, Optional[dict]]:
-    """The run's mode, and a warning when it changed. Dollar figures need
-    two values only the owner gives: the GPU-hour price and the prefill
-    throughput (every token entry's dollars run through it). A
+    """The run's mode, and a warning when it changed. Headroom shows dollar
+    figures only when two values only the owner gives are both given: the
+    GPU-hour price and the prefill throughput (every token entry's dollars
+    run through it). A
     tokens_and_dollars run on a cost model that leaves either empty, or
     gives one headroom cannot use, runs as tokens_only: no dollar figure is
     built on a missing value, and no total or ranking reads a missing
@@ -1862,18 +1867,10 @@ def mode_for_price(mode: str, cost: "CostModel") -> tuple[str, Optional[dict]]:
     owner's to give."""
     if mode != "tokens_and_dollars":
         return mode, None
-    price = cost.const(PRICE_KEY)
-    rate = cost.const(PREFILL_RATE_KEY)
-    missing = []
-    if not (price is not None and not isinstance(price, bool)
-            and isinstance(price, (int, float)) and math.isfinite(price) and price >= 0):
-        missing.append(f"{PRICE_KEY} ("
-                       + ("empty" if price is None
-                          else f"{price!r}, not a number of 0 or more") + ")")
-    if prefill_rate(cost.const)[0] is None:
-        missing.append(f"{PREFILL_RATE_KEY} ("
-                       + ("empty" if rate is None
-                          else f"{rate!r}, not a number above 0") + ")")
+    missing = [f"{key} ({why})" for key, why in (
+        (PRICE_KEY, price_problem(cost.const(PRICE_KEY))),
+        (PREFILL_RATE_KEY, positive_problem(cost.const(PREFILL_RATE_KEY))),
+    ) if why]
     if not missing:
         return mode, None
     return "tokens_only", {
@@ -1881,8 +1878,8 @@ def mode_for_price(mode: str, cost: "CostModel") -> tuple[str, Optional[dict]]:
         else "throughput_not_given",
         "level": "warn",
         "text": (f"Asked for tokens_and_dollars, but the pool's cost model has no "
-                 f"usable {' or '.join(missing)}. Dollar figures need both, so this "
-                 f"run is tokens_only: no dollar figure and no GPU-second figure is "
+                 f"usable {' or '.join(missing)}. Headroom shows dollar figures only "
+                 f"when both are given, so this run is tokens_only: no dollar figure and no GPU-second figure is "
                  f"shown. Give them in cost-models/<pool>.yaml to see them."),
     }
 

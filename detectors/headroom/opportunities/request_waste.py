@@ -254,19 +254,22 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
     request into GPU-seconds needs an assumption about how far it got.
     """
     lookback = ctx.lookback
-    # A setting of this model: skipped, saying why, when the cost model
-    # leaves it empty. The throughput is the owner's: without it the entry
-    # keeps its request figure and shows no GPU-second or dollar one.
-    fraction = ctx.entry_setting("request_waste.wasted_prefill_fraction")
-    rate, no_rate = prefill_rate(ctx.const)
-    price = ctx.const("cost.usd_per_gpu_hour")
-
     wasted_requests = ctx.query(
         "Q1_waste_outcomes", _q1_waste_outcomes(lookback)).require_value()
     total_requests = ctx.query(
         "Q2_total_requests", _q2_total_requests(lookback)).require_value()
     avg_tokens = ctx.query(
         "Q5_avg_prompt_tokens", _avg_prompt_tokens(lookback)).require_value()
+
+    # A setting of this model: skipped, saying why, when the cost model
+    # leaves it empty. Read after the questions, so a dry run (and the
+    # daily recording built from it) still lists them all, and a recorded
+    # day can be modelled once the setting is given. The throughput is the
+    # owner's: without it the entry keeps its request figure and shows no
+    # GPU-second or dollar one.
+    fraction = ctx.entry_setting("request_waste.wasted_prefill_fraction")
+    rate, no_rate = prefill_rate(ctx.const)
+    price = ctx.const("cost.usd_per_gpu_hour")
 
     waste_rate = safe_divide(wasted_requests, total_requests, what="waste rate")
     wasted_tokens = wasted_requests * avg_tokens * fraction
