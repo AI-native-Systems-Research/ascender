@@ -198,10 +198,13 @@ class Session:
                 stages.sync(self.w.ws, words[3], appr=self.appr, by=BY)
             elif words[1:] == ["preflight"]:
                 # What this machine can do, in the session's own environment.
-                # The reach check is a no-op connect: no network.
+                # The reach check is a no-op connect, and the test query a fake
+                # that says the key is taken: no network.
                 from ascender import preflight
                 preflight.run(self.w.ws, by=BY, environ=self.environ,
-                              connect_=lambda host, port, timeout: None)
+                              connect_=lambda host, port, timeout: None,
+                              query_=lambda base, var, timeout: {
+                                  "kind": "ok", "status": 200, "detail": ""})
             else:
                 raise AssertionError(f"a first step the driver does not know: {f}")
 

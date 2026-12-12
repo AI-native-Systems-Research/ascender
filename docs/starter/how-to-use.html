@@ -138,7 +138,7 @@
             <tr><td><code>ascender move-on</code></td><td>Each finding's next step, and whether this session may do it. Reads only. <code>--case ID</code> for one.</td></tr>
             <tr><td><code>ascender inbox apply</code></td><td>Act on every answer you wrote in <code>inbox/answers/</code>, once each. The answers are your choices, already made, so this records none of its own: the scheduled run runs it first.</td></tr>
             <tr><td><code>ascender move-on notify</code></td><td>The scheduled run's last step: the daily view's top again, and your notify command, if you set one.</td></tr>
-            <tr><td><code>ascender preflight</code></td><td>What a study can do on this machine (capture, log read, code fetch), and what to fix. It never reads a key. The scheduled run runs it while a finding waits for a setup fix.</td></tr>
+            <tr><td><code>ascender preflight</code></td><td>What a study can do on this machine (capture, log read, code fetch), and what to fix. It tries the key with one small read-only query, and never shows or saves it. The scheduled run runs it while a finding waits for a setup fix.</td></tr>
             <tr><td><code>ascender snapshot</code></td><td>Only the daily snapshot and each new day's verdict.</td></tr>
             <tr><td><code>ascender goals --day D</code></td><td>Check each pool's goals against one saved day. Offline.</td></tr>
             <tr><td><code>ascender detect</code></td><td>Run each detector once per pool. <code>--from-snapshot</code> runs from a saved day with no network.</td></tr>

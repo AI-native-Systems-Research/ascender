@@ -496,11 +496,14 @@ When you must ask, the ask is one of three kinds:
   N is `capture`, `log-read` or `code-fetch`; W says, in plain words, what
   the step needed it for. For `capture`, add `--token-env VAR`: the name
   of the env var the study's capture reads the key from (the capture
-  tool's own `--token-env`). The command runs `ascender preflight` first
-  (it never reads the key). The preflight only sees whether the key's env
-  var is set and the tool and login are there. When the step itself was
-  refused (the key or login ran out, or the account lacks a permission),
-  add `--seen "<the step's error line>"`; never put a key in it. Without
+  tool's own `--token-env`). The command runs `ascender preflight` first.
+  The preflight sees whether the key's env var is set, whether the tool
+  and login are there, and whether Prometheus takes the key (one small
+  read-only query; the key is never shown or saved). So a key that ran
+  out or has no access needs no `--seen`. When the step itself was
+  refused in a way the preflight can't see (a login that ran out, or a
+  permission its test query did not need), add `--seen "<the step's
+  error line>"`; never put a key in it. Without
   `--seen`, it refuses when the ability is ready: then go on with the
   step. Otherwise it writes one setup item for the owner (one per ability,
   listing every finding that waits), and the finding stops as `stuck`, "it

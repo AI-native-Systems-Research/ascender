@@ -53,6 +53,9 @@ def ws(tmp_path, monkeypatch):
     monkeypatch.delenv(unattended.ENV, raising=False)
     monkeypatch.delenv(KEY_ENV, raising=False)
     monkeypatch.setattr(preflight, "connect", Answers())
+    # The preflight's test query: a fake that says the key is taken (no network).
+    monkeypatch.setattr(preflight, "query", lambda base, var, timeout: {
+        "kind": "ok", "status": 200, "detail": ""})
     w = gf.Workspace(tmp_path / "ws")
     p = w.root / "cluster.yaml"
     doc = yaml.safe_load(p.read_text())
@@ -312,7 +315,7 @@ def test_a_preflight_with_no_probe_does_not_end_a_wait_for_a_host_that_did_not_a
     out = preflight.run(ws.root, by="t", probe=False)
     assert out["released"] == [] and out["closed"] == []
     ab = out["doc"]["capture_env"][KEY_ENV]
-    assert ab["ready"] is True and ab["not_checked"] == ["reach"]
+    assert ab["ready"] is True and ab["not_checked"] == ["reach", "access"]
     c = store.LocalWorkQueue(ws.root).get("oak-1")
     assert c["wait_setup"] and holds.setup_hold(ws.root, c)
     assert events(ws, "oak-1", preflight.SETUP_FIXED) == []

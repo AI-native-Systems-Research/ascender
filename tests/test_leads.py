@@ -49,6 +49,9 @@ def ws(tmp_path, monkeypatch):
     monkeypatch.delenv(unattended.ENV, raising=False)
     monkeypatch.delenv(KEY_ENV, raising=False)
     monkeypatch.setattr(preflight, "connect", Answers())
+    # The preflight's test query: a fake that says the key is taken (no network).
+    monkeypatch.setattr(preflight, "query", lambda base, var, timeout: {
+        "kind": "ok", "status": 200, "detail": ""})
     w = gf.Workspace(tmp_path / "ws")
     p = w.root / "cluster.yaml"
     doc = yaml.safe_load(p.read_text())

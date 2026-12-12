@@ -17,8 +17,13 @@ them ahead of time, and says for each ability whether it is ready, and why:
                  cluster credential or a model endpoint setting, by NAME
                  only); the metrics key's env var is set
                  in this session (not needed for a Prometheus on this
-                 machine); and the host answers on its port (a plain
-                 connect, no request is sent; `--no-probe` leaves it out).
+                 machine); the host answers on its port (a plain
+                 connect); and Prometheus answers ONE small read-only
+                 query (QUERY) sent with the key, through the capture
+                 tool's own client, so a key that is set but refused (it
+                 ran out, or has no read access) shows as not ready before
+                 a study needs it. `--no-probe` leaves out the connect and
+                 the query: nothing is sent, and the key is not tried.
                  The capture tool reads the key from an env var it is
                  named with (`--token-env VAR`), not from the token file
                  the daily recording uses, and it uses no CA bundle file,
@@ -40,13 +45,17 @@ preflight.json), so the wait ends on the var the study needs.
 It also lists the kinds of data no Ascender tool collects (NOT_COLLECTABLE):
 asking for them is never a setup fix.
 
-**No secret is read.** The key's env var is checked for being set and not
-empty, with the capture tool's own check (recorder.prom.token_env_problem,
-which ascender.investigation.capture_prom uses for --token-env; the capture
-tool itself is never imported here: only the runtime reaches it);
-its value is never kept, printed or written. preflight.json holds the env
-var's NAME only. The kubeconfig's `users` (which hold tokens) are never
-read (ascender.collect.kube.context_server).
+**No secret is kept or shown.** The key's env var is checked for being set
+and not empty, with the capture tool's own check
+(recorder.prom.token_env_problem, which ascender.investigation.capture_prom
+uses for --token-env; the capture tool itself is never imported here: only
+the runtime reaches it). With the probe on, the key is used once, in the
+test query (`query`): the capture tool's client (recorder.prom.PromClient)
+reads it from the env var only when it sends the request, and scrubs it
+from any error text; the preflight itself never holds it. Its value is
+never kept, printed or written. preflight.json holds the env var's NAME
+only. The kubeconfig's `users` (which hold tokens) are never read
+(ascender.collect.kube.context_server).
 
 It writes `preflight.json` in the workspace, and then lets go of every
 finding that waited for an ability that is ready now (`ascender case
@@ -59,10 +68,11 @@ list while a finding waits for a setup fix or a setup item is open, and the
 scheduled run runs it. The owner may also answer the setup item `fixed`:
 that runs the preflight again at once (ascender.cases.apply).
 
-Some setup problems only the step itself can see: a key or a login that
-is set but was refused (it ran out, or the account lacks a permission).
-The step records what it saw (`ask-setup --seen TEXT`). The preflight
-can't check that, so such a wait does not end on the preflight alone: it
+Some setup problems only the step itself can see: a login that is set but
+was refused, or a key the test query was not refused for but the step was
+(say, the account lacks a permission one query needs). The step records
+what it saw (`ask-setup --seen TEXT`). The preflight can't check that, so
+such a wait does not end on the preflight alone: it
 ends on the owner's `fixed` answer to its own setup item (with a preflight
 that says the ability is ready), or `--clear`. A `fixed` for one ability
 never ends a wait for another. A `fixed` given while the preflight in that
@@ -76,9 +86,10 @@ longer holds it, and the next preflight ends it with a `setup-wait-ended`
 event.
 
 Reads only, except preflight.json, the waits it ends and the setup items it
-closes. At the top it imports only the standard library and ascender.ledger
-(itself light): ascender.cases.holds asks `ability` and `wait_of` for every
-finding on every `ascender move-on`.
+closes. The one request it sends is the read-only test query. At the top
+it imports only the standard library and ascender.ledger (itself light):
+ascender.cases.holds asks `ability` and `wait_of` for every finding on
+every `ascender move-on`.
 """
 from __future__ import annotations
 
@@ -118,6 +129,10 @@ NOT_COLLECTABLE = (
      "why": "no tool runs a command in a server; Ascender only reads (gets and logs)"},
 )
 PROBE_TIMEOUT_S = 5.0
+#: The one small read-only query the probe sends with the key (query), and
+#: how long it waits for the answer (connect, then read).
+QUERY = "vector(1)"
+QUERY_TIMEOUT_S = 5.0
 FIXED = "fixed"
 SETUP_KIND = "setup"
 SETUP_FIXED = "setup-fixed"
@@ -290,7 +305,9 @@ def check_method(name: str) -> Optional[dict[str, Any]]:
 
 def check_capture(ws: Path, cluster: Mapping[str, Any], problem: Optional[str], *,
                   environ: Mapping[str, str], var: str, probe: bool,
-                  connect_: Callable[[str, int, float], None]) -> dict[str, Any]:
+                  connect_: Callable[[str, int, float], None],
+                  query_: Callable[[str, Optional[str], float], Mapping[str, Any]]
+                  ) -> dict[str, Any]:
     from urllib.parse import urlsplit
     from ascender.recorder import prom as recorder_prom
     fix_key = (f"Put the read-only metrics key in the env var {var} of the session that runs "
@@ -343,27 +360,135 @@ def check_capture(ws: Path, cluster: Mapping[str, Any], problem: Optional[str], 
         checks.append(_check("env", False, f"the capture tool would refuse this session: "
                                            f"{str(exc).rstrip('.')}"))
         fix = ("Unset, in the session that runs Ascender, the settings named above. " + fix)
-    if host in recorder_prom.LOOPBACK_HOSTS:
+    loopback = host in recorder_prom.LOOPBACK_HOSTS
+    bad = recorder_prom.token_env_problem(var, environ)
+    if loopback:
         checks.append(_check("key", True, "no metrics key is needed: Prometheus is on this "
                                           "machine"))
     else:
-        bad = recorder_prom.token_env_problem(var, environ)
         checks.append(_check("key", bad is None,
                              f"the metrics key is not in this session: {bad}" if bad else
                              f"the metrics key's env var {var} is set in this session"))
-    if probe:
-        try:
-            connect_(host, port, PROBE_TIMEOUT_S)
-            checks.append(_check("reach", True, f"{host}:{port} answers"))
-        except OSError as exc:
-            checks.append(_check("reach", False, f"{host}:{port} does not answer from here "
-                                                 f"({type(exc).__name__})"))
-            fix = ("Make sure this machine can reach Prometheus (a VPN or network that is "
-                   "off, say). " + fix)
-    else:
+    # The test query is sent with the key when its env var is set, and with
+    # none only to a Prometheus on this machine (as the capture tool does).
+    keyed = bad is None
+    if not probe:
         checks.append(_check("reach", True, "whether Prometheus answers was not checked "
                                             "(--no-probe)", checked=False))
+        checks.append(_check("access", True, "the metrics key was not tried: no query was "
+                                             "sent (--no-probe)", checked=False))
+        return _result("capture", checks, fix)
+    try:
+        connect_(host, port, PROBE_TIMEOUT_S)
+        checks.append(_check("reach", True, f"{host}:{port} answers"))
+    except OSError as exc:
+        checks.append(_check("reach", False, f"{host}:{port} does not answer from here "
+                                             f"({type(exc).__name__})"))
+        fix = ("Make sure this machine can reach Prometheus (a VPN or network that is "
+               "off, say). " + fix)
+    if all(c["ok"] for c in checks) and (keyed or loopback):
+        ans = query_(base, var if keyed else None, QUERY_TIMEOUT_S)
+        said, fix_query = _access_words(ans, var if keyed else None)
+        if (keyed and ans.get("kind") == "not-sent" and environ is not os.environ
+                and recorder_prom.token_env_problem(var, os.environ) is not None):
+            # The key check read the env it was given; the capture tool's
+            # client reads the key from this process's own environment.
+            said = (f"the env var {var} is set in the env the preflight was given, but not "
+                    "in this process's own environment, where the capture tool's client "
+                    "reads the key, so no query was sent")
+            fix_query = f"Set {var} in the environment of the process that runs Ascender."
+        checks.append(_check("access", fix_query is None, said))
+        if fix_query:
+            # Every check before it passed, so only the query's own fix is
+            # said, with how to put a fresh key in place when it was refused.
+            fix = fix_query + (" " + fix_key if ans.get("kind") == "refused" else "")
     return _result("capture", checks, fix)
+
+
+def query(base: str, var: Optional[str], timeout: float) -> dict[str, Any]:
+    """Send ONE small read-only instant query (QUERY) to the Prometheus at
+    `base`, with the key in the env var `var` (None: no key, only for a
+    Prometheus on this machine). It goes through the capture tool's own
+    client (recorder.prom.PromClient, with the settings
+    ascender.investigation.capture_prom.prom_client gives it): GET only, one
+    host, the query API path, TLS verified, no redirect followed, and the
+    key read from the env var only when the request is sent. The key is
+    never kept or returned: the answer holds no error text of the client's,
+    only the HTTP status, the error's type name, and Prometheus's own error
+    words with the key scrubbed out. Never raises.
+
+    {"kind": ok | refused | http | timeout | failed | bad-answer | not-sent,
+     "status": HTTP status or None, "detail": plain words or ""}"""
+    from ascender.recorder import prom as recorder_prom
+    from ascender.recorder.model import Question
+    try:
+        client = recorder_prom.PromClient(
+            recorder_prom.PromSettings(url=base, token_file=None, token_env=var),
+            timeout=(timeout, timeout))
+    except recorder_prom.SafetyError as exc:
+        return {"kind": "not-sent", "status": None, "detail": str(exc)}
+    except ImportError:
+        return {"kind": "not-sent", "status": None,
+                "detail": "the requests library the capture tool uses is not installed"}
+    try:
+        reply = client.ask(Question(tool="extra", label="preflight", query=QUERY,
+                                    kind="instant"))
+    except recorder_prom.SafetyError as exc:
+        return {"kind": "not-sent", "status": None, "detail": str(exc)}
+    finally:
+        client.close()
+    status = reply.http_status
+    if reply.ok:
+        return {"kind": "ok", "status": status, "detail": ""}
+    if status is None:
+        # A network error or timeout: only the error's type name is kept (the
+        # client's text names it first, then a colon).
+        name = str(reply.error or "").split(":", 1)[0].strip() or "an error"
+        kind = "timeout" if "timeout" in name.lower() else "failed"
+        return {"kind": kind, "status": None, "detail": name}
+    if status in (401, 403):
+        return {"kind": "refused", "status": status, "detail": ""}
+    if status == 200:
+        return {"kind": "bad-answer", "status": status, "detail": ""}
+    body = reply.body if isinstance(reply.body, Mapping) else {}
+    detail = " ".join(str(body.get("error") or "").split())[:120]
+    return {"kind": "http", "status": status,
+            "detail": detail + (" (a redirect, not followed)" if 300 <= status < 400 else "")}
+
+
+def _access_words(ans: Mapping[str, Any], var: Optional[str]) -> tuple[str, Optional[str]]:
+    """What the test query's answer says, and its fix (None when ready)."""
+    kind, status = ans.get("kind"), ans.get("status")
+    detail = str(ans.get("detail") or "")
+    key = f"the metrics key in {var}" if var else "no key"
+    if kind == "ok":
+        return (f"Prometheus answered a small read-only query sent with {key}", None)
+    if kind == "refused" and not var:
+        return (f"Prometheus refused a small read-only query sent with no key (HTTP "
+                f"{status}): it asks for a key", "Get a read-only metrics key that can read "
+                                                 "Prometheus.")
+    if kind == "refused":
+        return (f"Prometheus refused {key} (HTTP {status}): it may have expired, or it has "
+                "no read access", f"Get a fresh read-only metrics key that can read "
+                                  f"Prometheus and put it in {var}.")
+    if kind == "timeout":
+        return (f"Prometheus did not answer a small read-only query within "
+                f"{QUERY_TIMEOUT_S:g} s ({detail})", "Check that Prometheus is up and not "
+                                                     "overloaded, then try again.")
+    if kind == "http":
+        return (f"Prometheus answered a small read-only query with HTTP {status}"
+                f"{': ' + detail if detail else ''}", "Check that Prometheus works and that "
+                                                      "cluster.yaml names its URL, then try "
+                                                      "again.")
+    if kind == "bad-answer":
+        return ("the host answered a small read-only query, but not with a Prometheus query "
+                "result", "Check that cluster.yaml names the Prometheus URL itself (not a "
+                          "login page or another service).")
+    if kind == "not-sent":
+        return (f"the capture tool's client did not send a small read-only query: {detail}",
+                "Fix what is named above in the session that runs Ascender.")
+    return (f"a small read-only query to Prometheus failed ({detail or 'no reason'})",
+            "Check that this machine can reach Prometheus, then try again.")
 
 
 def check_log_read(ws: Path, cluster: Mapping[str, Any], problem: Optional[str], *,
@@ -428,23 +553,40 @@ def _once(connect_: Callable[[str, int, float], None]) -> Callable[[str, int, fl
     return call
 
 
+def _query_once(query_: Callable[[str, Optional[str], float], Mapping[str, Any]]
+                ) -> Callable[[str, Optional[str], float], Mapping[str, Any]]:
+    """query_, sent once per host and key (with no key, a Prometheus on this
+    machine is asked once, however many unset env vars are checked)."""
+    seen: dict[tuple[str, Optional[str]], Mapping[str, Any]] = {}
+
+    def call(base: str, var: Optional[str], timeout: float) -> Mapping[str, Any]:
+        if (base, var) not in seen:
+            seen[(base, var)] = query_(base, var, timeout)
+        return seen[(base, var)]
+    return call
+
+
 def check(workspace: Path, *, environ: Optional[Mapping[str, str]] = None,
           token_env: Optional[str] = None, token_envs: Sequence[str] = (),
           probe: bool = True,
-          connect_: Optional[Callable[[str, int, float], None]] = None) -> dict[str, Any]:
+          connect_: Optional[Callable[[str, int, float], None]] = None,
+          query_: Optional[Callable[[str, Optional[str], float], Mapping[str, Any]]] = None
+          ) -> dict[str, Any]:
     """The preflight's findings, as preflight.json holds them. Writes nothing.
     `capture` is checked with `token_env`; `capture_env` holds the capture
     check for it and for each of `token_envs` (the env vars waiting
-    findings name)."""
+    findings name). The key checks read `environ`, but the test query's
+    client (the capture tool's) reads the key from os.environ, as the
+    capture tool does: a key only in `environ` is said as not sent."""
     from ascender import unattended
     ws = Path(workspace)
     env = os.environ if environ is None else environ
     cluster, problem = _cluster(ws)
     var = token_env_name(token_env)
     names = [var] + sorted({str(v) for v in token_envs if v and _ENV_NAME.match(str(v))} - {var})
-    reach = _once(connect_ or connect)
+    reach, ask = _once(connect_ or connect), _query_once(query_ or query)
     capture_env = {v: check_capture(ws, cluster, problem, environ=env, var=v, probe=probe,
-                                    connect_=reach) for v in names}
+                                    connect_=reach, query_=ask) for v in names}
     abilities = {
         "capture": capture_env[var],
         "log-read": check_log_read(ws, cluster, problem, environ=env),
@@ -458,11 +600,13 @@ def check(workspace: Path, *, environ: Optional[Mapping[str, str]] = None,
 
 def check_ability(workspace: Path, need: str, *, environ: Optional[Mapping[str, str]] = None,
                   token_env: Optional[str] = None, probe: bool = False,
-                  connect_: Optional[Callable[[str, int, float], None]] = None
-                  ) -> dict[str, Any]:
+                  connect_: Optional[Callable[[str, int, float], None]] = None,
+                  query_: Optional[Callable[[str, Optional[str], float], Mapping[str, Any]]]
+                  = None) -> dict[str, Any]:
     """One ability's check, as check() makes it, without the others (the
     cheap loop asks only whether this session can capture now). Writes
-    nothing; with probe False (the default) nothing connects out."""
+    nothing; with probe False (the default) nothing connects out. As in
+    check(), the test query's client reads the key from os.environ."""
     if need not in ABILITIES:
         raise PreflightError(f"the ability is one of {', '.join(ABILITIES)}, not {need!r}")
     ws = Path(workspace)
@@ -473,7 +617,7 @@ def check_ability(workspace: Path, need: str, *, environ: Optional[Mapping[str, 
     if need == "log-read":
         return check_log_read(ws, cluster, problem, environ=env)
     return check_capture(ws, cluster, problem, environ=env, var=token_env_name(token_env),
-                         probe=probe, connect_=connect_ or connect)
+                         probe=probe, connect_=connect_ or connect, query_=query_ or query)
 
 
 # --------------------------------------------------------------------------- #
@@ -655,6 +799,7 @@ def waiting_envs(ws: Path) -> list[str]:
 def run(workspace: Path, *, by: str = "ascender preflight",
         environ: Optional[Mapping[str, str]] = None, token_env: Optional[str] = None,
         probe: bool = True, connect_: Optional[Callable[[str, int, float], None]] = None,
+        query_: Optional[Callable[[str, Optional[str], float], Mapping[str, Any]]] = None,
         keep: Sequence[str] = (), owner_need: Optional[str] = None) -> dict[str, Any]:
     """Check (each env var a waiting finding names too), write
     preflight.json, then end the waits it lets go. {doc, path, released,
@@ -662,7 +807,7 @@ def run(workspace: Path, *, by: str = "ascender preflight",
     from detectors.core import files
     ws = Path(workspace)
     doc = check(ws, environ=environ, token_env=token_env, token_envs=waiting_envs(ws),
-                probe=probe, connect_=connect_)
+                probe=probe, connect_=connect_, query_=query_)
     p = files.atomic_write_text(path(ws), json.dumps(doc, indent=1, sort_keys=True) + "\n")
     return {"doc": doc, "path": p, **release(ws, doc, by=by, keep=keep,
                                              owner_need=owner_need)}
@@ -747,16 +892,19 @@ def _cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
 
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("preflight", help="check what this machine and session can do for a "
-                                         "study (capture, log read, code fetch), without "
-                                         "reading any secret; writes preflight.json and lets "
-                                         "go of the findings that waited for a fix now made")
+                                         "study (capture, log read, code fetch); the metrics "
+                                         "key is only sent in one small read-only query, "
+                                         "never shown or saved; writes preflight.json and "
+                                         "lets go of the findings that waited for a fix now "
+                                         "made")
     p.add_argument("--workspace", default=None)
     p.add_argument("--token-env", default=None, metavar="VAR",
                    help="the NAME of the env var that holds the metrics key for the "
                         f"capture tool (default: {DEFAULT_TOKEN_ENV}; each env var a waiting "
                         "finding names is checked too); its value is never read out")
     p.add_argument("--no-probe", action="store_true",
-                   help="don't check that Prometheus answers on its port")
+                   help="send nothing: don't check that Prometheus answers on its port, "
+                        "and don't try the metrics key with a small read-only query")
     p.add_argument("--by", default="ascender preflight", help="who runs it")
     p.add_argument("--json", action="store_true", help="the same as data")
     p.set_defaults(func=_cmd)

@@ -62,6 +62,9 @@ def setup(w, monkeypatch, *, key=False, limits=None, only=None):
         monkeypatch.setenv(KEY_ENV, "made-up-not-a-key")
         w.env[KEY_ENV] = "made-up-not-a-key"
     monkeypatch.setattr(preflight, "connect", Answers())
+    # The preflight's test query: a fake that says the key is taken (no network).
+    monkeypatch.setattr(preflight, "query", lambda base, var, timeout: {
+        "kind": "ok", "status": 200, "detail": ""})
     p = w.ws / "cluster.yaml"
     doc = yaml.safe_load(p.read_text())
     doc["prometheus"] = {"url": "https://metrics.made-up.example.invalid"}

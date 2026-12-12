@@ -2,19 +2,25 @@
 
 It finds setup problems before a study needs them: for each ability
 (capture, log read, code fetch) it says ready or not, and why, and it lists
-the kinds of data no tool collects. It never reads a secret: the metrics
-key's env var is only checked for being set, and preflight.json names the
-env var, never its value.
+the kinds of data no tool collects. It never shows or saves a secret: the
+metrics key's env var is checked for being set, the key is sent only in one
+small read-only test query, and preflight.json names the env var, never its
+value.
 
 Made-up workspaces in a temp folder. Fake env vars only (monkeypatch), never
-a real key. The Prometheus "reach" check is a fake connect: no network. The
-tool lookups are faked, so the machine's own tools don't matter. Nothing
-here starts a process.
+a real key. The Prometheus "reach" check is a fake connect, and the test
+query is a fake (FakeQuery), except in the tests that start a fake
+Prometheus on 127.0.0.1 (FakeProm: http.server in a thread, stopped by the
+test): no other network. The tool lookups are faked, so the machine's own
+tools don't matter. Nothing here starts a process.
 """
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import yaml
@@ -70,6 +76,74 @@ class Connects:
             raise ConnectionRefusedError("made-up refusal")
 
 
+class FakeQuery:
+    """A fake test query: records each call (base, env var name), and
+    answers with `kind`. No network."""
+
+    def __init__(self, kind: str = "ok", status=200):
+        self.kind, self.status, self.calls = kind, status, []
+
+    def __call__(self, base, var, timeout):
+        self.calls.append((base, var))
+        return {"kind": self.kind, "status": self.status, "detail": ""}
+
+
+class FakeProm:
+    """A fake Prometheus on 127.0.0.1, started and stopped by the test. It
+    answers every request with `status` (200: a good instant query result),
+    and records each request's path, query and Authorization header. With
+    `hang`, it holds the request until the test stops it (a timeout)."""
+
+    def __init__(self, status: int = 200, *, hang: bool = False, body=None):
+        self.status, self.hang, self.body = status, hang, body
+        self.requests: list[dict] = []
+        self.release = threading.Event()
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                parts = urlsplit(self.path)
+                fake.requests.append({"path": parts.path, "query": parse_qs(parts.query),
+                                      "auth": self.headers.get("Authorization")})
+                if fake.hang:
+                    fake.release.wait(10)
+                    return
+                body = fake.body
+                if body is None:
+                    body = ({"status": "success", "data": {"resultType": "scalar",
+                                                           "result": [0, "1"]}}
+                            if fake.status == 200 else
+                            {"status": "error", "errorType": "made-up",
+                             "error": "made-up error words"})
+                raw = json.dumps(body).encode()
+                self.send_response(fake.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *a):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.release.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+
+
 @pytest.fixture
 def tools(monkeypatch):
     """Every tool found, unless a test says otherwise."""
@@ -90,6 +164,7 @@ def env(tmp_path, monkeypatch):
 
 def run(ws, environ, **kw):
     kw.setdefault("token_env", KEY_ENV)
+    kw.setdefault("query_", FakeQuery())
     return preflight.run(ws, environ=environ, connect_=kw.pop("connect_", Connects()), **kw)
 
 
@@ -137,6 +212,7 @@ def test_the_command_never_prints_the_key(tmp_path, env, tools, monkeypatch, cap
     monkeypatch.setenv(KEY_ENV, FAKE_KEY)
     monkeypatch.setenv("KUBECONFIG", env["KUBECONFIG"])
     monkeypatch.setattr(preflight, "connect", Connects())
+    monkeypatch.setattr(preflight, "query", FakeQuery())
     for argv in ([], ["--json"]):
         assert cli.main(["preflight", "--workspace", str(ws), "--token-env", KEY_ENV,
                          *argv]) == 0
@@ -201,6 +277,11 @@ def test_a_host_that_does_not_answer_is_not_ready_and_no_probe_skips_it(tmp_path
     hits = Connects(fail=True)
     cap = run(ws, env, connect_=hits, probe=False)["doc"]["abilities"]["capture"]
     assert cap["ready"] is True and "not checked" in cap["why"] and hits.calls == []
+    assert set(cap["not_checked"]) == {"reach", "access"} and "key was not tried" in cap["why"]
+    # A host that does not answer is not sent the test query.
+    asked = FakeQuery()
+    run(ws, env, connect_=Connects(fail=True), query_=asked)
+    assert asked.calls == []
 
 
 def test_no_url_is_not_ready_and_a_ca_bundle_the_capture_tool_never_uses_is_not_checked(
@@ -227,13 +308,15 @@ def test_the_key_name_comes_from_the_flag_else_the_default(tmp_path, env, tools)
 
 def test_each_env_var_asked_for_is_checked_on_its_own(tmp_path, env, tools):
     ws = write_ws(tmp_path / "ws")
-    hits = Connects()
+    hits, asked = Connects(), FakeQuery()
     doc = preflight.check(ws, environ=dict(env, **{KEY_ENV: FAKE_KEY}), token_env=None,
-                          token_envs=[KEY_ENV, "bad name"], connect_=hits)
+                          token_envs=[KEY_ENV, "bad name"], connect_=hits, query_=asked)
     assert set(doc["capture_env"]) == {preflight.DEFAULT_TOKEN_ENV, KEY_ENV}
     assert doc["abilities"]["capture"]["ready"] is False         # the default var is unset
     assert doc["capture_env"][KEY_ENV]["ready"] is True
     assert hits.calls == [("metrics.made-up.example.invalid", 443)]   # one connect per host
+    # Each key is tried on its own; the unset default var is not tried.
+    assert asked.calls == [("https://metrics.made-up.example.invalid", KEY_ENV)]
     (ws / preflight.FILE).write_text(json.dumps(doc))
     assert preflight.ability(ws, "capture", KEY_ENV)["ready"] is True
     assert preflight.ability(ws, "capture")["ready"] is False
@@ -329,3 +412,208 @@ def test_no_cluster_yaml_says_so_and_nothing_breaks(tmp_path, env, tools):
     doc = run(ws, env)["doc"]
     assert doc["abilities"]["capture"]["ready"] is False
     assert "no cluster.yaml" in doc["abilities"]["capture"]["why"]
+
+
+# --------------------------------------------------------------------------- #
+# The test query: one small read-only query sent with the key
+# --------------------------------------------------------------------------- #
+
+
+def query_env(env, monkeypatch, key=FAKE_KEY):
+    """The key in this session's env var (the capture tool's client reads it
+    from there when it sends the request) and in the env the preflight
+    checks."""
+    monkeypatch.setenv(KEY_ENV, key)
+    return dict(env, **{KEY_ENV: key})
+
+
+def everything_said(ws, res, capsys=None) -> str:
+    text = (ws / preflight.FILE).read_text() + "\n".join(preflight.lines(res))
+    text += json.dumps(res["doc"])
+    if capsys is not None:
+        captured = capsys.readouterr()
+        text += captured.out + captured.err
+    return text
+
+
+def test_a_good_answer_to_the_test_query_is_ready(tmp_path, env, tools, monkeypatch, capsys):
+    with FakeProm(200) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        res = run(ws, query_env(env, monkeypatch), query_=None)
+        [req] = prom.requests
+    cap = res["doc"]["abilities"]["capture"]
+    assert cap["ready"] is True, cap
+    assert cap["not_checked"] == []
+    [access] = [c for c in cap["checks"] if c["check"] == "access"]
+    assert access["ok"] and f"the metrics key in {KEY_ENV}" in access["said"]
+    # One instant query on the capture tool client's query path, sent with the key.
+    assert req["path"] == "/api/v1/query" and req["query"] == {"query": [preflight.QUERY]}
+    assert req["auth"] == f"Bearer {FAKE_KEY}"
+    assert FAKE_KEY not in everything_said(ws, res, capsys)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_is_not_ready_and_says_it_may_have_expired(tmp_path, env, tools,
+                                                                monkeypatch, capsys, status):
+    with FakeProm(status, body={"status": "error", "error": f"bad key {FAKE_KEY}"}) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        res = run(ws, query_env(env, monkeypatch), query_=None)
+        assert len(prom.requests) == 1
+    cap = res["doc"]["abilities"]["capture"]
+    assert cap["ready"] is False
+    assert f"Prometheus refused the metrics key in {KEY_ENV} (HTTP {status})" in cap["why"]
+    assert "expired" in cap["why"] and "no read access" in cap["why"]
+    assert "fresh read-only metrics key" in cap["fix"] and "Never paste" in cap["fix"]
+    # Not even an echo of the key in Prometheus's own error words is kept.
+    assert FAKE_KEY not in everything_said(ws, res, capsys)
+
+
+def test_another_http_error_is_not_ready_with_its_own_reason(tmp_path, env, tools,
+                                                             monkeypatch, capsys):
+    with FakeProm(500) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        res = run(ws, query_env(env, monkeypatch), query_=None)
+    cap = res["doc"]["abilities"]["capture"]
+    assert cap["ready"] is False
+    assert "answered a small read-only query with HTTP 500: made-up error words" in cap["why"]
+    assert "refused" not in cap["why"] and "Check that Prometheus works" in cap["fix"]
+    assert "Put the read-only metrics key" not in cap["fix"]      # the key was not the problem
+    assert FAKE_KEY not in everything_said(ws, res, capsys)
+
+
+def test_a_200_that_is_not_a_query_result_is_not_ready(tmp_path, env, tools, monkeypatch):
+    with FakeProm(200, body={"made-up": "a login page, say"}) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        cap = run(ws, query_env(env, monkeypatch), query_=None)["doc"]["abilities"]["capture"]
+    assert cap["ready"] is False and "not with a Prometheus query result" in cap["why"]
+
+
+def test_a_query_that_times_out_is_not_ready_with_its_own_reason(tmp_path, env, tools,
+                                                                monkeypatch, capsys):
+    monkeypatch.setattr(preflight, "QUERY_TIMEOUT_S", 0.3)
+    with FakeProm(200, hang=True) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        res = run(ws, query_env(env, monkeypatch), query_=None)
+    cap = res["doc"]["abilities"]["capture"]
+    assert cap["ready"] is False
+    assert "did not answer a small read-only query within 0.3 s" in cap["why"]
+    assert "Timeout" in cap["why"] and "try again" in cap["fix"]
+    assert FAKE_KEY not in everything_said(ws, res, capsys)
+
+
+def test_the_command_sends_one_query_and_never_shows_the_key(tmp_path, env, tools,
+                                                             monkeypatch, capsys):
+    monkeypatch.setenv("KUBECONFIG", env["KUBECONFIG"])
+    monkeypatch.setenv(KEY_ENV, FAKE_KEY)
+    with FakeProm(401) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        for argv in ([], ["--json"]):
+            assert cli.main(["preflight", "--workspace", str(ws), "--token-env", KEY_ENV,
+                             *argv]) == 0
+            out = capsys.readouterr()
+            assert "refused the metrics key" in out.out
+            assert FAKE_KEY not in out.out + out.err
+        assert len(prom.requests) == 2
+        assert FAKE_KEY not in (ws / preflight.FILE).read_text()
+
+
+def test_no_probe_sends_nothing_and_says_the_key_was_not_tried(tmp_path, env, tools,
+                                                               monkeypatch, capsys):
+    monkeypatch.setenv("KUBECONFIG", env["KUBECONFIG"])
+    monkeypatch.setenv(KEY_ENV, FAKE_KEY)
+    with FakeProm(401) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        out = cli_text(ws, capsys)
+        assert prom.requests == []
+    assert "capture: ready" in out and "the metrics key was not tried" in out
+    cap = preflight.read(ws)["abilities"]["capture"]
+    assert "access" in cap["not_checked"]
+
+
+def test_a_missing_key_sends_no_query(tmp_path, env, tools):
+    """The key's env var is unset: there is no key to try, so no query."""
+    asked = FakeQuery()
+    ws = write_ws(tmp_path / "ws")
+    cap = run(ws, env, query_=asked)["doc"]["abilities"]["capture"]
+    assert cap["ready"] is False and asked.calls == []
+
+
+def test_a_prometheus_on_this_machine_is_asked_without_a_key_when_none_is_set(
+        tmp_path, env, tools):
+    with FakeProm(200) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        cap = run(ws, env, query_=None)["doc"]["abilities"]["capture"]
+        [req] = prom.requests
+    assert cap["ready"] is True and req["auth"] is None
+    assert "sent with no key" in cap["why"]
+
+
+def test_a_prometheus_on_this_machine_that_asks_for_a_key_says_so_plainly(tmp_path, env,
+                                                                          tools):
+    with FakeProm(401) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        cap = run(ws, env, query_=None)["doc"]["abilities"]["capture"]
+    assert cap["ready"] is False
+    assert "refused a small read-only query sent with no key (HTTP 401)" in cap["why"]
+    assert "refused no key" not in cap["why"] and "expired" not in cap["why"]
+    assert "Get a read-only metrics key" in cap["fix"] and KEY_ENV in cap["fix"]
+
+
+def test_a_prometheus_on_this_machine_is_asked_once_for_all_unset_env_vars(tmp_path, env,
+                                                                          tools):
+    with FakeProm(200) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        doc = preflight.check(ws, environ=env, token_env=KEY_ENV,
+                              token_envs=["MADE_UP_KEY_A", "MADE_UP_KEY_B"])
+        assert len(prom.requests) == 1
+    assert all(ab["ready"] for ab in doc["capture_env"].values())
+
+
+def test_a_key_only_in_the_given_env_is_said_plainly_and_not_sent(tmp_path, env, tools,
+                                                                 capsys):
+    """The key checks read the env they are given; the capture tool's client
+    reads os.environ. A key in the first but not the second is said so,
+    not as a key that is both set and unset."""
+    with FakeProm(200) as prom:
+        ws = write_ws(tmp_path / "ws", url=prom.url)
+        res = run(ws, dict(env, **{KEY_ENV: FAKE_KEY}), query_=None)
+        assert prom.requests == []
+    cap = res["doc"]["abilities"]["capture"]
+    assert cap["ready"] is False
+    [access] = [c for c in cap["checks"] if c["check"] == "access"]
+    assert "not in this process's own environment" in access["said"]
+    assert f"Set {KEY_ENV} in the environment" in cap["fix"]
+    assert FAKE_KEY not in everything_said(ws, res, capsys)
+
+
+def test_ask_setup_works_without_seen_once_the_key_is_refused(tmp_path, monkeypatch):
+    """ask-setup refuses while the preflight says ready. A key that is set
+    but refused now makes the preflight say not ready, so the wait is
+    recorded with no --seen, and the fake key is in none of it."""
+    import guide_fakes as gf
+    from ascender import inbox
+    from ascender.cases import stages, store
+    w = gf.Workspace(tmp_path / "ws")
+    p = w.root / "cluster.yaml"
+    doc = yaml.safe_load(p.read_text())
+    doc["prometheus"] = {"url": "https://metrics.made-up.example.invalid"}
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+    w.case("oak-1")
+    monkeypatch.setattr(preflight, "connect", Connects())
+    environ = {KEY_ENV: FAKE_KEY}
+    monkeypatch.setattr(preflight, "query", FakeQuery("ok"))
+    with pytest.raises(stages.StageError, match="ready now"):
+        stages.ask_setup(w.root, "oak-1", need="capture", why="made-up why", by="t",
+                         token_env=KEY_ENV, environ=environ)
+    monkeypatch.setattr(preflight, "query", FakeQuery("refused", 401))
+    res = stages.ask_setup(w.root, "oak-1", need="capture", why="made-up why", by="t",
+                           token_env=KEY_ENV, environ=environ)
+    assert res["state"] == "waiting" and "refused the metrics key" in res["found"]["why"]
+    case = store.LocalWorkQueue(w.root).get("oak-1")
+    assert case["wait_setup"]["need"] == "capture" and not case["wait_setup"]["seen"]
+    [it] = [it for it in inbox.walk(w.root) if it["kind"] == "setup"]
+    assert "refused the metrics key" in inbox.item_text(it)
+    assert FAKE_KEY not in inbox.item_text(it) + (w.root / preflight.FILE).read_text()
+    # Once a fresh key is answered well, the next preflight lets the finding go on.
+    monkeypatch.setattr(preflight, "query", FakeQuery("ok"))
+    assert preflight.run(w.root, environ=environ)["released"] == ["oak-1"]

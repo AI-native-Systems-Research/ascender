@@ -159,10 +159,13 @@ them:
 ```
 
 It says for each ability (`capture`, `log-read`, `code-fetch`) whether it
-is ready, why not, and how to fix it. It never reads a key: it only checks
-that the key's env var is set (`PROM_TOKEN`, or the name you give with
-`--token-env VAR`). It writes `preflight.json` in the workspace. Add
-`--no-probe` to skip the connect to Prometheus.
+is ready, why not, and how to fix it. It checks that the key's env var
+is set (`PROM_TOKEN`, or the name you give with `--token-env VAR`). Then
+it sends Prometheus one small read-only query with the key. So a key that
+ran out or has no access shows as not ready now, not when a study needs
+it. The key is never shown or saved. It writes `preflight.json` in the
+workspace. Add `--no-probe` to send nothing: no connect and no query, so
+the key is not tried.
 
 The study's capture reads the key from that env var, not from the
 `token_file` the daily recording uses. So a daily recording that works
@@ -196,8 +199,9 @@ When a study is blocked anyway, you get one `setup` item in your inbox:
 what is blocked, how to fix it, and which findings wait. Fix it, then
 answer it `fixed`, or leave it for the next scheduled run to check. The
 findings go on by themselves. If the item says a step saw the problem
-itself (a key or login that ran out), answer it `fixed`: the preflight
-can't check that, so the finding waits for your answer.
+itself (a login that ran out, or a permission the test query did not
+need), answer it `fixed`: the preflight can't check that, so the finding
+waits for your answer.
 
 ### Updates
 
@@ -686,7 +690,7 @@ waits. The rest is there when you want to do a step yourself.
 | `ascender standing-rule show` | Whether the rule is on, and what it covers |
 | `ascender approvals` | Every go and approval, and who gave it |
 | `ascender move-on` | Each finding's next step, and whether a run may do it |
-| `ascender preflight` | What a study can do on this machine: capture, log read, code fetch. Says what to fix. Never reads a key |
+| `ascender preflight` | What a study can do on this machine: capture, log read, code fetch. Says what to fix. Tries the key with one small read-only query; never shows or saves it |
 | `ascender case leads ID` | One finding's leads list. Changes nothing |
 | `ascender cluster change list` | Each drafted change to `cluster.yaml`, and where it stands |
 | `ascender pool routers --pool P` | A pool's routers hour by hour on the newest stored day, and whether they serve together. Changes nothing |
