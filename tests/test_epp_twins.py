@@ -228,3 +228,20 @@ def test_an_epp_whose_answer_tokens_were_not_saved_is_not_taken_for_the_prefill_
     write_day(ws, prefill_answers=300.0, no_sum=(PREFILL,))
     swaps = goals.check_day(ws, DAY)["pools"]["pine"].get("epp_swaps") or []
     assert not [s for s in swaps if s.get("used") == "pine-epp-dec"], swaps
+
+
+def test_a_twin_whose_answer_tokens_were_not_saved_is_not_swapped_in(ws):
+    """The EPP in use is a real prefill side, but its twin's _sum series was
+    not saved: which side the twin shows is not known, so no swap is made
+    and the why says the answer size was not read."""
+    write_day(ws, no_sum=(DECODE,))
+    (swap,) = goals.check_day(ws, DAY)["pools"]["pine"]["epp_swaps"]
+    assert swap["used"] == "pine-epp-v1"
+    assert "pine-epp-dec saw the same requests but its answer size was not read" in swap["why"]
+    assert "shows the user's side, so its numbers are used" not in swap["why"]
+
+
+def test_a_router_whose_answer_tokens_were_not_saved_is_not_grouped(ws):
+    write_day(ws, decode_rate=1500.0, others=[DECODE2], no_sum=(DECODE2,))
+    (swap,) = goals.check_day(ws, DAY)["pools"]["pine"]["epp_swaps"]
+    assert swap["used"] == "pine-epp-v1"

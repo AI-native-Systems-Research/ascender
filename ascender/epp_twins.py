@@ -15,9 +15,11 @@ EPP in use:
 
     prefill side   its answers that day average at most PREFILL_ANSWER_MAX
                    tokens (output-token sum / count)
-    its twin       another EPP in the pool's namespace, not a prefill side
-                   itself, whose request count that day is within
-                   TWIN_TOLERANCE of its own
+    its twin       another EPP in the pool's namespace whose answers were
+                   read and average more than PREFILL_ANSWER_MAX tokens,
+                   and whose request count that day is within
+                   TWIN_TOLERANCE of its own (an EPP whose answer size was
+                   not read is never taken for the user's side)
 
 With exactly one twin, the twin is used in its place, for every EPP number
 (the request and error counts are the same requests either way). With no
@@ -85,6 +87,17 @@ def _prefill_side(a: Mapping[str, Optional[float]]) -> bool:
     return m is not None and (a.get("requests") or 0) > 0 and m <= PREFILL_ANSWER_MAX
 
 
+def _shows_user_side(a: Mapping[str, Optional[float]]) -> bool:
+    """Its answers were read and are real answers. An EPP whose answer size
+    was not read is neither side: it is never taken for the user's side."""
+    m = a.get("answer_mean")
+    return m is not None and (a.get("requests") or 0) > 0 and m > PREFILL_ANSWER_MAX
+
+
+def _unread(a: Mapping[str, Optional[float]]) -> bool:
+    return a.get("answer_mean") is None and (a.get("requests") or 0) > 0
+
+
 def _group(act: Mapping[str, Mapping[str, Optional[float]]], e: str, n: float,
            in_use: list[str]) -> list[str]:
     """Two or more user-side EPPs whose requests add up to the prefill
@@ -93,8 +106,7 @@ def _group(act: Mapping[str, Mapping[str, Optional[float]]], e: str, n: float,
     namespace. [] when they do not add up."""
     def user(o: str) -> bool:
         b = act.get(o)
-        return o != e and b is not None and not _prefill_side(b) and \
-            (b.get("requests") or 0) > 0
+        return o != e and b is not None and _shows_user_side(b)
     pick = [o for o in in_use if user(o)] or [o for o in act if user(o)]
     pick = sorted(dict.fromkeys(pick))
     if len(pick) < 2:
@@ -114,13 +126,23 @@ def user_side(series: wr.Series, day: str, namespace: str, label: str,
             used.append(e)
             continue
         n = a["requests"]
+        def same(b: Mapping[str, Optional[float]]) -> bool:
+            return abs(b["requests"] - n) <= TWIN_TOLERANCE * max(b["requests"], n)
         twins = sorted(o for o, b in act.items()
-                       if o != e and not _prefill_side(b) and (b.get("requests") or 0) > 0
-                       and abs(b["requests"] - n) <= TWIN_TOLERANCE * max(b["requests"], n))
+                       if o != e and _shows_user_side(b) and same(b))
+        # Same requests, but the answer size was not read: which side it
+        # shows is not known, so it is not a twin and no swap is made.
+        unread = sorted(o for o, b in act.items() if o != e and _unread(b) and same(b))
         head = (f"{e} sees only the prefill side (its answers average "
                 f"{a['answer_mean']:.2f} tokens)")
-        group = [] if len(twins) == 1 else _group(act, e, n, in_use)
-        if len(twins) == 1:
+        group = [] if len(twins) == 1 or unread else _group(act, e, n, in_use)
+        if unread:
+            used.append(e)
+            notes.append({"in_use": e, "used": e,
+                          "why": f"{head}; {', '.join(unread)} saw the same requests but "
+                                 "its answer size was not read, so which EPP shows the "
+                                 "user's side is not known; it stays"})
+        elif len(twins) == 1:
             used.append(twins[0])
             notes.append({"in_use": e, "used": twins[0],
                           "why": f"{head}; {twins[0]} saw the same requests "
