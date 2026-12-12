@@ -407,15 +407,20 @@ def busiest_1pct(sat: Sequence[Optional[float]]) -> Optional[float]:
     return vals[lo] + (vals[hi] - vals[lo]) * (rank - lo)
 
 
-def _judged_tier_requests(series: wr.Series, day: str, who: Any) -> dict[str, float]:
-    """Per tier, the day's requests in the measure the tier check judges
+def _judged_tier_requests(series: wr.Series, day: str, who: Any
+                          ) -> tuple[Optional[dict[str, float]], Optional[str]]:
+    """(per tier, the day's requests in the measure the tier check judges
     (the prefill side's request time on a split pool, else streaming TTFT),
-    from the +Inf bucket only."""
+    from the +Inf bucket only; why not). None with why when that histogram
+    is not stored or can't be read: not read is never "no requests"."""
     from ascender import tiers as tm
 
-    def inf_counts(metric: str, epps: list[str], extra: tuple) -> dict[str, float]:
-        if not epps or not series.files(metric + "_bucket"):
-            return {}
+    def inf_counts(metric: str, epps: list[str], extra: tuple
+                   ) -> tuple[Optional[dict[str, float]], Optional[str]]:
+        if not epps:
+            return None, f"no EPP to read {metric} on"
+        if not series.files(metric + "_bucket"):
+            return None, f"no {metric}_bucket stored"
         base = tm._keep(who, epps, extra)
 
         def keep(lab: Mapping[str, str]) -> bool:
@@ -423,11 +428,11 @@ def _judged_tier_requests(series: wr.Series, day: str, who: Any) -> dict[str, fl
         t = wr.bucket_table(series, metric, day, "1d", by=(tm.TIER,), keep=keep,
                             max_step_s=math.inf)
         if not t.known:
-            return {}
+            return None, t.why
         return {g[0]: float((row[0].value or {}).get(math.inf, 0.0))
-                for g, row in t.groups.items() if row[0].known and g[0] != ""}
-    pre = inf_counts(tm.DURATION, who.prefill, ())
-    return pre or inf_counts(tm.TTFT, who.user, (("streaming", "true"),))
+                for g, row in t.groups.items() if row[0].known and g[0] != ""}, None
+    pre, _why = inf_counts(tm.DURATION, who.prefill, ())
+    return (pre, None) if pre else inf_counts(tm.TTFT, who.user, (("streaming", "true"),))
 
 
 def edge_for(ws: Path, cluster: Any, pool_id: str, day: str, s: Mapping[str, Any],
@@ -443,7 +448,12 @@ def edge_for(ws: Path, cluster: Any, pool_id: str, day: str, s: Mapping[str, Any
     if all_ceil:
         tconfig, _ = tm.load_config(ws)
         min_req = tm.pool_settings(tconfig, pool_id)["min_requests"]
-        per = _judged_tier_requests(series, day, who)
+        per, why = _judged_tier_requests(series, day, who)
+        if per is None:
+            return {"saturation": NO_HOLDBACK_EDGE,
+                    "from": (f"a holdback is set, but the tiers' requests were not read ({why}), "
+                             "so which tiers the tier check judges is not known: the tier "
+                             "check's default")}
         judged = {t: c for t, c in all_ceil.items() if per.get(t, 0.0) >= min_req}
         if judged:
             low = min(judged, key=lambda t: (judged[t], t))
@@ -512,17 +522,31 @@ def find_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, settings: Mappi
     edge = edge_for(ws, cluster, pool_id, day, s, series, who)
     out["edge"] = dict(edge)
     cut = edge["saturation"]
+    # With no saturation all day, no waiting for capacity says the step is
+    # calm only when the router's flow control is known to be off. When it
+    # is on (or not known), the EPP may hold requests back, so the servers
+    # do not queue, and a step with no waiting is not read.
+    fc_on: Optional[str] = None
+    if sat_why is not None and cap is not None:
+        from ascender import flow_control
+        fc_on = flow_control.pool_day(ws, cluster, pool_id, day, series=series).get("on")
+    waiting_alone = sat_why is not None and fc_on == "off"
     marks: list[Optional[bool]] = []
     why_at: list[tuple[bool, bool]] = []
+    sat_gaps = 0
     for i in range(STEPS):
         v = sat[i] if sat_why is None else None
         c = cap[i] if cap is not None else None
-        if v is None and c is None:
+        hot = v is not None and v >= cut - 1e-12
+        waits = c is not None and c > 0
+        # Saturation not read at this step: no waiting for capacity says
+        # nothing (the EPP holds requests back, so the servers do not
+        # queue), so the step is not read unless requests waited.
+        if (v is None and c is None) or (v is None and not waits and not waiting_alone):
+            sat_gaps += v is None and c is not None
             marks.append(None)
             why_at.append((False, False))
             continue
-        hot = v is not None and v >= cut - 1e-12
-        waits = c is not None and c > 0
         marks.append(hot or waits)
         why_at.append((hot, waits))
     read = sum(1 for m in marks if m is not None)
@@ -574,16 +598,27 @@ def find_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, settings: Mappi
             out["why"] = "no step of the day could be read"
         elif not wins:
             out["result"] = "none"
-        elif out["steps"]["pressure"] >= ALL_DAY_SHARE * read:
+        elif out["steps"]["pressure"] >= ALL_DAY_SHARE * read and \
+                (sat_why is None or waiting_alone):
+            # (with only the waiting steps read, every step read is busy:
+            # whether the day was busy most of the time is not known)
             out["result"] = "all day"
             out["note"] = (f"busy most of the day ({out['steps']['pressure']} of {read} steps "
                            "read): a capacity question for the tier check and the rules")
         else:
             out["result"] = "found"
         notes = []
-        if sat_why is not None:
+        if waiting_alone:
             notes.append(f"no saturation data ({sat_why}): pressure windows come from "
-                         "capacity waiting alone")
+                         "capacity waiting alone (flow control is off)")
+        elif sat_why is not None:
+            notes.append(f"no saturation data ({sat_why}) and flow control is "
+                         f"{'on' if fc_on in ('on', 'mixed') else 'not known'}: only steps "
+                         "where requests waited for capacity are read; the rest are not "
+                         "read, not calm")
+        if sat_gaps and not sat_why:
+            notes.append(f"saturation was not read in {sat_gaps} steps with no request "
+                         "waiting for capacity: those steps are not read, not calm")
         if read < STEPS:
             notes.append(f"{read} of the day's {STEPS} steps could be read; only those were "
                          "searched")
@@ -613,6 +648,16 @@ def find_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, settings: Mappi
                 out["peak_result"] = "found"
                 out["sets"]["peak"] = [pk]
     return out
+
+
+def none_words(bpool: Mapping[str, Any]) -> str:
+    """Why a pool's result is "none", in words: the whole day, or only the
+    steps read (the rest was not read, so is not "calm")."""
+    read = (bpool.get("steps") or {}).get("read")
+    if isinstance(read, int) and read < STEPS:
+        return (f"no busy period in the {read} of the day's {STEPS} steps read (the rest "
+                "was not read)")
+    return "no busy period today"
 
 
 def _peak(day: str, reqs: Sequence[Optional[float]], length: int) -> Optional[dict[str, Any]]:
@@ -763,7 +808,7 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
         if res == "not known":
             part = f"busy periods not known ({p.get('why')})"
         elif res == "none":
-            part = "no busy period today"
+            part = none_words(p)
         else:
             part = (f"{len(wins)} busy period(s), {_minutes(wins):g} min: "
                     + ", ".join(f"{w['start_text']}-{w['end_text']}" for w in wins) + " UTC")

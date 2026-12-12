@@ -355,3 +355,89 @@ def test_the_daily_view_says_each_goal_on_its_busy_periods(ws):
     assert ("  - ttft: missed during busy periods (6.8 s over 21 min in 1 window; worst "
             "10:00-10:21 UTC); no busy period today") in text
     assert "  - errors:" not in text
+
+
+# --------------------------------------------------------------------------- #
+# Not read is not known, never calm
+# --------------------------------------------------------------------------- #
+
+
+def test_steps_with_no_saturation_are_not_read_not_calm(ws):
+    """Saturation is saved only until noon; the pool is busy 14:00-14:30;
+    no request waits for capacity all day (the EPP holds them back). The
+    afternoon is not read, so the day is not "no busy period"."""
+    write_day(ws, busy_spans=[(hm("14:00"), hm("14:30"))], waiting=[])
+    assert pool(busy.find_day(ws, DAY))["result"] == "found"
+    tf.write_series(ws, DAY, tm.SAT, [
+        tf.gauge(DAY, tf.epp_labels(stage="effective", inference_pool="oak-pool"),
+                 lambda t: 0.9 if hm("14:00") <= t < hm("14:30") else 0.2, end_s=hm("12:00"))])
+    p = pool(busy.find_day(ws, DAY))
+    assert p["steps"]["read"] == 1440
+    assert any("1440 of the day's 2880 steps" in n for n in p["notes"])
+    assert any("saturation was not read in 1440 steps" in n for n in p["notes"])
+    # A step with no saturation but requests waiting for capacity is still busy.
+    write_day(ws, busy_spans=[(hm("14:00"), hm("14:30"))], waiting=[(hm("15:00"), hm("15:30"))])
+    tf.write_series(ws, DAY, tm.SAT, [
+        tf.gauge(DAY, tf.epp_labels(stage="effective", inference_pool="oak-pool"),
+                 lambda t: 0.2, end_s=hm("12:00"))])
+    q = pool(busy.find_day(ws, DAY))
+    assert [w["start_text"] for w in q["sets"]["pressure"]] == ["15:00"]
+
+
+def test_a_holdback_day_with_no_tier_histogram_says_the_edge_is_not_judged(ws):
+    write_day(ws, busy_spans=[(hm("10:00"), hm("10:20"))], level=0.85, config="hold",
+              tiers_hist=True)
+    import shutil
+    shutil.rmtree(ws / "snapshots" / DAY / "series" / (tm.TTFT + "_bucket"))
+    p = pool(busy.find_day(ws, DAY))
+    assert p["edge"]["saturation"] == busy.NO_HOLDBACK_EDGE
+    assert "were not read" in p["edge"]["from"] and "no tier had" not in p["edge"]["from"]
+
+
+def test_none_on_a_part_read_day_says_only_the_steps_read():
+    assert busy.none_words({"steps": {"read": busy.STEPS}}) == "no busy period today"
+    assert busy.none_words({"steps": {"read": 1440}}) == (
+        "no busy period in the 1440 of the day's 2880 steps read (the rest was not read)")
+
+
+def test_a_dark_saturation_day_with_flow_control_on_is_not_read_as_calm(ws, tmp_path):
+    """Saturation is saved on other days but its folder is gone on this one.
+    With flow control on, the EPP may hold requests back, so no request
+    waiting for capacity says nothing: only waiting steps are read."""
+    import shutil
+    write_day(ws, busy_spans=[(hm("14:00"), hm("14:30"))], waiting=[], config="none")
+    tf.write_config(ws, DAY, {tf.EPP: tf.epp_config()})
+    assert pool(busy.find_day(ws, DAY))["result"] == "found"
+    shutil.rmtree(ws / "snapshots" / DAY / "series" / tm.SAT)
+    p = pool(busy.find_day(ws, DAY))
+    assert p["result"] == "not known" and p["steps"]["read"] == 0
+    assert "flow control is on" in " ".join(p["notes"])
+    # some requests waited: those steps are read, the rest are not calm
+    other = tmp_path / "ws2"
+    write_day(other, sat=False, waiting=[(hm("09:00"), hm("09:30"))], config="none")
+    tf.write_config(other, DAY, {tf.EPP: tf.epp_config()})
+    q = pool(busy.find_day(other, DAY))
+    assert q["result"] == "found" and q["steps"]["read"] == q["steps"]["pressure"] == 60
+    assert busy.none_words({"steps": {"read": 0}}) != "no busy period today"
+
+
+def test_a_dark_saturation_day_with_no_config_is_not_read_as_calm(ws):
+    write_day(ws, sat=False, waiting=[], config="none")
+    p = pool(busy.find_day(ws, DAY))
+    assert p["result"] == "not known"
+    assert "flow control is not known" in " ".join(p["notes"])
+
+
+def test_the_words_people_see_on_a_part_read_none_day_say_only_the_steps_read(ws):
+    """goals.set_words, busy.lines and the evidence strip use the stored why,
+    not "no busy period today", when only part of the day was read."""
+    from ascender import evidence, goals
+    part = "no busy period in the 1440 of the day's 2880 steps read (the rest was not read)"
+    assert goals.set_words("pressure", {"result": "none", "why": part}) == part
+    assert goals.set_words("pressure", {"result": "none"}) == "no busy period today"
+    doc = {"pools": {tf.POOL: {"result": "none", "steps": {"read": 1440}}}}
+    assert busy.lines(doc) == [f"{tf.POOL}: {part}"]
+    _spans, note = evidence._busy_json_spans(doc["pools"][tf.POOL], DAY)
+    assert note == part
+    full = {"result": "none", "steps": {"read": busy.STEPS}}
+    assert evidence._busy_json_spans(full, DAY)[1] == "no busy period that day"

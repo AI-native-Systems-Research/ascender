@@ -364,26 +364,29 @@ def counter_table(series: Series, metric: str, day: Union[date, str],
                   length: Optional[Union[str, int]] = None, *, by: Iterable[str] = (),
                   keep: Optional[Keep] = None, max_step_s: float = MAX_STEP_S,
                   drops: str = "restart",
-                  spans: Optional[Iterable[tuple[float, float]]] = None) -> Table:
+                  spans: Optional[Iterable[tuple[float, float]]] = None,
+                  lump_s: float = math.inf) -> Table:
     """A counter's increase per window, summed over each group's series.
     The windows: equal ones of `length`, or the given `spans`.
-    `drops`: what a step down means (DROPS)."""
+    `drops`: what a step down means (DROPS). `lump_s`: see _table."""
     return _table(series, metric, day, length, tuple(by), keep, max_step_s, buckets=False,
-                  drops=drops, spans=spans)
+                  drops=drops, spans=spans, lump_s=lump_s)
 
 
 def bucket_table(series: Series, metric: str, day: Union[date, str],
                  length: Optional[Union[str, int]] = None, *, by: Iterable[str] = (),
                  keep: Optional[Keep] = None, max_step_s: float = MAX_STEP_S,
                  drops: str = "restart",
-                 spans: Optional[Iterable[tuple[float, float]]] = None) -> Table:
+                 spans: Optional[Iterable[tuple[float, float]]] = None,
+                 lump_s: float = math.inf) -> Table:
     """A histogram's buckets per window: {le: increase}, cumulative, added
     up over each group's series. `metric` may be the family name or its
     `_bucket` series. The windows: equal ones of `length`, or the given
-    `spans`. `drops`: what a step down means (DROPS)."""
+    `spans`. `drops`: what a step down means (DROPS). `lump_s`: see
+    _table."""
     name = metric if metric.endswith("_bucket") else f"{metric}_bucket"
     return _table(series, name, day, length, tuple(by), keep, max_step_s, buckets=True,
-                  drops=drops, spans=spans)
+                  drops=drops, spans=spans, lump_s=lump_s)
 
 
 def in_namespace(namespace: str, server_label: Optional[Mapping[str, str]] = None) -> Keep:
@@ -433,7 +436,13 @@ def _locator(spans: Spans, equal: bool) -> tuple[Callable[[float], int],
 def _table(series: Series, metric: str, day: Union[date, str],
            length: Optional[Union[str, int]], by: tuple[str, ...], keep: Optional[Keep],
            max_step_s: float, *, buckets: bool, drops: str = "restart",
-           spans: Optional[Iterable[tuple[float, float]]] = None) -> Table:
+           spans: Optional[Iterable[tuple[float, float]]] = None,
+           lump_s: float = math.inf) -> Table:
+    """The table. A step longer than `lump_s` (a reader that keeps
+    max_step_s off, so a gap does not make every window it touches not
+    known) is not put in the window it starts in: its increase happened
+    somewhere in the gap, so that one window is a gap (not known), never
+    the whole gap's increase in one step."""
     step = DROPS[drops]
     if spans is not None:
         spans = check_spans(day, spans)
@@ -503,6 +512,10 @@ def _table(series: Series, metric: str, day: Union[date, str],
                                f"{_hhmm(tb)} UTC")
                         for j in touched(ta, tb):
                             gaps[g][j] = gaps[g][j] or why
+                    continue
+                if tb - ta > lump_s:
+                    why = f"{_describe(lab)} has no point from {_hhmm(ta)} to {_hhmm(tb)} UTC"
+                    gaps[g][i] = gaps[g][i] or why
                     continue
                 if buckets:
                     d = step(a, b)

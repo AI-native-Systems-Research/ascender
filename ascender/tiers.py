@@ -309,7 +309,8 @@ def _hist_steps(series: wr.Series, day: str, w: Who, metric: str,
         return dict(out, **{n: (None, f"no {metric}_bucket stored", []) for n in want})
     every = sorted(set().union(*want.values()))
     t = wr.bucket_table(series, metric, day, STEP, by=(TIER, w.label),
-                        keep=_keep(w, every, extra), max_step_s=math.inf, drops=drops)
+                        keep=_keep(w, every, extra), max_step_s=math.inf, drops=drops,
+                        lump_s=wr.MAX_STEP_S)
     if not t.known:
         return dict(out, **{n: (None, t.why, []) for n in want})
     for name, epps in want.items():
@@ -346,7 +347,7 @@ def _counter_steps(series: wr.Series, day: str, w: Who, metric: str, values: lis
         return None, f"no {metric} stored"
     by = (TIER, other) if other else (TIER,)
     t = wr.counter_table(series, metric, day, STEP, by=by, keep=_keep(w, values),
-                         max_step_s=math.inf)
+                         max_step_s=math.inf, lump_s=wr.MAX_STEP_S)
     if not t.known:
         return None, t.why
     out = {}
@@ -459,6 +460,9 @@ def hist_figures(d: Day, name: str, tier: str, idx: list[int], *,
     steps = got.get(tier)
     if steps is None:
         return {"requests": 0.0}
+    if not any(steps[i] is not None for i in idx):
+        # No step read is not "0 requests".
+        return _nk(f"no step of {name} was read at this level")
     b, dropped = _buckets(steps, idx)
     n = wr.requests(b) if b else None
     out: dict[str, Any] = {"requests": _r(n or 0.0)}
@@ -481,6 +485,8 @@ def queue_figures(d: Day, tier: str, idx: list[int]) -> dict[str, Any]:
     steps = got.get(tier)
     if steps is None:
         return {"requests": 0.0}
+    if not any(steps[i] is not None for i in idx):
+        return _nk("no step of the queue histogram was read at this level")
     b, _dropped = _buckets(steps, idx)
     n = wr.requests(b) if b else None
     out: dict[str, Any] = {"requests": _r(n or 0.0)}
@@ -730,9 +736,11 @@ def check_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, config: Mappin
     min_req = s["min_requests"]
 
     # which tiers have a ceiling: tiers with enough requests that day
-    day_req = {t: (hist_figures(d, measure, t, list(range(STEPS))).get("requests") or 0.0)
+    # (a tier with no step read has no count: it is left out, and said)
+    day_req = {t: hist_figures(d, measure, t, list(range(STEPS))).get("requests")
                for t in tiers}
-    judged = [t for t in tiers if day_req[t] >= min_req]
+    req_unread = [t for t in tiers if day_req[t] is None]
+    judged = [t for t in tiers if day_req[t] is not None and day_req[t] >= min_req]
     all_ceil = ((fc.get("ceilings") or {}).get("by_tier") or {}) if fc.get("on") in ("on", "mixed") \
         else {}
     ceilings = {t: c for t, c in all_ceil.items() if t in judged}
@@ -743,7 +751,22 @@ def check_pool(ws: Path, cluster: Any, pool_id: str, day: str, *, config: Mappin
                      "from": ("the holdback ceilings of the tiers with at least "
                               f"{min_req} requests, plus calm" if ceilings else
                               "no holdback ceilings: calm, 0.75 and 1.0")}
-    if not ceilings:
+    hist_why = None if isinstance(d.hist.get(measure), dict) else str(d.hist.get(measure)
+                                                                       or "not read")
+    unread_ceil = [t for t in req_unread if t in all_ceil]
+    if not ceilings and all_ceil and (hist_why or unread_ceil):
+        # A holdback is set, but which tiers have enough requests was not
+        # read: that is not "no holdback".
+        what = hist_why or f"no step read for tier {', '.join(unread_ceil)}"
+        out["levels"]["from"] = (f"the tiers' requests were not read ({measure}: {what}), "
+                                 "so no tier's ceiling could be judged: calm, 0.75 and 1.0")
+        out["levels"]["note"] = ("a holdback is set, but which tiers it holds back could not "
+                                 "be told")
+    elif unread_ceil:
+        out["levels"]["unread"] = (f"no step of {measure} was read for tier "
+                                   f"{', '.join(unread_ceil)}, so its ceiling is left out "
+                                   "(not known, not too few requests)")
+    elif not ceilings:
         out["levels"]["note"] = ("no priority holdback: priority is not enforced by a holdback "
                                  "here, so only 'unprotected' can fire")
     out["ceilings"] = {t: ceilings[t] for t in tier_order(ceilings)}
@@ -975,6 +998,10 @@ def squeeze(d: Day, s: Mapping[str, Any], names: list[str], edges: list[float],
                 fh = fig(high, idx)
                 pair = {"level": name, "higher": high, "lower": low,
                         "requests": {high: fh.get("requests"), low: fl.get("requests")}}
+                unread = fh.get("not known") or fl.get("not known")
+                if unread:
+                    checks["pairs"].append(dict(pair, result="not known", why=unread))
+                    continue
                 if (fh.get("requests") or 0) < min_req or (fl.get("requests") or 0) < min_req:
                     checks["pairs"].append(dict(pair, result="not known",
                                                 why=f"fewer than {min_req} requests"))
@@ -1009,6 +1036,10 @@ def squeeze(d: Day, s: Mapping[str, Any], names: list[str], edges: list[float],
             f = hist_figures(d, measure, high, idx, threshold=lim["threshold"])
             row = {"level": name, "tier": high, "target": lim["target"],
                    "requests": f.get("requests")}
+            if f.get("not known"):
+                # no step read at this level is not a small count
+                checks["targets"].append(dict(row, result="not known", why=f["not known"]))
+                continue
             if (f.get("requests") or 0) < min_req:
                 checks["targets"].append(dict(row, result="not known",
                                               why=f"fewer than {min_req} requests"))
