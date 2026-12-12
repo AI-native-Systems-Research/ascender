@@ -190,6 +190,25 @@ def test_a_fact_is_refused_while_a_lead_is_open(world):
     assert sorted(inbox.inbox_dir(w.ws).glob("*.md")) == before
 
 
+@pytest.mark.parametrize("how", ["gone", "broken"])
+def test_a_leads_list_that_cant_be_read_is_not_no_list(world, how):
+    """The finding had a leads list with open leads; then leads.json is gone
+    or broken. That is not "no list": the ask is refused."""
+    w = world
+    _running(w)
+    closed(w, keep_open=(1, 2))
+    p = leads.leads_path(w.ws, w.case_id)
+    if how == "gone":
+        p.unlink()
+    else:
+        p.write_text("{ not json", encoding="utf-8")
+    before = sorted(inbox.inbox_dir(w.ws).glob("*.md"))
+    problems, _about = exits.fact_problems(w.ws, _case(w))
+    assert problems and "the leads list can't be read" in problems[0]
+    refused(lambda: _ask(w, lead_id=None), "the leads list can't be read", "Put the file back")
+    assert sorted(inbox.inbox_dir(w.ws).glob("*.md")) == before
+
+
 def test_a_fact_is_refused_while_a_setup_fix_is_ready_now(world, monkeypatch):
     w = world
     _running(w)

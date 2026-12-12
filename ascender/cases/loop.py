@@ -102,6 +102,7 @@ LOOP_STEP_METHODS = {"saved-data": "saved-data", "code": "code-reading",
 STOPS = {
     "ruled-in": "a lead is ruled in",
     "no-lead": "no lead it may run is left",
+    "list-unreadable": "the leads list can't be read",
     "steps": "it reached the most steps for one study",
     "captures": "it reached the most captures for one finding",
     "no-new-fact": "its last step cited no new fact",
@@ -280,6 +281,10 @@ def state(ws: Path, case: Mapping[str, Any], *, environ: Optional[Mapping[str, s
     doc = leads_mod.read(ws, str(case["case_id"]))
     rows = [x for x in (doc or {}).get("leads") or [] if isinstance(x, Mapping)]
     if not rows:
+        bad = leads_mod.list_problem(ws, str(case["case_id"]))
+        if bad:
+            # Not read is not "no lead left": the loop stops until it is back.
+            return dict(out, stop="list-unreadable", why=f"the leads list can't be read: {bad}")
         return dict(out, stop="no-lead", why="the loop has no leads list to work from")
     ruled = _ruled_in_this_round(ws, case, rows)
     if ruled:

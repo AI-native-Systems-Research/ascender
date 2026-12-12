@@ -680,6 +680,23 @@ def test_a_new_round_in_the_same_study_starts_at_step_0_and_keeps_its_captures(
         evs[1]["detail"]["round"]
 
 
+@pytest.mark.parametrize("how", ["gone", "broken"])
+def test_a_leads_list_that_cant_be_read_stops_the_loop_as_not_read(world, monkeypatch, how):
+    """A list not read is not "no lead left": the loop stops on it, and
+    move-on says to put the file back, not to take an exit."""
+    w = world
+    _at_run(w, monkeypatch, THREE)
+    p = leads.leads_path(w.ws, w.case_id)
+    if how == "gone":
+        p.unlink()
+    else:
+        p.write_text("{ not json", encoding="utf-8")
+    st = loop.state(w.ws, case(w))
+    assert st["stop"] == "list-unreadable" and "can't be read" in st["why"]
+    e = _list(w)
+    assert e["loop"]["stop"] == "list-unreadable" and "Put the file back" in e["agent_work"]
+
+
 def test_a_lead_ruled_in_an_earlier_round_does_not_stop_the_new_round(world, monkeypatch):
     w = world
     _at_run(w, monkeypatch, THREE)

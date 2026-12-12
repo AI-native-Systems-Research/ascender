@@ -219,6 +219,18 @@ def last_version(ws: Path, case_id: str, q: Optional[store.LocalWorkQueue] = Non
     return None
 
 
+def list_problem(ws: Path, case_id: str) -> Optional[str]:
+    """Why the finding's leads list can't be read though it had one (the
+    file is broken, or gone while the events say it had a list), or None
+    (it can be read, or it never had one). A list not read is not "no
+    list": a gate that asks "are the leads closed?" must refuse on it."""
+    try:
+        last_version(ws, case_id)
+    except LeadsError as exc:
+        return str(exc).removeprefix("leads: ")
+    return None
+
+
 def load_file(path: Any) -> dict[str, Any]:
     """`--file F` (JSON)."""
     try:

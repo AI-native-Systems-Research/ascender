@@ -77,7 +77,10 @@ its increase per hour (per server and hour, when read per server); a gauge
 its mean. "Off" means at least a quarter higher or lower than what it is
 compared with (OFF); the onset counts higher and lower hours apart, and
 starts at the first hour that moved the way the flag days did. Missing is
-never zero: what can't be read is in `not_known`, with why.
+never zero: what can't be read is in `not_known`, with why. A counter
+summed over the servers has an hour only when every server running then
+(pods.json) was read, and a day's total only when the whole day was; a
+count (hours off, changes seen, nodes) says over what it was read.
 
 The checks are generic: no pool, sender, router or cluster name is in this
 file. They work on pools of any shape (one server, no prefill/decode split,
@@ -287,6 +290,8 @@ class Context:
         self._views: dict[str, Any] = {}
         self._series: dict[str, Any] = {}
         self._cells: dict[tuple, tuple] = {}
+        self._missing: dict[tuple, list] = {}
+        self._kubes: dict[str, Any] = {}
 
     def snap(self, day: str) -> Path:
         return self.ws / "snapshots" / day
@@ -386,6 +391,40 @@ class Context:
             why = f"no server of role {look.role} in the saved series"
         return out, why
 
+    def missing(self, look: Look, day: str) -> list[list[str]]:
+        """For each hour of the day, the look's servers that should have a
+        reading then but have none. A server listed as running in the
+        day's pods.json should have one from when it started (whether it
+        was read that day, or only on the other days read); a server read
+        that day but not listed, between its first and last reading. A
+        router look has no servers: every hour is []."""
+        key = (look.folder, look.kind, look.side, look.match, look.role, day)
+        if key in self._missing:
+            return self._missing[key]
+        out: list[list[str]] = [[] for _ in range(HOURS)]
+        if look.side == "servers":
+            cells, _why = self.server_cells(look, day)
+            rows = {pod: row for (pod, _role), row in cells.items()}
+            others: set[str] = set()
+            for x in self.before + self.days:
+                if x != day:
+                    others |= {pod for pod, _role in self.server_cells(look, x)[0]}
+            listed = _running(_kube(self, day).pods, day)
+            for pod in sorted(set(rows) | (others & set(listed))):
+                row = rows.get(pod) or [None] * HOURS
+                read = [h for h, c in enumerate(row) if c is not None]
+                if pod in listed:
+                    lo, hi = min([listed[pod]] + read[:1]), HOURS
+                elif read:
+                    lo, hi = read[0], read[-1] + 1
+                else:
+                    continue
+                for h in range(lo, hi):
+                    if row[h] is None:
+                        out[h].append(pod)
+        self._missing[key] = out
+        return out
+
 
 # --------------------------------------------------------------------------- #
 # Numbers from cells
@@ -462,13 +501,52 @@ def _median(xs: Iterable[Optional[float]]) -> Optional[float]:
     return statistics.median(xs) if xs else None
 
 
+def _running(pods: Optional[Mapping[str, Any]], day: str) -> dict[str, int]:
+    """pod -> the hour of `day` it started (0: before the day), for the pods
+    pods.json lists as running ({} with no pods.json). A pod that started
+    after the day is left out."""
+    from ascender import stalls
+    from ascender import windows as wr
+    out = {}
+    for name, obj in (pods or {}).items():
+        status = (obj.get("status") or {}) if isinstance(obj, Mapping) else {}
+        if status.get("phase") not in (None, "Running"):
+            continue
+        t = stalls._ts(status.get("startTime"))
+        h = 0 if t is None else int((t - wr.day_start(day)) // 3600)
+        if h < HOURS:
+            out[name] = max(h, 0)
+    return out
+
+
 def pool_hours(ctx: Context, look: Look, day: str) -> tuple[list, Optional[str]]:
-    """24 pool-wide cells of one day."""
+    """24 pool-wide cells of one day. A counter's hour is the sum over the
+    servers, so an hour a server was not read (Context.missing) is not
+    known: the sum of the others is not the pool's."""
     if look.side == "router":
         cells, why = ctx.cells(look, day, ())
         return (cells.get((), [None] * HOURS) if cells else [None] * HOURS), why
     cells, why = ctx.server_cells(look, day)
-    return [merge(look.kind, [row[h] for row in cells.values()]) for h in range(HOURS)], why
+    row = [merge(look.kind, [r[h] for r in cells.values()]) for h in range(HOURS)]
+    if look.kind == "counter" and cells:
+        gaps = ctx.missing(look, day)
+        row = [None if gaps[h] else c for h, c in enumerate(row)]
+    return row, why
+
+
+def gap_why(ctx: Context, look: Look, day: str, row: Sequence[Any]) -> Optional[str]:
+    """Why the day is not wholly read: the hours with no pool reading, and
+    the servers with no reading in some hours. None when every hour of
+    every server was read."""
+    gaps = ctx.missing(look, day)
+    hours = [h for h in range(HOURS) if row[h] is None or gaps[h]]
+    if not hours:
+        return None
+    pods = sorted({p for g in gaps for p in g})
+    why = f"{len(hours)} of {HOURS} hours not read"
+    if pods:
+        why += f" on every server (no reading from {', '.join(pods)} in some hours)"
+    return why
 
 
 # --------------------------------------------------------------------------- #
@@ -760,14 +838,13 @@ def check_onset(ctx: Context, look: Optional[Look]) -> Section:
     before_rows = []
     for day in ctx.before:
         row, why = pool_hours(ctx, look, day)
-        if why:
-            sec.unknown(f"{look.metric} on {day}", why)
+        _onset_unknown(ctx, sec, look, day, row, why)
         before_rows.append([value(look, [c]) for c in row])
     before = [_r(_median(r[h] for r in before_rows)) for h in range(HOURS)]
     d["hours_before"] = before if ctx.before else None
     d["hours"], d["hours_ratio"] = {}, {}
     d["hours_higher"], d["hours_lower"], d["hours_off"], d["hours_off_count"] = {}, {}, {}, {}
-    d["hours_higher_count"], d["hours_lower_count"] = {}, {}
+    d["hours_higher_count"], d["hours_lower_count"], d["hours_read_count"] = {}, {}, {}
     d["day_value"], d["day_ratio"] = {}, {}
     before_cells = []
     for day in ctx.before:
@@ -776,8 +853,7 @@ def check_onset(ctx: Context, look: Optional[Look]) -> Section:
     rows = {}
     for day in ctx.days:
         row, why = pool_hours(ctx, look, day)
-        if why:
-            sec.unknown(f"{look.metric} on {day}", why)
+        _onset_unknown(ctx, sec, look, day, row, why)
         rows[day] = row
     flagged = [c for day in ctx.days for c in rows[day]]
     d["way"], d["way_why"] = _way(look, ratio(value(look, flagged), d["day_value"]["before"]))
@@ -791,11 +867,18 @@ def check_onset(ctx: Context, look: Optional[Look]) -> Section:
             d["hours_ratio"][day] = rs
             d["hours_higher"][day] = [_hhmm(h) for h, r in enumerate(rs) if off(r) == "higher"]
             d["hours_lower"][day] = [_hhmm(h) for h, r in enumerate(rs) if off(r) == "lower"]
+            # An hour with no value that day or before is not read: it is
+            # neither off nor fine. With no hour read, there is no count.
+            read = sum(r is not None for r in rs)
+            d["hours_read_count"][day] = read
             for way in ("higher", "lower"):
-                d[f"hours_{way}_count"][day] = len(d[f"hours_{way}"][day])
+                d[f"hours_{way}_count"][day] = len(d[f"hours_{way}"][day]) if read else None
             hours_off = d[f"hours_{d['way']}"][day]
             d["hours_off"][day] = hours_off
-            d["hours_off_count"][day] = len(hours_off)
+            d["hours_off_count"][day] = len(hours_off) if read else None
+            if not read:
+                sec.unknown(f"hours on {day} against the same hour before",
+                            f"no hour of {look.metric} read on both {day} and the days before")
             if hours_off and first_off is None:
                 first_off = {"day": day, "hour": hours_off[0], "way": d["way"]}
         d["day_value"][day] = _r(value(look, row))
@@ -808,6 +891,8 @@ def check_onset(ctx: Context, look: Optional[Look]) -> Section:
         sec.fact(f"{look.words()} on {day}, against the days before (times)",
                  d["day_ratio"].get(day), at=f"day_ratio.{day}")
         if day in d["hours_off_count"]:
+            sec.fact(f"hours on {day} with {look.metric} read, that day and the same hour "
+                     "before (of 24)", d["hours_read_count"][day], at=f"hours_read_count.{day}")
             for way in ("higher", "lower"):
                 sec.fact(f"hours on {day} with {look.metric} a quarter or more {way} than the "
                          "same hour before", d[f"hours_{way}_count"][day],
@@ -820,6 +905,18 @@ def check_onset(ctx: Context, look: Optional[Look]) -> Section:
                  at="first_hour_off.hour")
         sec.fact("the day of that first hour", first_off["day"], at="first_hour_off.day")
     return sec
+
+
+def _onset_unknown(ctx: Context, sec: Section, look: Look, day: str, row: list,
+                   why: Optional[str]) -> None:
+    """What of the measure was not read that day. A counter is summed over
+    the servers, so its hours with a server not read are named too."""
+    if why:
+        sec.unknown(f"{look.metric} on {day}", why)
+    elif look.kind == "counter" and look.side == "servers":
+        gap = gap_why(ctx, look, day, row)
+        if gap and any(ctx.missing(look, day)):
+            sec.unknown(f"{look.metric} summed over the servers on {day}", gap)
 
 
 def _way(look: Look, r: Optional[float]) -> tuple[str, str]:
@@ -890,7 +987,9 @@ def _tier(tier: str) -> str:
 
 def _kube(ctx: Context, day: str) -> Any:
     from ascender import stalls
-    return stalls.read_kube(ctx.ws, day, ctx.pool_id, ctx.namespace)
+    if day not in ctx._kubes:
+        ctx._kubes[day] = stalls.read_kube(ctx.ws, day, ctx.pool_id, ctx.namespace)
+    return ctx._kubes[day]
 
 
 def _pods_rel(day: str, ns: str) -> str:
@@ -921,6 +1020,21 @@ def check_spread(ctx: Context, look: Optional[Look]) -> Section:
             before.setdefault(k, []).extend(row)
     vals = {k: value(look, row) for k, row in now.items()}
     vals = {k: v for k, v in vals.items() if v is not None}
+    # A server read on the days before and still running (or with no
+    # pods.json to tell) but not read on the flag days is not left out
+    # unsaid: "every server" would then be every server read.
+    kubes = {day: _kube(ctx, day) for day in ctx.days}
+    listed = {p for day, k in kubes.items() for p in _running(k.pods, day)}
+    told = any(k.pods is not None for k in kubes.values())
+    read_now = {p for p, _r_ in vals}
+    unread = sorted({p for (p, _r_), row in before.items() if value(look, row) is not None
+                     and p not in read_now and (p in listed or not told)})
+    d["not_read"] = unread
+    for pod in unread:
+        sec.unknown(f"{look.metric} on server {pod}",
+                    "read on the days before but not on the flag days, though "
+                    + ("pods.json lists it as running" if told else
+                       "whether it still ran is not known (no pods.json)"))
     roles = sorted({r for _p, r in vals})
     before_by_role = {r: _median(value(look, row) for (_p, rr), row in before.items()
                                  if rr == r) for r in roles}
@@ -964,16 +1078,23 @@ def check_spread(ctx: Context, look: Optional[Look]) -> Section:
         d["scope"] = "every server"
     else:
         d["scope"] = "some servers"
+    if unread:
+        m = len(unread)
+        d["scope"] += (f" (of the {n} read; {m} more known server{'s' if m != 1 else ''} "
+                       "not read)")
     d["by_role"] = {r: {"read": sum(s["role"] == r for s in servers),
                         "off": sum(s["role"] == r and bool(s["off"]) for s in servers)}
                     for r in roles}
     off_nodes = sorted({s["node"] for s in offs if s["node"]})
     ok_nodes = sorted({s["node"] for s in servers if not s["off"] and s["node"]})
     d["off_nodes"] = off_nodes
-    d["off_nodes_count"] = len(off_nodes)
-    d["off_only_nodes"] = [x for x in off_nodes if x not in ok_nodes]
-    d["off_only_nodes_count"] = len(d["off_only_nodes"])
     d["nodes_known"] = "yes" if all(s["node"] for s in servers) else "no"
+    # A count over the nodes known is not a count of nodes: with a node not
+    # known (or a server not read), the count is not known.
+    d["off_nodes_count"] = len(off_nodes) if all(s["node"] for s in offs) else None
+    d["off_only_nodes"] = [x for x in off_nodes if x not in ok_nodes]
+    d["off_only_nodes_count"] = (len(d["off_only_nodes"])
+                                 if d["nodes_known"] == "yes" and not unread else None)
     sec.fact("servers read on the flag days", n, at="read")
     sec.fact(f"servers with {look.metric} off", len(offs), at="off")
     sec.fact("the share of servers that are off", d["off_share"], at="off_share")
@@ -987,7 +1108,7 @@ def check_spread(ctx: Context, look: Optional[Look]) -> Section:
         sec.fact(f"{look.words()} on server {s['pod']}, against {against} (times)", s[key],
                  field=f"spread.data.servers[pod={s['pod']}].{key}")
     if offs:
-        sec.fact("nodes the off servers run on", len(off_nodes), at="off_nodes_count")
+        sec.fact("nodes the off servers run on", d["off_nodes_count"], at="off_nodes_count")
         sec.fact("nodes that hold only off servers", d["off_only_nodes_count"],
                  at="off_only_nodes_count")
         for s in offs:
@@ -999,6 +1120,9 @@ def check_spread(ctx: Context, look: Optional[Look]) -> Section:
     if d["nodes_known"] == "no":
         sec.unknown("the node of every server", "pods.json does not list every server read "
                     "(or was not saved)")
+    if offs and d["off_only_nodes_count"] is None:
+        sec.unknown("nodes that hold only off servers", "the node of every server read is not "
+                    "known, or a known server was not read on the flag days")
     return sec
 
 
@@ -1007,16 +1131,25 @@ def check_spread(ctx: Context, look: Optional[Look]) -> Section:
 # --------------------------------------------------------------------------- #
 
 
-def _pool_pods(ctx: Context, look: Optional[Look], day: str, k: Any) -> set[str]:
-    """The pool's pods that day: every pod in pods.json when the pool has its
-    namespace alone, else the servers in its own series."""
+def _pool_pods(ctx: Context, look: Optional[Look], day: str, k: Any
+               ) -> tuple[set[str], Optional[str]]:
+    """(the pool's pods that day, why they are not known). With its
+    namespace alone: every pod in pods.json, and the servers in its own
+    series. Sharing it: only the servers in its own series (every role,
+    not only the look's), so when that series can't be read the pods are
+    not known, never "none"."""
     pods: set[str] = set()
+    why: Optional[str] = None
     if look is not None:
-        cells, _why = ctx.server_cells(look, day)
-        pods |= {p for p, _r_ in cells}
+        cells, why = ctx.cells(look, day, ("pod", ctx.role_label))
+        pods |= {p for p, _lab in cells if p}
+        if why is None and not pods:
+            why = f"no server in the saved {look.metric} series"
+    else:
+        why = "no per-server series to tell the pool's servers apart"
     if not ctx.cluster.shares_namespace(ctx.pool_id):
-        pods |= set((k.pods or {}).keys())
-    return pods
+        return pods | set((k.pods or {}).keys()), None
+    return pods, why
 
 
 def _in(t: Optional[float], start: float, end: float) -> bool:
@@ -1035,12 +1168,17 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
     lo, hi = _day_before(first), _day_before(first, -1)
     start, end = wr.day_start(lo), wr.day_start(hi) + wr.DAY_S
     days = [x for x in ctx.saved if lo <= x <= hi]
-    d["window"] = {"from": lo, "to": hi, "days_read": days}
+    every = [_day_before(lo, -i) for i in range(3)]
+    d["window"] = {"from": lo, "to": hi, "days_read": days,
+                   "days_not_saved": [x for x in every if x not in days]}
     for key in ("restarts", "pod_starts", "node_moves", "events", "images", "settings",
                 "hidden"):
         d[key] = []
     if not days:
         sec.unknown("changes near the start", f"no saved day from {lo} to {hi}")
+    else:
+        for x in d["window"]["days_not_saved"]:
+            sec.unknown(f"changes on {x}", "no saved snapshot for this day")
     # pods.json keeps a restart (and a pod's start) until the next one, and
     # events.json keeps an event for a while, so one change can show on
     # more than one saved day: each is counted once, on the first day seen.
@@ -1052,22 +1190,35 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
         seen_before.add(key)
         return True
 
+    # The nodes of the pool's servers on the last day read, to tell a node
+    # move; None (with why) when they are not known, so nothing is compared.
     prior = [x for x in ctx.saved if x < lo]
     last_nodes: Optional[set[str]] = None
+    last_why = f"no saved day before {lo} to compare with"
     if prior:
         kp = _kube(ctx, prior[-1])
-        if kp.pods is not None:
-            pods = _pool_pods(ctx, look, prior[-1], kp)
+        pods, pwhy = _pool_pods(ctx, look, prior[-1], kp)
+        if kp.pods is None:
+            last_why = f"no pods.json on {prior[-1]} ({kp.pods_why})"
+        elif pwhy:
+            last_why = f"the pool's servers on {prior[-1]} are not known ({pwhy})"
+        else:
             last_nodes = {stalls.pod_entry(kp.pods[p]).get("node") for p in pods
                           if p in kp.pods} - {None}
     for day in days:
         k = _kube(ctx, day)
         pods_file = ctx.abs(_pods_rel(day, ctx.namespace))
         events_file = ctx.abs(f"snapshots/{day}/cluster-config/{ctx.namespace}/events.json")
+        pods, pwhy = _pool_pods(ctx, look, day, k)
         if k.pods is None:
             sec.unknown(f"pods on {day}", k.pods_why)
+        elif pwhy:
+            # Sharing the namespace, the pool's pods are only known from its
+            # series: with none read, no restart, start or node is checked.
+            sec.unknown(f"restarts, pod starts and node moves on {day}",
+                        f"the pool's servers that day are not known ({pwhy})")
+            last_nodes, last_why = None, f"the pool's servers on {day} are not known"
         else:
-            pods = _pool_pods(ctx, look, day, k)
             nodes: dict[str, str] = {}
             for pod in sorted(pods):
                 obj = k.pods.get(pod)
@@ -1094,7 +1245,9 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
                     d["pod_starts"].append({"day": day, "pod": pod, "started_at": st_at})
                     sec.fact(f"server {pod} started", st_at, pods_file,
                              f"items[metadata.name={pod}].status.startTime")
-            if last_nodes is not None:
+            if last_nodes is None:
+                sec.unknown(f"node moves on {day}", last_why)
+            else:
                 for node in sorted(set(nodes) - last_nodes):
                     pod = nodes[node]
                     d["node_moves"].append({"day": day, "node": node, "pod": pod})
@@ -1102,39 +1255,54 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
                              f"day before ({day})", node, pods_file,
                              f"items[metadata.name={pod}].spec.nodeName")
             last_nodes = set(nodes)
-            if k.events is None:
-                sec.unknown(f"events on {day}", k.events_why)
-            else:
-                for ev in k.events:
-                    obj = ev.get("involvedObject") or {}
-                    if obj.get("kind") == "Pod" and obj.get("name") not in pods:
-                        continue
-                    if obj.get("kind") not in ("Pod", "Node"):
-                        continue
-                    if ev.get("type") != "Warning" and ev.get("reason") not in EVENT_REASONS:
-                        continue
-                    ts = next((x for x in ("lastTimestamp", "eventTime", "firstTimestamp")
-                               if ev.get(x)), "lastTimestamp")
-                    at = ev.get(ts)
-                    if not _in(stalls._ts(at), start, end):
-                        continue
-                    if not new("event", obj.get("kind"), obj.get("name"), ev.get("reason"), at):
-                        continue
-                    name = (ev.get("metadata") or {}).get("name")
-                    pick = f"metadata.name={name}" if name else f"{ts}={at}"
-                    d["events"].append({"day": day, "reason": ev.get("reason"),
-                                        "object": f"{obj.get('kind')}/{obj.get('name')}",
-                                        "at": at, "type": ev.get("type"),
-                                        "message": stalls._short(str(ev.get("message") or ""))})
-                    sec.fact(f"event {ev.get('reason')} on {obj.get('kind')} {obj.get('name')}",
-                             at, events_file, f"items[{pick}].{ts}")
+        # Events are read whether or not pods.json was saved.
+        if k.events is None:
+            sec.unknown(f"events on {day}", k.events_why)
+        else:
+            if pwhy:
+                sec.unknown(f"pod events on {day}", f"the pool's servers that day are not "
+                            f"known ({pwhy}), so only node events were read")
+            elif k.pods is None and not ctx.cluster.shares_namespace(ctx.pool_id):
+                sec.unknown(f"pod events on {day}", "no pods.json, so only the events of the "
+                            "servers in the saved series were read")
+            for ev in k.events:
+                obj = ev.get("involvedObject") or {}
+                if obj.get("kind") == "Pod" and (pwhy or obj.get("name") not in pods):
+                    continue
+                if obj.get("kind") not in ("Pod", "Node"):
+                    continue
+                if ev.get("type") != "Warning" and ev.get("reason") not in EVENT_REASONS:
+                    continue
+                ts = next((x for x in ("lastTimestamp", "eventTime", "firstTimestamp")
+                           if ev.get(x)), "lastTimestamp")
+                at = ev.get(ts)
+                if not _in(stalls._ts(at), start, end):
+                    continue
+                if not new("event", obj.get("kind"), obj.get("name"), ev.get("reason"), at):
+                    continue
+                name = (ev.get("metadata") or {}).get("name")
+                pick = f"metadata.name={name}" if name else f"{ts}={at}"
+                d["events"].append({"day": day, "reason": ev.get("reason"),
+                                    "object": f"{obj.get('kind')}/{obj.get('name')}",
+                                    "at": at, "type": ev.get("type"),
+                                    "message": stalls._short(str(ev.get("message") or ""))})
+                sec.fact(f"event {ev.get('reason')} on {obj.get('kind')} {obj.get('name')}",
+                         at, events_file, f"items[{pick}].{ts}")
         _change_record(ctx, sec, day)
     d["seen"] = sum(len(d[k]) for k in ("restarts", "pod_starts", "node_moves", "events",
                                         "images", "settings"))
-    d["words"] = ("no change seen near the start" if d["seen"] == 0 else
-                  f"{d['seen']} change{'s' if d['seen'] != 1 else ''} seen near the start")
-    sec.fact(f"changes seen from {lo} to {hi} (restarts, pod starts, node moves, events, "
+    # What was not read is counted next to what was seen: "no change seen"
+    # covers only the parts read.
+    d["parts_not_read"] = len(sec.not_known)
+    part = " in the parts read" if d["parts_not_read"] else ""
+    d["words"] = (f"no change seen near the start{part}" if d["seen"] == 0 else
+                  f"{d['seen']} change{'s' if d['seen'] != 1 else ''} seen near the start{part}")
+    if d["parts_not_read"]:
+        d["words"] += f" ({d['parts_not_read']} not read: see not_known)"
+    sec.fact(f"changes seen from {lo} to {hi}{part} (restarts, pod starts, node moves, events, "
              "images, settings)", d["seen"], at="seen")
+    sec.fact("parts of the change check not read (each is in not_known)", d["parts_not_read"],
+             at="parts_not_read")
     sec.fact("what the change check saw near the start", d["words"], at="words")
     return sec
 
@@ -1301,11 +1469,18 @@ def _first_look(ctx: Context, names: Iterable[str], chosen: str, **kw: Any) -> O
 
 def _counter_day(ctx: Context, look: Optional[Look], day: str) -> tuple[Optional[float],
                                                                         Optional[str]]:
-    """A counter's increase over one day, pool-wide."""
+    """A counter's increase over one day, pool-wide. Only a day read whole
+    (every hour, every server) has a total: a sum over the hours or servers
+    read is not the day's, so it is None with why."""
     if look is None:
         return None, "not saved"
     row, why = pool_hours(ctx, look, day)
-    return total(look.kind, row), why
+    if why:
+        return None, why
+    gap = gap_why(ctx, look, day, row)
+    if gap:
+        return None, gap
+    return total(look.kind, row), None
 
 
 def _mean(xs: Iterable[Optional[float]]) -> Optional[float]:
@@ -1334,13 +1509,14 @@ def tool_load_and_mix(ctx: Context, opts: Options) -> Section:
         sec.unknown("new (uncached) prompt text", "the prefix cache counters are not saved")
     per_day: dict[str, dict[str, Optional[float]]] = {}
     for day in ctx.before + ctx.days:
-        r, why = _counter_day(ctx, req, day)
-        if why and req is not None:
-            sec.unknown(f"requests on {day}", why)
-        p, _w = _counter_day(ctx, prompt, day)
-        o, _w = _counter_day(ctx, output, day)
-        qq, _w = _counter_day(ctx, queries, day)
-        hh, _w = _counter_day(ctx, hits, day)
+        got = {}
+        for k, lk in (("requests", req), ("prompt tokens", prompt), ("reply tokens", output),
+                      ("prefix cache queries", queries), ("prefix cache hits", hits)):
+            got[k], why = _counter_day(ctx, lk, day)
+            if why and lk is not None:
+                sec.unknown(f"{k} on {day}", why)
+        r, p, o = got["requests"], got["prompt tokens"], got["reply tokens"]
+        qq, hh = got["prefix cache queries"], got["prefix cache hits"]
         hit_share = ratio(hh, qq)
         per_day[day] = {"requests": _r(r),
                         "prompt_tokens_per_request": _r(ratio(p, r)),
@@ -1400,13 +1576,28 @@ def _share(ctx: Context, sec: Section, opts: Options, labels: Any) -> None:
             sec.unknown(f"shares on {day}", "no router in use for the pool that day")
             continue
         elabel = str((view.epp_match or {}).get("label") or goals.EPP_LABEL)
+        if not any(labels.series_files(ctx.snap(day), look.folder)):
+            # Not saved that day: no share was read. Never count it as 0.
+            sec.unknown(f"shares on {day}", f"{look.metric} not saved that day")
+            continue
         by: dict[str, float] = {}
+        unread = []
         for e in epps:
-            for v, row in labels.share_by(ctx.snap(day), look.folder, label, epp=e,
-                                          epp_label=elabel).items():
+            got = labels.share_by(ctx.snap(day), look.folder, label, epp=e, epp_label=elabel)
+            if not got:
+                unread.append(e)
+            for v, row in got.items():
                 by[v] = by.get(v, 0.0) + float(row["increase"])
+        if unread:
+            # A share of the routers read is not the pool's share.
+            sec.unknown(f"shares on {day}", f"{look.metric} not saved for "
+                        f"{', '.join(unread)} that day (a router in use)")
+            continue
         tot = sum(by.values())
-        shares[day] = {v: _r(x / tot) for v, x in sorted(by.items())} if tot else {}
+        if not tot:
+            sec.unknown(f"shares on {day}", f"no {label} requests read for the pool that day")
+            continue
+        shares[day] = {v: _r(x / tot) for v, x in sorted(by.items())}
     values = sorted({v for s in shares.values() for v in s})
     before = {v: _r(_mean(shares[x].get(v, 0.0) for x in ctx.before if x in shares))
               for v in values}
@@ -1534,23 +1725,41 @@ def tool_measurement(ctx: Context, opts: Options, look: Optional[Look]) -> Secti
     days = ctx.before + ctx.days
     d["epps_in_use"], d["series_count"], d["not_collected"] = {}, {}, {}
     d["goal_windows"], d["measure_hours_not_read"], d["measure_saved"] = {}, {}, {}
+    d["measure_servers_not_read"] = {}
     for day in days:
         p = ctx.snap(day) / "verdict" / "summary.json"
         try:
-            sp = ((json.loads(p.read_text(encoding="utf-8")).get("pools") or {})
-                  .get(ctx.pool_id) or {}) if p.is_file() else None
+            doc = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
         except (OSError, ValueError):
-            sp = None
-        if sp is None:
-            sec.unknown(f"the routers in use on {day}", "the day has no verdict summary")
+            doc = None
+        sp = ((doc.get("pools") or {}).get(ctx.pool_id) if isinstance(doc, Mapping)
+              else None)
+        # As goals.pool_views: no entry for the pool, a traffic check that
+        # stopped its EPP rules, or no EPP named is not known, never "none".
+        if doc is None:
+            why = "the day has no verdict summary that can be read"
+        elif not isinstance(sp, Mapping) or not sp:
+            why = "the verdict summary has no entry for the pool"
+        elif sp.get("epp_rules_stopped"):
+            why = (f"the traffic check stopped the pool's EPP rules that day (traffic "
+                   f"{sp.get('traffic_status')}), so which router served it is not known")
+        elif not sp.get("epps_in_use"):
+            why = "the verdict names no router in use for the pool"
         else:
-            epps = sorted(sp.get("epps_in_use") or [])
+            why = None
+        if why:
+            sec.unknown(f"the routers in use on {day}", why)
+        else:
+            epps = sorted(sp["epps_in_use"])
             d["epps_in_use"][day] = epps
             for e in epps:
                 sec.fact(f"a router in use on {day}", e, str(p),
                          f"pools.{ctx.pool_id}.epps_in_use")
     sets = [tuple(v) for v in d["epps_in_use"].values()]
-    d["routers_changed"] = None if not sets else ("yes" if len(set(sets)) > 1 else "no")
+    d["routers_changed"] = None if len(sets) < 2 else ("yes" if len(set(sets)) > 1 else "no")
+    if len(sets) < 2:
+        sec.unknown("whether the routers in use changed",
+                    "the routers in use were read on fewer than two days")
     sec.fact("the routers in use changed over the days read", d["routers_changed"],
              at="routers_changed")
     prev: Optional[Mapping[str, Any]] = None
@@ -1581,8 +1790,18 @@ def tool_measurement(ctx: Context, opts: Options, look: Optional[Look]) -> Secti
             row, why = pool_hours(ctx, look, day)
             d["measure_saved"][day] = "no" if why and not any(c is not None for c in row) \
                 else "yes"
-            d["measure_hours_not_read"][day] = sum(c is None for c in row)
-            sec.fact(f"hours of {day} with no reading of {look.metric} (a gap or no point)",
+            # An hour counts as read only when every server that should
+            # have a reading then has one (Context.missing).
+            gaps = ctx.missing(look, day)
+            d["measure_hours_not_read"][day] = sum(c is None or bool(g)
+                                                   for c, g in zip(row, gaps))
+            pods = sorted({x for g in gaps for x in g})
+            d["measure_servers_not_read"][day] = pods
+            if pods:
+                sec.unknown(f"{look.metric} from every server on {day}",
+                            f"no reading from {', '.join(pods)} in some hours")
+            sec.fact(f"hours of {day} with no reading of {look.metric} on some or every "
+                     "server (a gap or no point)",
                      d["measure_hours_not_read"][day], at=f"measure_hours_not_read.{day}")
         d["measure"] = look.out()
     else:

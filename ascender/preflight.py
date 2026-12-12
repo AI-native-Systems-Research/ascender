@@ -199,6 +199,10 @@ def lets_go(ab: Optional[Mapping[str, Any]], w: Mapping[str, Any], *,
     step saw."""
     if not (isinstance(ab, Mapping) and ab.get("ready")):
         return False
+    # A check that did not run (the reach check with --no-probe) is not a
+    # fix: "ready" then only says the rest passed, so no wait ends on it.
+    if ab.get("not_checked"):
+        return False
     if str(ab.get("at") or "") < str(w.get("at") or ""):
         return False
     return owner or not w.get("seen") or bool(w.get("owner_fixed"))
@@ -209,8 +213,13 @@ def lets_go(ab: Optional[Mapping[str, Any]], w: Mapping[str, Any], *,
 # --------------------------------------------------------------------------- #
 
 
-def _check(name: str, ok: bool, said: str) -> dict[str, Any]:
-    return {"check": name, "ok": bool(ok), "said": said}
+def _check(name: str, ok: bool, said: str, *, checked: bool = True) -> dict[str, Any]:
+    """One check. `checked` False: it did not run (it does not block
+    ready, but is listed in the result's not_checked)."""
+    out = {"check": name, "ok": bool(ok), "said": said}
+    if not checked:
+        out["checked"] = False
+    return out
 
 
 def _result(name: str, checks: list[dict[str, Any]], fix: str) -> dict[str, Any]:
@@ -219,6 +228,7 @@ def _result(name: str, checks: list[dict[str, Any]], fix: str) -> dict[str, Any]
             "why": ("; ".join(c["said"] for c in bad) if bad
                     else "; ".join(c["said"] for c in checks)),
             "fix": fix if bad else None, "checks": checks,
+            "not_checked": [c["check"] for c in checks if c.get("checked") is False],
             "doctor_method": DOCTOR_METHOD[name]}
 
 
@@ -352,7 +362,7 @@ def check_capture(ws: Path, cluster: Mapping[str, Any], problem: Optional[str], 
                    "off, say). " + fix)
     else:
         checks.append(_check("reach", True, "whether Prometheus answers was not checked "
-                                            "(--no-probe)"))
+                                            "(--no-probe)", checked=False))
     return _result("capture", checks, fix)
 
 

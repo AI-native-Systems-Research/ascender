@@ -635,6 +635,9 @@ def _loop_entry(e: dict[str, Any], lp: Mapping[str, Any]) -> None:
         e["agent_work"] = LOOP_BLOCK_WORK.format(marks=marks, id=cid)
         e["command"] = LOOP_COMMAND.format(id=cid)
         return
+    if lp.get("stop") == "list-unreadable":
+        e["agent_work"] = f"{lp['why']} Nothing else is done for this finding until it is."
+        return
     if lp.get("stop") == "ruled-in":
         r = lp.get("ruled_in") or {}
         e["agent_work"] = LOOP_RULED_IN_WORK.format(lead=r.get("id"), look=r.get("look"))

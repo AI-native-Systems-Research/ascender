@@ -870,8 +870,9 @@ not collected.
 
 - `--token-env VAR` names the metrics key's env var (default
   `PROM_TOKEN`). Each env var a waiting finding names is checked too.
-- `--no-probe` leaves out the connect to Prometheus. `--json` gives the
-  same as data.
+- `--no-probe` leaves out the connect to Prometheus. Whether it answers
+  is then not checked, so this run ends no finding's wait for capture.
+  `--json` gives the same as data.
 - **No secret is read.** The key's env var is checked for being set,
   never read out. The kubeconfig's logins are never read.
 - It writes `preflight.json` in the workspace, with the env var's name

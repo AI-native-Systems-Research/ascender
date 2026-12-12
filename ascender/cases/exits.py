@@ -138,11 +138,21 @@ class ExitError(store.CaseError):
 
 
 def _rows(ws: Path, case: Mapping[str, Any]) -> Optional[list[dict[str, Any]]]:
-    """The finding's leads, or None when it has no list."""
+    """The finding's leads, or None when it has no list (or it can't be
+    read: see _unread)."""
     doc = leads_mod.read(ws, str(case["case_id"]))
     if not doc or not doc.get("leads"):
         return None
     return [dict(x) for x in doc["leads"]]
+
+
+def _unread(ws: Path, case: Mapping[str, Any], rows: Optional[Sequence[Any]]) -> list[str]:
+    """[why] when the finding had a leads list that can't be read now, else
+    []. An exit must not take a list it could not read as no list."""
+    if rows:
+        return []
+    why = leads_mod.list_problem(ws, str(case["case_id"]))
+    return [f"the leads list can't be read: {why}"] if why else []
 
 
 def _name(x: Mapping[str, Any]) -> str:
@@ -292,7 +302,8 @@ def fact_problems(ws: Path, case: Mapping[str, Any], lead: Any = None, *,
     ws = Path(ws)
     rows = _rows(ws, case)
     if rows is None:
-        return None
+        unread = _unread(ws, case, rows)
+        return (unread, []) if unread else None
     cid = str(case["case_id"])
     problems: list[str] = []
     live = [x for x in rows if not _vetoed(x)]
@@ -543,8 +554,8 @@ def _goal(case: Mapping[str, Any], problems: list[str]) -> Optional[str]:
 def spotlights_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any
                         ) -> tuple[list[str], dict[str, Any]]:
     rows = _rows(ws, case) or []
-    problems: list[str] = []
-    if not rows:
+    problems: list[str] = _unread(ws, case, rows)
+    if not rows and not problems:
         problems.append("the finding has no leads list, so nothing says the cause is in the "
                         "code")
     left = [x for x in rows if x.get("kind") in SPOTLIGHTS_KINDS and not _vetoed(x)
@@ -574,7 +585,7 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
                        measured: Optional[Mapping[str, Any]]
                        ) -> tuple[list[str], dict[str, Any]]:
     rows = _rows(ws, case) or []
-    problems: list[str] = []
+    problems: list[str] = _unread(ws, case, rows)
     setting = _setting_lead(_lead(rows, lead), lead, problems)
     sc: dict[str, Any] = {}
     if setting:
@@ -653,7 +664,7 @@ def _put_back(path: Path, old: Optional[bytes], made_dir: bool) -> None:
 def rung3_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
                    rung3_case: Any) -> tuple[list[str], dict[str, Any]]:
     rows = _rows(ws, case) or []
-    problems: list[str] = []
+    problems: list[str] = _unread(ws, case, rows)
     setting = _setting_lead(_lead(rows, lead), lead, problems)
     sc: dict[str, Any] = {}
     if setting:
@@ -828,7 +839,7 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     stages._need(case, "run")
     tools = tools or tools_mod.StudyTools(workspace=ws)
     rows = _rows(ws, case) or []
-    problems: list[str] = []
+    problems: list[str] = _unread(ws, case, rows)
     setting = _setting_lead(_lead(rows, lead), lead, problems)
     sc: dict[str, Any] = {}
     if setting:

@@ -291,6 +291,37 @@ def test_an_older_preflight_saying_ready_does_not_end_a_newer_wait(ws):
     assert entry(ws, "oak-1", {})["hold"]["setup"] == "capture"
 
 
+class Refuses:
+    """A fake connect that never answers: no network."""
+
+    def __call__(self, host, port, timeout):
+        raise ConnectionRefusedError("made-up refusal")
+
+
+def test_a_preflight_with_no_probe_does_not_end_a_wait_for_a_host_that_did_not_answer(
+        ws, monkeypatch):
+    """Prometheus did not answer, so the finding waits. A preflight with the
+    probe off never checks whether it answers now: that is not a fix, so
+    the wait, the hold and the setup item stay."""
+    monkeypatch.setenv(KEY_ENV, FAKE_KEY)
+    monkeypatch.setattr(preflight, "connect", Refuses())
+    at_run(ws, "oak-1")
+    res = stages.ask_setup(ws.root, "oak-1", need="capture", why=WHY, by="t",
+                           token_env=KEY_ENV)
+    assert "does not answer" in res["found"]["why"]
+    out = preflight.run(ws.root, by="t", probe=False)
+    assert out["released"] == [] and out["closed"] == []
+    ab = out["doc"]["capture_env"][KEY_ENV]
+    assert ab["ready"] is True and ab["not_checked"] == ["reach"]
+    c = store.LocalWorkQueue(ws.root).get("oak-1")
+    assert c["wait_setup"] and holds.setup_hold(ws.root, c)
+    assert events(ws, "oak-1", preflight.SETUP_FIXED) == []
+    assert len(setup_items(ws, "open")) == 1
+    # A probed preflight that finds the host answering now does end it.
+    monkeypatch.setattr(preflight, "connect", Answers())
+    assert preflight.run(ws.root, by="t", token_env=KEY_ENV)["released"] == ["oak-1"]
+
+
 def test_an_item_no_finding_waits_for_is_closed_by_the_next_preflight(ws):
     """The finding was closed another way: its item does not wait forever."""
     at_run(ws, "oak-1")

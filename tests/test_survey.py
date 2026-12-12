@@ -331,8 +331,9 @@ def test_change_sees_nothing_and_says_what_the_record_hides(ws):
     doc = survey.floor(ws, CASE)["doc"]
     d = doc["change"]["data"]
     assert d["window"] == {"from": BEFORE[-1], "to": FLAGGED[1],
-                           "days_read": [BEFORE[-1]] + FLAGGED}
+                           "days_read": [BEFORE[-1]] + FLAGGED, "days_not_saved": []}
     assert d["seen"] == 0 and d["words"] == "no change seen near the start"
+    assert d["parts_not_read"] == 0 and doc["change"]["not_known"] == []
     for k in ("restarts", "pod_starts", "node_moves", "events", "images", "settings"):
         assert d[k] == [], k
     hidden = fact(doc, "change", "setting values hidden on both days")
@@ -825,7 +826,9 @@ def test_no_router(templates, tmp_path):
     lm = survey.check(w, CASE, "load-and-mix")["doc"]["load_and_mix"]
     assert any(u["what"] == "one sender's or tier's share" for u in lm["not_known"])
     m = survey.check(w, CASE, "measurement")["doc"]["measurement"]
-    assert m["data"]["epps_in_use"] == {x: [] for x in DAYS}
+    # A verdict that names no router is "not known", never "no router".
+    assert m["data"]["epps_in_use"] == {} and m["data"]["routers_changed"] is None
+    assert {u["what"] for u in m["not_known"]} >= {f"the routers in use on {x}" for x in DAYS}
     assert_cites({"m": m}, ["m"], study(w))
 
 
@@ -873,3 +876,309 @@ def test_the_floor_is_a_session_step_that_needs_no_approval():
     assert {survey.FLOOR_EVENT, survey.CHECK_EVENT} <= set(report.EVENT_KINDS)
     assert ledger.make(survey.FLOOR_EVENT, who="agent session", source="agent",
                        cluster_id="madeup", pool_id=POOL, case_id=CASE)["kind"] == "floor-run"
+
+
+# --------------------------------------------------------------------------- #
+# Not read is not known, never 0 (a series saved on some days only)
+# --------------------------------------------------------------------------- #
+
+
+def _drop(ws: Path, day: str, folder: str) -> None:
+    """The day's saved series of one metric is gone (not saved that day)."""
+    shutil.rmtree(ws / "snapshots" / day / "series" / folder)
+    seal(ws, day)
+
+
+def _unknown(doc: Mapping[str, Any], section: str) -> dict[str, str]:
+    return {u["what"]: u["why"] for u in doc[section]["not_known"]}
+
+
+def test_load_and_mix_share_on_a_day_the_router_series_is_not_saved(ws):
+    """The router's request series is not saved on the first flag day: no
+    share is made up for that day (never 0.0), the day is named as not
+    known, and the flag days' share comes from the day read."""
+    _drop(ws, FLAGGED[0], "llm_d_epp_request_total")
+    doc = survey.check(ws, CASE, "load-and-mix", opts=survey.Options(label="priority"))["doc"]
+    sh = doc["load_and_mix"]["data"]["share_by"]
+    assert FLAGGED[0] not in sh["days"] and sh["days"][FLAGGED[1]] == {"0": 0.5, "1": 0.5}
+    assert sh["before"] == {"0": 0.75, "1": 0.25} and sh["after"] == {"0": 0.5, "1": 0.5}
+    assert "not saved" in _unknown(doc, "load_and_mix")[f"shares on {FLAGGED[0]}"]
+    assert_cites(doc, ["load_and_mix"], study(ws))
+
+
+def test_onset_on_a_flag_day_the_measure_is_not_saved(ws):
+    """The measure is not saved on the first flag day: no '0 hours higher'
+    or '0 hours lower' for it, a not_known entry, and the count of hours
+    read (0) as a fact."""
+    _drop(ws, FLAGGED[0], ITL + "_bucket")
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["onset"]["data"]
+    day = FLAGGED[0]
+    assert d["hours_higher_count"][day] is None and d["hours_lower_count"][day] is None
+    assert d["hours_read_count"] == {day: 0, FLAGGED[1]: 24}
+    assert d["hours_off_count"][day] is None and d["hours_off_count"][FLAGGED[1]] == 24
+    whats = [f["what"] for f in facts_of(doc, "onset")]
+    assert not [w for w in whats if w.startswith(f"hours on {day} with") and "quarter" in w]
+    assert fact(doc, "onset", f"hours on {day} with {ITL} read")["value"] == 0
+    assert f"hours on {day} against the same hour before" in _unknown(doc, "onset")
+    assert_cites(doc, ["onset"], study(ws))
+
+
+def _shared(ws: Path) -> None:
+    """A second made-up pool `elm` in the same namespace: the pool's servers
+    are told apart only by its server label (model_name), in its series."""
+    import yaml
+    cl = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    cl["pools"].append({"id": "elm", "namespace": NS, "inference_pool": "elm-pool"})
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(cl), encoding="utf-8")
+    for day in DAYS:
+        p = ws / "snapshots" / day / "snapshot.json"
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        for pl in doc["pools"]:
+            pl.setdefault("variables", {})["server_label"] = {"name": "model_name", "value": "m"}
+        p.write_text(json.dumps(doc), encoding="utf-8")
+        seal(ws, day)
+
+
+def test_change_shared_namespace_a_day_with_no_server_series_makes_up_no_node_move(ws):
+    """Sharing its namespace, the pool's pods are known only from its
+    series. With that series not saved on the day before the window, the
+    window's first day has no "day before" to compare nodes with: no node
+    move is made up, and the comparison is named as not known."""
+    _shared(ws)
+    _drop(ws, BEFORE[0], ITL + "_bucket")
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["node_moves"] == [] and d["seen"] == 0
+    unknown = _unknown(doc, "change")
+    assert "not known" in unknown[f"node moves on {BEFORE[1]}"]
+    assert d["parts_not_read"] == len(unknown) and "in the parts read" in d["words"]
+    assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_shared_namespace_a_day_with_no_server_series_is_not_a_day_of_no_events(ws):
+    """The series is not saved on the first window day, which has a Warning
+    on one of the pool's servers: that day's pod events, restarts and node
+    moves are not known (not "none"), and the next day makes up no move."""
+    _shared(ws)
+    day = BEFORE[1]
+    sf.events_json(ws, [{"metadata": {"name": "ev-1"}, "type": "Warning", "reason": "BackOff",
+                         "involvedObject": {"kind": "Pod", "name": "oak-decode-2"},
+                         "lastTimestamp": sf.stamp(day, "23:01:00"), "message": "back-off"}],
+                   day)
+    _drop(ws, day, ITL + "_bucket")
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["node_moves"] == [] and d["events"] == []
+    unknown = _unknown(doc, "change")
+    for what in (f"pod events on {day}", f"restarts, pod starts and node moves on {day}",
+                 f"node moves on {FLAGGED[0]}"):
+        assert what in unknown, (what, unknown)
+    assert "in the parts read" in d["words"]
+
+
+def test_change_reads_events_on_a_day_with_no_pods_json(ws):
+    day = FLAGGED[0]
+    (ws / "snapshots" / day / "cluster-config" / NS / "pods.json").unlink()
+    sf.events_json(ws, [{"metadata": {"name": "ev-2"}, "type": "Warning", "reason": "Unhealthy",
+                         "involvedObject": {"kind": "Pod", "name": "oak-decode-2"},
+                         "lastTimestamp": sf.stamp(day, "06:01:00"), "message": "probe"}], day)
+    seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert [(e["reason"], e["object"]) for e in d["events"]] == [("Unhealthy", "Pod/oak-decode-2")]
+    unknown = _unknown(doc, "change")
+    assert f"pods on {day}" in unknown and f"pod events on {day}" in unknown
+    assert d["seen"] == 1 and "in the parts read" in d["words"]
+    assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_names_a_day_of_the_window_that_is_not_saved(ws):
+    (ws / "snapshots" / BEFORE[1] / "snapshot.json").unlink()
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert _unknown(doc, "change").get(f"changes on {BEFORE[1]}") == \
+        "no saved snapshot for this day"
+    assert d["window"]["days_not_saved"] == [BEFORE[1]]
+    assert d["seen"] == 0
+    assert d["words"].startswith("no change seen near the start in the parts read")
+    seen = fact(doc, "change", f"changes seen from {BEFORE[1]} to {FLAGGED[1]} in the parts read")
+    assert seen["value"] == 0
+    assert fact(doc, "change", "parts of the change check not read")["value"] == 1
+
+
+def test_change_with_no_pods_json_before_the_window_says_node_moves_are_not_known(ws):
+    (ws / "snapshots" / BEFORE[0] / "cluster-config" / NS / "pods.json").unlink()
+    seal(ws, BEFORE[0])
+    doc = survey.floor(ws, CASE)["doc"]
+    assert "no pods.json" in _unknown(doc, "change")[f"node moves on {BEFORE[1]}"]
+    assert doc["change"]["data"]["node_moves"] == []
+
+
+def _server_rows(day: str, pods, *, end_s: float = 86400.0, slow: Iterable[str] = ()):
+    """One day's ITL bucket rows for these servers (of SPLIT)."""
+    rows = []
+    for pod, role, _node in SPLIT:
+        if pod in pods:
+            is_slow = _slow(set(slow), pod, day)
+            rows.extend(tf.histogram(day, _labels(pod, role), EDGES,
+                                     lambda t, s=is_slow: SLOW if s(t) else FAST, end_s=end_s))
+    return rows
+
+
+def test_spread_names_a_known_server_not_read_on_the_flag_days(templates, tmp_path):
+    """Three of four reply servers are slow; the fourth is still running
+    (pods.json) but its series is not saved on the flag days. The scope is
+    not "every server": it says one known server was not read."""
+    slow = ("oak-decode-0", "oak-decode-2", "oak-decode-3")
+    w = world(templates, tmp_path, "three-slow", slow=slow)
+    for day in FLAGGED:
+        tf.write_series(w, day, ITL + "_bucket", _server_rows(
+            day, {p for p, _r, _n in SPLIT} - {"oak-decode-1"}, slow=slow))
+        seal(w, day)
+    doc = survey.floor(w, CASE)["doc"]
+    d = doc["spread"]["data"]
+    assert d["scope"] == "every server (of the 3 read; 1 more known server not read)"
+    assert (d["read"], d["off"], d["not_read"]) == (3, 3, ["oak-decode-1"])
+    assert d["off_only_nodes_count"] is None
+    assert "pods.json lists it" in _unknown(doc, "spread")[f"{ITL} on server oak-decode-1"]
+    assert fact(doc, "spread", "which servers are off")["value"] == d["scope"]
+    assert_cites(doc, ["spread"], study(w))
+
+
+def test_spread_with_no_pods_json_gives_no_node_count(ws):
+    for day in FLAGGED:
+        (ws / "snapshots" / day / "cluster-config" / NS / "pods.json").unlink()
+        seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["spread"]["data"]
+    assert d["off"] == 2 and d["off_nodes_count"] is None and d["off_only_nodes_count"] is None
+    whats = [f["what"] for f in facts_of(doc, "spread")]
+    assert "nodes the off servers run on" not in whats
+    assert "nodes that hold only off servers" in _unknown(doc, "spread")
+
+
+REQ = "vllm:request_success_total"
+
+
+def _requests(ws: Path, day: str, pods, *, end_s: float = 86400.0) -> None:
+    tf.write_series(ws, day, "vllm_request_success_total", [
+        tf.counter(day, _labels(pod, role), lambda t: 10.0, end_s=end_s)
+        for pod, role, _node in SPLIT if pod in pods])
+    seal(ws, day)
+
+
+ALL = {p for p, _r, _n in SPLIT}
+
+
+def test_onset_on_a_counter_with_servers_not_read_is_not_a_drop(ws):
+    """Two servers still running have no request series on the flag days:
+    the pool's sum is not known then, not 40% lower."""
+    for day in FLAGGED:
+        _requests(ws, day, ALL - {"oak-decode-0", "oak-decode-1"})
+    doc = survey.floor(ws, CASE, metric=REQ)["doc"]
+    d = doc["onset"]["data"]
+    for day in FLAGGED:
+        assert d["day_value"][day] is None and d["day_ratio"][day] is None
+        assert d["hours_lower_count"][day] is None and d["hours_read_count"][day] == 0
+        why = _unknown(doc, "onset")[f"{REQ} summed over the servers on {day}"]
+        assert "oak-decode-0, oak-decode-1" in why
+    assert d["first_hour_off"] is None
+    assert d["day_value"]["before"] == pytest.approx(5998.0)
+
+
+def test_load_and_mix_a_half_read_day_has_no_total(ws):
+    """The request counter is saved only until noon on the first flag day:
+    that day has no request total (never half of it), it is named as not
+    known, and the flag days' numbers come from the day read whole."""
+    day = FLAGGED[0]
+    _requests(ws, day, ALL, end_s=12 * 3600)
+    doc = survey.check(ws, CASE, "load-and-mix")["doc"]
+    d = doc["load_and_mix"]["data"]
+    assert d["days"][day]["requests"] is None
+    assert d["days"][day]["prompt_tokens_per_request"] is None
+    assert "12 of 24 hours not read" in _unknown(doc, "load_and_mix")[f"requests on {day}"]
+    assert d["after"]["requests"] == d["before"]["requests"] == 144000.0
+    assert d["same_load"] == "yes" and d["after"]["prompt_tokens_per_request"] == 500.0
+    assert_cites(doc, ["load_and_mix"], study(ws))
+
+
+def test_load_and_mix_servers_not_read_give_no_total(ws):
+    for day in FLAGGED:
+        _requests(ws, day, ALL - {"oak-decode-0", "oak-decode-1"})
+    doc = survey.check(ws, CASE, "load-and-mix")["doc"]
+    d = doc["load_and_mix"]["data"]
+    assert d["after"]["requests"] is None and d["ratio"]["requests"] is None
+    assert d["same_load"] is None and d["after"]["prompt_tokens_per_request"] is None
+    assert "oak-decode-0" in _unknown(doc, "load_and_mix")[f"requests on {FLAGGED[1]}"]
+    assert "the same load before and after" not in [f["what"][:34] for f in
+                                                    facts_of(doc, "load_and_mix")]
+
+
+def test_load_and_mix_tokens_and_cache_read_over_part_of_a_day_give_no_ratio(ws):
+    day = FLAGGED[0]
+    tf.write_series(ws, day, "vllm_prompt_tokens_total", [
+        tf.counter(day, _labels(pod, role), lambda t: 5000.0, end_s=12 * 3600)
+        for pod, role, _node in SPLIT])
+    tf.write_series(ws, day, "vllm_prefix_cache_hits_total", [
+        tf.counter(day, _labels(pod, role), lambda t: 3000.0, end_s=12 * 3600)
+        for pod, role, _node in SPLIT])
+    seal(ws, day)
+    doc = survey.check(ws, CASE, "load-and-mix")["doc"]
+    d = doc["load_and_mix"]["data"]
+    assert d["days"][day]["requests"] == 144000.0
+    assert d["days"][day]["prompt_tokens_per_request"] is None
+    assert d["days"][day]["uncached_prompt_share"] is None
+    unknown = _unknown(doc, "load_and_mix")
+    assert f"prompt tokens on {day}" in unknown and f"prefix cache hits on {day}" in unknown
+    assert d["after"]["prompt_tokens_per_request"] == 500.0
+    assert d["after"]["uncached_prompt_share"] == 0.4
+
+
+def test_load_and_mix_share_with_one_router_not_saved_that_day(ws):
+    """Two routers in use; one's rows are not saved on the last flag day.
+    The share of the other alone is not the pool's: that day is skipped."""
+    other = "oak-epp-decode"
+    for day in DAYS:
+        tf.write_verdict(ws, day, [EPP, other])
+        rows = [tf.counter(day, tf.epp_labels(priority="0"), lambda t: 30.0),
+                tf.counter(day, tf.epp_labels(priority="1"), lambda t: 10.0)]
+        if day != FLAGGED[1]:
+            rows += [tf.counter(day, tf.epp_labels(other, priority="0"), lambda t: 10.0),
+                     tf.counter(day, tf.epp_labels(other, priority="1"), lambda t: 30.0)]
+        tf.write_series(ws, day, "llm_d_epp_request_total", rows)
+        seal(ws, day)
+    doc = survey.check(ws, CASE, "load-and-mix")["doc"]
+    sh = doc["load_and_mix"]["data"]["share_by"]
+    assert FLAGGED[1] not in sh["days"]
+    assert sh["after"] == {"0": 0.5, "1": 0.5} and sh["change"] == {"0": 0.0, "1": 0.0}
+    assert other in _unknown(doc, "load_and_mix")[f"shares on {FLAGGED[1]}"]
+
+
+@pytest.mark.parametrize("entry", [
+    {"epps_in_use": [], "epp_rules_stopped": True, "traffic_status": "unknown"}, None])
+def test_measurement_a_day_with_no_router_named_is_not_a_router_change(ws, entry):
+    day = FLAGGED[1]
+    p = ws / "snapshots" / day / "verdict" / "summary.json"
+    p.write_text(json.dumps({"pools": {POOL: entry} if entry else {}}), encoding="utf-8")
+    seal(ws, day)
+    doc = survey.check(ws, CASE, "measurement")["doc"]
+    d = doc["measurement"]["data"]
+    assert day not in d["epps_in_use"] and d["routers_changed"] == "no"
+    assert f"the routers in use on {day}" in _unknown(doc, "measurement")
+
+
+def test_measurement_counts_hours_some_servers_were_not_read(ws):
+    """Three of the four reply servers have no reading after noon on the
+    last flag day: those 12 hours are not read, not 0."""
+    day = FLAGGED[1]
+    rows = _server_rows(day, {"oak-decode-0", "oak-decode-1", "oak-decode-2"}, end_s=12 * 3600)
+    rows += _server_rows(day, {"oak-decode-3", "oak-prefill-0"}, slow={"oak-decode-3"})
+    tf.write_series(ws, day, ITL + "_bucket", rows)
+    seal(ws, day)
+    doc = survey.check(ws, CASE, "measurement")["doc"]
+    d = doc["measurement"]["data"]
+    assert d["measure_hours_not_read"][day] == 12 and d["measure_hours_not_read"][FLAGGED[0]] == 0
+    assert d["measure_servers_not_read"][day] == ["oak-decode-0", "oak-decode-1", "oak-decode-2"]
+    assert f"{ITL} from every server on {day}" in _unknown(doc, "measurement")
+    assert_cites(doc, ["measurement"], study(ws))
