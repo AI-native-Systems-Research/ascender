@@ -114,6 +114,24 @@ def test_a_gap_makes_the_windows_it_crosses_not_known(tmp_path):
     assert "pod=a" in row[11].why and "10:40" in row[11].why and "12:10" in row[11].why
 
 
+def test_with_no_gap_limit_a_long_step_is_not_put_in_one_window(tmp_path):
+    """A reader that keeps max_step_s off (one series' pause must not make
+    the group's windows not known) still does not put a whole gap's
+    increase in the window the gap starts in: with lump_s, that window is a
+    gap, and the windows read on either side keep their own increase."""
+    pts = _rising(T0 + 9 * H, T0 + 10 * H + 40 * 60 + 30) + \
+        _rising(T0 + 12 * H + 600, T0 + 14 * H, base=1000.0)
+    _write(tmp_path, "c_total", [({"pod": "a"}, pts)])
+    lumped = wr.counter_table(wr.Series(tmp_path), "c_total", DAY, "1h", max_step_s=INF)
+    (row,) = lumped.groups.values()
+    assert row[10].known and row[10].value > 500        # the gap's rise, all in 10:00-11:00
+    (row,) = wr.counter_table(wr.Series(tmp_path), "c_total", DAY, "1h", max_step_s=INF,
+                              lump_s=wr.MAX_STEP_S).groups.values()
+    assert row[10].missing == wr.GAP and "10:40" in row[10].why
+    assert (row[9].value, row[12].value, row[13].value) == (120.0, 100.0, 119.0)
+    assert row[11].missing == wr.NO_POINTS
+
+
 def test_a_gap_ending_on_a_window_edge_leaves_that_window_known(tmp_path):
     pts = [(T0 + 10 * H, 0.0), (T0 + 11 * H, 4.0), (T0 + 11 * H + 30, 6.0)]
     _write(tmp_path, "c_total", [({"pod": "a"}, pts)])

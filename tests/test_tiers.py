@@ -446,3 +446,63 @@ def test_the_trace_changes_no_other_result(ws):
         p["settings"].pop("trace_window")
     assert auto == hour
     assert auto["result"] == "flagged" and auto["findings"]
+
+
+# --------------------------------------------------------------------------- #
+# Not read is not known, never 0
+# --------------------------------------------------------------------------- #
+
+
+def _lose(ws, metric, start_s, end_s, day=tf.DAY):
+    """The saved points of `metric` from start_s to end_s (seconds after
+    midnight) are lost, as when a chunk could not be fetched."""
+    import gzip
+    for f in (ws / "snapshots" / day / "series" / metric).glob("*.json.gz"):
+        doc = json.loads(gzip.decompress(f.read_bytes()))
+        t0 = tm.wr.day_start(day)
+        for r in doc["body"]["data"]["result"]:
+            r["values"] = [v for v in r["values"]
+                           if not (t0 + start_s <= float(v[0]) < t0 + end_s)]
+        f.write_bytes(gzip.compress(json.dumps(doc).encode()))
+
+
+SQUEEZED = {"ttft": {"60": (CALM_TTFT, (4.0, 8.0)), "40": (CALM_TTFT, (1.0, 2.0))},
+            "arrivals": {"40": (20.0, 60.0)}}
+
+
+def test_a_level_whose_steps_were_not_read_has_no_request_count_and_no_lump(ws):
+    """The TTFT points of the whole busy window are lost: that level's
+    figures are not known (never 0 requests), and the window's requests are
+    not put into the calm step before it."""
+    write_day(ws, **SQUEEZED)
+    _lose(ws, tm.TTFT + "_bucket", BUSY[0], BUSY[1])
+    _doc, p = check(ws)
+    row = p["per_level"][BUSY_LEVEL]["tiers"]
+    assert all("not known" in row[t]["ttft"] for t in ("60", "40"))
+    pair = [c for c in p["checks"]["pairs"] if c["level"] == BUSY_LEVEL][0]
+    assert pair["result"] == "not known" and "was read" in pair["why"]
+    own = p["calm"]["own"]["measures"]["ttft"]
+    assert own["40"]["p95"] == pytest.approx(0.95) and own["60"]["p95"] == pytest.approx(0.95)
+
+
+def test_an_outage_next_to_the_busy_window_does_not_hide_a_squeeze(ws):
+    """No point of any metric from 09:30 to 10:15: the gap's busy requests
+    do not land in the last calm step, so the calm level stays and the
+    squeeze in the busy part read is still flagged."""
+    write_day(ws, **SQUEEZED)
+    for metric in (tm.TTFT + "_bucket", tm.SAT, tm.REQUESTS):
+        _lose(ws, metric, 9 * 3600 + 1800, 10 * 3600 + 900)
+    _doc, p = check(ws)
+    assert p["calm"]["own"]["measures"]["ttft"]["60"]["p95"] == pytest.approx(0.95)
+    assert p["result"] == "flagged"
+    assert [(f["kind"], f["tier"]) for f in p["findings"]] == [("squeezed", "60")]
+
+
+def test_a_holdback_day_with_no_histogram_does_not_say_no_holdback(ws):
+    import shutil
+    write_day(ws)
+    shutil.rmtree(ws / "snapshots" / tf.DAY / "series" / (tm.TTFT + "_bucket"))
+    _doc, p = check(ws)
+    assert p["flow_control"]["on"] == "on" and p["ceilings"] == {}
+    assert "no priority holdback" not in p["levels"].get("note", "")
+    assert "not read" in p["levels"]["from"]

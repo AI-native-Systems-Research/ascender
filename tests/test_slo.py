@@ -296,6 +296,51 @@ def test_the_period_reads_earlier_days_from_goals_json_or_their_snapshot(ws):
     assert p["budget_used"] == pytest.approx(0.5 / 0.05, rel=1e-3)
 
 
+def _dark(ws, d):
+    """The request and error counters of day d hold only a point at 00:00
+    and one at 23:59:30 (about 7% errors): no window can be read."""
+    snap, t0 = ws / "snapshots" / d, wr.day_start(d)
+    _write(snap, "llm_d_epp_request_total", [
+        (dict(EPP, priority="40", fairness_id="a"), [(t0, 0.0), (t0 + 86370, 72000.0)]),
+        (dict(EPP, priority="0", fairness_id="b"), [(t0, 0.0), (t0 + 86370, 72000.0)])])
+    _write(snap, "llm_d_epp_request_error_total", [
+        (dict(EPP, priority="40", error_code="X"), [(t0, 0.0), (t0 + 86370, 5000.0)])])
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_day_with_no_window_read_is_missing_from_the_period_not_zero(ws, stored):
+    _objective(ws, [dict(GOALS[0], budget_days=3)])
+    for d in ("2026-11-12", "2026-11-13", DAY):
+        write_day(ws, d)
+    _dark(ws, "2026-11-13")
+    t13 = _slo(_check(ws, "2026-11-13"), "errors")["tiers"]["40"]
+    assert t13["day"]["requests"] is None and t13["day"]["bad"] is None
+    assert t13["day"]["windows_not_read"] == 24
+    if stored:
+        goals.run(ws, "2026-11-13")
+    p = _slo(_check(ws), "errors")["tiers"]["40"]["period"]
+    assert p["result"] == "not known"
+    assert [x["day"] for x in p["missing"]] == ["2026-11-13"]
+    assert "no window of that day could be read" in p["missing"][0]["why"]
+
+
+def test_a_period_with_windows_not_read_says_so(ws):
+    _objective(ws, [dict(GOALS[0], budget_days=3)])
+    for d in ("2026-11-12", "2026-11-13", DAY):
+        write_day(ws, d)
+    snap, t0 = ws / "snapshots" / "2026-11-13", wr.day_start("2026-11-13")
+    pts = [x for x in _dense("2026-11-13", 3000.0) if not t0 + 3600 <= x[0] < t0 + 3 * 3600]
+    err = [x for x in _dense("2026-11-13", 3.0) if not t0 + 3600 <= x[0] < t0 + 3 * 3600]
+    _write(snap, "llm_d_epp_request_total", [
+        (dict(EPP, priority="40", fairness_id="a"), pts),
+        (dict(EPP, priority="0", fairness_id="b"), _dense("2026-11-13", 3000.0))])
+    _write(snap, "llm_d_epp_request_error_total", [(dict(EPP, priority="40", error_code="X"),
+                                                    err)])
+    p = _slo(_check(ws), "errors")["tiers"]["40"]["period"]
+    assert p["result"] == "within" and p["windows_not_read"] >= 2
+    assert "could not be read" in p["note"]
+
+
 # --------------------------------------------------------------------------- #
 # Context
 # --------------------------------------------------------------------------- #

@@ -427,10 +427,11 @@ def _judge_tier(cs: list[Count], spans: list[tuple[float, float]], *, target: st
         rows.append(dict(row, share=_r(share), burn=_r(burn),
                          result="missed" if burn > 1.0 + 1e-12 else "met"))
     known = [c for c in cs if c.requests is not None]
-    req = sum(c.requests for c in known)
-    bad = sum(c.bad for c in known)
+    # With no window read, the day's counts are not known (never 0).
+    req = sum(c.requests for c in known) if known else None
+    bad = sum(c.bad for c in known) if known else None
     day_doc = {"requests": _r(req), "bad": _r(bad), "windows_not_read": unread,
-               "budget_used": _r(bad / (allowed * req)) if req > 0 else None}
+               "budget_used": _r(bad / (allowed * req)) if req else None}
     missed = [w for w in rows if w["result"] == "missed"]
     out: dict[str, Any] = {
         "target": target, "allowed_share": _r(allowed), "min_requests": min_requests,
@@ -479,7 +480,11 @@ def _stored_day(ws: Path, d: str, goal_id: str, pool_id: str, tier: str,
             continue
         t = ((row.get("slo") or {}).get("tiers") or {}).get(tier) or {}
         day_doc = t.get("day") or {}
-        if t.get("basis") == dict(basis) and day_doc.get("requests") is not None:
+        # A day none of whose windows was read has no counts (an older
+        # goals.json wrote 0 for it): it is read again, never taken as 0.
+        dark = bool(t.get("windows")) and \
+            int(day_doc.get("windows_not_read") or 0) >= len(t["windows"])
+        if t.get("basis") == dict(basis) and day_doc.get("requests") is not None and not dark:
             return {"requests": day_doc["requests"], "bad": day_doc["bad"],
                     "windows_not_read": day_doc.get("windows_not_read", 0), "from": "goals.json"}
     return None
@@ -505,6 +510,8 @@ def _counted_day(cache: Cache, d: str, pool_id: str, tier: str, m: Any,
         # the metric was read, and the tier has no series: no requests that day
         return {"requests": 0.0, "bad": 0.0, "windows_not_read": 0, "from": "snapshot"}, ""
     known = [c for c in cs if c.requests is not None]
+    if not known:
+        return None, "no window of that day could be read"
     return {"requests": _r(sum(c.requests for c in known)),
             "bad": _r(sum(c.bad for c in known)),
             "windows_not_read": len(cs) - len(known), "from": "snapshot"}, ""
@@ -524,15 +531,20 @@ def _period(cache: Cache, day: str, budget_days: int, goal: Mapping[str, Any], p
                 missing.append({"day": d, "why": why})
                 continue
         days.append(dict(got, day=d))
-    days.append({"day": day, "requests": today["requests"], "bad": today["bad"],
-                 "windows_not_read": today["windows_not_read"], "from": "this day"})
+    if today["requests"] is None:
+        missing.append({"day": day, "why": "no window of this day could be read"})
+    else:
+        days.append({"day": day, "requests": today["requests"], "bad": today["bad"],
+                     "windows_not_read": today["windows_not_read"], "from": "this day"})
     req = sum(x["requests"] or 0.0 for x in days)
     bad = sum(x["bad"] or 0.0 for x in days)
     used = _r(bad / (lim["allowed"] * req)) if req > 0 else None
     before = _days_before(day, budget_days)
+    unread = sum(int(x.get("windows_not_read") or 0) for x in days)
     out: dict[str, Any] = {"from": before[0] if before else day, "to": day,
                            "days": days, "missing": missing,
-                           "requests": _r(req), "bad": _r(bad), "budget_used": used}
+                           "requests": _r(req), "bad": _r(bad), "budget_used": used,
+                           "windows_not_read": unread}
     if missing:
         out["result"] = "not known"
         out["why"] = (f"{len(missing)} of {budget_days} days missing: "
@@ -548,6 +560,9 @@ def _period(cache: Cache, day: str, budget_days: int, goal: Mapping[str, Any], p
                       f"({min_requests})")
     else:
         out["result"] = "over" if used > 1.0 + 1e-12 else "within"
+        if unread:
+            out["note"] = (f"{unread} windows of the period could not be read; the budget "
+                           "counts only the windows read")
     return out
 
 

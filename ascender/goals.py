@@ -734,7 +734,8 @@ def busy_sets(g: Mapping[str, Any], view: PoolView, series: Series, day: str,
     res = bpool.get("result")
     wins = (bpool.get("sets") or {}).get("pressure") or []
     if res == "none":
-        out["pressure"] = {"result": "none", "why": "no busy period today"}
+        from ascender import busy as busymod
+        out["pressure"] = {"result": "none", "why": busymod.none_words(bpool)}
     elif res not in ("found", "all day") or not wins:
         out["pressure"] = {"result": "not known",
                            "why": f"busy periods not known: {bpool.get('why') or 'no windows'}"}

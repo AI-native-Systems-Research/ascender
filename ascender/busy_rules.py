@@ -188,7 +188,7 @@ def run(workspace: Path, day: str, pool_id: str, *, scratch: Optional[Path] = No
     if not wins:
         res = bpool.get("result")
         out.update(result="none" if res == "none" else "not known",
-                   why=("no busy period today" if res == "none"
+                   why=(busymod.none_words(bpool) if res == "none"
                         else f"busy periods not known: {bpool.get('why')}"),
                    windows=[], rules={}, flags=[])
         return _save(ws, day, cluster.cluster_id, pool_id, out)
