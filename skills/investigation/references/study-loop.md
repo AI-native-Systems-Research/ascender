@@ -65,7 +65,17 @@ refusal says which condition is missing:
   found, and the leads not run in this round.
 - **Spotlights** (`ascender case escalate ID --to spotlights --lead N`).
   Only once the traffic, hardware, software-settings and measurement leads
-  are ruled out or blocked, lead N is a code lead whose `module` is in the
+  are ruled out or blocked, and each of those four kinds is cleared: a
+  lead of that kind ruled out or blocked, or a `kinds_ruled_out` entry for
+  it in the leads list (`{kind, why, evidence: [{file, value}]}`, the file
+  still holding the value). A kind with no lead at all is not cleared: rule
+  it out with a `kinds_ruled_out` entry (while the loop runs, in the update
+  of the step that found it, with `"ran": N`), or add a lead and run it.
+  Once the loop has no step left (a limit), neither works: add a lead of
+  that kind marked `blocked: needs-go`, with why, so a new round can run
+  it. A vetoed lead does not clear its kind. The router kind is not one of
+  the four.
+  Also, lead N is a code lead whose `module` is in the
   checkout and says what to look for (`look_for`), and doctor says
   Spotlights is available. Its round's plan and its run always wait for
   the owner's go. After the plan's go, the round's run is the search:

@@ -37,7 +37,12 @@ list, or a value asked at Open about the checkout) asks as before.
 
 **Spotlights** (`ascender case escalate ID --to spotlights --lead N`).
 Allowed when the traffic, hardware, software-settings and measurement
-leads are ruled out or blocked; the lead is a code lead (cost `code` or
+leads are ruled out or blocked, and each of those four kinds of cause is
+cleared: by a lead of that kind ruled out or blocked, or by a
+`kinds_ruled_out` entry for it whose cited files pass the evidence check
+now (a kind with no lead at all is not cleared; a vetoed lead neither
+stops the exit nor clears its kind; the router kind is not one of the
+four); the lead is a code lead (cost `code` or
 `spotlights`) that names a `module` that is in the checkout and says what to
 look for (`look_for`); and doctor says Spotlights (`spotlights-static`) is
 available. Then the round is set aside, the new round's request is written
@@ -551,6 +556,50 @@ def _goal(case: Mapping[str, Any], problems: list[str]) -> Optional[str]:
     return g
 
 
+def _kinds_not_cleared(ws: Path, case: Mapping[str, Any],
+                       rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """The kinds of cause in SPOTLIGHTS_KINDS not cleared yet, each with why
+    in plain words. A kind is cleared by a lead of that kind ruled out or
+    blocked, or by a `kinds_ruled_out` entry for it whose evidence passes
+    the check now (leads.kind_ruled_out_problem). A kind with a lead still
+    open (or set aside) is left out here: the open-lead check names it, and
+    that lead clears it once ruled out or blocked. A vetoed lead is not run
+    (Ascender holds nothing on it), so it neither stops the exit nor clears
+    its kind."""
+    doc = leads_mod.read(ws, str(case["case_id"])) or {}
+    row = study_row(case)
+    default = Path(ws) / str(doc.get("study") or (row or {}).get("path") or "")
+    entries = [k for k in doc.get("kinds_ruled_out") or [] if isinstance(k, Mapping)]
+    out = []
+    for kind in SPOTLIGHTS_KINDS:
+        mine = [x for x in rows if x.get("kind") == kind]
+        if any(not _vetoed(x) for x in mine):
+            continue
+        bad = []
+        for k in entries:
+            if k.get("kind") != kind:
+                continue
+            why = leads_mod.kind_ruled_out_problem(k, Path(ws), default)
+            if why is None:
+                break
+            if any(isinstance(e, Mapping) and not e.get("root")
+                   for e in k.get("evidence") or []):
+                # Saved before entries named their study: read from the
+                # list's last study, which may not be the one it came from.
+                why += (" (the entry names no study, so its file is read from the leads "
+                        "list's last study: cite the fact again from a file in this study)")
+            bad.append(why)
+        else:
+            vetoed = [f"lead {x.get('id')}" for x in mine]
+            whys = [("no lead of this kind" if not vetoed else
+                     ", ".join(vetoed) + (" is" if len(vetoed) == 1 else " are")
+                     + " vetoed, which clears nothing")]
+            whys += ([f"its \"kinds_ruled_out\" entry does not count: {b}" for b in bad]
+                     or ["no \"kinds_ruled_out\" entry for it"])
+            out.append((kind, "; ".join(whys)))
+    return out
+
+
 def spotlights_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any
                         ) -> tuple[list[str], dict[str, Any]]:
     rows = _rows(ws, case) or []
@@ -564,6 +613,23 @@ def spotlights_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: 
         problems.append("the traffic, hardware, software-settings and measurement leads are "
                         "ruled out or blocked first: " + "; ".join(
                             f"{_name(x)} is {leads_mod.state_words(x)}" for x in left))
+    if rows:
+        not_cleared = _kinds_not_cleared(ws, case, rows)
+        if not_cleared:
+            problems.append(
+                "each of these four kinds of cause (traffic, hardware, software-settings, "
+                "measurement) is cleared first, and "
+                + ("this one is" if len(not_cleared) == 1 else
+                   f"these {len(not_cleared)} are") + " not: "
+                + "; ".join(f"{k} ({why})" for k, why in not_cleared)
+                + ". To clear a kind, rule out a lead of that kind (or mark it blocked), "
+                "with why and the file that shows it, or add a \"kinds_ruled_out\" entry for "
+                "it to the leads list: {kind, why, evidence: [{file, value}]}, citing a file "
+                f"that holds the value (`ascender case leads {case['case_id']} --file F`). "
+                "While the cheap loop runs, only a loop step's update (\"ran\": N) rules a "
+                "lead out or adds an entry; once the loop has no step left, add a lead of "
+                "that kind marked blocked instead (\"blocked\": \"needs-go\", with why), so "
+                "a new round can run it")
     x = _lead(rows, lead)
     module = _code_lead(ws, case, x, lead, problems) if rows else None
     info: dict[str, Any] = {"module": module, "look_for": (x or {}).get("look_for")}

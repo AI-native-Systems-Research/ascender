@@ -73,7 +73,9 @@ last version before anything is written:
   setup_not_asked);
 - a vetoed lead holds nothing (Ascender does not run it), and a new lead
   that is a ruled-out lead again is refused (that lead comes back by its
-  id); kinds ruled out stay ruled out.
+  id); kinds ruled out stay ruled out, and each of their cited files
+  records the study it was cited from (`root`), so the Spotlights exit
+  checks it again from there (kind_ruled_out_problem).
 
 **A loop step** (ascender.cases.loop). In a rung 1 study, an update that
 names the lead it ran (`"ran": N`) is one step of the cheap loop. Before
@@ -536,6 +538,36 @@ def _kinds_ruled_out(raw: Any, problems: list[str]) -> list[dict[str, Any]]:
     return out
 
 
+def _kind_key(k: Mapping[str, Any]) -> str:
+    """A kind ruled out as one key: its kind, why and evidence as given
+    (each item's file, value and what; not the root it was cited from)."""
+    ev = [{x: e.get(x) for x in ("file", "value", "what") if x in e}
+          for e in k.get("evidence") or [] if isinstance(e, Mapping)]
+    return json.dumps(dict(k, evidence=ev), sort_keys=True)
+
+
+def kind_ruled_out_problem(k: Any, ws: Path, default: Path) -> Optional[str]:
+    """Why a `kinds_ruled_out` entry does not rule its kind out now, or None
+    when it does: it says why, and cites one file or more, each of which
+    passes the evidence check (evidence_problem) now. Each item is read
+    from the study it was cited from (its `root`, from the workspace `ws`),
+    else from `default`."""
+    if not isinstance(k, Mapping):
+        return "the entry is not an object"
+    if not one_line(k.get("why")):
+        return "it does not say which fact ruled it out (\"why\")"
+    ev = k.get("evidence")
+    if not isinstance(ev, list) or not ev:
+        return "it cites no file (\"evidence\")"
+    for e in ev:
+        if not isinstance(e, Mapping):
+            return "evidence is {\"file\": ..., \"value\": ...}"
+        why = evidence_problem(e, _base(e, Path(ws), None) or Path(default))
+        if why:
+            return why
+    return None
+
+
 def _checked(raw: Any, problems: list[str]) -> list[dict[str, str]]:
     if raw is not None and not isinstance(raw, list):
         problems.append("\"checked\" is a list of {look, found}")
@@ -724,18 +756,28 @@ def check_leads(doc: Any, last: Optional[Mapping[str, Any]], root: Path, *,
                 problems.append(f"kinds_ruled_out: {k.get('kind')} was ruled out before; keep "
                                 "it (or leave \"kinds_ruled_out\" out to keep the old ones), "
                                 "or add a lead of that kind")
-    old_kinds = {json.dumps(k, sort_keys=True) for k in (last or {}).get("kinds_ruled_out") or []}
+    # Each item records the study it was cited from (`root`, as a lead's
+    # evidence does), so the Spotlights exit can check it again in a later
+    # round (kind_ruled_out_problem): an old item, spelled as before, keeps
+    # its root (or none, as it was written); any other is from this study.
+    if doc.get("kinds_ruled_out") is not None:
+        old_roots = {(k.get("kind"), _raw_key(e)): e.get("root") for k in old_kinds_out
+                     for e in k.get("evidence") or [] if isinstance(e, Mapping)}
+        for k in kinds_out:
+            for e in k["evidence"]:
+                r = None if e.get("bad") else old_roots.get((k["kind"], _raw_key(e)), rel)
+                if r:
+                    e["root"] = r
+    old_kinds = {_kind_key(k) for k in old_kinds_out}
     for k in kinds_out:
-        if json.dumps(dict(k, evidence=[{x: e.get(x) for x in ("file", "value", "what")
-                                         if x in e} for e in k["evidence"]]),
-                      sort_keys=True) in old_kinds:
+        if _kind_key(k) in old_kinds:
             continue
         for e in k["evidence"]:
             if e.get("bad"):
                 problems.append(f"kinds_ruled_out ({k['kind']}): evidence is "
                                 "{\"file\": ..., \"value\": ...}")
                 continue
-            why = evidence_problem(e, root)
+            why = evidence_problem(e, root_of(e))
             if why:
                 problems.append(f"kinds_ruled_out ({k['kind']}): {why}")
     if last is None:

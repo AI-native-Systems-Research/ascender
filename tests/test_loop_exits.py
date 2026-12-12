@@ -9,7 +9,10 @@ condition is missing:
   the question is about a lead blocked needs-person. The item shows the
   list and what each step found;
 - Spotlights: the traffic, hardware, software-settings and measurement
-  leads ruled out or blocked, a code lead that names a module in the
+  leads ruled out or blocked, and each of those four kinds cleared (a lead
+  of that kind ruled out or blocked, or a kinds_ruled_out entry whose file
+  still holds its value; a kind with no lead is not cleared, nor is one
+  whose only lead is vetoed), a code lead that names a module in the
   checkout and what to look for, doctor says Spotlights is available. A new
   round, whose plan always asks the owner (D4);
 - the simulator: a software-settings lead that names one setting, sim_check
@@ -732,6 +735,267 @@ def test_spotlights_is_refused_for_a_vetoed_lead(world, monkeypatch):
     closed(w, keep_open=(3,))
     leads.mark(w.ws, w.case_id, 3, "veto", who="Avery", source="chat", environ={})
     refused(lambda: _spot(w), "lead 3 (the router's picker) is vetoed")
+
+
+# Spotlights: each of the four other kinds of cause is cleared first (a
+# kind with no lead at all is not cleared).
+
+#: The owner's example: traffic and router leads, and the code lead (3).
+CODE_ONLY = [
+    lead("the senders' mix", "traffic"),
+    lead("how evenly the router spreads work", "router"),
+    lead("the router's picker", "router", cost="code", module="picker",
+         look_for="how it weighs each server"),
+]
+OTHER_KINDS = {
+    "hardware": lead("the GPUs on the slow nodes", "hardware"),
+    "software-settings": lead("the batch size setting", "software-settings"),
+    "measurement": lead("how the latency is counted", "measurement"),
+}
+
+
+def _kind_out(w, kind, value=None):
+    value = 7.0 + list(exits.SPOTLIGHTS_KINDS).index(kind) if value is None else value
+    return {"kind": kind, "why": f"the {kind} check shows nothing off",
+            "evidence": [cite(w, f"kind-{kind}", value)]}
+
+
+def _spot_code(w):
+    """Spotlights for the code lead (the router's picker), by its id."""
+    lid = next(x["id"] for x in rows(w) if x["look"] == "the router's picker")
+    return stages.escalate(w.ws, w.case_id, to="spotlights", lead=lid, by="t",
+                           tools=w.tools())
+
+
+def _rule_out(w, ids, **fields):
+    cur = rows(w)
+    for lid in ids:
+        mark(w, cur, lid, **(fields or {"state": "ruled-out",
+                                         "why": f"lead {lid}'s check shows nothing off"}))
+    send(w, cur, after="the checks of the other kinds")
+
+
+def test_spotlights_is_refused_when_three_kinds_have_no_lead(world, monkeypatch):
+    # The owner's example: traffic and router ruled out, a code lead, and no
+    # hardware, software-settings or measurement lead.
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(CODE_ONLY), after="the first list")
+    _rule_out(w, (1, 2))
+    text = refused(lambda: _spot_code(w), "these 3 are not",
+                   "hardware (no lead of this kind; no \"kinds_ruled_out\" entry for it)",
+                   "software-settings (no lead of this kind",
+                   "measurement (no lead of this kind",
+                   "rule out a lead of that kind (or mark it blocked)",
+                   "add a \"kinds_ruled_out\" entry", "citing a file", "Nothing was written")
+    assert "traffic (" not in text and "router (" not in text
+    assert _case(w)["stage"] == "run" and not _events(w, "escalated")
+    assert not (w.study() / "exits").exists()
+
+
+@pytest.mark.parametrize("state", [
+    {"state": "ruled-out", "why": "its check shows nothing off"},
+    {"state": "blocked", "blocked": "needs-go", "why": "it needs a go"},
+])
+def test_each_kind_is_cleared_by_a_lead_ruled_out_or_blocked(world, monkeypatch, state):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    send(w, copy.deepcopy(CODE_ONLY) + copy.deepcopy(list(OTHER_KINDS.values())),
+         after="the first list")
+    _rule_out(w, (1, 2))
+    _rule_out(w, (4, 5, 6), **state)
+    assert _spot_code(w)["state"] == "escalated"
+
+
+@pytest.mark.parametrize("missing", exits.SPOTLIGHTS_KINDS)
+def test_a_kind_with_no_lead_is_named_alone(world, monkeypatch, missing):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    rest = [x for k, x in OTHER_KINDS.items() if k != missing]
+    first = [x for x in CODE_ONLY if x["kind"] != missing] + rest
+    send(w, copy.deepcopy(first), after="the first list")
+    cur = rows(w)
+    for x in cur:
+        if x["kind"] != "router" or x["cost"] != "code":
+            mark(w, cur, x["id"], state="ruled-out", why="its check shows nothing off")
+    send(w, cur, after="the checks of the other kinds")
+    text = refused(lambda: _spot_code(w), "this one is not: "
+                   f"{missing} (no lead of this kind; no \"kinds_ruled_out\" entry for it)")
+    assert not any(f"{k} (" in text for k in exits.SPOTLIGHTS_KINDS if k != missing)
+
+
+def test_each_kind_is_cleared_by_a_kinds_ruled_out_entry_with_evidence(world, monkeypatch):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    code = [x for x in CODE_ONLY if x["kind"] == "router"]
+    send_doc = {"after": "the first list", "leads": copy.deepcopy(code),
+                "kinds_ruled_out": [_kind_out(w, k) for k in exits.SPOTLIGHTS_KINDS]}
+    leads.update(w.ws, w.case_id, send_doc, by="t", probe=False)
+    # A later update that leaves "kinds_ruled_out" out keeps them, with the
+    # study each file was cited from.
+    _rule_out(w, (1,))
+    doc = leads.read(w.ws, w.case_id)
+    assert [k["kind"] for k in doc["kinds_ruled_out"]] == list(exits.SPOTLIGHTS_KINDS)
+    study = str(w.study().resolve().relative_to(w.ws.resolve()))
+    assert all(e["root"] == study for k in doc["kinds_ruled_out"] for e in k["evidence"])
+    assert _spot_code(w)["state"] == "escalated"
+
+
+@pytest.mark.parametrize("how", ["changed", "gone"])
+@pytest.mark.parametrize("kind", exits.SPOTLIGHTS_KINDS)
+def test_a_kinds_ruled_out_entry_whose_evidence_fails_does_not_count(world, monkeypatch, kind,
+                                                                     how):
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    code = [x for x in CODE_ONLY if x["kind"] == "router"]
+    leads.update(w.ws, w.case_id, {
+        "after": "the first list", "leads": copy.deepcopy(code),
+        "kinds_ruled_out": [_kind_out(w, k) for k in exits.SPOTLIGHTS_KINDS]},
+        by="t", probe=False)
+    _rule_out(w, (1,))
+    # The file the entry cites no longer holds its value (or is gone).
+    f = w.study() / "checks" / f"kind-{kind}.json"
+    if how == "gone":
+        f.unlink()
+    else:
+        cite(w, f"kind-{kind}", 99.5)
+    text = refused(lambda: _spot_code(w), "this one is not: "
+                   f"{kind} (no lead of this kind; its \"kinds_ruled_out\" entry does not "
+                   f"count: checks/kind-{kind}.json",
+                   "the file is not there" if how == "gone" else "does not hold the value",
+                   "Nothing was written")
+    assert not any(f"{k} (" in text for k in exits.SPOTLIGHTS_KINDS if k != kind)
+
+
+def test_a_vetoed_lead_does_not_clear_its_kind(world, monkeypatch):
+    # The owner's veto means "do not run it": it neither stops the exit (as
+    # before) nor clears its kind.
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    first = copy.deepcopy(CODE_ONLY) + [copy.deepcopy(OTHER_KINDS["hardware"])]
+    leads.update(w.ws, w.case_id, {
+        "after": "the first list", "leads": first,
+        "kinds_ruled_out": [_kind_out(w, k) for k in ("software-settings", "measurement")]},
+        by="t", probe=False)
+    _rule_out(w, (1, 2))
+    leads.mark(w.ws, w.case_id, 4, "veto", who="Avery", source="chat", environ={})
+    text = refused(lambda: _spot_code(w), "this one is not: hardware (lead 4 is vetoed, which "
+                   "clears nothing; no \"kinds_ruled_out\" entry for it)")
+    assert "(the GPUs on the slow nodes) is open" not in text
+    # A kinds_ruled_out entry for it clears it.
+    leads.update(w.ws, w.case_id, {
+        "after": "the hardware check", "leads": rows(w),
+        "kinds_ruled_out": [_kind_out(w, k) for k in ("software-settings", "measurement",
+                                                       "hardware")]},
+        by="t", probe=False)
+    assert _spot_code(w)["state"] == "escalated"
+
+
+def test_an_entry_is_checked_from_the_study_it_was_cited_from(tmp_path):
+    ws = tmp_path / "ws"
+    for name, value in (("a", 3.0), ("b", 4.0)):
+        d = ws / "studies" / name / "checks"
+        d.mkdir(parents=True)
+        (d / "x.json").write_text(json.dumps({"facts": [{"value": value}]}))
+    entry = {"kind": "hardware", "why": "the GPU check shows nothing off",
+             "evidence": [{"file": "checks/x.json", "value": 3.0, "root": "studies/a"}]}
+    later = ws / "studies" / "b"
+    assert leads.kind_ruled_out_problem(entry, ws, later) is None
+    no_root = dict(entry, evidence=[{"file": "checks/x.json", "value": 3.0}])
+    assert "does not hold the value" in leads.kind_ruled_out_problem(no_root, ws, later)
+    assert "\"why\"" in leads.kind_ruled_out_problem(dict(entry, why=""), ws, later)
+    assert "cites no file" in leads.kind_ruled_out_problem(dict(entry, evidence=[]), ws, later)
+
+
+def test_an_entry_sent_again_keeps_the_study_it_was_cited_from(tmp_path):
+    # Round A cites the hardware fact in studies/a; round B sends the same
+    # entry again, spelled as before, and adds one more file from studies/b.
+    ws = tmp_path / "ws"
+    for name, files in (("a", {"x": 3.0}), ("b", {"x": 4.0, "y": 5.0})):
+        d = ws / "studies" / name / "checks"
+        d.mkdir(parents=True)
+        for f, value in files.items():
+            (d / f"{f}.json").write_text(json.dumps({"facts": [{"value": value}]}))
+    x = {"file": "checks/x.json", "value": 3.0}
+    hw = {"kind": "hardware", "why": "the GPU check shows nothing off", "evidence": [x]}
+    first = leads.check_leads(
+        {"after": "the first list", "leads": copy.deepcopy(CODE_ONLY),
+         "kinds_ruled_out": [copy.deepcopy(hw)]},
+        None, ws / "studies" / "a", saved=lambda d: False, root_name="studies/a", top=ws)
+    assert first["kinds_ruled_out"][0]["evidence"][0]["root"] == "studies/a"
+    last = {"leads": first["leads"], "kinds_ruled_out": first["kinds_ruled_out"],
+            "study": "studies/a"}
+    again = dict(copy.deepcopy(hw), evidence=[dict(x), {"file": "checks/y.json", "value": 5.0}])
+    second = leads.check_leads(
+        {"after": "round B", "leads": copy.deepcopy(first["leads"]),
+         "kinds_ruled_out": [again]},
+        last, ws / "studies" / "b", saved=lambda d: False, root_name="studies/b", top=ws)
+    entry = second["kinds_ruled_out"][0]
+    assert [e["root"] for e in entry["evidence"]] == ["studies/a", "studies/b"]
+    # The exit reads each file from its own study, so the entry still counts.
+    assert leads.kind_ruled_out_problem(entry, ws, ws / "studies" / "b") is None
+
+
+def test_an_entry_with_no_study_says_to_cite_the_fact_again(world, monkeypatch):
+    # An entry saved before entries named their study is read from the
+    # list's last study; when its file is not there, the refusal says what
+    # to do.
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    code = [x for x in CODE_ONLY if x["kind"] == "router"]
+    leads.update(w.ws, w.case_id, {
+        "after": "the first list", "leads": copy.deepcopy(code),
+        "kinds_ruled_out": [_kind_out(w, k) for k in exits.SPOTLIGHTS_KINDS]},
+        by="t", probe=False)
+    _rule_out(w, (1,))
+    # Made like an old entry: its items name no study, and the list's last
+    # study does not hold the file.
+    p = leads.leads_path(w.ws, w.case_id)
+    doc = json.loads(p.read_text())
+    for k in doc["kinds_ruled_out"]:
+        if k["kind"] == "hardware":
+            for e in k["evidence"]:
+                e.pop("root")
+    p.write_text(json.dumps(doc, indent=1))
+    (w.study() / "checks" / "kind-hardware.json").unlink()
+    refused(lambda: _spot_code(w), "this one is not: hardware",
+            "the file is not there", "the entry names no study",
+            "cite the fact again from a file in this study")
+
+
+def test_after_the_loop_limit_a_blocked_lead_clears_a_kind(world, monkeypatch):
+    # Once the loop has no step left, neither a "ran" step nor a new
+    # kinds_ruled_out entry is taken: a lead of that kind marked blocked
+    # (needs-go) clears it.
+    w = world
+    fakes(monkeypatch)
+    _running(w, extra=LOOP_PLAN.format(steps=1, captures=3))
+    _loop_send(w, copy.deepcopy(CODE_ONLY), after="the first list")
+    cur = rows(w)
+    mark(w, cur, 1, state="ruled-out", why="the mix is the same")
+    _loop_send(w, cur, ran=1)
+    text = refused(lambda: _spot_code(w), "these 3 are not", "once the loop has no step left",
+                   "\"blocked\": \"needs-go\"")
+    assert "four kinds of cause besides the code" not in text
+    cur = rows(w)
+    with pytest.raises(store.CaseError, match="only a loop step"):
+        leads.update(w.ws, w.case_id, {"after": "x", "leads": cur,
+                                       "kinds_ruled_out": [_kind_out(w, "hardware")]},
+                     by="t", probe=False)
+    with pytest.raises(store.CaseError, match="no more loop steps"):
+        _loop_send(w, cur, ran=2)
+    cur += [dict(copy.deepcopy(x), state="blocked", blocked="needs-go",
+                 why="the loop stopped at its limit; a new round can run it")
+            for x in OTHER_KINDS.values()]
+    _loop_send(w, cur, after="the loop stopped")
+    assert _spot_code(w)["state"] == "escalated"
 
 
 @pytest.mark.parametrize("module", ["*", "pkg/*", ".", "./picker.go", "pick?r.go", "[p]"])
