@@ -1054,8 +1054,9 @@ def check_cost(ctx: Context) -> Check:
     (`ascender bootstrap cost` writes it from the draft, with the owner's
     values, on their yes). Done only when every pool is watched
     (ascender/pool_state.py). A value left empty is a note, not a stop: the
-    values are the owner's to give, and an empty price only means headroom
-    shows tokens, not dollars. Headroom's own settings are the exception
+    values are the owner's to give, and headroom runs without them, leaving
+    out only what needs each (an empty price: tokens, not dollars; issue
+    #19). Headroom's own run-wide settings are the exception
     (detectors/headroom/config.py TOOL_SETTINGS): one left empty is a
     problem, as is one that is not a whole number above 0 (the same check
     headroom makes), since headroom cannot run without it."""
@@ -1063,7 +1064,10 @@ def check_cost(ctx: Context) -> Check:
     from ascender import pool_state
     from ascender.bootstrap import cost
     from detectors.core import facts
-    from detectors.headroom.config import setting_problems, setting_problems_text
+    from detectors.headroom.config import (
+        OWNER_VALUES, empty_value_effect, entry_setting_problems, load_yaml_text,
+        owner_value_problem, setting_problems, setting_problems_text,
+    )
     ws = ctx.ws
     if ws is None or ctx.cluster is None:
         return Check(False, "needs cluster.yaml first")
@@ -1079,7 +1083,7 @@ def check_cost(ctx: Context) -> Check:
                 bare.append(pid)
             continue
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load_yaml_text(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, yaml.YAMLError) as exc:
             bad.append(f"{pid}: {_load_why(f'cost-models/{pid}.yaml', exc)}")
             continue
@@ -1094,10 +1098,27 @@ def check_cost(ctx: Context) -> Check:
                        f"{setting_problems_text(required)}")
         left = [k for k in cost.empty_values(doc) if k not in required]
         if left:
+            read = [k for k in left if not empty_value_effect(k).startswith("nothing")]
             notes.append(f"cost-models/{pid}.yaml still leaves {len(left)} value(s) empty; "
-                         "headroom shows no dollar figure built on a missing price, and for "
-                         "now a judgment constant, throughput or pinned value left empty "
-                         "still stops a real headroom run (issue #19)")
+                         "headroom runs and leaves out only what needs them (no price: no "
+                         "dollar figure)"
+                         + (f". The ones headroom reads: {', '.join(read)}" if read else "")
+                         + ". Give one by editing that file")
+        # Given, but not usable: headroom runs, and reads each as not given
+        # (an entry setting: that entry is skipped). A bad output.default_mode
+        # stops every headroom run for the pool, so that one is a problem.
+        unusable = {**entry_setting_problems(doc),
+                    **{k: why for k in OWNER_VALUES
+                       if (why := owner_value_problem(k, cost._get(doc, k)))}}
+        if "output.default_mode" in unusable:
+            bad.append(f"{pid}: cost-models/{pid}.yaml gives output.default_mode as "
+                       f"{unusable.pop('output.default_mode')}, so headroom cannot run")
+        if unusable:
+            notes.append(f"cost-models/{pid}.yaml gives {len(unusable)} value(s) headroom "
+                         "cannot use: "
+                         + ", ".join(f"{k} is {why}" for k, why in unusable.items())
+                         + ". Headroom runs and reads each as not given (an entry "
+                         "setting: that entry is skipped). Fix it by editing that file")
     fix = "edit that file by hand until it loads and gives every headroom setting"
     if bad:
         return Check(False, "a cost model has a problem: " + "; ".join(bad), owner=True,

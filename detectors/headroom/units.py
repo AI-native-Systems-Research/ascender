@@ -51,6 +51,25 @@ def tokens_to_gpu_seconds(tokens: float, phase: str, const: Callable) -> float:
     return safe_divide(tokens, rate, what=f"{phase} throughput")
 
 
+def prefill_rate(const: Callable) -> tuple[float | None, str | None]:
+    """(the prefill throughput, None) when the cost model gives a usable
+    one, a number above 0; else (None, the caveat). The throughput is the
+    owner's to give (a literature figure or a benchmark), and the cost draft
+    leaves it empty: an entry then shows no GPU-second or dollar figure,
+    keeps its token and request figures, and says why. Never a crash and
+    never a figure built on a missing rate (issue #19)."""
+    from detectors.headroom.config import positive_problem
+
+    rate = const("throughput.prefill_tokens_per_gpu_second")
+    if positive_problem(rate) is None:
+        return rate, None
+    what = ("leaves throughput.prefill_tokens_per_gpu_second empty" if rate is None
+            else f"gives throughput.prefill_tokens_per_gpu_second as {rate!r}, not a "
+                 f"number above 0")
+    return None, (f"The cost model {what}, so this entry shows no GPU-second or "
+                  f"dollar figure: those need prefill tokens per GPU-second.")
+
+
 def gpu_seconds_to_usd_per_day(gpu_seconds: float, const: Callable) -> float:
     return (gpu_seconds / 3600.0) * const("cost.usd_per_gpu_hour")
 

@@ -971,9 +971,16 @@ class Ledger:
 
     def record_pinned_constants(self, run_id: int,
                                 pinned: list[dict[str, Any]]) -> list[dict]:
-        """One row per pinned constant, with its human-verified age. §5.4."""
+        """One row per pinned constant, with its human-verified age. §5.4.
+
+        A value not given, or given with no `verified_on` date, has nothing
+        a person checked and no age: it gets no row (issue #19). The run's
+        output lists it, with a warning."""
         stale = []
         for p in pinned:
+            if not p.get("given", True) or not p.get("dated", True) \
+                    or p.get("verified_on") in (None, ""):
+                continue
             self.conn.execute(
                 """INSERT OR REPLACE INTO pinned_constant_check (
                        run_id, key, value_json, verified_on, age_days,

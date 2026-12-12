@@ -52,12 +52,13 @@ from detectors.core import timing as core_timing
 from detectors.headroom import promql
 from detectors.headroom import state_names
 from detectors.headroom.config import (
-    CostModel, Manifest, setting_problems, setting_problems_text,
+    PREFILL_RATE_KEY, PRICE_KEY, CostModel, Manifest, positive_problem, price_problem,
+    setting_problems, setting_problems_text,
 )
 from detectors.headroom.errors import (
     ConfigError, LedgerError, PreflightError, PrometheusUnreachable,
     QueryError, ReplayMismatch, ScopeUnavailable, StateError, StatusError,
-    ValidationError,
+    ValidationError, ValueNotGiven,
 )
 
 CODE_VERSION = "1.0.0"
@@ -908,12 +909,20 @@ def build_output(*, rec: Any, ledger: Any, opportunities: list,
     if mode != "tokens_only":
         values = [e.actionable_in("usd/day") for e in opportunities]
         present = [v for v in values if v is not None]
-        sum_usd = round(sum(present), 2) if present else 0.0
+        # No entry with a dollar figure: no total, never a confident $0
+        # (issue #19).
+        sum_usd = round(sum(present), 2) if present else None
+        without = len(values) - len(present)
         sum_usd_note = (
             "This sums the ACTIONABLE figure for each entry, not the notional "
             "one. Every term is tier speculative because the price constant "
-            "is. Three entries have no dollar figure at all and contribute "
-            "nothing — this total is not a cluster-wide waste estimate."
+            f"is. {without} open entr{'y has' if without == 1 else 'ies have'} no "
+            "dollar figure and contribute nothing, and dark, suppressed and "
+            "skipped entries are not in it — this total is not a cluster-wide "
+            "waste estimate."
+            if present else
+            "No open entry has a dollar figure, so there is no total. This is "
+            "not $0."
         )
 
     token_values = [e.recoverable_in("tokens/day") for e in opportunities]
@@ -1245,8 +1254,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     manifest = Manifest.load()
     mode = args.mode or cost.default_mode
     if mode not in ("tokens_only", "tokens_and_dollars"):
+        where = ("--mode" if args.mode else
+                 "output.default_mode in the pool's cost model "
+                 "(cost-models/<pool>.yaml)")
         raise ConfigError(
-            f"--mode must be tokens_only or tokens_and_dollars; got {mode!r}")
+            f"{where} must be tokens_only or tokens_and_dollars; got {mode!r}")
+    mode, price_warning = mode_for_price(mode, cost)
 
     if getattr(args, "dry_run", False):
         # Intercept BEFORE preflight and before any token is read. A dry run
@@ -1263,6 +1276,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"\n# {len(captured)} queries across the five opportunity models "
               f"plus guards.\n# No socket was opened, no request was sent, and "
               f"no rows were written.", file=sys.stderr)
+        if price_warning:
+            # The questions listed are the tokens_only run's: say why.
+            print(f"# {price_warning['text']}", file=sys.stderr)
         return 0
 
     snapshot = promql.SNAPSHOT
@@ -1373,7 +1389,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         gpu_series = gpu_pods = "not recorded"
     except QueryError:
         gpu_series = gpu_pods = None
-    configured_gpus = cost.const("fleet.gpus_per_pod")
+    configured_gpus = guards_mod.usable_gpus_per_pod(cost.const("fleet.gpus_per_pod"))
     if gpu_series == "not recorded":
         gpus_warning = {
             "code": "gpus_per_pod_unmeasured", "level": "warn",
@@ -1444,7 +1460,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             needed_by["now"] = entry_id
             try:
                 produced.append(build(ctx))
-            except (ScopeUnavailable, promql.ReplyNotRecordedError) as exc:
+            except (ScopeUnavailable, promql.ReplyNotRecordedError,
+                    ValueNotGiven) as exc:
                 # Skipped, not measured: no row is written for it, so its
                 # history neither ages nor closes. Never a zero.
                 skipped.append(_skipped_entry(entry_id, exc))
@@ -1557,6 +1574,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                     + ". Each is its own result, not an empty reply and not "
                       "a zero."),
             })
+        if price_warning:
+            warnings.append(price_warning)
+        no_dollars = dollars_missing_warning(mode, opportunities)
+        if no_dollars:
+            warnings.append(no_dollars)
+        not_given = pinned_not_given_warning(pinned)
+        if not_given:
+            warnings.append(not_given)
         for item in skipped:
             warnings.append({"code": "entry_skipped",
                              "level": "info" if item["kind"] == "turned_off" else "warn",
@@ -1830,6 +1855,80 @@ def check_out_folder(args: argparse.Namespace) -> None:
             "report.md. Pass a folder.")
 
 
+def mode_for_price(mode: str, cost: "CostModel") -> tuple[str, Optional[dict]]:
+    """The run's mode, and a warning when it changed. Headroom shows dollar
+    figures only when two values only the owner gives are both given: the
+    GPU-hour price and the prefill throughput (every token entry's dollars
+    run through it). A
+    tokens_and_dollars run on a cost model that leaves either empty, or
+    gives one headroom cannot use, runs as tokens_only: no dollar figure is
+    built on a missing value, and no total or ranking reads a missing
+    figure as a confident $0 (issue #19). It says so; the values are the
+    owner's to give."""
+    if mode != "tokens_and_dollars":
+        return mode, None
+    missing = [f"{key} ({why})" for key, why in (
+        (PRICE_KEY, price_problem(cost.const(PRICE_KEY))),
+        (PREFILL_RATE_KEY, positive_problem(cost.const(PREFILL_RATE_KEY))),
+    ) if why]
+    if not missing:
+        return mode, None
+    return "tokens_only", {
+        "code": "price_not_given" if missing[0].startswith(PRICE_KEY)
+        else "throughput_not_given",
+        "level": "warn",
+        "text": (f"Asked for tokens_and_dollars, but the pool's cost model has no "
+                 f"usable {' or '.join(missing)}. Headroom shows dollar figures only "
+                 f"when both are given, so this run is tokens_only: no dollar figure and no GPU-second figure is "
+                 f"shown. Give them in cost-models/<pool>.yaml to see them."),
+    }
+
+
+def dollars_missing_warning(mode: str, opportunities: list) -> Optional[dict]:
+    """In a tokens_and_dollars run, one warning naming each open entry with
+    no dollar figure (HL-002 with no usable fleet.gpus_per_pod, say). Ranking
+    goes by dollars, so such an entry ranks last whatever its size, and the
+    dollar total leaves it out: say so, never let the order or the total
+    read a missing figure as $0 (issue #19)."""
+    if mode != "tokens_and_dollars":
+        return None
+    without = [e.entry_id for e in opportunities if e.actionable_in("usd/day") is None]
+    if not without:
+        return None
+    return {
+        "code": "dollars_missing", "level": "warn",
+        "text": (f"No dollar figure for {', '.join(without)}: a value it needs is not "
+                 f"given (see its caveats). It ranks below every entry with one, "
+                 f"whatever its size, and is not in the dollar total. Read its own "
+                 f"figure instead."),
+    }
+
+
+def pinned_not_given_warning(pinned: list[dict]) -> Optional[dict]:
+    """One warning naming each pinned constant the cost model does not give,
+    or gives with no `verified_on` date. Neither is checked for staleness
+    or recorded (CostModel.pinned_constants); never a crash (issue #19)."""
+    missing = [p["key"] for p in pinned if not p.get("given", True)]
+    undated = [p["key"] for p in pinned
+               if p.get("given", True) and not p.get("dated", True)]
+    if not missing and not undated:
+        return None
+    parts = []
+    if missing:
+        parts.append(f"Not given: {', '.join(missing)}. An entry that uses one says it "
+                     f"is not known.")
+    if undated:
+        parts.append(f"Given with no usable verified_on date (YYYY-MM-DD): "
+                     f"{', '.join(undated)}. Their age is not known, so they are never "
+                     f"flagged as stale.")
+    return {
+        "code": "pinned_constant_not_given", "level": "warn",
+        "text": (f"Pinned constant(s) this tool cannot read, so cannot check either. "
+                 f"{' '.join(parts)} Give each, with the date it was checked, in "
+                 f"cost-models/<pool>.yaml."),
+    }
+
+
 def _turned_off_entry(entry_id: str, why: str) -> dict:
     """One entry the pool's cost model turns off (`entries_off`)."""
     return {
@@ -1849,6 +1948,9 @@ def _skipped_entry(entry_id: str, exc: Exception) -> dict:
         kind = "reply_not_recorded"
         reason = (f"reply not recorded: the snapshot has no saved reply for "
                   f"{exc.name} ({exc.promql}) at {exc.at}")
+    elif isinstance(exc, ValueNotGiven):
+        kind = "value_not_given"
+        reason = exc.reason
     else:
         kind = ("epp_rules_stopped" if isinstance(exc, EppRulesStopped)
                 else "scope_unavailable")

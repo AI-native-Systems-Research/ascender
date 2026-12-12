@@ -33,11 +33,13 @@ from __future__ import annotations
 from detectors.headroom.context import RunContext
 from detectors.headroom.opportunities.base import (
     ArithmeticStep, Assumption, DarkEntry, GuardResult, Opportunity,
+    given_assumptions,
 )
 from detectors.headroom.errors import ScopeUnavailable
 from detectors.headroom.promql import ReplyNotRecordedError, epp_query, render
 from detectors.headroom.units import (
-    gpu_seconds_to_usd_per_day, safe_divide, tokens_to_gpu_seconds, worst_tier,
+    gpu_seconds_to_usd_per_day, prefill_rate, safe_divide, tokens_to_gpu_seconds,
+    worst_tier,
 )
 
 ENTRY_ID = "HL-003-request-waste"
@@ -252,10 +254,6 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
     request into GPU-seconds needs an assumption about how far it got.
     """
     lookback = ctx.lookback
-    fraction = ctx.const("request_waste.wasted_prefill_fraction")
-    rate = ctx.const("throughput.prefill_tokens_per_gpu_second")
-    price = ctx.const("cost.usd_per_gpu_hour")
-
     wasted_requests = ctx.query(
         "Q1_waste_outcomes", _q1_waste_outcomes(lookback)).require_value()
     total_requests = ctx.query(
@@ -263,9 +261,20 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
     avg_tokens = ctx.query(
         "Q5_avg_prompt_tokens", _avg_prompt_tokens(lookback)).require_value()
 
+    # A setting of this model: skipped, saying why, when the cost model
+    # leaves it empty. Read after the questions, so a dry run (and the
+    # daily recording built from it) still lists them all, and a recorded
+    # day can be modelled once the setting is given. The throughput is the
+    # owner's: without it the entry keeps its request figure and shows no
+    # GPU-second or dollar one.
+    fraction = ctx.entry_setting("request_waste.wasted_prefill_fraction")
+    rate, no_rate = prefill_rate(ctx.const)
+    price = ctx.const("cost.usd_per_gpu_hour")
+
     waste_rate = safe_divide(wasted_requests, total_requests, what="waste rate")
     wasted_tokens = wasted_requests * avg_tokens * fraction
-    gpu_seconds = tokens_to_gpu_seconds(wasted_tokens, "prefill", ctx.const)
+    gpu_seconds = (tokens_to_gpu_seconds(wasted_tokens, "prefill", ctx.const)
+                   if rate is not None else None)
 
     arithmetic = [
         ArithmeticStep(
@@ -279,22 +288,23 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
             f"{wasted_requests:.0f} * {avg_tokens:.0f} * {fraction}",
             wasted_tokens, "tokens/day",
         ),
-        ArithmeticStep(
+    ]
+    if gpu_seconds is not None:
+        arithmetic.append(ArithmeticStep(
             "gpu_seconds = wasted_tokens / prefill_tokens_per_gpu_second",
             f"{wasted_tokens:.0f} / {rate}",
             gpu_seconds, "gpu_seconds/day",
-        ),
-    ]
+        ))
 
     base_tier = "modeled"
     throughput_tier = ctx.const_tier("throughput.prefill_tokens_per_gpu_second")
     price_tier = ctx.const_tier("cost.usd_per_gpu_hour")
-    tier_map = {
-        "requests/day": base_tier,
-        "gpu_seconds/day": worst_tier(base_tier, throughput_tier),
-    }
-    secondary: dict[str, float] = {"gpu_seconds/day": gpu_seconds}
-    if ctx.wants_dollars:
+    tier_map = {"requests/day": base_tier}
+    secondary: dict[str, float] = {}
+    if gpu_seconds is not None:
+        tier_map["gpu_seconds/day"] = worst_tier(base_tier, throughput_tier)
+        secondary["gpu_seconds/day"] = gpu_seconds
+    if ctx.wants_dollars and gpu_seconds is not None:
         usd = gpu_seconds_to_usd_per_day(gpu_seconds, ctx.const)
         secondary["usd/day"] = usd
         tier_map["usd/day"] = worst_tier(base_tier, throughput_tier, price_tier)
@@ -321,7 +331,7 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
             "far through prefill it got."
         ),
         tier_map=tier_map,
-        assumptions=(
+        assumptions=given_assumptions(
             Assumption("wasted_prefill_fraction", fraction, "ratio",
                        "A request cancelled at a uniformly random point in "
                        "prefill averages halfway through it.", "speculative"),
@@ -340,7 +350,7 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
             "This path became live when llm_d_epp_request_outcome_total "
             "appeared. Confirm the latency predictor was enabled deliberately "
             "before trusting the counts.",
-        ),
+        ) + ((no_rate,) if no_rate else ()),
         recommended_action=(
             "Investigate what is evicting or cancelling requests, using the "
             "`outcome` label to attribute it."

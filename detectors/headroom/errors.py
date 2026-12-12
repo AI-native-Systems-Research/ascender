@@ -35,6 +35,18 @@ class MissingConstant(ConfigError):
     """ctx.const() was asked for a key that is not in cost_model.yaml."""
 
 
+class ValueNotGiven(ConfigError):
+    """An entry needs a cost-model value the pool's cost model leaves empty
+    or gives in a form the entry cannot use (one of ENTRY_SETTINGS in
+    config.py). The entry is skipped with this reason, never built on a
+    guess; the run's other entries go on (issue #19)."""
+
+    def __init__(self, key: str, reason: str) -> None:
+        super().__init__(reason)
+        self.key = key
+        self.reason = reason
+
+
 class ScopeUnavailable(ConfigError):
     """A query needs a variable the selected pool cannot fill (for example a
     GPU selector in a namespace shared by two pools, with no server list)."""

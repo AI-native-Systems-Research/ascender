@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Optional
 
-from detectors.headroom.errors import MissingConstant
+from detectors.headroom.errors import MissingConstant, ValueNotGiven
 from detectors.headroom.opportunities.base import GuardResult
 from detectors.headroom.promql import QueryResult
 
@@ -81,8 +81,31 @@ class RunContext:
         """
         return self.const_fn(key)
 
+    def entry_setting(self, key: str, *, empty_ok: bool = False) -> Any:
+        """One of headroom's per-entry model settings (config.ENTRY_SETTINGS),
+        checked. ValueNotGiven, so the entry is skipped and says why, when the
+        cost model leaves it empty or gives one the entry cannot use; never
+        a default and never a TypeError later (issue #19). `empty_ok`: an
+        empty one is None instead (an HL-002 gate, which is then unknown)."""
+        from detectors.headroom.config import ENTRY_SETTINGS, entry_setting_problem
+
+        value = self.const(key)
+        why = entry_setting_problem(key, value)
+        if why is None:
+            return value
+        if why == "empty" and empty_ok:
+            return None
+        what = f"leaves {key} empty" if why == "empty" else f"gives {key} as {why}"
+        raise ValueNotGiven(key, (
+            f"the pool's cost model {what}. It is a setting of this entry's "
+            f"model (headroom's standard: {ENTRY_SETTINGS[key]['standard']:g}); "
+            f"give it in cost-models/<pool>.yaml. Nothing is filled in."))
+
     def const_or(self, key: str, default: Any) -> Any:
-        """Only for genuinely optional per-entry settings, e.g. close floors."""
+        """A constant the cost model may leave out: `default` when it is not
+        there (a pinned value the owner has not given, say, or a close
+        floor). Never for a value an entry needs to model: that is
+        const() or entry_setting()."""
         try:
             return self.const_fn(key)
         except MissingConstant:

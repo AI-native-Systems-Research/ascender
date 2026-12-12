@@ -14,8 +14,11 @@ reasoning had produced $4,000/day, a `speculative` tier would be the only
 thing stopping someone from reorganising their quarter around it.
 
 The honest summary: a real, unexplained anomaly with an unknown and possibly
-tiny cost. And with `engine_ttl` at -1, which means infinite, it should not
-be happening at all. A thing that cannot happen is happening N times a day.
+tiny cost. And when the pool's pinned `engine_ttl` is -1, which means
+infinite, it should not be happening at all: a thing that cannot happen is
+happening N times a day. The words say so only then. With a finite TTL some
+expiry may be expected, and with none given (the owner has not pinned it
+yet) whether it should happen is not known (ttl_words).
 """
 
 from __future__ import annotations
@@ -23,10 +26,11 @@ from __future__ import annotations
 from detectors.headroom.context import RunContext
 from detectors.headroom.opportunities.base import (
     NOT_RECORDED, ArithmeticStep, Assumption, DarkEntry, GuardResult, Opportunity,
+    given_assumptions,
 )
 from detectors.headroom.promql import epp_query, render
 from detectors.headroom.units import (
-    gpu_seconds_to_gpu_hours, gpu_seconds_to_usd_per_day, safe_divide,
+    gpu_seconds_to_gpu_hours, gpu_seconds_to_usd_per_day, prefill_rate, safe_divide,
     tokens_to_gpu_seconds, worst_tier,
 )
 
@@ -96,17 +100,14 @@ def verify_query(lookback: str = "24h") -> str:
 
 RECOMMENDED_ACTION = (
     "Do not spend engineering time on cost recovery here — it is a dime a "
-    "day. Spend a small amount on understanding it, because an unexplained "
-    "expiry with an infinite TTL means the TTL is not the mechanism doing the "
-    "expiring.\n"
+    "day. Spend a small amount on understanding it{why_look}.\n"
     "1. Compare the affected pods against the unaffected ones (the per-pod "
     "breakdown lists them). Look for a shared node, NIC, rack, or decode-peer "
     "set. This is a free comparison and the highest-information next step.\n"
     "2. Watch the 7d trend, not the single-window number. The ledger history "
     "keeps both. If the 7d rate climbs past {escalate}, re-rank this entry up "
     "and escalate.\n"
-    "3. Do NOT raise engine_ttl. It is already infinite. Whatever is expiring "
-    "these requests is not reading that setting.\n"
+    "3. {ttl_step}\n"
     "4. Confirm the transport-failure bug stays irrelevant by keeping "
     "nixl_num_failed_transfers at 0 in every run."
 )
@@ -119,11 +120,77 @@ HOW_TO_VERIFY = (
 )
 
 
+def pinned_engine_ttl(ctx: RunContext):
+    """The pool's pinned engine_ttl, or None when its cost model does not
+    give it. A pinned value is `{value: ..., verified_on: ...}`, or a bare
+    value (the same reading as CostModel.pinned_constants)."""
+    body = ctx.const_or("pinned_config.values.engine_ttl", None)
+    if isinstance(body, dict):
+        return ctx.const_or("pinned_config.values.engine_ttl.value", None)
+    return body
+
+
+def _infinite(ttl) -> bool:
+    return not isinstance(ttl, bool) and isinstance(ttl, (int, float)) and ttl == -1
+
+
+def ttl_words(ttl) -> dict[str, str]:
+    """The words that depend on the pinned TTL: an expiry is a puzzle only
+    when the TTL is infinite (-1); with a finite one it may be the TTL at
+    work; with none given, which of the two is not known."""
+    if _infinite(ttl):
+        return {
+            "why_look": (", because an unexplained expiry with an infinite TTL "
+                         "means the TTL is not the mechanism doing the expiring"),
+            "ttl_step": ("Do NOT raise engine_ttl. It is already infinite. Whatever "
+                         "is expiring these requests is not reading that setting."),
+            "puzzle": ("it should not be happening at all with an infinite "
+                       "engine_ttl, and 'a thing that cannot happen is happening "
+                       "~{n} times a day' is worth understanding before it scales."),
+            "dark_why": ("engine_ttl is -1, meaning infinite. Expiry should be "
+                         "impossible. Without the counter there is no way to know "
+                         "whether it is happening."),
+        }
+    if ttl is None:
+        return {
+            "why_look": (". The pool's cost model does not give engine_ttl, so "
+                         "whether these expiries should happen at all is not known: "
+                         "with an infinite TTL (-1) they should not"),
+            "ttl_step": ("Do not change engine_ttl before its value is known. Read "
+                         "it from the connector's config and give it in the pool's "
+                         "cost model (pinned_config.values.engine_ttl)."),
+            "puzzle": ("engine_ttl is not given, so whether ~{n} expiries a day "
+                       "should happen at all is not known; that is worth finding "
+                       "out before it scales."),
+            "dark_why": ("Expired KV transfers force prefill to be redone. Without "
+                         "the counter there is no way to know whether it is "
+                         "happening (and engine_ttl is not given in the pool's "
+                         "cost model, so whether it should is not known either)."),
+        }
+    return {
+        "why_look": (f": engine_ttl is pinned at {ttl}, so check whether these "
+                     f"expiries are that TTL at work or something else"),
+        "ttl_step": (f"Before changing engine_ttl, check the expired transfers "
+                     f"against its pinned value ({ttl}). This tool does not read "
+                     f"the live setting."),
+        "puzzle": (f"with engine_ttl pinned at {ttl} some expiry may be expected; "
+                   "whether ~{n} a day is that TTL at work is worth checking "
+                   f"before it scales."),
+        "dark_why": (f"engine_ttl is pinned at {ttl}. Without the counter there is "
+                     f"no way to know whether KV transfers expire and force "
+                     f"prefill to be redone."),
+    }
+
+
 def run(ctx: RunContext) -> Opportunity | DarkEntry:
     guards: list[GuardResult] = [ctx.guard(m) for m in METRICS]
     escalate = escalate_above_per_day(ctx)
+    # The pinned TTL is the owner's: without it the words say it is not known.
+    engine_ttl = pinned_engine_ttl(ctx)
+    ttl = ttl_words(engine_ttl)
     words = {"escalate": (f"{escalate:g}/day" if escalate is not None else
-                          f"the pool's critical level ({NOT_RECORDED})")}
+                          f"the pool's critical level ({NOT_RECORDED})"),
+             "why_look": ttl["why_look"], "ttl_step": ttl["ttl_step"]}
 
     # nixl_num_failed_transfers_total is guard: optional and sits at zero here, so
     # a flat-counter verdict on it must not black out the entry. That is
@@ -145,11 +212,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
                 "Whether KV transfers between prefill and decode are expiring "
                 "and forcing prefill to be redone."
             ),
-            why_it_matters=(
-                "engine_ttl is -1, meaning infinite. Expiry should be "
-                "impossible. Without the counter there is no way to know "
-                "whether it is happening."
-            ),
+            why_it_matters=ttl["dark_why"],
             fix="Restore scraping of the NIXL counters on prefill pods.",
             fix_kind="vllm_flag",
             cost_of_fix="Scrape-config change.",
@@ -160,10 +223,6 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         )
 
     lookback = ctx.lookback
-    reprefills_per_expiry = ctx.const("nixl_expiry.reprefills_per_expiry")
-    rate = ctx.const("throughput.prefill_tokens_per_gpu_second")
-    price = ctx.const("cost.usd_per_gpu_hour")
-    engine_ttl = ctx.const("pinned_config.values.engine_ttl.value")
 
     # Step 1. Expired requests.
     expired = ctx.query("Q1_expired", _sum(EXPIRED, lookback)).require_value()
@@ -184,13 +243,24 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     total_requests = ctx.query(
         "Q6_total_requests", _total_requests(lookback)).value
 
+    # A setting of this model: skipped, saying why, when the cost model
+    # leaves it empty. Read after the questions, so a dry run (and the
+    # daily recording built from it) still lists them all, and a recorded
+    # day can be modelled once the setting is given. The throughput is the
+    # owner's: without it the entry shows no GPU-second or dollar figure.
+    reprefills_per_expiry = ctx.entry_setting("nixl_expiry.reprefills_per_expiry")
+    rate, no_rate = prefill_rate(ctx.const)
+    price = ctx.const("cost.usd_per_gpu_hour")
+
     # Step 3/5. Duplicate prefill tokens.
     reprefills = expired * reprefills_per_expiry
     duplicate_tokens = reprefills * avg_tokens
 
     # Step 6/7.
-    gpu_seconds = tokens_to_gpu_seconds(duplicate_tokens, "prefill", ctx.const)
-    gpu_hours = gpu_seconds_to_gpu_hours(gpu_seconds)
+    gpu_seconds = (tokens_to_gpu_seconds(duplicate_tokens, "prefill", ctx.const)
+                   if rate is not None else None)
+    gpu_hours = (gpu_seconds_to_gpu_hours(gpu_seconds)
+                 if gpu_seconds is not None else None)
 
     arithmetic = [
         ArithmeticStep(
@@ -203,12 +273,13 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             f"{reprefills:.0f} * {avg_tokens:.0f}",
             duplicate_tokens, "tokens/day",
         ),
-        ArithmeticStep(
+    ]
+    if gpu_seconds is not None:
+        arithmetic.append(ArithmeticStep(
             "gpu_seconds = duplicate_tokens / prefill_tokens_per_gpu_second",
             f"{duplicate_tokens:.0f} / {rate}",
             gpu_seconds, "gpu_seconds/day",
-        ),
-    ]
+        ))
 
     # The expiry COUNT is measured. Everything downstream of the causal
     # assumption is speculative, and worst_tier is what carries that forward
@@ -220,13 +291,13 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     tier_map = {
         "requests/day": "measured",
         "tokens/day": worst_tier("measured", causal_tier),
-        "gpu_seconds/day": worst_tier("measured", causal_tier, throughput_tier),
     }
-    secondary: dict[str, float] = {
-        "tokens/day": duplicate_tokens,
-        "gpu_seconds/day": gpu_seconds,
-    }
-    if ctx.wants_dollars:
+    secondary: dict[str, float] = {"tokens/day": duplicate_tokens}
+    if gpu_seconds is not None:
+        tier_map["gpu_seconds/day"] = worst_tier("measured", causal_tier,
+                                                 throughput_tier)
+        secondary["gpu_seconds/day"] = gpu_seconds
+    if ctx.wants_dollars and gpu_seconds is not None:
         usd = gpu_seconds_to_usd_per_day(gpu_seconds, ctx.const)
         secondary["usd/day"] = usd
         tier_map["usd/day"] = worst_tier(
@@ -252,20 +323,24 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
 
     caveats = [
         "THE DOLLAR FIGURE CAN BE SMALL WHILE THE MYSTERY IS NOT. Rank it by "
-        "its dollars. But it should not be happening at all with an infinite "
-        f"engine_ttl, and 'a thing that cannot happen is happening "
-        f"~{expired:.0f} times a day' is worth understanding before it scales.",
+        "its dollars. But " + ttl["puzzle"].replace("{n}", f"{expired:.0f}"),
         "COUNTER-ONLY VISIBILITY. The counters do not say why. Unless the logs "
         "hold matching lines, there is no way to confirm the causal chain "
         "without a code read or a vendor conversation.",
         "If the expiries sit on prefill only, on a subset of pods, that "
         "pattern suggests a per-pod condition (node, NIC, peer topology), not "
         "a global config problem.",
-        f"engine_ttl is {engine_ttl}, a PINNED constant and not a live read: "
-        f"this tool does not read the connector's config. If someone changed "
-        f"the TTL, this entry's central puzzle evaporates and the ledger "
-        f"would not know.",
+        (f"engine_ttl is {engine_ttl}, a PINNED constant and not a live read: "
+         f"this tool does not read the connector's config. If someone changed "
+         f"the TTL, this entry's central puzzle evaporates and the ledger "
+         f"would not know." if engine_ttl is not None else
+         "engine_ttl is not given in the pool's cost model "
+         "(pinned_config.values.engine_ttl), and this tool does not read the "
+         "connector's config: whether expiry should happen at all is not known "
+         "for this pool."),
     ]
+    if no_rate:
+        caveats.append(no_rate)
     if expired_7d_per_day is not None and expired_7d_per_day > expired:
         caveats.append(
             f"Today's {expired:.0f} is BELOW the 7d average of "
@@ -310,7 +385,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             "We are guessing what they cost."
         ),
         tier_map=tier_map,
-        assumptions=(
+        assumptions=given_assumptions(
             Assumption("reprefills_per_expiry", reprefills_per_expiry,
                        "re-prefills/expiry",
                        "UNVERIFIED. Could be a partial re-prefill, a failed "

@@ -222,8 +222,8 @@ def test_a_cost_model_from_the_draft_with_only_the_required_values_passes_headro
     data): the cost draft, put in use by `bootstrap cost` with no value
     given, leaves the price, the GPUs per pod and the rest empty. Headroom's
     own settings are drafted, so its dry run, part of every day's list,
-    passes; it once stopped on `int(None)`. (A real run on the other empty
-    values is issue #19.)"""
+    passes; it once stopped on `int(None)`. (A real run on such a file:
+    tests/test_cost_draft_headroom_run.py, issue #19.)"""
     from ascender.bootstrap import cost
     from ascender.rules import costdraft
     from detectors.headroom import headroom

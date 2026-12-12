@@ -10,22 +10,27 @@ the same layout as an existing cost model:
 - a value worked out from the stored snapshots, with where it came from
   (`tier: measured`, `provenance` naming the file and question);
 - `null`, with an `OWNER:` note saying exactly what to supply, for every
-  value no stored data gives: the GPU price, the prefill throughput, the
-  per-opportunity judgment constants, the pinned config values kubectl
-  cannot read. Never a guessed number.
+  fact about the pool no stored data gives: the GPU price, the prefill
+  throughput, the pinned config values kubectl cannot read (each with the
+  date it was checked). Never a guessed number. Each may stay empty:
+  headroom then leaves out only what needs it, and says so
+  (detectors/headroom/config.py empty_value_effect; issue #19).
 
-Headroom's own settings (the observation windows and
-`pinned_config.stale_after_days`, detectors/headroom/config.py
-TOOL_SETTINGS) are not facts about the pool: they are drafted with the
-tool's standard values, with that provenance, and the owner may change
-them. A cost model may not leave one empty.
+Headroom's own settings are not facts about the pool: they are drafted
+with the tool's standard values, with that provenance, and the owner may
+change them. The run-wide ones (the observation windows and
+`pinned_config.stale_after_days`, TOOL_SETTINGS) may not be left empty.
+The per-entry ones (the judgment constants and HL-002's gate levels,
+ENTRY_SETTINGS): one left empty skips the one entry that needs it (an
+empty gate level: HL-002 is suppressed, its saturation unknown).
 
 `output.default_mode` is `tokens_only` while the price is not supplied, so
 the pool's headroom never shows a dollar figure built on a missing price.
 
 Written to rules/drafts/onboard-<pool>-<day>/cost-model.yaml (temp +
 rename; the same inputs give the same bytes). Nothing in use is written:
-the owner fills the OWNER values and copies it to cost-models/<pool>.yaml.
+`ascender bootstrap cost` fills in the owner's values (--set) and, on the
+owner's yes, writes it as cost-models/<pool>.yaml.
 """
 from __future__ import annotations
 
@@ -39,13 +44,23 @@ import yaml
 
 from ascender.rules import discover
 from detectors.core import files, scope, traffic
-from detectors.headroom.config import TOOL_SETTINGS
+from detectors.headroom.config import ENTRY_SETTINGS, TOOL_SETTINGS
 
 SCHEMA = "cost-draft/1"
 DRAFTS = Path("rules") / "drafts"
 SETTINGS_PROVENANCE = ("headroom's standard setting (detectors/headroom/config.py "
                        "TOOL_SETTINGS); change it with --set if this pool needs another. "
                        "Not a fact to look up, and never left empty.")
+ENTRY_PROVENANCE = ("headroom's standard setting for this entry's model "
+                    "(detectors/headroom/config.py ENTRY_SETTINGS); change it with --set "
+                    "if this pool needs another. Not a fact to look up. Left empty, the "
+                    "entry that needs it is skipped (a gate level: HL-002 is suppressed, "
+                    "its saturation unknown).")
+
+
+def _entry(key: str) -> Any:
+    """The standard value of one of headroom's per-entry settings."""
+    return ENTRY_SETTINGS[key]["standard"]
 
 
 class CostDraftError(RuntimeError):
@@ -188,12 +203,9 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
         "inference requests)",
         "throughput.decode_tokens_per_gpu_second: worked out from generated tokens over "
         "decode GPUs once raw data is stored; confirm it",
-        "prefix_placement.filtered_inflation_haircut, prefill_kv_imbalance.*_gate_*, "
-        "request_waste.wasted_prefill_fraction, nixl_expiry.reprefills_per_expiry: "
-        "judgment constants; confirm each for this pool",
         "pinned_config.values (engine_ttl, enable_mfu_metrics, kv_cache_metrics_sample, "
         "latency_predictor_enabled): kubectl cannot read them (Forbidden); give each, with "
-        "the date",
+        "the date it was checked (its verified_on)",
     ]
     doc = {
         "schema_version": 1,
@@ -207,19 +219,24 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                        "decode_OWNER": "generated tok/s over decode GPUs, from raw data"},
         "cost": {"usd_per_gpu_hour": None, "weakest_link": True, "tier": "speculative",
                  "OWNER": "this pool's GPU-hour price"},
-        "prefix_placement": {"filtered_inflation_haircut": None,
-                             "OWNER": "judgment constant; confirm for this pool"},
-        "prefill_kv_imbalance": {"saturation_gate_max_util": None,
-                                 "pool_saturation_gate_max": None,
-                                 "OWNER": "gates; confirm for this pool"},
-        "request_waste": {"wasted_prefill_fraction": None,
-                          "OWNER": "judgment constant; confirm for this pool"},
-        "nixl_expiry": {"reprefills_per_expiry": None,
-                        "OWNER": "judgment constant; confirm for this pool"},
+        "prefix_placement": {
+            "filtered_inflation_haircut": _entry("prefix_placement.filtered_inflation_haircut"),
+            "tier": "speculative", "provenance": ENTRY_PROVENANCE},
+        "prefill_kv_imbalance": {
+            "saturation_gate_max_util": _entry("prefill_kv_imbalance.saturation_gate_max_util"),
+            "pool_saturation_gate_max": _entry("prefill_kv_imbalance.pool_saturation_gate_max"),
+            "tier": "modeled", "provenance": ENTRY_PROVENANCE},
+        "request_waste": {
+            "wasted_prefill_fraction": _entry("request_waste.wasted_prefill_fraction"),
+            "tier": "speculative", "provenance": ENTRY_PROVENANCE},
+        "nixl_expiry": {
+            "reprefills_per_expiry": _entry("nixl_expiry.reprefills_per_expiry"),
+            "tier": "speculative", "provenance": ENTRY_PROVENANCE},
         "pinned_config": {"stale_after_days": TOOL_SETTINGS["pinned_config.stale_after_days"],
                           "stale_after_days_provenance": SETTINGS_PROVENANCE,
                           "values": {
-            k: _owner("kubectl cannot read it; give the value and the date")
+            k: {**_owner("kubectl cannot read it; give the value, and in verified_on the "
+                         "date it was checked"), "verified_on": None}
             for k in ("engine_ttl", "enable_mfu_metrics", "kv_cache_metrics_sample",
                       "latency_predictor_enabled")}},
         "windows": {"window_hours": TOOL_SETTINGS["windows.window_hours"],
@@ -235,10 +252,16 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                     "settings (" + ", ".join(f"{k.split('.')[-1]} {v}"
                                              for k, v in TOOL_SETTINGS.items())
                     + "); change one with --set if this pool needs another")
+    inferred.append("the judgment constants and HL-002's gate levels: headroom's standard "
+                    "settings (" + ", ".join(f"{k} {v['standard']:g}"
+                                             for k, v in ENTRY_SETTINGS.items())
+                    + "); change one with --set if this pool needs another")
     text = (f"# DRAFT cost model for pool {pool_id} (namespace {ns}), from {src}.\n"
-            "# Not in use. Fill every null (each says OWNER: what to give), then copy this\n"
-            f"# file to cost-models/{pool_id}.yaml. Values here were worked out from stored\n"
-            "# data; nothing was borrowed from another pool and no number was guessed.\n"
+            "# Not in use. Give each null you can (each says OWNER: what to give; one left\n"
+            "# empty only leaves out what needs it), then put it in use as\n"
+            f"# cost-models/{pool_id}.yaml. Values here were worked out from stored data or\n"
+            "# are headroom's standard settings; nothing was borrowed from another pool and\n"
+            "# no number was guessed.\n"
             + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
     label = day + ("-so-far" if capture else "")
     # A so-far one goes straight to the workspace's rules/drafts/, never

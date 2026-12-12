@@ -98,6 +98,184 @@ def setting_problems_text(problems: dict[str, str]) -> str:
                      for k, why in problems.items())
 
 
+#: The prefill throughput, the one link from tokens to GPU-seconds.
+PREFILL_RATE_KEY = "throughput.prefill_tokens_per_gpu_second"
+
+#: Headroom's per-entry model settings: the judgment constants and gate
+#: levels of its own models. Like TOOL_SETTINGS they are the tool's, not
+#: facts about the pool only its owner knows, so `ascender rules
+#: cost-draft` writes each standard value into the draft (with provenance;
+#: the owner may change it). Unlike TOOL_SETTINGS, each is needed by one
+#: entry only: when a cost model leaves one empty, or gives one the entry
+#: cannot use, that entry is skipped and says why (an empty HL-002 gate:
+#: its saturation is unknown, so it is suppressed), and the run's other
+#: entries go on (issue #19). An entry reads its settings only when it
+#: has data to model, so a dark entry stays dark. Nothing here fills one in.
+#: `range`: "fraction" is a number from 0 to 1, "positive" one above 0.
+ENTRY_SETTINGS: dict[str, dict[str, Any]] = {
+    "prefix_placement.filtered_inflation_haircut": {
+        "standard": 0, "entry": "HL-001-prefix-placement", "range": "fraction"},
+    "prefill_kv_imbalance.saturation_gate_max_util": {
+        "standard": 0.80, "entry": "HL-002-prefill-kv-imbalance", "range": "fraction",
+        "gate": True},
+    "prefill_kv_imbalance.pool_saturation_gate_max": {
+        "standard": 0.60, "entry": "HL-002-prefill-kv-imbalance", "range": "fraction",
+        "gate": True},
+    "request_waste.wasted_prefill_fraction": {
+        "standard": 0.50, "entry": "HL-003-request-waste", "range": "fraction"},
+    "nixl_expiry.reprefills_per_expiry": {
+        "standard": 1.0, "entry": "HL-004-nixl-expiry", "range": "positive"},
+}
+
+
+def entry_setting_problem(key: str, value: Any) -> Optional[str]:
+    """What is wrong with `value` as the ENTRY_SETTINGS `key`, or None when
+    the entry can use it: "empty", or why it is not a number in range."""
+    if value is None:
+        return "empty"
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        return f"{value!r}, not a number"
+    if ENTRY_SETTINGS[key]["range"] == "fraction" and not 0 <= value <= 1:
+        return f"{value!r}, not a number from 0 to 1"
+    if ENTRY_SETTINGS[key]["range"] == "positive" and value <= 0:
+        return f"{value!r}, not a number above 0"
+    return None
+
+
+def entry_setting_problems(data: Any) -> dict[str, str]:
+    """{key: why} for each ENTRY_SETTINGS key a cost model gives as
+    something its entry cannot use (left empty is not listed: that is
+    allowed, and empty_value_effect says what it costs)."""
+    out: dict[str, str] = {}
+    for key in ENTRY_SETTINGS:
+        found, value = _lookup(data, key)
+        why = entry_setting_problem(key, value) if found else None
+        if why and why != "empty":
+            out[key] = why
+    return out
+
+
+#: The two run modes. `output.default_mode` in a cost model is one of them.
+MODES = ("tokens_only", "tokens_and_dollars")
+
+
+def price_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as the GPU-hour price, or None when
+    headroom can use it (a number of 0 or more): "empty", or why not."""
+    if value is None:
+        return "empty"
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0):
+        return f"{value!r}, not a number of 0 or more"
+    return None
+
+
+def positive_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as a number headroom divides or multiplies
+    by (the prefill throughput, GPUs per pod), or None when it is usable,
+    a number above 0: "empty", or why not."""
+    if value is None:
+        return "empty"
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+        return f"{value!r}, not a number above 0"
+    return None
+
+
+def mode_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as `output.default_mode`, or None. Left
+    empty is fine: headroom then runs as tokens_only."""
+    if value is None or value in MODES:
+        return None
+    return f"{value!r}, not {' or '.join(MODES)}"
+
+
+#: The values only the owner gives that headroom reads, each with the
+#: check headroom makes when it reads it (mode_for_price, units.prefill_rate,
+#: guards.usable_gpus_per_pod, CostModel.default_mode). `bootstrap cost`
+#: refuses a `--set` these refuse, so a value it writes is one headroom uses.
+OWNER_VALUES: dict[str, Any] = {
+    "cost.usd_per_gpu_hour": price_problem,
+    "throughput.prefill_tokens_per_gpu_second": positive_problem,
+    "fleet.gpus_per_pod": positive_problem,
+    "output.default_mode": mode_problem,
+}
+
+
+def owner_value_problem(key: str, value: Any) -> Optional[str]:
+    """Why headroom cannot use `value` for the OWNER_VALUES `key`, or None
+    (also for a key it does not check). Empty is not a problem here: an
+    owner's value may be left empty (empty_value_effect)."""
+    check = OWNER_VALUES.get(key)
+    why = check(value) if check else None
+    return None if why == "empty" else why
+
+
+def _short(entry_id: str) -> str:
+    return entry_id.split("-", 2)[0] + "-" + entry_id.split("-", 2)[1]
+
+
+#: What a value left empty in a cost model costs, for the values whose
+#: loss is the same in every pool. The rest: empty_value_effect().
+_EMPTY_EFFECTS: dict[str, str] = {
+    PRICE_KEY: ("no dollar figure: headroom shows tokens only (a tokens_and_dollars run "
+                "falls back to tokens_only and says so)"),
+    PREFILL_RATE_KEY: ("no GPU-second or dollar figure: headroom shows tokens only (a "
+                       "tokens_and_dollars run falls back to tokens_only and says so)"),
+    "throughput.decode_tokens_per_gpu_second": "nothing today: no headroom entry reads it",
+    "fleet.gpus_per_pod": ("no GPU-second or dollar figure for HL-002; it stays in "
+                           "effective pods"),
+    "output.default_mode": "headroom runs as tokens_only",
+}
+
+
+def empty_value_effect(key: str) -> str:
+    """What headroom leaves out when a cost model leaves the value at the
+    dotted `key` empty, in a few words, for `bootstrap cost` and status. A
+    `pinned_config.values.<name>` key is that pinned value (its
+    `.verified_on`: its date). A value headroom does not read costs
+    nothing."""
+    if key in TOOL_SETTINGS:
+        return (f"headroom cannot run without it (headroom's standard: "
+                f"{TOOL_SETTINGS[key]})")
+    if key in ENTRY_SETTINGS:
+        spec = ENTRY_SETTINGS[key]
+        if spec.get("gate"):
+            return (f"{_short(spec['entry'])} is suppressed, its saturation unknown "
+                    f"(headroom's standard: {spec['standard']:g})")
+        return (f"{_short(spec['entry'])} is skipped when it has data to model "
+                f"(headroom's standard: {spec['standard']:g})")
+    if key in _EMPTY_EFFECTS:
+        return _EMPTY_EFFECTS[key]
+    parts = key.split(".")
+    if parts[:2] == ["pinned_config", "values"] and len(parts) >= 3:
+        if len(parts) == 4 and parts[3] == "verified_on":
+            return ("its age is not known, so it is never flagged as stale (give "
+                    "the date as YYYY-MM-DD)")
+        if len(parts) == 3:
+            also = ("; HL-004 says the TTL is not known" if parts[2] == "engine_ttl"
+                    else "")
+            return f"it is listed as not given and never checked for staleness{also}"
+    return "nothing: headroom does not read it"
+
+
+def verified_date(value: Any) -> Optional[date]:
+    """A pinned value's `verified_on` as a date, or None when it is empty or
+    not a date (YYYY-MM-DD): then its age is not known."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = "" if value is None or isinstance(value, bool) else str(value).strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 def old_price_leaves(data: Any) -> list[str]:
     """The old-form price keys in a cost model's `cost` section."""
     cost = data.get("cost") if isinstance(data, dict) else None
@@ -121,11 +299,36 @@ def _with_price_key(data: dict, where: str) -> dict:
     return {**data, "cost": {**cost, PRICE_LEAF: cost[old[0]]}}
 
 
+class _DatesAsText(yaml.SafeLoader):
+    """yaml.SafeLoader, but a date that is not a real day (an unquoted
+    `verified_on: 2026-02-30`, typed by hand) stays text instead of
+    stopping the load with a ValueError. verified_date then reads it as
+    no date: the value's age is not known, as for a quoted one."""
+
+
+def _date_or_text(loader: yaml.SafeLoader, node: yaml.Node) -> Any:
+    try:
+        return yaml.SafeLoader.construct_yaml_timestamp(loader, node)
+    except ValueError:
+        return loader.construct_scalar(node)
+
+
+_DatesAsText.add_constructor("tag:yaml.org,2002:timestamp", _date_or_text)
+
+
+def load_yaml_text(text: str) -> Any:
+    """yaml.safe_load for a cost model: the same, except that a date that is
+    not a real day loads as text (_DatesAsText). Every reader of a cost
+    model uses it (headroom, `bootstrap cost`, `bootstrap status`, the
+    recorder), so none stops on a value the others read as undated."""
+    return yaml.load(text, Loader=_DatesAsText)
+
+
 def _load_yaml(path: Path) -> dict:
     if not path.exists():
         raise ConfigError(f"required config file is missing: {path}")
     try:
-        data = yaml.safe_load(path.read_text())
+        data = load_yaml_text(path.read_text())
     except yaml.YAMLError as exc:
         raise ConfigError(f"{path.name} is not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
@@ -223,7 +426,10 @@ class CostModel:
 
     @property
     def default_mode(self) -> str:
-        return str(self.const("output.default_mode"))
+        """`output.default_mode`; tokens_only when the cost model leaves it
+        empty: the mode that builds nothing on the owner's price."""
+        mode = self.const("output.default_mode")
+        return "tokens_only" if mode is None else str(mode)
 
     def pinned_constants(self, as_of: Optional[datetime] = None) -> list[dict]:
         """Every pinned constant with its age in days and a staleness flag.
@@ -232,25 +438,35 @@ class CostModel:
         ago a PERSON last looked at a cluster config this tool is forbidden to
         read. That is staleness of human knowledge, not an observation of the
         cluster, so observation windows are the wrong unit.
+
+        A value the owner has not given yet (`value` empty: the cost draft
+        leaves each one for them) is listed with `given` false, and one
+        with no usable `verified_on` date (YYYY-MM-DD) with `dated` false.
+        Neither has an age,
+        so neither is ever stale, and neither is recorded in the ledger's
+        pinned-constant checks (issue #19).
         """
         now = as_of or core_timing.utc_now()
         stale_after = self.setting("pinned_config.stale_after_days")
         out: list[dict] = []
-        for key, body in self.const("pinned_config.values").items():
+        values = self.const("pinned_config.values")
+        for key, body in (values.items() if isinstance(values, dict) else ()):
+            if not isinstance(body, dict):
+                body = {"value": body}
             verified = body.get("verified_on")
-            age_days = None
-            if verified:
-                try:
-                    vd = date.fromisoformat(str(verified))
-                    age_days = (now.date() - vd).days
-                except ValueError:
-                    age_days = None
+            given = body.get("value") is not None
+            vd = verified_date(verified)
+            dated = vd is not None
+            age_days = (now.date() - vd).days if vd is not None else None
             out.append({
                 "key": key,
                 "value": body.get("value"),
-                "verified_on": verified,
+                "verified_on": str(verified) if dated else None,
+                "given": given,
+                "dated": dated,
                 "age_days": age_days if age_days is not None else -1,
-                "is_stale": bool(age_days is not None and age_days > stale_after),
+                "is_stale": bool(given and age_days is not None
+                                 and age_days > stale_after),
                 "stale_after_days": stale_after,
                 "used_by": body.get("used_by", []),
                 "tier": body.get("tier", "modeled"),
