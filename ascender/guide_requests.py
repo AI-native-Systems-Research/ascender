@@ -415,6 +415,8 @@ def _left_why(entry: Optional[Mapping[str, Any]]) -> str:
     if entry.get("may_go_on") or stop is None:
         label = entry.get("label") or "its next step"
         return f"not done in this run; it goes on next with {label}: {why}".rstrip(": ")
+    if (entry.get("hold") or {}).get("setup"):
+        return why          # "it waits for a setup fix: ..." says it all
     return f"{STOP_TEXT.get(stop, str(stop))}: {why}".rstrip(": ")
 
 

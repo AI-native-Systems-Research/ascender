@@ -70,6 +70,10 @@ a question, a running test, or the end (findings guide design, owner
    again once the finding, `repos.yaml` or the newest snapshot day changes.
    Waiting-data: it waits for a day's snapshot (`ascender case wait-for ID --day YYYY-MM-DD --why W`);
    it goes on by itself once that day is saved. Neither asks the owner.
+   A finding that waits for a setup fix is stuck too, and its `why` says
+   "it waits for a setup fix": it goes on by itself once `ascender
+   preflight` says the ability is ready. Its one setup item is already in
+   the inbox; ask nothing more.
 2. Run `ascender memory facts --case ID`. These are the approved facts for
    this finding: its cluster, its components and its conditions. Read them,
    and use only these: a draft fact, or one not on the list, is not yet
@@ -81,11 +85,38 @@ a question, a running test, or the end (findings guide design, owner
    refused, it says "recorded: ... stuck"; if the refusal was a mistake in
    the command (a missing or wrong option), fix it and run it again, else
    stop and say what it said. If the same step comes back after its
-   command ran without a refusal, nothing moved: stop and say so. When the
+   command ran without a refusal, nothing moved: stop and say so. A
+   `study` step of the cheap loop that comes back with a new "next lead"
+   or a higher step number has moved on: do it. When the
    plan or the owner says to wait for a day's data and that day is not
    saved yet, record it: `ascender case wait-for ID --day YYYY-MM-DD --why
    W` (more `--day` for more days; `--clear --why W` ends it sooner). It
    records a wait, not the owner's choice, so it is fine unattended.
+
+   **Free reads are done, never offered.** Saved snapshot data, the
+   workspace's records and code at any version Ascender can fetch cost
+   nothing and need no go: do them first, and never ask the owner for one
+   or offer one as a choice. For code at another version (say, the router
+   another day ran): `ascender case checkout ID --repo R --commit C`. When
+   you must ask, it is one of three kinds: a **fact** only a person knows
+   (`ascender case ask-value ID --key K --question Q --why W [--lead N]`,
+   or `ask-try-again ... [--lead N]` at the verdict; `--lead N` is needed
+   for `ask-value` when the finding has a leads list), a
+   **go** for a costly step (its go card), or a **setup fix**. A setup fix
+   is a step that can't be done until something on this machine or in its
+   access changes (the metrics key is not in the session, a tool is
+   missing, a login ran out). It is never a question: record it with
+   `ascender case ask-setup ID --need N --why W` (N: `capture`,
+   `log-read` or `code-fetch`; for `capture`, `--token-env VAR` names the
+   env var the study's capture reads the key from). It runs the preflight,
+   writes one setup item for the owner, and the finding waits until the
+   preflight says the ability is ready (`--clear --why W` ends it sooner).
+   A key that ran out or has no access makes the preflight say not ready
+   (its one small read-only test query is refused), so it needs no
+   `--seen`. When the step itself was refused in a way the preflight
+   can't see (a login that ran out, or a permission its test query did
+   not need), add `--seen "<the step's error line>"`, and the wait ends
+   once the owner answers `fixed`. Both may run unattended.
 5. After it stops, write Ascender's notes on what the finding means:
    `ascender move-on notes ID`, with the text on stdin, in plain words as
    the `ascender-tick` skill's `plain-words.md` says. Start with the
@@ -104,11 +135,11 @@ only. The table is the reference for each step.
 | Stage | What to do |
 | --- | --- |
 | open | `ascender case open ID`. It makes a checkout at the commit the pool runs and a study in the finding's folder. If the local clone lacks the commit, Open fetches it from the clone's `origin` itself (objects only; no branch or setting changes). If repos.yaml gives a repo's `url:` and no clone, Open makes its own clone under the workspace's `clones/`. It writes a blind-spot item and waits only when the commit is not known, or the fetch or clone failed: pass that question on. Never guess a commit, and never fetch or clone by hand. |
-| plan | Follow the investigation skill, steps 0 to 2, in the finding's study: read `question.md`, ask `<repo>/.venv/bin/python -m ascender.investigation.sim_check` before rung 2, write `plan.md`. The plan names the finding's ID, and ends with a `## Case ledger` section holding a `yaml` block: `rung`, `rung_why`, `predicted_gain`, `side_effects_to_watch`, `cost_estimate`, and when the plan predicts a change to one goal, `gain_check: {goal: G, change: "-10%"}` (optional `holds_if`; half the change if not given), so the follow-up can check it. At rung 3 (sim2real on a test cluster), the block also holds `rung3_case` (see "Rung 3" below). Then `ascender case plan ID`: it records the ledger fields. With the standing rule on and covering plans, Ascender approves the plan under the rule, with no item; otherwise the plan's go goes to the inbox. Drafting a plan launches nothing. Give a cost estimate: a simulator run with none always asks the owner. |
+| plan | First, when `ascender move-on` names the `floor` step, run `ascender case floor ID`. It reads saved data only, needs no go, and writes `floor.json` in the study: when it started, every server or some, and what changed. Then follow the investigation skill, steps 0 to 2, in the finding's study (start `## What we know` from the floor's facts): read `question.md`, ask `<repo>/.venv/bin/python -m ascender.investigation.sim_check` before rung 2, write `plan.md`. Record its `## Where to look and why` as the finding's leads list too: `ascender case leads ID --file F` (fields: the investigation skill's `references/leads.md`, section 4; the first list covers at least two kinds of cause). The plan names the finding's ID, and ends with a `## Case ledger` section holding a `yaml` block: `rung`, `rung_why`, `predicted_gain`, `side_effects_to_watch`, `cost_estimate`, and when the plan predicts a change to one goal, `gain_check: {goal: G, change: "-10%"}` (optional `holds_if`; half the change if not given), so the follow-up can check it. At rung 3 (sim2real on a test cluster), the block also holds `rung3_case` (see "Rung 3" below). At rung 1 it also holds `methods` (the methods the go covers: the plan template's names, and `saved-data` for reading Ascender's saved days) and `loop_limits: {steps: N, captures: N}`, so the go covers the cheap loop. Without them the study has no loop and is done as before. They are checked when the plan is recorded, and the go fixes them with the rest of the plan. Then `ascender case plan ID`: it records the ledger fields. With the standing rule on and covering plans, Ascender approves the plan under the rule, with no item; otherwise the plan's go goes to the inbox. Drafting a plan launches nothing. Give a cost estimate: a simulator run with none always asks the owner. Once the plan is approved, Ascender keeps a copy in `plan.approved.md`. The part above `## Step log`, and the ledger block, is then fixed: `ascender case draft ID` refuses a plan whose scope changed (a new round needs a new plan and its own go). Add to the step log only: under `## Step log`, or at the end of the file after the ledger block. |
 | plan-review | The owner approves, edits, reworks or denies: in the inbox, or in chat with `ascender case review ID --decision D --who W --quote "<their reply with the code>"`. Approving the plan approves no launch. A plan whose go card was written before the rule was on is recorded again with `ascender case plan ID`, and the rule approves it then, unless the owner already answered its item or sent these same bytes back. |
-| run | At rung 1, the study needs no simulator: do it (code reading, or recorded telemetry; the investigation skill, steps 3 and 6), write `draft/answer.json`, and go on to the draft answer. At rung 2, follow the investigation skill, step 4: write the request, then `<repo>/.venv/bin/python -m ascender.investigation.runtime --study <study> submit`, then the same with `prepare`. Then `ascender case ask-launch ID --prep P`. With the standing rule on and covering launches, and the plan's estimate under the cost limit, Ascender approves the run under the rule and starts it (or leaves it for `ascender approvals --start-approved` while another run goes). Otherwise it puts the go card in the inbox, with what the run costs. Attended, the owner may instead give the go in chat after seeing the card (`ascender case approve-launch ID --prep P --code C --quote Q --who W`), then `ascender case launch ID --prep P`. Then `ascender case sync ID`. Only one simulator run goes at a time, across all findings. When it ended, collect it with the investigation skill, step 5, and write `draft/answer.json`. At rung 3, see "Rung 3" below. |
+| run | At rung 1, the study needs no simulator: do it (code reading, or recorded telemetry; the investigation skill, steps 3 and 6), write `draft/answer.json`, and go on to the draft answer. When the plan names its `methods` and `loop_limits`, the study is the cheap loop (the investigation skill, step 5): work the lead `ascender move-on` names, send the leads list with `"ran": N` (`ascender case leads ID --file F`), and list again, until the loop stops on a lead ruled in, no lead it may run, or a limit (one is a step that cited no new fact and settled no lead). A step that changes nothing on the list is refused and not counted: if it found nothing either way, set its lead aside (or block it) and say why in `after`. Then draft the answer, or leave by one of the study's exits (the investigation skill, step 5, "The exits"). Each exit is checked first, and a refusal names what is missing. A Spotlights search: `ascender case escalate ID --to spotlights --lead N`, once the traffic, hardware, software-settings and measurement leads are ruled out or blocked and each of those four kinds is cleared (a lead of that kind ruled out or blocked, or a `kinds_ruled_out` entry for it with why and a cited file that still holds the value; a kind with no lead is not cleared; an entry whose evidence is a file the leads list already cites needs no `"ran"`, also once the loop has no step left, while one that cites a new file needs a loop step; once the loop has no step left and no cited file shows it, add a lead of that kind marked `blocked: needs-go`, with why; a vetoed lead clears nothing, and the router kind is not one of the four), lead N is a code lead whose `module` is in the checkout and says what to look for (`look_for`), and doctor says Spotlights is there. A simulator run: `--to simulator --lead N --measured F --value V`, once lead N is a software-settings lead that names one `setting`, `sim_check` says yes for it, F shows the problem measured on the cluster, and the finding has a goal. When `sim_check` says no or not established: `--to rung3 --lead N --rung3-case F` if the hand-off check passes, else `ascender case untested ID --lead N`, and the answer names the idea as untested, with the reason (the draft is refused until it does). An escalation sets the round aside and starts a new round at its rung, back at plan, with the same leads. A Spotlights round's plan always asks the owner, also with the standing rule on. After its go, the round's run is the search: write the Spotlights request from the exit's file, submit and prepare it, then `ascender case ask-launch ID --prep P` (its go asks the owner too). The same exit can't start again from the round it started. If the owner sends that round's plan back, the new plan follows the owner's note. A rung 2 round's plan, and its first run under the cost limit, are approved under the rule when it covers them. At rung 2, follow the investigation skill, step 4: write the request, then `<repo>/.venv/bin/python -m ascender.investigation.runtime --study <study> submit`, then the same with `prepare`. Then `ascender case ask-launch ID --prep P`. With the standing rule on and covering launches, and the plan's estimate under the cost limit, Ascender approves the run under the rule and starts it (or leaves it for `ascender approvals --start-approved` while another run goes). Otherwise it puts the go card in the inbox, with what the run costs. Attended, the owner may instead give the go in chat after seeing the card (`ascender case approve-launch ID --prep P --code C --quote Q --who W`), then `ascender case launch ID --prep P`. Then `ascender case sync ID`. Only one simulator run goes at a time, across all findings. When it ended, collect it with the investigation skill, step 5, and write `draft/answer.json`. At rung 3, see "Rung 3" below. |
 | draft-answer | Draft `draft/answer.json` (investigation skill, step 6), then `ascender case draft ID`. With the standing rule on and covering the draft answer, Ascender approves it under the rule and it becomes final now, with no item. Otherwise the draft's go goes to the inbox. The owner answers there, or in chat (`ascender case finalize ID --quote Q --who W`), or sends it back (`ascender case return-draft ID --who W --note N`). |
-| verdict | `ascender case verdict ID --level L --reason R`, with `--condition K=V`, `--evidence F`, `--workaround yes|no`, and `--why FIELD=REASON` for any ledger field left empty. "Nothing to do" and "can't tell" end the finding. A pushback or no-answer study gives a verdict that stands alone, with the study's reason. The verdict also drafts a `decision` fact with the finding's conditions (`knowledge/cluster/decision-ID.md`). With the standing rule on and covering decision facts, Ascender approves it under the rule; otherwise the owner is asked in the inbox. Name every condition the finding holds under, so the fact reaches the right agents later. "Can't tell" is always asked: the owner decides whether to try again. Unattended, `--level cant-tell` is refused: ask the owner instead, with `ascender case ask-try-again ID --key K --question Q --why W` (what is missing, and what trying again would do; its item offers supply, try-again and end; the tick skill's "Can't tell is always asked" says how), write in the notes what would answer it, and say so in the report. |
+| verdict | `ascender case verdict ID --level L --reason R`, with `--condition K=V`, `--evidence F`, `--workaround yes|no`, and `--why FIELD=REASON` for any ledger field left empty. "Nothing to do" and "can't tell" end the finding. A pushback or no-answer study gives a verdict that stands alone, with the study's reason. The verdict also drafts a `decision` fact with the finding's conditions (`knowledge/cluster/decision-ID.md`). With the standing rule on and covering decision facts, Ascender approves it under the rule; otherwise the owner is asked in the inbox. Name every condition the finding holds under, so the fact reaches the right agents later. "Can't tell" is always asked: the owner decides whether to try again. Unattended, `--level cant-tell` is refused. Do every free read first, and bring the leads list up to date (`ascender case leads ID --file F`). The owner is asked only once every lead is ruled in, ruled out, set aside or blocked, no lead you may run is open, and the question is about a lead `blocked: needs-person` (only a person knows it), or, for whether to try again, about a cheap lead only a new round can run (one the loop did not run because of a limit, or can't run in this round at all, marked `blocked: needs-go`). Until then the ask is refused, and so is the code's own question at an unattended `--level cant-tell`; the refusal names what is missing. Then ask the owner, with `ascender case ask-try-again ID --key K --question Q --why W [--lead N]` (what is missing, and what trying again would do; its item offers supply, try-again and end, and shows the leads list and what each step found; the tick skill's "Can't tell is always asked" says how). A fact asked before the verdict is the same: `ascender case ask-value ID --key K --question Q --why W --lead N`. Write in the notes what would answer it, and say so in the report. |
 | action | `ascender case action ID` drafts what the level calls for, in `cases/ID/action/`, and files nothing. A config, infrastructure, workload or docs level gets `handoff.md` for the operators (the change, the evidence, the predicted gain, the side effects); its inbox item asks the owner: shipped (with the day), approved (passed on) or rejected. A project bug gets `issue.md`; a feature, architecture or direction level gets a question with evidence, filed the same way. Its go card goes to the inbox. Show the owner the exact text: `ascender case file ID --dry-run`. You may edit `issue.md` (keep its header and the last line, the hidden marker) and run `ascender case action ID` again: that makes a new card. After the owner's `issue` go, in the inbox (`ascender inbox apply`) or in chat (`ascender case file ID --quote "<their reply with the code>" --who W`), it searches for the marker first and files only if it is not there. Then the finding is done. Chat choices on a hand-off: `ascender case act ID --choice shipped --day YYYY-MM-DD --who W`, or `--choice approved`, or `--choice rejected --note N`. |
 | follow-up | The tick does it, about a week after the day it shipped: it compares the goal's values before and after with the predicted gain, and checks the side effects on the pool and the pools that share its nodes. Held: the finding is done ("shipped"; the reason says the gain held). Not held: a new finding starts, linked to this one, and this one is done ("shipped" too; the reason names the new finding). Can't tell: an inbox item asks the owner, or in chat `ascender case follow-up ID --judge held|not-held|check-again [--day YYYY-MM-DD] --who W`. A finding the tick ended keeps its checkouts: `ascender case tidy ID` removes the ones that are safe to remove. |
 
@@ -243,7 +274,9 @@ something), leave a note:
 It changes nothing else; the sweep reads it.
 
 When a finding needs a value nobody recorded: `ascender case ask-value ID
---key K --question Q --why W`. The owner answers in the inbox, or in chat
+--key K --question Q --why W [--lead N]` (`--lead N` is needed when the
+finding has a leads list: the lead `blocked: needs-person` it is about).
+The owner answers in the inbox, or in chat
 with `ascender case supply ID --key K (--value V | --unknown) --who W`.
 A blind spot asks only for a fact the owner may know (supply or unknown):
 never a yes/no decision or a permission. An "unknown" for a question Open asks
@@ -251,7 +284,27 @@ never a yes/no decision or a permission. An "unknown" for a question Open asks
 for every finding it fits: Open then parks the finding and asks nobody. Whether to try again at the
 verdict is `ask-try-again`; the owner answers in the inbox, or in chat with
 `ascender case try-again ID --key K --choice supply|try-again|end [--value
-V] [--note N] --who W`. Collecting logs or metrics is a capture, through
+V] [--note N] --who W`. Both items show the finding's leads list. On
+`try-again`, the new round's question is the owner's note, or else the top
+open lead, or else the lead the question was about (the one only a person
+knew); the list carries over by itself. With no lead open, the new round's
+first step is to send the leads list again, opening the leads the owner's
+answer bears on.
+
+The leads list (`cases/ID/leads.json`) is where Ascender would look, best
+first. Each update, `ascender case leads ID --file F`, is checked against
+the last: a lead ruled in or out cites a file that holds the value, a
+ruled-out lead comes back only with new evidence, and no lead is dropped.
+Every old lead carries its `"id"`: a lead with no id is a new one, and one
+with an old lead's `look` is refused, naming the id to give it.
+A lead blocked on a day not saved holds the finding as `wait-for` does; one
+blocked on a setup fix writes the setup item as `ask-setup` does. A finding
+waits for one setup fix at a time: once that wait ends, send the list again
+(the same list is fine), and the update asks for the next fix. The
+owner pins a lead to the top or vetoes one, with `pin lead N` or `veto
+lead N` in a note, or in chat: `ascender case leads ID --pin N --who W`
+(or `--veto N`, `--clear N`). Never pin or veto for the owner, and keep
+their marks as they are. Collecting logs or metrics is a capture, through
 the investigation skill's capture step (see "Telemetry capture").
 After the verdict, `ascender case hand-score ID --who W` stores the owner's
 hand-score. With the standing rule off, the verdict asks for it with a

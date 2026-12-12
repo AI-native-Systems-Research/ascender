@@ -23,7 +23,9 @@ Use your own.
   ready to use (a hand-off for your operators, or an issue for llm-d), or
   the answer is "nothing to do".
 - **You show up only when needed:** for something costly, for something
-  only you can answer, or to file an issue.
+  only you can answer, to fix something on your machine that a step needs
+  (a setup fix), or to file an issue. Ascender never asks you for data it
+  has saved or code it can fetch: it reads them itself.
 - **Ascender tells you when something waits on you.** You look at the
   map, in your browser or in chat.
 
@@ -125,6 +127,82 @@ Always use `~/git/ascender/.venv/bin/ascender`, not another copy.
 
   There is no default. With no limit set, every simulator run asks you.
 
+**The cheap loop's limits**, next to the cost limit, are optional. Before
+a study asks you anything, it works its list of leads one cheap step at a
+time (section 5). These limits say how far it may go:
+
+```yaml
+guide:
+  free_run_limit: {hours: 1, dollars: 5}
+  loop_limits: {steps: 8, captures: 3}
+```
+
+- `steps`: the most cheap steps in one study. `captures`: the most
+  read-only captures for one finding.
+- Leave `loop_limits` out and the defaults hold: 8 steps and 3 captures.
+  A part you leave out takes its default.
+- `steps: 0` turns the loop off: each study is done as before.
+  `captures: 0` keeps the loop, with no captures in it.
+- A value Ascender can't read also turns the loop off.
+  `ascender standing-rule show` shows the limits in use, or why there is
+  no loop.
+
+### Check what a study can do: the preflight
+
+Some study steps need something only your machine gives: the metrics key
+in the session, `kubectl`, `git`. When one is missing, that is a **setup
+fix**, not a question. The preflight finds these before a study needs
+them:
+
+```
+~/git/ascender/.venv/bin/ascender preflight --workspace ~/ascender-workspaces/my-cluster
+```
+
+It says for each ability (`capture`, `log-read`, `code-fetch`) whether it
+is ready, why not, and how to fix it. It checks that the key's env var
+is set (`PROM_TOKEN`, or the name you give with `--token-env VAR`). Then
+it sends Prometheus one small read-only query with the key. So a key that
+ran out or has no access shows as not ready now, not when a study needs
+it. The key is never shown or saved. It writes `preflight.json` in the
+workspace. Add `--no-probe` to send nothing: no connect and no query, so
+the key is not tried.
+
+The study's capture reads the key from that env var, not from the
+`token_file` the daily recording uses. So a daily recording that works
+does not make `capture` ready. Set the env var from your token file when
+the session starts, so the key is never copied into a file:
+
+```bash
+export PROM_TOKEN="$(cat ~/.prom_token)"   # use your token_file path
+```
+
+- **By hand:** run that line in your terminal, then start the agent from
+  the same terminal.
+- **The scheduled run:** Option C's `run.sh` (section 3) has that line.
+  Remove its `#`. It reads the file again at each run.
+  Options A and B have no place for this line, so for studies that need
+  a capture, use Option C.
+- **Don't** paste the key into `.claude/settings.json`, `.codex/config.toml`
+  or any other settings file. Those are plain files, and a copied key
+  goes stale when you refresh the token. Never paste the key in chat.
+- A key in the session's env var can be seen by the agent in that
+  session. That is why it must be a read-only key.
+- After you refresh the token file, start a new session. A session that
+  is already open keeps the old key.
+
+It checks the session it runs in. The scheduled run has its own
+settings, so the key and the tools must be where that run sees them too.
+While a finding waits for a setup fix, the scheduled run runs the
+preflight by itself.
+
+When a study is blocked anyway, you get one `setup` item in your inbox:
+what is blocked, how to fix it, and which findings wait. Fix it, then
+answer it `fixed`, or leave it for the next scheduled run to check. The
+findings go on by themselves. If the item says a step saw the problem
+itself (a login that ran out, or a permission the test query did not
+need), answer it `fixed`: the preflight can't check that, so the finding
+waits for your answer.
+
 ### Updates
 
 The skills are links into the clone, so one pull updates the skills and
@@ -156,10 +234,13 @@ Ascender has no clock of its own. Your agent's scheduler starts the run.
 
 1. **A fresh session once a day, on your own machine.** The run needs
    your local files and logins, so a cloud task won't work.
-2. **Two settings in the session's environment:**
+2. **Settings in the session's environment:**
    - `ASCENDER_UNATTENDED=1`. It tells Ascender that nobody is there, so
      it never records a choice that is yours.
    - `ASCENDER_WORKSPACE`, set to your workspace folder.
+   - For a study's capture, also `PROM_TOKEN`, read from your token file
+     at each run (Option C's `run.sh` shows how). Never put the key itself
+     in a settings file.
 3. **The prompt** (below).
 4. **The guards** from setup step 2, in the scheduled runs' own folder
    too (below).
@@ -327,6 +408,9 @@ missed job when the computer wakes up.
 export ASCENDER_UNATTENDED=1
 export ASCENDER_WORKSPACE="$HOME/ascender-workspaces/my-cluster"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+# For a study's capture: the metrics key, read from your token file at
+# each run (see "the preflight" in section 2). Remove the # to use it.
+# export PROM_TOKEN="$(cat ~/.prom_token)"
 cd "$HOME/ascender-workspaces/my-cluster-daily" || exit 1
 
 PROMPT='First run: echo "$ASCENDER_UNATTENDED". If it does not print 1, stop and reply "Not set up as a scheduled run". Otherwise follow ~/git/ascender/skills/ascender-tick/SKILL.md, and report in a few lines.'
@@ -429,8 +513,9 @@ In more detail:
 
 | Stop | What it means | What you do |
 | --- | --- | --- |
-| go | A costly step waits: a simulator run over your cost limit, or a test on your own test cluster (rung 3) | Say yes or no |
-| question | Something only you know, or a choice Ascender can't make from the data | Answer it |
+| go | A costly step waits: a simulator run over your cost limit, a Spotlights search of the code, or a test on your own test cluster (rung 3) | Say yes or no |
+| question | Something only you know, or a choice Ascender can't make from the data. In a study, a question comes only after Ascender checked every lead it could | Answer it |
+| setup fix | A step needs something on your machine or in its access: a key, a tool, a login. It waits as "stuck", with one `setup` item in your inbox | Fix it, then answer `fixed`. The finding goes on by itself |
 | running | A test is running | Nothing. The next run checks on it |
 | busy | Another simulator run is going. Only one runs at a time | Nothing. It goes next |
 | session | The next step needs you there (often because the standing rule is off) | Open the guide in chat, or turn the rule on |
@@ -455,8 +540,8 @@ Every finding follows the same path. The map shows where each one is.
 | Seen | The flag showed up, maybe several days in a row | never |
 | Grouped | Flags about one problem are joined | it's unclear which finding a flag fits |
 | Code checked out | Ascender gets the code your pool runs | it can't find the commit |
-| Test plan | Ascender picks a way to test: read the code, look at the data, or run a simulator | standing rule off: you approve it |
-| Test run | The test runs | a simulator run over your cost limit, or a rung 3 test |
+| Test plan | First, three checks on the saved data (the floor): when it started, which servers, what changed. Then Ascender picks a way to test (read the code, look at the data, or run a simulator) and writes its list of leads: the places to look, best first | standing rule off: you approve it |
+| Test run | The test runs. For a plan with no simulator, that is the cheap loop: one lead at a time, on saved data, code and (if allowed) a read-only capture, until a lead is ruled in or the loop stops | a simulator run over your cost limit, a Spotlights search, a rung 3 test, or a setup fix |
 | Answer | Ascender writes up what the test showed | standing rule off: you approve it. Also when the result is "can't tell" |
 | Verdict | Where the fix belongs: settings, code, or nothing | standing rule off: in a session with you |
 | Work item | A hand-off for operators, or an issue for llm-d, drafted and ready | never. Filing on GitHub comes after, with your go |
@@ -464,6 +549,22 @@ Every finding follows the same path. The map shows where each one is.
 A finding that needs no simulator (just reading code or data) can go from
 plan to work item in one run, with no stop at all, while the standing
 rule is on.
+
+**When the cheap loop stops** with no lead ruled in, the study leaves by
+one exit, and the code checks each one first:
+
+- Ascender asks you a fact, but only once every lead is closed and the
+  question is about a lead only a person can check.
+- A Spotlights search of the code, when the cause looks like it is in the
+  code. It always waits for your go.
+- A simulator run, when one setting is the suspect and the simulator can
+  model it. A new round starts, with the same leads.
+- When the simulator can't model it: a rung 3 test on your own test
+  cluster, or the answer names the idea as untested, for your operators.
+
+You can steer the leads: write `pin lead N` or `veto lead N` in the note
+of an answer, and the finding's page shows the list and why each lead
+moved. `docs/reference.md` ("How a finding is studied") has the details.
 
 You can always step in from the map: say a test is not worth it, change
 the plan, reject a work item, or reopen a finding.
@@ -502,6 +603,8 @@ the plan, reject a work item, or reopen a finding.
 
 - Say yes or no to a costly test.
 - Answer a question only you can.
+- Fix a setup problem a `setup` item names (a key, a tool, a login), then
+  answer it `fixed`.
 - File an issue on GitHub, in a session with you there.
 - Hand a work item to your operators.
 - Turn the standing rule on or off, and set the cost limit and the notify
@@ -587,6 +690,8 @@ waits. The rest is there when you want to do a step yourself.
 | `ascender standing-rule show` | Whether the rule is on, and what it covers |
 | `ascender approvals` | Every go and approval, and who gave it |
 | `ascender move-on` | Each finding's next step, and whether a run may do it |
+| `ascender preflight` | What a study can do on this machine: capture, log read, code fetch. Says what to fix. Tries the key with one small read-only query; never shows or saves it |
+| `ascender case leads ID` | One finding's leads list. Changes nothing |
 | `ascender cluster change list` | Each drafted change to `cluster.yaml`, and where it stands |
 | `ascender pool routers --pool P` | A pool's routers hour by hour on the newest stored day, and whether they serve together. Changes nothing |
 | `ascender bootstrap status` | Each setup step: done, next, waiting on you, ready, or not yet (and what it waits on, until when). Reads local files only |

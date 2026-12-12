@@ -24,11 +24,43 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case verdict ID --level L --reason R [--condition K=V] [--evidence F]
                      [--workaround yes|no] [--missing M] [--why FIELD=REASON]
                      (unattended, `--level cant-tell` is refused: it always asks the owner)
-    ascender case ask-value ID --key K --question Q --why W
+    ascender case floor ID [--metric M]            the floor: when it started, which servers,
+                     what changed, from saved data (cases/ID/floor.json and a copy in
+                     the study); `ascender move-on` names it before the plan; no go
+    ascender case check ID --tool T [options]      one toolbox check (load-and-mix, router,
+                     measurement, compare) on saved data: <study>/checks/<n>-<tool>.json,
+                     a file the study can cite; no go (ascender/survey.py)
+    ascender case leads ID --file F [--study S]     the finding's leads list, a new version
+                     (cases/ID/leads.json and a `leads-updated` event), checked against the
+                     last one: a lead ruled in or out cites a file that holds it, a ruled-out
+                     lead comes back only with new evidence, no lead is dropped, the first
+                     list covers two kinds of cause; blocked on a day holds the finding as
+                     wait-for does, blocked on a setup fix as ask-setup does; safe unattended.
+                     With "ran": N in F, one step of the cheap loop in a rung 1 study
+                     (ascender/cases/loop.py): the plan's scope is checked first, then the
+                     step is counted, added to the plan's step log, and a `loop-step` event
+    ascender case leads ID (--pin N | --veto N | --clear N) --who W [--note N]   the
+                     owner pins a lead to the top, vetoes one, or clears it, in chat
+    ascender case leads ID                         show the list
+    ascender case ask-value ID --key K --question Q --why W [--lead N]   a fact only a
+                     person knows; with a leads list, only once every lead is ruled in, ruled
+                     out, set aside or blocked, none the session may run is open, and N is
+                     a lead blocked needs-person (ascender/cases/exits.py)
     ascender case supply ID --key K (--value V | --unknown) --who W
-    ascender case ask-try-again ID --key K --question Q --why W   at the verdict, when the
-                     answer can't tell: ask whether the owner knows what is missing, whether
-                     to try again, or to end it (a blind spot asks only for a fact)
+    ascender case ask-try-again ID --key K --question Q --why W [--lead N]   at the
+                     verdict, when the answer can't tell: ask whether the owner knows what is
+                     missing, whether to try again, or to end it (a blind spot asks only for
+                     a fact); with a leads list, refused as ask-value is
+    ascender case escalate ID --to spotlights|simulator|rung3 --lead N [--measured F
+                     --value V] [--rung3-case F]   leave a rung 1 study for a costly step as
+                     a new round, each refused until its conditions are met: Spotlights (the
+                     other kinds of cause ruled out or blocked, a code lead's module in the
+                     checkout, doctor says available; its go always asks the owner); the
+                     simulator (one setting sim_check says yes for, the problem measured, a
+                     goal: rung 2); rung 3 (sim_check no, the hand-off check passes)
+    ascender case untested ID --lead N [--rung3-case F]   the simulator can't model the
+                     lead's setting and there is no rung 3 hand-off: the answer names it as
+                     untested, with the reason (the draft is refused until it does)
     ascender case try-again ID --key K --choice supply|try-again|end [--value V] [--note N]
                      --who W     the owner's answer to it, in chat
     ascender case hand-score ID --who W            after the owner filled hand-score.md
@@ -47,6 +79,16 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case wait-for ID --day D [--day D2] --why W   the finding waits until each
                      day's snapshot is saved (`ascender move-on` stops it as waiting-data
                      until then); safe unattended; `--clear --why W` ends it sooner
+    ascender case ask-setup ID --need N --why W [--token-env VAR] [--seen TEXT]   a step
+                     can't be done until something on the host or in its access is fixed
+                     (N: capture, log-read or code-fetch): the preflight runs, one setup item
+                     goes to the owner, and the finding waits, held as stuck, until the
+                     preflight says N is ready (for capture, with env var VAR); `--seen`:
+                     the step's own error, which the preflight can't check, so the wait also
+                     needs the owner's `fixed`; safe unattended; `--clear --why W` ends it
+    ascender case checkout ID --repo R --commit C [--why W]   a second checkout of repo R
+                     at commit C for the same finding (code at another version is a free
+                     read: fetched as Open fetches, never asked); safe unattended
     ascender case rung3 ID [--study S]             a config-only rung 3 case: groundwork's evidence
                      check, then the hand-off and its own rung 3 go card to the inbox (Phase 7)
     ascender case rung3-go ID --quote Q --who W    the owner's rung 3 go, typed in chat
@@ -268,7 +310,8 @@ def _verdict(ws, a):
 def _ask_value(ws, a):
     q = store.LocalWorkQueue(ws)
     case = q.get(a.case_id)
-    path, evs = stages.ask_value(ws, case, key=a.key, question=a.question, why=a.why, by=a.by)
+    path, evs = stages.ask_value(ws, case, key=a.key, question=a.question, why=a.why, by=a.by,
+                                 lead=a.lead)
     q.save(case)
     q.add_events(a.case_id, evs)
     print(f"inbox: {path}")
@@ -278,7 +321,7 @@ def _ask_try_again(ws, a):
     q = store.LocalWorkQueue(ws)
     case = q.get(a.case_id)
     path, evs = stages.ask_try_again(ws, case, key=a.key, question=a.question, why=a.why,
-                                     by=a.by)
+                                     by=a.by, lead=a.lead)
     q.save(case)
     q.add_events(a.case_id, evs)
     print(f"inbox: {path}")
@@ -402,6 +445,37 @@ def _wait_for(ws, a):
         return
     res = holds.wait_for(ws, a.case_id, days=a.day or [], why=a.why, by=a.by)
     print(f"{a.case_id}: waits for data. {res['wait']['clears']}")
+
+
+def _ask_setup(ws, a):
+    if a.clear:
+        if a.need or a.token_env or a.seen:
+            raise stages.StageError("--clear ends the wait: give no --need, --token-env or "
+                                    "--seen with it")
+        res = stages.clear_setup(ws, a.case_id, why=a.why, by=a.by)
+        print(f"{a.case_id}: it waits for no setup fix now; the next run offers its step again")
+        for iid in res["closed"]:
+            print(f"closed: setup item {iid} (no finding waits for it now)")
+        return
+    if not a.need:
+        raise stages.StageError("say which ability the step needs (--need)")
+    res = stages.ask_setup(ws, a.case_id, need=a.need, why=a.why, by=a.by,
+                           token_env=a.token_env, seen=a.seen, probe=not a.no_probe)
+    print(f"{a.case_id}: waits for a setup fix: {res['found']['why']}.")
+    print(f"inbox: {res['item_id']} (setup: not a question; its one choice is `fixed`)")
+    if res["hold"]:
+        print(f"Goes on: {res['hold']['clears']}")
+
+
+def _checkout(ws, a):
+    res = stages.checkout_version(ws, a.case_id, repo=a.repo, commit=a.commit, by=a.by,
+                                  why=a.why)
+    if res["state"] == "same":
+        print(f"{a.case_id}: its own checkout is already at {res['commit'][:12]}: "
+              f"{res['path']}")
+        return
+    print(f"{a.case_id}: checkout {res['path']} at {res['commit'][:12]}"
+          + (" (already there)" if res["state"] == "already" else ""))
 
 
 def _rung3(ws, a):
@@ -617,10 +691,14 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     p.add_argument("--missing", action="append")
     p.add_argument("--why", action="append", metavar="FIELD=REASON",
                    help="why a ledger field is empty")
-    p = cmd("ask-value", _ask_value, "ask the owner for a value the finding needs")
+    p = cmd("ask-value", _ask_value, "ask the owner for a value the finding needs (with a "
+            "leads list: only once every lead is closed, about a lead only a person knows)")
     p.add_argument("--key", required=True)
     p.add_argument("--question", required=True)
     p.add_argument("--why", required=True)
+    p.add_argument("--lead", default=None, metavar="N",
+                   help="the lead blocked needs-person the question is about (needed when "
+                        "the finding has a leads list)")
     p = cmd("supply", _supply, "the owner supplies a value, in chat", by=False)
     p.add_argument("--key", required=True)
     p.add_argument("--value", default=None)
@@ -628,10 +706,14 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
     p.add_argument("--who", required=True)
     p.add_argument("--note", default=None)
     p = cmd("ask-try-again", _ask_try_again, "at the verdict, when the answer can't tell: "
-            "ask the owner whether to try again")
+            "ask the owner whether to try again (with a leads list: only once every lead is "
+            "closed)")
     p.add_argument("--key", required=True)
     p.add_argument("--question", required=True)
     p.add_argument("--why", required=True)
+    p.add_argument("--lead", default=None, metavar="N",
+                   help="the lead blocked needs-person it is about (default: every lead "
+                        "blocked so)")
     p = cmd("try-again", _try_again, "the owner's answer to a try-again question, in chat",
             by=False)
     p.add_argument("--key", required=True)
@@ -679,6 +761,32 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
                    help="the day whose snapshot it waits for (again for more days)")
     p.add_argument("--why", required=True, help="why it waits (the plan's or the owner's words)")
     p.add_argument("--clear", action="store_true", help="end the wait before the day is saved")
+    p = cmd("ask-setup", _ask_setup, "a step can't be done until something on this machine "
+            "or in its access is fixed: one setup item for the owner, and the finding waits "
+            "until the preflight says it is ready (safe unattended); --clear ends it")
+    from ascender import preflight
+    p.add_argument("--need", choices=preflight.ABILITIES, default=None,
+                   help="the ability the step needs")
+    p.add_argument("--why", required=True, help="what the step needed it for")
+    p.add_argument("--token-env", default=None, metavar="VAR",
+                   help="for capture: the NAME of the env var the study's capture reads the "
+                        f"key from (default {preflight.DEFAULT_TOKEN_ENV}); never its value")
+    p.add_argument("--seen", default=None, metavar="TEXT",
+                   help="the step's own error, when it was refused in a way the preflight "
+                        "can't check (a log-read login that was refused, a permission the "
+                        "preflight does not test), or with --no-probe (the key is not "
+                        "tried); the wait then ends on the owner's `fixed`. A metrics key "
+                        "that ran out or has no access shows in the preflight as not "
+                        "ready, so it needs no --seen. Never put a key in it")
+    p.add_argument("--clear", action="store_true", help="end the wait before it is fixed")
+    p.add_argument("--no-probe", action="store_true",
+                   help="send nothing: don't check that Prometheus answers on its port, "
+                        "and don't try the metrics key with a small read-only query")
+    p = cmd("checkout", _checkout, "a second checkout of one repo at another commit, for "
+            "the same finding (fetched as Open fetches; safe unattended)")
+    p.add_argument("--repo", required=True, help="the repo, as repos.yaml names it")
+    p.add_argument("--commit", required=True, help="the commit (7 to 40 hex digits)")
+    p.add_argument("--why", default=None, help="what the study reads it for")
     # Phase 7: the rung 3 hand-off.
     cmd("rung3", _rung3, "check the evidence, write the rung 3 hand-off, put its go in the "
         "inbox", study=True)
@@ -695,6 +803,15 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
             "will come", by=False)
     p.add_argument("--who", required=True)
     p.add_argument("--note", default=None)
+    # The cheap-loop plan, phase 2: the floor and the toolbox (ascender/survey.py).
+    from ascender import survey
+    survey.add_case_commands(cmd)
+    # The cheap-loop plan, phase 3: the leads list (ascender/cases/leads.py).
+    from ascender.cases import leads
+    leads.add_case_commands(cmd)
+    # The cheap-loop plan, phase 5: the study's exits (ascender/cases/exits.py).
+    from ascender.cases import exits
+    exits.add_case_commands(cmd)
 
 
 def add_top(top: "argparse._SubParsersAction") -> None:

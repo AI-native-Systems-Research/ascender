@@ -64,6 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
     busy_cli.add_parser(sub)
     tick.add_parser(sub)
     cases_cli.add_parser(sub)
+    # What this machine and session can do for a study, found before a
+    # study needs it (cheap-step rules, phase 1).
+    from ascender import preflight
+    preflight.add_parser(sub)
     # Phase 5: change signals, and the owner's EPP rollout command.
     from ascender.changes import cli as changes_cli
     changes_cli.add_parser(sub)

@@ -223,6 +223,7 @@ ul.key li { margin: 4px 0; }
 .need-approve { background: var(--safe-bg); color: var(--safe); }
 .need-tell { background: var(--warn-bg); color: var(--warn); }
 .need-pass-on { background: var(--agent-bg); color: var(--agent); }
+.need-fix { background: var(--warn-bg); color: var(--warn); }
 @media (max-width: 900px) {
   .ibx { grid-template-columns: 1fr; }
   .ibx-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 45vh; }

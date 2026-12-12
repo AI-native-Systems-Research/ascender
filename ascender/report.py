@@ -98,6 +98,10 @@ OTHER_EVENTS = (
     ("cloned", "Ascender's own bare clone of a repo made, from the url repos.yaml gives, in "
      "its clones folder", "Phase 4 (Open) and Phase 5 (`ascender changes code-review`)"),
     ("study", "the finding's study made in its folder", "Phase 4 (Open)"),
+    ("floor-run", "the floor's checks ran on saved data before the plan: when it started, "
+     "which servers, what changed (cases/<id>/floor.json)", "`ascender case floor`"),
+    ("check-run", "a toolbox check ran on saved data for a study, as a file it can cite "
+     "(<study>/checks/)", "`ascender case check`"),
     ("blind-spot", "the owner asked for a value the finding needs (not collected, or inferred)",
      "Phase 4 (Open, or any step)"),
     ("try-again-choice", "the owner's answer at a \"can't tell\" verdict: try again (the "
@@ -231,6 +235,35 @@ OTHER_EVENTS = (
      "`ascender case wait-for`"),
     ("wait-for-data-ended", "a finding's wait for data ended by hand, before its days were "
      "saved", "`ascender case wait-for --clear`"),
+    # Setup fixes and free reads (cheap-step rules, phase 1).
+    ("waits-for-setup", "a finding held until a setup fix is made (a metrics key, a tool or "
+     "a login this machine lacks); one setup item tells the owner", "`ascender case ask-setup`"),
+    ("setup-fixed", "the preflight says the ability a finding waited for is ready, so its "
+     "wait ended and it goes on", "`ascender preflight`, or the owner's `fixed` answer"),
+    ("setup-wait-ended", "a finding's wait for a setup fix ended without the fix: ended by "
+     "hand, or the finding moved to another stage", "`ascender case ask-setup --clear`, or "
+     "`ascender preflight`"),
+    ("setup-said-fixed", "the owner said a setup fix is made while the preflight still "
+     "said not ready; their `fixed` is kept, so the finding goes on once a later preflight "
+     "says ready", "the owner's `fixed` answer"),
+    # The leads list (the cheap-loop plan, phase 3).
+    ("leads-updated", "a new version of the finding's leads list (where to look, and how "
+     "each lead stands), checked against the last one (cases/<id>/leads.json)",
+     "`ascender case leads --file`"),
+    ("loop-step", "one step of the cheap loop in a rung 1 study: the lead it ran, how many "
+     "new facts it cited, and the plan's step log entry it added (case.json `loop`)",
+     "`ascender case leads --file` with \"ran\""),
+    ("leads-owner", "the owner pinned a lead to the top, vetoed one, or cleared it",
+     "`ascender case leads --pin/--veto/--clear`, or the owner's note"),
+    # The study's exits (the cheap-loop plan, phase 5).
+    ("escalated", "a rung 1 study left for a costly step as a new round: a Spotlights "
+     "search, a simulator run or a rung 3 hand-off; the round was set aside and the "
+     "finding went back to plan, carrying its leads", "`ascender case escalate`"),
+    ("idea-untested", "the simulator can't model a lead's setting and there is no rung 3 "
+     "hand-off, so the answer names the idea as untested, with the reason",
+     "`ascender case untested`"),
+    ("extra-checkout", "a second checkout of a repo at another commit, for the same finding "
+     "(a free read, never asked)", "`ascender case checkout`"),
     ("rung3-imported", "results from the owner's test cluster imported as a linked study, "
      "and the sim2real gain measured", "Phase 7 (`ascender case rung3-import`)"),
     ("rung3-abandoned", "the owner said no results will come; the finding moves on without "
@@ -241,6 +274,13 @@ OTHER_EVENTS = (
      "the owner (`ascender standing-rule on`, attended only)"),
     ("standing-rule-off", "the owner turned the standing rule off: every step asks again, "
      "as before the rule", "the owner (`ascender standing-rule off`, attended only)"),
+    # Early baselines and the traffic check.
+    ("baselines-adopted", "a pool's new baselines put in use: what changed, what was kept, "
+     "and the backup of the old file", "`ascender rules baselines-refresh` or the owner's yes"),
+    ("so-far-captured", "a capture of the day so far saved, after the owner's yes: who, "
+     "their words, the hours read", "`ascender record so-far` (chat)"),
+    ("epps-measured-widened", "the first day the traffic check measured every EPP of a pool "
+     "that had traffic", "the change check (ascender.changes.run)"),
 )
 #: Every official event kind.
 EVENT_KINDS = tuple(sorted({k for _m, _q, kinds, _w in METRICS for k in kinds}

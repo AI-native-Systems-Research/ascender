@@ -113,13 +113,25 @@ Show it to the owner and wait. Approval of the plan is not a go for any launch.
 
 ### Step log (after every result)
 
-The plan ends with a `## Step log`. After each method's result, add an entry:
+The plan ends with a `## Step log`. Everything above it is the plan's scope:
+what its go covers. Once the plan is approved, the scope is fixed (for an
+Ascender finding, a copy is kept in `plan.approved.md`, and the case ledger
+block is fixed too). A step that needs a method the plan did not name is a
+new round, with a new plan and its own go. Only the step log grows. After
+each method's result, add an entry:
 
 - **Interpretation** of the result, and its outcome classification.
 - **Remaining uncertainty.**
 - **Next step or stopping reason.** Stop when the answer is good enough or
   nothing affordable would change it; stopping needs no launch. Ask the owner
   when the question itself is unclear. Otherwise propose **one** next step.
+- **Leads**, when what is still open is the cause (the study saw what
+  happened, not why). Not having a cheap next step is not "nothing
+  affordable would change it": first do every free read that bears on it
+  (saved data, the code checked out) and log each one. For an Ascender
+  finding, the places to look are the finding's leads list
+  (`ascender case leads ID --file F`; `leads.md`, section 4): say here how
+  it changed.
 - **Expected information gain** of that step: what it could change in the
   answer.
 - **Limits** that apply (iterations, advisory cost and time).

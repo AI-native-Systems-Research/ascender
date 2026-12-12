@@ -42,6 +42,16 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+#: A module name a Spotlights request takes (semantics.include): parts of
+#: lower-case letters, digits and _, joined by /. Here, not in the adapter, so
+#: code outside the runtime can check a name without importing the adapters.
+QN_RE = re.compile(r"^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$")
+
+
+def is_module_name(name: Any) -> bool:
+    """Whether `name` is a module name a Spotlights request takes (QN_RE)."""
+    return isinstance(name, str) and bool(QN_RE.match(name))
+
 
 ENVELOPE_REQUIRED = ("schema", "message_id", "work_id", "revision", "target",
                      "artifacts", "body")

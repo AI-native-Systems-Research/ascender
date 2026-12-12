@@ -15,9 +15,12 @@ New here? Read [getting-started.md](getting-started.md) first, and see
    and **moves each finding on by itself**. The scheduled run
    (`ascender move-on`) checks out the code, plans a test, runs it, writes
    the answer, gives the verdict and drafts the work item.
-3. **You show up only for a go or a question.** A go is your yes to
-   something costly, such as a long simulator run. A question is one only
-   you can answer, such as a fact Ascender can't find.
+3. **You show up only for a go, a question or a setup fix.** A go is your
+   yes to something costly, such as a long simulator run. A question is
+   one only you can answer, such as a fact Ascender can't find. A setup
+   fix is something to fix on your machine, such as a missing key. Ascender
+   does every free read itself first: it never asks you for data it has
+   saved or code it can fetch (see "How a finding is studied").
 4. **Each finding ends** as a drafted work item (a hand-off for operators,
    or an issue for llm-d) or as "nothing to do".
 
@@ -275,6 +278,32 @@ ascender map --costs --limit-hours H --limit-dollars D
 It never sets a limit. Only you do, in `cluster.yaml`: by hand, or with your
 go through `ascender cluster change`.
 
+## The cheap loop's limits
+
+Next to the cost limit, `cluster.yaml` holds the limits of the cheap loop
+(see "The cheap loop", below):
+
+```yaml
+guide:
+  loop_limits: {steps: 8, captures: 3}
+```
+
+- `steps` is the most cheap steps in one study. `captures` is the most
+  read-only captures for one finding, over all its studies.
+- Leave `loop_limits` out and the defaults hold: 8 steps and 3 captures.
+  Leave one part out and that part takes its default.
+- `steps: 0` means no loop: each study is done as before the loop was
+  built. `captures: 0` means the loop makes no capture.
+- A value that is not a whole number of 0 or more, or a key other than
+  `steps` and `captures`, means no loop. `ascender standing-rule show`
+  says why, on its "Cheap loop limits" line.
+- A plan may set lower limits for its own round. The loop uses the
+  smaller of the two.
+
+The loop approves nothing new, so it has no step of its own on the
+standing rule. A free read needs no go, and a capture still needs
+`capture` on the rule.
+
 ## What still needs you
 
 Whatever the standing rule says, these still wait for you:
@@ -321,9 +350,16 @@ Whatever the standing rule says, these still wait for you:
   one with no traffic 3 stored days in a row is retired. On a split day,
   pick-up changes nothing: it watches;
 - a result that says "can't tell": Ascender asks you what would answer it,
-  and whether to try again;
+  and whether to try again, once every lead it could check is closed (see
+  "The exits");
 - a fact only you know, such as the commit a pool runs when Ascender
   can't find it;
+- a setup fix: a step Ascender can't do until something on your machine
+  or in its access changes, such as the metrics key missing from the
+  session (see "Three kinds of ask"). There is nothing to decide: you fix
+  it, and the finding goes on by itself;
+- a Spotlights search of the code: its plan and its run always wait for
+  your go (the standing rule never covers it);
 - a grouping Ascender can't decide;
 - a finding paused by a change: you choose whether to close it, start
   again from the newest data, or go on. Ascender re-checks it on the newest
@@ -728,7 +764,9 @@ moving-on step (step 4 of `skills/ascender-tick/SKILL.md`):
 
 1. `ascender inbox apply` acts on the answers you wrote, and
    `ascender approvals --start-approved` starts a run you already
-   approved.
+   approved. While a finding waits for a setup fix (or a setup item
+   waits on you), `ascender preflight` runs before them, so a fix you made
+   since the last run is picked up.
 2. `ascender move-on` lists each finding in progress, with its next step
    and whether this session may do it. The session does it, lists again,
    and goes on until the finding reaches a go, a question, a running test
@@ -744,6 +782,352 @@ time, files nothing on GitHub, and changes nothing in the cluster. With
 the standing rule off, a scheduled session still drafts plans, hand-offs
 and work items and acts on your answers; the study, a simulator run, the
 answer and the verdict then wait for a session with you there.
+
+## How a finding is studied
+
+A finding's test is a study: a folder with its question, its plan, what
+it found and its answer. Ascender does every cheap step it may before it
+takes a costly step or asks you. In order:
+
+1. **The floor**: three checks that always run before the plan.
+2. **The leads list**: the places to look, best first, written with the
+   plan.
+3. **The cheap loop**: one lead at a time, on saved data, code and (if
+   allowed) a capture, until a lead is ruled in or the loop stops.
+4. **An exit**: draft the answer, ask you a fact, or start a new round
+   with a costlier method (Spotlights, a simulator run, a rung 3
+   hand-off).
+
+### Free reads
+
+A free read costs nothing and needs no go:
+
+- the saved snapshot data (`snapshots/<day>/`);
+- the workspace's own records (the findings, their events, the inbox);
+- code at any version Ascender can fetch. `ascender case checkout ID
+  --repo R --commit C` adds a second checkout at another commit (say, the
+  router's version on another day), by the same rules as the first one.
+
+Ascender does every free read itself. It never asks you for one, and it
+never offers one as a choice.
+
+### Three kinds of ask
+
+When Ascender must ask you, the ask is one of three kinds, and the code
+knows which:
+
+| Kind | What it is | The inbox item |
+| --- | --- | --- |
+| a fact | something only a person knows: a deploy that was not recorded, what a sender's team changed, a target | `blind-spot` or `try-again` |
+| a go | your yes to a costly step | a go card, with its short code |
+| a setup fix | a step can't be done until something on this machine or in its access changes: the metrics key is not in the session, a tool is missing, a login ran out | `setup` |
+
+**A setup fix is not a question.** There is nothing to decide. Its item
+says what is blocked, how to fix it, and which findings wait for it. Its
+one choice is `fixed`. There is one item per ability, and it lists every
+finding that waits. Each of those findings stops as stuck ("it waits for
+a setup fix"), and goes on by itself once the fix is made.
+
+The agent records the wait with `ascender case ask-setup ID --need
+capture|log-read|code-fetch --why W`. For `capture`, `--token-env VAR`
+names the env var the study's capture reads the key from (default
+`PROM_TOKEN`). Only the name is kept, never the key. The command runs the
+preflight first. When it says the ability is ready, the command refuses
+and records nothing: the step just goes on. A key that ran out or has no
+access makes the preflight say not ready (its test query is refused), so
+that needs no `--seen`. But the step itself may have been refused in a
+way the preflight can't see (a login that ran out, a permission the test
+query did not need). Then `--seen TEXT` records the step's own
+error, and the wait ends only on your `fixed`. `--clear` ends a wait
+sooner (say, the study found another way).
+
+To answer a setup item in chat or from a terminal, once you fixed it:
+
+```
+ascender inbox answer ITEM --choice fixed --who NAME
+```
+
+`fixed` runs the preflight again at once. If it still says the ability
+is not ready, the item stays and the finding waits on. Your `fixed` is
+kept, though: if the fix is only in the scheduled run's session, that run
+checks again, and the finding goes on once its check says ready.
+
+**A fact is asked last.** Ascender asks you a fact only once the leads
+it could check are closed (see "The exits").
+
+### The preflight (`ascender preflight`)
+
+The preflight finds setup problems before a study needs them. It checks
+three abilities, and says for each one whether it is ready, and why:
+
+| Ability | Ready when |
+| --- | --- |
+| `capture` | the capture tool is there; `cluster.yaml` names a Prometheus URL the tool takes; the session holds no setting the tool refuses (a write-capable credential, say); the metrics key's env var is set (not needed for a Prometheus on this machine); the host answers on its port; and Prometheus answers one small read-only query sent with the key (a refused key, an HTTP error and a timeout each say so) |
+| `log-read` | the cluster tool (`kubectl`) is on PATH, `cluster.yaml` has a `kubernetes: {context, server}` block, and your kubeconfig's context points at that server |
+| `code-fetch` | `git` is on PATH, and `repos.yaml` names at least one repo |
+
+It also lists the kinds of data no Ascender tool collects, such as
+request traces. Those are never a setup fix: the answer says they were
+not collected.
+
+- `--token-env VAR` names the metrics key's env var (default
+  `PROM_TOKEN`). Each env var a waiting finding names is checked too.
+- `--no-probe` sends nothing: no connect to Prometheus and no query.
+  Whether it answers, and whether it takes the key, is then not checked,
+  so this run ends no finding's wait for capture. `--json` gives the
+  same as data.
+- **No secret is shown or saved.** The key is sent only in the one test
+  query, by the capture tool's own client, which reads it from the env
+  var when it sends the request. It is never printed, written, or kept
+  in an error. The kubeconfig's logins are never read.
+- It writes `preflight.json` in the workspace, with the env var's name
+  only. Then each finding that waited for an ability that is ready now
+  goes on (a `setup-fixed` event), and a setup item no finding waits for
+  any more is marked handled.
+
+It checks the session it runs in, so a key set only in your own shell
+does not help the scheduled run. Run it yourself after you fix something,
+or leave it to the next scheduled run. If the item says a step saw the
+problem itself (a login that ran out, or a permission the test query did
+not need), answer it `fixed`: the preflight can't check that, so the
+finding waits for your answer.
+
+### The floor (`ascender case floor ID`)
+
+Before the plan is written, three checks run on the saved data for the
+finding's pool and days:
+
+| Check | What it answers |
+| --- | --- |
+| onset | When did it start? Which hours? (the flags and their days, the goal's missed hours, and the measure hour by hour against the same hour on up to 3 saved days before) |
+| spread | Every server, or some? Which nodes? (each server against the servers of its role before, and the nodes from `pods.json`) |
+| change | Restarts, pod starts, node moves, warning events, image and setting changes near the start, and what the change record could not see |
+
+They are facts, not guesses: they name no cause. `ascender move-on` names
+this step `floor`, between Open and the plan. It needs no approval and may
+run unattended. It writes `cases/<id>/floor.json`, and a copy as
+`floor.json` in each study. `--metric M` picks the saved series to read
+(by default: the goal's, a flag's, or a per-server latency). The plan's
+`## What we know` part starts from these facts.
+
+### The toolbox (`ascender case check ID --tool load-and-mix|router|measurement|compare`)
+
+More checks, which the agent calls when its own judgment says they help.
+Each does the math on saved data and writes a file the study can cite,
+`<study>/checks/<n>-<tool>.json`:
+
+| Tool | What it answers |
+| --- | --- |
+| `load-and-mix` | Did load, prompt length, reply length, new (uncached) prompt text, or one sender's or tier's share change? |
+| `router` | Did work spread less evenly over the servers? |
+| `measurement` | Did what is counted change: the routers in use, the saved metric names, what was not saved, the goal's windows, gaps? |
+| `compare` | Any saved series: these servers against those, or these hours or days against those |
+
+In `load-and-mix`, requests whose router series have no value for the
+label are not a sender or tier. They stay in the total as one group,
+`no label`, and facts say how many there were. That group is never "the
+value whose share changed most". If a real value is spelled `no label`,
+the group gets brackets, like `(no label)`, and a fact names it.
+
+For example, `ascender case check ID --tool compare --metric M --servers
+POD,POD --hours 7-12`. The other options are `--label`, `--against`,
+`--against-hours`, `--day`, `--against-day`, `--q` and `--study` (its
+`--help` says what each does).
+
+Each fact in a floor or check file has `what`, `value`, `file` and
+`field`. It is checked against its file before it is kept (a snapshot
+file against its `snapshot.json` too), so an answer can cite it as it is.
+A fact that fails the check moves to `not_cited`, with why. The toolbox is
+a help, not a fence: the agent may also read any saved data or code
+itself. No check names a pool, sender or cluster.
+
+### The leads list (`cases/<id>/leads.json`)
+
+Each finding keeps one list of possible causes, best first. The agent
+writes it with the first plan, from the floor's facts and its own reading.
+It changes as the evidence comes in, and it carries over from round to
+round.
+
+Each lead says where to look (`look`), what it would show either way
+(`shows`), what it reads (`uses`), what it costs (`cost`), how likely it
+seems (`likely`: `high`, `medium` or `low`), what points there (`saw`),
+its kind of cause (`kind`), and its state:
+
+- `cost`: `saved-data` or `code` (both free reads), `capture`,
+  `simulator`, `spotlights` or `person`;
+- `kind`: `traffic`, `hardware`, `router`, `software-settings` or
+  `measurement`;
+- `state`: `open`; `ruled-in` or `ruled-out` (each cites the file that
+  shows it); `set-aside` (less likely now, but not ruled out); or
+  `blocked`, with one reason: `day-not-saved`,
+  `not-collected-and-not-capturable`, `needs-person`, `needs-go` or
+  `needs-setup`.
+
+The agent sends each new version with `ascender case leads ID --file F`.
+It needs no go and may run unattended. The command checks the new version
+against the last one, and refuses with every problem at once:
+
+- a lead moved to ruled in or ruled out cites a file that holds the
+  value, by the same check as an answer's claims;
+- a ruled-out lead comes back only with evidence it has not cited before;
+- no lead is dropped: it changes state instead;
+- once a list exists, every old lead carries its `id`: a lead with no id
+  is a new lead, and one whose `look` is an old lead's is refused, naming
+  the id to give it (the first list needs no ids; an old row with no id,
+  from a hand-edited file, is still matched by its look);
+- the first list covers at least two kinds of cause, unless a fact already
+  rules the others out (`kinds_ruled_out` says which, why, and the file);
+- every state but `open` says why, and each later version says which step
+  it follows (`after`);
+- a lead `blocked: day-not-saved` makes the finding wait for that day (as
+  `case wait-for` does), and one `blocked: needs-setup` writes the setup
+  item (as `case ask-setup` does).
+
+Each version is one `leads-updated` event in the finding's
+`events.jsonl`, so the list keeps its history. The map names how many
+leads there are and the one Ascender would do next. The finding's page
+shows the whole list and how it changed, update by update ("Lead 3 (...)
+moved up from 4 to 1, because ...").
+
+**You can steer it.** Pin a lead to the top, or veto one so Ascender does
+not run it. Write `pin lead N` or `veto lead N` in the note of an answer
+(a try-again, a plan sent back), or, in a session with you there:
+
+```
+ascender case leads ID --pin N --who NAME
+ascender case leads ID --veto N --who NAME
+ascender case leads ID --clear N --who NAME
+```
+
+`unpin lead N` and `unveto lead N` in a note clear a mark too. The agent
+keeps your marks as they are: a pinned lead stays on top, and a vetoed one
+stays last, with its state unchanged until you clear it. `ascender case
+leads ID` with no option shows the list.
+
+### The cheap loop
+
+Inside one rung 1 study (no simulator), the study is a loop of cheap
+steps:
+
+1. Take the top open lead this session may run: a `saved-data` or `code`
+   lead always; a `capture` lead only when the standing rule covers
+   capture, the preflight says capture is ready, and the finding is under
+   its capture limit. A lead the plan's go does not cover is not run.
+2. Run it: read the saved data or the code, run a toolbox check, or
+   capture.
+3. Send the leads list with what the step found, naming the lead it ran
+   (`"ran": N` in the file). The update is checked as every update is. A
+   step that changes nothing on the list (no lead's state, no new fact,
+   no new lead, no new `kinds_ruled_out` entry; rewording an old entry,
+   or spelling its file another way, is no change) is refused, and no step
+   is counted: a step that found nothing either way sets its lead aside
+   (or blocks it) and says why in `after`.
+4. Stop when:
+   - a lead is ruled in: draft the answer from it;
+   - no lead it may run is left: go to the exits (a capture lead that
+     waits for a setup fix is first marked `blocked: needs-setup`, which
+     writes the setup item);
+   - a limit is reached: the most steps in the study, the most captures
+     for the finding (see "The cheap loop's limits"), or a step that cited
+     no new fact and settled no lead. A step settles a lead when it moves
+     it to ruled in, ruled out, set aside or blocked; ruling out a kind of
+     cause counts too. The step's record and its step log entry ("Leads
+     settled: ...") say what it settled.
+
+`ascender move-on` shows where the loop stands: while it runs, the step is
+`study`, with "next lead: lead N, ..." and the step number. Each step adds
+one entry to the plan's `## Step log`, and one `loop-step` event. The loop
+makes no new round and sends no notice while it runs: only its end is
+reported, and the page shows its history.
+
+**One round is one plan and one go.** The loop runs only when the approved
+plan names, in its `## Case ledger` block, the methods it may use
+(`methods`: `saved-data`, `code-reading`, `telemetry-snapshot`) and its
+`loop_limits`. Without them, a rung 1 study is done as before. At each
+approval (yours, or the standing rule's), the plan is copied to
+`plan.approved.md` beside `plan.md`. Everything above `## Step log`, and
+the `## Case ledger` block, is the plan's scope: the question, the
+methods, the rung, the loop limits, the predicted gain and the side
+effects. Before each loop step and before the draft answer, Ascender checks
+that the scope still matches the approved copy. A change is refused: a
+new method, a new rung or more steps need a new round, with a new plan and
+its own go. Only the step log may grow. When a study folder is used again
+for a new round, the old copy is kept (as `plan.approved-round-N.md`, say),
+never written over.
+
+### The exits
+
+When the loop stops with no lead ruled in, the study leaves by one of
+these exits. Each is checked by code first, and a refusal names every
+condition that is missing. Each escalation (Spotlights, a simulator run,
+rung 3) also checks that the plan's scope is as approved, and so does the
+draft answer.
+
+**Ask you a fact** (`ascender case ask-value ID --key K --question Q --why
+W --lead N`, or `ascender case ask-try-again ID --key K --question Q --why
+W` when the answer can't tell). Only once:
+
+- every lead is ruled in, ruled out, set aside or blocked (a lead you
+  vetoed does not count);
+- no lead the session may run is open (a lead whose setup fix is ready
+  now runs first);
+- the question is about a lead `blocked: needs-person`.
+
+When the loop stopped at a limit, the cheap leads it did not run are
+marked `blocked: needs-go` first: only a new round can run them, and
+trying again is how one starts. So are the cheap leads this round can't
+run at all: one that needs a method the plan did not name, a capture when
+the finding had all its captures, or a capture when the standing rule
+does not cover capture. Then whether to try again may be asked about
+those leads, even when no lead is `blocked: needs-person`. The item shows
+the leads list, what each step found, and each lead not run in this
+round, with what lets a new round run it. When you answer "try again", the new round's question
+stays short (your note, or the top lead), and the list carries over.
+
+**Spotlights** (`ascender case escalate ID --to spotlights --lead N`).
+Allowed when the `traffic`, `hardware`, `software-settings` and
+`measurement` leads are ruled out or blocked, and each of those four kinds
+of cause is cleared: a lead of that kind is ruled out or blocked, or the
+leads list has a `kinds_ruled_out` entry for it, with why and a cited file
+that still holds the value. A kind with no lead at all is not cleared, and
+the refusal names each kind that is not. While the cheap loop runs, an
+entry that cites a new file comes with a loop step (`"ran": N`); one whose
+evidence is a file the leads list already cites is no new fact, so an
+update without `"ran"` may add it, also once the loop has no step left.
+When no cited file shows it and the loop has no step left, such a kind is
+cleared by a new lead of that kind marked `blocked: needs-go`, with why,
+so a new round can run it. A lead you vetoed does not
+stop the exit, but it does not clear its kind either. (The `router` kind is not
+one of the four.) Also, the lead is a code lead that
+names a `module` in the checkout and what to look for (`look_for`); and
+doctor says Spotlights is ready. Then the round is set aside, the request
+is written in the study (`exits/round-N-spotlights.json`), and the
+finding goes back to the plan. The new plan, and its run, always wait for
+your go.
+
+**A simulator run (BLIS)** (`ascender case escalate ID --to simulator
+--lead N --measured F --value V`). Allowed when a `software-settings`
+lead names the one `setting` to change, the simulator can model that
+setting (`sim_check` says yes), the problem was measured on the real
+cluster (`--measured` names the file that holds the value: a saved
+snapshot file, the floor's file, a check's file or a capture), and the
+finding names a goal. Then a new round at rung 2 starts, with the leads
+list. Its plan is approved under the standing rule's `plan` step if that
+is on, and its run under `launch` if it fits the cost limit and is the
+finding's first run.
+
+**Can't model it.** When the simulator can't model the setting (`sim_check`
+says no, or not established):
+
+- a rung 3 hand-off (`ascender case escalate ID --to rung3 --lead N
+  --rung3-case F`), if the sim2real hand-off check passes on the reasons
+  in F. It needs your own go, with you there;
+- otherwise the answer names the idea as untested, with the reason, for
+  your operators (`ascender case untested ID --lead N`). The draft answer
+  is refused until it names that setting.
+
+Each escalation is one `escalated` event, and each untested idea one
+`idea-untested` event.
 
 ## Tests
 

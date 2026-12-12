@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from ascender import inbox, ledger, plain
-from ascender.cases import store
+from ascender.cases import leads as leads_mod, store
 from detectors.core import files, timing
 
 NOT_KNOWN = "not known"
@@ -377,6 +377,7 @@ INPUT_WHAT = {
     "goal-not-known": "say how to check a goal", "objective-change": "check a goal change",
     "baselines-update": "approve better early baselines",
     "early-refit": "re-tune checks set up from little data",
+    "setup": "fix something on this machine or in its access",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -399,6 +400,7 @@ AFFECTS = {
     "objective-change": "goals and the order may change",
     "baselines-update": "how far from typical a day must be before Ascender warns",
     "early-refit": "what the pool's daily checks warn about",
+    "setup": "the findings it lists wait until it is fixed",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.
@@ -502,6 +504,27 @@ def _item_title(it: Mapping[str, Any], words: Optional[str] = None) -> str:
                 str(it["item_id"]))
 
 
+#: The items that show the finding's leads list: a question for a fact.
+LEADS_KINDS = ("try-again", "blind-spot")
+
+
+def item_leads(ws: Path, it: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The finding's leads list (ascender.cases.leads), as plain lines for a
+    question's page: {"checked": [line], "leads": [line], "summary"}, or
+    None when the item is not a question of a finding, or the finding has
+    no list."""
+    cid = it.get("case_id")
+    if it.get("kind") not in LEADS_KINDS or not cid or not _SAFE_NAME.match(str(cid)) \
+            or cid in (".", ".."):
+        return None
+    doc = leads_mod.read(ws, str(cid))
+    if not doc or not doc.get("leads"):
+        return None
+    return {"checked": [f"{c['look']}: {c['found']}" for c in doc.get("checked") or []],
+            "leads": [leads_mod.lead_line(n, x) for n, x in enumerate(doc["leads"], 1)],
+            "summary": leads_mod.summary_words(leads_mod.summary(ws, str(cid)))}
+
+
 def item_plain_for(ws: Path, it: Mapping[str, Any], words: Optional[str] = None
                    ) -> dict[str, Any]:
     """One item in plain words (ascender.plain.item_plain), with the notes'
@@ -530,6 +553,7 @@ def item_plain_for(ws: Path, it: Mapping[str, Any], words: Optional[str] = None
     said = plain.item_note(notes, iid)
     if said:
         out["ask"] = said
+    out["leads"] = item_leads(ws, it)
     kind = str(it.get("kind") or "")
     what = GO_WHAT.get(kind, "give your go") if kind in GO_KINDS \
         else INPUT_WHAT.get(kind, "answer a question")
@@ -1174,7 +1198,7 @@ def _finding(ws: Path, case: Mapping[str, Any], events: Sequence[Mapping[str, An
                                  if isinstance(r, Mapping)]),
             "steps": steps, "answered": [], "ended": _ended(case) if done else None,
             "next": None, "running_since": None, "requested": [], "buttons": [],
-            "hold": None}
+            "hold": None, "leads": leads_mod.summary(ws, case["case_id"])}
 
 
 def _place(f: dict[str, Any], case: Mapping[str, Any], ref: dict[str, Any]) -> None:
@@ -1189,6 +1213,10 @@ def _place(f: dict[str, Any], case: Mapping[str, Any], ref: dict[str, Any]) -> N
     if step is None:
         step = _now_step(f["steps"])
     ref["step"] = step
+    # A question shows the finding's leads list: the map names how many, and
+    # the one Ascender would do next; the page shows them all.
+    if kind in LEADS_KINDS:
+        ref["leads"] = f.get("leads") or ({"count": 0} if kind == "try-again" else None)
     next(s for s in f["steps"] if s["step"] == step)["waits"].append(ref)
 
 
@@ -1250,7 +1278,12 @@ def _needs_session(ws: Path, findings: Mapping[str, dict[str, Any]],
         if e.get("stop") in ("stuck", "waiting-data") and hold:
             f["state"] = e["stop"]
             f["hold"] = dict(hold)
-            if e["stop"] == "stuck":
+            if hold.get("setup"):
+                # A wait for a setup fix (`ascender case ask-setup`) is held
+                # as stuck, but says what it waits for.
+                why = str(hold.get("why")).rstrip(".")
+                f["state_text"] = why[:1].upper() + why[1:] + "."
+            elif e["stop"] == "stuck":
                 f["state_text"] = "Stuck: " + str(hold.get("why")).rstrip(".") + "."
             else:
                 f["state_text"] = (f"Waits for data {hold.get('short')}: "
@@ -1929,7 +1962,21 @@ def _wait_line(w: Mapping[str, Any], where: str = "", affects: str = "") -> str:
         ask = GO_ASK.get(w["kind"], "give your go?")
         code = f", code {w['short_code']}" if w.get("short_code") else ""
         return f"YOUR GO: {ask}{where}{affects} Item {w['item_id']}{code}: {how}"
-    return f"YOUR INPUT: {w['what']}{where}.{affects} Item {w['item_id']}: {how}"
+    return f"YOUR INPUT: {w['what']}{where}.{affects}{leads_words(w.get('leads'))} " \
+           f"Item {w['item_id']}: {how}"
+
+
+def leads_words(s: Optional[Mapping[str, Any]]) -> str:
+    """A question's leads in a few words, for the map: how many, and the one
+    Ascender would do next. Empty when the question shows none."""
+    if not s:
+        return ""
+    if not s.get("count"):
+        return " Ascender has no leads list for it yet."
+    n = s["count"]
+    t = s.get("top")
+    return (f" Ascender has {n} lead{'s' if n != 1 else ''} ({s.get('open', 0)} open)"
+            + (f"; it would start with: {t['look']}." if t else "; none is open."))
 
 
 def _cost_number(v: Any) -> bool:
@@ -2002,6 +2049,8 @@ def _finding_lines(f: Mapping[str, Any], *, cards: bool = False) -> list[str]:
     else:
         out.append(f"  What it means: {NO_NOTES}")
     out.append(f"  Worth: {f.get('worth') or 'not known yet'}")
+    if f.get("leads"):
+        out.append(f"  Leads: {leads_mod.summary_words(f['leads'])}")
     out.append(f"  Now: {f['state_text']}")
     out.append("  Path to an answer:")
     if rounds_line(f):

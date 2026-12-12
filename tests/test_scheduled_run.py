@@ -93,7 +93,7 @@ def test_from_a_flag_to_a_work_item_with_no_go_and_no_simulator(world, monkeypat
     _unattended(monkeypatch)
     s = Session(w)
     doc = s.run()
-    assert [st for c, st in s.done if c == cid] == ["open", "plan", "study", "verdict",
+    assert [st for c, st in s.done if c == cid] == ["open", "floor", "plan", "study", "verdict",
                                                     "action"], s.done
     assert doc["findings"] == [] and doc["done"] == 1
     assert set(s.facts_read) == {cid}                 # the facts were read before each step
@@ -138,7 +138,7 @@ def test_with_the_rule_off_it_stops_at_the_plans_go_then_at_the_study(world, mon
     _unattended(monkeypatch)
     s = Session(w)
     s.run()
-    assert s.done == [(w.case_id, "open"), (w.case_id, "plan")]
+    assert s.done == [(w.case_id, "open"), (w.case_id, "floor"), (w.case_id, "plan")]
     (iid,) = [it["item_id"] for it in _items(w, "plan-approval")]
     assert s.stops()[w.case_id] == ("go", None)
     assert s.last["findings"][0]["items"] == [iid]
@@ -147,7 +147,10 @@ def test_with_the_rule_off_it_stops_at_the_plans_go_then_at_the_study(world, mon
     w.answer(iid, item=iid, choice="go", code=w.item(iid)["short_code"], who="Avery")
     s2 = Session(w)
     s2.run()
-    assert s2.firsts[:2] == ["ascender cluster pick-up", "ascender inbox apply"]
+    # The early-baselines steps, and a preflight, may come between these two.
+    firsts = [f for f in s2.firsts
+              if not f.startswith("ascender rules ") and f != "ascender preflight"]
+    assert firsts[:2] == ["ascender cluster pick-up", "ascender inbox apply"], s2.firsts
     assert s2.done == []
     assert s2.stops()[w.case_id] == ("session", "study")
     c = _case(w, w.case_id)
@@ -173,7 +176,8 @@ def test_a_run_that_needs_a_go_stops_there_and_never_launches(world, monkeypatch
     _unattended(monkeypatch)
     s = Session(w, default={"rung": 2, "estimate": estimate})
     s.run()
-    assert s.done == [(w.case_id, "open"), (w.case_id, "plan"), (w.case_id, "launch")]
+    assert s.done == [(w.case_id, "open"), (w.case_id, "floor"), (w.case_id, "plan"),
+                      (w.case_id, "launch")]
     (it,) = _items(w, "launch-approval")
     assert s.stops()[w.case_id] == ("go", None)
     assert s.last["findings"][0]["items"] == [it["item_id"]]
@@ -201,7 +205,8 @@ def test_a_run_under_the_limit_starts_then_the_finding_goes_on(world, monkeypatc
     cfg = {"rung": 2, "estimate": UNDER, "experiment": "sleep_until_signalled"}
     s = Session(w, default=cfg)
     doc = s.run()
-    assert s.done == [(w.case_id, "open"), (w.case_id, "plan"), (w.case_id, "launch")]
+    assert s.done == [(w.case_id, "open"), (w.case_id, "floor"), (w.case_id, "plan"),
+                      (w.case_id, "launch")]
     res = s.results[(w.case_id, "launch")]
     assert res["state"] == "approved-under-rule" and res["launched"]["inv_id"], res
     inv = res["launched"]["inv_id"]
@@ -279,7 +284,7 @@ def test_it_never_files_an_issue(world, monkeypatch):
     _unattended(monkeypatch)
     s = Session(w, default={"level": "project-bug"})
     doc = s.run()
-    assert [st for _, st in s.done] == ["open", "plan", "study", "verdict", "action"]
+    assert [st for _, st in s.done] == ["open", "floor", "plan", "study", "verdict", "action"]
     assert doc["findings"] == [] and doc["done"] == 1
     c = _case(w, w.case_id)
     assert c["stage"] == "action" and c["action"]["route"] == "issue"
@@ -457,7 +462,7 @@ def _asked_cant_tell(w, monkeypatch):
     _unattended(monkeypatch)
     s = Session(w, default={"level": "cant-tell"})
     s.run()
-    assert [st for c, st in s.done if c == w.case_id] == ["open", "plan", "study",
+    assert [st for c, st in s.done if c == w.case_id] == ["open", "floor", "plan", "study",
                                                           "verdict"], s.done
     (iid,) = s.asked
     return s, iid

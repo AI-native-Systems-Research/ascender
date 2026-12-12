@@ -66,6 +66,17 @@ be read (not a number, below zero, an unknown key such as `hour`) is no
 limit: every run asks, and `show` says why. The rule of one simulator run
 at a time is the launch step's (ascender.cases.stages), and still holds.
 
+**The loop's limits** sit next to it (the cheap loop: ascender.cases.loop):
+
+    guide:
+      loop_limits: {steps: 8, captures: 3}
+
+`steps` is the most cheap steps in one study, `captures` the most
+read-only captures for one finding. Left out, each is its default (8 and
+3). 0 steps is no loop: the study is done as before. Limits that can't be
+read are no loop, and `show` says why. The loop approves nothing new: a
+free read needs no go, and a capture still needs `capture` on the list.
+
 **One run per finding.** The limit is checked against the plan's own
 estimate, which is for the plan's test, not for each of many runs. So the
 rule starts at most one simulator run for a finding: the caller says how
@@ -170,6 +181,13 @@ SIM_CAPABILITIES = ("nous",)
 LIMIT_SECTION = "guide"
 LIMIT_KEY = "free_run_limit"
 LIMIT_PARTS = ("hours", "dollars")
+#: The cheap loop's limits, next to the cost limit (guide.loop_limits; the
+#: cheap-loop plan, phase 4, owner's D2): the steps in one study, and the
+#: captures for one finding. A part left out takes its default; 0 is no
+#: loop (steps) or no capture in it (captures).
+LOOP_KEY = "loop_limits"
+LOOP_PARTS = ("steps", "captures")
+LOOP_DEFAULTS = {"steps": 8, "captures": 3}
 NOT_KNOWN = "not known"
 _SLUG = re.compile(r"[^a-z0-9._-]+")
 
@@ -500,6 +518,54 @@ def cost_limit(ws: Path) -> dict[str, Any]:
     return out
 
 
+def loop_limits(ws: Path) -> dict[str, Any]:
+    """The cheap loop's limits from cluster.yaml (guide.loop_limits):
+    {"steps": n, "captures": n, "set": bool, "problem": text | None}. A part
+    left out takes LOOP_DEFAULTS. Limits that can't be read are 0 (no loop),
+    with the problem: a loop no one can bound does not run."""
+    out: dict[str, Any] = dict(LOOP_DEFAULTS, set=False, problem=None)
+    try:
+        doc = _cluster_doc(ws)
+    except RuleError as exc:
+        return dict(out, steps=0, captures=0, problem=str(exc))
+    sec = doc.get(LIMIT_SECTION) if isinstance(doc, Mapping) else None
+    lim = sec.get(LOOP_KEY) if isinstance(sec, Mapping) else None
+    if sec is not None and not isinstance(sec, Mapping):
+        return dict(out, steps=0, captures=0,
+                    problem=f"cluster.yaml `{LIMIT_SECTION}:` is not a mapping")
+    if lim is None:
+        return out
+    where = f"cluster.yaml `{LIMIT_SECTION}.{LOOP_KEY}`"
+    if not isinstance(lim, Mapping):
+        return dict(out, steps=0, captures=0,
+                    problem=f"{where} must be a mapping such as {{steps: 8, captures: 3}}")
+    extra = sorted(str(k) for k in lim if k not in LOOP_PARTS)
+    if extra:
+        return dict(out, steps=0, captures=0,
+                    problem=f"{where} has {', '.join(extra)}: only steps and captures are "
+                            "read")
+    for part in LOOP_PARTS:
+        if part not in lim or lim[part] is None:
+            continue
+        v = lim[part]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return dict(out, steps=0, captures=0,
+                        problem=f"{where}.{part} is {v!r}: give a whole number of 0 or more")
+        out[part] = v
+    out["set"] = True
+    return out
+
+
+def loop_text(lim: Mapping[str, Any]) -> str:
+    """The loop's limits in plain words."""
+    if lim.get("problem"):
+        return f"no loop ({lim['problem']})"
+    if not lim.get("steps"):
+        return "no loop (steps is 0): each study is done as before"
+    return (f"{lim['steps']} steps in a study, {lim['captures']} captures for a finding"
+            + ("" if lim.get("set") else " (the defaults)"))
+
+
 def limit_text(lim: Mapping[str, Any]) -> str:
     """The limit in plain words: "1 h / $5", or why there is none."""
     if not lim.get("set"):
@@ -711,6 +777,7 @@ SESSION_STEPS: dict[str, Optional[str]] = {
     "start": None,       # `ascender approvals --start-approved`: a go already given
     "sync": None,        # `ascender case sync`: copy the runtime's records (approves nothing)
     "open": None,        # check out the code, make the study
+    "floor": None,       # the floor's checks on saved data (approves nothing)
     "plan": None,        # draft the plan (the rule, when on, approves it in record_plan)
     "rung3": None,       # write a rung 3 hand-off (files only; its go stays the owner's)
     "action": None,      # draft the work item (files nothing)
@@ -737,6 +804,7 @@ SESSION_STEPS: dict[str, Optional[str]] = {
 SESSION_TEXT = {
     "apply": "acting on the answers you wrote", "start": "starting a run you already approved",
     "sync": "copying a run's records into the finding", "open": "checking out the code",
+    "floor": "checking when it started, which servers, and what changed, from saved data",
     "plan": "drafting the test plan", "rung3": "writing a hand-off for your test cluster",
     "action": "drafting the work item", "notes": "writing Ascender's notes",
     "stale": "looking at the change that paused it, and recommending what to do",
@@ -780,12 +848,14 @@ def show(ws: Path) -> dict[str, Any]:
     """What `ascender standing-rule show` prints. Reads only."""
     s = state(ws)
     lim = cost_limit(ws)
+    loop = loop_limits(ws)
     ev = s["event"] or {}
     return {"on": s["on"], "why": s["why"], "event": ev.get("event_id"),
             "turned_on_by": ev.get("who"), "turned_on_at": ev.get("at"),
             "steps": {k: LIST[k] for k in (s["steps"] if s["on"] else STEPS)},
             "still_asks": list(STILL_ASKS), "cost_limit": lim,
-            "cost_limit_text": limit_text(lim)}
+            "cost_limit_text": limit_text(lim), "loop_limits": loop,
+            "loop_limits_text": loop_text(loop)}
 
 
 def _lines(doc: Mapping[str, Any]) -> list[str]:
@@ -794,6 +864,8 @@ def _lines(doc: Mapping[str, Any]) -> list[str]:
                "When it is on, Ascender approves by itself:")
     out += [f"  - {t}" for t in doc["steps"].values()]
     out.append(f"Cost limit for a simulator run: {doc['cost_limit_text']}.")
+    if doc.get("loop_limits_text"):
+        out.append(f"Cheap loop limits: {doc['loop_limits_text']}.")
     out.append("Always asks you:")
     out += [f"  - {t}" for t in doc["still_asks"]]
     return out
@@ -853,7 +925,8 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                            help="cover only this step of the list (again for more): "
                                 + ", ".join(STEPS))
         s.set_defaults(func=_cmd)
-    s = sub.add_parser("show", help="is it on, the list, the cost limit (reads only)")
+    s = sub.add_parser("show", help="is it on, the list, the cost limit, the loop limits "
+                                    "(reads only)")
     s.add_argument("--workspace", default=None)
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=_cmd)

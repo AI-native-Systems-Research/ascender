@@ -115,6 +115,12 @@ def err(msg: str) -> None:
     print(redact(f"capture_prom: {msg}"), file=sys.stderr)
 
 
+#: Why the token env var can't be used, or None (the recorder's client
+#: module holds it, so Ascender's preflight asks the same check without
+#: reaching the capture tool).
+token_env_problem = recorder_prom.token_env_problem
+
+
 # --- parsing ----------------------------------------------------------------
 
 def parse_time(s: str, flag: str) -> dt.datetime:
@@ -550,9 +556,10 @@ def run(args) -> int:
 
     token = None
     if args.token_env:
-        token = os.environ.get(args.token_env)
-        if not token:
-            raise CaptureError(f"--token-env: env var {args.token_env} is unset or empty", 2)
+        problem = token_env_problem(args.token_env)
+        if problem:
+            raise CaptureError(f"--token-env: {problem}", 2)
+        token = os.environ[args.token_env]
         _SECRETS.append(token)
 
     if args.url:

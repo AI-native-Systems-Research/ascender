@@ -723,7 +723,8 @@ def tidy(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.StudyTool
     if case["status"] != "closed":
         raise ActionError(f"{case_id} is still in progress; its checkouts are removed when "
                           "it is done")
-    if not [c for c in case.get("checkouts") or [] if not c.get("removed")]:
+    if not [c for c in list(case.get("checkouts") or []) + list(case.get("extra_checkouts")
+                                                             or []) if not c.get("removed")]:
         return []
     tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
     try:

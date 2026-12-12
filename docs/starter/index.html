@@ -30,7 +30,7 @@
   </svg>
   <span class="eyebrow">▲ Start here</span>
   <h1>Ascender finds the speed and money<br>your <span class="glow">llm-d pools</span> leave on the table.</h1>
-  <p class="lead">It watches each inference pool every day, only reads, never changes the cluster, and backs every finding with evidence you can check. It moves each finding on by itself. You show up only for something costly, or something only you can answer.</p>
+  <p class="lead">It watches each inference pool every day, only reads, never changes the cluster, and backs every finding with evidence you can check. It moves each finding on by itself. You show up only for something costly, something only you can answer, or a setup fix on your machine.</p>
   <div class="hero-cta">
     <a class="btn primary" href="setup.html">Set it up →</a>
     <a class="btn ghost" href="architecture.html">See how it works</a>
@@ -119,9 +119,9 @@
         <tr><td>📸 Snapshot</td><td>Save the day's metrics, config, image versions and a few log tails. Record what could not be collected, and why.</td><td><span class="tag auto">never</span></td></tr>
         <tr><td>🚩 Flags</td><td>The three detectors run on the saved data. Each pool's goals are checked: met, missed, or not known. Each thing worth a look is a flag.</td><td><span class="tag auto">never</span></td></tr>
         <tr><td>🧩 Group</td><td>Flags that share one cause go into one finding. The agent writes down why, so a wrong grouping is easy to spot.</td><td><span class="tag agent">the grouping is unclear</span></td></tr>
-        <tr><td>📝 Test plan</td><td>Ascender checks out the code at the commit the pool runs, then picks how to test the finding (code reading, telemetry, Spotlights, or a Nous run in the BLIS simulator) and estimates the cost. See <a href="architecture.html#tools">where these tools fit</a>.</td><td><span class="tag agent">the commit can't be found</span></td></tr>
-        <tr><td>🚀 Test run</td><td>A simulator run under your cost limit starts by itself, under the standing rule. A plan that needs no simulator goes straight on to the answer.</td><td><span class="tag you">a costly run, or rung 3</span></td></tr>
-        <tr><td>✍️ Answer</td><td>Ascender writes up what the test showed. Every claim points at a file.</td><td><span class="tag agent">the result says "can't tell"</span></td></tr>
+        <tr><td>📝 Test plan</td><td>Ascender checks out the code at the commit the pool runs. Three checks on the saved data (the floor) say when it started, which servers, and what changed. Then it writes its list of leads (the places to look, best first), picks how to test the finding (code reading, telemetry, Spotlights, or a Nous run in the BLIS simulator) and estimates the cost. See <a href="architecture.html#tools">where these tools fit</a>.</td><td><span class="tag agent">the commit can't be found</span></td></tr>
+        <tr><td>🚀 Test run</td><td>A plan that needs no simulator works the leads one cheap step at a time: saved data, code, and (under the standing rule) a read-only capture, until a lead is ruled in or the loop stops. A simulator run under your cost limit starts by itself, under the standing rule.</td><td><span class="tag you">a costly run, Spotlights, or rung 3</span> <span class="tag agent">a setup fix</span></td></tr>
+        <tr><td>✍️ Answer</td><td>Ascender writes up what the test showed. Every claim points at a file.</td><td><span class="tag agent">the result says "can't tell"</span> (asked only once every lead it could check is closed)</td></tr>
         <tr><td>⚖️ Verdict</td><td>Where does the fix belong? A setting, a bug, a feature, or nothing at all.</td><td><span class="tag auto">never</span></td></tr>
         <tr><td>📤 Work item</td><td>Draft a hand-off for operators, or an issue for llm-d developers. Nothing is filed until you say "File it".</td><td><span class="tag auto">never</span> (filing comes after, with your go)</td></tr>
       </table>
@@ -175,7 +175,11 @@
         <div><dt>Finding</dt><dd>One suspected cause, built from one or more flags. Ascender moves it on by itself, step by step, to a work item or "nothing to do". The files keep the old name: <code>cases/&lt;id&gt;/</code>, <code>case_id</code>.</dd></div>
         <div><dt>In progress</dt><dd>A finding Ascender is still working on. It may need nothing from you right now.</dd></div>
         <div><dt>Done</dt><dd>A finding that ended, and how: a work item, "nothing to do", or "can't tell".</dd></div>
-        <div><dt>Waiting on you</dt><dd>An inbox item that needs your answer: a go, or a question only you can answer. The map shows each one once.</dd></div>
+        <div><dt>Waiting on you</dt><dd>An inbox item that needs your answer: a go, a question only you can answer, or a setup fix. The map shows each one once.</dd></div>
+        <div><dt>Free read</dt><dd>Data Ascender has saved, its own records, or code it can fetch. Free reads cost nothing: Ascender does them itself and never asks you for one.</dd></div>
+        <div><dt>Setup fix</dt><dd>Something on your machine or in its access a step needs, such as the metrics key in the session. It is not a question: you fix it, answer <code>fixed</code>, and the finding goes on. <code>ascender preflight</code> finds these early.</dd></div>
+        <div><dt>Lead</dt><dd>One place to look for a finding's cause, with what it would show either way. Each finding keeps one list of leads, best first. A lead is open, ruled in, ruled out, set aside, or blocked.</dd></div>
+        <div><dt>Cheap loop</dt><dd>How a study with no simulator works: one lead at a time, on saved data, code and maybe a read-only capture, up to the loop limits in <code>cluster.yaml</code> (8 steps and 3 captures, unless you set others).</dd></div>
         <div><dt>Go</dt><dd>Your yes to one exact costly thing, such as a simulator run. It is recorded, and used once.</dd></div>
         <div><dt>Standing rule</dt><dd>Your one-time yes that lets Ascender approve its own plan, answer and small runs, so a finding does not stop for you at each step. Off until you turn it on.</dd></div>
         <div><dt>Cost limit</dt><dd>The most a simulator run may cost to start with no go: hours and dollars, in <code>cluster.yaml</code>. No limit set means every run asks you.</dd></div>
@@ -183,7 +187,7 @@
         <div><dt>Tick</dt><dd>One turn of the loop: <code>ascender tick</code>. Ascender has no clock of its own; your agent host schedules it.</dd></div>
         <div><dt>Inbox</dt><dd>Questions and go cards for you, as files in <code>inbox/</code>. You answer on the page, in chat, or in <code>inbox/answers/</code> from your own editor.</dd></div>
         <div><dt>Objective</dt><dd>Each pool's goals, in <code>objective.yaml</code>: what matters most, the latency and error targets, and what may change.</dd></div>
-        <div><dt>Spotlights</dt><dd>An outside tool that reads code and lists ideas to improve it, each with a file and line. Ideas are leads, not proof. Each run needs your go.</dd></div>
+        <div><dt>Spotlights</dt><dd>An outside tool that reads code and lists ideas to improve it, each with a file and line. Ideas are hints to check, not proof. Each run needs your go.</dd></div>
         <div><dt>BLIS</dt><dd>An outside simulator of llm-d serving. It measures what a setting would do, with no real GPUs. It only models some settings; the rest are never faked.</dd></div>
         <div><dt>Nous</dt><dd>An outside experiment runner. It tests hypotheses as BLIS runs and keeps what it learned. A Nous campaign is what Ascender calls "a simulator run".</dd></div>
         <div><dt>Fact</dt><dd>A lesson in plain words, like a metric that lies. Agents only see approved facts.</dd></div>

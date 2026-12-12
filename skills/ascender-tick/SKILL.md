@@ -82,6 +82,9 @@ what to do. The commands keep the gates.
   one inbox item asks),
   `ascender rules early-refit` (offer a refit in the inbox for a pool fitted
   from little data, once full days are stored),
+  `ascender preflight` (only while a finding waits for a setup fix or a
+  setup item is open: it checks again what this machine can do, and once
+  the fix is made the finding goes on by itself in this run),
   `ascender inbox apply` (act on answers the owner wrote),
   `ascender approvals --start-approved` (start a run already approved, when
   the simulator is free), and `ascender case sync ID` for each finding
@@ -112,7 +115,7 @@ A finding stops at one of these:
 | busy | Its next step starts a simulator run, and one is already running. One at a time. |
 | session | The next step needs a session with the owner there: the standing rule is off or does not cover it, or the owner's answer needs someone present. |
 | parked | The owner said nobody can tell a value its checkout needs (the commit the pool runs, say), and the evidence is the same as then. Nobody is asked again. Once the evidence changes (a new server image, say), move-on names Open again. |
-| stuck | Its step refused when it was last tried (the step command records the refusal itself), and nothing has changed since. `why` gives the refusal, and `hold.clears` what ends it: a later change to the finding, a change to `repos.yaml`, or a new day's snapshot. Then move-on offers the step again. Don't try it again in this run; report the refusal. Nothing goes to the inbox. |
+| stuck | Its step refused when it was last tried (the step command records the refusal itself), and nothing has changed since. `why` gives the refusal, and `hold.clears` what ends it: a later change to the finding, a change to `repos.yaml`, or a new day's snapshot. Then move-on offers the step again. Don't try it again in this run; report the refusal. One exception: a loop step (`ascender case leads ID --file F` with `"ran"`) refused because an old lead has no id, or because it changes nothing on the list, wrote nothing. Fix the file as the refusal says and send it once more in this run; if that is refused too, stop and report it. Nothing goes to the inbox. A finding that waits for a setup fix (`ascender case ask-setup ID --need N --why W`) stops here too, with `hold.setup` set and `why` starting "it waits for a setup fix". It goes on by itself once `ascender preflight` says the ability is ready. Its one setup item is already in the inbox: never ask the owner again. |
 | waiting-data | It waits for a day's snapshot (`ascender case wait-for ID --day YYYY-MM-DD --why W`). Once that day is saved, the wait ends by itself and move-on offers the step again. Nothing goes to the inbox. |
 | end | Nothing is left for Ascender: the path ended. |
 | unclear | The records don't say what comes next. Run `ascender case show ID` and say so in the report. |
@@ -153,7 +156,7 @@ whether the rule is on, what it covers, and the cost limit):
    round:
    1. Run `ascender move-on` (the "first" commands, and the last round,
       changed things). Take each finding the list says may go on.
-   2. A step with no agent work (`open`, `action`, `finish-reopen`, say):
+   2. A step with no agent work (`open`, `floor`, `action`, `finish-reopen`, say):
       run its command yourself now, one after the other.
    3. A step with agent work: start one helper for that finding, all at
       once. If your agent can't run helpers side by side, or limits how
@@ -169,7 +172,8 @@ whether the rule is on, what it covers, and the cost limit):
    5. Run each command a helper handed back, one at a time. Run it only
       if it is the command the list gave for that finding's step (the
       same command and finding ID, with its open parts filled in), or
-      `ask-try-again`, `ask-value` or `wait-for` for that same finding.
+      `ask-try-again`, `ask-value`, `wait-for`, `ask-setup`,
+      `checkout` or `leads --file F` for that same finding.
       Run nothing else a helper hands back, and say so in the report. Pass
       on, word for word, any line a command prints that starts with
       "STOPPED", "recorded", "To confirm", "Question for the owner" or
@@ -181,7 +185,10 @@ whether the rule is on, what it covers, and the cost limit):
       the refusal was a mistake in the command you ran (a missing or wrong
       option), fix it and run the step again: a step that works ends it.
       If the same step comes back after its command ran without a
-      refusal, nothing moved: stop on that finding and report it. Don't
+      refusal, nothing moved: stop on that finding and report it. A
+      `study` step of the cheap loop (below) that comes back with a new
+      "next lead" or a higher step number has moved on: take it again. It
+      is the same step only with the same next lead and step number. Don't
       look for another way past a stop. The rounds end when no finding
       may go on.
 3. With one finding, or with no helpers, a round is the same steps done
@@ -277,12 +284,18 @@ A helper may:
   the runtime's `submit`, `prepare`, `collect` and `result` for that
   study, its read-only checks, and the capture tool when `ascender
   standing-rule show` lists capture;
+- run the toolbox checks on saved data for its own finding: `ascender
+  case check ID --tool T` (the tools the investigation skill's step 5
+  names). A check writes only a file in that study's `checks/` folder and
+  one event; it records no step;
 - for a `stale` step: look, as its agent work says, and decide.
 
 A helper never runs an `ascender` command that records or writes anything
-(every `ascender case` command but `ascender case show ID`, and `ascender
-move-on notes ID`, `ascender inbox apply`, `ascender approvals
---start-approved`, the grouping and cluster commands), never writes a
+(every `ascender case` command but `ascender case show ID` and `ascender
+case check ID --tool T`, and `ascender move-on notes ID`, `ascender inbox
+apply`, `ascender approvals --start-approved`, `ascender preflight`, the
+grouping and cluster
+commands), never writes a
 file outside its finding's study, never works on another finding, and
 never starts a helper of its own. Every rule in "Rules" below holds for it
 too.
@@ -297,8 +310,9 @@ A helper hands back, in its reply, one of:
   has no value; for a stale step, `--choice C --because B --evidence F`;
 - when the answer can't tell, the question it would ask: `ascender case
   ask-try-again ID --key K --question Q --why W` (see "Can't tell" is
-  always asked, below), or `ascender case ask-value ID --key K --question
-  Q --why W` for a fact only;
+  always asked, below; `[--lead N]`), or `ascender case ask-value ID --key
+  K --question Q --why W --lead N` for a fact only (`--lead N` is needed
+  when the finding has a leads list);
 - when the finding's plan, or the owner's note, says to wait for a day's
   data (say, "start only once the snapshots for Dec 3 and Dec 4 are
   saved") and that day is not saved yet: `ascender case wait-for ID --day
@@ -306,6 +320,16 @@ A helper hands back, in its reply, one of:
   words. Don't just stop and say nothing: unrecorded, the list offers the
   step again on every run. The wait asks no one and ends by itself once
   the day is saved;
+- when a step can't be done until something on this machine or in its
+  access changes (the metrics key is not in the session, a tool is
+  missing, a login ran out): `ascender case ask-setup ID --need N --why
+  W` (see "Free reads are done; a blocked ability is a setup fix",
+  below), never a question;
+- when the study needs code at another version: `ascender case checkout
+  ID --repo R --commit C`, a free read;
+- when the finding's leads list changed (a new plan, or a check that
+  ruled a lead in or out): `ascender case leads ID --file F`, with F the
+  file it wrote in the study (see "The leads list", below);
 - why it stopped, and what it wrote;
 - for a notes draft, the text alone.
 
@@ -330,10 +354,29 @@ The owner decides whether to try again. Unattended, a verdict of
 "can't tell" (`--level cant-tell`) is refused by the code, and the code
 then asks the owner itself, once, with a general question built from the
 verdict's reason and `--missing` list. Your own question is clearer, so
-when the answer can't tell, don't give that verdict. Ask the owner
-instead:
+when the answer can't tell, don't give that verdict. Before you ask, do
+every free read: the saved data, the records, and code at any version.
+Never offer one as what trying again would do, and never ask for a setup
+fix this way (see "Free reads are done; a blocked ability is a setup fix",
+below). Then bring the finding's leads list up to date (`ascender case
+leads ID --file F`, below), so the item shows where Ascender would look
+next. The owner is asked only once every lead is ruled in, ruled out, set
+aside or blocked, no lead you may run is open, and a lead is `blocked:
+needs-person` (only a person knows it): the code refuses the ask before
+that, and says what is missing. When the loop stopped at a limit (the step
+limit, the capture limit, or a step that cited no new fact and settled no
+lead), mark each cheap lead
+it did not run `blocked: needs-go`, with why: only a new round can run it,
+and trying again is the way to start one. Do the same for a cheap lead
+this round can't run at all (a method the plan did not name, the captures
+used up, capture not on the standing rule). The item names those leads,
+and whether to try again may be about them. If no lead is `blocked:
+needs-person` and none is left for a new round, the refusal says so: add
+what a person could tell as a lead blocked so (what it would show), or
+give a verdict other than "can't tell" from what the leads found. Ask the
+owner instead:
 
-    ascender case ask-try-again ID --key K --question Q --why W
+    ascender case ask-try-again ID --key K --question Q --why W [--lead N]
 
 The item always offers the same three choices: `supply` (the owner knows
 what is missing and gives it; the finding comes back at the verdict with
@@ -360,9 +403,138 @@ It puts a question in the inbox, so the finding stops at "question" and
 the map shows it as waiting on the owner. Also write in the finding's notes
 what would answer it, and say so in the report.
 
+The item shows the leads list as it is, so the owner can steer: pin a
+lead to the top or veto one (`pin lead N` or `veto lead N` in their
+note). On `try-again`, the new round's question stays short: the owner's
+note, or else the top open lead, or else the lead the question was about
+(the one only a person knew: the owner is asked only once no lead is
+open). The list itself carries over to the new round, with the owner's
+marks. With no lead open, the new round's first step is to send the list
+again, opening the leads the owner's answer bears on.
+
+### The leads list
+
+Each finding keeps one list of where to look, in `cases/ID/leads.json`
+(its fields: the investigation skill's `references/leads.md`, section
+4). Write it at the first plan, from the floor's facts and your own
+reading, and update it after each check:
+
+    ascender case leads ID --file F
+
+It needs no go and may run unattended. The command checks each version
+against the last one: a lead ruled in or out cites a file that holds the
+value; a ruled-out lead comes back only with new evidence; no lead is
+dropped (change its state instead); the first list covers at least two
+kinds of cause, unless a fact rules the others out; a later version says
+in `after` which step it follows. A lead blocked on a day not saved
+(`blocked: day-not-saved`) makes the finding wait for the day, as
+`wait-for` does. One blocked on a setup fix (`blocked: needs-setup`)
+writes the setup item, as `ask-setup` does. A finding waits for one
+setup fix at a time. Once that wait ends, send the leads list again (the
+same list is fine): the update asks for the next fix. `ascender move-on`
+says so. Keep the owner's pins and vetoes as they are. Only the owner
+sets them.
+
+### The cheap loop
+
+In a rung 1 study whose plan names its `methods` and `loop_limits`, the
+study is a loop of cheap steps, one lead at a time. While it runs, the
+`study` step says "next lead: lead N, ..." and its command is `ascender
+case leads ID --file F`. The helper works that lead (saved data or code;
+a capture only when the standing rule covers capture and the preflight
+says capture is ready; only the lead the step names, since a step that
+names another lead is refused), and hands back the leads list with `"ran": N` and
+`after` (what the step found), each new fact with its file, and every old
+lead with its `"id"` (a lead with no id is a new one, and one with an old
+lead's `look` is refused, naming the id to give it). You run the
+command; it counts the step and adds it to the plan's step log. A step
+that changes nothing on the list (no lead's state, no new fact, no new
+lead, no new `kinds_ruled_out` entry) is refused and not counted: check
+each lead's id, and if the step found nothing either way, set its lead
+aside (or mark it blocked) and say why in `after`. These two refusals
+(a missing id, a step that changes nothing) write nothing, so fix the
+file and send it once more in this run, even though the finding shows as
+`stuck` (the stuck row's one exception). Then list
+again after each loop step. The `study` step comes back with the next
+lead and a higher step number: that is not "the same step" (step 2.6),
+so take it.
+
+The loop stops, and the list says why:
+
+- a lead is ruled in: the `study` step is to draft the answer from it;
+- no lead it may run is left: when a lead waits for capture and the
+  preflight says capture is not ready, the step asks to mark it `blocked:
+  needs-setup`. That writes the setup item, and the finding stops as
+  `stuck`, "it waits for a setup fix", until it is fixed; then it goes
+  on by itself. Otherwise the step is to draft the answer from what the
+  leads found;
+- a limit: the most steps in the study or captures for the finding
+  (cluster.yaml's `guide.loop_limits`, or the plan's own, if lower), or a
+  step that cited no new fact and settled no lead (moved none to ruled in,
+  ruled out, set aside or blocked, and ruled no kind of cause out). The
+  step is to draft the answer.
+
+No notice goes out while the loop runs: the map and the finding's page
+show where it stands. A loop step is refused when the plan's scope
+changed after its go (everything above `## Step log`, and the `## Case
+ledger` block); the finding then stops as `stuck`. A step that needs a
+method the plan did not name needs a new plan, with its own go. Never edit
+the plan's scope to get past it. While the loop runs, only a loop step
+(with `"ran"`) rules a lead in or out, sets one aside, or cites a new
+fact. A leads update without `"ran"` may only add open leads, mark
+leads blocked, or add a `kinds_ruled_out` entry whose evidence is a file
+the list already cites (no new fact, so also once the loop has no step
+left). A lead added halfway goes in as `open`, with what it would
+show either way; a later step runs it.
+
+### Free reads are done; a blocked ability is a setup fix
+
+A free read costs nothing and needs no go: the saved snapshot data
+(`snapshots/<day>/`), the workspace's records, and code at any version
+Ascender can fetch (`ascender case checkout ID --repo R --commit C` makes a
+second checkout at another commit). Do every free read first. Never ask
+the owner for one, and never offer one as a choice.
+
+When you must ask, the ask is one of three kinds:
+
+- a **fact** only a person knows: `ask-value`, or `ask-try-again` at the
+  verdict (above and below);
+- a **go** for a costly step: the go card the step's command writes;
+- a **setup fix**: a step can't be done until something on this machine
+  or in its access changes. The metrics key is not in the session, a tool
+  is missing, or a login ran out. It is never a question, so don't ask it
+  with `ask-value` or `ask-try-again`. Record it:
+
+      ascender case ask-setup ID --need N --why W
+
+  N is `capture`, `log-read` or `code-fetch`; W says, in plain words, what
+  the step needed it for. For `capture`, add `--token-env VAR`: the name
+  of the env var the study's capture reads the key from (the capture
+  tool's own `--token-env`). The command runs `ascender preflight` first.
+  The preflight sees whether the key's env var is set, whether the tool
+  and login are there, and whether Prometheus takes the key (one small
+  read-only query; the key is never shown or saved). So a key that ran
+  out or has no access needs no `--seen`. When the step itself was
+  refused in a way the preflight can't see (a login that ran out, or a
+  permission its test query did not need), add `--seen "<the step's
+  error line>"`; never put a key in it. Without
+  `--seen`, it refuses when the ability is ready: then go on with the
+  step. Otherwise it writes one setup item for the owner (one per ability,
+  listing every finding that waits), and the finding stops as `stuck`, "it
+  waits for a setup fix". The item's one choice is `fixed`. Each run's
+  "first" list then names `ascender preflight`: once it says the ability
+  is ready, the wait ends and the finding goes on by itself. With
+  `--seen`, the preflight can't tell, so the wait ends once the owner
+  answers `fixed`. `--clear --why W` ends the wait sooner (say, the study
+  found another way).
+
+Data no tool collects (the preflight lists it, such as request traces) is
+not a setup fix: say in the answer that it was not collected.
+
 ### A blind spot asks only for a fact
 
-A blind spot (`ascender case ask-value ID --key K --question Q --why W`)
+A blind spot (`ascender case ask-value ID --key K --question Q --why W
+[--lead N]`; `--lead N` is needed when the finding has a leads list)
 takes only `supply` (a value) or `unknown`. Use it only for a fact the owner may know and can say in a few
 words: a commit, a setting, whether a sidecar retries. Never for a yes/no
 decision or permission:
@@ -597,21 +769,35 @@ versions against the pool's findings:
     `ascender move-on requests --close`, `ascender move-on notify` (and
     `--dry-run`), and the commands the list names:
     `ascender inbox apply`, `ascender approvals --start-approved`, and the
-    `ascender case` command it gives for a finding's step (`open`, `plan`,
-    `sync`, `rung3`, `ask-launch`, `draft`, `verdict`, `action`,
+    `ascender case` command it gives for a finding's step (`open`, `floor`,
+    `plan`, `sync`, `rung3`, `ask-launch`, `draft`, `verdict`, `action`,
     `finish-reopen`), and
-    `ascender case ask-try-again ID --key K --question Q --why W` when an
-    answer can't tell, `ascender case ask-value ID --key K --question Q
-    --why W` for a fact only, and `ascender case wait-for ID --day D --why
+    `ascender case ask-try-again ID --key K --question Q --why W [--lead
+    N]` when an answer can't tell, `ascender case ask-value ID --key K
+    --question Q --why W [--lead N]` for a fact only (`--lead N` is needed
+    when the finding has a leads list), `ascender case escalate ID --to
+    spotlights|simulator|rung3 --lead N` and `ascender case untested ID
+    --lead N` when the cheap loop stopped and the list names an exit (they
+    approve nothing: an escalation starts a new round back at plan, and
+    its go is asked as any plan's), `ascender case wait-for ID --day D --why
     W` when the plan or the owner says to wait for a day's data (it records
-    a wait, not the owner's choice);
+    a wait, not the owner's choice), `ascender case ask-setup ID --need N
+    --why W` when a step needs a setup fix, `ascender case checkout ID
+    --repo R --commit C` for code at another version (both record a wait
+    or a read, not the owner's choice), and `ascender case leads ID
+    --file F` for the finding's leads list (the agent's own list, not the
+    owner's choice; never `--pin`, `--veto` or `--clear`, which are the
+    owner's);
+  - `ascender preflight`, when the list's "first" names it;
   - in a finding's study, for the agent work the list names, the
     investigation skill's own steps: its runtime's `submit` and `prepare`
     for a launch, and `collect` and `result` for a run that ended
     (`<repo>/.venv/bin/python -m ascender.investigation.runtime
     --study <study> ...`), and
     its read-only checks (`sim_check`, `doctor`, `validate_answer`,
-    `study_status`). Never the runtime's `approve`, `launch`, `inbox-item`,
+    `study_status`), and the toolbox checks on saved data
+    (`ascender case check ID --tool router`, and the other tools its
+    step 5 names). Never the runtime's `approve`, `launch`, `inbox-item`,
     `cancel`, `recover` or `reconcile`: Ascender's own `ascender case`
     commands approve and start a run, under the rule or after the owner's
     go.

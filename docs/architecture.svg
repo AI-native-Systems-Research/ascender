@@ -122,7 +122,7 @@
   <rect x="772" y="528" width="86" height="20" rx="10" fill="#ecfdf5" stroke="#059669" stroke-width="1"/><text x="815" y="542" class="tag" text-anchor="middle" style="fill:#065f46">agent + CLI</text>
   <circle cx="376" cy="538" r="13" fill="#475569"/><text x="376" y="543" class="num" text-anchor="middle">5</text>
   <text x="402" y="533" class="name">Move each finding on</text>
-  <text x="402" y="553" class="desc">plan → test → answer → verdict → work item</text>
+  <text x="402" y="553" class="desc">floor → plan → test → answer → verdict → work item</text>
 
   <!-- step 6 -->
   <rect x="350" y="582" width="520" height="68" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>

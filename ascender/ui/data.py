@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from ascender import guide, inbox, plain
-from ascender.cases import store
+from ascender.cases import leads as leads_mod, store
 
 #: A case ID as it may appear in a link. Anything else is refused before a
 #: path is built from it.
@@ -533,14 +533,16 @@ def case_view(workspace: Path, case_id: str) -> dict[str, Any]:
         if gp.is_file() and not gp.is_symlink() else None
     others = [{"case_id": c["case_id"], "title": c.get("title"), "pool_id": c["pool_id"]}
               for c in q.ordered(goals) if c["case_id"] != case_id]
+    events = q.events(case_id)
     return {"case": case, "digest": case_digest(workspace, case_id),
             "finding": finding_map(workspace, case_id)["finding"],
-            "goal_id": gid, "priority": pr, "events": q.events(case_id),
+            "goal_id": gid, "priority": pr, "events": events,
             "items": inbox_view(workspace, case_id), "grouping": grouping,
             "grid": signal_grid(case), "evidence": flag_evidence(workspace, case),
             "studies": study_files(workspace, case),
             "ledger": [(k, case.get(k)) for k in LEDGER_FIELDS],
             "busy_lines": busy_lines(workspace, case),
+            "leads": leads_mod.page_view(workspace, case_id, events),
             "open_others": others,
             "pool_goals": sorted((goals.get(case["pool_id"]) or {}).items(),
                                  key=lambda kv: kv[1])}

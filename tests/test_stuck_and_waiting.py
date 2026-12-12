@@ -158,8 +158,10 @@ def test_only_step_commands_record(ws):
     assert holds.record_refusal(ws.root, "oak-1", "review", "no", by="x") is None
     assert holds.record_refusal(ws.root, "nobody", "open", "no", by="x") is None
     assert set(holds.COMMAND_STEPS) == {"open", "plan", "draft", "verdict", "action",
-                                        "ask-launch", "sync", "rung3", "finish-reopen"}
-    named = {c.split()[2] for c in M.COMMANDS.values() if c.startswith("ascender case ")}
+                                        "ask-launch", "sync", "rung3", "finish-reopen",
+                                        "floor", "leads"}
+    named = {c.split()[2] for c in (*M.COMMANDS.values(), M.LOOP_COMMAND)
+             if c.startswith("ascender case ")}
     assert named - {"stale-recommend"} == set(holds.COMMAND_STEPS)
     for steps in holds.COMMAND_STEPS.values():
         assert set(steps) <= set(M.MAP_STEP)

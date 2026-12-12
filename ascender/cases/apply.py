@@ -50,6 +50,12 @@
                       Never unattended, even from an answer file: the item
                       stays answered for an attended session
                       (ascender.cluster_change, owner 2026-12-02)
+    setup             fixed: the preflight runs again (ascender.preflight); once
+                      it says the ability is ready, every finding that waited
+                      for it goes on. Still not ready: refused, so the item
+                      waits; the owner's `fixed` is kept on each wait, so a
+                      later preflight that says ready lets it go on (and an
+                      answer file is tried again on the next run)
     rule-promotion    approve or decline a cluster rule proposed for the
                       generic library, named by its sha256 (Phase 8,
                       ascender.rules.promote)
@@ -271,6 +277,8 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
             return change_answers.act(ws, item, ans, environ=environ)
         except change_answers.AnswerError as exc:
             raise stages.StageError(str(exc)) from None
+    if kind == "setup":
+        return _setup_fixed(ws, item, ans, by=by, environ=environ)
     case = _case_of(ws, item)
     if kind == "blind-spot":
         key = next((b["key"] for b in case.get("blind_spots") or [] if b["item_id"] == iid),
@@ -335,6 +343,50 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
                       item=iid, environ=environ)
         return "rung 3 results abandoned"
     raise stages.StageError(f"a {kind} item is answered in chat, with the command it names")
+
+
+def _setup_fixed(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *, by: str,
+                 environ: Optional[Mapping[str, str]] = None) -> str:
+    """The owner says a setup fix is made: run the preflight again, in this
+    session, as the owner's `fixed` for this item's ability only (which also
+    ends a wait for it whose step saw the problem itself: preflight.lets_go).
+    Every finding it lets go goes on. A finding still waiting: their `fixed`
+    is kept on its wait (preflight.mark_owner_fixed), so a later preflight
+    that says ready lets it go on, and this is refused, so the item waits.
+    No finding waits for it any more: done."""
+    from ascender import preflight
+    choice = str(ans.get("choice") or "").strip()
+    if choice != preflight.FIXED:
+        raise stages.StageError(f"choice {choice!r}: write {preflight.FIXED}")
+    need = str(item.get("need") or "")
+    if need not in preflight.ABILITIES:
+        raise stages.StageError(f"item {item['item_id']} names no ability Ascender checks")
+    before = {c["case_id"] for c in preflight.waiting_cases(ws, need)}
+    try:
+        res = preflight.run(ws, by=f"{by} ({ans.get('who')} said it is fixed)",
+                            environ=environ, keep=(str(item["item_id"]),), owner_need=need)
+    except preflight.PreflightError as exc:
+        raise stages.StageError(str(exc)) from None
+    left = preflight.waiting_cases(ws, need)
+    if left:
+        w = left[0]["wait_setup"]
+        ab = preflight.in_doc(res["doc"], need, w.get("token_env")) or {}
+        preflight.mark_owner_fixed(ws, need, who=str(ans.get("who") or by),
+                                   source=str(ans.get("source") or "inbox"),
+                                   item_id=str(item["item_id"]))
+        raise stages.StageError(
+            f"the preflight, run in this session, still says {need} is not ready: "
+            f"{ab.get('why') or 'it was not checked'}. Finding"
+            f"{'s' if len(left) != 1 else ''} {', '.join(c['case_id'] for c in left)} still "
+            f"wait{'s' if len(left) == 1 else ''}. Your `{preflight.FIXED}` is kept: if it "
+            "was fixed only in the scheduled run's session, that run checks again and the "
+            f"finding{'s go' if len(left) != 1 else ' goes'} on once its check says {need} "
+            "is ready. Nothing else to do")
+    n = len(before)
+    if not n:
+        return "no finding waits for it now; nothing to do"
+    return (f"fixed: the preflight says {need} is ready; {n} finding"
+            f"{'s go' if n != 1 else ' goes'} on")
 
 
 def _code_review(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *, by: str) -> str:
@@ -469,7 +521,7 @@ GO_CHOICES = {"plan-approval": ("go", "rework", "deny"), "draft-approval": ("go"
 #: item names (a merge, a close, a goal...).
 ANSWERABLE = tuple(GO_CHOICES) + ("code-review", "fact-approval", "rule-approval",
                                   "rule-promotion", "rule-change", "blind-spot", "try-again", "hand-score", "staleness",
-                                  "handoff", "follow-up", "rung3-results"
+                                  "handoff", "follow-up", "rung3-results", "setup"
                                   ) + change_answers.KINDS
 MAX_TEXT = 2000
 

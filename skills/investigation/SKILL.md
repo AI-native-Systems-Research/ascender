@@ -179,6 +179,28 @@ It starts with `## In plain words`: four lines for the owner, in everyday
 words (what we want to find out, what it affects, what it costs, what you
 suggest), with no method names, metric names, IDs or hashes. The go card
 shows them first.
+Then `## What we know`: facts only, each with its file. For an Ascender
+finding, `ascender move-on` names the `floor` step before this one. Run
+`ascender case floor ID` yourself (it needs no go). Then the study holds
+its `floor.json`: when it started, every server or some, and what
+changed. Start from those facts. Then `## Where to look
+and why`: your own plan for where to look, and why (step 5 names the
+toolbox). For an Ascender finding, record the same places as the
+finding's leads list: `ascender case leads ID --file F` (the fields are in
+`references/leads.md`, section 4). The list lives with the finding, not in
+`plan.md`, and carries over to the next round. The first list covers at
+least two kinds of cause, unless a fact already rules the others out.
+At rung 1, the plan's `## Case ledger` names `methods` and `loop_limits`,
+so its go covers the cheap loop (step 5).
+A lead may name what an exit needs (step 5, "The exits"): `setting`, the
+one setting a software-settings lead would change, and `module` and
+`look_for`, the folder or file in the checkout a code lead points at and
+what to look for there. A round that an exit started (`ascender case
+escalate`) is planned at the exit's rung, with the same question and leads:
+`ascender move-on` names what the exit found (`exits/round-N-TO.json` in the
+study). Its plan names the exit's setting in `sim_check` (rung 2) or
+`rung3_case` (rung 3), or `spotlights-static` in `methods` (Spotlights);
+`ascender case plan` refuses one that doesn't.
 It is revised after every result in its `## Step log`. Pushing back is
 allowed and can end the study here: unfalsifiable as posed, data we can't
 get, already answered, or a pure lookup. BLIS-unrepresentable questions
@@ -226,6 +248,14 @@ designs, calibrates and runs the experiments itself. Don't pre-build configs,
 workloads or a driver. Detail: `references/runtime-protocol.md`,
 `references/nous-blis.md`, `references/spotlights.md`.
 
+For an Ascender finding, a Spotlights run or a simulator run comes from an
+exit of a rung 1 study (step 5, "The exits"): a new round whose plan names
+it. Write the request from the exit's file (`exits/round-N-TO.json`: the
+lead, its module and what to look for, or its setting). A Spotlights run's
+go always asks the owner, and so does its round's plan, also with the
+standing rule on. A first simulator run under the cost limit is approved
+under the rule when it covers launches (gate 1).
+
 **Spotlights telemetry-driven** (`signal-pipeline`) is unavailable: it has no
 checked launch path (A17). Plan static Spotlights instead. Spotlights output
 goes to the runs dir; the study keeps only what it cites.
@@ -243,6 +273,87 @@ with its own card and go. Nothing chains automatically, and stopping needs
 no launch. Start the answer from the drafted claims, keeping only each claim's five contract keys
 (`id, metric, value, condition, evidence`) and dropping draft-only fields such
 as `verified` and `candidate_id`. Detail: `references/answer-contract.md`.
+
+**Free reads are done, never offered.** A free read costs nothing and
+needs no go: the saved snapshot data (`snapshots/<day>/`), the workspace's
+records, and code at any version you can fetch. For an Ascender finding,
+`ascender case checkout ID --repo R --commit C` makes a second checkout at
+another commit (say, the router version another day ran), fetched the way
+Open fetches. Do every free read before you ask anyone, and never offer
+one to the owner as a choice or a question.
+
+**The three kinds of ask.** When you must ask, know which kind it is:
+
+- a **fact** only a person knows (a change nobody recorded, a target):
+  `ascender case ask-value ID --key K --question Q --why W [--lead N]`, or
+  `ask-try-again ... [--lead N]` at the verdict (`--lead N` is needed for
+  `ask-value` when the finding has a leads list);
+- a **go** for a costly step: its go card, as above;
+- a **setup fix**: a step you can't do until something on the host or in
+  its access changes (the metrics key is not in the session, a tool is
+  missing, a login ran out). It is never a question. `ascender preflight`
+  says what is ready. It tries the key with one small read-only query, and
+  never shows or saves it. For an Ascender finding,
+  record it with `ascender case ask-setup ID --need N --why W` (N is
+  `capture`, `log-read` or `code-fetch`; for `capture`, add `--token-env
+  VAR`, the env var your capture reads the key from). It writes one setup
+  item for the owner, and the finding waits until the preflight says it is
+  ready; then it goes on by itself. A key that ran out or has no access
+  makes the preflight say not ready, so it needs no `--seen`. When the
+  step itself was refused in a way the preflight can't see (a login that
+  ran out, or a permission its test query did not need), add `--seen
+  "<the step's error line>"`, and the
+  wait ends once the owner answers `fixed`. Data no tool collects (the preflight lists it) is
+  not a setup fix: say in the answer that it was not collected.
+
+**The toolbox, for an Ascender finding.** Besides doing the free reads
+yourself, you may run `ascender case check ID --tool T` (run from
+`<repo>`), with T one of:
+
+- `load-and-mix`: did load, prompt length, reply length, new (uncached)
+  prompt text, or one sender's or tier's share change?
+- `router`: did work spread less evenly over the servers?
+- `measurement`: did what is counted change (the routers in use, the
+  saved metric names, what was not saved, gaps)?
+- `compare`: any saved series, these servers against those, or these
+  hours or days against those (`--metric M`, and `--servers`, `--hours`
+  or `--against-day`).
+
+Each check does the math and writes `checks/<n>-<tool>.json` in the
+study. Each fact in it names its file and field, and the file passes the
+answer validator, so a claim can cite it as it is. None of them names a
+cause. You pick what to run, if anything, from what the floor and your
+own reading show: it is a help, not a list to work through, and not a
+fence. `references/leads.md` says where people usually look for each kind
+of symptom. Write each check, and what it found, in the step log.
+
+**The leads list, for an Ascender finding.** After each check, update the
+list: `ascender case leads ID --file F`, with `after` saying which step
+it follows and what it found. Change a lead's state; never drop one.
+Give every old lead its `"id"`: a lead with no id is a new one, and one
+with an old lead's `look` is refused. A
+lead is ruled in or out only with `evidence`: the file that holds it and
+the value in it, checked as an answer's claim is. A ruled-out lead comes
+back only with evidence it has not cited yet. A lead you can't check from
+here is `blocked`: `day-not-saved` (with `days`) makes the finding wait
+for the snapshot, and `needs-setup` (with `need`) writes the setup item,
+as `ask-setup` does. A finding waits for one setup fix at a time: once
+that wait ends, send the list again (the same list is fine), and the
+update asks for the next fix. The owner may pin a lead to the top or veto
+one: keep their marks as they are.
+
+**The cheap loop and the exits, for an Ascender finding.** In a rung 1
+study whose plan names `methods` and `loop_limits`, work the leads one
+cheap step at a time: take the lead `ascender move-on` names, run it, and
+send the list with `"ran": N`. A step that changes nothing on the list is
+refused: if it found nothing either way, set its lead aside (or block it)
+and say why in `after`. The loop stops at a lead ruled in, at no lead you
+may run, or at a limit (one is a step that cited no new fact and settled
+no lead). Then leave by an exit Ascender checks
+first: ask the owner a fact, Spotlights, a simulator run, or "can't
+model it". The plan's scope stays as approved; a new method needs a new
+round. The turn, the stops and each exit's conditions:
+`references/study-loop.md`. Read it before the first loop step.
 
 ### 6. Answer — GATE
 
@@ -284,7 +395,12 @@ After a Nous win, if the owner wants a path to a real validation, prepare
 knob overlay, plus the printed register command. A config-only finding may get
 a rung 3 hand-off without a simulator win only when
 `python -m ascender.investigation.sim2real_handoff check` passes its five evidence checks; the
-hand-off needs its own go, with the cost shown. Results come back with
+hand-off needs its own go, with the cost shown. For an Ascender finding,
+this is the "can't model it" exit (step 5): when `sim_check` says no or not
+established for the lead's setting, `ascender case escalate ID --to rung3
+--lead N --rung3-case F` runs that check on F and, if it passes, starts a
+rung 3 round. If it does not pass, name the idea as untested instead
+(`ascender case untested ID --lead N`), with the reason. Results come back with
 `python -m ascender.investigation.import_sim2real` into a follow-up study. Detail:
 `references/sim2real.md`.
 

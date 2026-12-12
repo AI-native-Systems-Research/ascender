@@ -58,6 +58,31 @@ memory facts --case ID`, named on every step).
     end       nothing is left for Ascender: the path ended
     unclear   the records don't say what comes next; `ascender case show ID`
 
+A finding that waits for a setup fix (`ascender case ask-setup`: a metrics
+key, a tool or a login the host lacks) stops as `stuck` too, its hold
+marked `setup`, and says "it waits for a setup fix", not "your input
+waits": a setup fix is not a question (ascender.cases.holds.setup_hold).
+While one waits, or a setup item is open, "first" names `ascender
+preflight`: it checks the host again, and once the ability is ready it
+ends the wait, so the finding goes on by itself in the same run (and it
+closes a setup item no finding waits for any more).
+
+**The cheap loop** (ascender.cases.loop). At a rung 1 study whose
+approved plan names its methods and loop limits, the step is `study` with
+"next lead: lead N, ..." while the loop has a lead it may run and is under
+its limits: the agent works that lead and records it with `ascender case
+leads ID --file F` (with `"ran": N`), and the list is read again. When an
+open lead can't run because capture is not ready, or the rule does not
+cover capture, the step asks the agent to mark it blocked (a setup fix
+writes the setup item and holds the finding). When a lead is ruled in, or
+the loop stops (no lead it may run, the step or capture limit, a step that
+cited no new fact and settled no lead), the step is the study's end: draft the answer, or take one
+of the study's exits (ascender.cases.exits: a Spotlights search, a
+simulator run or a rung 3 hand-off as a new round; an idea named as
+untested). A round an exit started shows, at its plan step, what the exit
+found and what its plan needs. With no loop
+(a limit of 0, or a plan that names none), the study is done as before.
+
 With the standing rule off (the default), a scheduled session does what it
 did before the rule: act on your inbox answers, start a launch you already
 approved, open a finding, draft its plan, write a rung 3 hand-off, draft
@@ -87,7 +112,7 @@ NEEDS_SOMEONE = ("issue-approval", "rung3-approval")
 RUN_FINISHED = ("completed", "failed", "cancelled")
 #: The step of the map's path each step of the run moves on.
 MAP_STEP = {"pickup": None, "baselines": None, "refit": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
-            "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
+            "floor": "plan", "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
             "collect": "answer", "draft": "answer", "verdict": "verdict",
             "action": "work-item", "notes": None, "stale": None, "finish-reopen": None}
 #: How the session asks when the answer can't tell (design, "Your input":
@@ -98,8 +123,11 @@ MAP_STEP = {"pickup": None, "baselines": None, "refit": None, "apply": None, "st
 ASK_CMD = "`ascender case ask-try-again {id} --key K --question Q --why W`"
 #: What the agent does first, for each step (None: the command alone).
 AGENT_WORK = {
-    "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2), ending with "
-            "its `## Case ledger` block.",
+    "plan": "Write the study's plan.md (the investigation skill, steps 0 to 2): its "
+            "`## What we know` from the floor's facts (floor.json in the study), then "
+            "`## Where to look and why`, ending with its `## Case ledger` block (at rung "
+            "1 with `methods` and `loop_limits`, so the go covers the cheap loop). Then "
+            "record the leads: `ascender case leads` with `--file F`.",
     "rung3": "Write the sim2real bundle in the study (sim2real/baseline.yaml and "
              "sim2real/overlays/NAME.yaml; the investigation skill's references/sim2real.md).",
     "study": "Do the study the plan names (code reading or recorded telemetry; the "
@@ -127,9 +155,48 @@ AGENT_WORK = {
     "verdict": "Choose the verdict's level and reason from the final answer, with every "
                "condition the finding holds under, and whether a workaround exists. Give "
                "each ledger field the verdict asks for, or why it has none (--why "
-               "FIELD=REASON). If the answer can't tell, give no verdict: ask the owner "
-               "with " + ASK_CMD + ".",
+               "FIELD=REASON). If it can't tell: no verdict; update the leads "
+               "(`ascender case leads`), then ask with " + ASK_CMD + ".",
 }
+#: The cheap loop (ascender.cases.loop): what the agent does at the study
+#: while the loop runs, and the command that records each loop step.
+LOOP_COMMAND = "ascender case leads {id} --file F"
+LOOP_WORK = ("The cheap loop, step {n} of at most {max}: work lead {lead} ({look}). It "
+             "reads {uses}, and would show {shows}. Read the saved data or the code "
+             "yourself, or run a toolbox check (`ascender case check {id} --tool T`){capture}. "
+             "Then send the leads list with what the step found: \"ran\": {lead}, \"after\" "
+             "(what it found), and each new fact with the file that holds it. A lead added "
+             "now goes in as open, saying what it would show either way; a later step runs "
+             "it. Ascender adds "
+             "the step to the plan's step log; never edit the plan above its step log.")
+LOOP_CAPTURE = ("; this lead is a capture: use the investigation skill's capture tool (the "
+                "standing rule covers it)")
+LOOP_BLOCK_WORK = ("The cheap loop has no lead it may run now. In the leads list, mark "
+                   "{marks}, each with why, and send it (`ascender case leads {id} --file "
+                   "F`). A lead blocked on a setup fix (`blocked: needs-setup`, `need: "
+                   "capture`, and the `token_env` its capture reads) writes the setup item: "
+                   "the finding then waits for the fix, and goes on by itself once it is "
+                   "made.")
+LOOP_RULED_IN_WORK = ("Lead {lead} ({look}) is ruled in. Write draft/answer.json from it and "
+                      "the facts the leads cite (the investigation skill, step 6).")
+LOOP_EXIT_WORK = ("The cheap loop stopped: {why}. If a costly step would answer it, take "
+                  "its exit (the investigation skill, step 5, \"The exits\"): "
+                  "`ascender case escalate {id} --to spotlights|simulator|rung3 --lead N` "
+                  "starts a new round, and `ascender case untested {id} --lead N` names an "
+                  "idea the simulator can't model. Else write draft/answer.json from what the "
+                  "leads found (the investigation skill, step 6). If it can't tell, say so: "
+                  "the verdict asks the owner once every lead is closed (mark a cheap lead the "
+                  "loop did not run because of a limit `blocked: needs-go`: a new round runs "
+                  "it)."
+                  "{left}")
+#: The plan step of a round an exit started (ascender.cases.exits).
+ESCALATED_WORK = ("This round was started for {words} (lead {lead}, {look}); what the exit "
+                  "found is in {request}. Rewrite the study's plan.md for it (the "
+                  "investigation skill, step 2), ending with its `## Case ledger` block. "
+                  "{next}")
+#: The steps where the agent works the finding's study, and so may send its
+#: leads list again (ascender.cases.leads.setup_not_asked).
+LEADS_STEPS = ("plan", "study", "collect", "draft", "verdict")
 #: The command that records each step ({id}: the finding).
 COMMANDS = {
     "pickup": "ascender cluster pick-up",
@@ -139,6 +206,7 @@ COMMANDS = {
     "start": "ascender approvals --start-approved",
     "sync": "ascender case sync {id}",
     "open": "ascender case open {id}",
+    "floor": "ascender case floor {id}",
     "plan": "ascender case plan {id}",
     "rung3": "ascender case rung3 {id}",
     "launch": "ascender case ask-launch {id} --prep P",
@@ -152,6 +220,8 @@ COMMANDS = {
     "finish-reopen": "ascender case finish-reopen {id}",
 }
 FACTS = "ascender memory facts --case {id}"
+#: Run first while a finding waits for a setup fix (ascender.preflight).
+PREFLIGHT = "ascender preflight"
 #: Run first (once a run) for a finding that asked you for a commit at Open.
 RECHECK_COMMITS = "ascender case recheck-commits {id}"
 NOTES = "ascender move-on notes {id}"
@@ -208,7 +278,15 @@ class MoveOnError(ValueError):
 #    "items": [item_id],                    what waits on you, when it stops there
 #    "hold": {"kind": "stuck" | "waiting-data", "why", "short", "clears", ...} | None,
 #                                           stuck or waiting-data: what holds it, in a
-#                                           few words (short), and what lets it go on
+#                                           few words (short), and what lets it go on;
+#                                           "setup": the ability, when it waits for a
+#                                           setup fix (holds.setup_hold)
+#    "loop": {"on", "why", "stop", "next": {id, look, cost} | None, "block", "left",
+#             "steps", "captures", "limits"} | None,
+#                                           the cheap loop at a rung 1 study
+#                                           (ascender.cases.loop.state); while it runs,
+#                                           the step is "study" with "next lead: ...",
+#                                           and its command is LOOP_COMMAND
 #    "owner_note": "<text>" | None}         the owner sent the plan back (at its go or
 #                                           the run's) and no plan was drafted since:
 #                                           their note, or None (also with no note);
@@ -275,6 +353,11 @@ def _step_for(f: Mapping[str, Any], case: Mapping[str, Any], *, rule_covers: Cal
         if case.get("waiting") == store.WAITING[0]:
             return None, "question", "it waits for your test cluster (rung 3)"
         if rung == 1:
+            from ascender.cases import exits as exits_mod
+            if exits_mod.spotlights_round(case):
+                # A round an exit started for a Spotlights search: its run is
+                # the search, launched like a simulator run (its go asks you).
+                return _launch_step(case, rule_covers, "the Spotlights search")
             return "study", None, "rung 1: the study needs no simulator"
         if rung == 3:
             r3 = case.get("rung3") or {}
@@ -282,24 +365,7 @@ def _step_for(f: Mapping[str, Any], case: Mapping[str, Any], *, rule_covers: Cal
                 return "draft", None, "the test cluster's part is over"
             return "rung3", None, "rung 3: the hand-off to your test cluster is not written"
         if rung == 2:
-            launches = [l for l in case.get("launches") or [] if isinstance(l, Mapping)]
-            started = {l.get("prep_id") for l in launches}
-            waiting = [a for a in case.get("approvals") or [] if isinstance(a, Mapping)
-                       and a.get("kind") == "launch" and a.get("prep_id") not in started]
-            # A run approved under the standing rule starts only while the rule
-            # still covers launches (stages.launch refuses it otherwise, and
-            # says to prepare it again and ask for the owner's go).
-            can_start = [a for a in waiting if a.get("source") != standing_rule.SOURCE
-                         or rule_covers(standing_rule.LAUNCH)]
-            if can_start:
-                return "start", None, "a run is approved and not started yet"
-            if any(l.get("state") in RUN_FINISHED for l in launches):
-                return "collect", None, "its simulator run ended"
-            if waiting:
-                return "launch", None, ("its run was approved under the standing rule, which "
-                                        "no longer covers it: prepare it again, and its go "
-                                        "asks you")
-            return "launch", None, "rung 2: the simulator run is not prepared yet"
+            return _launch_step(case, rule_covers, "the simulator run")
         return None, "unclear", "it is at the test run and its plan names no rung"
     if stage == "draft-answer":
         return "draft", None, "the draft answer is not final yet"
@@ -311,6 +377,41 @@ def _step_for(f: Mapping[str, Any], case: Mapping[str, Any], *, rule_covers: Cal
             return None, "end", "the verdict ends it"
         return "action", None, "the verdict calls for a work item, not drafted yet"
     return None, "end", "the path ended"
+
+
+def _owner_only_plan(case: Mapping[str, Any], kind: str) -> bool:
+    """A plan go card the standing rule never approves (a Spotlights round,
+    owner's D4; ascender.cases.exits.owner_only): recording it again does
+    nothing, so its go waits on the owner."""
+    if kind != "plan-approval":
+        return False
+    from ascender.cases import exits as exits_mod
+    return exits_mod.owner_only(case, (case.get("plan") or {}).get("fields")) is not None
+
+
+def _launch_step(case: Mapping[str, Any], rule_covers: Callable[[str], bool], what: str
+                 ) -> tuple[Optional[str], Optional[str], str]:
+    """The run's step when the run is a launch (a rung 2 simulator run, or a
+    Spotlights round's search): prepare it, start it once approved, or
+    collect it once it ended."""
+    launches = [l for l in case.get("launches") or [] if isinstance(l, Mapping)]
+    started = {l.get("prep_id") for l in launches}
+    waiting = [a for a in case.get("approvals") or [] if isinstance(a, Mapping)
+               and a.get("kind") == "launch" and a.get("prep_id") not in started]
+    # A run approved under the standing rule starts only while the rule
+    # still covers launches (stages.launch refuses it otherwise, and
+    # says to prepare it again and ask for the owner's go).
+    can_start = [a for a in waiting if a.get("source") != standing_rule.SOURCE
+                 or rule_covers(standing_rule.LAUNCH)]
+    if can_start:
+        return "start", None, "a run is approved and not started yet"
+    if any(l.get("state") in RUN_FINISHED for l in launches):
+        return "collect", None, f"{what} ended"
+    if waiting:
+        return "launch", None, ("its run was approved under the standing rule, which "
+                                "no longer covers it: prepare it again, and its go "
+                                "asks you")
+    return "launch", None, f"{what} is not prepared yet"
 
 
 def _nobody_can_tell(case: Mapping[str, Any]) -> list[str]:
@@ -373,12 +474,14 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
            rule_covers: Callable[[str], bool]) -> dict[str, Any]:
     cid = f["case_id"]
     wait: Optional[dict[str, Any]] = None    # waiting for data, once the step is known
+    loop_now: Optional[dict[str, Any]] = None    # the cheap loop, at a rung 1 study
     e: dict[str, Any] = {
         "case_id": cid, "title": f["title"], "stage": f["stage"], "state": f["state"],
         "state_text": f["state_text"], "requested": list(requested), "step": None,
         "map_step": None, "label": None, "agent_work": None, "command": None,
         "facts": FACTS.format(id=cid), "notes": NOTES.format(id=cid), "may_go_on": False,
-        "stop": None, "why": "", "items": [], "owner_note": None, "hold": None}
+        "stop": None, "why": "", "items": [], "owner_note": None, "hold": None,
+        "loop": None}
     sent_back = _sent_back(ws, case)
     if sent_back is not None:
         e["owner_note"] = sent_back["note"]
@@ -419,7 +522,8 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
             again = {"plan-approval": ("plan", standing_rule.PLAN),
                      "draft-approval": ("draft", standing_rule.DRAFT)}
             if goes and len({w["kind"] for w in block}) == 1 and goes[0]["kind"] in again \
-                    and len(goes) == len(block) and rule_covers(again[goes[0]["kind"]][1]):
+                    and len(goes) == len(block) and rule_covers(again[goes[0]["kind"]][1]) \
+                    and not _owner_only_plan(case, goes[0]["kind"]):
                 step = again[goes[0]["kind"]][0]
                 why = "its go card was written before the standing rule was on"
             elif goes:
@@ -432,7 +536,20 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                 step, stop, why = _step_for(f, case, rule_covers=rule_covers)
                 if step is None:
                     return _stop(e, stop or "unclear", why)
-                wait = holds.waiting(ws, case)
+                if step == "study":
+                    # Rung 1: the cheap loop, while the plan's go covers it.
+                    from ascender.cases import loop as loop_mod
+                    loop_now = loop_mod.state(ws, case, environ=environ,
+                                              rule_covers=rule_covers)
+                    if loop_now["on"]:
+                        why = loop_now["why"]
+                if step == "plan":
+                    # The floor (ascender/survey.py) runs before the round's plan.
+                    from ascender import survey
+                    due = survey.floor_due(ws, case)
+                    if due is not None:
+                        step, why = "floor", due
+                wait = holds.setup_hold(ws, case) or holds.waiting(ws, case)
                 if parked is not None and step == "open":
                     why = parked["why"]
                 nobody = _nobody_can_tell(case) if step == "verdict" else []
@@ -448,6 +565,33 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
         e["agent_work"] = None
     elif step == "plan" and sent_back is not None:
         e["agent_work"] = _redraft_work(sent_back["note"])
+    elif step == "plan" and isinstance(case.get("escalation"), Mapping) \
+            and case["escalation"].get("to"):
+        from ascender.cases import exits as exits_mod
+        esc = case["escalation"]
+        e["agent_work"] = ESCALATED_WORK.format(
+            words=exits_mod.EXIT_WORDS.get(esc["to"], esc["to"]), lead=esc.get("lead"),
+            look=esc.get("look"), request=esc.get("request"),
+            next=exits_mod.next_text(cid, str(esc["to"])))
+    elif step == "launch" and case.get("rung") != 2:
+        from ascender.cases import exits as exits_mod
+        esc = exits_mod.spotlights_round(case)
+        if esc is not None:
+            e["agent_work"] = exits_mod.launch_text(cid, esc)
+    if loop_now is not None:
+        _loop_entry(e, loop_now)
+    if wait is None and e["agent_work"] and step in LEADS_STEPS:
+        # A lead waited its turn for a setup fix while another fix held the
+        # finding; that wait is over now, so the next leads update asks.
+        from ascender.cases import leads as leads_mod
+        ids = leads_mod.setup_not_asked(ws, case)
+        if ids:
+            e["agent_work"] = (
+                f"First, send the leads list again (`ascender case leads {cid} --file F`; "
+                f"the same list is fine): lead{'s' if len(ids) > 1 else ''} "
+                f"{', '.join(map(str, ids))} "
+                f"{'waits' if len(ids) == 1 else 'wait'} for a setup fix Ascender has not "
+                "asked for yet, and the update asks for it. Then: " + e["agent_work"])
     if wait is not None:
         return _hold(e, wait, step=step)
     held = holds.stuck(ws, case, step)
@@ -461,6 +605,48 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                      + ", ".join(busy) + "); one at a time, so this waits for the next run")
     e.update(may_go_on=True, stop=None, why=f"{why}; {may_why}")
     return e
+
+
+def _loop_entry(e: dict[str, Any], lp: Mapping[str, Any]) -> None:
+    """The study step while the cheap loop runs (ascender.cases.loop): the
+    next lead to work, the leads to mark blocked, or the loop's end."""
+    cid = e["case_id"]
+    lim = lp.get("limits") or {}
+    e["loop"] = {"on": lp["on"], "why": lp["why"], "stop": lp.get("stop"),
+                 "next": ({k: lp["next"].get(k) for k in ("id", "look", "cost")}
+                          if lp.get("next") else None),
+                 "block": list(lp.get("block") or []), "left": list(lp.get("left") or []),
+                 "steps": lp.get("steps"), "captures": lp.get("captures"),
+                 "limits": {k: lim.get(k) for k in ("steps", "captures")} if lim else None}
+    if not lp["on"]:
+        return
+    x = lp.get("next")
+    if x:
+        e["agent_work"] = LOOP_WORK.format(
+            n=int(lp["steps"]) + 1, max=lim["steps"], lead=x["id"], look=x.get("look"),
+            uses=x.get("uses"), shows=x.get("shows"), id=cid,
+            capture=LOOP_CAPTURE if x.get("cost") == "capture" else "")
+        e["command"] = LOOP_COMMAND.format(id=cid)
+        return
+    if lp.get("stop") == "no-lead" and lp.get("block"):
+        marks = "; ".join(f"lead {b['lead']} ({b['look']}) `blocked: {b['blocked']}`"
+                          + (f" (`need: {b['need']}`)" if b.get("need") else "")
+                          + f": {b['why']}" for b in lp["block"])
+        e["agent_work"] = LOOP_BLOCK_WORK.format(marks=marks, id=cid)
+        e["command"] = LOOP_COMMAND.format(id=cid)
+        return
+    if lp.get("stop") == "list-unreadable":
+        e["agent_work"] = f"{lp['why']} Nothing else is done for this finding until it is."
+        return
+    if lp.get("stop") == "ruled-in":
+        r = lp.get("ruled_in") or {}
+        e["agent_work"] = LOOP_RULED_IN_WORK.format(lead=r.get("id"), look=r.get("look"))
+        return
+    left = lp.get("left") or []
+    e["agent_work"] = LOOP_EXIT_WORK.format(
+        why=lp["why"].removeprefix("the loop stopped: "), id=cid,
+        left=(" Leads it could not run: " + "; ".join(
+            f"lead {r['lead']} ({r['look']}): {r['why']}" for r in left) + ".") if left else "")
 
 
 def next_steps(workspace: Path, *, case_id: Optional[str] = None,
@@ -507,6 +693,11 @@ def next_steps(workspace: Path, *, case_id: Optional[str] = None,
                                                        "standing rule; else the inbox asks)"},
              {"command": COMMANDS["refit"], "why": "offer a refit for a pool fitted from "
                                                    "little data, once full days are stored"},
+             *([{"command": PREFLIGHT, "why": "check again what this machine can do: a "
+                                              "finding waits for a setup fix, and goes on "
+                                              "once the check says it is ready"}]
+               if any((e.get("hold") or {}).get("setup") for e in entries)
+               or any(o.get("kind") == "setup" for o in whole.get("other") or []) else []),
              {"command": COMMANDS["apply"], "why": "act on the answers you wrote"},
              {"command": COMMANDS["start"], "why": "start a run you already approved, when "
                                                    "the simulator is free"}]
@@ -553,6 +744,8 @@ STOP_TEXT = {
     "end": "nothing is left for Ascender",
     "unclear": "the records don't say what comes next",
 }
+#: A stuck finding whose hold is a setup fix (holds.setup_hold) says so.
+SETUP_STOP_TEXT = "it waits for a setup fix"
 
 
 def _cmd_text(command: str) -> str:
@@ -610,6 +803,8 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
         else:
             stop = e.get("stop") or "unclear"
             said, why = STOP_TEXT.get(stop, stop), str(e.get("why") or "")
+            if (e.get("hold") or {}).get("setup"):
+                said = SETUP_STOP_TEXT
             if why.startswith(said):
                 out.append(f"  Stops: {why}.")
             else:
