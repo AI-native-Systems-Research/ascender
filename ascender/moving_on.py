@@ -75,8 +75,8 @@ leads ID --file F` (with `"ran": N`), and the list is read again. When an
 open lead can't run because capture is not ready, or the rule does not
 cover capture, the step asks the agent to mark it blocked (a setup fix
 writes the setup item and holds the finding). When a lead is ruled in, or
-the loop stops (no lead it may run, the step or capture limit, a step with
-no new fact), the step is the study's end: draft the answer, or take one
+the loop stops (no lead it may run, the step or capture limit, a step that
+cited no new fact and settled no lead), the step is the study's end: draft the answer, or take one
 of the study's exits (ascender.cases.exits: a Spotlights search, a
 simulator run or a rung 3 hand-off as a new round; an idea named as
 untested). A round an exit started shows, at its plan step, what the exit

@@ -227,7 +227,12 @@ In the cheap loop of a rung 1 study (`SKILL.md`, step 5), add `"ran": N`
 to the file: the lead the step ran. That makes the update one step of the
 loop. Ascender checks first that the plan's scope is as approved and that
 the loop may run that lead now; then it counts the step and adds it to
-the plan's step log. A step that cites no new fact ends the loop.
+the plan's step log. Every lead already on the list keeps its `"id"`: a
+lead with no id is new, and one that matches an old lead's look is
+refused. A step that changes nothing on the list is refused and is not
+counted. A step that cites no new fact and settles no lead (none ruled
+in, ruled out, set aside or blocked, and no kind of cause ruled out) ends
+the loop.
 
 ## Made-up example
 

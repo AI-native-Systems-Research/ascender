@@ -139,7 +139,7 @@ def new_case(*, case_id: str, cluster_id: str, pool_id: str, namespace: Optional
         "rung3": None, "rung3_history": [],
         # The cheap loop (ascender.cases.loop): {study, steps (in that
         # study), captures (for the finding), last: {step, lead, look, cost,
-        # new_facts, at, leads_version}}. `ascender case leads` adds to it
+        # new_facts, settled, kinds_ruled_out, at, leads_version}}. `ascender case leads` adds to it
         # at each loop step. None: no loop step yet.
         "loop": None,
         # The study's exits (ascender.cases.exits): the escalation that
