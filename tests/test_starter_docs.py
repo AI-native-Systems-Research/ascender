@@ -515,10 +515,12 @@ def _person_args(text: str) -> set[str]:
     return {v.strip("\"'") for v in _PERSON_ARG.findall(text)}
 
 
-def test_the_docs_name_no_real_person():
+def test_the_docs_name_no_real_person(machine_git_config):
     """Examples say `--who you` or NAME. The git user name on this machine
     is a real person's, so that whole name is not in the docs. A one-word
-    name is not looked for: on its own it could be any common word."""
+    name is not looked for: on its own it could be any common word. It reads
+    the machine's own git config (the root conftest.py hides it from other
+    tests)."""
     try:
         done = subprocess.run(["git", "-C", str(ROOT), "config", "user.name"],
                               capture_output=True, text=True, check=False, timeout=30)
