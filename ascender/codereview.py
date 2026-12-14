@@ -14,12 +14,18 @@ Two steps, each safe to run twice:
 
        supplied   the owner's answer to this review's inbox item, or a dated
                   entry in supplied-versions.yaml
-       measured   the EPP's build info recorded that day (versions.epp_info;
-                  recorded only since 2026-11-22), or for vLLM, the version
-                  the servers' logs named (versions.vllm_seen: that day's
-                  vllm_info, or the same image digest read on another day)
+       measured   for the EPP, the commit its pods reported (build info,
+                  versions.epp_info; recorded only since 2026-11-22): first
+                  by the side's image digest, on any stored day a pod ran
+                  that digest (versions.epp_commits_by_digest; the same
+                  digest is the same build), else that day's build info for
+                  the active EPP names in the cluster.yaml the day ran with.
+                  For vLLM, the version the servers' logs named
+                  (versions.vllm_seen: that day's vllm_info, or the same
+                  image digest read on another day)
        from-tag   the image's tag, found as a tag in the local clone (also a
-                  vLLM version that versions.vllm_seen read from the tag)
+                  vLLM version that versions.vllm_seen read from the tag),
+                  or a `sha-<hex>` tag, which names the commit built
        missing    none of the above; never guessed
 
    Then write `changes/code-review/<day>-<pool>-<component>/material.json`
@@ -87,6 +93,8 @@ MAX_COMMITS = 300
 MAX_FILES = 300
 MAX_REVIEW_BYTES = 200_000
 TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
+#: An image tag that names the commit it was built from (`sha-1a2b3c4`).
+SHA_TAG = re.compile(r"^sha-([0-9a-f]{7,40})$")
 SIDES = ("old", "new")
 ASK_CHOICES = [
     {"choice": "fetched", "means": "I fetched it into the clone myself (or named the clone, "
@@ -221,14 +229,90 @@ def _full(clone: str, ref: str) -> Optional[str]:
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
-def _images(ws: Path, day: str, pool: str, unit: Mapping[str, Any]) -> list[str]:
+def _containers(unit: Mapping[str, Any]) -> set[str]:
+    return set(unit.get("containers") or []) | {unit["component"]}
+
+
+def _rows(ws: Path, day: str, pool: str, unit: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The side's image rows in the day's versions.json."""
     doc = _load(Path(ws) / "snapshots" / day / "versions.json") or {}
-    names = set(unit.get("containers") or []) | {unit["component"]}
-    rows = [r for comp, rs in ((doc.get("pools") or {}).get(pool) or {}).items()
+    names = _containers(unit)
+    return [r for comp, rs in ((doc.get("pools") or {}).get(pool) or {}).items()
             for r in rs or [] if r.get("container") in names
             and (unit["component"] != "vllm" or comp not in vllm_info.NOT_SERVERS
                  or r.get("container") == "vllm")]
-    return sorted({str(r.get("image")) for r in rows if r.get("image")})
+
+
+def _images(ws: Path, day: str, pool: str, unit: Mapping[str, Any]) -> list[str]:
+    return sorted({str(r.get("image")) for r in _rows(ws, day, pool, unit) if r.get("image")})
+
+
+def _digests(ws: Path, day: str, pool: str, unit: Mapping[str, Any]) -> list[str]:
+    """The side's image digests: from `image_id` (where a tagged image keeps
+    its digest), or from an image named by its digest."""
+    return sorted({d for r in _rows(ws, day, pool, unit)
+                   for d in (vllm_info.digest(r.get("image_id")),
+                             vllm_info.digest(r.get("image"))) if d})
+
+
+def _short(digest: str) -> str:
+    return digest[:len("sha256:") + 12]
+
+
+def _near(entries: Sequence[Mapping[str, str]], day: str) -> Mapping[str, str]:
+    """The entry read nearest to `day` (the earlier one on a tie)."""
+    return min(entries, key=lambda e: (abs(versions._n(e["day"]) - versions._n(day)), e["day"]))
+
+
+def _from_digests(ws: Path, unit: Mapping[str, Any], pool: str, day: str, other_day: str
+                  ) -> dict[str, Any]:
+    """The EPP commit the side's image digests name on any stored day
+    (versions.epp_commits_by_digest): {commit, source} or {note}, or {} when
+    the side has no digest. Never a guess: a digest reported with two
+    commits gives none, and so do digests that name different commits.
+
+    On a changeover day the old router's pods can still run next to the new
+    ones. When the side's digests name more than one commit, the digests
+    that also ran on the other side's day are left out, and the rest must
+    name one commit."""
+    mine = _digests(ws, day, pool, unit)
+    if not mine:
+        return {}
+    known = versions.epp_commits_by_digest(ws, _containers(unit))
+    clash = {d: known[d] for d in mine if len({e["commit"] for e in known.get(d) or []}) > 1}
+    if clash:
+        return {"note": "; ".join(
+            f"image {_short(d)} was reported with more than one commit ("
+            + ", ".join(f"{e['commit']} on {e['day']} by pod {e['pod']}" for e in es)
+            + "), so it names none" for d, es in sorted(clash.items()))}
+
+    def one(ds: Sequence[str]) -> Optional[str]:
+        commits = {e["commit"] for d in ds for e in known.get(d) or []}
+        return commits.pop() if len(commits) == 1 and all(known.get(d) for d in ds) else None
+
+    use, left_out = list(mine), []
+    commit = one(use)
+    if commit is None and len(mine) > 1:
+        other = set(_digests(ws, other_day, pool, unit))
+        rest = [d for d in mine if d not in other]
+        if rest and len(rest) < len(mine) and one(rest):
+            use, left_out, commit = rest, [d for d in mine if d in other], one(rest)
+    if commit is None:
+        unread = [d for d in mine if not known.get(d)]
+        named = sorted({e["commit"] for d in mine for e in known.get(d) or []})
+        why = (f"no stored day's build info ties image {', '.join(map(_short, unread))} to a "
+               "commit" if unread else "")
+        if len(named) > 1:
+            why += ("; " if why else "") + (f"its images name {len(named)} commits: "
+                                            f"{', '.join(named)}")
+        return {"note": f"the EPP image digests on {day}: {why}"}
+    e = _near([x for d in use for x in known[d]], day)
+    d = next(d for d in use if e in known[d])
+    src = f"snapshots/{e['day']} {versions.EPP_INFO_LABEL}: pod {e['pod']} ran {_short(d)}"
+    if left_out:
+        src += (f" (also running on {day}: {', '.join(map(_short, left_out))}, which ran on "
+                f"{other_day} too)")
+    return {"commit": commit, "source": src}
 
 
 def image_tag(image: str) -> Optional[str]:
@@ -344,19 +428,40 @@ def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_
                              "commit or release tag")
         else:
             notes.append(f"the vLLM version on {day} is not known: {seen['why']}")
+    digest_note = None
     if out["commit"] is None and unit["component"] == "epp":
-        names = _epp_names(cluster, pool)
+        got = _from_digests(ws, unit, pool, day, new_day if side == "old" else old_day)
+        if got.get("commit"):
+            out.update(commit=got["commit"], how="measured", source=got["source"])
+        digest_note = got.get("note")
+    if out["commit"] is None and unit["component"] == "epp":
+        # By router name: the names the day itself ran with, as roles in
+        # today's cluster.yaml have no dates
+        day_cluster, where = versions.cluster_of_day(ws, day)
+        if day_cluster is None:
+            where = f"today's cluster.yaml ({day} kept no cluster.yaml of its own)"
+        names = _epp_names(day_cluster or cluster, pool)
         got = versions._epp_info(ws, day, pool, names) if names else None
         if got and len(got.get("commits") or []) == 1:
             out.update(commit=got["commits"][0], how="measured",
                        source=f"snapshots/{day} {versions.EPP_INFO_LABEL} (active EPP "
-                              f"{', '.join(names)})")
+                              f"{', '.join(names)}, from {where})")
+        elif not names:
+            notes.append(f"{where} lists no active EPP for pool {pool}")
         elif got is None:
             notes.append(f"{day} did not record the EPP build info "
                          f"({versions.EPP_INFO_LABEL})")
-        else:
+        elif got.get("error") or len(got.get("commits") or []) > 1:
             notes.append(f"the EPP build info on {day} gave "
-                         f"{got.get('commits') or got.get('error') or 'no commit'}")
+                         f"{got.get('commits') or got.get('error')}")
+        elif got.get("other_pods"):
+            notes.append(f"the EPP build info on {day} named commits for pods "
+                         f"{', '.join(got['other_pods'])}, which {where} does not list as "
+                         f"pool {pool}'s active EPP ({', '.join(names)})")
+        else:
+            notes.append(f"the EPP build info on {day} named no commit for any pod")
+    if out["commit"] is None and digest_note:
+        notes.append(digest_note)
     if out["commit"] is None:
         if not images:
             notes.append(f"snapshots/{day}/versions.json names no {unit['component']} image "
@@ -364,8 +469,12 @@ def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_
         elif len(tags) > 1:
             notes.append(f"the pods ran {len(tags)} different tags on {day}: {', '.join(tags)}")
         elif not tags:
-            notes.append(f"the image on {day} is named by its digest only, and a digest "
-                         "names no commit")
+            notes.append(f"the image on {day} is named by its digest only, and no recorded "
+                         "data ties that digest to a commit")
+        elif SHA_TAG.match(tags[0]):
+            # A CI convention: the image tag names the commit built, not a git tag
+            out.update(commit=SHA_TAG.match(tags[0]).group(1), how="from-tag",
+                       source=f"image tag {tags[0]} (a commit, not a git tag)")
         elif not clone_ok:
             notes.append(f"the image tag {tags[0]} can't be looked up: no local clone")
         else:
