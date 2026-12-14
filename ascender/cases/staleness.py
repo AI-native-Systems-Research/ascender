@@ -177,6 +177,15 @@ def _apply(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], rec: dict[st
     _restore_waiting(ws, case, rec.get("was_waiting"))
     q.save(case)
     q.add_events(case_id, evs)
+    # The pause's own card first, with the choice: a close below ends the
+    # finding's other open cards (ended_cards.end).
+    if rec.get("item_id") and source in ledger.LIVE_SOURCES and rec["item_id"] not in inbox.handled(ws):
+        inbox.mark_handled(ws, rec["item_id"], by=f"ascender case stale ({who}, {source})",
+                           result=f"chosen in {source}: {choice}", answer_digest=None)
+    if rule and rec.get("item_id") and inbox.status(ws, {"item_id": rec["item_id"]}) == "open":
+        inbox.mark_handled(ws, rec["item_id"], by="ascender case stale-recommend",
+                           result=f"Ascender chose {choice} under the standing rule: "
+                                  f"{rule.get('because')}", answer_digest=None)
     if choice == "close-resolved":
         tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
         case = q.get(case_id)
@@ -190,17 +199,8 @@ def _apply(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], rec: dict[st
                   "may have made its evidence stale, and its study's answer was final"
                   + (f" ({who}: {note})" if note else ""))
         out["checkouts"] = stages._close(ws, case, as_=REPLACED, reason=reason, who=who,
-                                         source=source, tools=tools, at=at)
-        case = q.get(case_id)
-        case["closed"]["into"] = out["new_case"]
-        q.save(case)
-    if rec.get("item_id") and source in ledger.LIVE_SOURCES and rec["item_id"] not in inbox.handled(ws):
-        inbox.mark_handled(ws, rec["item_id"], by=f"ascender case stale ({who}, {source})",
-                           result=f"chosen in {source}: {choice}", answer_digest=None)
-    if rule and rec.get("item_id") and inbox.status(ws, {"item_id": rec["item_id"]}) == "open":
-        inbox.mark_handled(ws, rec["item_id"], by="ascender case stale-recommend",
-                           result=f"Ascender chose {choice} under the standing rule: "
-                                  f"{rule.get('because')}", answer_digest=None)
+                                         source=source, tools=tools, at=at,
+                                         into=out["new_case"])
     out["case"] = q.get(case_id)
     return out
 

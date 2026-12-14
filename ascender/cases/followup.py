@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from ascender import goals as goalmod, inbox, ledger
-from ascender.cases import store
+from ascender.cases import ended_cards, store
 
 BEFORE_DAYS = 7
 #: The share of the predicted change that must show, when `holds_if` is not given.
@@ -358,11 +358,13 @@ def close_shipped(ws: Path, case: dict[str, Any], *, reason: str, who: str, sour
                              "at": at})
     q = _q(ws)
     q.save(case)
+    ended = ended_cards.end(ws, case, by=f"{who} (finding closed)", at=at)
     q.add_events(case["case_id"], [_ev("closed", case, who=who, source=source, at=at,
                                        key=["closed", "shipped", at],
                                        detail={"as": "shipped", "reason": reason,
                                                "checkouts": [KEPT] if case.get("checkouts")
-                                               else []})])
+                                               else [],
+                                               **({"ended_items": ended} if ended else {})})])
 
 
 def _open_linked(ws: Path, case: dict[str, Any], m: Mapping[str, Any], *, day: str, who: str,

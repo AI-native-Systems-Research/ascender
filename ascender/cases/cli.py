@@ -190,8 +190,10 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     cl.add_argument("--as", dest="as_", required=True, choices=edit.OWNER_CLOSE)
     cl.add_argument("--reason", required=True)
     cl.add_argument("--end-items", action="store_true",
-                    help="also mark this finding's items that wait on you as not needed (the "
-                         "page's \"Not worth it\")")
+                    help="mark every item of this finding that waits on you as not needed "
+                         "(the page's \"Not worth it\"). Without it, a close still ends the "
+                         "items about the finding's own steps, which can never work once it "
+                         "is done; this also ends the rest, such as a hand score")
     _human(cl)
     cl.set_defaults(func=lambda a: _run(_close, a))
     r = sub.add_parser("reopen", help="put a done finding back in progress")

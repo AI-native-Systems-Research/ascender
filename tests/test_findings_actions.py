@@ -329,14 +329,23 @@ def test_not_worth_it_is_refused_for_a_done_finding(gws):
     assert store.LocalWorkQueue(gws.root).get("oak-1")["status"] == "open"
 
 
-def test_a_plain_close_leaves_the_items_as_they_are(gws):
+def test_a_plain_close_ends_only_the_cards_that_can_never_work_now(gws):
+    """Issue #37: a go or a question about the done finding's steps can
+    never work, so even a plain close ends it. An answered card and
+    another finding's card are left as they are."""
     blind, go, answered, other = _finding_with_items(gws)
-    edit.close(gws.root, "oak-1", as_="nothing-to-do", reason="r", who=WHO, source="chat",
+    ws = gws.root
+    edit.close(ws, "oak-1", as_="nothing-to-do", reason="r", who=WHO, source="chat",
                environ={})
-    for iid in (blind, go, other):
-        assert inbox.status(gws.root, inbox.find_item(gws.root, iid)) == "open"
-    (ev,) = _case_events(gws.root, "oak-1", "closed")
-    assert ev["detail"] == {"as": "nothing-to-do", "reason": "r"}     # as before
+    h = inbox.handled(ws)
+    for iid in (blind, go):
+        assert h[iid]["result"] == "not needed: finding oak-1 is done (nothing to do)"
+    assert inbox.status(ws, inbox.find_item(ws, answered)) == "answered"
+    assert inbox.status(ws, inbox.find_item(ws, other)) == "open"
+    (ev,) = _case_events(ws, "oak-1", "closed")
+    ended = ev["detail"].pop("ended_items")
+    assert ev["detail"] == {"as": "nothing-to-do", "reason": "r"}
+    assert sorted(ended) == sorted([blind, go])
 
 
 def test_case_close_end_items_from_the_cli_does_what_the_page_does(gws, capsys):
