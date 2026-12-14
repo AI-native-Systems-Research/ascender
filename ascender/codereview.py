@@ -279,14 +279,10 @@ def _from_digests(ws: Path, unit: Mapping[str, Any], pool: str, day: str, other_
     if not mine:
         return {}
     known = versions.epp_commits_by_digest(ws, _containers(unit))
-    clash = {d: known[d] for d in mine if len({e["commit"] for e in known.get(d) or []}) > 1}
-    if clash:
-        return {"note": "; ".join(
-            f"image {_short(d)} was reported with more than one commit ("
-            + ", ".join(f"{e['commit']} on {e['day']} by pod {e['pod']}" for e in es)
-            + "), so it names none" for d, es in sorted(clash.items()))}
 
     def one(ds: Sequence[str]) -> Optional[str]:
+        # A digest reported with two commits makes the set bigger than one,
+        # so it names none here too
         commits = {e["commit"] for d in ds for e in known.get(d) or []}
         return commits.pop() if len(commits) == 1 and all(known.get(d) for d in ds) else None
 
@@ -298,6 +294,15 @@ def _from_digests(ws: Path, unit: Mapping[str, Any], pool: str, day: str, other_
         if rest and len(rest) < len(mine) and one(rest):
             use, left_out, commit = rest, [d for d in mine if d in other], one(rest)
     if commit is None:
+        # The clash is checked only now: a clashing digest the changeover
+        # step left out does not stop the rest from naming a commit
+        clash = {d: known[d] for d in mine
+                 if len({e["commit"] for e in known.get(d) or []}) > 1}
+        if clash:
+            return {"note": "; ".join(
+                f"image {_short(d)} was reported with more than one commit ("
+                + ", ".join(f"{e['commit']} on {e['day']} by pod {e['pod']}" for e in es)
+                + "), so it names none" for d, es in sorted(clash.items()))}
         unread = [d for d in mine if not known.get(d)]
         named = sorted({e["commit"] for d in mine for e in known.get(d) or []})
         why = (f"no stored day's build info ties image {', '.join(map(_short, unread))} to a "

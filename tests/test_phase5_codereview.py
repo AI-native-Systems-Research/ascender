@@ -541,6 +541,24 @@ def test_an_old_router_still_running_on_the_new_day_is_left_out(ws, tmp_path):
     assert "also running" in m["new"]["source"]
 
 
+def test_a_clash_on_an_old_router_left_out_does_not_block_the_new_one(ws, tmp_path):
+    # The old digest was once reported with a second commit (D3), but on the
+    # new day it also ran on the old day, so it is left out; the new digest
+    # alone names one commit.
+    c = _router_repo(ws, tmp_path)
+    _epp_day(ws, D1, buckets={"epp": [_dg("old")]}, info=[("pine-epp-v1-a-1", c["old"][:9])],
+             pods=[("pine-epp-v1-a-1", _dg("old"))])
+    _epp_day(ws, D2, buckets={"epp": [_dg("old")], "other": [_dg("new")]},
+             info=[("pine-epp-v1-a-1", c["old"][:9]), ("pine-router-b-1", c["new"][:9])],
+             pods=[("pine-epp-v1-a-1", _dg("old")), ("pine-router-b-1", _dg("new"))])
+    _epp_day(ws, D3, buckets={"epp": [_dg("old")]}, info=[("pine-epp-v1-c-1", "1234567")],
+             pods=[("pine-epp-v1-c-1", _dg("old"))])
+    m = _epp_material(ws)
+    assert (m["new"]["how"], m["new"]["full"]) == ("measured", c["new"])
+    assert "also running" in m["new"]["source"]
+    assert "more than one commit" in m["old"]["note"]
+
+
 def test_a_sha_image_tag_is_read_as_a_commit(ws, tmp_path):
     c = _router_repo(ws, tmp_path)
     for day, key in ((D1, "old"), (D2, "new")):
