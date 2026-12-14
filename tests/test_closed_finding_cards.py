@@ -13,8 +13,9 @@ import json
 import pytest
 
 import phase5_fakes as f5
-from ascender import inbox, unattended
-from ascender.cases import apply as apply_mod, edit, ended_cards, followup, stages, staleness, store
+from ascender import inbox, study_tools, unattended
+from ascender.cases import (action, apply as apply_mod, edit, ended_cards, followup, stages,
+                            staleness, store)
 from ascender.ui import actions, data, pages
 from phase4_fakes import world  # noqa: F401  (fixture)
 from test_phase5_stale import D2, FakeGw, _answer, _at_verdict, _case, _events
@@ -245,3 +246,69 @@ def test_the_page_closes_a_dead_card_and_sends_the_owner_to_the_new_finding(ws):
     assert (done.redirect, done.msg) == (pages.case_link("pine-b"), "finding-done")
     assert done.msg in actions.DONE
     assert _state(ws, iid) == "handled"
+
+
+# --------------------------------------------------------------------------- #
+# The other close paths, and what goes wrong on the way
+# --------------------------------------------------------------------------- #
+
+
+class _ToolsThatFail(FakeGw):
+    """Groundwork can't tell whether a checkout is safe to remove."""
+
+    def safe_to_remove(self, path, studies):
+        raise study_tools.ToolError("made-up failure")
+
+
+def test_the_filing_close_still_closes_the_cards_when_groundwork_fails(ws):
+    """action._close's fallback: the checkouts stay, the finding and its
+    dead cards still close."""
+    _open(ws, "pine-a")
+    iid = _card(ws, "pine-a", "issue-approval")
+    q = store.LocalWorkQueue(ws)
+    c = q.get("pine-a")
+    c["checkouts"] = [{"path": "checkouts/made-up", "clone": "clones/made-up", "repo": "r"}]
+    q.save(c)
+    notes = action._close(ws, q.get("pine-a"), as_="filed", reason="made up", who=WHO,
+                          source="chat", tools=_ToolsThatFail())
+    assert notes == ["checkouts kept: groundwork can't tell they are safe to remove "
+                     "(made-up failure)"]
+    assert _case(ws, "pine-a")["status"] == "closed"
+    assert _result(ws, iid) == "not needed: finding pine-a is done (issue filed)"
+    [closed] = [e for e in _events(ws, "pine-a") if e["kind"] == "closed"]
+    assert closed["detail"]["ended_items"] == [iid]
+
+
+def test_inbox_apply_goes_on_when_the_sweep_of_done_findings_fails(ws, monkeypatch):
+    def fail(ws, *, by):
+        raise OSError("made-up failure")
+
+    monkeypatch.setattr(ended_cards, "end_all", fail)
+    lines = []
+    out = apply_mod.apply(ws, tools=FakeGw(), appr=object(), out=lines.append)
+    assert out == {"done": [], "left": []}
+    assert "left as it is: the cards of done findings: made-up failure" in lines
+
+
+def test_a_finding_that_no_longer_loads_is_named_and_its_cards_are_left(ws):
+    """A chain that points at a finding that is gone, and a card about a
+    finding that is gone: the words stop at the name, and the card is left."""
+    _open(ws, "pine-a")
+    q = store.LocalWorkQueue(ws)
+    c = q.get("pine-a")
+    store.mark_closed(c, {"as": "replaced", "reason": "r", "who": WHO, "source": "chat",
+                          "at": "2026-11-23T10:00:00Z", "into": "pine-gone"})
+    q.save(c)
+    assert ended_cards.next_finding(q, q.get("pine-a")) == "pine-gone"
+    assert ended_cards.done_words(ws, q.get("pine-a")) == \
+        "finding pine-a is done (replaced by pine-gone)"
+    # a card about a finding that is gone
+    path, _ = inbox.write_item(ws, day=D2, kind="try-again", key=["pine-gone", "k"],
+                               title="a try-again", body="Made up.",
+                               choices=[{"choice": "ok", "means": "ok"}],
+                               cluster_id=c["cluster_id"], pool_id=c["pool_id"],
+                               case_id="pine-gone")
+    orphan = path.stem
+    assert ended_cards.dead_card_words(ws, inbox.find_item(ws, orphan)) is None
+    assert ended_cards.end_all(ws, by=WHO) == []
+    assert _state(ws, orphan) == "open"
