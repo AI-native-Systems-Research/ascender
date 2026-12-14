@@ -157,12 +157,24 @@ NOT_DARK = (
 )
 
 
+def _common_prefix(names: list[str]) -> str:
+    """The longest start all of `names` share, as plain strings (not paths).
+    The smallest and largest names differ first, so comparing those two is
+    enough. This replaces os.path.commonprefix, deprecated in Python 3.15."""
+    if not names:
+        return ""
+    lo, hi = min(names), max(names)
+    n = 0
+    while n < min(len(lo), len(hi)) and lo[n] == hi[n]:
+        n += 1
+    return lo[:n]
+
+
 def short_epp_names(names: list[str], among: list[str]) -> list[str]:
     """Each name without the dash-ended prefix all of `among` share (the
     pool's EPPs): `x-epp-v6` -> `v6`. A name left empty keeps its full
     form."""
-    import os
-    prefix = os.path.commonprefix(sorted(set(among))) if len(set(among)) > 1 else ""
+    prefix = _common_prefix(list(set(among))) if len(set(among)) > 1 else ""
     prefix = prefix[:prefix.rfind("-") + 1] if "-" in prefix else ""
     return [n[len(prefix):] or n for n in names]
 
