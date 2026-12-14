@@ -18,6 +18,10 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     /cases                 sends you to / with the same filters (old links)
     /case/<id>             the finding's full map, above the case's sections
     /rules                 each pool's goals and every rule, with the newest day's numbers (read only)
+    /standing-rule         the standing rule: on or off, by whom, each step and whether it is
+                           covered, what always asks, the cost and loop limits (issue #33)
+    /config                what Ascender reads, read only, with the command that changes
+                           each part: cluster.yaml, rules, baselines, the environment
     /inbox[?item=ID&show=open|answered|handled|all]
                            the inbox: a short list on the left, the picked
                            item and its answer form on the right
@@ -30,6 +34,11 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     POST /finding/<id>/reject-fact    the undo of a decision fact the rule approved
     POST /finding/<id>/reject-work-item  rejects the drafted work item
     POST /finding/<id>/reopen-finding the undo of how a done finding ended
+    POST /standing-rule/on     turn the standing rule on (every step, or the ticked
+                               ones); one click, then Confirm with your name, `source: ui`
+    POST /standing-rule/off    turn it off, the same way
+    POST /standing-rule/limits draft new cost or loop limits: a cluster.yaml change whose
+                               go is its `cluster-change` card in the inbox
 
 Safety:
 
@@ -87,6 +96,7 @@ HEADERS = {
 _CASE_PATH = re.compile(r"^/case/([^/]+)(?:/(file|close|reopen|merge|split))?$")
 _ITEM_PATH = re.compile(r"^/inbox/([^/]+)/answer$")
 _FINDING_PATH = re.compile(r"^/finding/([^/]+)/([a-z-]+)$")
+_RULE_PATH = re.compile(r"^/standing-rule/(on|off|limits)$")
 
 
 class Refusal(Exception):
@@ -236,6 +246,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/rules":
             self._html(200, pages.rules_page(ctx, data.rules_view(ws), q.get("pool", "")))
             return
+        if path == "/standing-rule":
+            self._html(200, pages.standing_rule_page(ctx, data.standing_rule_view(ws),
+                                                     msg=actions.DONE.get(q.get("msg", ""))))
+            return
+        if path == "/config":
+            self._html(200, pages.config_page(ctx, data.config_view(ws, self.server.environ)))
+            return
         m = _CASE_PATH.match(path)
         if m and m.group(2) in (None, "file"):
             try:
@@ -249,7 +266,8 @@ class Handler(BaseHTTPRequestHandler):
             except (data.NotFound, store.CaseError) as exc:
                 self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
             return
-        if m or path == "/ask" or _ITEM_PATH.match(path) or _FINDING_PATH.match(path):
+        if m or path == "/ask" or _ITEM_PATH.match(path) or _FINDING_PATH.match(path) or \
+                _RULE_PATH.match(path):
             raise Refusal(HTTPStatus.METHOD_NOT_ALLOWED, "refused: an action must be a POST")
         raise Refusal(HTTPStatus.NOT_FOUND, "not found")
 
@@ -281,8 +299,11 @@ class Handler(BaseHTTPRequestHandler):
             m = _CASE_PATH.match(path)
             im = _ITEM_PATH.match(path)
             fm = _FINDING_PATH.match(path)
+            rm = _RULE_PATH.match(path)
             if path == "/ask":
                 name, cid = "ask", None
+            elif rm:
+                name, cid = "rule-" + rm.group(1), None
             elif im:
                 name, cid = "answer", unquote(im.group(1))
             elif fm and fm.group(2) in actions.FINDING_ACTIONS:
@@ -305,8 +326,8 @@ class Handler(BaseHTTPRequestHandler):
             self._html(403, pages.message_page(ctx, "Refused", str(exc), back=back))
             return
         except actions.Stale as exc:
-            self._html(409, pages.message_page(ctx, "This finding changed", str(exc), back=back,
-                                               kind="warn"))
+            title = "This changed" if name in actions.RULE_ACTIONS else "This finding changed"
+            self._html(409, pages.message_page(ctx, title, str(exc), back=back, kind="warn"))
             return
         except data.NotFound as exc:
             self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))

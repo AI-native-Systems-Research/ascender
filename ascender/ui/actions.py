@@ -80,6 +80,14 @@ FINDING_ACTIONS = ("not-worth-it", "change-plan", "do-now", "reject-fact",
 #: draws "home" (/) since the first page lost its buttons (owner
 #: 2026-12-02); it stays for a form drawn before that.
 BACK = ("home", "inbox", "finding")
+#: The Standing rule tab's buttons (issue #33): turn the rule on (for every
+#: step, or the ticked ones), turn it off, and draft new limits. On and off
+#: call standing_rule.turn_on / turn_off with `source: ui`, after one click
+#: and Confirm with the owner's name (owner, 2026-12-14: no code to type).
+#: New limits are a cluster.yaml draft (ascender.cluster_change), and the
+#: owner's go is its `cluster-change` card in the inbox.
+RULE_ACTIONS = ("rule-on", "rule-off", "rule-limits")
+RULE_PAGE = "/standing-rule"
 #: Words shown after an action, by the `msg` key in the link. Fixed words,
 #: so a link cannot make the page say something else.
 DONE = {"closed": "Closed.", "reopened": "Reopened.", "merged": "Merged.",
@@ -93,7 +101,12 @@ DONE = {"closed": "Closed.", "reopened": "Reopened.", "merged": "Merged.",
         "queued": "Queued for the next scheduled run. It grants nothing: a go still asks you.",
         "fact-rejected": "The decision fact is set to deprecated. It reaches no agent.",
         "work-rejected": "The work item is rejected, and the finding ended as rejected. You "
-                         "can reopen it."}
+                         "can reopen it.",
+        "rule-on": "The standing rule is on. Every approval under it names the event below.",
+        "rule-off": "The standing rule is off. Every go asks you again.",
+        "rule-same": "Nothing changed: the standing rule was already like that.",
+        "limits-drafted": "Drafted. Nothing in cluster.yaml changed yet: your go on its card "
+                          "in the inbox puts it in."}
 
 
 class ActionError(ValueError):
@@ -164,7 +177,10 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
             "change-plan": "sending a plan back", "do-now": "queueing a step",
             "reject-fact": "rejecting a decision fact",
             "reject-work-item": "rejecting a work item",
-            "reopen-finding": "reopening a finding"}.get(name)
+            "reopen-finding": "reopening a finding",
+            "rule-on": "turning the standing rule on",
+            "rule-off": "turning the standing rule off",
+            "rule-limits": "changing the standing rule's limits"}.get(name)
     if what is None:
         raise data.NotFound(f"no action {name!r}")
     unattended.refuse_if_set(what, environ)
@@ -175,6 +191,9 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
         return _ask(ws, form, step, environ)
     if name == "answer":
         return _answer(ws, case_id or "", form, step, environ, tools)
+    if name in RULE_ACTIONS:
+        return {"rule-on": _rule_on, "rule-off": _rule_off,
+                "rule-limits": _rule_limits}[name](ws, form, step, environ)
     case_id = data.check_case_id(ws, case_id or "")
     _fresh(ws, case_id, _one(form, "digest"))
     if name in FINDING_ACTIONS:
@@ -319,6 +338,8 @@ def error_back(ws: Path, name: str, case_id: Optional[str],
     """Where a refusal's or an error's Back link goes: for an answer, the
     page it came from (its `back` field, one of BACK; findings guide design,
     owner 2026-11-25, build step 4), else the case, else /. Reads only."""
+    if name in RULE_ACTIONS:
+        return RULE_PAGE
     if name != "answer":
         return pages.case_link(case_id) if case_id else "/"
     back = _one(form, "back") or "inbox"
@@ -635,3 +656,147 @@ def _reopen_finding(ws, cid, form, step, environ, tools=None):
 def _q(cid: str) -> str:
     from urllib.parse import quote
     return quote(cid, safe="")
+
+
+# --------------------------------------------------------------------------- #
+# The Standing rule tab
+# --------------------------------------------------------------------------- #
+
+
+def _rule_fresh(ws: Path, form: Mapping[str, Sequence[str]]) -> str:
+    """The form was drawn from the rule as it is now (its newest on or off
+    event), else Stale."""
+    from ascender import standing_rule
+    try:
+        now = data.rule_version(ws)
+    except standing_rule.RuleError as exc:
+        raise ActionError(str(exc)) from None
+    if _one(form, "version") != now:
+        raise Stale("the standing rule changed since you opened the page; reload and look "
+                    "again")
+    return now
+
+
+def _rule_on(ws, form, step, environ):
+    from ascender import standing_rule as sr
+    who = _who(form)
+    version = _rule_fresh(ws, form)
+    ticked = [str(x).strip() for x in form.get("only") or [] if str(x).strip()]
+    bad = [x for x in ticked if x not in sr.LIST]
+    if bad:
+        raise ActionError(f"not on the standing rule's list: {', '.join(bad)}")
+    if not ticked:
+        raise ActionError("tick at least one step for the standing rule to cover")
+    only = [k for k in sr.STEPS if k in set(ticked)]
+    partial = only != list(sr.STEPS)
+    if step == "do":
+        try:
+            res = sr.turn_on(ws, who=who, environ=environ, only=only if partial else None,
+                             source=SOURCE)
+        except sr.RuleError as exc:
+            raise ActionError(str(exc)) from None
+        return Done(RULE_PAGE, "rule-same" if res["state"] == "already" else "rule-on")
+    argv = ["ascender", "standing-rule", "on", "--who", who]
+    for k in only if partial else []:
+        argv += ["--only", k]
+    covered = "; ".join(sr.LIST[k] for k in only)
+    left = [sr.LIST[k] for k in sr.STEPS if k not in only]
+    return Confirm(
+        title="Turn the standing rule on?",
+        summary=(f"Turn the standing rule on, by {who}. From then on, Ascender approves by "
+                 f"itself: {covered}."
+                 + (f" Still asks you: {'; '.join(left)}." if left else "")
+                 + " Everything on the \"always asks you\" list still asks you. Each "
+                 "approval under the rule names the event this writes, and you can turn the "
+                 "rule off at any time."),
+        argv=argv + _ws_args(ws), action=RULE_PAGE + "/on", back=RULE_PAGE,
+        fields={"version": version, "only": only, "who": who})
+
+
+def _rule_off(ws, form, step, environ):
+    from ascender import standing_rule as sr
+    who = _who(form)
+    version = _rule_fresh(ws, form)
+    if step == "do":
+        try:
+            res = sr.turn_off(ws, who=who, environ=environ, source=SOURCE)
+        except sr.RuleError as exc:
+            raise ActionError(str(exc)) from None
+        return Done(RULE_PAGE, "rule-same" if res["state"] == "already" else "rule-off")
+    return Confirm(
+        title="Turn the standing rule off?",
+        summary=(f"Turn the standing rule off, by {who}. From then on every step asks you, as "
+                 "before the rule. Approvals it already gave stay recorded, and you can undo "
+                 "each one from its finding."),
+        argv=["ascender", "standing-rule", "off", "--who", who] + _ws_args(ws),
+        action=RULE_PAGE + "/off", back=RULE_PAGE, fields={"version": version, "who": who})
+
+
+#: The reason a limits draft gives when the owner leaves it empty.
+LIMITS_WHY = "new standing rule limits, set on the local page"
+#: The words above the command on the limits' Confirm page: the CLI draft
+#: records `source: agent` (an agent drafts it from chat), the page `ui`.
+LIMITS_ARGV_WORDS = ("The same draft from a terminal (the draft's record then says source: "
+                     "agent instead of source: ui):")
+
+
+def _limit_text(form: Mapping[str, Sequence[str]], parts: Sequence[tuple[str, str]]
+                ) -> Optional[str]:
+    given = [(k, _one(form, f)) for k, f in parts]
+    text = ",".join(f"{k}={v}" for k, v in given if v)
+    return text or None
+
+
+def _rule_limits(ws, form, step, environ):
+    import yaml
+    from ascender import cluster_change as cc, standing_rule as sr
+    who = _who(form)
+    why = " ".join(_one(form, "why").split()) or LIMITS_WHY
+    clear = _one(form, "clear_cost") == "1"
+    cost = _limit_text(form, (("hours", "cost_hours"), ("dollars", "cost_dollars")))
+    loop = _limit_text(form, (("steps", "loop_steps"), ("captures", "loop_captures")))
+    if clear and cost:
+        raise ActionError("give a new cost limit, or tick \"clear the cost limit\", not both")
+    if not (clear or cost or loop):
+        raise ActionError("give a new cost limit, new loop limits, or tick \"clear the cost "
+                          "limit\"")
+    ops = cc.parse_ops(set_cost_limit=cost, clear_cost_limit=clear, set_loop_limits=loop)
+    base = _one(form, "base")
+    if not base or base != data.cluster_sha(ws):
+        raise Stale("cluster.yaml changed since you opened the page; reload and look again")
+    try:
+        doc = yaml.safe_load((Path(ws) / "cluster.yaml").read_text(encoding="utf-8")) or {}
+        if cc.apply_to_doc(doc, ops) == cc._plain(doc):
+            raise ActionError("no change: those are the limits cluster.yaml has now")
+    except (OSError, yaml.YAMLError) as exc:
+        raise ActionError(f"cluster.yaml can't be read: {exc}") from None
+    if step == "do":
+        res = cc.draft(ws, why=why, by=who, ops=ops, source=SOURCE)
+        return Done(RULE_PAGE, "limits-drafted", {"item": res.get("item")})
+    argv = ["ascender", "cluster", "change", "draft", "--why", why, "--by", who]
+    words = []
+    if clear:
+        argv.append("--clear-cost-limit")
+        words.append(f"clear the cost limit (now: {sr.limit_text(sr.cost_limit(ws))}), so every "
+                     "simulator run asks you")
+    elif cost:
+        argv += ["--set-cost-limit", cost]
+        words.append(f"set the cost limit to {cost.replace(',', ', ')} (now: "
+                     f"{sr.limit_text(sr.cost_limit(ws))})")
+    if loop:
+        argv += ["--set-loop-limits", loop]
+        words.append(f"set the cheap loop's limits to {loop.replace(',', ', ')} (now: "
+                     f"{sr.loop_text(sr.loop_limits(ws))})")
+    return Confirm(
+        title="Draft new limits?",
+        summary=(f"Draft a change to cluster.yaml, by {who}: {'; and '.join(words)}. Why: "
+                 f"{why}. Nothing changes yet: the draft gets a card in the inbox, and your go "
+                 "there puts it in cluster.yaml (a dated copy of the old file is kept)."),
+        argv=argv + _ws_args(ws), action=RULE_PAGE + "/limits", back=RULE_PAGE,
+        argv_words=LIMITS_ARGV_WORDS,
+        fields={"base": base, "clear_cost": "1" if clear else "",
+                "cost_hours": _one(form, "cost_hours"),
+                "cost_dollars": _one(form, "cost_dollars"),
+                "loop_steps": _one(form, "loop_steps"),
+                "loop_captures": _one(form, "loop_captures"),
+                "why": _one(form, "why"), "who": who})

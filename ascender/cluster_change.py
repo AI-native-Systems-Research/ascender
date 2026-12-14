@@ -12,7 +12,9 @@ reads the file as it is, as before.
           [--add-pool ID=NAMESPACE[:IP] ...] [--set-server-label POOL=NAME=VALUE ...]
           [--set-epp-mode POOL=one|failover|active-active ...]
           [--set-epp NAME=POOL:ROLE[:SINCE] ...] [--retire-pool ID ...]
-          [--set-ca-bundle PATH] | --file PROPOSED.yaml
+          [--set-ca-bundle PATH]
+          [--set-cost-limit hours=H,dollars=D | --clear-cost-limit]
+          [--set-loop-limits steps=N,captures=N] | --file PROPOSED.yaml
     ascender cluster change approve NAME --digest D --who W --quote "the owner's words"
     ascender cluster change reject  NAME --digest D --who W [--note N]
     ascender cluster change list
@@ -82,6 +84,15 @@ no card and writes it with `apply_under_rule`: the event's source is
 `standing-rule`, its who `ascender`, and it names the rule's on-event. It
 may run unattended.
 
+**7. The standing rule's limits.** `--set-cost-limit` writes
+`guide.free_run_limit` (either part, or both; the parts given replace the
+whole limit), `--clear-cost-limit` takes it out (every simulator run then
+asks), and `--set-loop-limits` writes `guide.loop_limits` (a part left out
+takes its default; standing_rule.LOOP_DEFAULTS). The numbers are checked
+the way standing_rule reads them, so a draft never writes a limit that
+would read as "no limit" or "no loop". The local page's Standing rule tab
+drafts these, and the owner's go is the same `cluster-change` card.
+
 Every step is safe to run twice.
 """
 from __future__ import annotations
@@ -115,7 +126,15 @@ _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FLOW = re.compile(r"^(\s*)-\s*(\{.*\})\s*(#.*)?$")
 _TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:")
 OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label",
-       "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle")
+       "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle", "set_cost_limit",
+       "clear_cost_limit", "set_loop_limits")
+#: Where the standing rule reads its limits (standing_rule.LIMIT_SECTION,
+#: LIMIT_KEY, LOOP_KEY; a test holds them equal).
+GUIDE = "guide"
+COST_KEY = "free_run_limit"
+LOOP_KEY = "loop_limits"
+COST_PARTS = ("hours", "dollars")
+LOOP_PARTS = ("steps", "captures")
 #: What a new namespace adds to the daily run (A6, A7).
 PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
               "list) and its EPP build info")
@@ -253,10 +272,12 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
               add_pool: Sequence[str] = (), set_server_label: Sequence[str] = (),
               set_epp: Sequence[str] = (), retire_pool: Sequence[str] = (),
               set_ca_bundle: Optional[str] = None,
-              set_epp_mode: Sequence[str] = ()) -> list[dict[str, Any]]:
+              set_epp_mode: Sequence[str] = (), set_cost_limit: Optional[str] = None,
+              clear_cost_limit: bool = False,
+              set_loop_limits: Optional[str] = None) -> list[dict[str, Any]]:
     """The command line's edits as op dicts, in a fixed order (pools first,
     then their InferencePools and labels, then EPPs, then retirements, then
-    the Prometheus CA file)."""
+    the Prometheus CA file, then the standing rule's limits)."""
     ops: list[dict[str, Any]] = []
 
     def two(text: str, flag: str, what: str) -> tuple[str, str]:
@@ -300,7 +321,81 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
         ops.append({"op": "retire_pool", "pool": str(pid).strip()})
     if set_ca_bundle is not None:
         ops.append({"op": "set_ca_bundle", "path": ca_bundle_path(set_ca_bundle)})
+    if set_cost_limit is not None and clear_cost_limit:
+        raise ClusterChangeError("--set-cost-limit and --clear-cost-limit: give one of the two")
+    if set_cost_limit is not None:
+        ops.append({"op": "set_cost_limit", "limit": cost_limit_value(set_cost_limit)})
+    if clear_cost_limit:
+        ops.append({"op": "clear_cost_limit"})
+    if set_loop_limits is not None:
+        ops.append({"op": "set_loop_limits", "limits": loop_limits_value(set_loop_limits)})
     return ops
+
+
+def _parts(text: Any, flag: str, parts: Sequence[str]) -> dict[str, str]:
+    """`a=1,b=2` as {"a": "1", "b": "2"}: only `parts`, each once, at least one."""
+    out: dict[str, str] = {}
+    example = ",".join(f"{p}=N" for p in parts)
+    for bit in str(text or "").split(","):
+        if not bit.strip():
+            continue
+        k, sep, v = bit.partition("=")
+        k, v = k.strip(), v.strip()
+        if not sep or not k or not v:
+            raise ClusterChangeError(f"{flag} {text!r}: write {example}")
+        if k not in parts:
+            raise ClusterChangeError(f"{flag} {text!r}: {k!r} is not one of "
+                                     f"{', '.join(parts)}")
+        if k in out:
+            raise ClusterChangeError(f"{flag} {text!r}: {k} is given twice")
+        out[k] = v
+    if not out:
+        raise ClusterChangeError(f"{flag} needs at least one part: {example}")
+    return out
+
+
+def cost_limit_value(text: Any) -> dict[str, Any]:
+    """`hours=H,dollars=D` (either or both) as the cost limit's mapping:
+    numbers of 0 or more (standing_rule.cost_limit reads anything else as
+    no limit, so it is refused here)."""
+    import math
+    out: dict[str, Any] = {}
+    for k, v in _parts(text, "--set-cost-limit", COST_PARTS).items():
+        try:
+            n: Any = int(v) if re.fullmatch(r"\d+", v) else float(v)
+        except ValueError:
+            raise ClusterChangeError(f"--set-cost-limit: {k} is {v!r}; give a number of 0 or "
+                                     "more") from None
+        if not math.isfinite(n) or n < 0:
+            raise ClusterChangeError(f"--set-cost-limit: {k} is {v!r}; give a number of 0 or "
+                                     "more")
+        out[k] = n
+    return {k: out[k] for k in COST_PARTS if k in out}
+
+
+def loop_limits_value(text: Any) -> dict[str, Any]:
+    """`steps=N,captures=N` (either or both) as the loop limits' mapping:
+    whole numbers of 0 or more (standing_rule.loop_limits reads anything
+    else as no loop). A part left out takes its default."""
+    out: dict[str, Any] = {}
+    for k, v in _parts(text, "--set-loop-limits", LOOP_PARTS).items():
+        if not re.fullmatch(r"\d+", v):
+            raise ClusterChangeError(f"--set-loop-limits: {k} is {v!r}; give a whole number "
+                                     "of 0 or more")
+        out[k] = int(v)
+    return {k: out[k] for k in LOOP_PARTS if k in out}
+
+
+def _guide_of(out: dict[str, Any], *, make: bool) -> Optional[dict[str, Any]]:
+    g = out.get(GUIDE)
+    if g is None:
+        if not make:
+            return None
+        g = out[GUIDE] = {}
+    if not isinstance(g, dict):
+        raise ClusterChangeError(f"cluster.yaml's {GUIDE}: is not a mapping; edit it by hand, "
+                                 "or draft the whole file with --file")
+    return g
 
 
 def _epp_mode(mode: Any) -> str:
@@ -373,6 +468,22 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 raise ClusterChangeError("cluster.yaml has no prometheus: block to add "
                                          "ca_bundle to")
             prom["ca_bundle"] = ca_bundle_path(op["path"])
+        elif kind == "set_cost_limit":
+            if not op.get("limit"):
+                raise ClusterChangeError("--set-cost-limit needs hours, dollars or both")
+            _guide_of(out, make=True)[COST_KEY] = dict(op["limit"])
+        elif kind == "clear_cost_limit":
+            g = _guide_of(out, make=False)
+            if g is None or COST_KEY not in g:
+                raise ClusterChangeError("there is no cost limit to clear (cluster.yaml has no "
+                                         f"{GUIDE}.{COST_KEY})")
+            del g[COST_KEY]
+            if not g:
+                del out[GUIDE]
+        elif kind == "set_loop_limits":
+            if not op.get("limits"):
+                raise ClusterChangeError("--set-loop-limits needs steps, captures or both")
+            _guide_of(out, make=True)[LOOP_KEY] = dict(op["limits"])
         elif kind == "retire_pool":
             _pool_of(out, op["pool"])
             out["pools"] = [p for p in out["pools"]
@@ -493,14 +604,34 @@ class _Text:
 
     def set_prometheus_key(self, key: str, value: Any) -> None:
         """Set `key` in the block-style top-level `prometheus:` section."""
-        start, end = _section(self.lines, "prometheus")
-        head, _c = _split_comment(self.lines[start].rstrip("\n").split(":", 1)[1])
+        self.set_top_key("prometheus", key, value)
+
+    def _has_section(self, section: str) -> bool:
+        return any(re.match(rf"^{re.escape(section)}\s*:", l) for l in self.lines)
+
+    def set_top_key(self, section: str, key: str, value: Any, *, make: bool = False) -> None:
+        """Set `key` in the block-style top-level `section:`. With `make`, a
+        section that is not there is added at the end of the file, and an
+        empty one (`guide:`, `guide: {}`) gets its first key."""
+        if make and not self._has_section(section):
+            if self.lines and self.lines[-1].strip():
+                self.lines.append("\n")
+            self.lines += self.notes(0) + [f"{section}:\n", f"  {key}: {_flow(value)}\n"]
+            return
+        start, end = _section(self.lines, section)
+        head, comment = _split_comment(self.lines[start].rstrip("\n").split(":", 1)[1])
+        if make and head.strip() in ("{}", "null", "~"):
+            self.lines[start] = f"{section}:" + (f"  {comment}" if comment else "") + "\n"
+            head = ""
         if head.strip():
-            raise ClusterChangeError("cluster.yaml's prometheus is written on one line; edit "
+            raise ClusterChangeError(f"cluster.yaml's {section} is written on one line; edit "
                                      "it by hand, or draft the whole file with --file")
         kids = [i for i in range(start + 1, end) if _content(self.lines[i])]
         if not kids:
-            raise ClusterChangeError("cluster.yaml's prometheus: block is empty")
+            if not make:
+                raise ClusterChangeError(f"cluster.yaml's {section}: block is empty")
+            self.lines[start + 1:start + 1] = self.notes(2) + [f"  {key}: {_flow(value)}\n"]
+            return
         ind = _indent(self.lines[kids[0]])
         text = _flow(value)
         for i in kids:
@@ -519,6 +650,37 @@ class _Text:
             return
         at = _last_content(self.lines, start, end) + 1
         self.lines[at:at] = self.notes(ind) + [" " * ind + f"{key}: {text}\n"]
+
+    def drop_top_key(self, section: str, key: str) -> None:
+        """Take `key` out of the block-style top-level `section:`: its lines
+        are kept as comments, under the note. When nothing is left in the
+        section, its own line is kept as a comment too."""
+        start, end = _section(self.lines, section)
+        head, _c = _split_comment(self.lines[start].rstrip("\n").split(":", 1)[1])
+        if head.strip():
+            raise ClusterChangeError(f"cluster.yaml's {section} is written on one line; edit "
+                                     "it by hand, or draft the whole file with --file")
+        kids = [i for i in range(start + 1, end) if _content(self.lines[i])]
+        if not kids:
+            raise ClusterChangeError(f"cluster.yaml's {section}: has no {key} to take out")
+        ind = _indent(self.lines[kids[0]])
+        for i in kids:
+            line = self.lines[i]
+            if _indent(line) != ind or not re.match(rf"^{re.escape(key)}\s*:", line[ind:]):
+                continue
+            stop = i + 1
+            while stop < end and _content(self.lines[stop]) and _indent(self.lines[stop]) > ind:
+                stop += 1
+            block = [(" " * ind + "# " + l[ind:]) if l.strip() else l
+                     for l in self.lines[i:stop]]
+            self.lines[i:stop] = self.notes(ind) + block
+            start, end = _section(self.lines, section)
+            if not any(_content(self.lines[j]) for j in range(start + 1, end)):
+                self.lines[start] = "# " + self.lines[start]
+            return
+        raise ClusterChangeError(f"cluster.yaml's {section}: has no {key} line at the "
+                                 f"section's own indent; edit it by hand, or draft the whole "
+                                 "file with --file")
 
     # -- epps ----------------------------------------------------------------- #
 
@@ -596,6 +758,12 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
             t.retire_epps(op["pool"])
         elif kind == "set_ca_bundle":
             t.set_prometheus_key("ca_bundle", ca_bundle_path(op["path"]))
+        elif kind == "set_cost_limit":
+            t.set_top_key(GUIDE, COST_KEY, dict(op["limit"]), make=True)
+        elif kind == "clear_cost_limit":
+            t.drop_top_key(GUIDE, COST_KEY)
+        elif kind == "set_loop_limits":
+            t.set_top_key(GUIDE, LOOP_KEY, dict(op["limits"]), make=True)
         doc = apply_to_doc(doc, [op])
     new = t.text()
     try:
@@ -748,14 +916,26 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
                       f"{_flow(_plain(new_doc.get('kubernetes') or {}))}")
     og, ng = dict(old_doc.get("guide") or {}), dict(new_doc.get("guide") or {})
     if og.get("free_run_limit") != ng.get("free_run_limit"):
-        widens.append(f"the cost limit: {_flow(_plain(og.get('free_run_limit')))} -> "
-                      f"{_flow(_plain(ng.get('free_run_limit')))}; under the standing rule, a "
-                      "simulator run under the limit starts without your go")
+        if ng.get("free_run_limit") is None:
+            lines.append(f"Clears the cost limit (was "
+                         f"{_flow(_plain(og.get('free_run_limit')))}): every simulator run "
+                         "asks you again, also under the standing rule.")
+        else:
+            widens.append(f"the cost limit: {_flow(_plain(og.get('free_run_limit')))} -> "
+                          f"{_flow(_plain(ng.get('free_run_limit')))}; under the standing "
+                          "rule, a simulator run under the limit starts without your go")
+    if og.get("loop_limits") != ng.get("loop_limits"):
+        def loop(v: Any) -> str:
+            return "the defaults" if v is None else _flow(_plain(v))
+        lines.append(f"The cheap loop's limits (guide.loop_limits): {loop(og.get('loop_limits'))}"
+                     f" -> {loop(ng.get('loop_limits'))}: the most cheap steps in one study, "
+                     "and the most read-only captures for one finding (a part left out is its "
+                     "default; 0 steps is no loop).")
     if og.get("notify_command") != ng.get("notify_command"):
         widens.append(f"the notify command: Ascender runs "
                       f"{_flow(_plain(ng.get('notify_command')))} once per decision that waits "
                       "on you")
-    for k in sorted((set(og) | set(ng)) - {"free_run_limit", "notify_command"}):
+    for k in sorted((set(og) | set(ng)) - {"free_run_limit", "notify_command", "loop_limits"}):
         if og.get(k) != ng.get(k):
             lines.append(f"guide.{k} changes.")
     for k in sorted((set(old_doc) | set(new_doc)) - {"pools", "epps", "prometheus", "kubernetes",
@@ -844,8 +1024,9 @@ def _decided(ws: Path, name: str) -> Optional[dict[str, Any]]:
 
 
 def default_name(day: str, ops: Sequence[Mapping[str, Any]]) -> str:
-    what = "-".join(str(o.get("pool") or o.get("name")
-                        or ("ca-bundle" if o.get("op") == "set_ca_bundle" else ""))
+    words = {"set_ca_bundle": "ca-bundle", "set_cost_limit": "cost-limit",
+             "clear_cost_limit": "cost-limit", "set_loop_limits": "loop-limits"}
+    what = "-".join(str(o.get("pool") or o.get("name") or words.get(str(o.get("op")), ""))
                     for o in ops[:2]) or "file"
     name = re.sub(r"[^a-z0-9-]+", "-", f"{day}-{what}".lower()).strip("-")[:63].strip("-")
     return name
@@ -854,12 +1035,14 @@ def default_name(day: str, ops: Sequence[Mapping[str, Any]]) -> str:
 def draft(ws: Path, *, why: str, by: str, ops: Sequence[Mapping[str, Any]] = (),
           file: Optional[Path] = None, name: Optional[str] = None,
           from_item: Optional[str] = None, pool_id: Optional[str] = None,
-          ask: bool = True, note_words: str = "with the owner's go") -> dict[str, Any]:
+          ask: bool = True, note_words: str = "with the owner's go",
+          source: str = "agent") -> dict[str, Any]:
     """Write the proposed file beside cluster.yaml (never over it), its
     diff, its explanation, an event and the owner's go card (none with
     `ask` False: the caller makes the change at once, apply_owner or
     apply_under_rule). Safe to run twice: the same edits on the same file
-    give the same draft and item."""
+    give the same draft and item. `source`: the drafted event's source
+    ("ui" when the owner drafts it on the local page)."""
     ws = Path(ws)
     why = " ".join(str(why or "").split())
     if not why:
@@ -929,7 +1112,7 @@ def draft(ws: Path, *, why: str, by: str, ops: Sequence[Mapping[str, Any]] = (),
             files.atomic_write_text(p, body)
     pid = pool_id or _pool_of_ops(ops) or ledger.CLUSTER
     ledger.append(ledger.workspace_events(ws), [ledger.make(
-        "cluster-change-drafted", who=by, source="agent", cluster_id=old.cluster_id, pool_id=pid,
+        "cluster-change-drafted", who=by, source=source, cluster_id=old.cluster_id, pool_id=pid,
         key=[ITEM_KIND, name, digest],
         detail={"name": name, "draft": _rel(ws, d), "sha256": digest,
                 "base_sha256": base_sha, "new_sha256": new_sha, "ops": doc["ops"],
@@ -1514,7 +1697,10 @@ def _run(args: Any) -> int:
                             set_server_label=args.set_server_label or [],
                             set_epp_mode=args.set_epp_mode or [],
                             set_epp=args.set_epp or [], retire_pool=args.retire_pool or [],
-                            set_ca_bundle=args.set_ca_bundle)
+                            set_ca_bundle=args.set_ca_bundle,
+                            set_cost_limit=args.set_cost_limit,
+                            clear_cost_limit=args.clear_cost_limit,
+                            set_loop_limits=args.set_loop_limits)
             res = draft(ws, why=args.why, by=args.by, ops=ops,
                         file=Path(args.file) if args.file else None, name=args.name)
             print(f"cluster change {res['name']} ({res['folder']}, sha256 {res['sha256'][:12]})")
@@ -1576,6 +1762,15 @@ def add_parser(top: Any) -> None:
     c.add_argument("--set-ca-bundle", default=None, metavar="PATH",
                    help="set prometheus.ca_bundle: the CA file for the Prometheus route (from "
                         "`cluster discover ca`), stored as its full path")
+    lim = c.add_mutually_exclusive_group()
+    lim.add_argument("--set-cost-limit", default=None, metavar="hours=H,dollars=D",
+                     help="set guide.free_run_limit, the standing rule's cost limit for a "
+                          "simulator run (either part, or both)")
+    lim.add_argument("--clear-cost-limit", action="store_true",
+                     help="take the cost limit out: every simulator run asks again")
+    c.add_argument("--set-loop-limits", default=None, metavar="steps=N,captures=N",
+                   help="set guide.loop_limits, the cheap loop's limits (a part left out "
+                        "takes its default)")
     c = ws(csub.add_parser("approve", help="the owner's go on a draft (chat)"))
     c.add_argument("name")
     c.add_argument("--digest", required=True, help="the draft's sha256 (12+ characters)")
