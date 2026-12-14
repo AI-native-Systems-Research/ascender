@@ -440,7 +440,9 @@ def _pool_change(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
         raise AnswerError(f"{choice}: the cluster.yaml edit could not be made: {exc}") from None
     return (f"recorded ({choice}); drafted cluster change {res['name']} "
             f"({'; '.join(res['explain']['lines'])}). Its go card is {res['item']} (short code "
-            f"{res['code']}); cluster.yaml is not changed until you give your go there")
+            f"{res['code']}); cluster.yaml is not changed until you give your go there"
+            + (f" (the standing rule does not cover it: {grant.why})"
+               if grant is not None and not grant.ok else ""))
 
 
 # --------------------------------------------------------------------------- #

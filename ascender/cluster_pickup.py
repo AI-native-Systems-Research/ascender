@@ -543,7 +543,8 @@ def pick_up(ws: Path, *, dry_run: bool = False, at: Optional[str] = None,
     if not grant.ok:
         out(f"cluster pick-up: nothing changed; {grant.why}. {len(open_items)} cluster change "
             "item(s) wait on you.")
-        doc["asked"] = [{"item": it["item_id"], "why": grant.why} for it in open_items]
+        doc["asked"] = [{"item": it["item_id"], "why": grant.why, "why_asks": grant.explain()}
+                        for it in open_items]
         return doc
     for it in open_items:
         cluster = scope.load_cluster(ws / "cluster.yaml")

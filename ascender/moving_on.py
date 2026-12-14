@@ -291,6 +291,9 @@ class MoveOnError(ValueError):
 #                                           the run's) and no plan was drafted since:
 #                                           their note, or None (also with no note);
 #                                           the plan step's agent_work names it
+#    "why_lines": ["<line>", ...]           only on a paused finding the standing
+#                                           rule's check sent to you: the "Why this
+#                                           asks you" block (issue #36)
 
 
 def _asks_commit(case: Mapping[str, Any]) -> bool:
@@ -506,8 +509,13 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                                   "change yet")
         else:
             if st in ("test-cluster", "paused"):
-                return _stop(e, "question", f["state_text"],
-                             [w["item_id"] for w in _blocking(f)])
+                _stop(e, "question", f["state_text"], [w["item_id"] for w in _blocking(f)])
+                # The standing rule's whole answer, when it is why this asks
+                # (issue #36): the step, its checks, which one said no.
+                rec = guide.stale_recommendation(case) if st == "paused" else None
+                if rec and rec.get("why_lines"):
+                    e["why_lines"] = list(rec["why_lines"])
+                return e
             parked = None
             if case.get("waiting") == store.PARKED:
                 from ascender.cases import versions
@@ -810,6 +818,7 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
             else:
                 out.append(f"  Stops: {said}.")
                 out.append(f"  Why: {why}")
+            out += [f"    {x}" for x in e.get("why_lines") or []]
             if stop == "unclear":
                 out.append(f"  See {_cmd_text('ascender case show ' + e['case_id'])}.")
             if (e.get("hold") or {}).get("clears"):

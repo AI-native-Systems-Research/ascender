@@ -360,6 +360,14 @@ def test_a_run_that_does_not_qualify_asks_and_its_card_says_the_cost(world, esti
     body = Path(it["path"]).read_text()
     assert "### What this run costs" in body and word in body
     assert "no past simulator runs recorded yet" in body
+    # Why this asks you (issue #36): the step, every check, the failed one.
+    assert "**Why this asks you.** Your standing rule lets Ascender start a simulator run " \
+           "under the cost limit by itself (step `launch`" in body
+    kept = _case(w)["why_asks"][res["item_id"]]
+    assert [c["label"] for c in kept["checks"]] == list(SR.LAUNCH_CONDITIONS)
+    assert [c["result"] for c in kept["checks"]].count("yes") >= 2
+    assert "Why this asks you." in "\n".join(guide.render(guide.build_map(
+        w.ws, case_id=w.case_id)))
     assert appr.launch_approvals(w.study()) == []
     assert _case(w)["launches"] == []
     # The owner's go still works, as before, on the item as written.
