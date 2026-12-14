@@ -116,6 +116,22 @@ Ctrl-C to stop.
   Each goal also has a "Busy periods" cell (the goal on the day's busy
   windows alone), and each pool a thin 24-hour strip of its busy windows
   (`ascender busy check --day D`).
+- **"Standing rule"** (`/standing-rule`): what `ascender standing-rule
+  show` says. Is the rule on, who turned it on, when, and the event. Each
+  step of the list, marked covered, not covered, or "needs turning on
+  again" (a step added to the list after you turned it on). What always
+  asks you. The cost limit and the loop limits. You can turn the rule on
+  (every step, or the ones you tick) or off: one click, then Confirm with
+  your name, recorded with `source: ui`. You can also draft new limits:
+  that is a `cluster.yaml` change, and your go on its card in the inbox
+  puts it in.
+- **"Config"** (`/config`, read only): `cluster.yaml` (Prometheus,
+  Kubernetes, the pools, the EPPs, `guide:`), each pool's rules in
+  `rules/fitted.yaml` (counts, with a link to "Goals and rules"), the
+  cluster rules in `rules/approved/`, each pool's baselines (how many
+  Ascender learned, how old, how many early), and which environment
+  variables are set. The token file shows as its path only. Each part
+  names the command that changes it.
 - **A go is one click, then Confirm.** No code to type: only you can open
   the page (your machine, its secret link). The go is used once and
   recorded with `source: ui`. Before you confirm, the page shows the go's
@@ -246,7 +262,8 @@ ascender standing-rule show
 the rule is recorded with source `standing-rule` and names that event;
 `ascender approvals` lists them beside your own gos. Each is used once.
 `ascender standing-rule show` says whether it is on, since when, the list
-and your cost limit.
+and your cost limit. The page's "Standing rule" tab shows the same, and
+turns the rule on or off with `source: ui`.
 
 ## The cost limit
 
@@ -276,7 +293,16 @@ ascender map --costs --limit-hours H --limit-dollars D
 ```
 
 It never sets a limit. Only you do, in `cluster.yaml`: by hand, or with your
-go through `ascender cluster change`.
+go through `ascender cluster change`:
+
+```
+ascender cluster change draft --why TEXT --by NAME --set-cost-limit hours=H,dollars=D
+ascender cluster change draft --why TEXT --by NAME --clear-cost-limit
+ascender cluster change draft --why TEXT --by NAME --set-loop-limits steps=N,captures=N
+```
+
+A cost limit you give replaces the whole limit (give one part or both).
+The page's "Standing rule" tab drafts the same change.
 
 ## The cheap loop's limits
 

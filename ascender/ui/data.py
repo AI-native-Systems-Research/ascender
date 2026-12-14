@@ -17,7 +17,7 @@ import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from ascender import guide, inbox, plain
 from ascender.cases import leads as leads_mod, store
@@ -1400,3 +1400,265 @@ def rules_view(workspace: Path) -> dict[str, Any]:
                 cluster_rules=sum(1 for r in rules if r.id not in pack_ids),
                 groups=[{"kind": k, "words": KIND_WORDS[k], "hint": KIND_HINTS[k],
                          "rules": groups[k]} for k in KIND_WORDS if k in groups])
+
+
+# --------------------------------------------------------------------------- #
+# The standing rule tab, and the Config tab (issue #33)
+# --------------------------------------------------------------------------- #
+
+#: The cluster change edits that set the standing rule's limits.
+LIMIT_OPS = ("set_cost_limit", "clear_cost_limit", "set_loop_limits")
+
+
+def cluster_sha(workspace: Path) -> str:
+    """cluster.yaml's sha256 now ("" when it can't be read): a limits form
+    carries it, so a change made since the page was drawn is caught."""
+    try:
+        return hashlib.sha256((Path(workspace) / "cluster.yaml").read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def rule_version(workspace: Path) -> str:
+    """The newest standing-rule on or off event's ID ("" for none): an on or
+    off form carries it, so a change made since the page was drawn is
+    caught. Raises standing_rule.RuleError when events.jsonl can't be read."""
+    from ascender import standing_rule
+    return str((standing_rule.state(Path(workspace))["last"] or {}).get("event_id") or "")
+
+
+def limit_drafts(workspace: Path) -> list[dict[str, Any]]:
+    """The cluster change drafts that set the standing rule's limits and
+    still wait on the owner's go: name, what they change, the inbox item."""
+    from ascender import cluster_change as cc
+    ws = Path(workspace)
+    out = []
+    for row in cc.status(ws):
+        if row.get("state") != "draft":
+            continue
+        try:
+            dr = cc.load(ws, row["name"])
+        except (cc.ClusterChangeError, ValueError, OSError):
+            continue
+        if not any(o.get("op") in LIMIT_OPS for o in dr.get("ops") or []):
+            continue
+        try:
+            item = cc._existing_item(ws, row["folder"], dr["sha256"])
+        except (OSError, ValueError):
+            item = None
+        out.append({"name": row["name"], "lines": row.get("lines") or [], "item": item,
+                    "code": dr["sha256"][:cc.CODE_LEN], "why": row.get("why")})
+    return out
+
+
+def standing_rule_view(workspace: Path) -> dict[str, Any]:
+    """What the Standing rule tab shows: everything `ascender standing-rule
+    show` says (is it on, by whom, when, the event; each step of the list
+    with its mark; what always asks; the cost and loop limits), the limit
+    changes that wait on the owner's go, and the values the forms carry to
+    catch a change made since. Read only. A file that can't be read is
+    named in "problems"; the rest still shows."""
+    from ascender import standing_rule as sr
+    ws = Path(workspace)
+    problems: list[str] = []
+    try:
+        doc = sr.show(ws)
+        version = rule_version(ws)
+    except sr.RuleError as exc:
+        problems.append(str(exc))
+        lim, loop = sr.cost_limit(ws), sr.loop_limits(ws)
+        doc = {"on": None, "why": f"whether the standing rule is on can't be told ({exc})",
+               "event": None, "turned_on_by": None, "turned_on_at": None,
+               "turned_on_source": None, "last_event": None,
+               "list": [{"step": k, "words": sr.LIST[k], "mark": "not known",
+                         "why": "whether the rule covers it can't be told, so it asks you"}
+                        for k in sr.STEPS],
+               "still_asks": list(sr.STILL_ASKS), "cost_limit": lim,
+               "cost_limit_text": sr.limit_text(lim), "loop_limits": loop,
+               "loop_limits_text": sr.loop_text(loop)}
+        version = None
+    for what, lim in (("cost limit", doc["cost_limit"]), ("loop limits", doc["loop_limits"])):
+        if lim.get("problem"):
+            problems.append(f"The {what} can't be read: {lim['problem']}")
+    try:
+        drafts = limit_drafts(ws)
+    except (OSError, ValueError) as exc:
+        drafts = []
+        problems.append(f"The cluster change drafts (cluster-changes/) can't be read: {exc}")
+    return dict(doc, problems=list(dict.fromkeys(problems)), version=version,
+                cluster_sha=cluster_sha(ws), drafts=drafts, steps_all=list(sr.STEPS),
+                loop_defaults=dict(sr.LOOP_DEFAULTS))
+
+
+#: The environment variables the Config tab names (shown, never edited). A
+#: value is shown only for those that hold a path, a URL or a flag; the
+#: token file is shown as its path, never its contents.
+CONFIG_ENV = (
+    ("ASCENDER_UNATTENDED", "set by a scheduled session: every owner's choice is refused"),
+    ("ASCENDER_WORKSPACE", "the workspace every command uses"),
+    ("PROM_URL", "the Prometheus URL, instead of cluster.yaml's"),
+    ("PROM_TOKEN_FILE", "the file that holds the Prometheus token (its contents are never "
+                        "shown)"),
+    ("KUBECONFIG", "the kubeconfig kubectl reads"),
+)
+
+
+def _env_rows(environ: Optional[Mapping[str, str]]) -> list[dict[str, Any]]:
+    env = os.environ if environ is None else environ
+    return [{"name": n, "means": means, "set": bool(str(env.get(n) or "").strip()),
+             "value": str(env.get(n) or "").strip() or None} for n, means in CONFIG_ENV]
+
+
+def _cluster_config(ws: Path, problems: list[str]) -> Optional[dict[str, Any]]:
+    import yaml
+    from ascender import standing_rule as sr
+    from detectors.core import scope
+    p = ws / "cluster.yaml"
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        if not isinstance(doc, Mapping):
+            raise ValueError("it is not a mapping")
+        c = scope.cluster_from_dict(doc, source=str(p))
+    except (OSError, UnicodeDecodeError, ValueError, yaml.YAMLError, scope.ScopeError) as exc:
+        problems.append(f"cluster.yaml can't be read: {exc}")
+        return None
+    prom = dict(c.prometheus or {})
+    kube = doc.get("kubernetes") if isinstance(doc.get("kubernetes"), Mapping) else {}
+    guide_doc = doc.get("guide") if isinstance(doc.get("guide"), Mapping) else {}
+    lim, loop = sr.cost_limit(ws), sr.loop_limits(ws)
+    pools = []
+    for pl in c.pools:
+        pools.append({
+            "id": pl.id, "namespace": pl.namespace,
+            "server_label": f"{pl.server_label.name}={pl.server_label.value}"
+            if pl.server_label else None,
+            "model": pl.model, "gpu_type": pl.gpu_type,
+            "expected_servers": pl.expected_servers,
+            "expected_pods": dict(pl.expected_pods) if pl.expected_pods else None,
+            "inference_pools": list(pl.inference_pools) or
+            ([pl.inference_pool] if pl.inference_pool else []),
+            "role_label": pl.role_label, "epp_mode": pl.epp_mode})
+    return {"cluster_id": c.cluster_id,
+            "prometheus_url": prom.get("url"), "ca_bundle": prom.get("ca_bundle"),
+            "kube_context": (kube or {}).get("context"), "kube_server": (kube or {}).get("server"),
+            "pools": pools,
+            "epps": [{"name": x.name, "pool": x.pool, "role": x.role, "since": x.since}
+                     for x in c.epps],
+            "cost_limit_text": sr.limit_text(lim), "loop_limits_text": sr.loop_text(loop),
+            "notify_command": guide_doc.get("notify_command")}
+
+
+def _fitted_config(ws: Path, pools: Sequence[str], problems: list[str]) -> dict[str, Any]:
+    from detectors.core import facts
+    out: dict[str, Any] = {}
+    for pid in pools:
+        try:
+            f = facts.load_fitting(ws, pid)
+        except facts.FactsError as exc:
+            out[pid] = {"problem": str(exc)}
+            problems.append(f"rules/fitted.yaml for pool {pid}: {exc}")
+            continue
+        counts = {"on": 0, "off": 0, "blind": 0}
+        for r in f.rules.values():
+            counts[r.state] = counts.get(r.state, 0) + 1
+        out[pid] = {"counts": counts, "fitted_on": f.fitted_on, "fitted_by": f.fitted_by,
+                    "problem": None}
+    return out
+
+
+def _approved_config(ws: Path, problems: list[str]) -> list[dict[str, Any]]:
+    import yaml
+    from detectors.core import facts
+    root = ws / facts.APPROVED_RULES_DIR
+    if not root.is_dir():
+        return []
+    out = []
+    for p in sorted(root.iterdir()):
+        if p.suffix not in (".yaml", ".yml") or p.is_symlink() or not p.is_file():
+            continue
+        try:
+            doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            out.append({"file": p.name, "ids": [], "problem": str(exc)})
+            problems.append(f"{facts.APPROVED_RULES_DIR / p.name} can't be read: {exc}")
+            continue
+        rules = doc.get("rules") if isinstance(doc, Mapping) else None
+        if isinstance(rules, list):
+            ids = [str(r.get("id")) for r in rules if isinstance(r, Mapping) and r.get("id")]
+        elif isinstance(doc, Mapping) and doc.get("id"):
+            ids = [str(doc["id"])]
+        else:
+            ids = []
+        out.append({"file": p.name, "ids": ids, "problem": None})
+    return out
+
+
+def _age_days(day: Optional[str], today: str) -> Optional[int]:
+    try:
+        return (dt.date.fromisoformat(today[:10]) - dt.date.fromisoformat(str(day)[:10])).days
+    except (TypeError, ValueError):
+        return None
+
+
+def _baselines_config(ws: Path, pools: Sequence[str], problems: list[str]
+                      ) -> dict[str, Any]:
+    from ascender import ledger
+    from ascender.rules import baselines_update as bu
+    from detectors.core import facts
+    today = ledger.now_text()[:10]
+    try:
+        events = [e for e in ledger.read(ledger.workspace_events(ws))
+                  if e.get("kind") == bu.ADOPTED]
+    except (OSError, ValueError) as exc:
+        events = []
+        problems.append(f"events.jsonl can't be read, so who put the baselines in use is not "
+                        f"shown: {exc}")
+    out: dict[str, Any] = {}
+    for pid in pools:
+        row: dict[str, Any] = {"problem": None, "rules": 0, "early": 0, "learned": 0,
+                               "by_hand": 0, "newest": None, "age_days": None,
+                               "adopted": None,
+                               "draft_waits": bu.draft_path(ws, pid).is_file()}
+        try:
+            b = facts.load_baselines(ws, pid)
+        except facts.FactsError as exc:
+            row["problem"] = str(exc)
+            problems.append(f"baselines/{pid}/: {exc}")
+            out[pid] = row
+            continue
+        written: dict[str, Any] = {}
+        for e in events:
+            if e.get("pool_id") == pid:
+                written.update((e.get("detail") or {}).get("wrote") or {})
+        days = [r.baseline_date for r in b.rules.values() if r.baseline_date]
+        row.update(rules=len(b.rules), early=sum(1 for r in b.rules.values() if r.early),
+                   learned=sum(1 for rid, r in b.rules.items()
+                               if rid in written and written[rid] == r.rule_fields()),
+                   newest=max(days) if days else None)
+        row["by_hand"] = row["rules"] - row["learned"]
+        row["age_days"] = _age_days(row["newest"], today)
+        last = next((e for e in reversed(events) if e.get("pool_id") == pid), None)
+        if last:
+            row["adopted"] = {"who": last.get("who"), "at": last.get("at"),
+                              "source": last.get("source")}
+        out[pid] = row
+    return out
+
+
+def config_view(workspace: Path, environ: Optional[Mapping[str, str]] = None
+                ) -> dict[str, Any]:
+    """What the Config tab shows, read only, with the command that changes
+    each part: cluster.yaml (`ascender cluster change`), each pool's rules
+    in rules/fitted.yaml (`ascender rules change`; the Goals and rules tab
+    has every rule), the cluster rules in rules/approved/ (`ascender rules
+    propose` / `approve`), each pool's baselines, and which environment
+    variables are set (the token file as a path only). A file that can't be
+    read is named in "problems"; the rest still shows."""
+    ws = Path(workspace)
+    problems: list[str] = []
+    cluster = _cluster_config(ws, problems)
+    pools = [p["id"] for p in (cluster or {}).get("pools") or []]
+    return {"cluster": cluster, "fitted": _fitted_config(ws, pools, problems),
+            "approved": _approved_config(ws, problems),
+            "baselines": _baselines_config(ws, pools, problems),
+            "env": _env_rows(environ), "problems": list(dict.fromkeys(problems))}

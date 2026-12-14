@@ -51,7 +51,12 @@ approval, the fact or rule event), and `ascender approvals` lists it.
 events.jsonl: who, when, and the list as it was (`detail.steps`). A step
 added to LIST later is not covered by an older event: the owner turns the
 rule on again to agree to it. `on` and `off` are the owner's choice, so
-both are refused in an unattended session and need a person's name.
+both are refused in an unattended session and need a person's name. The
+event's source says where the owner made the choice: `chat` (the command)
+or `ui` (the local page's Standing rule tab); both are ledger.LIVE_SOURCES.
+Since 2026-12-14 the event also keeps the whole list as it was then
+(`detail.offered`), so `show` can tell a step the owner left out from one
+added to the list later ("needs turning on again").
 
 **The cost limit** is the owner's, in cluster.yaml:
 
@@ -300,13 +305,24 @@ def _cluster_id(ws: Path) -> str:
     return cid.strip()
 
 
+def _source(source: str) -> str:
+    """Where the owner made the choice: the command (chat) or the page (ui)."""
+    if source not in ledger.LIVE_SOURCES:
+        raise RuleError(f"the standing rule is turned on or off by the owner, in chat or on "
+                        f"the page ({', '.join(ledger.LIVE_SOURCES)}), not from {source!r}")
+    return source
+
+
 def turn_on(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
-            at: Optional[str] = None, only: Optional[Sequence[str]] = None) -> dict[str, Any]:
+            at: Optional[str] = None, only: Optional[Sequence[str]] = None,
+            source: str = "chat") -> dict[str, Any]:
     """The owner turns the rule on: one event with their name, the date and
     the list. Refused in an unattended session. Already on with the same
     list: nothing is written ({"state": "already"}). With `only`, the rule
-    covers just those steps of the list; the others ask as before."""
+    covers just those steps of the list; the others ask as before. `source`
+    is where the owner chose: "chat" (the command) or "ui" (the page)."""
     unattended.refuse_if_set("turning the standing rule on", environ)
+    source = _source(source)
     name = _person(who)
     if name is None:
         raise RuleError("say who turns the standing rule on (--who <your name>); "
@@ -323,9 +339,10 @@ def turn_on(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
     if now["on"] and list(now["event"]["detail"]["steps"]) == steps:
         return {"state": "already", "event": now["event"]}
     at = at or ledger.now_text()
-    ev = ledger.make("standing-rule-on", who=name, source="chat", cluster_id=_cluster_id(ws),
+    ev = ledger.make("standing-rule-on", who=name, source=source, cluster_id=_cluster_id(ws),
                      pool_id=ledger.CLUSTER, at=at,
                      detail={"steps": steps, "list": {k: LIST[k] for k in steps},
+                             "offered": list(STEPS),
                              "still_asks": list(STILL_ASKS), "day": at[:10],
                              "was": (now["last"] or {}).get("event_id"),
                              "decided": DECIDED})
@@ -334,12 +351,13 @@ def turn_on(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
 
 
 def turn_off(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
-             at: Optional[str] = None) -> dict[str, Any]:
+             at: Optional[str] = None, source: str = "chat") -> dict[str, Any]:
     """The owner turns the rule off: from then on every step asks, as before
     the rule. Refused unattended too: it is the owner's choice, recorded with
     their name, and nobody is there to name. Approvals already given stay
     recorded (the map shows them; the owner can undo each one)."""
     unattended.refuse_if_set("turning the standing rule off", environ)
+    source = _source(source)
     name = _person(who)
     if name is None:
         raise RuleError("say who turns the standing rule off (--who <your name>); "
@@ -349,7 +367,7 @@ def turn_off(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
     if not now["on"] and (now["last"] is None or now["last"].get("kind") == OFF):
         return {"state": "already", "event": now["last"]}
     at = at or ledger.now_text()
-    ev = ledger.make("standing-rule-off", who=name, source="chat", cluster_id=_cluster_id(ws),
+    ev = ledger.make("standing-rule-off", who=name, source=source, cluster_id=_cluster_id(ws),
                      pool_id=ledger.CLUSTER, at=at,
                      detail={"day": at[:10], "was": (now["last"] or {}).get("event_id"),
                              "decided": DECIDED})
@@ -844,15 +862,50 @@ def session_may(ws: Path, step: str, environ: Optional[Mapping[str, str]] = None
 # --------------------------------------------------------------------------- #
 
 
+#: Each step's mark in `show` ("list"): what the current on-event says of it.
+COVERED = "covered"
+NOT_COVERED = "not covered"
+NEEDS_ON_AGAIN = "needs turning on again"
+OFF_MARK = "off"
+
+
+def step_marks(s: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every step on LIST, in order, with its mark under the rule's state
+    `s` (from `state`): covered by the on-event; not covered (the owner
+    left it out); needs turning on again (added to LIST after the on-event:
+    the event's `offered` list does not name it); or off (the rule is off).
+    An older on-event with no `offered` can't tell the last two apart: a
+    step it does not name is "not covered", and turning on again adds it."""
+    ev = s.get("event") or {}
+    offered = (ev.get("detail") or {}).get("offered")
+    out = []
+    for k in STEPS:
+        if not s.get("on"):
+            mark, why = OFF_MARK, "asks you: the standing rule is off"
+        elif k in s["steps"]:
+            mark, why = COVERED, "Ascender approves it by itself"
+        elif isinstance(offered, list) and k not in offered:
+            mark, why = NEEDS_ON_AGAIN, (f"added to the list after the rule was turned on "
+                                         f"(event {ev.get('event_id')}); it asks you until you "
+                                         "turn the rule on again")
+        else:
+            mark, why = NOT_COVERED, "asks you: the rule was turned on without it"
+        out.append({"step": k, "words": LIST[k], "mark": mark, "why": why})
+    return out
+
+
 def show(ws: Path) -> dict[str, Any]:
     """What `ascender standing-rule show` prints. Reads only."""
     s = state(ws)
     lim = cost_limit(ws)
     loop = loop_limits(ws)
     ev = s["event"] or {}
+    last = s["last"] or {}
     return {"on": s["on"], "why": s["why"], "event": ev.get("event_id"),
             "turned_on_by": ev.get("who"), "turned_on_at": ev.get("at"),
+            "turned_on_source": ev.get("source"), "last_event": last.get("event_id"),
             "steps": {k: LIST[k] for k in (s["steps"] if s["on"] else STEPS)},
+            "list": step_marks(s),
             "still_asks": list(STILL_ASKS), "cost_limit": lim,
             "cost_limit_text": limit_text(lim), "loop_limits": loop,
             "loop_limits_text": loop_text(loop)}
@@ -863,6 +916,10 @@ def _lines(doc: Mapping[str, Any]) -> list[str]:
     out.append("Under it, Ascender approves by itself:" if doc["on"] else
                "When it is on, Ascender approves by itself:")
     out += [f"  - {t}" for t in doc["steps"].values()]
+    left = [r for r in doc.get("list") or [] if r["mark"] in (NOT_COVERED, NEEDS_ON_AGAIN)]
+    if doc["on"] and left:
+        out.append("Not covered (these ask you):")
+        out += [f"  - {r['words']} ({r['mark']})" for r in left]
     out.append(f"Cost limit for a simulator run: {doc['cost_limit_text']}.")
     if doc.get("loop_limits_text"):
         out.append(f"Cheap loop limits: {doc['loop_limits_text']}.")

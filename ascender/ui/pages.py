@@ -82,7 +82,7 @@ def page(ctx: Ctx, title: str, body: str, *, active: str = "") -> str:
 <body data-fp="{e(ctx.fingerprint)}">
 <header class="topbar"><div class="wrap">
   <a class="brand" href="/">{BRAND_SVG} Ascender</a>
-  <nav class="nav">{nav("/", "Findings", "findings")}{nav("/inbox", "Inbox", "inbox")}{nav("/rules", "Goals and rules", "rules")}</nav>
+  <nav class="nav">{nav("/", "Findings", "findings")}{nav("/inbox", "Inbox", "inbox")}{nav("/rules", "Goals and rules", "rules")}{nav("/standing-rule", "Standing rule", "standing-rule")}{nav("/config", "Config", "config")}</nav>
   <div class="ws">cluster: <b>{e(ctx.cluster_id)}</b><br><span title="workspace">{e(ctx.workspace)}</span>
    · loaded {e(ctx.loaded_at)}</div>
 </div></header>
@@ -2428,3 +2428,263 @@ def rules_page(ctx: Ctx, v: Mapping[str, Any], pool: str = "") -> str:
     parts.append('<h2>Rules</h2>' + _days_note(v, show_pools))
     parts += _rules_all(v) if shown == "all" else _rules_pool(v, shown)
     return page(ctx, "Goals and rules", "\n".join(parts), active="rules")
+
+
+# --------------------------------------------------------------------------- #
+# The Standing rule tab and the Config tab (issue #33)
+# --------------------------------------------------------------------------- #
+
+#: Each step's mark on the Standing rule tab (standing_rule.step_marks),
+#: with its tag class.
+MARK_CLASS = {"covered": "st-on", "not covered": "st-off", "needs turning on again": "o-warn",
+              "off": "st-off", "not known": "o-warn"}
+SOURCE_PLACE = {"chat": "in chat", "ui": "on this page"}
+
+
+def _problems(rows: Sequence[str]) -> str:
+    return "".join(f'<div class="note warn"><p class="pre">{e(x)}</p></div>' for x in rows)
+
+
+def _done_msg(msg: Optional[str]) -> str:
+    return f'<div class="note safe">{e(msg)}</div>' if msg else ""
+
+
+def _rule_forms(ctx: Ctx, v: Mapping[str, Any]) -> str:
+    if v.get("version") is None:
+        return ('<p class="muted">Turning the rule on or off waits until events.jsonl can be '
+                'read (above).</p>')
+    covered = {r["step"] for r in v["list"] if r["mark"] == "covered"}
+    ticked = covered if v["on"] and covered else set(v["steps_all"])
+    boxes = "".join(
+        f'<label class="wide"><input type="checkbox" name="only" value="{e(r["step"])}"'
+        f'{" checked" if r["step"] in ticked else ""}> {e(r["words"])}</label>'
+        for r in v["list"])
+    label = "Turn it on again with the ticked steps" if v["on"] else "Turn it on"
+    out = [f'<details class="action"><summary>{e(label)}</summary>'
+           f'<form method="post" action="/standing-rule/on">'
+           + _hidden(ctx.token, step="preview", version=v["version"])
+           + '<p class="small">Tick the steps Ascender may approve by itself. Leave one '
+             'unticked and it keeps asking you.</p>'
+           + boxes + _who_field()
+           + '<button type="submit">Next: check it</button></form></details>']
+    if v["on"]:
+        out.append('<details class="action"><summary>Turn it off</summary>'
+                   '<form method="post" action="/standing-rule/off">'
+                   + _hidden(ctx.token, step="preview", version=v["version"])
+                   + '<p class="small">Every step asks you again, as before the rule.</p>'
+                   + _who_field() + '<button type="submit">Next: check it</button></form>'
+                   '</details>')
+    return '<div class="actions">' + "".join(out) + "</div>"
+
+
+def _num_field(name: str, label: str, now: Any, *, whole: bool) -> str:
+    """An empty number box (empty keeps what is there), with the value now
+    as its hint, so a limit left alone is not written again."""
+    step = "1" if whole else "any"
+    hint = "not set" if now is None else "now " + (f"{now:g}" if isinstance(now, float)
+                                                    else str(now))
+    return (f'<label>{e(label)} <input type="number" name="{e(name)}" min="0" step="{step}" '
+            f'placeholder="{e(hint)}"></label>')
+
+
+def _limits_form(ctx: Ctx, v: Mapping[str, Any]) -> str:
+    lim, loop = v["cost_limit"], v["loop_limits"]
+    return ('<details class="action"><summary>Change the limits</summary>'
+            '<form method="post" action="/standing-rule/limits">'
+            + _hidden(ctx.token, step="preview", base=v["cluster_sha"])
+            + '<p class="small">This drafts a change to cluster.yaml. Nothing changes until '
+              'you give your go on its card in the inbox. Leave a box empty to keep what is '
+              'there; a cost limit you give replaces the whole limit.</p>'
+            + _num_field("cost_hours", "Cost limit: hours", lim.get("hours"), whole=False)
+            + _num_field("cost_dollars", "dollars", lim.get("dollars"), whole=False)
+            + '<label><input type="checkbox" name="clear_cost" value="1"> clear the cost limit '
+              '(every simulator run asks you)</label>'
+            + _num_field("loop_steps", "Loop: steps in a study", loop.get("steps"), whole=True)
+            + _num_field("loop_captures", "captures for a finding", loop.get("captures"),
+                         whole=True)
+            + '<label class="wide">Why <input name="why" autocomplete="off" '
+              'placeholder="optional"></label>'
+            + _who_field() + '<button type="submit">Next: check it</button></form></details>')
+
+
+def standing_rule_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> str:
+    """The Standing rule tab: is it on, each step of the list and whether
+    the rule covers it, what always asks, the limits, and the buttons to
+    turn it on or off and to draft new limits."""
+    parts = ['<h1>Standing rule</h1>',
+             '<p class="muted">The standing rule is your choice of which steps Ascender may '
+             'approve by itself, also when nobody is there. It is off until you turn it on. '
+             'Every approval it gives names the event that turned it on. The same from a '
+             'terminal: <code>ascender standing-rule show</code>.</p>',
+             _done_msg(msg), _problems(v["problems"])]
+    if v["on"] is None:
+        state = _tag("not known", "o-warn")
+    else:
+        state = _tag("on", "st-on") if v["on"] else _tag("off", "st-off")
+    who = ""
+    where = SOURCE_PLACE.get(str(v.get("turned_on_source"))) if v["on"] else None
+    if where:
+        who = f'<p class="muted small">Turned on {e(where)}.</p>'
+    parts.append(f'<div class="card"><h2>The rule is {state}</h2>'
+                 f'<p>{e(_cap(v["why"]))}.</p>{who}</div>')
+
+    rows = "".join(
+        f'<tr><td>{_tag(r["mark"], MARK_CLASS.get(r["mark"], ""))}</td>'
+        f'<td><code>{e(r["step"])}</code></td><td>{e(r["words"])}'
+        f'<br><span class="muted small">{e(r["why"])}</span></td></tr>' for r in v["list"])
+    parts.append('<h2>What Ascender may approve by itself</h2>'
+                 '<table class="sr-steps"><thead><tr><th>Mark</th><th>Step</th>'
+                 f'<th>What it is</th></tr></thead><tbody>{rows}</tbody></table>')
+    parts.append(_rule_forms(ctx, v))
+
+    asks = "".join(f"<li>{e(x)}</li>" for x in v["still_asks"])
+    parts.append(f'<h2>Always asks you</h2><p class="muted small">Whatever the rule says.</p>'
+                 f'<ul>{asks}</ul>')
+
+    lim = v["cost_limit"]
+    parts.append('<h2>Limits</h2><table class="ledger"><tbody>'
+                 f'<tr><th>Cost limit for a simulator run</th><td>{e(v["cost_limit_text"])}'
+                 + ("" if lim.get("set") else '<br><span class="muted small">With no limit, '
+                    'every simulator run asks you.</span>')
+                 + '</td></tr>'
+                 f'<tr><th>Cheap loop limits</th><td>{e(v["loop_limits_text"])}</td></tr>'
+                 '</tbody></table>'
+                 '<p class="muted small">Both live in cluster.yaml under <code>guide:</code>. '
+                 'The same from a terminal: <code>ascender cluster change draft --set-cost-limit '
+                 'hours=H,dollars=D</code> (or <code>--clear-cost-limit</code>) and '
+                 '<code>--set-loop-limits steps=N,captures=N</code>.</p>')
+    for d in v["drafts"]:
+        link = (f' <a href="{e(inbox_link(d["item"]))}">Open its card in the inbox</a>.'
+                if d.get("item") else "")
+        lines = "".join(f"<li>{e(x)}</li>" for x in d["lines"])
+        parts.append(f'<div class="note"><p><b>Waits on your go:</b> cluster change '
+                     f'<code>{e(d["name"])}</code> (short code <code>{e(d["code"])}</code>).'
+                     f'{link}</p><ul>{lines}</ul></div>')
+    parts.append(_limits_form(ctx, v))
+    return page(ctx, "Standing rule", "\n".join(x for x in parts if x), active="standing-rule")
+
+
+def _cfg(v: Any) -> str:
+    if v is None or v == "" or v == [] or v == {}:
+        return '<span class="muted">not set</span>'
+    if isinstance(v, (list, tuple)):
+        return e(", ".join(str(x) for x in v))
+    if isinstance(v, Mapping):
+        return e(", ".join(f"{k}: {x}" for k, x in v.items()))
+    return e(v)
+
+
+def _changed_by(cmd: str) -> str:
+    return f'<p class="muted small">Changed by <code>{e(cmd)}</code>.</p>'
+
+
+def config_page(ctx: Ctx, v: Mapping[str, Any]) -> str:
+    """The Config tab, read only: cluster.yaml, each pool's rules, the
+    cluster rules, the baselines and the environment, each with the command
+    that changes it."""
+    parts = ['<h1>Config</h1>',
+             '<p class="muted">What Ascender reads, as it is now. This page only shows it; '
+             'each part says the command that changes it. Files that are only edited by hand '
+             'are not shown here.</p>', _problems(v["problems"])]
+
+    c = v["cluster"]
+    parts.append("<h2>cluster.yaml</h2>")
+    if c is None:
+        parts.append('<p class="muted">Not shown: it can\'t be read (above).</p>')
+    else:
+        parts.append('<table class="ledger"><tbody>'
+                     f'<tr><th>Cluster</th><td>{_cfg(c["cluster_id"])}</td></tr>'
+                     f'<tr><th>Prometheus URL</th><td>{_cfg(c["prometheus_url"])}</td></tr>'
+                     f'<tr><th>Prometheus CA bundle</th><td>{_cfg(c["ca_bundle"])}</td></tr>'
+                     f'<tr><th>Kubernetes context</th><td>{_cfg(c["kube_context"])}</td></tr>'
+                     f'<tr><th>Kubernetes server</th><td>{_cfg(c["kube_server"])}</td></tr>'
+                     f'<tr><th>Cost limit (guide)</th><td>{_cfg(c["cost_limit_text"])}</td></tr>'
+                     f'<tr><th>Loop limits (guide)</th><td>{_cfg(c["loop_limits_text"])}</td></tr>'
+                     f'<tr><th>Notify command (guide)</th><td>{_cfg(c["notify_command"])}'
+                     '</td></tr></tbody></table>')
+        heads = ("Pool", "Namespace", "Server label", "Model", "GPU", "Servers", "Pods",
+                 "InferencePools", "Role label", "EPP mode")
+        rows = "".join(
+            "<tr>" + "".join(f"<td>{_cfg(x)}</td>" for x in (
+                p["id"], p["namespace"], p["server_label"], p["model"], p["gpu_type"],
+                p["expected_servers"], p["expected_pods"], p["inference_pools"],
+                p["role_label"], p["epp_mode"])) + "</tr>" for p in c["pools"])
+        parts.append('<h3>Pools</h3><table class="config-pools"><thead><tr>'
+                     + "".join(f"<th>{h}</th>" for h in heads)
+                     + f"</tr></thead><tbody>{rows}</tbody></table>")
+        erows = "".join(f"<tr><td>{_cfg(x['name'])}</td><td>{_cfg(x['pool'])}</td>"
+                        f"<td>{_cfg(x['role'])}</td><td>{_cfg(x['since'])}</td></tr>"
+                        for x in c["epps"])
+        parts.append('<h3>EPPs (routers)</h3>'
+                     + (f'<table><thead><tr><th>Name</th><th>Pool</th><th>Role</th>'
+                        f'<th>Since</th></tr></thead><tbody>{erows}</tbody></table>'
+                        if erows else '<p class="muted">None declared.</p>'))
+    parts.append(_changed_by("ascender cluster change draft ...")
+                 + '<p class="muted small">The cost and loop limits can also be changed on the '
+                   '<a href="/standing-rule">Standing rule</a> tab.</p>')
+
+    parts.append("<h2>Each pool's rules (rules/fitted.yaml)</h2>")
+    frows = []
+    for pid, f in v["fitted"].items():
+        link = f'<a href="/rules?{e(urlencode({"pool": pid}))}">{e(pid)}</a>'
+        if f.get("problem"):
+            frows.append(f'<tr><td>{link}</td><td colspan="3" class="warn-text">'
+                         f'{e(f["problem"])}</td></tr>')
+            continue
+        n = f["counts"]
+        frows.append(f'<tr><td>{link}</td><td>{n.get("on", 0)} on, {n.get("off", 0)} off, '
+                     f'{n.get("blind", 0)} blind</td><td>{_cfg(f["fitted_on"])}</td>'
+                     f'<td>{_cfg(f["fitted_by"])}</td></tr>')
+    parts.append('<table><thead><tr><th>Pool</th><th>Rules</th><th>Fitted on</th>'
+                 f'<th>Fitted by</th></tr></thead><tbody>{"".join(frows)}</tbody></table>'
+                 '<p class="muted small">Every rule with its alert levels is on the '
+                 '<a href="/rules">Goals and rules</a> tab.</p>'
+                 + _changed_by("ascender rules change ..."))
+
+    parts.append("<h2>Cluster rules (rules/approved/)</h2>")
+    if v["approved"]:
+        arows = "".join(
+            f'<tr><td><code>{e(a["file"])}</code></td><td>'
+            + (f'<span class="warn-text">{e(a["problem"])}</span>' if a.get("problem")
+               else _cfg(a["ids"])) + "</td></tr>" for a in v["approved"])
+        parts.append(f'<table><thead><tr><th>File</th><th>Rules</th></tr></thead>'
+                     f'<tbody>{arows}</tbody></table>')
+    else:
+        parts.append('<p class="muted">None yet: only the rule pack\'s rules run.</p>')
+    parts.append(_changed_by("ascender rules propose ... / ascender rules approve ..."))
+
+    parts.append("<h2>Baselines (baselines/&lt;pool&gt;/)</h2>")
+    brows = []
+    for pid, b in v["baselines"].items():
+        if b.get("problem"):
+            brows.append(f'<tr><td>{e(pid)}</td><td colspan="4" class="warn-text">'
+                         f'{e(b["problem"])}</td></tr>')
+            continue
+        age = (f'{b["newest"]} ({b["age_days"]} day(s) ago)' if b.get("age_days") is not None
+               else b.get("newest"))
+        early = (f'{b["early"]} of {b["rules"]} early' if b["early"]
+                 else ("none early" if b["rules"] else "no baselines yet"))
+        ad = b.get("adopted")
+        put = (f'{e(ad["who"])}, {e(_day(ad["at"]))}' if ad else '<span class="muted">by hand '
+               'or at setup</span>')
+        brows.append(f'<tr><td>{e(pid)}</td><td>{b["rules"]} rule(s): {b["learned"]} learned '
+                     f'by Ascender, {b["by_hand"]} set by a person</td><td>{_cfg(age)}</td>'
+                     f'<td>{e(early)}' + (' <span class="muted small">(a newer draft '
+                                          'waits)</span>' if b.get("draft_waits") else "")
+                     + f'</td><td>{put}</td></tr>')
+    parts.append('<table><thead><tr><th>Pool</th><th>In use</th><th>Newest baseline</th>'
+                 '<th>Early</th><th>Last put in use</th></tr></thead>'
+                 f'<tbody>{"".join(brows)}</tbody></table>'
+                 '<p class="muted small">A baseline from under 7 days, or from part of a day, '
+                 'is early: it is used at once and redrafted as days come in.</p>'
+                 + _changed_by("ascender rules baselines-adopt --pool P"))
+
+    erows = "".join(
+        f'<tr><td><code>{e(x["name"])}</code></td><td>'
+        + (_tag("set", "st-on") + (f' <code>{e(x["value"])}</code>' if x.get("value") else "")
+           if x["set"] else _tag("not set", "st-off"))
+        + f'</td><td class="muted small">{e(x["means"])}</td></tr>' for x in v["env"])
+    parts.append('<h2>Environment</h2><p class="muted small">Shown only; never changed here. '
+                 'These are the values the page\'s own server was started with.</p>'
+                 f'<table><tbody>{erows}</tbody></table>')
+    return page(ctx, "Config", "\n".join(x for x in parts if x), active="config")
