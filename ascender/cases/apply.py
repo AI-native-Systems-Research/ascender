@@ -104,7 +104,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from ascender import github, study_tools as tools_mod, inbox, ledger, unattended
-from ascender.cases import group, stages, store
+from ascender.cases import ended_cards, group, stages, store
 from ascender.cases import change_answers
 from ascender.seams import approvals as approvals_mod
 
@@ -160,7 +160,23 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
         environ: Optional[Mapping[str, str]] = None) -> str:
     """Act on one answer, from whichever source: `inbox` (the answer file),
     or `chat` / `ui` (typed just now; a go then carries what the owner typed,
-    with the short code, as `quote`). The same code for all three."""
+    with the short code, as `quote`). The same code for all three.
+
+    A card of a done finding that can never work now (issue #37) is not
+    refused: nothing is acted on, and the result says how the finding ended
+    and which finding to work on instead; the caller marks the card handled
+    with it. While the answer is acted on, a close it causes leaves this
+    card for the caller (ended_cards.answering)."""
+    dead = ended_cards.dead_card_words(ws, item)
+    if dead:
+        return dead
+    with ended_cards.answering(str(item["item_id"])):
+        return _act(ws, item, ans, tools=tools, appr=appr, by=by, environ=environ)
+
+
+def _act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
+         tools: tools_mod.StudyTools, appr: approvals_mod.LocalApprovals, by: str,
+         environ: Optional[Mapping[str, str]] = None) -> str:
     iid, kind = str(item["item_id"]), item.get("kind")
     src = str(ans.get("source") or "inbox")
     live = src in ledger.LIVE_SOURCES
@@ -501,6 +517,12 @@ def apply(ws: Path, *, by: str = "ascender inbox apply",
         closed += group.close_settled_questions(ws, by=by)
     except (store.CaseError, inbox.InboxError, OSError, ValueError) as exc:
         out(f"left as it is: the grouping questions: {exc}")
+    # Cards of done findings that can never work now (left open before
+    # issue #37's fix, say): closed, with where to go next.
+    try:
+        closed += ended_cards.end_all(ws, by=by)
+    except (store.CaseError, inbox.InboxError, OSError, ValueError) as exc:
+        out(f"left as it is: the cards of done findings: {exc}")
     for c in closed:
         out(f"closed: {c}")
     if not done and not left and not closed:

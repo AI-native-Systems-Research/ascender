@@ -47,7 +47,7 @@ from typing import Any, Mapping, Optional
 import yaml
 
 from ascender import checkouts, github, study_tools as tools_mod, inbox, ledger, unattended
-from ascender.cases import stages, store
+from ascender.cases import ended_cards, stages, store
 from ascender.seams import actions as actions_mod, approvals as approvals_mod
 from detectors.core import files, scope
 
@@ -446,10 +446,14 @@ def _close(ws: Path, case: dict[str, Any], *, as_: str, reason: str, who: str, s
         q = _q(ws)
         q.save(case)
         note = f"checkouts kept: groundwork can't tell they are safe to remove ({exc})"
+        ended = ended_cards.end(ws, case, by=f"{who} (finding closed)", at=at)
+        detail: dict[str, Any] = {"as": as_, "reason": reason, "checkouts": [note]}
+        if ended:
+            detail["ended_items"] = ended
         q.add_events(case["case_id"], [ledger.make(
             "closed", who=who, source=source, cluster_id=case["cluster_id"],
             pool_id=case["pool_id"], case_id=case["case_id"], key=["closed", as_, at], at=at,
-            detail={"as": as_, "reason": reason, "checkouts": [note]})])
+            detail=detail)])
         return [note]
 
 

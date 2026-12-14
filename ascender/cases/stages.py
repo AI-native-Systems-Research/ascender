@@ -197,7 +197,7 @@ import yaml
 
 from ascender import (checkouts, study_tools as tools_mod, inbox, ledger, standing_rule,
                       unattended)
-from ascender.cases import leads as leads_mod, loop as loop_mod, store, versions
+from ascender.cases import ended_cards, leads as leads_mod, loop as loop_mod, store, versions
 from ascender.seams import approvals as approvals_mod
 from detectors.core import files, scope
 
@@ -2961,17 +2961,26 @@ def remove_checkouts(ws: Path, case: dict[str, Any], *, tools: tools_mod.StudyTo
 
 
 def _close(ws: Path, case: dict[str, Any], *, as_: str, reason: str, who: str, source: str,
-           tools: tools_mod.StudyTools, at: Optional[str] = None) -> list[str]:
+           tools: tools_mod.StudyTools, at: Optional[str] = None,
+           into: Optional[str] = None) -> list[str]:
+    """Close the finding: its checkouts removed (when safe), the closed
+    record, its cards that can never work now marked handled (issue #37,
+    ended_cards.end) and settled merge cards ended. `into`: the finding
+    that replaces it, named in the closed record and on the cards."""
     at = at or ledger.now_text()
     notes, evs = remove_checkouts(ws, case, tools=tools, by=who)
-    store.mark_closed(case, {"as": as_, "reason": reason, "who": who, "source": source,
-                             "at": at})
+    closed = {"as": as_, "reason": reason, "who": who, "source": source, "at": at}
+    if into:
+        closed["into"] = into
+    store.mark_closed(case, closed)
     q = _q(ws)
     q.save(case)
+    ended = ended_cards.end(ws, case, by=f"{who} (finding closed)", at=at)
+    detail: dict[str, Any] = {"as": as_, "reason": reason, "checkouts": notes}
+    if ended:
+        detail["ended_items"] = ended
     q.add_events(case["case_id"], evs + [_ev("closed", case, who=who, source=source, at=at,
-                                             key=["closed", as_, at],
-                                             detail={"as": as_, "reason": reason,
-                                                     "checkouts": notes})])
+                                             key=["closed", as_, at], detail=detail)])
     from ascender.cases import merge_offers
     merge_offers.end_settled(ws, by=f"{who} (finding closed)", at=at)
     return notes
