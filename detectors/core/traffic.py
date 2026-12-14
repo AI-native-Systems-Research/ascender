@@ -446,7 +446,8 @@ def check_traffic(cluster: Cluster, traffic: Source,
     pmap = parse_epp_pools(pool_rows, default_namespace=default_namespace) \
         if pool_rows is not None else None
     idents = parse_epp_identities(pool_rows or [], default_namespace=default_namespace)
-    router_rows, _router_why = read_rows(router_traffic)
+    router_rows, router_why = read_rows(router_traffic)
+    split_ns = _routers_to_split(cluster)
     told_apart: dict[EppKey, dict[str, Any]] = {}
     if tmap is not None and pmap is not None:
         told_apart = _split_unlabelled(cluster, tmap, pmap, router_rows, pool_rows,
@@ -758,6 +759,11 @@ def check_traffic(cluster: Cluster, traffic: Source,
                 f"{m['label']}={m['values'][0]} (per pod, confirmed in cluster.yaml)")
         if not _one_selector(block):
             serving_of.pop(pid, None)
+        if (block["epp_rules_stopped"] and router_traffic is not None and router_rows is None
+                and block["namespace"] in split_ns):
+            # Asked but no usable reply: say why, never read it as no traffic.
+            block["reasons"].append(f"the per-router traffic question has no usable reply "
+                                    f"({router_why}), so the routers cannot be told apart")
 
     # 4. Cluster-wide view and findings
     findings: list[dict[str, Any]] = []
@@ -1246,8 +1252,8 @@ def _tell_unlabelled(cluster: Cluster, pid: str, use: Sequence[EppKey], mixed: b
         if len(mine) > 1:
             return {"why": f"routers {_fmt(sorted(e.name for e in mine))} all report "
                            f"InferencePool {_fmt(ips)} and have no {EPP_LABEL} label, and the "
-                           "traffic is one number for all of them (the day has no per-router "
-                           "traffic reply to split it)"}
+                           "traffic is one number for all of them (no per-router traffic "
+                           "reply splits it)"}
         declared_match = mine or declared_match
     if declared_match:
         e = declared_match[0]

@@ -208,3 +208,152 @@ def test_each_detector_passes_the_router_reply_on(tool):
         from detectors.headroom import traffic_check
         b = traffic_check.check(c, "elm", sources)["pools"]["elm"]
     assert b["status"] == "ok" and b["epp_match"]["label"] == GW
+
+
+# Each detector asks the per-router question itself (its own query path),
+# and a failed or unsaved reply stops the pool with the reason, never 0.
+
+def _answers(router):
+    """Each question's text -> its reply body (or an error to raise)."""
+    t, (p, fb), rt = replies()
+    out = dict(zip((q for _k, q in traffic.TOOL_QUESTIONS), (t, p, fb)))
+    out[traffic.ROUTER_TRAFFIC_QUERY] = rt if router is None else router
+    return out
+
+
+def _failure(tool, kind):
+    """The error each detector's query path raises for this question."""
+    q = traffic.ROUTER_TRAFFIC_QUERY
+    if tool == "rule_pack":
+        from detectors.rule_pack import run_rules
+        return (run_rules.ReplyNotRecordedError(q, "2026-01-02T00:00:00Z")
+                if kind == "not_recorded" else run_rules.QueryError("boom"))
+    from detectors.headroom import errors, promql
+    return (promql.ReplyNotRecordedError("router", q, "2026-01-02T00:00:00Z")
+            if kind == "not_recorded" else errors.QueryError("boom"))
+
+
+def run_detector(tool, d=None, router=None):
+    """(every question text the detector asked, the pool's traffic block)."""
+    c = scope.cluster_from_dict(copy.deepcopy(d or doc()))
+    answers, asked = _answers(router), []
+
+    def answer(q):
+        asked.append(q)
+        a = answers[q]
+        if isinstance(a, BaseException):
+            raise a
+        return a
+
+    if tool == "rule_pack":
+        from detectors.rule_pack import run_rules
+
+        class Prom:
+            def query(self, q, timeout=None):
+                return run_rules.parse_prom_response(q, answer(q))
+
+        cache = run_rules.QueryCache(Prom(), 1.0)
+        sources = run_rules.ask_router_traffic(cache, c, run_rules.ask_traffic_questions(cache))
+        _r, b = run_rules.check_pool_traffic(c, "elm", sources)
+    else:
+        from types import SimpleNamespace
+        from detectors.headroom import traffic_check
+
+        def query_fn(_name, q, _window):
+            rows = answer(q)["data"]["result"]
+            return SimpleNamespace(samples=[{"labels": r["metric"], "value": float(r["value"][1])}
+                                            for r in rows])
+
+        sources = traffic_check.ask_router(query_fn, c, traffic_check.ask(query_fn))
+        b = traffic_check.check(c, "elm", sources)["pools"]["elm"]
+    return asked, b
+
+
+@pytest.mark.parametrize("tool", ["rule_pack", "headroom"])
+def test_each_detector_asks_the_router_question_once_when_it_can_help(tool):
+    asked, b = run_detector(tool)
+    assert asked.count(traffic.ROUTER_TRAFFIC_QUERY) == 1
+    assert b["status"] == "ok" and not b["epp_rules_stopped"]
+    assert b["traffic"] == REQUESTS
+
+
+@pytest.mark.parametrize("tool", ["rule_pack", "headroom"])
+def test_each_detector_does_not_ask_it_when_it_cannot_help(tool):
+    one = doc(routers={"elm-a-epp": ROUTERS["elm-a-epp"]})
+    asked, _b = run_detector(tool, one)
+    assert traffic.ROUTER_TRAFFIC_QUERY not in asked
+    assert len(asked) == len(traffic.TOOL_QUESTIONS)
+
+
+@pytest.mark.parametrize("kind,why", [("not_recorded", "not recorded"), ("failed", "boom")])
+@pytest.mark.parametrize("tool", ["rule_pack", "headroom"])
+def test_a_router_reply_that_is_missing_or_failed_stops_the_pool_with_why(tool, kind, why):
+    asked, b = run_detector(tool, router=_failure(tool, kind))
+    assert asked.count(traffic.ROUTER_TRAFFIC_QUERY) == 1
+    assert b["status"] == "unknown" and b["epp_rules_stopped"] and b["epps"] == []
+    assert 0.0 not in b["traffic"].values()
+    said = [r for r in b["reasons"] if "per-router traffic question has no usable reply" in r]
+    assert len(said) == 1 and why in said[0]
+
+
+# Smaller paths of the split.
+
+def test_routers_declared_by_their_own_job_are_told_apart():
+    jobs = {"elm-a-epp": f"{NS}/elm-a-epp", "elm-b-epp": f"{NS}/elm-b-epp"}
+    c = scope.cluster_from_dict({
+        "cluster_id": "madeup",
+        "pools": [{"id": "elm", "namespace": NS, "epp_mode": "active-active",
+                   "inference_pool": ["elm-a", "elm-b"]}],
+        "epps": [{"name": n, "pool": "elm", "role": "active",
+                  "match": {"label": "job", "value": j}} for n, j in jobs.items()]})
+    t = traffic_body({(NS, None): 1000.0})
+    p = vector([({"namespace": NS, "name": ip}, 1) for ip in ("elm-a", "elm-b")])
+    fb = vector([({"namespace": NS, "name": n.removesuffix("-epp"), "job": j, "pod": pod(n)}, 2)
+                 for n, j in jobs.items()])
+    rt = vector([({"namespace": NS, "job": jobs["elm-a-epp"], "pod": pod("elm-a-epp")}, 600.0),
+                 ({"namespace": NS, "job": jobs["elm-b-epp"], "pod": pod("elm-b-epp")}, 400.0)])
+    assert traffic.wants_router_traffic(c, t)
+    b = traffic.check_traffic(c, t, [p, fb], router_traffic=rt)["pools"]["elm"]
+    assert b["status"] == "ok" and b["traffic"] == {"elm-a-epp": 600.0, "elm-b-epp": 400.0}
+    assert b["epp_match"] == {"label": "job", "values": sorted(jobs.values()),
+                              "source": "cluster.yaml", "confirmed": True}
+
+
+def test_a_reply_that_claims_only_one_router_does_not_split():
+    c = scope.cluster_from_dict(doc())
+    t, pools, _rt = replies()
+    only_a = vector([({"namespace": NS, "job": job("elm-a-epp"), "pod": pod("elm-a-epp")},
+                      600.0)])
+    b = traffic.check_traffic(c, t, pools, router_traffic=only_a)["pools"]["elm"]
+    assert b["status"] == "unknown" and b["epp_rules_stopped"]
+    why = " ".join(b["reasons"])
+    assert "no per-router traffic reply splits it" in why
+    assert "no usable reply" not in why  # the reply came; it just could not split
+
+
+def test_an_inference_pool_only_an_unclaimed_router_reports_carried_none():
+    c = scope.cluster_from_dict(doc())
+    t, (p, fb), rt = replies()
+    p = copy.deepcopy(p)
+    p["data"]["result"].append({"metric": {"namespace": NS, "name": "elm-c"}, "value": [0, "1"]})
+    r = traffic.check_traffic(c, t, [p, fb], router_traffic=rt)
+    assert r["pools"]["elm"]["status"] == "ok"
+    left = [e for e in r["cluster"]["epps"] if e["name"] == ""]
+    assert [(e["inference_pools"], e["traffic"]) for e in left] == [(["elm-c"], 0.0)]
+
+
+def test_a_spare_router_with_its_app_label_is_named_but_not_measured():
+    d = doc()
+    d["epps"].append({"name": "elm-old-epp", "pool": "elm", "role": "spare"})
+    c = scope.cluster_from_dict(d)
+    _t, (p, fb), rt = replies()
+    t = traffic_body({(NS, None): sum(REQUESTS.values()), (NS, "elm-old-epp"): 5.0})
+    p = copy.deepcopy(p)
+    p["data"]["result"].append({"metric": {"namespace": NS, "name": "elm-a",
+                                           "app_kubernetes_io_name": "elm-old-epp"},
+                                "value": [0, "1"]})
+    b = traffic.check_traffic(c, t, [p, fb], router_traffic=rt)["pools"]["elm"]
+    assert not b["epp_rules_stopped"] and b["epps"] == sorted(ROUTERS)
+    assert b["epp_match"]["label"] == GW
+    assert any("also carried traffic but is not measured: elm-old-epp" in r
+               for r in b["reasons"])
