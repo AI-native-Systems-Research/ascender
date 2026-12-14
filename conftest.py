@@ -34,6 +34,12 @@ _MACHINE_GIT_ENV = {k: os.environ.get(k) for k in _GIT_CONFIG_VARS}
 # or variables still win. GIT_CONFIG_GLOBAL needs git 2.32 or newer.
 _TEST_GITCONFIG = "[user]\n\tname = t\n\temail = t@example.test\n"
 
+# Identity variables the run may inherit from the machine. Git lets them beat
+# config and -c flags, so the run starts without them. A test that sets them
+# itself still wins, as it sets them after this.
+_GIT_IDENTITY_VARS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+                      "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
+
 
 @pytest.fixture(autouse=True, scope="session")
 def _no_machine_git_config(tmp_path_factory):
@@ -44,14 +50,23 @@ def _no_machine_git_config(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("GIT_CONFIG_GLOBAL", str(path))
         mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        for k in _GIT_IDENTITY_VARS:
+            mp.delenv(k, raising=False)
         yield
 
 
+@pytest.fixture(scope="session")
+def machine_git_env():
+    """GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM as the run started (None if
+    unset)."""
+    return dict(_MACHINE_GIT_ENV)
+
+
 @pytest.fixture
-def machine_git_config(monkeypatch):
+def machine_git_config(monkeypatch, machine_git_env):
     """Git reads the machine's own global and system config again, for this
     test only."""
-    for k, v in _MACHINE_GIT_ENV.items():
+    for k, v in machine_git_env.items():
         if v is None:
             monkeypatch.delenv(k, raising=False)
         else:

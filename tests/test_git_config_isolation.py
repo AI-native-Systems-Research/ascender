@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import subprocess
 
+import pytest
+
 
 def _git(*args, cwd=None):
     return subprocess.run(["git", *args], cwd=cwd, check=True,
@@ -39,12 +41,39 @@ def test_a_tests_own_identity_still_wins(tmp_path):
     assert _git("log", "-1", "--format=%an", cwd=tmp_path).strip() == "Avery"
 
 
-def test_machine_git_config_undoes_the_test_config(request):
-    ours = os.environ["GIT_CONFIG_GLOBAL"]
+def test_no_inherited_identity_variables():
+    """Git lets these beat config and -c flags, so a run that inherits them
+    would commit as the machine's identity."""
+    for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+              "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        assert k not in os.environ
+
+
+def test_a_tests_own_identity_variables_still_win(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Avery")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "avery@example.test")
+    _git("init", "-q", "-b", "main", cwd=tmp_path)
+    _git("commit", "-q", "--allow-empty", "-m", "init", cwd=tmp_path)
+    assert _git("log", "-1", "--format=%an <%ae>", cwd=tmp_path).strip() == (
+        "Avery <avery@example.test>")
+
+
+_RAN = []
+
+
+def test_machine_git_config_gives_back_the_start_values(request,
+                                                        machine_git_env):
     request.getfixturevalue("machine_git_config")
-    assert os.environ.get("GIT_CONFIG_GLOBAL") != ours
+    for k, v in machine_git_env.items():
+        assert os.environ.get(k) == v
+    _RAN.append(True)
 
 
 def test_the_test_config_is_back_in_the_next_test():
+    """Checks the test above undid its change, so it needs that test to run
+    first (file order). Run on its own, it skips rather than pass on
+    nothing."""
+    if not _RAN:
+        pytest.skip("needs the test above to run first")
     assert "git-config" in os.environ["GIT_CONFIG_GLOBAL"]
     assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
