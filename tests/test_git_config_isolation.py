@@ -49,6 +49,21 @@ def test_no_inherited_identity_variables():
         assert k not in os.environ
 
 
+def test_no_inherited_config_variables():
+    """GIT_CONFIG_PARAMETERS or GIT_CONFIG_COUNT can turn commit.gpgsign on
+    just as a global file can."""
+    assert {k for k in os.environ if k.startswith("GIT_CONFIG")} == {
+        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"}
+
+
+def test_no_inherited_repository_variables():
+    """A run started from a git hook inherits GIT_DIR (and GIT_INDEX_FILE),
+    which would send every test's git to the real repository."""
+    for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+              "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"):
+        assert k not in os.environ
+
+
 def test_a_tests_own_identity_variables_still_win(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Avery")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "avery@example.test")
