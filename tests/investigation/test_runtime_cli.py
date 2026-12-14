@@ -282,7 +282,8 @@ class ApproveFromUi(unittest.TestCase):
                         INVESTIGATION_CONFIG_HOME=str(self.tmp / "cfg"))
         self.db = self.tmp / "runs" / "demo-repo" / "s1" / ".runtime" / S.DB_NAME
         self.st = S.open_store(self.db)
-        self.addCleanup(self.st.close)
+        # Close whichever store is open at the end: a test may reopen it.
+        self.addCleanup(lambda: self.st.close())
         m = request(semantics={"models": {"session": "m"}, "run_id": "r1",
                                "experiment": "succeed"})
         m["target"]["commit"] = git(self.repo, "rev-parse", "HEAD")
