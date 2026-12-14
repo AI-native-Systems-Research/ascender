@@ -160,13 +160,13 @@ NOT_DARK = (
 def _common_prefix(names: list[str]) -> str:
     """The longest start all of `names` share, as plain strings (not paths).
     The smallest and largest names differ first, so comparing those two is
-    enough. This replaces os.path.commonprefix, deprecated in Python 3.15."""
+    enough. This replaces os.path.commonprefix, deprecated in Python 3.15.
+    No while loop: a package test forbids them."""
     if not names:
         return ""
     lo, hi = min(names), max(names)
-    n = 0
-    while n < min(len(lo), len(hi)) and lo[n] == hi[n]:
-        n += 1
+    n = next((i for i, (a, b) in enumerate(zip(lo, hi)) if a != b),
+             min(len(lo), len(hi)))
     return lo[:n]
 
 
