@@ -163,15 +163,52 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
     with the short code, as `quote`). The same code for all three.
 
     A card of a done finding that can never work now (issue #37) is not
-    refused: nothing is acted on, and the result says how the finding ended
+    refused: nothing about the finding is acted on, and the result says how the finding ended
     and which finding to work on instead; the caller marks the card handled
     with it. While the answer is acted on, a close it causes leaves this
-    card for the caller (ended_cards.answering)."""
+    card for the caller (ended_cards.answering).
+
+    One part of a dead card's answer is still kept: a commit the owner
+    gives. It is a fact about the pool, which other findings of the same
+    pool and baseline day read (versions.supplied_for_pool)."""
     dead = ended_cards.dead_card_words(ws, item)
     if dead:
-        return dead
+        return dead + _keep_late_commit(ws, item, ans, environ=environ)
     with ended_cards.answering(str(item["item_id"])):
         return _act(ws, item, ans, tools=tools, appr=appr, by=by, environ=environ)
+
+
+def late_commit_key(ws: Path, item: Mapping[str, Any]) -> Optional[str]:
+    """The `commit:*` key a blind-spot card asks, or None for any other card."""
+    if item.get("kind") != "blind-spot" or not item.get("case_id"):
+        return None
+    try:
+        case = _case_of(ws, item)
+    except store.CaseError:
+        return None
+    key = next((str(b["key"]) for b in case.get("blind_spots") or []
+                if b.get("item_id") == str(item["item_id"])), None)
+    return key if key and key.startswith("commit:") else None
+
+
+def _keep_late_commit(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
+                      environ: Optional[Mapping[str, str]]) -> str:
+    """A commit given on a done finding's card: kept for the pool. Returns
+    the words to add to the card's result ("" when there is nothing to keep)."""
+    key = late_commit_key(ws, item)
+    if key is None or str(ans.get("choice") or "").strip().lower() != "supply":
+        return ""
+    iid = str(item["item_id"])
+    try:
+        case = stages.supply_value(
+            ws, str(item["case_id"]), key=key, choice="supply",
+            who=str(ans.get("who") or ""), source=str(ans.get("source") or "inbox"),
+            value=ans.get("value"), note=None, item_id=iid, environ=environ)
+    except stages.StageError as exc:
+        return f"; the commit was not kept: {exc}"
+    value = next((f["value"] for f in reversed(case.get("supplied_facts") or [])
+                  if f.get("item_id") == iid and f.get("key") == key), ans.get("value"))
+    return f"; the commit you gave is kept for the pool ({key} {value})"
 
 
 def _act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,

@@ -431,10 +431,14 @@ def _answer(ws, iid, form, step, environ, tools=None):
     what = (f"Give your go on {iid} ({item.get('kind')}). It is used once and recorded as "
             "yours, from the page; no code to type" if is_go else
             f"Answer {iid} ({item.get('kind')}) with {choice!r}")
+    keeps_commit = bool(dead) and choice == "supply" \
+        and apply_mod.late_commit_key(ws, item) is not None
     return Confirm(
         title="Give your go?" if is_go else "Answer this item?",
         summary=((f"This card can no longer work: {dead.removeprefix('not acted on: ')}. "
-                  "Confirming closes it and acts on nothing. " if dead else "")
+                  + ("Confirming closes it. The commit you give is still kept for the pool, "
+                     "for its other findings. " if keeps_commit else
+                     "Confirming closes it and acts on nothing. ") if dead else "")
                  + f"{what}, by {who}" + (f", value {value}" if value else "")
                  + (f", note: {note}" if note else "")
                  + ". Ascender then acts on it at once, the same way `ascender inbox apply` "

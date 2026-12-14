@@ -15,7 +15,7 @@ import pytest
 import phase5_fakes as f5
 from ascender import inbox, study_tools, unattended
 from ascender.cases import (action, apply as apply_mod, edit, ended_cards, followup, stages,
-                            staleness, store)
+                            staleness, store, versions)
 from ascender.ui import actions, data, pages
 from phase4_fakes import world  # noqa: F401  (fixture)
 from test_phase5_stale import D2, FakeGw, _answer, _at_verdict, _case, _events
@@ -233,6 +233,85 @@ def test_inbox_apply_sweeps_dead_cards_left_open(ws):
     assert _state(ws, iid) == "handled" and _state(ws, other) == "open"
     assert f"closed: {iid}: not needed: finding pine-a is done (replaced by pine-b); " \
            "work on pine-b instead" in lines
+
+
+# --------------------------------------------------------------------------- #
+# A commit given on a done finding's card is still kept for the pool
+# --------------------------------------------------------------------------- #
+
+COMMIT = "abc1234"
+
+
+def _commit_question(ws, cid="pine-a", other="pine-b"):
+    """Two findings of one pool and baseline day; `cid` asks which vLLM
+    commit the pool ran. `other` has not asked yet."""
+    _open(ws, cid)
+    _open(ws, other)
+    q = store.LocalWorkQueue(ws)
+    c = q.get(cid)
+    path, _ = stages.ask_value(ws, c, key="commit:vllm", question="Which commit?",
+                               why="made up", by="test", environ={})
+    q.save(c)
+    return path.stem
+
+
+def test_a_commit_answer_that_comes_after_the_close_is_kept_for_the_pool(ws):
+    iid = _commit_question(ws)
+    _answer(ws, iid, choice="supply", value=COMMIT, who=WHO)
+    edit.close(ws, "pine-a", as_="nothing-to-do", reason="made up", who=WHO, source="chat",
+               environ={})
+    assert _state(ws, iid) == "answered"           # left for `inbox apply` to record
+    out = apply_mod.apply(ws, tools=FakeGw(), appr=object(), out=lambda s: None)
+    assert out["left"] == []
+    res = _result(ws, iid)
+    assert res.startswith("not acted on: finding pine-a is done")
+    assert res.endswith(f"the commit you gave is kept for the pool (commit:vllm {COMMIT})")
+    q = store.LocalWorkQueue(ws)
+    found = versions.supplied_for_pool(ws, q.get("pine-b"), "vllm")
+    assert found and found[0]["value"] == COMMIT and found[1] == "pine-a"
+    assert q.get("pine-a")["status"] == "closed"     # the done finding stays done
+
+
+def test_a_late_answer_that_is_not_a_commit_still_closes_the_card(ws):
+    iid = _commit_question(ws)
+    _answer(ws, iid, choice="supply", value="not-a-commit", who=WHO)
+    edit.close(ws, "pine-a", as_="nothing-to-do", reason="made up", who=WHO, source="chat",
+               environ={})
+    out = apply_mod.apply(ws, tools=FakeGw(), appr=object(), out=lambda s: None)
+    assert out["left"] == [] and _state(ws, iid) == "handled"
+    assert "the commit was not kept: 'not-a-commit' is not a commit" in _result(ws, iid)
+    assert versions.supplied_for_pool(ws, store.LocalWorkQueue(ws).get("pine-b"),
+                                      "vllm") is None
+
+
+def test_unknown_on_a_dead_commit_card_keeps_nothing(ws):
+    iid = _commit_question(ws)
+    _answer(ws, iid, choice="unknown", who=WHO)
+    edit.close(ws, "pine-a", as_="nothing-to-do", reason="made up", who=WHO, source="chat",
+               environ={})
+    apply_mod.apply(ws, tools=FakeGw(), appr=object(), out=lambda s: None)
+    assert _state(ws, iid) == "handled"
+    assert _result(ws, iid).startswith("not acted on: finding pine-a is done")
+    assert "commit" not in _result(ws, iid)
+    assert not store.LocalWorkQueue(ws).get("pine-a").get("supplied_facts")
+
+
+def test_the_page_says_a_late_commit_is_still_kept(ws):
+    iid = _commit_question(ws)
+    q = store.LocalWorkQueue(ws)
+    c = q.get("pine-a")
+    store.mark_closed(c, {"as": "nothing-to-do", "reason": "r", "who": WHO, "source": "chat",
+                          "at": "2026-11-23T10:00:00Z"})
+    q.save(c)                                     # closed before the fix: card left open
+    form = {"digest": [data.item_digest(ws, iid)], "choice": ["supply"], "value": [COMMIT],
+            "who": [WHO]}
+    confirm = actions.run(ws, "answer", iid, dict(form, step=["preview"]), {})
+    assert "The commit you give is still kept for the pool" in confirm.summary
+    assert "acts on nothing" not in confirm.summary
+    done = actions.run(ws, "answer", iid, dict(form, step=["do"]), {}, tools=FakeGw())
+    assert isinstance(done, actions.Done) and _state(ws, iid) == "handled"
+    found = versions.supplied_for_pool(ws, store.LocalWorkQueue(ws).get("pine-b"), "vllm")
+    assert found and found[0]["value"] == COMMIT
 
 
 def test_the_page_closes_a_dead_card_and_sends_the_owner_to_the_new_finding(ws):
