@@ -489,9 +489,10 @@ def pool_day(ws: Path, day: str, pool_id: str, namespace: str, *,
     if not s:
         return dict(out, **{"class": NOT_KNOWN, "why": f"no verdict of record for {day}"})
     if block.get("epp_match"):
+        label = block["epp_match"].get("label") or "job"
         return dict(out, **{"class": NOT_KNOWN,
-                            "why": "the pool's router is told apart by its job, not by name; "
-                                   "its routers cannot be split by name"})
+                            "why": f"the pool's router is told apart by its {label}, not by "
+                                   "name; its routers cannot be split by name"})
     series = series or wr.Series(Path(ws) / "snapshots" / day)
     groups = groups_of(s, pool_id)
     results: dict[str, dict[str, Any]] = {}

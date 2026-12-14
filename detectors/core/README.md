@@ -345,7 +345,9 @@ pools:                                       # required, non-empty
 epps:                                        # optional; HINTS / last confirmed (C4)
   - {name: <app_kubernetes_io_name>, pool: <declared pool id>, role: active|spare|retired, since: <date|null>}
   # an EPP whose series carry no app_kubernetes_io_name: the label that tells it
-  # apart, once the owner confirms what the traffic check inferred (its scrape job)
+  # apart, once the owner confirms what the traffic check inferred (its scrape job),
+  # or any other label its series carry (e.g. one naming the router) when routers
+  # share a job
   - {name: <deployment>, pool: <id>, role: active, since: null, match: {label: job, value: <job>}}
 ```
 
@@ -500,12 +502,23 @@ SERVERS_BY_LABEL_QUERY = ("count by (namespace, llm_d_ai_guide) (count by (names
                           "(last_over_time(vllm:kv_cache_usage_perc[1d])))")
 TOOL_QUESTIONS = (("traffic", TRAFFIC_QUERY), ("epp_pools", EPP_POOL_QUERY),
                   ("epp_pools_fallback", EPP_POOL_FALLBACK_QUERY))   # what every detector asks
+ROUTER_TRAFFIC_QUERY = ('sum by (namespace, job, pod) '
+                        '(increase(llm_d_epp_request_total{app_kubernetes_io_name=""}[1d]))')
+ROUTER_QUESTION = ("router_traffic", ROUTER_TRAFFIC_QUERY)
+wants_router_traffic(cluster, traffic_source) -> bool   # ask ROUTER_QUESTION only when True
 traffic_questions(moment) -> list[Question]   # tool "extra", pool "_cluster", the recorder's labels:
-    # traffic_check.request_total, epp_pool.std_dev_name, epp_pool.ready_endpoints, vllm_servers.by_pool_label
+    # traffic_check.request_total, epp_pool.std_dev_name, epp_pool.ready_endpoints,
+    # vllm_servers.by_pool_label, traffic_check.request_total_by_pod
 ```
 
 These are the recorder's exact texts, so every recorded day answers them. They
 cover all namespaces on purpose. They are not pool templates and are not linted.
+
+The recorder asks `ROUTER_TRAFFIC_QUERY` every day. A detector asks it only
+when `wants_router_traffic` says it can help: the traffic reply has a row
+with no app label in a namespace where cluster.yaml declares two or more
+EPPs with a `match:`. Elsewhere, and on a day saved before it existed,
+nothing changes and no reply is missing.
 
 ### Inputs
 
@@ -531,13 +544,28 @@ never a partial sum.
 
 ```python
 check_traffic(cluster, traffic, epp_pools, *, previous=None, min_share=0.9,
-              default_namespace=None) -> dict
+              default_namespace=None, router_traffic=None) -> dict
 stopped_pools(result) -> list[str]
 ```
 
 `epp_pools` may be one source or a list (e.g. `[EPP_POOL_QUERY reply,
 EPP_POOL_FALLBACK_QUERY reply]`); rows of every usable one are combined.
 `previous` is the previous run's whole result or its `"discovery"` part.
+`router_traffic` is the reply to `ROUTER_TRAFFIC_QUERY`, or None.
+
+**Routers with no app label that share a job.** EPPs with no app label in
+one namespace share one row of `TRAFFIC_QUERY`. When cluster.yaml declares
+two or more of them with a `match:` (any label: `job`, `pod`, or a label the
+ready-servers gauge shows for the EPP's pods), the per-router reply splits
+that row: each pod's traffic goes to the one declared EPP it matches, which
+is then checked by its declared name like an EPP with the app label. A pod
+no declared EPP claims stays under `(ns, "")`, and the usual rules apply to
+it (traffic it carries beside a told-apart router: cannot tell). The pool
+block gets one `epp_match` for all its told-apart EPPs (`label=~"a|b"`);
+when they use different labels, or a main router goes by its app label, the
+pool's EPP rules stop and the reason says why. With no per-router reply,
+several declared routers on one row give `unknown` ("the traffic is one
+number for all of them"), not `setup_error`.
 
 How it decides, per declared pool, independently:
 

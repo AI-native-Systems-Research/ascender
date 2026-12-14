@@ -77,6 +77,26 @@ def ask(query_fn: Callable[[str, str, str], Any]) -> dict[str, Any]:
     return sources
 
 
+def ask_router(query_fn: Callable[[str, str, str], Any], cluster: Any,
+               sources: dict[str, Any]) -> dict[str, Any]:
+    """Add the per-router traffic question to `sources` when it can help
+    (core.traffic.wants_router_traffic); else it is not asked."""
+    from detectors.headroom.promql import ReplyNotRecordedError
+
+    key, query = core_traffic.ROUTER_QUESTION
+    if not core_traffic.wants_router_traffic(cluster, sources.get("traffic")):
+        return sources
+    try:
+        sources[key] = _body(query_fn(LABELS[key], query, WINDOW))
+    except ReplyNotRecordedError as exc:
+        sources[key] = core_replies.ReplyNotRecorded(
+            core_replies.Question(tool="headroom", label=LABELS[key], query=query,
+                                  time=exc.at), exc.reason)
+    except QueryError as exc:
+        sources[key] = core_traffic.Unavailable(f"reply failed: {exc}")
+    return sources
+
+
 def check(cluster: Any, pool_id: str, sources: dict[str, Any], *,
           previous: Optional[dict] = None,
           min_share: float = core_traffic.DEFAULT_MIN_SHARE) -> dict[str, Any]:
@@ -85,7 +105,8 @@ def check(cluster: Any, pool_id: str, sources: dict[str, Any], *,
     return core_traffic.check_traffic(
         cluster, sources.get("traffic"),
         [sources.get("epp_pools"), sources.get("epp_pools_fallback")],
-        previous=previous, min_share=min_share)
+        previous=previous, min_share=min_share,
+        router_traffic=sources.get(core_traffic.ROUTER_QUESTION[0]))
 
 
 def seen_epps(result: dict[str, Any]) -> tuple[tuple[str, str], ...]:

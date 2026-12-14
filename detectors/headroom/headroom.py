@@ -1347,7 +1347,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     # the EPPs it says to use; when it cannot tell, the pool's EPP rules
     # stop and every EPP question below is skipped.
     traffic_result = traffic_mod.check(
-        promql.get_cluster(), scope.pool_id, traffic_mod.ask(query_fn),
+        promql.get_cluster(), scope.pool_id,
+        traffic_mod.ask_router(query_fn, promql.get_cluster(), traffic_mod.ask(query_fn)),
         previous=previous_traffic, min_share=guards_mod.ACTIVE_EPP_MIN_SHARE)
     traffic_block = traffic_result["pools"][scope.pool_id]
     scope = promql.pool_scope_for(

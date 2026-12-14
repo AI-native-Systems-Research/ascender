@@ -221,7 +221,7 @@ def test_order_and_extras(ws):
 
 def test_extra_questions_shape():
     qs = record.extra_questions(DAY, None)
-    assert len(qs) == 6
+    assert len(qs) == 7
     for q in qs:
         assert q.tool == "extra" and q.pool == "_cluster" and q.kind == "instant"
         assert q.time == record.moment_for(DAY)
@@ -316,14 +316,14 @@ def test_refuses_without_confirm(ws, monkeypatch, capsys):
     monkeypatch.setattr(record, "client_from_workspace", boom)
     assert cli.main(["record", "day", "--day", DAY, "--workspace", str(ws)]) == record.REFUSED
     out = capsys.readouterr().out
-    assert "Not sending" in out and "would send 10 GET requests" in out and HOST in out
+    assert "Not sending" in out and "would send 11 GET requests" in out and HOST in out
     assert cli.main(["record", "probe", "--workspace", str(ws)]) == record.REFUSED
     n = len(record.probe_questions(date.today()))
     assert f"would send {n} GET requests" in capsys.readouterr().out
     assert cli.main(["record", "days", "--from", "2026-11-16", "--to", DAY,
                      "--workspace", str(ws)]) == record.REFUSED
     out = capsys.readouterr().out
-    assert "2026-11-16: no question list" in out and "would send 10 GET requests" in out
+    assert "2026-11-16: no question list" in out and "would send 11 GET requests" in out
     assert not (ws / "snapshots" / DAY / "replies").exists()
 
 

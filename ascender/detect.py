@@ -477,6 +477,9 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
     questions: dict[str, str] = {}
     for q in traffic.traffic_questions(rm.iso):
         key = keys[q.label]
+        if key == traffic.ROUTER_QUESTION[0] and not traffic.wants_router_traffic(
+                cluster, sources.get("traffic")):
+            continue    # it cannot help today (asked last, after the traffic reply)
         if client is None or not prometheus["ok"]:
             src: Any = traffic.Unavailable(f"not asked: {prometheus['detail']}")
         else:
@@ -493,7 +496,8 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
 
     result = traffic.check_traffic(cluster, sources["traffic"],
                                    [sources["epp_pools"], sources["epp_pools_fallback"]],
-                                   previous=previous)
+                                   previous=previous,
+                                   router_traffic=sources.get(traffic.ROUTER_QUESTION[0]))
     servers = traffic.infer_servers(cluster, by_label=sources["servers_by_label"],
                                     traffic_result=result)
     return {"cluster_id": cluster.cluster_id, "pool_id": CLUSTER, "prometheus": prometheus,

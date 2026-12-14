@@ -334,7 +334,8 @@ def test_build_joins_pools_and_tags_each_pool(tmp_path, detectors):
 def test_shared_traffic_questions_recorded_once_not_under_a_tool(detectors, ws):
     from detectors.core.traffic import traffic_questions
     shared = [q.query for q in traffic_questions(MOMENT)]
-    assert len(shared) == 4         # traffic, EPP to pool, its ready_endpoints fallback, servers
+    # traffic, EPP to pool, its ready_endpoints fallback, servers, per-router traffic
+    assert len(shared) == 5
     dry = canned_dry()
     for tool in ("peer_group", "headroom"):
         queries = (PEER_QUERIES if tool == "peer_group" else HEADROOM_QUERIES) + shared

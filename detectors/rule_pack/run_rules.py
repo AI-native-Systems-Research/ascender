@@ -3034,16 +3034,31 @@ def ask_traffic_questions(cache: QueryCache) -> dict[str, Any]:
     the reason, never an empty reply: missing traffic is never zero."""
     out: dict[str, Any] = {}
     for key, promql in TRAFFIC_QUESTIONS:
-        label = core_traffic.QUESTION_LABELS[key]
-        try:
-            out[key] = _reply_body(cache.query(promql, label, core_replies.CLUSTER))
-        except ReplyNotRecordedError as exc:
-            out[key] = core_traffic.Unavailable(exc.detail)
-        except (QueryError, RuleError) as exc:
-            out[key] = core_traffic.Unavailable(
-                f"query failed: {getattr(exc, 'detail', None) or exc}"
-            )
+        out[key] = _ask_traffic_question(cache, key, promql)
     return out
+
+
+def ask_router_traffic(cache: QueryCache, cluster: core_scope.Cluster,
+                       sources: dict[str, Any]) -> dict[str, Any]:
+    """Add the per-router traffic question to `sources` when it can help
+    (core.traffic.wants_router_traffic): routers with no app label that
+    cluster.yaml tells apart by `match:`. Else it is not asked."""
+    key, promql = core_traffic.ROUTER_QUESTION
+    if core_traffic.wants_router_traffic(cluster, sources.get("traffic")):
+        sources[key] = _ask_traffic_question(cache, key, promql)
+    return sources
+
+
+def _ask_traffic_question(cache: QueryCache, key: str, promql: str) -> Any:
+    label = core_traffic.QUESTION_LABELS[key]
+    try:
+        return _reply_body(cache.query(promql, label, core_replies.CLUSTER))
+    except ReplyNotRecordedError as exc:
+        return core_traffic.Unavailable(exc.detail)
+    except (QueryError, RuleError) as exc:
+        return core_traffic.Unavailable(
+            f"query failed: {getattr(exc, 'detail', None) or exc}"
+        )
 
 
 def check_pool_traffic(
@@ -3058,6 +3073,7 @@ def check_pool_traffic(
         sources.get("traffic"),
         [sources.get("epp_pools"), sources.get("epp_pools_fallback")],
         previous=previous,
+        router_traffic=sources.get(core_traffic.ROUTER_QUESTION[0]),
     )
     return result, result["pools"][pool_id]
 
@@ -5786,7 +5802,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         # rollout to a new EPP version is followed and reported. unknown /
         # setup_error: every rule whose question uses $EPP_SELECTOR stops.
         traffic_result, traffic_block = check_pool_traffic(
-            cluster, scope.pool_id, ask_traffic_questions(cache), previous
+            cluster, scope.pool_id,
+            ask_router_traffic(cache, cluster, ask_traffic_questions(cache)), previous
         )
         traffic_discovery = traffic_result["discovery"]
         log_traffic(traffic_block)

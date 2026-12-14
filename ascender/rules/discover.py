@@ -338,9 +338,15 @@ def pool_census(workspace: Path, cluster: Optional[scope.Cluster], day: str) -> 
                "reports_pools": names}
         if len(names) == 1:
             by_pool[(ns, names[0])].append(row)
+        elif names:
+            # It reports each of them (one router may front several, or
+            # routers with no app label share one row): list it under each,
+            # with no request count, since one number cannot be split here.
+            for n in names:
+                by_pool[(ns, n)].append({**row, "requests": None,
+                                         "requests_shared_with": [x for x in names if x != n]})
         else:
-            no_pool.append({**row, "why": ("the EPP reports no pool name" if not names
-                                           else "the EPP reports several pools")})
+            no_pool.append({**row, "why": "the EPP reports no pool name"})
     # A namespace-level traffic row (no EPP name) belongs to the namespace's
     # only pool when there is exactly one.
     for row in list(no_pool):

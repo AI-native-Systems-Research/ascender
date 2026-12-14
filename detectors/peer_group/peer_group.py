@@ -2210,7 +2210,12 @@ class Analyzer:
         missing, not zero, so no headroom verdict is possible.
         """
         sources: dict[str, Any] = {}
-        for key, label, query in TRAFFIC_QUESTIONS:
+        router = (core_traffic.ROUTER_QUESTION[0], core_traffic.QUESTION_LABELS["router_traffic"],
+                  core_traffic.ROUTER_TRAFFIC_QUERY)
+        for key, label, query in TRAFFIC_QUESTIONS + (router,):
+            if key == router[0] and not core_traffic.wants_router_traffic(
+                    self.cluster, sources.get("traffic")):
+                continue    # asked only when it can help (core.traffic)
             resp = self.q_safe(query, label)
             if resp is not None:
                 sources[key] = resp
@@ -2224,7 +2229,7 @@ class Analyzer:
         result = core_traffic.check_traffic(
             self.cluster, sources["traffic"],
             [sources["epp_pools"], sources["epp_pools_fallback"]],
-            previous=self.traffic_previous)
+            previous=self.traffic_previous, router_traffic=sources.get(router[0]))
         self.traffic_result = result
         self.traffic = result["pools"][self.pool_id]
         if not self.dry_run:

@@ -94,6 +94,12 @@ EXTRA_QUERIES: tuple[tuple[str, str], ...] = (
     ("vllm_servers.by_pool_label",
      "count by (namespace, llm_d_ai_guide) ("
      "count by (namespace, llm_d_ai_guide, pod) (last_over_time(vllm:kv_cache_usage_perc[1d])))"),
+    # 5.  Traffic of the EPPs with no app label, per scrape job and pod: it
+    #     splits their one row of 1a among the routers cluster.yaml tells
+    #     apart by `match:` (core.traffic.ROUTER_TRAFFIC_QUERY, issue #26).
+    ("traffic_check.request_total_by_pod",
+     'sum by (namespace, job, pod) '
+     '(increase(llm_d_epp_request_total{app_kubernetes_io_name=""}[1d]))'),
 )
 
 #: Retention probe: how many vLLM series have any sample in a window that
@@ -923,7 +929,8 @@ def traffic_questions_first(day: str) -> list[Question]:
     carried each pool's traffic, and which pool each EPP reports."""
     from detectors.core import traffic as core_traffic
     wanted = {" ".join(q.split()) for q in (core_traffic.TRAFFIC_QUERY, core_traffic.EPP_POOL_QUERY,
-                                            core_traffic.EPP_POOL_FALLBACK_QUERY)}
+                                            core_traffic.EPP_POOL_FALLBACK_QUERY,
+                                            core_traffic.ROUTER_TRAFFIC_QUERY)}
     return [q for q in extra_questions(day) if " ".join(q.query.split()) in wanted]
 
 

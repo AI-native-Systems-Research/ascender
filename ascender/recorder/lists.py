@@ -439,7 +439,8 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[
     moment = moment_for(day)
     texts = {normalize(core_traffic.TRAFFIC_QUERY): "traffic",
              normalize(core_traffic.EPP_POOL_QUERY): "epp_pools",
-             normalize(core_traffic.EPP_POOL_FALLBACK_QUERY): "epp_pools_fallback"}
+             normalize(core_traffic.EPP_POOL_FALLBACK_QUERY): "epp_pools_fallback",
+             normalize(core_traffic.ROUTER_TRAFFIC_QUERY): "router_traffic"}
     found: dict[str, Any] = {}
     for r in core_replies.read_replies(path):
         key = texts.get(normalize(r.question.query))
@@ -450,7 +451,8 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[
     if "traffic" not in found:
         return None
     return core_traffic.check_traffic(cluster, found["traffic"],
-                                      [found.get("epp_pools"), found.get("epp_pools_fallback")])
+                                      [found.get("epp_pools"), found.get("epp_pools_fallback")],
+                                      router_traffic=found.get("router_traffic"))
 
 
 def _cluster_doc_for_traffic(doc: dict[str, Any], cluster: Any, result: dict[str, Any]

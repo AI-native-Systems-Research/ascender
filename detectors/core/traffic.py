@@ -59,6 +59,19 @@ job or its pods' names match (else the job's own name, to confirm). It is
 be told: no job seen, or several jobs share the pool's one traffic number.
 A pool whose EPPs carry the app label is checked exactly as before.
 
+A declared `match:` may name any label the EPP's series carry (its job, or
+another label, such as one naming the router), not only the job. Several
+EPPs with no app label in one namespace share one traffic number in
+TRAFFIC_QUERY. When cluster.yaml declares two or more of them with a
+`match:`, ROUTER_TRAFFIC_QUERY (their traffic per job and pod) splits that
+number: each pod's traffic goes to the one declared EPP its job, pod or
+ready-servers labels match, and from then on that EPP is checked by its
+declared name, like an EPP with the app label (`_split_unlabelled`). A
+pool's EPPs told apart this way share one selector when they use the same
+label (`label=~"a|b"`); with different labels they cannot be asked
+together, and the pool's EPP rules stop with the reason. A day with no
+reply to ROUTER_TRAFFIC_QUERY is checked as before.
+
 A pool may declare several InferencePools (`inference_pool: [a, b]`; owner,
 2026-12-02): with prefill and decode behind two routers, each router reports
 its own InferencePool and sees every request. Each one's router is the
@@ -95,6 +108,12 @@ TRAFFIC_QUERY = ("sum by (namespace, app_kubernetes_io_name) "
 EPP_POOL_QUERY = ("group by (namespace, app_kubernetes_io_name, name) "
                   "(last_over_time(llm_d_epp_std_dev_kv_cache_utilization[1d]))")
 EPP_POOL_FALLBACK_QUERY = "last_over_time(llm_d_epp_ready_endpoints[1d])"
+#: Traffic of the EPPs with no app label, per scrape job and pod: what splits
+#: their one traffic number when cluster.yaml tells them apart by `match:`.
+#: Asked by the recorder every day; a detector asks it only when it can help
+#: (`wants_router_traffic`), so a day saved before it existed is read as before.
+ROUTER_TRAFFIC_QUERY = ('sum by (namespace, job, pod) '
+                        '(increase(llm_d_epp_request_total{app_kubernetes_io_name=""}[1d]))')
 #: The three questions each detector asks for its own traffic check, as
 #: (key, text): the same texts in all three detectors and the runner (which
 #: also asks SERVERS_BY_LABEL_QUERY), so a snapshot holds each once.
@@ -112,7 +131,10 @@ QUESTION_LABELS = {
     "epp_pools": "epp_pool.std_dev_name",
     "epp_pools_fallback": "epp_pool.ready_endpoints",
     "servers_by_label": "vllm_servers.by_pool_label",
+    "router_traffic": "traffic_check.request_total_by_pod",
 }
+#: (key, text) of the per-router traffic question (see ROUTER_TRAFFIC_QUERY).
+ROUTER_QUESTION: tuple[str, str] = ("router_traffic", ROUTER_TRAFFIC_QUERY)
 
 EppKey = tuple[str, str]
 
@@ -135,7 +157,7 @@ def traffic_questions(moment: str) -> list[Question]:
     (tool "extra", pool "_cluster", the recorder's labels)."""
     pairs = [("traffic", TRAFFIC_QUERY), ("epp_pools", EPP_POOL_QUERY),
              ("epp_pools_fallback", EPP_POOL_FALLBACK_QUERY),
-             ("servers_by_label", SERVERS_BY_LABEL_QUERY)]
+             ("servers_by_label", SERVERS_BY_LABEL_QUERY), ROUTER_QUESTION]
     return [Question(tool="extra", label=QUESTION_LABELS[k], query=q, kind="instant",
                      time=moment, pool=CLUSTER) for k, q in pairs]
 
@@ -197,19 +219,154 @@ def parse_epp_identities(rows: Iterable[tuple[Mapping[str, str], Optional[float]
                          default_namespace: Optional[str] = None,
                          pool_label: str = POOL_NAME_LABEL
                          ) -> dict[tuple[str, str], dict[str, set[str]]]:
-    """(namespace, InferencePool) -> {"jobs", "pods"} seen on series with no
-    EPP_LABEL: what can tell such an EPP apart (see the module doc)."""
-    out: dict[tuple[str, str], dict[str, set[str]]] = {}
+    """(namespace, InferencePool) -> {"jobs", "pods", "labels"} seen on
+    series with no EPP_LABEL: what can tell such an EPP apart (see the
+    module doc). "labels" maps every other label to the values seen."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
     for labels, _value in rows:
         if labels.get(EPP_LABEL) or not labels.get(pool_label):
             continue
         key = (labels.get("namespace") or default_namespace or "", labels[pool_label])
-        e = out.setdefault(key, {"jobs": set(), "pods": set()})
+        e = out.setdefault(key, {"jobs": set(), "pods": set(), "labels": {}})
         if labels.get(IDENTITY_LABEL):
             e["jobs"].add(labels[IDENTITY_LABEL])
         if labels.get("pod"):
             e["pods"].add(labels["pod"])
+        for k, v in labels.items():
+            if k != "__name__" and v:
+                e["labels"].setdefault(k, set()).add(v)
     return out
+
+
+def _pod_identities(rows: Iterable[tuple[Mapping[str, str], Optional[float]]], *,
+                    default_namespace: Optional[str] = None,
+                    pool_label: str = POOL_NAME_LABEL) -> dict[tuple[str, str], dict[str, Any]]:
+    """(namespace, pod) -> {"ips", "labels"} for EPP pods with no EPP_LABEL,
+    from the which-pool replies: the InferencePools each pod reports, and
+    every label value its series carry."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for labels, _value in rows:
+        if labels.get(EPP_LABEL) or not labels.get("pod"):
+            continue
+        key = (labels.get("namespace") or default_namespace or "", labels["pod"])
+        e = out.setdefault(key, {"ips": set(), "labels": {}})
+        if labels.get(pool_label):
+            e["ips"].add(labels[pool_label])
+        for k, v in labels.items():
+            if k != "__name__" and v:
+                e["labels"].setdefault(k, set()).add(v)
+    return out
+
+
+def _routers_to_split(cluster: Cluster) -> dict[str, list[Any]]:
+    """namespace -> the declared EPPs there with a `match:` (other than the
+    app label), when there are two or more: the ones whose one shared
+    traffic number ROUTER_TRAFFIC_QUERY can split."""
+    ns_of = {p.id: p.namespace for p in cluster.pools}
+    out: dict[str, list[Any]] = {}
+    for e in cluster.epps:
+        if e.match is not None and e.match.name != EPP_LABEL and e.pool in ns_of:
+            out.setdefault(ns_of[e.pool], []).append(e)
+    return {ns: es for ns, es in out.items() if len({e.name for e in es}) > 1}
+
+
+def wants_router_traffic(cluster: Cluster, traffic: Source) -> bool:
+    """True when ROUTER_TRAFFIC_QUERY can help this check: the traffic reply
+    has a row with no app label in a namespace where cluster.yaml declares
+    two or more EPPs with a `match:`. Else a detector need not ask it (a day
+    saved before the question existed then reads exactly as before)."""
+    split = _routers_to_split(cluster)
+    if not split:
+        return False
+    rows, _why = read_rows(traffic)
+    if rows is None:
+        return False
+    return any(not labels.get(EPP_LABEL) and (labels.get("namespace") or "") in split
+               for labels, _v in rows)
+
+
+def _matches(match: Any, job: str, pod: str, info: Mapping[str, Any]) -> bool:
+    """Does a declared `match:` fit one EPP pod with no app label?"""
+    if match.name == IDENTITY_LABEL:
+        return job == match.value
+    if match.name == "pod":
+        return pod == match.value
+    return match.value in ((info.get("labels") or {}).get(match.name) or ())
+
+
+def _split_unlabelled(cluster: Cluster, tmap: dict[EppKey, Optional[float]],
+                      pmap: dict[EppKey, set[str]], router_rows: Optional[list],
+                      pool_rows: Optional[list], *, default_namespace: Optional[str] = None
+                      ) -> dict[EppKey, dict[str, Any]]:
+    """Split the one traffic number of the EPPs with no app label in a
+    namespace among the EPPs cluster.yaml declares there with a `match:`
+    (see the module doc). Changes `tmap` and `pmap` in place: each EPP told
+    apart gets its own key (namespace, declared name); what no declared EPP
+    claims stays under (namespace, ""). Returns {key: its match}.
+
+    A pod matched by no declared EPP, or by several, is not split off. A
+    namespace is split only when two or more declared EPPs each claim some
+    pod; else it is left as it was."""
+    split = _routers_to_split(cluster)
+    if not split or router_rows is None:
+        return {}
+    pods = _pod_identities(pool_rows or [], default_namespace=default_namespace)
+    by_ns: dict[str, list[tuple[str, str, Optional[float]]]] = {}
+    for labels, value in router_rows:
+        if labels.get(EPP_LABEL):
+            continue
+        ns = labels.get("namespace") or default_namespace or ""
+        by_ns.setdefault(ns, []).append((labels.get(IDENTITY_LABEL) or "",
+                                         labels.get("pod") or "", value))
+    told: dict[EppKey, dict[str, Any]] = {}
+    for ns, rows in sorted(by_ns.items()):
+        cands = [e for e in split.get(ns) or [] if (ns, e.name) not in tmap
+                 and (ns, e.name) not in pmap]
+        if (ns, "") not in tmap or len({e.name for e in cands}) < 2:
+            continue
+        mine: dict[str, list[tuple[str, Optional[float]]]] = {}
+        left: list[tuple[str, Optional[float]]] = []
+        for job, pod, value in rows:
+            info = pods.get((ns, pod)) or {}
+            hit = sorted({e.name for e in cands if _matches(e.match, job, pod, info)})
+            if len(hit) == 1:
+                mine.setdefault(hit[0], []).append((pod, value))
+            else:
+                left.append((pod, value))
+        if len(mine) < 2:
+            continue
+
+        def ips_of(got: list[tuple[str, Optional[float]]]) -> set[str]:
+            out: set[str] = set()
+            for pod, _v in got:
+                out |= (pods.get((ns, pod)) or {}).get("ips") or set()
+            return out
+
+        def total(got: list[tuple[str, Optional[float]]]) -> Optional[float]:
+            vals = [v for _p, v in got]
+            return None if any(v is None for v in vals) else float(sum(vals))
+
+        was_ips = set(pmap.get((ns, "")) or ())
+        told_ips: set[str] = set()
+        for name, got in sorted(mine.items()):
+            e = next(x for x in cands if x.name == name)
+            tmap[(ns, name)] = total(got)
+            pmap[(ns, name)] = ips_of(got)
+            told_ips |= pmap[(ns, name)]
+            told[(ns, name)] = {"label": e.match.name, "values": [e.match.value],
+                                "source": "cluster.yaml", "confirmed": True}
+        left_ips = ips_of(left) | (was_ips - told_ips)
+        if left:
+            tmap[(ns, "")], pmap[(ns, "")] = total(left), left_ips
+        elif left_ips:
+            # Every pod with traffic is told apart; an InferencePool only an
+            # unclaimed EPP reports carried none of it (the reply holds every
+            # EPP pod with no app label in the namespace).
+            tmap[(ns, "")], pmap[(ns, "")] = 0.0, left_ips
+        else:
+            tmap.pop((ns, ""), None)
+            pmap.pop((ns, ""), None)
+    return told
 
 
 def _deployment_of(pod: str) -> str:
@@ -257,13 +414,17 @@ def check_traffic(cluster: Cluster, traffic: Source,
                   epp_pools: Union[Source, Sequence[Source]], *,
                   previous: Optional[Mapping[str, Any]] = None,
                   min_share: float = DEFAULT_MIN_SHARE,
-                  default_namespace: Optional[str] = None) -> dict[str, Any]:
+                  default_namespace: Optional[str] = None,
+                  router_traffic: Source = None) -> dict[str, Any]:
     """Run the traffic check for every declared pool.
 
     traffic    reply to TRAFFIC_QUERY (requests per EPP)
     epp_pools  reply to EPP_POOL_QUERY, or a list of replies (e.g. with
                EPP_POOL_FALLBACK_QUERY); usable if any one is usable
     previous   the previous run's result (or its "discovery" part)
+    router_traffic  optional reply to ROUTER_TRAFFIC_QUERY: splits the
+               traffic of EPPs with no app label that cluster.yaml tells
+               apart by `match:` (see the module doc)
 
     Returns {"schema": "traffic-check/1", "pools": {pool_id: block},
              "cluster": {...}, "discovery": {...}}; see README.md.
@@ -285,6 +446,11 @@ def check_traffic(cluster: Cluster, traffic: Source,
     pmap = parse_epp_pools(pool_rows, default_namespace=default_namespace) \
         if pool_rows is not None else None
     idents = parse_epp_identities(pool_rows or [], default_namespace=default_namespace)
+    router_rows, _router_why = read_rows(router_traffic)
+    told_apart: dict[EppKey, dict[str, Any]] = {}
+    if tmap is not None and pmap is not None:
+        told_apart = _split_unlabelled(cluster, tmap, pmap, router_rows, pool_rows,
+                                       default_namespace=default_namespace)
     prev = _previous(previous)
     prev_ip = dict(prev.get("inference_pools") or {})
     prev_epp = dict(prev.get("epp_pools") or {})
@@ -578,6 +744,20 @@ def check_traffic(cluster: Cluster, traffic: Source,
         for n in block["epps"]:
             if block["roles"].get(n) == "undeclared":
                 block["to_confirm"].append(f"EPP {n} is not in cluster.yaml; add it to pool {pid}")
+
+    # EPPs with no app label told apart by their declared match: their
+    # questions go by that label, all in one selector.
+    for pid, block in blocks.items():
+        for n in block["epps"]:
+            m = told_apart.get((block["namespace"], n))
+            if m is None:
+                continue
+            block.setdefault("epp_matches", {})[n] = dict(m)
+            block["reasons"].append(
+                f"EPP {n} has no {EPP_LABEL} label; its traffic is told apart by "
+                f"{m['label']}={m['values'][0]} (per pod, confirmed in cluster.yaml)")
+        if not _one_selector(block):
+            serving_of.pop(pid, None)
 
     # 4. Cluster-wide view and findings
     findings: list[dict[str, Any]] = []
@@ -991,6 +1171,48 @@ def _active_active(block: dict[str, Any], pool: Any, groups: Mapping[tuple[str, 
     return names
 
 
+def _one_selector(block: dict[str, Any]) -> bool:
+    """With EPPs told apart by a label other than the app label
+    (`epp_matches`), give the block one `epp_match` that covers them all,
+    so the pool's EPP questions ask them together (a block that already has
+    its one `epp_match` keeps it). They must share one label; an EPP
+    measured that goes by its app label is left out, unless it is a main
+    router. Else the pool's EPP rules stop, with the reason. Returns False
+    when it stopped them."""
+    ms = block.get("epp_matches") or {}
+    if not ms or block["epp_rules_stopped"] or (len(ms) == 1 and block.get("epp_match")):
+        return True
+    pid, reasons = block["pool_id"], block["reasons"]
+    labels = sorted({str(m["label"]) for m in ms.values()})
+    plain = [n for n in block["epps"] if n not in ms]
+    main_plain = [n for n in plain if n in (block.get("primary_epps") or [])]
+    if len(labels) > 1 or main_plain:
+        by = ", ".join(f"{n}: {ms[n]['label']}" for n in sorted(ms))
+        why = (f"pool {pid}'s routers are told apart by different labels ({by})"
+               if len(labels) > 1 else
+               f"pool {pid}'s router {_fmt(main_plain)} goes by its {EPP_LABEL} label and "
+               f"{_fmt(sorted(ms))} by {labels[0]}")
+        reasons.append(f"{why}, so one question cannot ask them together; cannot scope the "
+                       "pool's EPP questions")
+        block["to_confirm"].append(f"give pool {pid}'s routers the same match: label in "
+                                   "cluster.yaml")
+        block.update({"status": "unknown", "epp_rules_stopped": True, "epps": [],
+                      "primary_epp": None, "primary_epps": []})
+        return False
+    if plain:
+        block["epps"] = sorted(n for n in block["epps"] if n in ms)
+        reasons.append(f"also carried traffic but is not measured: {_fmt(plain)} (the pool's "
+                       f"routers' questions are scoped by {labels[0]}, and the two cannot be "
+                       "asked together)")
+    block["epp_match"] = {
+        "label": labels[0],
+        "values": sorted({str(v) for m in ms.values() for v in m["values"]}),
+        "source": ("cluster.yaml" if all(m.get("confirmed") for m in ms.values())
+                   else "inferred"),
+        "confirmed": all(bool(m.get("confirmed")) for m in ms.values())}
+    return True
+
+
 def _tell_unlabelled(cluster: Cluster, pid: str, use: Sequence[EppKey], mixed: bool,
                      pmap: Mapping[EppKey, set[str]],
                      idents: Mapping[tuple[str, str], Mapping[str, set[str]]],
@@ -1007,25 +1229,34 @@ def _tell_unlabelled(cluster: Cluster, pid: str, use: Sequence[EppKey], mixed: b
     ips = sorted(pmap.get(key) or [])
     jobs: set[str] = set()
     pods: set[str] = set()
+    seen: dict[str, set[str]] = {}
     for ip in ips:
         e = idents.get((ns, ip)) or {}
         jobs |= set(e.get("jobs") or ())
         pods |= set(e.get("pods") or ())
+        for k, vs in (e.get("labels") or {}).items():
+            seen.setdefault(k, set()).update(vs)
+    seen[IDENTITY_LABEL] = jobs
     pool_epps = cluster.epps_for(pid)
     declared_match = [e for e in pool_epps if e.match is not None and e.role == "active"]
     if len(declared_match) > 1:
-        # One declared router per InferencePool: the one whose job this is.
-        mine = [e for e in declared_match if e.match.name == IDENTITY_LABEL
-                and e.match.value in jobs]
+        # One declared router per InferencePool: the one whose label value
+        # the replies show for it.
+        mine = [e for e in declared_match if e.match.value in seen.get(e.match.name, ())]
+        if len(mine) > 1:
+            return {"why": f"routers {_fmt(sorted(e.name for e in mine))} all report "
+                           f"InferencePool {_fmt(ips)} and have no {EPP_LABEL} label, and the "
+                           "traffic is one number for all of them (the day has no per-router "
+                           "traffic reply to split it)"}
         declared_match = mine or declared_match
     if declared_match:
         e = declared_match[0]
-        if e.match.name != IDENTITY_LABEL or (jobs and jobs != {e.match.value}):
-            if jobs:
-                return {"error": f"cluster.yaml says pool {pid}'s EPP {e.name} is "
-                                 f"{e.match.name}={e.match.value}, but the replies show "
-                                 f"{IDENTITY_LABEL} {_fmt(sorted(jobs))} for "
-                                 f"InferencePool {_fmt(ips)}"}
+        shown = seen.get(e.match.name) or set()
+        if shown and shown != {e.match.value}:
+            return {"error": f"cluster.yaml says pool {pid}'s EPP {e.name} is "
+                             f"{e.match.name}={e.match.value}, but the replies show "
+                             f"{e.match.name} {_fmt(sorted(shown))} for "
+                             f"InferencePool {_fmt(ips)}"}
         return {"name": e.name,
                 "match": {"label": e.match.name, "values": [e.match.value],
                           "source": "cluster.yaml", "confirmed": True},
