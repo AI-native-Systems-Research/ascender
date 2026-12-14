@@ -40,6 +40,14 @@ when this case does not qualify (over the limit, no estimate, no limit, an
 incomplete replay, a fact that does not restate a verdict). A step that does
 not qualify goes to the owner, as today.
 
+**Why this asks you** (issue #36): each check also keeps its whole
+checklist (`Grant.checks`: every condition, with yes / no / not known /
+not checked), and `Grant.gate` says whether a check said no or the rule
+itself did not cover the step (off, not on for it yet). A caller that
+refuses stores `Grant.explain()`; `why_lines` and `why_parts` lay it out
+for the inbox item, the page and the guide. With the rule off, nothing new
+is shown: every card is as it was before the rule existed.
+
 **The record** (`Grant.record()`): every approval the rule gives has the
 source `standing-rule` (beside chat, inbox and ui; ledger.SOURCES), the who
 `ascender`, and names the event that turned the rule on (`rule_event`), who
@@ -112,7 +120,7 @@ import argparse
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -201,11 +209,63 @@ class RuleError(ValueError):
 # --------------------------------------------------------------------------- #
 
 
+#: Each step of the list, as "lets Ascender <do this> by itself" says it.
+STEP_DO = {
+    PLAN: "approve its own test plan",
+    DRAFT: "make a draft answer the final answer",
+    CAPTURE: "capture read-only telemetry for a study",
+    LAUNCH: "start a simulator run under the cost limit",
+    DECISION_FACT: "approve the decision fact drafted at a verdict",
+    SWEEP_RULE: "approve a rule the sweep drafted",
+    STALE_KEEP_GOING: "go on with a paused finding",
+    CLUSTER_CHANGE: "put the cluster changes it detects into cluster.yaml",
+    BASELINES_REFRESH: "put redrafted early baselines in use",
+}
+
+#: The result of one condition of a check (issue #36). "not checked": an
+#: earlier condition already said no, so the check stopped there.
+YES, NO, NOT_CHECKED = "yes", "no", "not checked"
+RESULTS = (YES, NO, NOT_KNOWN, NOT_CHECKED)
+
+#: Why a grant is not ok (Grant.gate). CHECK: the rule covers the step and
+#: one of its conditions said no (the checklist says which). The others are
+#: one short reason, with no checklist: the rule is off (OFF), it was turned
+#: on before this step was on its list (NOT_YET), whether it is on can't be
+#: read (UNREADABLE), the step is not on the list at all (NOT_LISTED), or
+#: the step is one the rule never covers (NEVER, STILL_ASKS).
+CHECK, OFF_GATE, NOT_YET, UNREADABLE, NOT_LISTED, NEVER = (
+    "check", "off", "not-yet", "unreadable", "not-on-list", "never")
+GATES = (CHECK, OFF_GATE, NOT_YET, UNREADABLE, NOT_LISTED, NEVER)
+#: The schema of Grant.explain(): what a caller stores with a refusal.
+WHY_SCHEMA = "standing-rule-why/1"
+
+
+@dataclass(frozen=True)
+class Condition:
+    """One condition of a check: a plain label, its result (RESULTS), a
+    short detail, and, for the one that said no, what that means here."""
+    label: str
+    result: str
+    detail: str = ""
+    means: str = ""
+
+    def to_dict(self) -> dict[str, str]:
+        return {"label": self.label, "result": self.result, "detail": self.detail,
+                "means": self.means}
+
+
 @dataclass(frozen=True)
 class Grant:
     """The rule's answer for one step. `ok` False: ask the owner, as today
     (`why` says why in plain words). `ok` True: approved under the rule;
-    store `record()` with the approval."""
+    store `record()` with the approval.
+
+    `checks` is the whole checklist (issue #36): every condition of the
+    step's check, in order, with its result; the ones after the first no
+    are "not checked". `gate` says why a grant is not ok (GATES). `on` names
+    the event that turned the rule on (or off): {event, by, at}, also on a
+    refusal, where `rule_event` stays None (only an approval names it).
+    `explain()` is what a caller stores with a refusal."""
     ok: bool
     step: str
     why: str
@@ -213,6 +273,18 @@ class Grant:
     rule_by: Optional[str] = None
     rule_on_at: Optional[str] = None
     facts: Mapping[str, Any] = field(default_factory=dict)
+    checks: Sequence[Condition] = ()
+    gate: Optional[str] = None
+    on: Mapping[str, Any] = field(default_factory=dict)
+
+    def explain(self) -> dict[str, Any]:
+        """The whole answer, as plain data to store beside a refusal (and
+        shown by why_lines): the step, its LIST text, the rule's on-event,
+        why, and the checklist."""
+        return {"schema": WHY_SCHEMA, "ok": self.ok, "step": self.step,
+                "list": LIST.get(self.step), "gate": self.gate, "why": self.why,
+                "rule": dict(self.on) or None,
+                "checks": [c.to_dict() for c in self.checks]}
 
     def record(self) -> dict[str, Any]:
         """What an approval under the rule stores. Refused for a grant that
@@ -233,8 +305,125 @@ class Grant:
                 f"(event {self.rule_event}): {self.why}")
 
 
-def _no(step: str, why: str, **facts: Any) -> Grant:
-    return Grant(False, step, why, facts=dict(facts))
+def _no(step: str, why: str, *, gate: str = CHECK, on: Optional[Mapping[str, Any]] = None,
+        **facts: Any) -> Grant:
+    return Grant(False, step, why, facts=dict(facts), gate=gate, on=dict(on or {}))
+
+
+class _Checklist:
+    """The conditions of one step's check, asked in order. `yes` passes the
+    next one; `stop` fails it (no, or not known), marks the rest "not
+    checked" and gives the refusal; `grant` gives the approval once every
+    condition passed. The decision still stops at the first no."""
+
+    def __init__(self, g: Grant, labels: Sequence[str]):
+        self.g, self.labels, self.done = g, list(labels), []
+
+    def _next(self) -> str:
+        if len(self.done) >= len(self.labels):
+            raise RuntimeError(f"{self.g.step}: more conditions than labels")
+        return self.labels[len(self.done)]
+
+    def yes(self, detail: str = "") -> None:
+        self.done.append(Condition(self._next(), YES, detail))
+
+    def _rest(self) -> list[Condition]:
+        return [Condition(x, NOT_CHECKED) for x in self.labels[len(self.done):]]
+
+    def stop(self, why: str, *, result: str = NO, detail: Optional[str] = None,
+             means: str = "", **facts: Any) -> Grant:
+        self.done.append(Condition(self._next(), result, why if detail is None else detail,
+                                   means))
+        return Grant(False, self.g.step, why, facts=dict(facts),
+                     checks=tuple(self.done + self._rest()), gate=CHECK, on=self.g.on)
+
+    def grant(self, why: str, **facts: Any) -> Grant:
+        if len(self.done) != len(self.labels):
+            raise RuntimeError(f"{self.g.step}: a condition was not checked")
+        return replace(_with(self.g, why, **facts), checks=tuple(self.done))
+
+
+def never(step: str, what: str) -> Grant:
+    """A step the rule never covers (STILL_ASKS): one line, no checklist.
+    `step` names it for the record (rung3, file, close-resolved...)."""
+    return Grant(False, step, f"the standing rule never covers {what}; it always asks you",
+                 gate=NEVER)
+
+
+#: The kinds of step the rule never covers, as never() says them.
+NEVER_WHAT = {
+    "rung3": "a rung 3 hand-off to your test cluster",
+    "file": "filing an issue on GitHub",
+    "close-resolved": "ending a paused finding as resolved",
+    "re-baseline": "starting a paused finding again on new evidence",
+    "new-finding": "ending a paused finding and opening a new one",
+}
+
+#: The heading of the block every card shows (issue #36).
+WHY_HEAD = "Why this asks you."
+
+
+def why_parts(doc: Any) -> Optional[dict[str, Any]]:
+    """A stored Grant.explain() as the parts of the "Why this asks you"
+    block: {"head", "rows": [{"n", "label", "result", "detail"}], "tail"}.
+    The inbox item, the page and the guide each lay them out. None when
+    there is nothing to show: an approval, or not a stored explanation (an
+    old item's one-line reason is shown as it is by its caller), or the rule
+    is off: with it off, every card is exactly as it was before the rule
+    existed (the reason is still stored). With no checklist (not on for
+    this step yet, never covers it, can't be read, or a reason outside the
+    checks), only "head" is set."""
+    if not isinstance(doc, Mapping) or doc.get("schema") != WHY_SCHEMA or doc.get("ok") \
+            or doc.get("gate") == OFF_GATE:
+        return None
+    why = " ".join(str(doc.get("why") or "").split())
+    rows = [r for r in doc.get("checks") or [] if isinstance(r, Mapping)]
+    if doc.get("gate") != CHECK or not rows:
+        return {"head": (why[:1].upper() + why[1:] + ".") if why else "It asks you.",
+                "rows": [], "tail": ""}
+    step = str(doc.get("step") or "")
+    rule = doc.get("rule") or {}
+    who = (f"turned on by {rule.get('by')} on {str(rule.get('at') or '')[:10]}"
+           if rule.get("by") else "turned on")
+    head = (f"Your standing rule lets Ascender {STEP_DO.get(step, 'do this step')} by itself "
+            f"(step `{step}`, {who}) only when all of these hold:")
+    out, failed = [], None
+    for i, r in enumerate(rows, 1):
+        res = str(r.get("result") or "")
+        detail = " ".join(str(r.get("detail") or "").split())
+        out.append({"n": i, "label": str(r.get("label") or ""), "result": res,
+                    "detail": detail if res != YES else ""})
+        if failed is None and res in (NO, NOT_KNOWN):
+            failed = (i, res, " ".join(str(r.get("means") or "").split()))
+    tail = ""
+    if failed:
+        n, res, means = failed
+        tail = (f"Check {n} failed, so it asks you." if res == NO else
+                f"Check {n} can't be told, so it asks you.")
+        if means:
+            tail += f" {means[:1].upper()}{means[1:]}."
+    return {"head": head, "rows": out, "tail": tail}
+
+
+def why_lines(doc: Any, *, markdown: bool = True) -> list[str]:
+    """The "Why this asks you" block as lines: markdown for an inbox item,
+    plain text for chat and the guide. [] when there is nothing to show."""
+    parts = why_parts(doc)
+    if parts is None:
+        return []
+    b = (lambda t: f"**{t}**") if markdown else (lambda t: t)
+    first = f"{b(WHY_HEAD)} {parts['head']}"
+    if not parts["rows"]:
+        return [first]
+    out = [first, ""] if markdown else [first]
+    for r in parts["rows"]:
+        line = f"{r['n']}. {r['label']}: {b(r['result'])}"
+        if r["detail"]:
+            line += f": {r['detail']}"
+        out.append(line)
+    if parts["tail"]:
+        out += ["", parts["tail"]] if markdown else [parts["tail"]]
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -373,25 +562,33 @@ def covers(ws: Path, step: str) -> Grant:
     below add what each case must meet; the runtime's launch check asks only
     this (the cost limit was checked when the launch was approved)."""
     if step not in LIST:
-        return _no(step, f"{step!r} is not on the standing rule's list")
+        return _no(step, f"{step!r} is not on the standing rule's list", gate=NOT_LISTED)
     try:
         s = state(ws)
     except RuleError as exc:
         return _no(step, f"whether the standing rule is on can't be told ({exc}), so this "
-                         "asks you")
+                         "asks you", gate=UNREADABLE)
     if not s["on"]:
-        return _no(step, s["why"])
+        last = s["last"] or {}
+        return _no(step, s["why"], gate=OFF_GATE,
+                   on=_on_of(last, off=True) if last else None)
     ev = s["event"]
     if step not in s["steps"]:
         return _no(step, f"the standing rule was turned on (event {ev['event_id']}) before "
-                         f"{LIST[step]} was on its list; turn it on again to agree to it")
+                         f"{LIST[step]} was on its list; turn it on again to agree to it",
+                   gate=NOT_YET, on=_on_of(ev))
     return Grant(True, step, LIST[step], rule_event=ev["event_id"], rule_by=ev["who"],
-                 rule_on_at=ev["at"])
+                 rule_on_at=ev["at"], on=_on_of(ev))
+
+
+def _on_of(ev: Mapping[str, Any], *, off: bool = False) -> dict[str, Any]:
+    """The rule's event, as a refusal stores it: {event, by, at, kind}."""
+    return {"event": ev.get("event_id"), "by": ev.get("who"), "at": ev.get("at"),
+            "kind": ev.get("kind") if off else ON}
 
 
 def _with(g: Grant, why: str, **facts: Any) -> Grant:
-    return Grant(g.ok, g.step, why, g.rule_event, g.rule_by, g.rule_on_at,
-                 dict(g.facts, **facts))
+    return replace(g, why=why, facts=dict(g.facts, **facts))
 
 
 # --------------------------------------------------------------------------- #
@@ -401,7 +598,8 @@ def _with(g: Grant, why: str, **facts: Any) -> Grant:
 
 def check_stale_keep_going(ws: Path, *, recommended: Optional[str],
                            hits: Sequence[Mapping[str, Any]],
-                           seen: Sequence[Optional[bool]], day: Optional[str]) -> Grant:
+                           seen: Sequence[Optional[bool]], day: Optional[str],
+                           turned_off: Sequence[Optional[Mapping[str, Any]]] = ()) -> Grant:
     """Going on with a finding a change paused (ascender.cases.staleness).
     Approved under the rule only when all of these hold: Ascender looked
     and recommends keep-going; every change that touched it did so only by
@@ -410,30 +608,95 @@ def check_stale_keep_going(ws: Path, *, recommended: Optional[str],
     each could be read); and on the newest day each of its flags is still
     seen (none gone, at least one seen, none not known). Anything else asks
     the owner, as before. Ending it as resolved, or starting it again on
-    new evidence, always asks."""
+    new evidence, always asks.
+
+    `turned_off`, beside `seen`: for a flag not seen because its rule is
+    turned off for its pool in rules/fitted.yaml, {pool, rule, since}
+    (ascender.changes.stale.symptoms). It changes only the reason, never
+    whether the check passes: such a flag still counts as not seen. Whether
+    it should count at all is the owner's call (issue #36), not decided."""
     g = covers(ws, STALE_KEEP_GOING)
     if not g.ok:
         return g
+    c = _Checklist(g, STALE_CONDITIONS)
     if recommended != "keep-going":
-        return _no(STALE_KEEP_GOING, f"Ascender recommends {recommended or 'nothing yet'}, "
-                                     "not keep-going")
+        return c.stop(f"Ascender recommends {recommended or 'nothing yet'}, not keep-going",
+                      detail=f"it recommends {recommended or 'nothing yet'}",
+                      means="going on is only Ascender's to do when it recommends it; any "
+                            "other choice is yours")
+    c.yes()
     if not hits:
-        return _no(STALE_KEEP_GOING, "the pause names no change")
+        return c.stop("the pause names no change", means="Ascender can't tell what touched "
+                      "it, so it can't tell the change left it alone")
     named = [h for h in hits if h.get("by") != "component"]
     if named:
         h = named[0]
-        return _no(STALE_KEEP_GOING, f"a change touched it by more than its part of the cluster "
-                                     f"({h.get('title') or h.get('fingerprint')}: {h.get('why')})")
+        return c.stop(f"a change touched it by more than its part of the cluster "
+                      f"({h.get('title') or h.get('fingerprint')}: {h.get('why')})",
+                      detail=f"{h.get('title') or h.get('fingerprint')}: {h.get('why')}",
+                      means="that change may touch what the finding depends on, so its "
+                            "evidence may be stale")
+    c.yes(f"{len(hits)} change{'s' if len(hits) != 1 else ''}, each by its part of the "
+          "cluster only")
+    n = len(seen)
     if not seen:
-        return _no(STALE_KEEP_GOING, "the finding has no flags to look for")
-    if any(x is False for x in seen):
-        return _no(STALE_KEEP_GOING, f"some of its flags are not seen on {day}: the change "
-                                     "may have fixed it")
+        return c.stop("the finding has no flags to look for", means="with no warning sign to "
+                      "look for, Ascender can't tell whether the problem is still there")
+    gone = [i for i, x in enumerate(seen) if x is False]
+    if gone:
+        off = [turned_off[i] for i in gone if i < len(turned_off) and turned_off[i]]
+        why = f"some of its flags are not seen on {day}: the change may have fixed it"
+        means = "the change may have fixed it"
+        if off and len(off) == len(gone):
+            why = (f"some of its flags are not seen on {day} because their rule is turned "
+                   "off for their pool, not because the change fixed it")
+            means = (f"here, those signs are missing because their rule was turned off for "
+                     f"{_pools_words(off)}{_since_words(off)}, not because anything was fixed")
+        elif off:
+            means = (f"{len(off)} of the {len(gone)} missing signs are missing because their "
+                     f"rule was turned off for {_pools_words(off)}{_since_words(off)}, not "
+                     "because anything was fixed; for the rest, the change may have fixed it")
+        return c.stop(why, detail=f"{_part(len(gone), n)} not showing", means=means)
     if any(x is None for x in seen):
-        return _no(STALE_KEEP_GOING, f"whether some of its flags are still there on {day} is "
-                                     "not known")
-    return _with(g, f"every one of its flags is still seen on {day}, and the change named "
-                    "nothing it depends on", day=day, changes=len(hits))
+        k = sum(1 for x in seen if x is None)
+        return c.stop(f"whether some of its flags are still there on {day} is not known",
+                      result=NOT_KNOWN, detail=f"for {_part(k, n)}, it can't be told",
+                      means="Ascender can't tell whether the problem is still there")
+    c.yes(f"all {n} on {day}")
+    return c.grant(f"every one of its flags is still seen on {day}, and the change named "
+                   "nothing it depends on", day=day, changes=len(hits))
+
+
+#: The conditions of check_stale_keep_going, in order.
+STALE_CONDITIONS = (
+    "Ascender looked and recommends keep going",
+    "Every change touched it only by its part of the cluster, and none named a setting or "
+    "version it depends on",
+    "Every one of its warning signs still shows on the newest day",
+)
+
+
+def _part(k: int, n: int) -> str:
+    """'half are', 'all 4 are', '1 of 3 is'."""
+    if k == n:
+        return f"all {n} are" if n != 1 else "it is"
+    if 2 * k == n:
+        return "half are"
+    return f"{k} of {n} {'is' if k == 1 else 'are'}"
+
+
+def _pools_words(off: Sequence[Mapping[str, Any]]) -> str:
+    pools = sorted({str(o.get("pool")) for o in off if o.get("pool")})
+    if not pools:
+        return "their pool"
+    return f"pool {pools[0]}" if len(pools) == 1 else "pools " + ", ".join(pools)
+
+
+def _since_words(off: Sequence[Mapping[str, Any]]) -> str:
+    if not off or any(not o.get("since") for o in off):
+        return ""                 # a day not known for one of them: say no day
+    days = sorted({str(o["since"]) for o in off})
+    return f" on {days[0]}" if len(days) == 1 else f" (on {', '.join(days)})"
 
 
 def check_plan(ws: Path) -> Grant:
@@ -591,27 +854,40 @@ def check_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
     g = covers(ws, LAUNCH)
     if not g.ok:
         return g
+    c = _Checklist(g, LAUNCH_CONDITIONS)
     if capability not in SIM_CAPABILITIES:
-        return _no(LAUNCH, f"a {capability or 'unknown'} launch is not a simulator run; "
-                           "only a simulator run under the cost limit starts without your go",
-                   capability=capability)
+        return c.stop(f"a {capability or 'unknown'} launch is not a simulator run; "
+                      "only a simulator run under the cost limit starts without your go",
+                      detail=f"it is a {capability or 'unknown'} launch",
+                      means="only a simulator run can start without your go",
+                      capability=capability)
+    c.yes(f"a {capability} run")
     if isinstance(runs_before, bool) or not isinstance(runs_before, int) or runs_before != 0:
         n = runs_before if isinstance(runs_before, int) and not isinstance(runs_before, bool) \
             else "an unknown number of"
-        return _no(LAUNCH, f"the standing rule already approved {n} simulator run(s) for this "
-                           "finding; the plan's estimate is checked for one run only, so "
-                           "another run asks you", capability=capability,
-                   runs_before=runs_before)
+        return c.stop(f"the standing rule already approved {n} simulator run(s) for this "
+                      "finding; the plan's estimate is checked for one run only, so "
+                      "another run asks you", detail=f"it already approved {n}",
+                      means="the plan's estimate covers one run, so the total cost of more "
+                            "runs is not bounded",
+                      capability=capability, runs_before=runs_before)
+    c.yes()
     lim = cost_limit(ws)
     facts: dict[str, Any] = {"capability": capability, "limit": {k: lim[k] for k in
                                                                  ("hours", "dollars")}}
     if not lim["set"]:
-        return _no(LAUNCH, f"{limit_text(lim)}, so every simulator run asks you", **facts)
+        return c.stop(f"{limit_text(lim)}, so every simulator run asks you",
+                      detail=limit_text(lim), means="with no limit, there is nothing to hold "
+                      "the run's cost to", **facts)
+    c.yes(limit_text(lim))
     from ascender import guide
     est = guide.parse_estimate(estimate_text)
     facts["estimate"] = est
     if not est.get("text"):
-        return _no(LAUNCH, "the plan gives no cost estimate, so this run asks you", **facts)
+        return c.stop("the plan gives no cost estimate, so this run asks you",
+                      detail="the plan gives none", means="with no estimate, Ascender can't "
+                      "tell whether the run stays under the limit", **facts)
+    c.yes(repr(est["text"]))
     over, missing = [], []
     for part, unit in (("hours", "h"), ("dollars", "$")):
         cap = lim[part]
@@ -623,14 +899,30 @@ def check_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
         elif v > cap:
             over.append(f"{v:g} {part} is over the limit of {cap:g}")
     if over:
-        return _no(LAUNCH, f"over the cost limit ({limit_text(lim)}): " + "; ".join(over)
-                   + f" (the plan says {est['text']!r})", **facts)
+        return c.stop(f"over the cost limit ({limit_text(lim)}): " + "; ".join(over)
+                      + f" (the plan says {est['text']!r})", detail="; ".join(over),
+                      means="this run may cost more than you let Ascender spend by itself",
+                      **facts)
     if missing:
-        return _no(LAUNCH, f"the plan's estimate {est['text']!r} gives no figure for "
-                           f"{' or '.join(missing)}, which the limit ({limit_text(lim)}) "
-                           "sets, so this run asks you", **facts)
-    return _with(g, f"under the cost limit ({limit_text(lim)}): the plan says "
-                    f"{est['text']!r}", **facts)
+        return c.stop(f"the plan's estimate {est['text']!r} gives no figure for "
+                      f"{' or '.join(missing)}, which the limit ({limit_text(lim)}) "
+                      "sets, so this run asks you",
+                      detail=f"it gives no figure for {' or '.join(missing)}",
+                      result=NOT_KNOWN, means="Ascender can't tell whether the run stays "
+                      "under the limit", **facts)
+    c.yes(f"under {limit_text(lim)}")
+    return c.grant(f"under the cost limit ({limit_text(lim)}): the plan says "
+                   f"{est['text']!r}", **facts)
+
+
+#: The conditions of check_launch, in order.
+LAUNCH_CONDITIONS = (
+    "It is a simulator run",
+    "The standing rule approved no other simulator run for this finding",
+    "A cost limit is set in cluster.yaml",
+    "The plan gives a cost estimate",
+    "The estimate is under the limit, with a figure for every part the limit sets",
+)
 
 
 def decision_slug(case_id: str, round_: int = 1) -> str:
@@ -660,25 +952,46 @@ def check_decision_fact(ws: Path, *, rel: str, meta: Mapping[str, Any],
     g = covers(ws, DECISION_FACT)
     if not g.ok:
         return g
+    c = _Checklist(g, FACT_CONDITIONS)
     cid = str(case_id or "").strip()
     if not cid:
-        return _no(DECISION_FACT, "the fact names no finding, so it is not a verdict's "
-                                  "decision fact; it asks you")
+        return c.stop("the fact names no finding, so it is not a verdict's decision fact; "
+                      "it asks you", detail="it names none",
+                      means="a fact that restates no verdict is yours to approve")
+    c.yes(cid)
     want = f"knowledge/cluster/{decision_slug(cid)}.md"
     if not is_decision_fact(rel, cid) or str((meta or {}).get("type")) != "decision":
-        return _no(DECISION_FACT, f"{rel} is not the decision fact of {cid} ({want}, type "
-                                  "decision); a fact drafted by the sweep or by hand asks you")
+        return c.stop(f"{rel} is not the decision fact of {cid} ({want}, type decision); a "
+                      "fact drafted by the sweep or by hand asks you",
+                      detail=f"{rel} is not {want}, type decision",
+                      means="a fact drafted by the sweep or by hand is yours to approve")
+    c.yes(want)
     vpath = Path(ws) / "cases" / cid / "verdict.json"
     if vpath.is_symlink() or not vpath.is_file():
-        return _no(DECISION_FACT, f"{cid} has no verdict.json, so the fact restates no "
-                                  "verdict; it asks you")
+        return c.stop(f"{cid} has no verdict.json, so the fact restates no verdict; it asks "
+                      "you", detail="there is none",
+                      means="with no verdict, the fact restates nothing already decided")
+    c.yes()
     import hashlib
     vsha = hashlib.sha256(vpath.read_bytes()).hexdigest()
     if vsha[:12] not in str((meta or {}).get("source") or ""):
-        return _no(DECISION_FACT, f"the fact's source does not name {cid}'s verdict as it is "
-                                  f"now (sha256 {vsha[:12]}...); it asks you")
-    return _with(g, f"it restates the verdict of {cid} (verdict.json sha256 {vsha[:12]}...)",
-                 case_id=cid, verdict_sha256=vsha, fact=Path(str(rel)).as_posix())
+        return c.stop(f"the fact's source does not name {cid}'s verdict as it is now (sha256 "
+                      f"{vsha[:12]}...); it asks you",
+                      detail=f"it does not name sha256 {vsha[:12]}...",
+                      means="the verdict changed since the fact was drafted, or the fact "
+                            "was drafted from something else")
+    c.yes(f"sha256 {vsha[:12]}...")
+    return c.grant(f"it restates the verdict of {cid} (verdict.json sha256 {vsha[:12]}...)",
+                   case_id=cid, verdict_sha256=vsha, fact=Path(str(rel)).as_posix())
+
+
+#: The conditions of check_decision_fact, in order.
+FACT_CONDITIONS = (
+    "The fact names its finding",
+    "It is that finding's own decision fact (type decision)",
+    "The finding has its verdict (verdict.json)",
+    "The fact's source names that verdict as it is now",
+)
 
 
 def check_sweep_rule(ws: Path, *, name: str, draft_sha256: str, pools: Sequence[str],
@@ -692,27 +1005,51 @@ def check_sweep_rule(ws: Path, *, name: str, draft_sha256: str, pools: Sequence[
     g = covers(ws, SWEEP_RULE)
     if not g.ok:
         return g
-    gaps = []
-    if not list(pools):
+    # Every condition is asked (the reason names every gap, as before).
+    gaps, conds = [], []
+    no_pool = not list(pools)
+    if no_pool:
         gaps.append("the draft names no pool")
+    conds.append(Condition(SWEEP_CONDITIONS[0], NO if no_pool else YES,
+                           "it names none" if no_pool else ", ".join(pools)))
     days = list(stored_days)
     if not days:
         gaps.append("no day is stored, so the replay ran on nothing")
+    conds.append(Condition(SWEEP_CONDITIONS[1], YES if days else NO,
+                           f"{len(days)} stored" if days else "none is stored"))
+    pool_gaps = []
     for pid in pools:
         r = replays.get(pid)
         if not isinstance(r, Mapping) or r.get("sha256") != draft_sha256:
-            gaps.append(f"pool {pid}: no replay of this draft")
+            pool_gaps.append(f"pool {pid}: no replay of this draft")
         elif r.get("complete") is not True or r.get("gaps"):
-            gaps.append(f"pool {pid}: the replay is not complete ("
-                        + "; ".join(str(x) for x in (r.get("gaps") or ["a day was not "
-                                                                       "recorded"])) + ")")
+            pool_gaps.append(f"pool {pid}: the replay is not complete ("
+                             + "; ".join(str(x) for x in (r.get("gaps") or ["a day was not "
+                                                                            "recorded"]))
+                             + ")")
         elif list(r.get("days") or []) != days:
-            gaps.append(f"pool {pid}: the replay did not run on every stored day")
+            pool_gaps.append(f"pool {pid}: the replay did not run on every stored day")
+    gaps += pool_gaps
+    conds.append(Condition(SWEEP_CONDITIONS[2],
+                           NO if pool_gaps else NOT_CHECKED if no_pool else YES,
+                           "; ".join(pool_gaps)))
     if gaps:
-        return _no(SWEEP_RULE, f"rule-{name}'s replay is not clean, so it asks you: "
-                   + "; ".join(gaps), name=name, sha256=draft_sha256)
-    return _with(g, f"rule-{name} replayed cleanly on every stored day ({len(days)}) for "
-                    f"{', '.join(pools)}", name=name, sha256=draft_sha256, days=len(days))
+        conds = [replace(x, means="Ascender can't tell how the rule would have acted on "
+                                  "every stored day") if x.result == NO else x for x in conds]
+        return Grant(False, SWEEP_RULE, f"rule-{name}'s replay is not clean, so it asks you: "
+                     + "; ".join(gaps), facts={"name": name, "sha256": draft_sha256},
+                     checks=tuple(conds), gate=CHECK, on=g.on)
+    return replace(_with(g, f"rule-{name} replayed cleanly on every stored day ({len(days)}) "
+                            f"for {', '.join(pools)}", name=name, sha256=draft_sha256,
+                         days=len(days)), checks=tuple(conds))
+
+
+#: The conditions of check_sweep_rule (all asked: the reason names each gap).
+SWEEP_CONDITIONS = (
+    "The draft names at least one pool",
+    "At least one day is stored",
+    "For every pool, a complete replay of this very draft ran on every stored day",
+)
 
 
 # --------------------------------------------------------------------------- #

@@ -270,28 +270,36 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
     hits = _hits(rec)
     grant = standing_rule.check_stale_keep_going(
         ws, recommended=choice, hits=hits, seen=[r.get("seen") for r in look["signals"]],
-        day=look.get("day"))
+        day=look.get("day"), turned_off=[r.get("rule_off") for r in look["signals"]])
     answered = bool(rec.get("item_id")) and \
         inbox.status(ws, {"item_id": rec["item_id"]}) == "answered"
+    # The whole answer, kept beside the one line (issue #36): which step,
+    # which checks passed, which one said no. None when the rule is not the
+    # reason (your answer is in), or it approves.
+    why_doc: Optional[dict[str, Any]] = None
     if answered:
         why_asks = "your answer is in; Ascender acts on it, not on its own call"
     elif choice != "keep-going":
         why_asks = f"{LABEL[choice]} is always your choice"
+        why_doc = standing_rule.never(choice, standing_rule.NEVER_WHAT[choice]).explain()
     else:
         why_asks = None if grant.ok else grant.why
+        why_doc = None if grant.ok else grant.explain()
     rec["recommendation"] = {"choice": choice, "because": because, "evidence": ev_files,
                              "by": by, "at": at, "item_id": rec.get("item_id"),
                              "look": {"day": look.get("day"), "summary": look.get("summary")},
-                             "asks_you_because": why_asks}
+                             "asks_you_because": why_asks, "why_asks": why_doc}
     q.save(case)
     q.add_events(case_id, [stages._ev(
         "stale-recommended", case, who=by, source="agent", at=at,
         key=["stale-recommended", (rec.get("days") or [None])[:1], choice, because],
         detail={"choice": choice, "because": because, "evidence": ev_files,
                 "item_id": rec.get("item_id"), "look": rec["recommendation"]["look"],
-                "rule": grant.text()})])
+                "rule": grant.text(), "why_asks": why_doc})])
+    if why_doc is not None and not answered:
+        _item_with_why(ws, case, rec, why_doc)
     out = {"state": "recommended", "grant": grant.text(), "asks_you_because": why_asks,
-           "look": look}
+           "why_asks": why_doc, "look": look}
     if choice == "keep-going" and grant.ok and not answered:
         res = _apply(ws, q, q.get(case_id), dict(rec), "keep-going", who=standing_rule.WHO,
                      source=standing_rule.SOURCE, note=because, item=rec.get("item_id"),
@@ -301,6 +309,29 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
         return out
     out["case"] = q.get(case_id)
     return out
+
+
+def _item_with_why(ws: Path, case: Mapping[str, Any], rec: Mapping[str, Any],
+                   why_doc: Mapping[str, Any]) -> None:
+    """Write the pause's inbox item again with the "Why this asks you"
+    block (issue #36), while it still waits on the owner. The item is not a
+    go, so it may be written again (inbox.write_item `replace`); one the
+    owner answered, or one that is gone, is left as it is."""
+    checks = rec.get("checks") or []
+    iid = rec.get("item_id")
+    if not checks or not iid:
+        return
+    first = checks[0]
+    day = str(first.get("day") or (rec.get("days") or [""])[0])
+    it = stale_mod.item(dict(first, case_id=case["case_id"]), day,
+                        why=standing_rule.why_lines(why_doc))
+    if inbox.item_id(day, it["kind"], it["key"]) != iid or \
+            not (inbox.inbox_dir(ws) / f"{iid}.md").is_file():
+        return
+    inbox.write_item(ws, day=day, kind=it["kind"], key=it["key"], title=it["title"],
+                     body=it["body"], choices=it["choices"], cluster_id=it["cluster_id"],
+                     pool_id=it["pool_id"], case_id=it.get("case_id"),
+                     refs=it.get("refs") or (), created_by=stale_mod.WHO, replace=True)
 
 
 #: Each choice, as a recommendation's words say it.

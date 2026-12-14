@@ -1032,7 +1032,7 @@ def go_card(card: Mapping[str, Any]) -> str:
         rows.append(("Cost limit", e(card["limit"])))
     if card.get("cost_history"):
         rows.append(("Past runs", e(card["cost_history"])))
-    rows.append(("Why it needs you", e(card["needs_you"])))
+    rows.append(("Why it needs you", e(card["needs_you"]) + why_asks(card.get("why_asks"))))
     rec = card.get("recommendation") or {}
     rows.append(("Ascender recommends",
                  f'<span class="{"rec" if rec.get("text") else "muted"}">{e(rec.get("said"))}'
@@ -1078,7 +1078,27 @@ def _guess(ref: Optional[Mapping[str, Any]]) -> str:
     if not g:
         return ""
     return (f'<p class="guess small"><span class="{"rec" if g.get("text") else "muted"}">'
-            f'{e(g.get("said"))}</span></p>')
+            f'{e(g.get("said"))}</span></p>' + why_asks(g.get("why_asks")))
+
+
+def why_asks(doc: Any) -> str:
+    """The "Why this asks you" block (issue #36): the step, each condition
+    with yes / no / not known, and what the failed one means here. "" when
+    none was stored (an older card shows its one line, as before)."""
+    from ascender import standing_rule
+    parts = standing_rule.why_parts(doc)
+    if parts is None:
+        return ""
+    head = (f'<p class="why-asks small"><strong>{e(standing_rule.WHY_HEAD)}</strong> '
+            f'{e(parts["head"])}</p>')
+    if not parts["rows"]:
+        return f'<div class="why-asks">{head}</div>'
+    rows = "".join(
+        f'<li>{e(r["label"])}: <strong class="res-{e(r["result"].replace(" ", "-"))}">'
+        f'{e(r["result"])}</strong>' + (f': {e(r["detail"])}' if r["detail"] else "")
+        + "</li>" for r in parts["rows"])
+    tail = f'<p class="small">{e(parts["tail"])}</p>' if parts["tail"] else ""
+    return f'<div class="why-asks">{head}<ol class="small">{rows}</ol>{tail}</div>'
 
 
 def _finding_form(ctx: Ctx, b: Mapping[str, Any], cid: str, digest: Optional[str]) -> str:

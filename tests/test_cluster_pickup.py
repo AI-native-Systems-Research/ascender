@@ -123,7 +123,9 @@ def _new_router(ip="main-prod-decode", ns="main-serving", epps=("main-epp-decode
 def test_with_the_rule_off_nothing_changes_and_the_items_wait(ws):
     iid = _item(ws, _new_router())
     doc = _pick(ws)
-    assert not doc["covered"] and doc["asked"] == [{"item": iid, "why": doc["asked"][0]["why"]}]
+    (asked,) = doc["asked"]
+    assert not doc["covered"] and set(asked) == {"item", "why", "why_asks"}
+    assert asked["item"] == iid and asked["why_asks"]["gate"] == standing_rule.OFF_GATE
     assert (ws / "cluster.yaml").read_text() == CLUSTER and _state(ws, iid) == "open"
 
 

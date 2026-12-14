@@ -380,6 +380,21 @@ def _own_item(ws: Path, case: Mapping[str, Any], iid: str, what: str) -> None:
                          "its go is its own")
 
 
+#: How many "Why this asks you" records a finding keeps (case.json
+#: `why_asks`, by item ID): the newest ones; an older card shows its one line.
+WHY_ASKS_KEPT = 20
+
+
+def keep_why(case: dict[str, Any], iid: str, grant: standing_rule.Grant) -> None:
+    """Keep the standing rule's whole answer for the go card `iid` (issue
+    #36), in case.json `why_asks`; the guide and the page show it on the
+    card. The caller saves the case."""
+    kept = dict(case.get("why_asks") or {})
+    kept.pop(iid, None)
+    kept[iid] = grant.explain()
+    case["why_asks"] = dict(list(kept.items())[-WHY_ASKS_KEPT:])
+
+
 def _git(*args: str):
     return checkouts.git(*args)
 
@@ -1782,6 +1797,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
         card = appr.ask_go(case, sp, "plan", plan_md)
         iid = Path(card["item_path"]).stem
         _own_item(ws, case, iid, "plan")
+        if not said and not rule.ok:
+            keep_why(case, iid, rule)
         if old.get("item_id") and old["item_id"] != iid:
             _supersede(ws, old["item_id"], by=f"ascender case plan ({by})",
                        result=f"superseded: the plan changed (now {iid})")
@@ -2360,17 +2377,30 @@ def _launch_grant(ws: Path, case: Mapping[str, Any], sp: Path, prep_id: str,
                                       runs_before=_rule_runs_before(ws, case, appr, prep_id))
 
 
-def cost_note(ws: Path, case: Mapping[str, Any], why: str) -> str:
+#: The most bytes a launch card's note may have (the runtime's
+#: approval.MAX_NOTE_BYTES): the "Why this asks you" block is added only
+#: when it fits; the one line above it always is.
+NOTE_BYTES = 2000
+
+
+def cost_note(ws: Path, case: Mapping[str, Any], why: str,
+              grant: Optional[standing_rule.Grant] = None) -> str:
     """What a launch's go card says about cost (findings guide design, owner
     2026-11-25): the plan's estimate, why it asks, and the past runs' costs
-    in one line (ascender.guide)."""
+    in one line (ascender.guide). With the standing rule's `grant` refusing
+    this very reason, the "Why this asks you" block follows (issue #36)."""
     from ascender import guide
     est = _cut(" ".join(str(_estimate(case) or "").split()) or "none given", 400)
-    return "\n".join([
-        "### What this run costs", "",
-        f"- the plan's estimate: {est}",
-        f"- why this asks you: {_cut(' '.join(str(why).split()), 900)}",
-        f"- {_cut(guide.cost_history_line(guide.read_run_costs(ws)), 400)}", ""])
+    lines = ["### What this run costs", "",
+             f"- the plan's estimate: {est}",
+             f"- why this asks you: {_cut(' '.join(str(why).split()), 900)}",
+             f"- {_cut(guide.cost_history_line(guide.read_run_costs(ws)), 400)}", ""]
+    block = standing_rule.why_lines(grant.explain()) \
+        if grant is not None and not grant.ok and grant.why == why \
+        and grant.gate == standing_rule.CHECK else []
+    if block and len("\n".join(lines + block + [""]).encode("utf-8")) <= NOTE_BYTES:
+        lines += block + [""]
+    return "\n".join(lines)
 
 
 def _cut(text: str, limit: int) -> str:
@@ -2415,7 +2445,12 @@ def ask_launch(ws: Path, case_id: str, prep_id: str, *, study: Optional[str] = N
             except StageError as exc:
                 out["why"].append(f"approved under the standing rule; not launched yet: {exc}")
             return out
-    return appr.ask_launch(case, sp, prep_id, note=cost_note(ws, case, why))
+    card = appr.ask_launch(case, sp, prep_id, note=cost_note(ws, case, why, grant))
+    if not grant.ok and why == grant.why and card.get("item_path"):
+        case = q.get(case_id)
+        keep_why(case, Path(card["item_path"]).stem, grant)
+        q.save(case)
+    return card
 
 
 def approve_launch(ws: Path, case_id: str, prep_id: str, *, source: str,
@@ -2630,6 +2665,8 @@ def _draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str],
     card = appr.ask_go(case, sp, "draft", draft)
     iid = Path(card["item_path"]).stem
     _own_item(ws, case, iid, "draft answer")
+    if not said and not rule.ok:
+        keep_why(case, iid, rule)
     tools.set_study_state(sp, "draft_review", by=by)
     if old.get("item_id") and old["item_id"] != iid:
         _supersede(ws, old["item_id"], by=f"ascender case draft ({by})",
