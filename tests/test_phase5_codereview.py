@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Mapping, Sequence
 
 import pytest
 
@@ -434,6 +435,184 @@ def test_a_day_before_the_build_info_was_recorded_is_missing_not_guessed(ws, tmp
     assert "digest only" in m["old"]["note"]
     [it] = _items(ws)
     assert "old=<commit> new=<commit>" in Path(it["path"]).read_text()
+
+
+# --------------------------------------------------------------------------- #
+# The EPP commit from the image digest, on any stored day (issue #40)
+# --------------------------------------------------------------------------- #
+
+D3 = "2026-11-23"
+PINE_NS = fk.NS["pine"]
+
+
+def _dg(name: str) -> str:
+    return "sha256:" + hashlib.sha256(name.encode()).hexdigest()
+
+
+def _router_repo(ws: Path, tmp_path: Path) -> dict[str, str]:
+    c = make_repo(tmp_path / "router-clone")
+    (ws / "repos.yaml").write_text(f"repos:\n  - name: router\n    clone: "
+                                   f"{tmp_path / 'router-clone'}\n    components: [epp]\n")
+    return c
+
+
+def _epp_day(ws: Path, day: str, *, buckets: Mapping[str, Sequence[str]],
+             info: Sequence[tuple[str, str]] = (), pods: Sequence[tuple[str, str]] = ()
+             ) -> Path:
+    """One day: pool pine's router images by bucket (a digest, or a whole
+    image name), the day's build info rows [(pod, commit)] (no pool: no
+    declared router name), and the pod list [(pod, digest)]."""
+    doc = _versions("v1.0.0")
+    doc["pools"]["pine"].pop("epp")
+    for bucket, imgs in buckets.items():
+        doc["pools"]["pine"][bucket] = [
+            {"container": "epp", "image": f"example.invalid/epp@{i}", "image_id":
+             f"example.invalid/epp@{i}"} if i.startswith("sha256:") else
+            {"container": "epp", "image": i, "image_id": None} for i in imgs]
+    doc["epp_info"] = [{"namespace": PINE_NS, "pod": p, "commit": c, "build_ref": None,
+                        "pool": None, "component": None} for p, c in info]
+    config = {PINE_NS: {"pods": [
+        {"metadata": {"name": p, "namespace": PINE_NS},
+         "status": {"containerStatuses": [{"name": "epp",
+                                           "imageID": f"example.invalid/epp@{d}"}]}}
+        for p, d in pods]}}
+    return f5.write_snapshot(ws, day, versions_doc=doc, config=config)
+
+
+def _epp_material(ws: Path) -> dict:
+    assert run.run(ws, at=AT, out=lambda s: None) == 0
+    _prepare(ws, pool="pine")
+    return _material(ws, comp="epp")
+
+
+def test_renamed_routers_are_placed_by_the_image_digest(ws, tmp_path):
+    c = _router_repo(ws, tmp_path)                 # cluster.yaml names pine-epp-v1 only
+    _epp_day(ws, D1, buckets={"other": [_dg("old")]}, info=[("pine-router-a-1", c["old"][:9])],
+             pods=[("pine-router-a-1", _dg("old"))])
+    _epp_day(ws, D2, buckets={"other": [_dg("new")]}, info=[("pine-router-b-1", c["new"][:9])],
+             pods=[("pine-router-b-1", _dg("new"))])
+    m = _epp_material(ws)
+    assert m["status"] == "ready"
+    assert (m["old"]["how"], m["old"]["full"]) == ("measured", c["old"])
+    assert (m["new"]["how"], m["new"]["full"]) == ("measured", c["new"])
+    assert f"snapshots/{D2}" in m["new"]["source"] and "pine-router-b-1" in m["new"]["source"]
+
+
+def test_a_digest_the_day_cannot_place_is_placed_by_a_later_day(ws, tmp_path):
+    # D2's pod list (read the next morning) shows the new pod, but D2's build
+    # info covers only the old one; D3's build info has the new pod.
+    c = _router_repo(ws, tmp_path)
+    _epp_day(ws, D1, buckets={"epp": [_dg("old")]}, info=[("pine-epp-v1-a-1", c["old"][:9])],
+             pods=[("pine-epp-v1-a-1", _dg("old"))])
+    _epp_day(ws, D2, buckets={"epp": [_dg("new")]}, info=[("pine-epp-v1-a-1", c["old"][:9])],
+             pods=[("pine-epp-v1-b-1", _dg("new"))])
+    _epp_day(ws, D3, buckets={"epp": [_dg("new")]}, info=[("pine-epp-v1-b-1", c["new"][:9])],
+             pods=[("pine-epp-v1-b-1", _dg("new"))])
+    m = _epp_material(ws)
+    assert (m["new"]["how"], m["new"]["full"]) == ("measured", c["new"])
+    assert f"snapshots/{D3}" in m["new"]["source"]
+
+
+def test_a_digest_reported_with_two_commits_names_none(ws, tmp_path):
+    c = _router_repo(ws, tmp_path)
+    _epp_day(ws, D1, buckets={"epp": [_dg("old")]}, info=[("pine-x-a-1", c["old"][:9])],
+             pods=[("pine-x-a-1", _dg("old"))])
+    _epp_day(ws, D2, buckets={"epp": [_dg("new")]}, info=[("pine-x-b-1", c["new"][:9])],
+             pods=[("pine-x-b-1", _dg("new"))])
+    _epp_day(ws, D3, buckets={"epp": [_dg("new")]}, info=[("pine-x-c-1", c["old"][:9])],
+             pods=[("pine-x-c-1", _dg("new"))])
+    m = _epp_material(ws)
+    assert m["status"] == "missing" and m["new"]["commit"] is None
+    assert "more than one commit" in m["new"]["note"]
+    assert c["old"][:9] in m["new"]["note"] and c["new"][:9] in m["new"]["note"]
+    assert m["old"]["how"] == "measured"
+
+
+def test_an_old_router_still_running_on_the_new_day_is_left_out(ws, tmp_path):
+    c = _router_repo(ws, tmp_path)
+    _epp_day(ws, D1, buckets={"epp": [_dg("old")]}, info=[("pine-epp-v1-a-1", c["old"][:9])],
+             pods=[("pine-epp-v1-a-1", _dg("old"))])
+    _epp_day(ws, D2, buckets={"epp": [_dg("old")], "other": [_dg("new")]},
+             info=[("pine-epp-v1-a-1", c["old"][:9]), ("pine-router-b-1", c["new"][:9])],
+             pods=[("pine-epp-v1-a-1", _dg("old")), ("pine-router-b-1", _dg("new"))])
+    m = _epp_material(ws)
+    assert (m["old"]["how"], m["old"]["full"]) == ("measured", c["old"])
+    assert (m["new"]["how"], m["new"]["full"]) == ("measured", c["new"])
+    assert "also running" in m["new"]["source"]
+
+
+def test_a_clash_on_an_old_router_left_out_does_not_block_the_new_one(ws, tmp_path):
+    # The old digest was once reported with a second commit (D3), but on the
+    # new day it also ran on the old day, so it is left out; the new digest
+    # alone names one commit.
+    c = _router_repo(ws, tmp_path)
+    _epp_day(ws, D1, buckets={"epp": [_dg("old")]}, info=[("pine-epp-v1-a-1", c["old"][:9])],
+             pods=[("pine-epp-v1-a-1", _dg("old"))])
+    _epp_day(ws, D2, buckets={"epp": [_dg("old")], "other": [_dg("new")]},
+             info=[("pine-epp-v1-a-1", c["old"][:9]), ("pine-router-b-1", c["new"][:9])],
+             pods=[("pine-epp-v1-a-1", _dg("old")), ("pine-router-b-1", _dg("new"))])
+    _epp_day(ws, D3, buckets={"epp": [_dg("old")]}, info=[("pine-epp-v1-c-1", "1234567")],
+             pods=[("pine-epp-v1-c-1", _dg("old"))])
+    m = _epp_material(ws)
+    assert (m["new"]["how"], m["new"]["full"]) == ("measured", c["new"])
+    assert "also running" in m["new"]["source"]
+    assert "more than one commit" in m["old"]["note"]
+
+
+def test_a_sha_image_tag_is_read_as_a_commit(ws, tmp_path):
+    c = _router_repo(ws, tmp_path)
+    for day, key in ((D1, "old"), (D2, "new")):
+        _epp_day(ws, day, buckets={"epp": [f"example.invalid/epp:sha-{c[key][:7]}"]})
+    m = _epp_material(ws)
+    assert m["status"] == "ready"
+    assert (m["old"]["how"], m["old"]["full"]) == ("from-tag", c["old"])
+    assert (m["new"]["how"], m["new"]["full"]) == ("from-tag", c["new"])
+    assert "a commit, not a git tag" in m["new"]["source"]
+
+
+@pytest.mark.parametrize("tag", ["sha-zzzzzzz", "v1.0.0", "sha-12ab", "build-sha-1a2b3c4"])
+def test_only_a_sha_and_hex_tag_is_read_as_a_commit(tag):
+    assert codereview.SHA_TAG.match(tag) is None
+
+
+def _replies(snap: Path, pod: str, commit: str) -> None:
+    (snap / "replies").mkdir(exist_ok=True)
+    (snap / "replies" / "replies.jsonl").write_text(json.dumps(
+        {"ok": True, "question": {"label": "versions.epp_info", "pool": "pine"},
+         "body": {"data": {"result": [{"metric": {"commit": commit, "pod": pod}}]}}}) + "\n")
+
+
+def test_a_past_day_reads_its_routers_from_the_cluster_yaml_it_ran_with(ws, tmp_path):
+    import yaml
+    c = _router_repo(ws, tmp_path)
+    for day, epp, pod, commit in ((D1, "sha256:e1", "pine-epp-v1-abc-1", c["old"]),
+                                  (D2, "sha256:e2", "pine-epp-v2-abc-1", c["new"])):
+        snap = f5.write_snapshot(ws, day, versions_doc=_versions("v1.0.0", epp=epp))
+        _replies(snap, pod, commit[:9])
+    used = ws / "snapshots" / D1 / "config-used" / "cluster" / "cluster.yaml"
+    used.parent.mkdir(parents=True)
+    used.write_text((ws / "cluster.yaml").read_text())       # D1 ran with pine-epp-v1
+    now = yaml.safe_load((ws / "cluster.yaml").read_text())
+    now["epps"] = [e for e in now["epps"] if e["pool"] != "pine"] + [
+        {"name": "pine-epp-v2", "pool": "pine", "role": "active"},
+        {"name": "pine-epp-v1", "pool": "pine", "role": "retired"}]
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(now, sort_keys=False))
+    m = _epp_material(ws)
+    assert (m["old"]["how"], m["old"]["full"]) == ("measured", c["old"])
+    assert "pine-epp-v1" in m["old"]["source"] and "config-used" in m["old"]["source"]
+    assert (m["new"]["how"], m["new"]["full"]) == ("measured", c["new"])
+    assert "today's cluster.yaml" in m["new"]["source"]
+
+
+def test_build_info_for_routers_cluster_yaml_does_not_name_says_so(ws, tmp_path):
+    c = _router_repo(ws, tmp_path)
+    for day, epp, commit in ((D1, "sha256:e1", c["old"]), (D2, "sha256:e2", c["new"])):
+        snap = f5.write_snapshot(ws, day, versions_doc=_versions("v1.0.0", epp=epp))
+        _replies(snap, "pine-router-v2-abc-1", commit[:9])
+    m = _epp_material(ws)
+    assert m["status"] == "missing"
+    assert "named commits for pods pine-router-v2-abc-1" in m["old"]["note"]
+    assert "gave no commit" not in m["old"]["note"]
 
 
 # --------------------------------------------------------------------------- #

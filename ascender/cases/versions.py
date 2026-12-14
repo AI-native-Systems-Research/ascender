@@ -55,7 +55,7 @@ import datetime as dt
 import json
 import re
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 import yaml
 
@@ -451,8 +451,78 @@ def _epp_info(ws: Path, day: str, pool_id: str, epp_names: list[str]) -> Optiona
         commits = sorted({str((r.get("metric") or {}).get("commit")) for r in rows
                           if any(str((r.get("metric") or {}).get("pod", "")).startswith(n + "-")
                                  for n in epp_names) and (r.get("metric") or {}).get("commit")})
-        return {"commits": commits, "asked": q.get("time")}
+        others = sorted({str((r.get("metric") or {}).get("pod")) for r in rows
+                         if (r.get("metric") or {}).get("commit") and (r.get("metric") or {})
+                         .get("pod") and not any(str(r["metric"]["pod"]).startswith(n + "-")
+                                                 for n in epp_names)})
+        return {"commits": commits, "asked": q.get("time"), "other_pods": others}
     return None
+
+
+def _pod_digests(snap: Path, containers: set[str]) -> dict[tuple[str, str], set[str]]:
+    """(namespace, pod) -> the image digests its router containers ran, from
+    the day's saved pod lists (`cluster-config/<ns>/pods.json`)."""
+    out: dict[tuple[str, str], set[str]] = {}
+    root = snap / "cluster-config"
+    for p in sorted(root.glob("*/pods.json")) if root.is_dir() else ():
+        doc = _load_json(p)
+        for pod in (doc.get("items") or []) if isinstance(doc, Mapping) else []:
+            if not isinstance(pod, Mapping):
+                continue
+            meta = pod.get("metadata") or {}
+            ns, name = str(meta.get("namespace") or p.parent.name), str(meta.get("name"))
+            for s in (pod.get("status") or {}).get("containerStatuses") or []:
+                d = vllm_info.digest(s.get("imageID")) if isinstance(s, Mapping) else None
+                if d and str(s.get("name")) in containers:
+                    out.setdefault((ns, name), set()).add(d)
+    return out
+
+
+def epp_commits_by_digest(ws: Path, containers: Iterable[str] = ("epp",)
+                          ) -> dict[str, list[dict[str, str]]]:
+    """Image digest -> [{commit, day, pod, namespace}]: every commit a router
+    pod reported (versions.json `epp_info`) on a day whose saved pod list
+    shows that pod running that digest. Built from stored snapshots only.
+
+    The build info covers the finished day and the pod list is read the next
+    morning, so a day may show a pod in one and not the other; the map joins
+    every stored day, so a digest one day can't place is placed by another.
+    Rows count whatever their `pool`: the join is by pod, not by router name.
+    One entry per (commit, day); the pod is the first seen."""
+    out: dict[str, dict[tuple[str, str], dict[str, str]]] = {}
+    snaps = Path(ws) / "snapshots"
+    names = {str(c) for c in containers}
+    for snap in sorted(p for p in (snaps.iterdir() if snaps.is_dir() else ())
+                       if p.is_dir() and p.name[:1].isdigit()):
+        if not (snap / "snapshot.json").is_file():
+            continue
+        doc = _load_json(snap / "versions.json")
+        rows = doc.get("epp_info") if isinstance(doc, Mapping) else None
+        if not isinstance(rows, list) or not rows:
+            continue                       # a string here says why it was not collected
+        pods = _pod_digests(snap, names)
+        for r in sorted((r for r in rows if isinstance(r, Mapping)),
+                        key=lambda r: (str(r.get("namespace")), str(r.get("pod")))):
+            if not COMMIT.match(str(r.get("commit") or "")):
+                continue
+            ns, pod = str(r.get("namespace")), str(r.get("pod"))
+            for d in pods.get((ns, pod)) or ():
+                out.setdefault(d, {}).setdefault(
+                    (str(r["commit"]), snap.name),
+                    {"commit": str(r["commit"]), "day": snap.name, "pod": pod, "namespace": ns})
+    return {d: [v[k] for k in sorted(v)] for d, v in out.items()}
+
+
+def cluster_of_day(ws: Path, day: str) -> tuple[Optional[scope.Cluster], Optional[str]]:
+    """The cluster.yaml day `day` ran with (`snapshots/<day>/config-used`),
+    and where it was read; (None, None) when the day kept none that loads."""
+    p = Path(ws) / "snapshots" / day / "config-used" / "cluster" / "cluster.yaml"
+    if not p.is_file():
+        return None, None
+    try:
+        return scope.load_cluster(p), f"snapshots/{day}/config-used/cluster/cluster.yaml"
+    except (ValueError, OSError):
+        return None, None
 
 
 def commit_for(ws: Path, case: Mapping[str, Any], repo: Mapping[str, Any],
