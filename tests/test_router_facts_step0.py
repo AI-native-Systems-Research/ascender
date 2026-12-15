@@ -813,11 +813,18 @@ def test_g12_discover_reads_the_old_or_the_pods_traffic_text(tmp_path):
         assert traffic.read_rows(reply)[1] == "ok"
         census[day] = discover.pool_census(ws, cluster, day)
         assert census[day]["problems"] == [], day
-    # The same requests per router, from either text.
-    assert census[D0]["pools"] == census[D1]["pools"]
-    epps = {(p["namespace"], e["name"]): e["requests"]
-            for p in census[D1]["pools"] for e in p["epps"]}
-    assert epps == {("ns1", None): 1000.0, ("ns2", "router-b"): 300.0}
+    # The same requests per router, from either text. The pods text also
+    # names router-a, which has no app label (issue #26): the legacy one
+    # cannot, so it reads as the namespace's unnamed row.
+    epps = {day: {(p["namespace"], e["name"]): e["requests"]
+                  for p in census[day]["pools"] for e in p["epps"]} for day in (D0, D1)}
+    assert epps[D0] == {("ns1", None): 1000.0, ("ns2", "router-b"): 300.0}
+    assert epps[D1] == {("ns1", "router-a"): 1000.0, ("ns2", "router-b"): 300.0}
+    b0, b1 = ({p["inference_pool"]: p for p in census[d]["pools"]} for d in (D0, D1))
+    assert b0["ip-b"] == b1["ip-b"]
+    assert (b0["ip-a"]["active_epp"], b1["ip-a"]["active_epp"]) == (None, "router-a")
+    assert {k: v for k, v in b0["ip-a"].items() if k not in ("epps", "active_epp")} == \
+        {k: v for k, v in b1["ip-a"].items() if k not in ("epps", "active_epp")}
 
 
 def test_g12_costdraft_reads_the_old_or_the_pods_traffic_text(tmp_path):

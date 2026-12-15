@@ -287,16 +287,26 @@ def _reply(snapshot: Path, query: str) -> Any:
         return traffic.Unavailable(f"reply not recorded ({type(exc).__name__})")
 
 
-def traffic_reply(snapshot: Path) -> tuple[str, Any]:
-    """(label, reply) of the day's traffic question, in whichever form the
-    day recorded (core.traffic.recorded_form): the old one per EPP, else the
-    one per router pod. Both carry the namespace and the app label, so
-    their rows sum the same way per EPP and per namespace."""
+def day_form(snapshot: Path) -> str:
+    """The form a stored day was recorded in (core.traffic.recorded_form):
+    "legacy" (the traffic question per EPP) or "pods" (per router pod).
+    "legacy" when the day has no saved replies."""
     path = Path(snapshot) / "replies" / "replies.jsonl"
-    form = "legacy"
-    if path.is_file():
-        rec = _load(Path(snapshot) / "snapshot.json") or {}
-        form = traffic.recorded_form(SnapshotClient(read_replies(path)), rec.get("moment"))
+    if not path.is_file():
+        return "legacy"
+    rec = _load(Path(snapshot) / "snapshot.json") or {}
+    return traffic.recorded_form(SnapshotClient(read_replies(path)), rec.get("moment"))
+
+
+def traffic_reply(snapshot: Path, form: Optional[str] = None) -> tuple[str, Any]:
+    """(label, reply) of the day's traffic question, in whichever form the
+    day recorded (day_form): the old one per EPP, else the one per router
+    pod. Both carry the namespace and the app label, so their rows sum the
+    same way per namespace, and per EPP when every router carries an app
+    label. Routers with no app label can be told apart only in the pods
+    form, by their pods (core.traffic.day_routers). `form`: the day's,
+    when the caller already has it."""
+    form = form or day_form(snapshot)
     text = dict(traffic.tool_questions(form))["traffic"]
     return traffic.question_label("traffic", form), _reply(snapshot, text)
 
@@ -316,21 +326,51 @@ def servers_counted(snapshot: Path, pool: scope.Pool) -> Optional[int]:
     return int(sum(vals))
 
 
+def _pods_census_rows(rows: Mapping[str, tuple[Optional[list], str]]
+                      ) -> tuple[dict[tuple[str, str], Optional[float]],
+                                 dict[tuple[str, str], set[str]]]:
+    """(requests, InferencePools reported), each by (namespace, router
+    name), on a pods-form day: one row per router (core.traffic.day_routers),
+    named as the traffic check names it. A row with neither a pod nor an app
+    label has the name "" (the legacy form's namespace-level row). When the
+    traffic reply cannot be read, no router has a request count (missing,
+    never 0)."""
+    pool_rows = (rows["epp_pools"][0] or []) + (rows["epp_pools_fallback"][0] or [])
+    traffic_rows = rows["traffic"][0]
+    traffic_by: dict[tuple[str, str], Optional[float]] = {}
+    pools_by: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for r in traffic.day_routers(traffic_rows, pool_rows):
+        key = (r["namespace"], "" if r["name_basis"] == "none" else r["name"])
+        if traffic_rows is not None:
+            traffic_by[key] = r["traffic"]
+        pools_by[key] |= set(r["inference_pools"])
+    return traffic_by, pools_by
+
+
 def pool_census(workspace: Path, cluster: Optional[scope.Cluster], day: str) -> dict[str, Any]:
     """The namespaces, the pools the EPPs report, the server labels, and a
-    proposal of pools to watch, from one day's saved cluster-wide replies."""
+    proposal of pools to watch, from one day's saved cluster-wide replies.
+
+    A legacy day groups the EPPs by their app label. A pods-form day groups
+    them per router, found and named as the traffic check does
+    (core.traffic.day_routers), so routers with no app label are told
+    apart and each reports its own InferencePools."""
     snap = Path(workspace) / "snapshots" / day
     reads = {k: _reply(snap, q) for k, q in (("epp_pools", traffic.EPP_POOL_QUERY),
                                              ("epp_pools_fallback", traffic.EPP_POOL_FALLBACK_QUERY),
                                              ("servers", traffic.SERVERS_BY_LABEL_QUERY))}
-    reads = {"traffic": traffic_reply(snap)[1], **reads}
+    form = day_form(snap)
+    reads = {"traffic": traffic_reply(snap, form)[1], **reads}
     rows = {k: traffic.read_rows(v) for k, v in reads.items()}
     problems = [f"{k}: {why}" for k, (r, why) in rows.items() if r is None]
-    traffic_by = traffic.parse_epp_traffic(rows["traffic"][0] or [])
-    pools_by: dict[tuple, set[str]] = defaultdict(set)
-    for src in ("epp_pools", "epp_pools_fallback"):
-        for key, names in traffic.parse_epp_pools(rows[src][0] or []).items():
-            pools_by[key] |= names
+    if form == "pods":
+        traffic_by, pools_by = _pods_census_rows(rows)
+    else:
+        traffic_by = traffic.parse_epp_traffic(rows["traffic"][0] or [])
+        pools_by = defaultdict(set)
+        for src in ("epp_pools", "epp_pools_fallback"):
+            for key, names in traffic.parse_epp_pools(rows[src][0] or []).items():
+                pools_by[key] |= names
     guide = traffic.DEFAULT_SERVER_LABEL
     servers: dict[str, dict[Optional[str], int]] = defaultdict(dict)
     for lab, value in rows["servers"][0] or []:

@@ -303,7 +303,12 @@ def _reports_other(ws: Path, t: Mapping[str, Any], day: str, cluster: scope.Clus
 
 
 def _match_of(block: Mapping[str, Any], epp: str) -> Optional[dict[str, str]]:
+    """The `match:` to write on a picked-up EPP's cluster.yaml entry: a
+    legacy day's unconfirmed job match, or None. Never a pod match (the
+    pods form's): pod names change on every rollout."""
     m = block.get("epp_match") or {}
+    if m.get("label") == "pod":
+        return None
     if block.get("top_epp") == epp and m.get("label") and m.get("values") and \
             not m.get("confirmed"):
         return {"label": str(m["label"]), "value": str(list(m["values"])[0])}

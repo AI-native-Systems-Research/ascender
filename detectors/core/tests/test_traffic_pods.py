@@ -721,3 +721,67 @@ def test_a_role_edit_changes_no_names_pods_status_or_findings():
     for key in ("epps", "epp_pods", "status", "changes", "epp_selector", "inference_pools"):
         assert a["pools"]["pool-a"][key] == b["pools"]["pool-a"][key], key
     assert a["cluster"]["findings"] == b["cluster"]["findings"]
+
+
+# --- issue #26: four routers, no app label, two per scrape job --------------------------
+
+#: (router, InferencePool, scrape job): each router is also its gateway's name.
+ISSUE_26 = (("router-a", "ip-a", "ns1/epp-prefill"),
+            ("router-b", "ip-b", "ns1/epp-prefill"),
+            ("router-a-decode", "ip-a-decode", "ns1/epp-decode"),
+            ("router-b-decode", "ip-b-decode", "ns1/epp-decode"))
+
+
+def issue_26_cluster(*, with_match=True):
+    """One pool declaring the four InferencePools, active-active, each router
+    declared active (told apart by its gateway label when `with_match`)."""
+    return cluster(pool(inference_pool=[ip for _r, ip, _j in ISSUE_26], epp_mode="active-active"),
+                   epps=[{"name": r, "pool": "pool-a", "role": "active",
+                          **({"match": {"label": traffic.GATEWAY_LABEL, "value": r}}
+                             if with_match else {})} for r, _ip, _j in ISSUE_26])
+
+
+def issue_26_routers():
+    return [router(r, ip, 100.0 * (i + 1), job=job, gateway=r)
+            for i, (r, ip, job) in enumerate(ISSUE_26)]
+
+
+def test_issue_26_the_pods_form_tells_the_four_routers_apart():
+    r = check(issue_26_cluster(), *issue_26_routers())
+    b = r["pools"]["pool-a"]
+    assert b["status"] == "ok" and not b["epp_rules_stopped"]
+    assert b["epps"] == sorted(name for name, _ip, _j in ISSUE_26)
+    for i, (name, ip, job) in enumerate(ISSUE_26):
+        assert b["routers"][name]["inference_pools"] == [ip]
+        assert b["routers"][name]["traffic"] == 100.0 * (i + 1)
+        assert b["routers"][name]["jobs"] == [job]
+    rows = {e["name"]: e for e in r["cluster"]["epps"]}
+    assert {n: (e["inference_pools"], e["pool"]) for n, e in rows.items()} == {
+        name: ([ip], "pool-a") for name, ip, _j in ISSUE_26}
+
+
+@pytest.mark.parametrize("with_match, status", [(True, "setup_error"), (False, "unknown")])
+def test_issue_26_the_legacy_form_stays_as_it_was(with_match, status):
+    routers = issue_26_routers()
+    total = sum(v for tr, _rd in routers for _lab, v in tr)
+    ready = vector([row for _tr, rd in routers for row in rd])
+    legacy = traffic.check_traffic(issue_26_cluster(with_match=with_match),
+                                   vector([({"namespace": NS}, total)]), [vector([]), ready])
+    b = legacy["pools"]["pool-a"]
+    assert b["status"] == status and b["epp_rules_stopped"]
+
+
+def test_day_routers_names_each_router_as_the_check_does():
+    routers = issue_26_routers() + [router("router-v1", "ip-z", 5.0, app="epp-z", ns="ns2")]
+    tr = [row for t, _rd in routers for row in t]
+    rd = [row for _t, r in routers for row in r]
+    got = traffic.day_routers(tr, rd)
+    assert [(r["namespace"], r["name"]) for r in got] == (
+        [(NS, n) for n in sorted(name for name, _ip, _j in ISSUE_26)] + [("ns2", "epp-z")])
+    by = {r["name"]: r for r in got}
+    assert by["router-a"]["inference_pools"] == ["ip-a"] and by["router-a"]["traffic"] == 100.0
+    assert by["router-a"]["name_basis"] == "deployment"
+    assert by["router-a"]["pods"] == [pod_of("router-a")]
+    assert by["epp-z"]["name_basis"] == "app_label" and by["epp-z"]["deployment"] == "router-v1"
+    check_names = {e["name"] for e in check(issue_26_cluster(), *routers)["cluster"]["epps"]}
+    assert check_names == set(by)
