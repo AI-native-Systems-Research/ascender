@@ -10,6 +10,21 @@ URL (or both), and the components it holds:
         clone: <path to a local clone>   # optional when url is given
         url: <the repo's URL>            # optional when clone is given
         components: [<component>, ...]
+        pools: [<pool>, ...]         # optional: the entry is used for these pools only
+
+Each name is used once. Several entries may hold the same component (a
+team's fork, and the upstream project it was forked from, say): they are
+the component's sources, tried in file order (`repos_for`). An entry with
+`pools:` is a source for those pools only; an entry without is a source
+for every pool. So a pool listed first in its own entry tries that entry
+first, then the shared ones. A release tag or a commit is looked for in
+each source in turn, in its own clone and on its own `origin`; the first
+that has it wins, and the sources after it are not asked. The finding's
+checkout is made from that source's clone, and the result names it. The
+owner is asked only when no source has it, and the question says what
+each source said. The question's key names the first source
+(`commit:<first>`); a commit the owner gave under any source's name
+counts.
 
 When the named clone is a git clone, it is used, and a commit it lacks is
 fetched from its `origin` by sha (objects only: no branch, tag or setting
@@ -86,7 +101,9 @@ def _repos_doc(ws: Path) -> dict[str, Any]:
 
 
 def load_repos(ws: Path) -> list[dict[str, Any]]:
-    """[{name, clone, url, components}]; `clone` or `url` may be None, not both."""
+    """[{name, clone, url, components, pools}], in file order; `clone` or
+    `url` may be None, not both. `pools` is None when the entry serves every
+    pool."""
     p = Path(ws) / REPOS_FILE
     out = []
     for r in _repos_doc(ws).get("repos") or []:
@@ -96,13 +113,23 @@ def load_repos(ws: Path) -> list[dict[str, Any]]:
         if not REPO_NAME.match(str(r["name"])):
             raise VersionError(f"{p}: repo name {r['name']!r}: letters, digits, `.`, `_` "
                                "and `-` only")
+        if any(o["name"] == str(r["name"]) for o in out):
+            raise VersionError(f"{p}: repo name {r['name']!r} is used twice; give each entry "
+                               "its own name (two sources of one component are two entries "
+                               "with the same component)")
         url = str(r["url"]).strip() if r.get("url") else None
         if url and not checkouts.url_ok(url):
             raise VersionError(f"{p}: {r['name']}: url {url!r} is not an https, ssh, git or "
                                "file URL")
+        pools = r.get("pools")
+        if pools is not None and (not isinstance(pools, list) or not pools
+                                  or not all(isinstance(x, str) and x for x in pools)):
+            raise VersionError(f"{p}: {r['name']}: pools must be a list of pool names; leave "
+                               "it out for an entry every pool uses")
         out.append({"name": str(r["name"]),
                     "clone": str(Path(str(r["clone"])).expanduser()) if r.get("clone") else None,
-                    "url": url, "components": [str(c) for c in r.get("components") or []]})
+                    "url": url, "components": [str(c) for c in r.get("components") or []],
+                    "pools": [str(x) for x in pools] if pools is not None else None})
     return out
 
 
@@ -167,11 +194,46 @@ def case_components(case: Mapping[str, Any]) -> list[str]:
                    if (s.get("key") or {}).get("component")})
 
 
-def repo_for(ws: Path, component: str) -> Optional[dict[str, Any]]:
-    for r in load_repos(ws):
-        if component in r["components"]:
-            return r
-    return None
+def _serves(r: Mapping[str, Any], pool: Optional[str]) -> bool:
+    """Whether entry `r` is a source for `pool`. With no pool named, only
+    the entries every pool uses."""
+    return r.get("pools") is None or (pool is not None and str(pool) in r["pools"])
+
+
+def repos_for(ws: Path, component: str, pool: Optional[str] = None) -> list[dict[str, Any]]:
+    """The sources of `component` for `pool`, in the order they are tried
+    (file order)."""
+    return [r for r in load_repos(ws) if component in r["components"] and _serves(r, pool)]
+
+
+def repo_for(ws: Path, component: str, pool: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """The first source of `component` for `pool`: its name keys the
+    owner's question."""
+    got = repos_for(ws, component, pool)
+    return got[0] if got else None
+
+
+def sources_from(ws: Path, repo: Mapping[str, Any], pool: Optional[str],
+                 component: Optional[str] = None) -> list[dict[str, Any]]:
+    """`repo` and the sources tried after it, for `pool`: the component's
+    sources (`component`, else the first of `repo`'s components that has
+    `repo` among its sources), from `repo` on. Just `repo` when it is not
+    a source of any (repos.yaml changed, say)."""
+    try:
+        rows = load_repos(ws)
+    except VersionError:
+        rows = []
+    comps = [component] if component else list(repo.get("components") or [])
+    for c in comps:
+        chain = [r for r in rows if c in r["components"] and _serves(r, pool)]
+        names = [r["name"] for r in chain]
+        if repo["name"] in names:
+            return [dict(repo)] + chain[names.index(repo["name"]) + 1:]
+    return [dict(repo)]
+
+
+def sources_text(sources: Iterable[Mapping[str, Any]]) -> str:
+    return ", then ".join(str(s["name"]) for s in sources)
 
 
 def _supplied_for_case(case: Mapping[str, Any], repo: str) -> Optional[dict[str, Any]]:
@@ -289,7 +351,9 @@ def evidence_text(ev: Optional[Mapping[str, Any]]) -> str:
     if ev.get("day"):
         return f"pool {ev.get('pool')}'s baseline day {ev['day']}"
     if ev.get("repo"):
-        return f"the clone and url {REPOS_FILE} gives for {ev['repo']}"
+        names = [str(ev["repo"])] + [str(a.get("repo")) for a in ev.get("also") or []
+                                     if isinstance(a, Mapping)]
+        return f"the clone and url {REPOS_FILE} gives for {' and '.join(names)}"
     return ", ".join(f"{k} {v}" for k, v in sorted(ev.items()) if k != "key")
 
 
@@ -344,14 +408,24 @@ def question_evidence(ws: Path, case: Mapping[str, Any], key: str
     # A clone or a fetch: the clone and url repos.yaml names, and whether a
     # usable clone is there (and holds the commit). Editing repos.yaml, or a
     # clone made or fetched by hand, is a change.
-    out: dict[str, Any] = {"key": str(key), "repo": name, "clone": repo.get("clone"),
-                           "url": repo.get("url")}
-    clone = next((str(c) for c in (repo.get("clone"), own_clone(ws, name))
-                  if c and checkouts.is_clone(str(c))), None)
-    out["has_clone"] = clone is not None
     sha = rest.split(":", 1)[1] if ":" in rest else ""
-    if kind == "fetch" and clone is not None and COMMIT.match(sha.lower()):
-        out["has_commit"] = checkouts.full_commit(clone, sha) is not None
+
+    def state(r: Mapping[str, Any]) -> dict[str, Any]:
+        one: dict[str, Any] = {"clone": r.get("clone"), "url": r.get("url")}
+        clone = next((str(c) for c in (r.get("clone"), own_clone(ws, r["name"]))
+                      if c and checkouts.is_clone(str(c))), None)
+        one["has_clone"] = clone is not None
+        if kind == "fetch" and clone is not None and COMMIT.match(sha.lower()):
+            one["has_commit"] = checkouts.full_commit(clone, sha) is not None
+        return one
+
+    out: dict[str, Any] = {"key": str(key), "repo": name, **state(repo)}
+    # The sources tried after it count too: one that now has a clone or the
+    # commit is a change. (Only when there are some, so the evidence of a
+    # repo with one source reads as it always did.)
+    more = sources_from(ws, repo, case.get("pool_id"))[1:]
+    if more:
+        out["also"] = [dict(repo=r["name"], **state(r)) for r in more]
     return out
 
 
@@ -528,25 +602,35 @@ def cluster_of_day(ws: Path, day: str) -> tuple[Optional[scope.Cluster], Optiona
 def commit_for(ws: Path, case: Mapping[str, Any], repo: Mapping[str, Any],
                component: str) -> dict[str, Any]:
     """{commit, how: supplied|measured|inferred|missing, source, note}, and
-    `clone_made` when looking up a vLLM release tag made Ascender's own
-    clone (Open records that)."""
-    found = _supplied_for_case(case, repo["name"])
-    if found:
-        return {"commit": found["value"], "how": "supplied", "source":
-                f"the owner ({found.get('who')}, {found.get('source')}, {found.get('at')})",
-                "note": found.get("note")}
-    shared = supplied_for_pool(ws, case, repo["name"])
-    if shared:
-        f, other = shared
-        return {"commit": f["value"], "how": "supplied", "source":
-                f"the owner ({f.get('who')}, {f.get('source')}, {f.get('at')}), for finding "
-                f"{other} (same pool and baseline day)", "note": f.get("note")}
-    found = _supplied_file(ws, [component, repo["name"]])
+    `cloned` ([{repo, have}]) when looking up a vLLM release tag made
+    Ascender's own clone of a source (Open records that), and `repo` when
+    one source gave the commit (a release tag found in it).
+
+    `repo` is the component's first source for the case's pool; the
+    sources after it (`sources_from`) count too: a commit the owner gave
+    under any source's name is the pool's commit, and a release tag is
+    looked for in each source in turn."""
+    sources = sources_from(ws, repo, case.get("pool_id"), component)
+    names = [s["name"] for s in sources]
+    for name in names:
+        found = _supplied_for_case(case, name)
+        if found:
+            return {"commit": found["value"], "how": "supplied", "source":
+                    f"the owner ({found.get('who')}, {found.get('source')}, {found.get('at')})",
+                    "note": found.get("note")}
+    for name in names:
+        shared = supplied_for_pool(ws, case, name)
+        if shared:
+            f, other = shared
+            return {"commit": f["value"], "how": "supplied", "source":
+                    f"the owner ({f.get('who')}, {f.get('source')}, {f.get('at')}), for finding "
+                    f"{other} (same pool and baseline day)", "note": f.get("note")}
+    found = _supplied_file(ws, [component, *names])
     if found:
         return {"commit": str(found["value"]), "how": "supplied",
                 "source": f"{SUPPLIED_FILE} ({found.get('date')})", "note": found.get("note")}
     if is_vllm(component, repo):
-        return _vllm_commit(ws, case, repo)
+        return _vllm_commit(ws, case, sources)
     if component != "epp":
         return {"commit": None, "how": "missing", "source": None,
                 "note": f"no recorded data names the commit of {component}; the owner "
@@ -687,7 +771,37 @@ def vllm_seen(ws: Path, day: str, pool_id: str) -> dict[str, Any]:
                       + said}
 
 
-def _vllm_commit(ws: Path, case: Mapping[str, Any], repo: Mapping[str, Any]) -> dict[str, Any]:
+def find_tag(ws: Path, sources: list[Mapping[str, Any]], tag: str) -> dict[str, Any]:
+    """Look tag `tag` up in each source in turn (its clone, then its
+    origin; checkouts.fetch_tag), stopping at the first that has it:
+    {full, repo, clone, where, fetched, cloned: [{repo, have}], tried:
+    [(name, why)], why}. `repo` names the source that had it; `why` says
+    what each source said when none did."""
+    out: dict[str, Any] = {"full": None, "repo": None, "clone": None, "where": None,
+                           "fetched": False, "cloned": [], "tried": [], "why": None}
+    for src in sources:
+        have = ensure_clone(ws, src)
+        if have["clone"] is None:
+            out["tried"].append((src["name"], f"there is no clone to look the tag up in: "
+                                              f"{have['why']}"))
+            out.setdefault("no_clone", {})[src["name"]] = have["why"]
+            continue
+        if have["made"]:
+            out["cloned"].append({"repo": dict(src), "have": have})
+        got = checkouts.fetch_tag(have["clone"], tag)
+        if got["full"]:
+            return dict(out, full=got["full"], repo=src["name"], clone=have["clone"],
+                        where=got["where"], fetched=got["fetched"])
+        out["tried"].append((src["name"], got["why"]))
+    if len(out["tried"]) == 1:
+        out["why"] = out["tried"][0][1]
+    else:
+        out["why"] = "; ".join(f"in {n}: {w}" for n, w in out["tried"])
+    return out
+
+
+def _vllm_commit(ws: Path, case: Mapping[str, Any], sources: list[Mapping[str, Any]]
+                 ) -> dict[str, Any]:
     pool = case["pool_id"]
     base = str((case.get("baseline") or {}).get("snapshot_id") or "")
     seen = vllm_seen(ws, base, pool) if base else {"why": "the finding has no baseline day"}
@@ -715,16 +829,19 @@ def _vllm_commit(ws: Path, case: Mapping[str, Any], repo: Mapping[str, Any]) -> 
     if not code["tag"]:
         return {"commit": None, "how": "missing", "source": src,
                 "note": f"vLLM said version {version}, which names no commit or release tag"}
-    have = ensure_clone(ws, repo)
-    if have["clone"] is None:
+    many = len(sources) > 1
+    got = find_tag(ws, list(sources), code["tag"])
+    made = {"cloned": got["cloned"]} if got["cloned"] else {}
+    if not got["full"] and not many and got.get("no_clone"):
+        # One source: said as it always was.
         return {"commit": None, "how": "missing", "source": src,
                 "note": f"vLLM said version {version} (tag {code['tag']}), and there is no "
-                        f"clone to look the tag up in: {have['why']}"}
-    got = checkouts.fetch_tag(have["clone"], code["tag"])
-    made = {"clone_made": True} if have["made"] else {}
+                        f"clone to look the tag up in: {got['no_clone'][sources[0]['name']]}"}
     if not got["full"]:
+        tried = f" (tried {sources_text(sources)})" if many else ""
         return {"commit": None, "how": "missing", "source": src, **made,
                 "note": f"vLLM said version {version}, and tag {code['tag']} could not be "
-                        f"found: {got['why']}"}
-    return {"commit": got["full"], "how": how, "source": f"{src}; tag {code['tag']}",
-            "note": seen.get("note"), **made}
+                        f"found{tried}: {got['why']}"}
+    where = f" in {got['repo']}" if many else ""
+    return {"commit": got["full"], "how": how, "source": f"{src}; tag {code['tag']}{where}",
+            "note": seen.get("note"), "repo": got["repo"], **made}

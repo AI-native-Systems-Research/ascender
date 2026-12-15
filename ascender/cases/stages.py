@@ -1316,9 +1316,12 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
         return True
 
     for comp in comps:
-        repo = versions.repo_for(ws, comp)
+        repo = versions.repo_for(ws, comp, case.get("pool_id"))
         if repo is None:
-            raise StageError(f"no repo in {versions.REPOS_FILE} holds component {comp!r}")
+            raise StageError(f"no repo in {versions.REPOS_FILE} holds component {comp!r}"
+                             + (f" for pool {case.get('pool_id')}"
+                                if any(comp in r["components"]
+                                       for r in versions.load_repos(ws)) else ""))
         if repo["name"] in seen_repos:
             continue
         seen_repos.add(repo["name"])
@@ -1340,63 +1343,84 @@ def open_case(ws: Path, case_id: str, *, by: str, component: Optional[str] = Non
             evs += more
             waits.append(f"{repo['name']}: the commit is {got['how']}; asked in {path.name}")
             continue
-        # The commit is known: now the clone (made when repos.yaml gives a url).
-        have = versions.ensure_clone(ws, repo)
-        if have["clone"] is None:
-            if is_held(f"clone:{repo['name']}"):
+        # The commit is known: now a clone that holds it (a clone is made when
+        # repos.yaml gives a url). Each source in turn; the one that gave the
+        # commit first.
+        lead = repo
+        sources = versions.sources_from(ws, lead, case.get("pool_id"), comp)
+        for c in got.get("cloned") or []:
+            evs.append(_cloned_ev(case, c["repo"], c["have"], by=by))
+        hit = _commit_from_sources(ws, case, sources, got["commit"], by=by,
+                                   first=got.get("repo"))
+        evs += hit["events"]
+        some_clone = hit["clone"] or next((t["clone"] for t in hit["tried"] if t["clone"]),
+                                          None)
+        if some_clone is not None:
+            evs += _not_needed(ws, case, f"clone:{lead['name']}", by=by,
+                               result=f"there is a clone now: {some_clone}")
+        else:
+            if is_held(f"clone:{lead['name']}"):
                 continue
             path, more = ask_value(
-                ws, case, key=f"clone:{repo['name']}",
-                question=(f"Finding {case['case_id']} needs the code of {repo['name']}, and there "
-                          f"is no clone to read it from: {have['why']}. Ascender clones a repo "
+                ws, case, key=f"clone:{lead['name']}",
+                question=(f"Finding {case['case_id']} needs the code of {lead['name']}, and there "
+                          f"is no clone to read it from: {_tried_words(hit['tried'], 'why')}. "
+                          "Ascender clones a repo "
                           f"itself when {versions.REPOS_FILE} gives its `url:`. Please add the "
                           "url, or make a clone yourself and name it as `clone:` in "
                           f"{versions.REPOS_FILE}; then answer `choice: supply` with `value: "
                           "cloned`; or `unknown` if it can't be had."),
                 why="the checkout is made from a local clone", by=by, about_checkout=True,
-                evidence=versions.question_evidence(ws, case, f"clone:{repo['name']}"))
+                evidence=versions.question_evidence(ws, case, f"clone:{lead['name']}"))
             evs += more
-            waits.append(f"{repo['name']}: no clone ({have['why']}); asked in {path.name}")
+            waits.append(f"{lead['name']}: no clone ({_tried_words(hit['tried'], 'why')}); "
+                         f"asked in {path.name}")
             continue
-        repo = dict(repo, clone=have["clone"])
-        if have["made"] or got.get("clone_made"):
-            evs.append(_cloned_ev(case, repo, have, by=by))
-        evs += _not_needed(ws, case, f"clone:{repo['name']}", by=by,
-                           result=f"there is a clone now: {repo['clone']}")
-        _need_origin(repo["clone"])
-        full, fetched, more = _get_commit(case, repo["name"], repo["clone"], got["commit"],
-                                          by=by)
-        evs += more
-        if full is None:
-            fetch_key = f"fetch:{repo['name']}:{got['commit']}"
+        if hit["full"] is None:
+            fetch_key = f"fetch:{lead['name']}:{got['commit']}"
             if is_held(fetch_key):
                 continue
+            first = next(t for t in hit["tried"] if t["clone"])
+            nohost = all(t["why"] == "the code host has no such commit"
+                         for t in hit["tried"] if t["clone"])
             wrong = ("If the commit itself may be wrong, supply the right one instead: "
-                     f"`ascender case supply {case['case_id']} --key commit:{repo['name']} "
-                     "--value <commit> --who <your name>`."
-                     if fetched["why"] == "the code host has no such commit" else "")
+                     f"`ascender case supply {case['case_id']} --key commit:{lead['name']} "
+                     "--value <commit> --who <your name>`." if nohost else "")
+            if len(hit["tried"]) == 1:
+                said = (f"The local clone {first['clone']} does not hold commit "
+                        f"{got['commit']} of {lead['name']} ({got['how']}: {got['source']}). "
+                        "Ascender tried to fetch it from the clone's origin "
+                        f"({first['origin'] or 'none'}) and could not: {first['why']}.")
+            else:
+                said = (f"No source of {lead['name']} holds commit {got['commit']} "
+                        f"({got['how']}: {got['source']}). Ascender tried each in turn "
+                        f"({versions.sources_text(sources)}): "
+                        f"{_tried_words(hit['tried'], 'fetch')}.")
             path, more = ask_value(
                 ws, case, key=fetch_key,
-                question=(f"The local clone {repo['clone']} does not hold commit "
-                          f"{got['commit']} of {repo['name']} ({got['how']}: {got['source']}). "
-                          "Ascender tried to fetch it from the clone's origin "
-                          f"({fetched['origin'] or 'none'}) and could not: {fetched['why']}. "
-                          "Please fetch it yourself (for example "
-                          f"`git -C {repo['clone']} fetch origin {got['commit']}`), then "
+                question=(f"{said} Please fetch it yourself (for example "
+                          f"`git -C {first['clone']} fetch origin {got['commit']}`), then "
                           "answer `choice: supply` with `value: fetched`; or `unknown` if it "
                           f"can't be had. {wrong}").rstrip(),
                 why="the checkout must be at the commit the pool runs", by=by,
                 about_checkout=True,
                 evidence=versions.question_evidence(ws, case, fetch_key))
             evs += more
-            waits.append(f"{repo['name']}: commit {got['commit']} is not in the clone and the "
-                         f"fetch failed ({fetched['why']}); asked in {path.name}")
+            waits.append(f"{lead['name']}: commit {got['commit']} is not in "
+                         + ("the clone" if len(hit["tried"]) == 1 else "any source's clone")
+                         + f" and the fetch failed ({_tried_words(hit['tried'], 'why')}); "
+                         f"asked in {path.name}")
             continue
-        for key in _fetch_keys(case, repo["name"], full):
+        full = hit["full"]
+        for key in _fetch_keys(case, lead["name"], full):
             evs += _not_needed(ws, case, key, by=by,
-                               result=("Ascender fetched the commit itself" if fetched else
-                                       "the clone holds the commit now"))
-        plan.append((dict(repo, commit=full, how=got["how"], source=got["source"]), comp))
+                               result=("Ascender fetched the commit itself" if hit["fetched"]
+                                       else "the clone holds the commit now"))
+        repo = dict(hit["repo"], clone=hit["clone"])
+        source = got["source"]
+        if len(sources) > 1 and got.get("repo") != repo["name"]:
+            source += f"; checked out from {repo['name']}"
+        plan.append((dict(repo, commit=full, how=got["how"], source=source), comp))
     if waits:
         evs += _unpark(case, by=by, why="Open asks again: the evidence changed")
         case["waiting"] = "blind-spot"
@@ -1487,6 +1511,59 @@ def _get_commit(case: Mapping[str, Any], repo: str, clone: str, commit: str, *,
                                        "asked_for": commit, "origin": fetched["origin"]})]
 
 
+def _commit_from_sources(ws: Path, case: Mapping[str, Any], sources: list[dict[str, Any]],
+                         commit: str, *, by: str, first: Optional[str] = None
+                         ) -> dict[str, Any]:
+    """A clone that holds `commit`: each source in turn (the one named
+    `first`, if any, before the rest, as it gave the commit), its clone made
+    when repos.yaml gives a url, the commit fetched from its origin when its
+    clone lacks it. Stops at the first that has it; the sources after it are
+    not asked. {full, repo, clone, fetched, tried: [{repo, clone, origin,
+    why}], events}: `full` is None when none had it, and `tried` says what
+    each source said."""
+    order = sorted(sources, key=lambda r: r["name"] != first) if first else list(sources)
+    out: dict[str, Any] = {"full": None, "repo": None, "clone": None, "fetched": False,
+                           "tried": [], "events": []}
+    for src in order:
+        have = versions.ensure_clone(ws, src)
+        if have["clone"] is None:
+            out["tried"].append({"repo": src["name"], "clone": None, "origin": None,
+                                 "why": have["why"]})
+            continue
+        if have["made"]:
+            out["events"].append(_cloned_ev(case, src, have, by=by))
+        clone = have["clone"]
+        if len(order) == 1:
+            _need_origin(clone)
+        elif _git("-C", clone, "remote", "get-url", "origin").returncode != 0:
+            out["tried"].append({"repo": src["name"], "clone": clone, "origin": None,
+                                 "why": f"the clone {clone} has no `origin` remote; the "
+                                        "study needs one (set-up rule)"})
+            continue
+        full, fetched, more = _get_commit(case, src["name"], clone, commit, by=by)
+        out["events"] += more
+        if full is not None:
+            return dict(out, full=full, repo=src, clone=clone, fetched=bool(fetched))
+        out["tried"].append({"repo": src["name"], "clone": clone,
+                             "origin": fetched.get("origin"), "why": fetched.get("why")})
+    return out
+
+
+def _tried_words(tried: list[Mapping[str, Any]], how: str) -> str:
+    """What each source said, in words; just the reason when there was one.
+    `how` "fetch" names each clone and its origin too."""
+    if len(tried) == 1:
+        return str(tried[0]["why"])
+    out = []
+    for t in tried:
+        if how == "fetch" and t["clone"]:
+            out.append(f"{t['repo']} (clone {t['clone']}, origin {t['origin'] or 'none'}): "
+                       f"{t['why']}")
+        else:
+            out.append(f"{t['repo']}: {t['why']}")
+    return "; ".join(out)
+
+
 def _add_worktree(clone: str, wt: Path, full: str) -> bool:
     """A detached worktree of the clone at `full`, at `wt`. True when made
     now; False when it is there already. Refused when `wt` is at another
@@ -1514,7 +1591,10 @@ def checkout_version(ws: Path, case_id: str, *, repo: str, commit: str, by: str,
     repos.yaml, its clone is made when repos.yaml gives a url, a commit the
     clone lacks is fetched by its sha from the clone's `origin` (objects
     only: no branch moves, no setting changes; ascender.checkouts), and the
-    checkout is a detached worktree in `worktrees/<finding>/`. Kept in
+    checkout is a detached worktree in `worktrees/<finding>/`. When
+    repos.yaml lists more sources after `repo` for the same component (and
+    the finding's pool), each is tried in turn, and the checkout is made
+    from the first that has the commit (its name in the row). Kept in
     `extra_checkouts` (the finding's own checkouts stay as Open made them),
     removed with them when the finding is done. May run unattended. Refused
     when the finding is done or paused, still at Open (Open makes its own
@@ -1538,24 +1618,30 @@ def checkout_version(ws: Path, case_id: str, *, repo: str, commit: str, by: str,
         raise StageError(str(exc)) from None
     if row is None:
         raise StageError(f"no repo {repo!r} in {versions.REPOS_FILE}")
-    have = versions.ensure_clone(ws, row)
-    if have["clone"] is None:
-        raise StageError(f"no clone of {repo} to read from: {have['why']}")
-    clone = have["clone"]
-    evs: list[dict] = [_cloned_ev(case, row, have, by=by)] if have["made"] else []
-    _need_origin(clone)
-    full, fetched, more = _get_commit(case, repo, clone, commit, by=by)
-    evs += more
+    sources = versions.sources_from(ws, row, case.get("pool_id"))
+    hit = _commit_from_sources(ws, case, sources, commit, by=by)
+    evs: list[dict] = list(hit["events"])
+    full = hit["full"]
     if full is None:
         q.add_events(case_id, evs)
-        raise StageError(f"commit {commit} of {repo} is not in the clone {clone}, and "
+        if len(sources) > 1:
+            raise StageError(f"commit {commit} of {repo} is in no source's clone, and Ascender "
+                             f"could not fetch it ({versions.sources_text(sources)}): "
+                             + _tried_words(hit["tried"], "fetch"))
+        (t,) = hit["tried"]
+        if t["clone"] is None:
+            raise StageError(f"no clone of {repo} to read from: {t['why']}")
+        raise StageError(f"commit {commit} of {repo} is not in the clone {t['clone']}, and "
                          f"Ascender could not fetch it from its origin "
-                         f"({fetched['origin'] or 'none'}): {fetched['why']}")
-    own = next((c for c in case.get("checkouts") or [] if c.get("repo") == repo
+                         f"({t['origin'] or 'none'}): {t['why']}")
+    clone = hit["clone"]
+    names = {repo, hit["repo"]["name"]}
+    own = next((c for c in case.get("checkouts") or [] if c.get("repo") in names
                 and c.get("commit") == full and not c.get("removed")), None)
     if own is not None:
         q.add_events(case_id, evs)
         return {"state": "same", "path": own["path"], "commit": full, "case": case}
+    repo = hit["repo"]["name"]
     wt = ws / WORKTREES / case_id / f"{repo}-at-{full[:12]}"
     rel = str(wt.relative_to(ws))
     state = "made" if _add_worktree(clone, wt, full) else "already"
