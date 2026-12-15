@@ -225,7 +225,12 @@ class GuideError(ValueError):
 #    "cost_history": "<cost_history_line>" | None   (launch and plan gos only),
 #    "recommendation": {"text": "<what Ascender recommends>" | None,
 #                       "why": "<why>" | None, "date": "<notes date>" | None,
-#                       "said": "<one plain line for the card>"}}
+#                       "said": "<one plain line for the card>"},
+#    "why_asks": <standing_rule Grant.explain()> | None,
+#    "why_lines": ["<line>", ...]}   the "Why this asks you" block (issue #36):
+#                              what the standing rule's check kept for this item
+#                              (case.json `why_asks`), or one line for a kind
+#                              it never covers (NEVER_KIND); [] for an older card
 #   The recommendation is Ascender's own: the line "Ascender recommends: ..."
 #   in its notes (cases/<id>/guide-notes.md), which the scheduled run writes.
 #   The map never makes one up: with no such line, "text" is None and "said"
@@ -1404,13 +1409,18 @@ def stale_recommendation(case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     rec = ((case.get("stale") or {}).get("recommendation")) or None
     if not isinstance(rec, Mapping) or rec.get("choice") not in STALE_WORDS:
         return None
+    from ascender import standing_rule
     text = STALE_WORDS[rec["choice"]]
     why = _short(rec.get("because"), 600) or None
     asks = rec.get("asks_you_because")
+    # The standing rule's whole answer (issue #36), when it was stored; an
+    # older recommendation has only its one line, shown as it is.
+    block = standing_rule.why_lines(rec.get("why_asks"), markdown=False)
     said = (f"Ascender recommends: {text}" + (f", because {why}" if why else "") + "."
             + (f" It asks you because {asks}." if asks else ""))
     return {"text": text, "why": why, "date": str(rec.get("at") or "")[:10] or None,
-            "said": said, "choice": rec["choice"], "item_id": rec.get("item_id")}
+            "said": said, "choice": rec["choice"], "item_id": rec.get("item_id"),
+            "why_asks": rec.get("why_asks") if block else None, "why_lines": block}
 
 
 def best_guess(notes: Optional[Mapping[str, Any]], item_id: str) -> dict[str, Any]:
@@ -1507,7 +1517,29 @@ def _go_card(f: Mapping[str, Any], case: Mapping[str, Any], ref: Mapping[str, An
             "cost": cost, "limit": limit if costed else None,
             "needs_you": NEEDS_YOU.get(kind, "It needs your go."),
             "cost_history": cost_history_line(cost_rows) if costed else None,
-            "recommendation": recommendation(f.get("notes"))}
+            "recommendation": recommendation(f.get("notes")),
+            **_why_asks(case, ref)}
+
+
+#: Go kinds the standing rule never covers (standing_rule.STILL_ASKS):
+#: their card says so in one line.
+NEVER_KIND = {"rung3-approval": "rung3", "issue-approval": "file"}
+
+
+def _why_asks(case: Mapping[str, Any], ref: Mapping[str, Any]) -> dict[str, Any]:
+    """The card's "Why this asks you" (issue #36): the standing rule's
+    answer the step kept for this very item (case.json `why_asks`), or, for
+    a kind the rule never covers, one line saying so. None kept (an older
+    card): nothing, and the card shows what it always did."""
+    from ascender import standing_rule
+    kind = ref.get("kind")
+    if kind in NEVER_KIND:
+        doc = standing_rule.never(NEVER_KIND[kind],
+                                  standing_rule.NEVER_WHAT[NEVER_KIND[kind]]).explain()
+    else:
+        doc = (case.get("why_asks") or {}).get(ref.get("item_id"))
+    lines = standing_rule.why_lines(doc, markdown=False)
+    return {"why_asks": doc if lines else None, "why_lines": lines}
 
 
 def _plan_changeable(case: Mapping[str, Any]) -> bool:
@@ -2016,6 +2048,7 @@ def card_lines(card: Mapping[str, Any]) -> list[str]:
     if card.get("cost_history"):
         out.append(f"Past runs: {card['cost_history']}")
     out.append(f"Why it needs you: {card.get('needs_you')}")
+    out += [f"  {x}" for x in card.get("why_lines") or []]
     rec = card.get("recommendation") or {}
     out.append(str(rec.get("said") or NO_RECOMMENDATION))
     return out
@@ -2069,6 +2102,7 @@ def _finding_lines(f: Mapping[str, Any], *, cards: bool = False) -> list[str]:
                 out += [f"        {line}".rstrip() for line in card_lines(w["card"])]
             if cards and w.get("best_guess"):
                 out.append(f"        {w['best_guess']['said']}")
+                out += [f"        {x}" for x in w["best_guess"].get("why_lines") or []]
     for w in f.get("answered") or []:
         out.append(f"  Item {w['item_id']} ({w['what']}): {ANSWERED_TEXT}.")
     if cards:

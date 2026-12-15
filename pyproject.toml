@@ -14,7 +14,8 @@ dependencies = ["requests>=2.31", "PyYAML>=6.0"]
 [project.optional-dependencies]
 # coverage 7.10+ for `patch = subprocess` (.coveragerc): it measures the
 # programs the tests start, too.
-test = ["pytest>=8.0", "coverage>=7.10"]
+# pytest-xdist runs the tests on every core (`-n auto`), as CI does.
+test = ["pytest>=8.0", "coverage>=7.10", "pytest-xdist>=3.6"]
 
 [project.scripts]
 ascender = "ascender.cli:main"

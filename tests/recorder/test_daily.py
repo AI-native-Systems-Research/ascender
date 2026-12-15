@@ -114,6 +114,8 @@ class _OkClient:
 
 
 def _fixed_today(monkeypatch):
+    """Pin today to 2026-11-20, so the due days stay 2026-11-17..19. Without
+    it, each day the calendar moves on adds one more due day to build (#58)."""
     real = daily.days_due
     monkeypatch.setattr(daily, "days_due", lambda w, today=None: real(w, today=date(2026, 11, 20)))
 
@@ -249,20 +251,26 @@ def test_the_daily_run_says_which_pool_was_left_out_and_notes_the_day_missed(ws,
 
 # --- which workspace, when --workspace is not given ---------------------------
 
+# With today pinned. The exact days also show the pin took hold: without it
+# the list would run up to the real today and the test would slow down again.
+FIXED_DUE = "Days due: 2026-11-17, 2026-11-18, 2026-11-19."
+
 def test_record_daily_finds_the_workspace_through_the_environment(ws, monkeypatch, capsys):
     from ascender.cli import main
+    _fixed_today(monkeypatch)
     monkeypatch.setenv("ASCENDER_WORKSPACE", str(ws))
     assert main(["record", "daily"]) == 2           # a preview: nothing is sent
-    assert "Days due:" in capsys.readouterr().out
+    assert FIXED_DUE in capsys.readouterr().out
 
 
 def test_record_daily_finds_the_one_workspace_under_home(ws, monkeypatch, capsys):
     from ascender.cli import main
     from detectors.core import facts
+    _fixed_today(monkeypatch)
     monkeypatch.delenv("ASCENDER_WORKSPACE", raising=False)
     monkeypatch.setattr(facts, "WORKSPACES_HOME", ws.parent)
     assert main(["record", "daily"]) == 2
-    assert "Days due:" in capsys.readouterr().out
+    assert FIXED_DUE in capsys.readouterr().out
 
 
 def test_record_daily_stops_when_it_cannot_tell_the_workspace(tmp_path, monkeypatch, capsys):
@@ -277,6 +285,7 @@ def test_record_daily_stops_when_it_cannot_tell_the_workspace(tmp_path, monkeypa
 
 def test_an_explicit_workspace_is_used_as_given(ws, monkeypatch, capsys):
     from ascender.cli import main
+    _fixed_today(monkeypatch)
     monkeypatch.setenv("ASCENDER_WORKSPACE", "/nonexistent/other")
     assert main(["record", "daily", "--workspace", str(ws)]) == 2
-    assert "Days due:" in capsys.readouterr().out
+    assert FIXED_DUE in capsys.readouterr().out

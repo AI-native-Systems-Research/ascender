@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from ascender import inbox, ledger, unattended
-from ascender.cases import merge_offers, store
+from ascender.cases import ended_cards, merge_offers, store
 
 OWNER_CLOSE = ("nothing-to-do", "cant-tell")
 #: A launch in these states may still be running (stages.IN_FLIGHT; kept
@@ -91,12 +91,15 @@ def merge(workspace: Path, keep_id: str, other_id: str, *, who: str, source: str
     q.save(other)
     ending = merge_offers.end_settled(workspace, by=f"ascender case merge ({source})",
                                       answering=answering, at=at)
+    # The merged finding's own cards that can never work now (issue #37).
+    dead = ended_cards.end(workspace, other, by=f"ascender case merge ({source})", at=at)
     q.add_events(keep_id, [_ev(kind, keep, who, source, at,
                                {"from": other_id, "reason": reason,
                                 "fingerprints": sorted(store.fingerprints(other)),
                                 "ended_items": ending})])
-    q.add_events(other_id, [_ev(kind, other, who, source, at, {"into": keep_id,
-                                                                 "reason": reason})])
+    q.add_events(other_id, [_ev(kind, other, who, source, at,
+                                {"into": keep_id, "reason": reason,
+                                 **({"ended_items": dead} if dead else {})})])
     return keep
 
 
@@ -161,7 +164,10 @@ def close(workspace: Path, case_id: str, *, as_: str, reason: str, who: str, sou
     Else a dead go would still count as waiting on you on the map. An
     item already answered is left as it is: its answer is the owner's.
     The closed event lists the items ended. False (the default) leaves
-    the case's items as they are.
+    the case's other items as they are: either way, each card that can
+    never work on a done finding (a go, a question about its steps) is
+    marked handled, with words that say how it ended (issue #37,
+    ended_cards.end), and listed in `ended_items` too.
 
     Either way, each open merge card about this finding is marked handled,
     "not needed" (it asks nothing once one of its findings is done); the
@@ -198,9 +204,10 @@ def close(workspace: Path, case_id: str, *, as_: str, reason: str, who: str, sou
         inbox.mark_handled(workspace, iid, by=f"ascender case close ({source})",
                            result=f"not needed: {who} ended the finding as "
                                   f"{CLOSE_WORDS[as_]}", answer_digest=None, at=at)
+    ending += ended_cards.end(workspace, case, by=f"ascender case close ({source})", at=at)
     offers = merge_offers.end_settled(workspace, by=f"ascender case close ({source})", at=at)
     detail: dict[str, Any] = {"as": as_, "reason": reason}
-    if end_items:
+    if end_items or ending:
         detail["ended_items"] = ending
     if offers:
         detail["ended_merge_cards"] = offers

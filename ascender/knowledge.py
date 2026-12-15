@@ -524,16 +524,17 @@ def _drafted(ws: Path, path: Path, *, by: str, cid: str, pool_id: str,
 
 def _ask(ws: Path, path: Path, data: bytes, digest: str, meta: Mapping[str, Any], *,
          by: str, cid: str, pool_id: str, case_id: Optional[str],
-         day: Optional[str]) -> dict[str, Any]:
+         day: Optional[str], why: Sequence[str] = ()) -> dict[str, Any]:
     """The owner's fact-approval item for this draft (the same item when it
-    was asked on an earlier day)."""
+    was asked on an earlier day). `why`: the "Why this asks you" block
+    (standing_rule.why_lines), when the standing rule is the reason."""
     rel = _rel(ws, path)
     body = "\n".join([
         f"An agent drafted the {meta.get('type')} fact `{rel}`. A draft reaches no "
         "agent. Approved, it is given to agents whose finding it matches (its cluster, its "
         "components, its conditions).", "",
         f"Draft sha256: `{digest}`", "", "The fact, as drafted:", "", "````markdown",
-        data.decode("utf-8").rstrip(), "````", "",
+        data.decode("utf-8").rstrip(), "````", ""] + ((list(why) + [""]) if why else []) + [
         "In chat instead: `ascender knowledge approve "
         f"{rel} --digest {digest[:12]} --who <you>` (or `reject`). If the draft changes, "
         "this item no longer approves it; the new draft gets its own item."])
@@ -637,9 +638,12 @@ def draft_decision(ws: Path, case: Mapping[str, Any], verdict: Mapping[str, Any]
         # acted on: their say comes first, so the rule does not approve it.
         grant = None
     if grant is None or not grant.ok:
+        # The standing rule's whole answer, when it is why this asks (issue
+        # #36); not when the owner's own answer comes first (grant None).
+        why = grant.explain() if grant is not None else None
         return dict(_ask(ws, path, data, digest, meta, by=by, cid=fcid, pool_id=pool_id,
-                         case_id=case_id, day=None),
-                    path=rel, written=written)
+                         case_id=case_id, day=None, why=standing_rule.why_lines(why)),
+                    path=rel, written=written, why_asks=why)
     rec = grant.record()
     facts = rec["facts"]
     ev = _write_choice(

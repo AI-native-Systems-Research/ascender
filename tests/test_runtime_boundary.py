@@ -17,11 +17,17 @@ The checks walk the import graph from the source (every import statement,
 also inside functions), as tests/test_phase3_tick_safety.py does for the
 tick. They are proved to catch a violation on a copy of the code with one
 planted (never in the repo itself).
+
+Each file is parsed once per run: what the checks need from it is kept by
+its text (facts()), so a copy re-reads only the file a case planted into
+(issue #57). Cases that edit a real file (the door, approval.py) prove an
+edited file is read again.
 """
 from __future__ import annotations
 
 import ast
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -75,29 +81,107 @@ def _is_pkg(path: Path) -> bool:
     return path.name == "__init__.py"
 
 
-def imports(name: str, path: Path, mods: dict[str, Path]) -> set[str]:
-    """The repo modules `name` imports (any import statement, anywhere in it)."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+@dataclass(frozen=True)
+class Facts:
+    """What the checks need from one file, read in one parse and one walk.
+
+    None of it depends on which other modules exist, so it is kept by the
+    file's text (see facts()); the checks match it against the module list
+    every time."""
+    #: Every name an import statement names, made absolute (`from a import
+    #: b` gives `a` and `a.b`), before matching against the module list.
+    imports: tuple[str, ...]
+    #: Each imported name -> the dotted name it stands for.
+    alias: dict[str, str]
+    #: (line, called name, a string argument names investigation code, some
+    #: argument is not a string constant, the first argument's name or None),
+    #: for the calls the checks look at only.
+    calls: tuple[tuple[int, str, bool, bool, str | None], ...]
+    #: (line, name, attributes) for each `name.a.b` whose name is imported.
+    chains: tuple[tuple[int, str, tuple[str, ...]], ...]
+    #: (name, line) for each name in NEVER_IN_DOOR (checked on the door only).
+    door_names: tuple[tuple[str, int | str], ...]
+
+
+#: (module name, is a package, file text) -> its Facts. Parsing is most of
+#: the cost (issue #57): each planted case checks a full copy of the code
+#: twice, and only the planted file differs from the repo's.
+_FACTS: dict[tuple[str, bool, str], Facts] = {}
+_LOOKED_AT = DYNAMIC_IMPORTS | RAW_RUNTIME | {"getattr"}
+
+
+def facts(name: str, path: Path) -> Facts:
+    text = path.read_text(encoding="utf-8")
+    key = (name, _is_pkg(path), text)
+    if key not in _FACTS:
+        _FACTS[key] = _read(name, path, text)
+    return _FACTS[key]
+
+
+def _absolute(node: ast.ImportFrom, pkg: str) -> str:
+    base = node.module or ""
+    if node.level:
+        up = pkg.split(".")
+        up = up[: len(up) - node.level + 1]
+        base = ".".join(up + ([base] if base else []))
+    return base
+
+
+def _read(name: str, path: Path, text: str) -> Facts:
+    tree = ast.parse(text, filename=str(path))
     pkg = name if _is_pkg(path) else name.rpartition(".")[0]
-    found: set[str] = set()
+    names: list[str] = []
+    alias: dict[str, str] = {}
+    calls: list[tuple[int, str, bool, bool, str | None]] = []
+    chains: list[tuple[int, str, tuple[str, ...]]] = []
+    door: list[tuple[str, int | str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            cands = [a.name for a in node.names]
+            for a in node.names:
+                names.append(a.name)
+                alias[a.asname or a.name.split(".")[0]] = a.name if a.asname else \
+                    a.name.split(".")[0]
         elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                up = pkg.split(".")
-                up = up[: len(up) - node.level + 1]
-                base = ".".join(up + ([base] if base else []))
-            cands = [base] + [f"{base}.{a.name}" for a in node.names]
-        else:
-            continue
-        for c in cands:
-            # a module, or the nearest package that holds it
-            while c and c not in mods:
-                c = c.rpartition(".")[0]
-            if c:
-                found.add(c)
+            base = _absolute(node, pkg)
+            names += [base] + [f"{base}.{a.name}" for a in node.names]
+            for a in node.names:
+                alias[a.asname or a.name] = f"{base}.{a.name}"
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+            if called in _LOOKED_AT:
+                consts = [a for a in node.args if isinstance(a, ast.Constant)
+                          and isinstance(a.value, str)]
+                first = node.args[0].id if node.args and isinstance(node.args[0], ast.Name) \
+                    else None
+                calls.append((node.lineno, called,
+                              any("investigation" in a.value for a in consts),
+                              len(consts) < len(node.args), first))
+        elif isinstance(node, ast.Attribute):
+            got = _chain(node)
+            if got is not None:
+                chains.append((node.lineno, got[0], tuple(got[1])))
+        ident = (node.attr if isinstance(node, ast.Attribute) else
+                 node.id if isinstance(node, ast.Name) else
+                 node.name if isinstance(node, (ast.FunctionDef, ast.alias)) else None)
+        if ident in NEVER_IN_DOOR:
+            door.append((ident, getattr(node, "lineno", "?")))
+    # A chain counts only if its name is imported somewhere in the file, and
+    # that is known only once the whole walk is done.
+    return Facts(tuple(names), alias, tuple(calls),
+                 tuple(c for c in chains if c[1] in alias), tuple(door))
+
+
+def _resolve(name: str, mods: dict[str, Path]) -> str:
+    """A module, or the nearest package that holds it ("" if none)."""
+    while name and name not in mods:
+        name = name.rpartition(".")[0]
+    return name
+
+
+def imports(name: str, path: Path, mods: dict[str, Path]) -> set[str]:
+    """The repo modules `name` imports (any import statement, anywhere in it)."""
+    found = {m for m in (_resolve(c, mods) for c in facts(name, path).imports) if m}
     found.discard(name)
     return found
 
@@ -154,15 +238,10 @@ def violations(root: Path) -> list[str]:
     for name, f in sorted(mods.items()):
         if not _inside(name):
             out += _past_the_door(name, f, mods)
-    door = modules(root).get(DOOR)
+    door = mods.get(DOOR)
     if door is not None:
-        tree = ast.parse(door.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            ident = (node.attr if isinstance(node, ast.Attribute) else
-                     node.id if isinstance(node, ast.Name) else
-                     node.name if isinstance(node, (ast.FunctionDef, ast.alias)) else None)
-            if ident in NEVER_IN_DOOR:
-                out.append(f"{DOOR} names {ident!r} (line {getattr(node, 'lineno', '?')})")
+        for ident, line in facts(DOOR, door).door_names:
+            out.append(f"{DOOR} names {ident!r} (line {line})")
     return out
 
 
@@ -186,54 +265,27 @@ def _past_the_door(name: str, path: Path, mods: dict[str, Path]) -> list[str]:
     """Outside code uses a runtime module's own names only: `calls.go_card`,
     never `calls.A.approve` (a module the runtime module imported), and it
     imports nothing of the investigation code by a name given at run time."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    alias: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                alias[a.asname or a.name.split(".")[0]] = a.name if a.asname else \
-                    a.name.split(".")[0]
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                pkg = name if path.name == "__init__.py" else name.rpartition(".")[0]
-                up = pkg.split(".")
-                up = up[: len(up) - node.level + 1]
-                base = ".".join(up + ([base] if base else []))
-            for a in node.names:
-                alias[a.asname or a.name] = f"{base}.{a.name}"
+    got = facts(name, path)
+    alias = got.alias
     out = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            fn = node.func
-            called = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
-            consts = [a for a in node.args if isinstance(a, ast.Constant)
-                      and isinstance(a.value, str)]
-            if called in DYNAMIC_IMPORTS and (
-                    any("investigation" in a.value for a in consts)
-                    or (len(consts) < len(node.args) and name not in DYNAMIC_OK)):
-                out.append(f"{name}:{node.lineno} imports investigation code by name "
-                           f"({called})")
-            if called == "getattr" and node.args and isinstance(node.args[0], ast.Name) \
-                    and _runtime_alias(alias.get(node.args[0].id), mods):
-                out.append(f"{name}:{node.lineno} reaches past a runtime module with "
-                           f"getattr ({node.args[0].id})")
-            if called in RAW_RUNTIME:
-                out.append(f"{name}:{node.lineno} calls the runtime's raw {called}")
-        if not isinstance(node, ast.Attribute):
-            continue
-        got = _chain(node)
-        if got is None or got[0] not in alias:
-            continue
-        parts = alias[got[0]].split(".") + got[1]
+    for line, called, names_investigation, built_name, first in got.calls:
+        if called in DYNAMIC_IMPORTS and (
+                names_investigation or (built_name and name not in DYNAMIC_OK)):
+            out.append(f"{name}:{line} imports investigation code by name ({called})")
+        if called == "getattr" and first is not None \
+                and _runtime_alias(alias.get(first), mods):
+            out.append(f"{name}:{line} reaches past a runtime module with getattr ({first})")
+        if called in RAW_RUNTIME:
+            out.append(f"{name}:{line} calls the runtime's raw {called}")
+    for line, base, attrs in got.chains:
+        parts = alias[base].split(".") + list(attrs)
         cut = max((i for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in mods),
                   default=0)
         if not cut:
             continue
         mod, rest = ".".join(parts[:cut]), parts[cut:]
         if _inside(mod) and len(rest) >= 2:
-            out.append(f"{name}:{node.lineno} reaches past {mod} "
-                       f"({'.'.join([mod, *rest])})")
+            out.append(f"{name}:{line} reaches past {mod} ({'.'.join([mod, *rest])})")
     return sorted(set(out))
 
 

@@ -201,7 +201,12 @@ def test_rule_off_the_decision_fact_asks_as_before(ws, was_on):
         _on(ws)
         SR.turn_off(ws, who="Pat Owner", environ={})
     res = _decision(ws)
-    assert set(res) == {"path", "item", "sha256", "written"}
+    assert set(res) == {"path", "item", "sha256", "written", "why_asks"}
+    # The rule off is kept as its own short reason (issue #36), and the item
+    # shows nothing new: it is as it was before the rule.
+    assert res["why_asks"]["gate"] == SR.OFF_GATE and res["why_asks"]["checks"] == []
+    assert "Why this asks you" not in Path(inbox.find_item(ws, res["item"])["path"]) \
+        .read_text()
     assert res["written"] is True and isinstance(res["item"], str)
     assert _state(ws, res["path"]) == "draft"
     it = inbox.find_item(ws, res["item"])
