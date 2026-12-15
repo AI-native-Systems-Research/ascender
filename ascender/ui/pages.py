@@ -776,14 +776,20 @@ SAME_FROM_A_TERMINAL = ("The same thing from a terminal (the record then says "
                         "<code>source: chat</code> instead of <code>source: ui</code>):")
 
 
+def _details(lines: Optional[Sequence[str]]) -> str:
+    return f'<pre class="text details">{e(chr(10).join(lines))}</pre>' if lines else ""
+
+
 def confirm_page(ctx: Ctx, *, title: str, summary: str, argv: Sequence[str],
                  action: str, fields: Mapping[str, Any], back: str,
                  card: Optional[Mapping[str, Any]] = None,
-                 argv_words: Optional[str] = None) -> str:
+                 argv_words: Optional[str] = None,
+                 details: Optional[Sequence[str]] = None) -> str:
     """The check before an action runs: what it does, the CLI command that
     does the same (or, with `argv_words`, what the command does instead),
     and a Confirm button that sends the same fields again. A go shows its
-    card (ascender.guide GoCard) above Confirm."""
+    card (ascender.guide GoCard) above Confirm. `details`: lines shown
+    under the summary as they are (what a draft would say)."""
     hidden = [f'<input type="hidden" name="token" value="{e(ctx.token)}">',
               '<input type="hidden" name="step" value="do">']
     for k, v in fields.items():
@@ -793,7 +799,7 @@ def confirm_page(ctx: Ctx, *, title: str, summary: str, argv: Sequence[str],
     cmd = " ".join(shlex.quote(str(a)) for a in argv)
     body = f"""<div class="card confirm">
 <h2>{e(title)}</h2>{go_card(card) if card else ""}
-<p class="summary">{e(summary)}</p>
+<p class="summary">{e(summary)}</p>{_details(details)}
 <p class="small">{SAME_FROM_A_TERMINAL if argv_words is None else e(argv_words)}</p>
 <div class="copy-wrap"><pre class="text">{e(cmd)}</pre><button type="button" class="copy">Copy</button></div>
 <form method="post" action="{e(action)}">{"".join(hidden)}
@@ -2598,14 +2604,152 @@ def _changed_by(cmd: str) -> str:
     return f'<p class="muted small">Changed by <code>{e(cmd)}</code>.</p>'
 
 
-def config_page(ctx: Ctx, v: Mapping[str, Any]) -> str:
-    """The Config tab, read only: cluster.yaml, each pool's rules, the
-    cluster rules, the baselines and the environment, each with the command
-    that changes it."""
+def _text_field(name: str, label: str, *, hint: str = "", wide: bool = False) -> str:
+    cls = ' class="wide"' if wide else ""
+    return (f'<label{cls}>{e(label)} <input name="{e(name)}" autocomplete="off" '
+            f'placeholder="{e(hint)}"></label>')
+
+
+def _choice(name: str, label: str, options: Sequence[tuple[str, str]], *,
+            required: bool = False) -> str:
+    opts = "".join(f'<option value="{e(v)}">{e(w)}</option>' for v, w in options)
+    return (f'<label>{e(label)} <select name="{e(name)}"{" required" if required else ""}>'
+            f'{opts}</select></label>')
+
+
+def _why_field(*, required: bool = False) -> str:
+    return ('<label class="wide">Why <input name="why" autocomplete="off" '
+            + ('required placeholder="it goes in the file and the history"' if required
+               else 'placeholder="optional"') + '></label>')
+
+
+def _cluster_form(ctx: Ctx, v: Mapping[str, Any], summary: str, words: str, body: str) -> str:
+    """One Config tab form that drafts a cluster.yaml change (POST
+    /config/cluster). Each form sends only its own boxes."""
+    return (f'<details class="action"><summary>{e(summary)}</summary>'
+            '<form method="post" action="/config/cluster">'
+            + _hidden(ctx.token, step="preview", base=v["cluster_sha"])
+            + f'<p class="small">{e(words)} This drafts a change to cluster.yaml. Nothing '
+              'changes until you give your go on its card in the inbox. Leave a box empty to '
+              'keep what is there.</p>'
+            + body + _why_field() + _who_field()
+            + '<button type="submit">Next: check it</button></form></details>')
+
+
+def _cluster_forms(ctx: Ctx, v: Mapping[str, Any]) -> str:
+    c = v["cluster"]
+    if c is None or not v.get("cluster_sha"):
+        return ""
+    pools = [(p["id"], p["id"]) for p in c["pools"]]
+    modes = [("", "keep as it is")] + [(m, m) for m in v.get("epp_modes") or []]
+    out = [
+        _cluster_form(ctx, v, "Change a pool", "Set a pool's server label, router mode or "
+                      "InferencePools, or retire it (its lines are kept as comments).",
+                      _choice("pool", "Pool", pools, required=True)
+                      + _text_field("server_label", "Server label", hint="NAME=VALUE")
+                      + _choice("epp_mode", "Router mode (epp_mode)", modes)
+                      + _text_field("inference_pools", "InferencePools", hint="IP[,IP...]")
+                      + '<label><input type="checkbox" name="retire" value="1"> retire this '
+                        'pool and its EPPs</label>'),
+        _cluster_form(ctx, v, "Add a pool", "Declare a new pool. A new namespace widens what "
+                      "Ascender reads every day; the card says so.",
+                      _text_field("new_pool_id", "ID")
+                      + _text_field("new_pool_namespace", "Namespace")
+                      + _text_field("new_pool_ip", "InferencePool", hint="optional")),
+        _cluster_form(ctx, v, "Add or change an EPP", "An EPP (router) of a declared pool: "
+                      "its pool, its role, and the day it took that role.",
+                      _text_field("epp_name", "Name")
+                      + _choice("epp_pool", "Pool", pools)
+                      + _text_field("epp_role", "Role", hint="active")
+                      + _text_field("epp_since", "Since", hint="YYYY-MM-DD, optional")),
+        _cluster_form(ctx, v, "Change where Ascender reads from", "Another Prometheus or "
+                      "Kubernetes server widens what Ascender reads; the card says so. The "
+                      "kubernetes block needs both its context and its server.",
+                      _text_field("prometheus_url", "Prometheus URL",
+                                  hint=c.get("prometheus_url") or "https://...", wide=True)
+                      + _text_field("ca_bundle", "Prometheus CA bundle",
+                                    hint=c.get("ca_bundle") or "path to a PEM file", wide=True)
+                      + _text_field("kube_context", "Kubernetes context",
+                                    hint=c.get("kube_context") or "not set")
+                      + _text_field("kube_server", "Kubernetes server",
+                                    hint=c.get("kube_server") or "https://...")),
+        _cluster_form(ctx, v, "Change the notify command", "The program Ascender runs on "
+                      "this machine once per decision that waits on you. It always needs your "
+                      "go on its card, never a plain save. No shell: one part per line.",
+                      '<label class="wide">Command <textarea name="notify_command" rows="3" '
+                      'placeholder="notify-send&#10;Ascender"></textarea></label>'
+                      '<label><input type="checkbox" name="clear_notify" value="1"> take the '
+                      'notify command out (nothing is run)</label>'),
+    ]
+    return '<div class="actions">' + "".join(out) + "</div>"
+
+
+def _waiting(v: Mapping[str, Any], kind: str) -> str:
+    out = []
+    for d in v.get("drafts") or []:
+        if d["kind"] != kind:
+            continue
+        link = (f' <a href="{e(inbox_link(d["item"]))}">Open its card in the inbox</a>.'
+                if d.get("item") else "")
+        lines = "".join(f"<li>{e(x)}</li>" for x in d["lines"])
+        out.append(f'<div class="note"><p><b>Waits on your go:</b> <code>{e(d["name"])}</code> '
+                   f'(short code <code>{e(d["code"])}</code>).{link}</p><ul>{lines}</ul></div>')
+    return "".join(out)
+
+
+def _fit_forms(ctx: Ctx, v: Mapping[str, Any]) -> str:
+    if not v.get("fitted_sha"):
+        return ""
+    keys = ", ".join(v.get("level_keys") or [])
+    out = []
+    for pid, f in v["fitted"].items():
+        if f.get("problem") or not f.get("rules"):
+            continue
+        out.append(
+            f'<details class="action"><summary>Change a rule for pool {e(pid)}</summary>'
+            '<form method="post" action="/config/rule">'
+            + _hidden(ctx.token, step="preview", base=v["fitted_sha"], pool=pid)
+            + '<p class="small">This drafts the change and tries it on every stored day. '
+              'Nothing changes until you approve it on its card in the inbox, which shows '
+              'what it would have done on those days. The standing rule never approves a '
+              'rule change.</p>'
+            + _choice("rule", "Rule", [(r, r) for r in f["rules"]], required=True)
+            + _choice("how", "Change", [("off", "turn it off"), ("on", "turn it on"),
+                                        ("levels", "new alert levels")], required=True)
+            + _text_field("levels", "Levels", hint="warn_above=5, crit_above=10", wide=True)
+            + f'<p class="muted small">Alert levels: {e(keys)}. <code>none</code> takes a '
+              'level away. With "turn it on", levels are optional.</p>'
+            + _why_field(required=True) + _who_field()
+            + '<button type="submit">Next: check it</button></form></details>')
+    return '<div class="actions">' + "".join(out) + "</div>" if out else ""
+
+
+def _baselines_forms(ctx: Ctx, v: Mapping[str, Any]) -> str:
+    out = []
+    for pid, b in v["baselines"].items():
+        if b.get("problem") or not b.get("draft_waits"):
+            continue
+        out.append(
+            f'<details class="action"><summary>Put pool {e(pid)}\'s drafted baselines in use'
+            '</summary><form method="post" action="/config/baselines">'
+            + _hidden(ctx.token, step="preview", pool=pid)
+            + '<p class="small">The next page shows what would change and its short code. '
+              'Entries a person wrote are kept.</p>'
+            + _who_field() + '<button type="submit">Next: check it</button></form></details>')
+    return '<div class="actions">' + "".join(out) + "</div>" if out else ""
+
+
+def config_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> str:
+    """The Config tab: cluster.yaml, each pool's rules, the cluster rules,
+    the baselines and the environment, each with the command that changes
+    it, and a form for each change (issue #34). Each form calls that same
+    command; the page writes no config file itself."""
     parts = ['<h1>Config</h1>',
-             '<p class="muted">What Ascender reads, as it is now. This page only shows it; '
-             'each part says the command that changes it. Files that are only edited by hand '
-             'are not shown here.</p>', _problems(v["problems"])]
+             '<p class="muted">What Ascender reads, as it is now, and the command that changes '
+             'each part. The forms call the same commands: a change to cluster.yaml or to a '
+             'rule is drafted first, and your go on its card in the inbox puts it in. Files '
+             'that are only edited by hand are not shown here.</p>',
+             _done_msg(msg), _problems(v["problems"])]
 
     c = v["cluster"]
     parts.append("<h2>cluster.yaml</h2>")
@@ -2640,8 +2784,9 @@ def config_page(ctx: Ctx, v: Mapping[str, Any]) -> str:
                         f'<th>Since</th></tr></thead><tbody>{erows}</tbody></table>'
                         if erows else '<p class="muted">None declared.</p>'))
     parts.append(_changed_by("ascender cluster change draft ...")
-                 + '<p class="muted small">The cost and loop limits can also be changed on the '
-                   '<a href="/standing-rule">Standing rule</a> tab.</p>')
+                 + '<p class="muted small">The cost and loop limits are changed on the '
+                   '<a href="/standing-rule">Standing rule</a> tab.</p>'
+                 + _waiting(v, "cluster.yaml") + _cluster_forms(ctx, v))
 
     parts.append("<h2>Each pool's rules (rules/fitted.yaml)</h2>")
     frows = []
@@ -2659,7 +2804,8 @@ def config_page(ctx: Ctx, v: Mapping[str, Any]) -> str:
                  f'<th>Fitted by</th></tr></thead><tbody>{"".join(frows)}</tbody></table>'
                  '<p class="muted small">Every rule with its alert levels is on the '
                  '<a href="/rules">Goals and rules</a> tab.</p>'
-                 + _changed_by("ascender rules change ..."))
+                 + _changed_by("ascender rules change ...")
+                 + _waiting(v, "rules/fitted.yaml") + _fit_forms(ctx, v))
 
     parts.append("<h2>Cluster rules (rules/approved/)</h2>")
     if v["approved"]:
@@ -2697,7 +2843,8 @@ def config_page(ctx: Ctx, v: Mapping[str, Any]) -> str:
                  f'<tbody>{"".join(brows)}</tbody></table>'
                  '<p class="muted small">A baseline from under 7 days, or from part of a day, '
                  'is early: it is used at once and redrafted as days come in.</p>'
-                 + _changed_by("ascender rules baselines-adopt --pool P"))
+                 + _changed_by("ascender rules baselines-adopt --pool P")
+                 + _baselines_forms(ctx, v))
 
     erows = "".join(
         f'<tr><td><code>{e(x["name"])}</code></td><td>'

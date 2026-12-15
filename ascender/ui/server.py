@@ -20,8 +20,9 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     /rules                 each pool's goals and every rule, with the newest day's numbers (read only)
     /standing-rule         the standing rule: on or off, by whom, each step and whether it is
                            covered, what always asks, the cost and loop limits (issue #33)
-    /config                what Ascender reads, read only, with the command that changes
-                           each part: cluster.yaml, rules, baselines, the environment
+    /config                what Ascender reads, with the command that changes each part:
+                           cluster.yaml, rules, baselines, the environment (shown only),
+                           and a form for each change (issue #34)
     /inbox[?item=ID&show=open|answered|handled|all]
                            the inbox: a short list on the left, the picked
                            item and its answer form on the right
@@ -39,6 +40,14 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     POST /standing-rule/off    turn it off, the same way
     POST /standing-rule/limits draft new cost or loop limits: a cluster.yaml change whose
                                go is its `cluster-change` card in the inbox
+    POST /config/cluster       draft a change to cluster.yaml (a pool, a new pool, an EPP,
+                               the servers, the notify command): `ascender cluster change
+                               draft`, `source: ui`; the go is its `cluster-change` card
+    POST /config/rule          draft a change to one rule's fit for one pool: `ascender rules
+                               change draft`, tried on every stored day; the approve is its
+                               `rule-change` card
+    POST /config/baselines     put a pool's drafted baselines in use: `ascender rules
+                               baselines-adopt`, one click then Confirm, `source: ui`
 
 Safety:
 
@@ -97,6 +106,7 @@ _CASE_PATH = re.compile(r"^/case/([^/]+)(?:/(file|close|reopen|merge|split))?$")
 _ITEM_PATH = re.compile(r"^/inbox/([^/]+)/answer$")
 _FINDING_PATH = re.compile(r"^/finding/([^/]+)/([a-z-]+)$")
 _RULE_PATH = re.compile(r"^/standing-rule/(on|off|limits)$")
+_CONFIG_PATH = re.compile(r"^/config/(cluster|rule|baselines)$")
 
 
 class Refusal(Exception):
@@ -251,7 +261,8 @@ class Handler(BaseHTTPRequestHandler):
                                                      msg=actions.DONE.get(q.get("msg", ""))))
             return
         if path == "/config":
-            self._html(200, pages.config_page(ctx, data.config_view(ws, self.server.environ)))
+            self._html(200, pages.config_page(ctx, data.config_view(ws, self.server.environ),
+                                              msg=actions.DONE.get(q.get("msg", ""))))
             return
         m = _CASE_PATH.match(path)
         if m and m.group(2) in (None, "file"):
@@ -267,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
             return
         if m or path == "/ask" or _ITEM_PATH.match(path) or _FINDING_PATH.match(path) or \
-                _RULE_PATH.match(path):
+                _RULE_PATH.match(path) or _CONFIG_PATH.match(path):
             raise Refusal(HTTPStatus.METHOD_NOT_ALLOWED, "refused: an action must be a POST")
         raise Refusal(HTTPStatus.NOT_FOUND, "not found")
 
@@ -300,10 +311,13 @@ class Handler(BaseHTTPRequestHandler):
             im = _ITEM_PATH.match(path)
             fm = _FINDING_PATH.match(path)
             rm = _RULE_PATH.match(path)
+            cm = _CONFIG_PATH.match(path)
             if path == "/ask":
                 name, cid = "ask", None
             elif rm:
                 name, cid = "rule-" + rm.group(1), None
+            elif cm:
+                name, cid = "config-" + cm.group(1), None
             elif im:
                 name, cid = "answer", unquote(im.group(1))
             elif fm and fm.group(2) in actions.FINDING_ACTIONS:
@@ -326,7 +340,8 @@ class Handler(BaseHTTPRequestHandler):
             self._html(403, pages.message_page(ctx, "Refused", str(exc), back=back))
             return
         except actions.Stale as exc:
-            title = "This changed" if name in actions.RULE_ACTIONS else "This finding changed"
+            title = ("This changed" if name in actions.RULE_ACTIONS + actions.CONFIG_ACTIONS
+                     else "This finding changed")
             self._html(409, pages.message_page(ctx, title, str(exc), back=back, kind="warn"))
             return
         except data.NotFound as exc:
@@ -338,12 +353,14 @@ class Handler(BaseHTTPRequestHandler):
             self._html(400, pages.message_page(ctx, "Not done", str(exc), back=back))
             return
         if isinstance(res, actions.Done):
-            self._redirect(res.redirect + ("?" + urlencode({"msg": res.msg}) if res.msg else ""))
+            join = "&" if "?" in res.redirect else "?"
+            self._redirect(res.redirect + (join + urlencode({"msg": res.msg}) if res.msg
+                                           else ""))
             return
         self._html(200, pages.confirm_page(ctx, title=res.title, summary=res.summary,
                                            argv=res.argv, action=res.action,
                                            fields=res.fields, back=res.back, card=res.card,
-                                           argv_words=res.argv_words))
+                                           argv_words=res.argv_words, details=res.details))
 
 
 # --------------------------------------------------------------------------- #

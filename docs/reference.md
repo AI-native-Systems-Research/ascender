@@ -125,13 +125,30 @@ Ctrl-C to stop.
   your name, recorded with `source: ui`. You can also draft new limits:
   that is a `cluster.yaml` change, and your go on its card in the inbox
   puts it in.
-- **"Config"** (`/config`, read only): `cluster.yaml` (Prometheus,
-  Kubernetes, the pools, the EPPs, `guide:`), each pool's rules in
-  `rules/fitted.yaml` (counts, with a link to "Goals and rules"), the
-  cluster rules in `rules/approved/`, each pool's baselines (how many
-  Ascender learned, how old, how many early), and which environment
-  variables are set. The token file shows as its path only. Each part
-  names the command that changes it.
+- **"Config"** (`/config`): `cluster.yaml` (Prometheus, Kubernetes, the
+  pools, the EPPs, `guide:`), each pool's rules in `rules/fitted.yaml`
+  (counts, with a link to "Goals and rules"), the cluster rules in
+  `rules/approved/`, each pool's baselines (how many Ascender learned, how
+  old, how many early), and which environment variables are set. The
+  token file shows as its path only. Each part names the command that
+  changes it, and has a form that calls that same command (the page
+  writes no config file itself):
+  - `cluster.yaml`: change a pool (server label, router mode,
+    InferencePools, or retire it), add a pool, add or change an EPP,
+    change where Ascender reads from (the Prometheus URL and CA bundle,
+    the Kubernetes context and server), or change the notify command.
+    Each is an `ascender cluster change draft` with `source: ui`; nothing
+    changes until your go on its `cluster-change` card in the inbox, which
+    says what it widens.
+  - A rule's fit for one pool: off, on, or new alert levels. It is the
+    same draft as `ascender rules change draft --pool P --rule R --off
+    --why TEXT --by NAME`, with `source: ui`, tried on every stored day; its `rule-change` card shows what it would have done on them, and
+    your approve there puts it in.
+  - A pool's drafted baselines: `ascender rules baselines-adopt --pool P`.
+    The check step shows what would change and its short code; Confirm is
+    your yes (one click, no code to type), with `source: ui`.
+  - Each needs your name, and each is refused in an unattended session.
+  The cost and loop limits are changed on the "Standing rule" tab.
 - **A go is one click, then Confirm.** No code to type: only you can open
   the page (your machine, its secret link). The go is used once and
   recorded with `source: ui`. Before you confirm, the page shows the go's
@@ -224,6 +241,11 @@ titles only, never numbers from the cluster.
   never told twice, even when the command failed.
 - Nothing runs when `notify_command` is not set. Ascender ships none.
   Nothing leaves your machine unless your command sends it.
+- Set it by hand, or with your go on a draft: `ascender cluster change
+  draft --why TEXT --by NAME --set-notify-command '["notify-send",
+  "Ascender"]'` (or `--clear-notify-command`), or the "Config" tab's form.
+  A draft checks the command the same way, so it never writes one that is
+  then refused. The standing rule never puts a new command in.
 - `ascender move-on notify --dry-run` says what would run, and runs
   nothing.
 
@@ -413,7 +435,13 @@ Whatever the standing rule says, these still wait for you:
   any other change with `ascender cluster change draft`: a proposed file
   beside yours, a plain diff, what it widens (a new namespace means new
   daily reads, A6) and a go card with a short code; it changes only with
-  your go on that card. You may still edit the file by hand; the next run
+  your go on that card. Besides the pool and EPP edits, it takes
+  `--set-prometheus-url URL`, `--set-kube-context NAME` and
+  `--set-kube-server URL` (the `kubernetes:` block needs both), and
+  `--set-notify-command` / `--clear-notify-command`. These widen what
+  Ascender reads or runs, so only your go puts them in, never the standing
+  rule. With no `--name`, a second change of the same kind on the same day
+  gets the next free name (`<name>-2`). The "Config" tab drafts every one. You may still edit the file by hand; the next run
   reads it. A pool with several routers (prefill and decode, each with its
   own InferencePool) lists them all: `inference_pool: [a, b]`. A pool whose
   routers share one InferencePool's traffic on purpose says
