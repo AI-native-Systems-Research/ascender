@@ -288,7 +288,7 @@ def test_an_epp_whose_inference_pools_are_all_declared_asks(ws):
     _epps(ws, [{"namespace": "other-serving", "name": "other-epp",
                 "inference_pools": ["other-ip"]}])
     d = _decide(ws, _other())
-    assert d["do"] == cp.ASK
+    assert d == {"do": cp.ASK, "why": d["why"]} and "can't be read from" in d["why"]
 
 
 def test_an_epp_reporting_a_new_inference_pool_adds_it_to_its_own_pool(ws):
@@ -361,7 +361,7 @@ def test_a_split_with_no_epps_named_is_still_only_watched(ws):
 def test_routers_together_in_a_pool_no_longer_declared_change_nothing(ws):
     d = _decide(ws, {"kind": "epps-together", "key": ["gone", "a+b"], "pool_id": "gone",
                      "epps": ["a", "b"]})
-    assert d["do"] == cp.NONE
+    assert d["do"] == cp.NONE and "pool gone is not declared any more" in d["why"]
 
 
 def test_routers_together_already_active_active_change_nothing(ws):
@@ -383,7 +383,7 @@ def test_routers_together_naming_one_router_ask(ws):
 def test_a_router_joining_a_pool_no_longer_declared_changes_nothing(ws):
     d = _decide(ws, {"kind": "router-joined", "key": ["gone", "e"], "pool_id": "gone",
                      "epp": "e"})
-    assert d["do"] == cp.NONE
+    assert d["do"] == cp.NONE and "pool gone is not declared any more" in d["why"]
 
 
 def test_a_router_already_active_that_joins_changes_nothing(ws):
@@ -451,7 +451,7 @@ def test_an_edit_that_fails_leaves_the_item_open_for_the_owner(ws, monkeypatch):
                                                  "changed under us"}]
     assert not doc["done"] and (ws / "cluster.yaml").read_text() == CLUSTER
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
-    assert not [e for e in cp.picked_up(ws)]
+    assert cp.picked_up(ws) == []
 
 
 def test_an_edit_cluster_yaml_already_holds_is_handled_as_nothing_to_change(ws, monkeypatch):
@@ -477,7 +477,9 @@ def test_a_confirm_that_fails_leaves_the_item_open(ws, monkeypatch):
     doc = _pick(ws)
     assert [a["item"] for a in doc["asked"]] == [iid]
     assert "did not tell it apart" in doc["asked"][0]["why"]
-    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    assert not doc["done"] and (ws / "cluster.yaml").read_text() == CLUSTER
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
+    assert cp.picked_up(ws) == []
 
 
 def _quiet_days(ws):
@@ -501,7 +503,8 @@ def test_a_quiet_pool_that_cannot_be_retired_is_a_problem_not_a_crash(ws, monkey
     monkeypatch.setattr(cc, "draft", refuse)
     doc = _pick(ws)
     assert doc["problems"] == ["pool other: cluster.yaml is not readable"]
-    assert not doc["done"] and "other" in _cluster(ws).pool_ids()
+    assert not doc["done"] and (ws / "cluster.yaml").read_text() == CLUSTER
+    assert cp.picked_up(ws) == []
 
 
 def test_a_dry_run_names_the_quiet_pool_it_would_retire(ws):
@@ -535,7 +538,8 @@ def test_a_quiet_router_that_cannot_be_retired_is_a_problem_not_a_crash(ws, monk
     monkeypatch.setattr(cc, "draft", refuse)
     doc = _pick(ws)
     assert doc["problems"] == ["pool main router main-epp-v2: cluster.yaml is not readable"]
-    assert _cluster(ws).epp("main-epp-v2", "main-serving").role == "active"
+    assert not doc["done"] and (ws / "cluster.yaml").read_text() == AA_CLUSTER
+    assert cp.picked_up(ws) == []
 
 
 def test_a_dry_run_names_the_quiet_router_it_would_retire(ws):
@@ -561,19 +565,24 @@ def _cmd(ws, **kw):
 
 
 def test_the_command_counts_what_it_did_and_what_waits(ws):
-    _item(ws, _new_ns())
+    """Standing rule off: nothing is edited, the item waits on the owner."""
+    iid = _item(ws, _new_ns())
     code, lines = _cmd(ws, dry_run=False, json=False)
     assert code == 0
     assert lines[-1] == "cluster pick-up: 0 picked up, 1 wait on you"
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
 
 
 def test_the_command_says_a_dry_run_wrote_nothing(ws):
     _rule_on(ws)
-    _item(ws, _new_ns())
+    iid = _item(ws, _new_ns())
     code, lines = _cmd(ws, dry_run=True, json=False)
     assert code == 0
     assert lines[-1] == "cluster pick-up: 1 picked up, 0 wait on you (dry run: nothing written)"
     assert (ws / "cluster.yaml").read_text() == CLUSTER
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
+    assert cp.picked_up(ws) == [] and not (ws / "cluster-changes").exists()
 
 
 def test_the_command_prints_only_json_with_json(ws):
@@ -588,10 +597,12 @@ def test_the_command_prints_only_json_with_json(ws):
 
 def test_the_command_stops_on_a_broken_cluster_yaml(ws):
     _rule_on(ws)
-    _item(ws, _new_ns())
+    iid = _item(ws, _new_ns())
     (ws / "cluster.yaml").write_text("pools: [\n")
     code, lines = _cmd(ws, dry_run=False, json=False)
     assert code == 1 and lines[-1].startswith("STOPPED: ")
+    assert (ws / "cluster.yaml").read_text() == "pools: [\n"
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
 
 
 def test_the_command_with_no_workspace_it_can_find_exits_2(monkeypatch, capsys):
