@@ -103,6 +103,7 @@ import yaml
 
 from ascender import steps as st
 from ascender import windows as wr
+from ascender.goals import server_role
 from detectors.core import files, scope
 
 SCHEMA = "stalls/1"
@@ -283,15 +284,9 @@ class PoolDay:
     why: Optional[str] = None
 
 
-def _role_of(lab: Mapping[str, str], role_label: str) -> tuple[str, str]:
-    r = lab.get(role_label)
-    if r:
-        return str(r), "label"
-    pod = str(lab.get("pod") or "").lower()
-    for name in ("prefill", "decode"):
-        if name in pod:
-            return name, "pod name"
-    return "unknown", "not known"
+#: The role of a server series (ascender/goals.py server_role); the old name
+#: stays for ascender/survey.py.
+_role_of = server_role
 
 
 def _input(t: Any, metric: str) -> str:

@@ -224,6 +224,21 @@ class PoolView:
         return lab.get(EPP_LABEL) in (self.epps or [])
 
 
+def server_role(lab: Mapping[str, str], role_label: str) -> tuple[str, str]:
+    """A server series' role and how it was known: the role label's value
+    ("label"), else "prefill" or "decode" read from the pod name ("pod
+    name"), else ("unknown", "not known"). Some clusters' Prometheus does not
+    copy the pod's role label onto the series."""
+    r = lab.get(role_label)
+    if r:
+        return str(r), "label"
+    pod = str(lab.get("pod") or "").lower()
+    for name in ("prefill", "decode"):
+        if name in pod:
+            return name, "pod name"
+    return "unknown", "not known"
+
+
 def _in_pool(lab: Mapping[str, str], view: PoolView) -> bool:
     ns = lab.get("namespace")
     if ns is not None and ns != view.pool.namespace:
@@ -367,10 +382,15 @@ def _compute(m: Measure, view: PoolView, series: Series, day: str,
         # edges are not mixed (windows.add_buckets)
         per: dict[tuple, dict[float, float]] = defaultdict(lambda: defaultdict(float))
         n = 0
+        from_pod = False
         for lab, pts in rows:
-            if lab.get(role_label) != m.role or not _in_pool(lab, view) or "le" not in lab:
+            if not _in_pool(lab, view) or "le" not in lab:
+                continue
+            role, how = server_role(lab, role_label)
+            if role != m.role:
                 continue
             n += 1
+            from_pod = from_pod or how == "pod name"
             h = tuple(sorted((k, v) for k, v in lab.items() if k != "le"))
             per[h][float(lab["le"])] += increase(pts)
         if not n:
@@ -381,6 +401,7 @@ def _compute(m: Measure, view: PoolView, series: Series, day: str,
             return None, {"why": f"{name} for role {m.role} counted no requests that day"}
         return v, {"series": n, "observations": round(buckets.get(math.inf, 0.0)),
                    "quantile": m.quantile,
+                   **({"role_from": "pod name"} if from_pod else {}),
                    **({"edges_dropped": list(dropped)} if dropped else {})}
     if m.kind == "epp_histogram":
         if view.epps is None:
@@ -473,7 +494,8 @@ def server_keep(view: PoolView, role: Optional[str]):
     role_label = view.pool.role_label
 
     def keep(lab: Mapping[str, str]) -> bool:
-        return (role is None or lab.get(role_label) == role) and _in_pool(lab, view)
+        return ((role is None or server_role(lab, role_label)[0] == role)
+                and _in_pool(lab, view))
     return keep
 
 

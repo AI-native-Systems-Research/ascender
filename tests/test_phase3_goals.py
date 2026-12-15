@@ -82,6 +82,32 @@ def test_a_role_with_no_raw_data_is_not_known(ws):
     assert g["result"] == "not known" and "no raw data" in g["why"]
 
 
+_TPOT = {p: {0.02: 60.0, 0.04: 100.0, float("inf"): 100.0} for p in fk.POOLS}
+
+
+def test_with_no_role_label_the_role_is_read_from_the_pod_name(ws):
+    # This cluster's Prometheus does not copy the pod's role label; the pod is
+    # oak-decode-0.
+    fk.write_day(ws, "2026-11-14", tpot=_TPOT, role_label=False)
+    g = _goal(goals.check_day(ws, "2026-11-14"), "oak", "tpot-p50")
+    assert g["result"] == "met" and g["value"] == pytest.approx(1000 * 0.02 * 50 / 60)
+    assert g["facts"]["role_from"] == "pod name"
+
+
+def test_with_no_role_label_and_no_role_in_the_pod_name_it_stays_not_known(ws):
+    fk.write_day(ws, "2026-11-14", tpot=_TPOT, role_label=False, pod="{pool}-server-0")
+    g = _goal(goals.check_day(ws, "2026-11-14"), "oak", "tpot-p50")
+    assert g["result"] == "not known"
+    assert g["why"] == ("no vllm_request_time_per_output_token_seconds_bucket series for "
+                        "role decode on this pool's servers")
+
+
+def test_a_labelled_series_says_nothing_about_where_its_role_came_from(ws):
+    fk.write_day(ws, "2026-11-14", tpot=_TPOT)
+    g = _goal(goals.check_day(ws, "2026-11-14"), "oak", "tpot-p50")
+    assert g["result"] == "met" and "role_from" not in g["facts"]
+
+
 def test_headroom_figure_held_back_is_not_known_with_the_tool_reason(ws):
     fk.write_day(ws, "2026-11-14", headroom={"oak": fk.headroom_doc(hl002=5.75),
                                              "elm": fk.headroom_doc(suppressed="saturated")})
