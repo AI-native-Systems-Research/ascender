@@ -24,10 +24,10 @@ SERVER = "https://api.demo.example.test:6443"
 FAKE_TOKEN = "sha256~DiscoverTestTokenAbCdEfGhIjKlMnOp0123"
 
 
-def _kubeconfig(tmp_path: Path, current: str | None = CTX) -> dict[str, str]:
+def _kubeconfig(tmp_path: Path, current: str | None = CTX, name: str = CTX) -> dict[str, str]:
     p = tmp_path / "kubeconfig"
     doc: dict[str, Any] = {
-        "contexts": [{"name": CTX, "context": {"cluster": "c1", "user": "u1"}}],
+        "contexts": [{"name": name, "context": {"cluster": "c1", "user": "u1"}}],
         "clusters": [{"name": "c1", "cluster": {"server": SERVER}}],
         "users": [{"name": "u1", "user": {"token": FAKE_TOKEN}}]}
     if current:
@@ -290,6 +290,25 @@ def test_find_off_openshift_asks_for_the_url(ws, tmp_path):
 def test_find_with_no_context_stops(ws, tmp_path):
     with pytest.raises(cd.DiscoverError, match="current context"):
         cd.find(ws, runner=FakeKubectl({}), environ=_kubeconfig(tmp_path, current=None))
+
+
+#: The shape an IBM Cloud IAM `oc login` writes (issue #64): it holds '#'.
+IAM_CTX = "default/c100-e-region-containers-cloud-example-test:31234/IAM#avery@example.com"
+
+
+def test_an_iam_login_context_is_found_drafted_and_read_back(ws, tmp_path):
+    env = _kubeconfig(tmp_path, current=IAM_CTX, name=IAM_CTX)
+    found = FakeKubectl({}, routes=ROUTES)
+    out = cd.find(ws, runner=found, environ=env)
+    assert out["context"] == IAM_CTX
+    assert found.calls and all(c[1:3] == ["--context", IAM_CTX] for c in found.calls)
+    fake = FakeKubectl({"shared-serving": SHARED})
+    res = cd.draft(ws, picks=["2"], cluster_id="demo", token_file="~/.prom_token",
+                   by="agent", runner=fake, environ=env)
+    assert fake.calls and all(c[1:3] == ["--context", IAM_CTX] for c in fake.calls)
+    doc = yaml.safe_load(res["text"])
+    assert doc["kubernetes"] == {"context": IAM_CTX, "server": SERVER}
+    assert kube.settings_from(doc, ["shared-serving"]).context == IAM_CTX
 
 
 def test_find_with_no_inferencepool_type_says_so(ws, tmp_path):
