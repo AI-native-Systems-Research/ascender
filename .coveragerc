@@ -1,4 +1,4 @@
-; One coverage floor for all of Ascender: ascender/ (with the investigation
+; One total coverage floor for all of Ascender: ascender/ (with the investigation
 ; skill's scripts and runtime in ascender/investigation/), detectors/ and
 ; scripts/, measured the same way everywhere (merge design, decision 4).
 ; Run it with scripts/coverage.sh.
@@ -39,3 +39,11 @@ data_file = ${COVERAGE_DATA_DIR-.}/.coverage
 fail_under = 88
 exclude_also =
     if __name__ == .__main__.:
+
+[file_floor]
+; Each measured file on its own: the number `coverage report` prints for it
+; (statements + branches). The total above can pass while one file sits far
+; below it, so scripts/check_file_coverage.py checks every file after the
+; report (issue #65). Set on 2026-12-15 just under the lowest file (67%).
+; Raise it as the low files gain tests.
+fail_under = 65

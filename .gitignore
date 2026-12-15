@@ -12,4 +12,5 @@ detectors/*/state.db*
 # coverage data (.coveragerc is tracked)
 .coverage
 .coverage.*
+coverage.json
 htmlcov/
