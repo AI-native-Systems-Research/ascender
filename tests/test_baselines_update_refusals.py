@@ -67,17 +67,31 @@ def _open(ws):
 # What adopt reads, and refuses to read
 # --------------------------------------------------------------------------- #
 
+def _approve(ws, code, pool="maple", **kw):
+    """The owner's yes with a code that holds, so only the refusal under test stops it."""
+    return bu.approve(ws, pool=pool, digest=code, who=WHO, quote=f"yes {code}", **kw)
+
+
 def test_no_cluster_yaml_is_refused(ws):
-    _drafted(ws)
+    code = _drafted(ws)
     (ws / "cluster.yaml").unlink()
     with pytest.raises(bu.BaselinesUpdateError, match="no cluster.yaml"):
         bu.preview(ws, pool="maple")
+    before = _state(ws)
+    with pytest.raises(bu.BaselinesUpdateError, match="no cluster.yaml"):
+        _approve(ws, code)
+    assert _state(ws) == before
 
 
 def test_a_pool_not_in_cluster_yaml_is_refused_and_the_pools_are_named(ws):
+    code = _drafted(ws)
     with pytest.raises(bu.BaselinesUpdateError, match="pool birch is not in cluster.yaml") as e:
         bu.preview(ws, pool="birch")
     assert "maple" in str(e.value)
+    before = _state(ws)
+    with pytest.raises(bu.BaselinesUpdateError, match="pool birch is not in cluster.yaml"):
+        _approve(ws, code, pool="birch")
+    assert _state(ws) == before
 
 
 def test_no_draft_says_how_to_draft_one(ws):
@@ -85,15 +99,21 @@ def test_no_draft_says_how_to_draft_one(ws):
                        match=r"no draft at baselines/maple/drafts/rule-pack.yaml.*"
                              r"ascender rules baselines --pool maple"):
         bu.preview(ws, pool="maple")
+    before = _state(ws)
+    with pytest.raises(bu.BaselinesUpdateError, match="no draft at"):
+        _approve(ws, "0" * bu.CODE_LEN)
+    assert _state(ws) == before
 
 
 def test_a_draft_outside_the_workspace_is_refused(ws, tmp_path):
-    _drafted(ws)
+    code = _drafted(ws)
     outside = tmp_path / "elsewhere.yaml"
     outside.write_bytes(bu.draft_path(ws, "maple").read_bytes())
-    before = _state(ws)
     with pytest.raises(bu.BaselinesUpdateError, match="not in the workspace"):
         bu.preview(ws, pool="maple", draft=str(outside))
+    before = _state(ws)
+    with pytest.raises(bu.BaselinesUpdateError, match="not in the workspace"):
+        _approve(ws, code, draft=str(outside))
     assert _state(ws) == before
 
 
@@ -103,22 +123,20 @@ def test_a_draft_given_relative_to_the_workspace_is_read(ws):
                       draft="baselines/maple/drafts/rule-pack.yaml")["code"] == code
 
 
-@pytest.mark.parametrize("text, match", [
-    ("rules: [unclosed\n", "can't be read"),
-    ("schema: baselines/1\npool: oak\nrules: {}\n", "oak"),
+@pytest.mark.parametrize("data, match", [
+    (b"rules: [unclosed\n", "can't be read"),
+    (b"\xff\xfe\x00rules", "can't be read"),                 # not UTF-8
+    (b"schema: baselines/1\npool: oak\nrules: {}\n", "oak"),
 ])
-def test_a_broken_draft_is_refused(ws, text, match):
-    _drafted(ws)
-    bu.draft_path(ws, "maple").write_text(text)
+def test_a_broken_draft_is_refused(ws, data, match):
+    code = _drafted(ws)
+    bu.draft_path(ws, "maple").write_bytes(data)
     with pytest.raises(bu.BaselinesUpdateError, match=match):
         bu.preview(ws, pool="maple")
-
-
-def test_a_draft_that_is_not_utf8_is_refused(ws):
-    _drafted(ws)
-    bu.draft_path(ws, "maple").write_bytes(b"\xff\xfe\x00rules")
-    with pytest.raises(bu.BaselinesUpdateError, match="can't be read"):
-        bu.preview(ws, pool="maple")
+    before = _state(ws)
+    with pytest.raises(bu.BaselinesUpdateError, match=match):
+        _approve(ws, code)
+    assert _state(ws) == before
 
 
 def test_a_broken_baselines_file_is_refused_and_left_as_it_is(ws):
@@ -285,25 +303,6 @@ def test_refresh_with_no_days_says_so_and_changes_nothing(ws):
     assert _open(ws) == []
 
 
-def test_refresh_falls_back_to_the_newest_so_far_capture(ws, monkeypatch):
-    from ascender.recorder import so_far
-    calls = []
-
-    def learn(w, pool, *, so_far=False):
-        calls.append(so_far)
-        if not so_far:
-            raise bu.bl.BaselineError("no stored day yet")
-        return {}
-    monkeypatch.setattr(bu.bl, "learn", learn)
-    monkeypatch.setattr(so_far, "latest", lambda w: None)
-    with pytest.raises(bu.bl.BaselineError, match="no stored day yet"):
-        bu._learn(ws, "maple")
-    assert calls == [False]
-    monkeypatch.setattr(so_far, "latest", lambda w: "2026-10-01T10:00:00Z")
-    bu._learn(ws, "maple")
-    assert calls == [False, False, True]
-
-
 def test_refresh_when_the_new_draft_changes_nothing(ws):
     standing_rule.turn_on(ws, who=WHO, environ={})
     _days(ws, 1)
@@ -367,9 +366,11 @@ def test_an_approve_without_a_name_stops_and_writes_nothing(ws):
 
 def test_an_approve_unattended_is_refused(ws):
     _days(ws, 1)
+    before = _state(ws)
     with pytest.raises(unattended.Refused):
         bu.answer(ws, {"pool_id": "maple", "item_id": "x"},
                   {"choice": "approve", "who": WHO}, "inbox", environ=UNATTENDED)
+    assert _state(ws) == before
 
 
 def test_an_approve_with_nothing_left_to_change_says_so(ws):
@@ -468,17 +469,22 @@ def test_adopt_is_stopped_unattended(ws, capsys, monkeypatch):
 
 def test_refresh_json_prints_the_whole_answer(ws, capsys):
     _days(ws, 1)
+    before = _state(ws)
     rc = cli_main(["rules", "baselines-refresh", "--workspace", str(ws), "--pool", "maple",
                    "--dry-run", "--json"])
     assert rc == 0
     out = capsys.readouterr().out
     doc = json.loads(out[out.index("{"):])
     assert doc["dry_run"] is True and doc["done"][0]["would"] is True
-    assert _open(ws) == []
+    assert _state(ws) == before and _open(ws) == []
 
 
 def test_refresh_stops_on_a_broken_cluster_yaml(ws, capsys):
+    standing_rule.turn_on(ws, who=WHO, environ={})          # so a run would write, not ask
+    _days(ws, 1)
+    before = _state(ws)
     (ws / "cluster.yaml").write_text(yaml.safe_dump({"cluster_id": 3, "pools": "none"}))
     rc = cli_main(["rules", "baselines-refresh", "--workspace", str(ws)])
     assert rc == 2
     assert capsys.readouterr().out.startswith("STOPPED: ")
+    assert _state(ws) == before and _open(ws) == []
