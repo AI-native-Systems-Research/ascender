@@ -265,6 +265,64 @@ the rule is recorded with source `standing-rule` and names that event;
 and your cost limit. The page's "Standing rule" tab shows the same, and
 turns the rule on or off with `source: ui`.
 
+### Why this asks you
+
+When the rule could have done a step by itself but one of its checks said
+no, the card says so in a "Why this asks you" block: the step, each check
+with **yes**, **no** or **not known** (checks after the first no are "not
+checked"), and one line on what the failed check means here. It is on the
+inbox item, on the page's card and in the guide. With the rule off, cards
+are as before. Cards made before this block existed keep their one line.
+
+Each step, with one example (made-up names):
+
+- **`stale-keep-going`** (going on with a paused finding): three checks.
+  > Your standing rule lets Ascender go on with a paused finding by itself
+  > (step `stale-keep-going`, turned on by Avery on 2026-11-20) only when
+  > all of these hold: 1. Ascender looked and recommends keep going: yes
+  > 2. Every change touched it only by its part of the cluster, and none
+  > named a setting or version it depends on: yes 3. Every one of its
+  > warning signs still shows on the newest day: no: half are not showing.
+  > Check 3 failed, so it asks you. Here, those signs are missing because
+  > their rule was turned off for pools oak, pine on 2026-11-19, not
+  > because anything was fixed.
+
+  A flag whose rule is turned off for its pool in `rules/fitted.yaml` now
+  says so ("its rule epp-thing is turned off for pool oak since
+  2026-11-19"), not "the change may have fixed it". It still counts as
+  not seen; whether it should count at all is your call, not decided.
+- **`launch`** (a simulator run): five checks: a simulator run; no other
+  run approved under the rule for this finding; a cost limit set; the
+  plan gives an estimate; the estimate is under the limit.
+  > ... 5. The estimate is under the limit, with a figure for every part
+  > the limit sets: no: 3 hours is over the limit of 1. Check 5 failed, so
+  > it asks you. This run may cost more than you let Ascender spend by
+  > itself.
+- **`decision-fact`**: four checks: the fact names its finding; it is that
+  finding's decision fact; the verdict is there; the fact names the
+  verdict as it is now.
+  > ... 4. The fact's source names that verdict as it is now: no: it does
+  > not name sha256 0a1b2c3d4e5f... Check 4 failed, so it asks you. The
+  > verdict changed since the fact was drafted, or the fact was drafted
+  > from something else.
+- **`sweep-rule`**: three checks, all asked: the draft names a pool; a day
+  is stored; every pool's replay of this draft is complete on every stored
+  day.
+  > ... 3. For every pool, a complete replay of this very draft ran on
+  > every stored day: no: pool oak: no replay of this draft. Check 3
+  > failed, so it asks you. Ascender can't tell how the rule would have
+  > acted on every stored day.
+- **`plan`, `draft`, `capture`, `cluster-change`, `baselines-refresh`**:
+  no checks of their own, so one line when the rule does not cover the
+  step yet:
+  > Why this asks you. The standing rule was turned on (event ev-...)
+  > before approving its own test plan was on its list; turn it on again
+  > to agree to it.
+- **Steps the rule never covers** (a rung 3 hand-off, filing an issue,
+  ending a paused finding as resolved or starting it again): one line.
+  > Why this asks you. The standing rule never covers filing an issue on
+  > GitHub; it always asks you.
+
 ## The cost limit
 
 A simulator run (Nous, BLIS) under the limit starts with no go. The limit

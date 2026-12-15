@@ -535,7 +535,13 @@ class CheckoutSafe(Base):
         after = {p.name: p.read_bytes() for p in db.parent.iterdir() if p.is_file()}
         # The DB and its WAL are unchanged and nothing is added. SQLite's
         # shared-memory index (-shm) is rewritten by any reader; it holds no data.
-        self.assertEqual(set(before), set(after))
+        # A read-only reader of a WAL database may also leave the -shm and an
+        # empty -wal behind (it cannot remove them on close; SQLite 3.46 on
+        # Linux does), so those two are not "added data".
+        added = sorted(k for k in set(after) - set(before)
+                       if not (k.endswith("-shm") or (k.endswith("-wal") and not after[k])))
+        self.assertEqual(added, [], added)
+        self.assertLessEqual(set(before), set(after))
         diff = sorted(k for k in before if before[k] != after[k] and not k.endswith("-shm"))
         self.assertEqual(diff, [], diff)
 

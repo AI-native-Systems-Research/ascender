@@ -67,7 +67,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from ascender import inbox, ledger, unattended
-from ascender.cases import edit
+from ascender.cases import edit, ended_cards, store
 from ascender.ui import data, pages
 
 SOURCE = ledger.UI
@@ -106,7 +106,9 @@ DONE = {"closed": "Closed.", "reopened": "Reopened.", "merged": "Merged.",
         "rule-off": "The standing rule is off. Every go asks you again.",
         "rule-same": "Nothing changed: the standing rule was already like that.",
         "limits-drafted": "Drafted. Nothing in cluster.yaml changed yet: your go on its card "
-                          "in the inbox puts it in."}
+                          "in the inbox puts it in.",
+        "finding-done": "That card's finding was done, so nothing was acted on and the card "
+                        "is closed. This is the finding it went into."}
 
 
 class ActionError(ValueError):
@@ -406,10 +408,18 @@ def _answer(ws, iid, form, step, environ, tools=None):
     code = str(item.get("short_code") or "") if is_go else ""
     if is_go and not code:     # apply.answer's own words, before the Confirm page
         raise ActionError(f"item {iid} has no short code, so no go can name it")
+    # A card of a done finding (issue #37): nothing is acted on, the card is
+    # closed, and the owner is sent to the finding it went into.
+    dead = ended_cards.dead_card_words(ws, item)
     if step == "do":
         apply_mod.answer(ws, iid, choice=choice, who=who, source=SOURCE, note=note,
                          value=value, quote=PAGE_GO_QUOTE.format(code=code) if is_go else None,
                          tools=tools, environ=environ)
+        if dead:
+            q = store.LocalWorkQueue(ws)
+            nxt = ended_cards.next_finding(q, q.get(str(item["case_id"])))
+            return (Done(pages.case_link(nxt), "finding-done") if nxt
+                    else Done(_back_link(back, item), "answered"))
         return Done(_back_link(back, item), "gone" if is_go else "answered")
     argv = ["ascender", "inbox", "answer", iid, "--choice", choice, "--who", who]
     for flag, v in (("--note", note), ("--value", value)):
@@ -421,9 +431,15 @@ def _answer(ws, iid, form, step, environ, tools=None):
     what = (f"Give your go on {iid} ({item.get('kind')}). It is used once and recorded as "
             "yours, from the page; no code to type" if is_go else
             f"Answer {iid} ({item.get('kind')}) with {choice!r}")
+    keeps_commit = bool(dead) and choice == "supply" \
+        and apply_mod.late_commit_key(ws, item) is not None
     return Confirm(
         title="Give your go?" if is_go else "Answer this item?",
-        summary=(f"{what}, by {who}" + (f", value {value}" if value else "")
+        summary=((f"This card can no longer work: {dead.removeprefix('not acted on: ')}. "
+                  + ("Confirming closes it. The commit you give is still kept for the pool, "
+                     "for its other findings. " if keeps_commit else
+                     "Confirming closes it and acts on nothing. ") if dead else "")
+                 + f"{what}, by {who}" + (f", value {value}" if value else "")
                  + (f", note: {note}" if note else "")
                  + ". Ascender then acts on it at once, the same way `ascender inbox apply` "
                  "acts on an answer file."

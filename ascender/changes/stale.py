@@ -61,7 +61,7 @@ yet keeps that item: a later touching change is added to the same pause
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from ascender import inbox, ledger, signals as sigmod
 from ascender.cases import store
@@ -127,9 +127,68 @@ def baseline_day(case: Mapping[str, Any]) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 
 
+#: The event that changes one rule's fit in rules/fitted.yaml
+#: (ascender.rules.change.CHANGED; not imported, to keep this module light).
+FIT_CHANGED = "rule-fit-changed"
+
+
+def _off_word(state: Any) -> bool:
+    # YAML 1.1 reads a bare off as false (ascender.rules.change._state_word).
+    return state is False or str(state).strip().lower() == "off"
+
+
+def turned_off(ws: Path) -> dict[tuple[str, str], Optional[str]]:
+    """(pool, rule) -> the day it was turned off (None: not known), for
+    every rule turned off for a pool in rules/fitted.yaml. The day is the
+    newest `rule-fit-changed` event that turned it off. Nothing to read
+    (no file, not YAML): {}. Reads only."""
+    p = Path(ws) / "rules" / "fitted.yaml"
+    if not p.is_file():
+        return {}
+    try:
+        import yaml
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except Exception:          # not readable or not YAML: no reason to give
+        return {}
+    out: dict[tuple[str, str], Optional[str]] = {}
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    for pid, entry in (pools or {}).items() if isinstance(pools, Mapping) else ():
+        rules = (entry or {}).get("rules") if isinstance(entry, Mapping) else None
+        for rid, fit in (rules or {}).items() if isinstance(rules, Mapping) else ():
+            if isinstance(fit, Mapping) and _off_word(fit.get("state")):
+                out[(str(pid), str(rid))] = None
+    if not out:
+        return out
+    try:
+        evs = ledger.read(ledger.workspace_events(ws))
+    except (OSError, ValueError):
+        evs = []
+    for e in evs:
+        if not isinstance(e, Mapping) or not isinstance(e.get("detail"), Mapping):
+            continue
+        det = e["detail"]
+        key = (str(det.get("pool")), str(det.get("rule")))
+        if e.get("kind") == FIT_CHANGED and key in out and \
+                isinstance(det.get("to"), Mapping) and _off_word(det["to"].get("state")):
+            out[key] = str(e.get("at") or "")[:10] or None
+    return out
+
+
+def off_text(off: Mapping[str, Any]) -> str:
+    """A flag's reason when its rule is turned off for its pool."""
+    since = f" since {off['since']}" if off.get("since") else ""
+    return f"its rule {off.get('rule')} is turned off for pool {off.get('pool')}{since}"
+
+
 def symptoms(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
-    """{summary, signals: [{fingerprint, title, seen: True|False|None, why}]}."""
+    """{summary, signals: [{fingerprint, title, seen: True|False|None, why,
+    rule_off}]}. `rule_off` ({pool, rule, since}, or None): the flag is not
+    seen and its rule is turned off for its pool in rules/fitted.yaml, so
+    `why` says that, not that the tool's output does not hold it. It is
+    still `seen: False`: whether such a flag should count at all is the
+    owner's call (issue #36), not decided here."""
     doc = sigmod.read(ws, day)
+    off = turned_off(ws) if doc is not None else {}
     fps = {s.get("fingerprint") for s in (doc or {}).get("signals") or []}
     rows = []
     for s in case.get("signals") or []:
@@ -137,7 +196,7 @@ def symptoms(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
         src = str((s.get("key") or {}).get("source") or s.get("source") or "")
         pid = s.get("pool_id") or case.get("pool_id")
         row = {"fingerprint": fp, "title": s.get("title") or s.get("key_text"),
-               "seen": None, "why": None}
+               "seen": None, "why": None, "rule_off": None}
         if doc is None:
             row["why"] = f"no flags file for {day} (signals/{day}.json)"
         elif fp in fps:
@@ -155,7 +214,13 @@ def symptoms(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
                 row["why"] = f"the {src} output for pool {pid} is missing on {day}"
             else:
                 row["seen"] = False
-                row["why"] = f"read {inp.get('file')}; it does not hold this flag"
+                rid = str((s.get("key") or {}).get("rule") or "")
+                if rid and (str(pid), rid) in off:
+                    row["rule_off"] = {"pool": str(pid), "rule": rid,
+                                       "since": off[(str(pid), rid)]}
+                    row["why"] = off_text(row["rule_off"])
+                else:
+                    row["why"] = f"read {inp.get('file')}; it does not hold this flag"
         rows.append(row)
     seen = [r["seen"] for r in rows]
     if not rows:
@@ -277,7 +342,10 @@ def _seen_word(x: Optional[bool]) -> str:
     return {True: "still seen", False: "not seen", None: "not known"}[x]
 
 
-def item(check: Mapping[str, Any], day: str) -> dict[str, Any]:
+def item(check: Mapping[str, Any], day: str, why: Sequence[str] = ()) -> dict[str, Any]:
+    """The pause's inbox item. `why`: the "Why this asks you" block
+    (standing_rule.why_lines), added once Ascender recommended and the
+    standing rule's check said no (ascender.cases.staleness)."""
     cid = check["case_id"]
     sy = check.get("symptoms") or {}
     lines = [f"This finding is in progress, at stage **{check.get('stage')}**. "
@@ -292,6 +360,8 @@ def item(check: Mapping[str, Any], day: str) -> dict[str, Any]:
               for r in sy.get("signals") or []]
     lines += ["", "So the finding is paused at its next stage (`paused-stale`). Nothing was "
               "stopped and nothing was started; the frozen evidence was not changed."]
+    if why:
+        lines += [""] + list(why)
     stage = check.get("stage")
     if answer_final(stage):
         lines += ["", f"Its study's answer is final (stage {stage}), so it is not studied "

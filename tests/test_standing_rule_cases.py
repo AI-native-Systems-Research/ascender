@@ -295,9 +295,18 @@ def _ruled_run(w, *, estimate=UNDER, limit=None):
 def test_a_run_under_the_limit_starts_with_no_go_and_adds_one_cost_line(world, unattended_):
     w = world
     on = _ruled_run(w, limit={"hours": 1, "dollars": 5})
-    prep = w.prepared()
+    # The run waits for its `go` file, so it is still running when
+    # ask_launch syncs. A run that ended first got its cost line from
+    # ask_launch's own sync, not from the sync this test checks below.
+    prep = w.prepared(experiment="sleep_until_signalled")
     appr = approvals_mod.local(w.ws, w.tools(unattended_))
     res = stages.ask_launch(w.ws, w.case_id, prep["prep_id"], appr=appr)
+    assert guide.read_run_costs(w.ws) == []
+    # Let it finish: its runs folder holds .runtime/prepared/<prep>/card.md,
+    # and its run id is the one w.prepared() gave it.
+    work = Path(prep["card_path"]).parents[3] / f"fakerun{w.n:04d}{w.study().name[-6:]}"
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "go").write_text("")
     assert res["state"] == "approved-under-rule", res
     assert res["launched"] and res["launched"].get("inv_id"), res
     assert _items(w, "launch-approval") == []
@@ -360,6 +369,14 @@ def test_a_run_that_does_not_qualify_asks_and_its_card_says_the_cost(world, esti
     body = Path(it["path"]).read_text()
     assert "### What this run costs" in body and word in body
     assert "no past simulator runs recorded yet" in body
+    # Why this asks you (issue #36): the step, every check, the failed one.
+    assert "**Why this asks you.** Your standing rule lets Ascender start a simulator run " \
+           "under the cost limit by itself (step `launch`" in body
+    kept = _case(w)["why_asks"][res["item_id"]]
+    assert [c["label"] for c in kept["checks"]] == list(SR.LAUNCH_CONDITIONS)
+    assert [c["result"] for c in kept["checks"]].count("yes") >= 2
+    assert "Why this asks you." in "\n".join(guide.render(guide.build_map(
+        w.ws, case_id=w.case_id)))
     assert appr.launch_approvals(w.study()) == []
     assert _case(w)["launches"] == []
     # The owner's go still works, as before, on the item as written.

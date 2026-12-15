@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 #: words" lines, shown first on the card (c4da4fd, owner 2026-11-30).
 CARD_KEYS = {"item_id", "kind", "ask", "label", "finding", "found", "worth", "plan",
              "plan_file", "plan_plain", "cost", "limit", "needs_you", "cost_history",
-             "recommendation"}
+             "recommendation", "why_asks", "why_lines"}
 BUTTON_KEYS = {"do", "label", "item_id", "kind", "step", "why", "command", "fact"}
 ORDER = ("go", "answer", "reject-fact", "reject-work-item", "reopen-finding", "change-plan",
          "not-worth-it", "do-now")

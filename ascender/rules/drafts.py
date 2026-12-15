@@ -347,8 +347,10 @@ def propose(ws: Path, name: str, *, by: str, why: Optional[str] = None, local: b
     ruled = _under_rule(ws, dr, by=by)
     if ruled["approval"] is not None:
         return dict(out, item=None, approval=ruled["approval"], standing_rule=ruled["why"])
-    item = _ask(ws, dr, meta, replays, by=by, pool_id=pool_id)
-    return dict(out, item=item, approval=None, standing_rule=ruled["why"])
+    why = ruled.get("why_asks")
+    item = _ask(ws, dr, meta, replays, by=by, pool_id=pool_id,
+                why=standing_rule.why_lines(why))
+    return dict(out, item=item, approval=None, standing_rule=ruled["why"], why_asks=why)
 
 
 def _owner_said(ws: Path, name: str, ref: str, digest: str) -> Optional[str]:
@@ -401,7 +403,7 @@ def _under_rule(ws: Path, dr: Mapping[str, Any], *, by: str) -> dict[str, Any]:
         ws, name=name, draft_sha256=digest, pools=dr["pools"], replays=replays,
         stored_days=discover.stored_days(ws, need="replies/replies.jsonl"))
     if not grant.ok:
-        return {"approval": None, "why": grant.text()}
+        return {"approval": None, "why": grant.text(), "why_asks": grant.explain()}
     rec = grant.record()
     head = (f"# Approved by Ascender under the standing rule {rec['rule_by']} turned on on "
             f"{str(rec['rule_on_at'])[:10]} (event {rec['rule_event']}), on "
@@ -446,7 +448,11 @@ def _existing_item(ws: Path, kind: str, ref: str, digest: str) -> Optional[str]:
 
 
 def _ask(ws: Path, dr: Mapping[str, Any], meta: Mapping[str, Any],
-         replays: Mapping[str, Mapping[str, Any]], *, by: str, pool_id: str) -> str:
+         replays: Mapping[str, Mapping[str, Any]], *, by: str, pool_id: str,
+         why: Sequence[str] = ()) -> str:
+    """The owner's item for this draft. `why`: the "Why this asks you"
+    block (standing_rule.why_lines), when the standing rule's check is the
+    reason it asks (issue #36)."""
     d, digest, name = dr["folder"], dr["sha256"], dr["name"]
     ref = _rel(ws, d)
     old = _existing_item(ws, ITEM_KIND, ref, digest)
@@ -477,6 +483,8 @@ def _ask(ws: Path, dr: Mapping[str, Any], meta: Mapping[str, Any],
     for p in rule_files(d) + [d / "fitted.yaml"]:
         lines += [f"`{_rel(ws, p)}`:", "", "```yaml", p.read_text(encoding="utf-8").rstrip(),
                   "```", ""]
+    if why:
+        lines += list(why) + [""]
     lines += ["Approved, the rule file goes to `rules/approved/" + name + ".yaml` and the fit "
               "entries are added to `rules/fitted.yaml`; the next tick runs it.", "",
               f"In chat instead: `ascender rules approve {name} --digest {digest[:12]} --who "

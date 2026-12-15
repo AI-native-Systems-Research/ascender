@@ -380,7 +380,8 @@ def refresh(ws: Path, *, pool: Optional[str] = None, dry_run: bool = False,
                 + "; ".join(res["lines"]))
         else:
             iid = _ask(ws, pid, cluster, p, ddata, grant.why, at)
-            doc["asked"].append({"pool": pid, "item": iid, "why": grant.why})
+            doc["asked"].append({"pool": pid, "item": iid, "why": grant.why,
+                                 "why_asks": grant.explain()})
             out(f"waits on you: {iid}: pool {pid}'s early baselines can be updated "
                 f"({grant.why})")
     if not doc["done"] and not doc["asked"]:
