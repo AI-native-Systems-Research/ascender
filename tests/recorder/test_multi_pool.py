@@ -243,8 +243,10 @@ def test_the_preview_counts_each_namespace_and_says_how(tmp_path):
     n, _bytes, rows = rawdata.requests_left(w, DAY)
     by = {r["namespace"]: r for r in rows}
     assert by["ns-a"]["requests"] == 2 and by["ns-a"]["estimate"]["how"].startswith("from")
-    assert by["ns-b"]["requests"] == 2 and "upper guess" in by["ns-b"]["estimate"]["how"]
-    assert n == 4
+    # an upper guess: one chunk per metric, the daily checks' inputs included
+    checks = len(rawdata.check_metrics())
+    assert by["ns-b"]["requests"] == checks + 1 and "upper guess" in by["ns-b"]["estimate"]["how"]
+    assert n == 2 + checks + 1
 
 
 # --------------------------------------------------------------------------- #
@@ -298,9 +300,12 @@ def test_an_onboarding_pool_records_the_librarys_metrics_in_its_own_namespace(tm
     beta = pool_state.pool_state(w, "beta")
     assert beta.state == "onboarding" and beta.missing == pool_state.FACTS
     units = {u.namespace: u for u in rawdata.export_units(w, DAY)}
-    assert list(units["ns-a"].metrics) == ["vllm:num_requests_running"]   # as before
+    # as before, plus the daily checks' inputs
+    assert units["ns-a"].metrics == rawdata.check_metrics()
+    assert "vllm:num_requests_running" in units["ns-a"].metrics
     b = units["ns-b"]
-    assert b.metrics_from == rawdata.ONBOARDING_METRICS
+    assert b.metrics_from == f"{rawdata.ONBOARDING_METRICS}; {rawdata.CHECK_METRICS}"
+    assert set(rawdata.check_metrics()) <= set(b.metrics)
     lib = library.load()
     for rule in lib.rules.values():
         for name in rule.needs + rule.context:
@@ -323,3 +328,66 @@ def test_an_onboarding_pool_in_a_shared_namespace_adds_to_the_watched_pools_list
     [u] = rawdata.export_units(w, DAY)
     assert u.pools == ("alpha", "beta") and "vllm:num_requests_running" in u.metrics
     assert "llm_d_epp_request_total" in u.metrics and not u.qualified
+
+
+# --------------------------------------------------------------------------- #
+# The daily checks' own inputs (stalls, routers), for every pool
+# --------------------------------------------------------------------------- #
+
+
+def test_a_watched_pool_records_the_checks_inputs_its_questions_do_not_name(tmp_path):
+    w = _ws(tmp_path, ONE)
+    # the newest list asks only an EPP metric: no vLLM metric, no `up`
+    q = tq('sum(llm_d_epp_request_total{namespace="ns-a"})', "alpha")
+    (w / "snapshots" / "2026-11-17" / "questions.jsonl").write_text(to_json(q) + "\n")
+    [u] = rawdata.export_units(w, DAY)
+    for name in ("vllm:num_requests_running", "up", "vllm:num_requests_waiting",
+                 "vllm:request_success_total", "llm_d_epp_request_total"):
+        assert u.metrics[name] == "namespace", name
+    assert u.metrics["DCGM_FI_DEV_GPU_UTIL"] == "exported_namespace"
+    assert u.metrics_from == f"the detectors' questions; {rawdata.CHECK_METRICS}"
+
+
+def test_a_watched_pool_with_an_empty_question_list_still_records_the_checks_inputs(tmp_path):
+    w = _ws(tmp_path, ONE)
+    (w / "snapshots" / "2026-11-17" / "questions.jsonl").write_text("")
+    [u] = rawdata.export_units(w, DAY)
+    assert u.metrics == rawdata.check_metrics()
+
+
+def test_an_onboarding_pool_records_the_checks_inputs(tmp_path):
+    w = _ws(tmp_path, TWO, pools=("alpha",), watched=["alpha"])
+    b = {u.namespace: u for u in rawdata.export_units(w, DAY)}["ns-b"]
+    assert b.metrics["vllm:num_requests_running"] == "namespace"
+    assert b.metrics["up"] == "namespace"
+    assert set(rawdata.check_metrics()) <= set(b.metrics)
+
+
+def test_the_checks_inputs_never_take_a_summed_or_flow_control_metric(tmp_path):
+    from ascender import routers, stalls
+    from ascender.recorder import summed
+    got = rawdata.check_metrics()
+    assert not set(got) & (set(summed.METRICS) | set(summed.FLOW_METRICS))
+    # the router check's TTFT histogram is saved summed over fairness_id, never raw
+    assert routers.TTFT + "_bucket" not in got
+    assert set(got) == set(stalls.RAW_INPUTS) | set(routers.RAW_INPUTS)
+
+
+def test_a_day_counted_before_the_checks_inputs_is_never_due_for_them(tmp_path, monkeypatch):
+    w = _ws(tmp_path, ONE)
+    folder = w / "snapshots" / DAY.isoformat()
+    folder.mkdir(parents=True)
+    (folder / "questions.jsonl").write_text(
+        to_json(tq('max(vllm:num_requests_running{namespace="ns-a"})', "alpha")) + "\n")
+    with monkeypatch.context() as mp:            # recorded as days were before
+        mp.setattr(rawdata, "check_metrics", dict)
+        rawdata.export_day(w, DAY, client=Client(), pause_s=0, out=quiet)
+    saved = json.loads((folder / "series-count.json").read_text())
+    from ascender.recorder import leftout
+    assert leftout.counted_names(saved["question"]["query"]) == {"vllm:num_requests_running"}
+    assert "up" in rawdata.export_units(w, DAY)[0].metrics
+    [row] = rawdata.export_preview(w, DAY)
+    assert row["left"] == 0
+    c = Client()
+    rawdata.export_day(w, DAY, client=c, pause_s=0, out=quiet)
+    assert c.asked == []

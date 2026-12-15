@@ -124,7 +124,11 @@ def _record_day(w, day, cluster_then, *, unavailable):
            if x.label != "new-rule/value[value]"]             # the rule came later
     (snap / "questions.jsonl").write_text("".join(to_json(x) + "\n" for x in own))
     (snap / "variables.json").write_text("{}\n")
-    rawdata.export_day(w, day, client=Client(), pause_s=0, out=quiet)
+    # Recorded as the real day was, before every pool also recorded the daily
+    # checks' inputs (DCGM_FI_DEV_GPU_UTIL among them).
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(rawdata, "check_metrics", dict)
+        rawdata.export_day(w, day, client=Client(), pause_s=0, out=quiet)
     (snap / "replies" / "replies.jsonl").write_text("".join(
         to_json(Reply(question=x, captured_at=MOMENT, ok=True, http_status=200, body={})) + "\n"
         for x in record.day_questions(day.isoformat(), w)))

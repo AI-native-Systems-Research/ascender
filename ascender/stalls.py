@@ -135,6 +135,17 @@ STALE = "llm_d_epp_flow_control_stale_endpoints"
 SAT = "llm_d_epp_flow_control_pool_saturation"
 ENGINE = "engine"
 
+#: What this check reads from a stored day, name -> the label that scopes it
+#: to a namespace. The recorder exports these for every pool
+#: (ascender/recorder/rawdata.py check_metrics), so a day recorded while the
+#: pool is onboarding has them too.
+RAW_INPUTS: dict[str, str] = {
+    **{name: "namespace" for name in (RUNNING, WAITING_BY_REASON, WAITING, KV, GEN, PROMPT,
+                                      PREEMPT, KV_FAIL, UP, ERRORS, OUTCOMES, REQUESTS, READY,
+                                      STALE, SAT)},
+    GPU: "exported_namespace",
+}
+
 #: Not recorded today. Each needs the owner's go (spec 4.8).
 NOT_RECORDED = {
     "kube restarts": "not recorded: kube_pod_container_status_restarts_total would need the "

@@ -147,6 +147,12 @@ PREFIX_CACHED = "llm_d_epp_prefix_predicted_cached_tokens_sum"
 PREFIX_PROMPT = "llm_d_epp_prefix_prompt_tokens_sum"
 VLLM_SUCCESS = "vllm:request_success_total"
 VLLM_RUNNING = "vllm:num_requests_running"
+#: What this check reads raw from a stored day, name -> the label that scopes
+#: it to a namespace. The recorder exports these for every pool
+#: (ascender/recorder/rawdata.py check_metrics). Not TTFT: its histogram is
+#: saved summed over fairness_id (ascender/recorder/summed.py), never raw.
+RAW_INPUTS: dict[str, str] = {name: "namespace" for name in (
+    *REQUESTS, *ERRORS, *READY, PREFIX_CACHED, PREFIX_PROMPT, VLLM_SUCCESS, VLLM_RUNNING)}
 
 #: The flag kinds, in the order they are reported.
 KINDS = ("gap", "errors", "latency", "ready", "recovery", "flapping", "both-serving",

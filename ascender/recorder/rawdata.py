@@ -609,12 +609,41 @@ def onboarding_metrics(questions: Optional[list[Question]]) -> dict[str, str]:
     return dict(sorted(out.items()))
 
 
+#: Added to every unit's `metrics_from`.
+CHECK_METRICS = "plus the daily checks' inputs"
+
+
+def check_metrics() -> dict[str, str]:
+    """What the per-day checks read raw from a stored day (the stalls and the
+    router checks), name -> scoping label. Every pool records these,
+    onboarding or watched, so the checks never depend on another tool
+    happening to ask for the same metric. A metric the summed or the
+    flow-control group asks (ascender/recorder/summed.py) is left to that
+    group: listed raw here, it would be asked raw instead (raw wins), with
+    every caller's series."""
+    from ascender import routers, stalls
+    out = dict(stalls.RAW_INPUTS)
+    for name, label in routers.RAW_INPUTS.items():
+        out.setdefault(name, label)
+    return {name: label for name, label in sorted(out.items())
+            if name not in summed.METRICS and name not in summed.FLOW_METRICS}
+
+
+def _with_checks(metrics: dict[str, str]) -> dict[str, str]:
+    for name, label in check_metrics().items():
+        metrics.setdefault(name, label)
+    return dict(sorted(metrics.items()))
+
+
 def export_units(workspace: Path, day: date) -> list[Unit]:
     """The namespaces a day's raw data covers, with each one's metric list.
 
     A watched pool's metrics are the ones the detectors' questions read for
     it (the newest recorded day's list, as before). An onboarding pool
-    (ascender.pool_state) has no questions yet: it gets `onboarding_metrics`."""
+    (ascender.pool_state) has no questions yet: it gets `onboarding_metrics`.
+    Either way the per-day checks' own inputs (`check_metrics`) are added. A
+    day whose series are already counted is not asked for them (`export_plan`
+    skips a metric with no count)."""
     from ascender import pool_state
     pools = record.day_pools(workspace, day.isoformat())
     by_ns: dict[str, list[str]] = {}
@@ -636,9 +665,10 @@ def export_units(workspace: Path, day: date) -> list[Unit]:
                 for name, label in _metrics_for(questions, set(ids) - set(new),
                                                 alone=alone).items():
                     metrics.setdefault(name, label)
-                metrics = dict(sorted(metrics.items()))
+            metrics = _with_checks(metrics)
             units.append(Unit(namespace=ns, pool=ids[0], pools=tuple(ids), metrics=metrics,
-                              metrics_from=ONBOARDING_METRICS, qualified=not alone,
+                              metrics_from=f"{ONBOARDING_METRICS}; {CHECK_METRICS}",
+                              qualified=not alone,
                               summed=summed.metrics_for(metrics) if with_summed else None,
                               **_flow_fields(workspace, day, ns, metrics)))
             continue
@@ -646,9 +676,10 @@ def export_units(workspace: Path, day: date) -> list[Unit]:
             units.append(Unit(namespace=ns, pool=ids[0], pools=tuple(ids), metrics=None,
                               metrics_from=why, qualified=not alone))
             continue
-        metrics = _metrics_for(questions, set(ids), alone=alone)
+        metrics = _with_checks(_metrics_for(questions, set(ids), alone=alone))
         units.append(Unit(namespace=ns, pool=ids[0], pools=tuple(ids), metrics=metrics,
-                          metrics_from="the detectors' questions", qualified=not alone,
+                          metrics_from=f"the detectors' questions; {CHECK_METRICS}",
+                          qualified=not alone,
                           summed=summed.metrics_for(metrics) if with_summed else None,
                           **_flow_fields(workspace, day, ns, metrics)))
     return units
