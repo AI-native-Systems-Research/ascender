@@ -170,6 +170,30 @@ def test_the_standing_rule_never_applies_an_owner_only_edit(ws):
     assert (ws / "cluster.yaml").read_text() == CLUSTER
 
 
+def test_the_standing_rule_reads_a_whole_file_draft_for_owner_only_edits(ws, tmp_path):
+    """A `--file` draft carries no ops, so the rule also compares what the
+    files say on the owner-only settings."""
+    grant = type("G", (), {"ok": True, "record": lambda self: {"who": "ascender",
+                                                                "source": "standing-rule"}})()
+    for i, (text, what) in enumerate((
+            (CLUSTER.replace("https://prom.example", "https://prom2.example"), "prometheus.url"),
+            (CLUSTER + KUBE, "kubernetes"),
+            (CLUSTER + GUIDE, "guide.notify_command"))):
+        f = tmp_path / f"p{i}.yaml"
+        f.write_text(text)
+        res = cc.draft(ws, why="w", by=WHO, file=f, ask=False, name=f"file-{i}")
+        assert cc.load(ws, res["name"])["ops"] == []
+        with pytest.raises(cc.ClusterChangeError, match=f"changes {what}: only the owner's go"):
+            cc.apply_under_rule(ws, res["name"], grant=grant)
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    f = tmp_path / "pool.yaml"                       # nothing owner-only: the rule may
+    f.write_text(CLUSTER.replace("expected_servers: 4", "expected_servers: 5"))
+    res = cc.draft(ws, why="w", by=WHO, file=f, ask=False, name="file-pool")
+    assert cc.owner_only_changes(ws, cc.load(ws, res["name"])) == []
+    assert cc.apply_under_rule(ws, res["name"], grant=grant)["state"] == "approved"
+    assert "expected_servers: 5" in (ws / "cluster.yaml").read_text()
+
+
 def test_the_new_flags_from_the_command_line(ws, capsys):
     rc = cli.main(["cluster", "change", "draft", "--why", "w", "--by", WHO, "--workspace",
                    str(ws), "--set-prometheus-url", "https://prom2.example",

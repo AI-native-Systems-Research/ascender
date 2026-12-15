@@ -105,8 +105,9 @@ NAME` and `--set-kube-server URL` write `kubernetes.context` and
 writes a command that is then refused), and `--clear-notify-command`
 takes it out. Each widens what Ascender reads or runs, so the card says
 so. These are the owner's alone (OWNER_ONLY_OPS): the standing rule
-never applies them (apply_under_rule refuses), and the go is always the
-`cluster-change` card. The local page's Config tab drafts every edit here.
+never applies them (apply_under_rule refuses, by the draft's ops and by
+what the files say, OWNER_ONLY_KEYS, so a `--file` draft is held too),
+and the go is always the `cluster-change` card. The local page's Config tab drafts every edit here.
 
 Every step is safe to run twice.
 """
@@ -158,6 +159,10 @@ COST_KEY = "free_run_limit"
 LOOP_KEY = "loop_limits"
 COST_PARTS = ("hours", "dollars")
 LOOP_PARTS = ("steps", "captures")
+#: Where the owner-only edits land in cluster.yaml. The standing rule
+#: compares these between the file and the draft too, so a draft made from
+#: a whole file (`--file`, no ops) cannot carry one past it.
+OWNER_ONLY_KEYS = (("prometheus", "url"), (KUBE,), (GUIDE, NOTIFY_KEY))
 #: What a new namespace adds to the daily run (A6, A7).
 PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
               "list) and its EPP build info")
@@ -1523,6 +1528,28 @@ def apply_owner(ws: Path, name: str, *, who: str, source: str, item: str, choice
     return dict(res, state="approved", name=name, explain=dr["explain"])
 
 
+def _at(doc: Any, path: Sequence[str]) -> Any:
+    for k in path:
+        if not isinstance(doc, Mapping):
+            return None
+        doc = doc.get(k)
+    return doc
+
+
+def owner_only_changes(ws: Path, dr: Mapping[str, Any]) -> list[str]:
+    """The owner-only settings (OWNER_ONLY_KEYS) that differ between
+    cluster.yaml and the draft's proposed file, by what the files say, not
+    by the draft's op names. A file that does not load is left to `_write`,
+    which refuses it."""
+    try:
+        old = yaml.safe_load((Path(ws) / "cluster.yaml").read_text(encoding="utf-8")) or {}
+        new = yaml.safe_load((Path(dr["folder"]) / "cluster.yaml")
+                             .read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return []
+    return [".".join(k) for k in OWNER_ONLY_KEYS if _at(old, k) != _at(new, k)]
+
+
 def apply_under_rule(ws: Path, name: str, *, grant: Any, item: Optional[str] = None,
                      at: Optional[str] = None, extra: Optional[Mapping[str, Any]] = None
                      ) -> dict[str, Any]:
@@ -1538,6 +1565,11 @@ def apply_under_rule(ws: Path, name: str, *, grant: Any, item: Optional[str] = N
     owner_only = sorted({str(o.get("op")) for o in dr.get("ops") or []} & set(OWNER_ONLY_OPS))
     if owner_only:
         raise ClusterChangeError(f"cluster change {name} changes {', '.join(owner_only)}: only "
+                                 "the owner's go on its card puts that in, never the standing "
+                                 "rule")
+    touched = owner_only_changes(ws, dr)
+    if touched:
+        raise ClusterChangeError(f"cluster change {name} changes {', '.join(touched)}: only "
                                  "the owner's go on its card puts that in, never the standing "
                                  "rule")
     last = _decided(ws, name)
