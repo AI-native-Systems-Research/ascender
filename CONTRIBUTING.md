@@ -31,7 +31,7 @@ Run only the tests for the code you changed. Name the test files:
 
 The full suite (`.venv/bin/python -m pytest -q`) takes about half an
 hour. You don't need to run it. CI runs it on every pull request (the
-`tests` workflow in `.github/workflows/tests.yml`).
+`tests` workflow in `.github/workflows/test.yml`).
 
 CI runs the suite under coverage with `scripts/coverage.sh`. The coverage
 floor is `fail_under` in `.coveragerc`. A pull request that drops coverage

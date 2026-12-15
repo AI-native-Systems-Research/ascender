@@ -5,14 +5,14 @@ each one. There is no dashboard page; each signal lives where it is made.
 
 ## CI tests
 
-The `tests` workflow (`.github/workflows/tests.yml`) runs on every pull
+The `tests` workflow (`.github/workflows/test.yml`) runs on every pull
 request and on every push to `main`. It installs Ascender in a `.venv`
 and runs the full test suite under coverage (`scripts/coverage.sh -q -n
 auto`).
 
 - **Where to see it:** the checks on each pull request, and the
   repo's **Actions** tab.
-- **From a terminal:** `gh run list --workflow tests.yml --branch main`
+- **From a terminal:** `gh run list --workflow test.yml --branch main`
 
 ## Coverage floor
 
