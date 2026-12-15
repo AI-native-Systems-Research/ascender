@@ -13,7 +13,9 @@ case:
    signals: seen on this day; not seen (the tool's output for the pool was
    read and does not hold it); or not known (no signals file for the day,
    the tool's output is missing, or the pool is still onboarding). Missing
-   is never "gone".
+   is never "gone". A goal or SLO flag is not seen only when goals.json
+   judged its own goal (and tier) that day and found it met: a goal that
+   was not judged, or is not in the file, is not known (`_goal_look`).
 
 Nothing touches it: nothing happens. Something does: the case **pauses at
 its next stage**. Its `waiting` becomes `paused-stale`, its `stale` field
@@ -60,6 +62,7 @@ yet keeps that item: a later touching change is added to the same pause
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -115,7 +118,10 @@ def choice_rows(stage: Any) -> list[dict[str, str]]:
 
 #: A signal's source -> the input in signals/<day>.json that holds it.
 _INPUT = {"rule_pack": "rule_pack", "peer_group": "peer_group", "headroom": "headroom",
-          "goal": "goals"}
+          "goal": "goals", "slo": "goals"}
+#: Sources read from goals.json by their own goal (and tier), not by "the
+#: file is there": a goal can be in the file without being judged.
+_GOAL_SOURCES = ("goal", "slo")
 
 
 def baseline_day(case: Mapping[str, Any]) -> Optional[str]:
@@ -180,6 +186,68 @@ def off_text(off: Mapping[str, Any]) -> str:
     return f"its rule {off.get('rule')} is turned off for pool {off.get('pool')}{since}"
 
 
+def _read_json(ws: Path, rel: Any) -> Optional[Any]:
+    try:
+        return json.loads((Path(ws) / str(rel)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _because(what: str, why: Any) -> str:
+    return f"{what}: {why}" if why else what
+
+
+def _goal_look(doc: Any, pid: Any, key: Mapping[str, Any], file: str, day: str
+               ) -> tuple[Optional[bool], str]:
+    """(seen, why) for a `goal` or `slo` flag not in the day's flags, from
+    goals.json (`doc`). False only when its goal (kind window: its tier;
+    kind budget: its tier's period) was judged that day and is met (within,
+    for a budget). Not judged, not in the file, or (oddly) missed with no
+    flag raised: None. Never "the file is there, so it is gone"."""
+    gid = str(key.get("goal") or "")
+    if not isinstance(doc, Mapping):
+        return None, f"{file} could not be read"
+    pool = (doc.get("pools") or {}).get(pid)
+    rows = (pool or {}).get("goals") if isinstance(pool, Mapping) else None
+    row = next((g for g in rows or [] if isinstance(g, Mapping) and str(g.get("id")) == gid),
+               None)
+    if row is None:
+        return None, f"goal {gid} for pool {pid} is not in {file}"
+    if key.get("source") == "goal":
+        res = row.get("result")
+        if res == "met":
+            return False, f"read {file}; goal {gid} was judged and met on {day}"
+        if res == "missed":
+            return None, f"{file} has goal {gid} missed on {day}, but its flag is not there"
+        return None, _because(f"goal {gid} was not judged on {day}", row.get("why"))
+    tier, kind = str(key.get("tier") or ""), str(key.get("kind") or "")
+    block = row.get("slo") if isinstance(row.get("slo"), Mapping) else {}
+    t = (block.get("tiers") or {}).get(tier)
+    if not isinstance(t, Mapping):
+        return None, _because(f"goal {gid} has no SLO result for tier {tier} on {day}",
+                              block.get("why"))
+    if kind == "budget":
+        p = t.get("period") if isinstance(t.get("period"), Mapping) else {}
+        res = p.get("result")
+        if res == "within":
+            return False, (f"read {file}; goal {gid} tier {tier} was judged within its "
+                           f"error budget on {day}")
+        if res == "over":
+            return None, (f"{file} has goal {gid} tier {tier} over its error budget on "
+                          f"{day}, but its flag is not there")
+        return None, _because(f"goal {gid} tier {tier}'s error budget was not judged on {day}",
+                              p.get("why"))
+    if kind != "window":
+        return None, f"a {kind or 'typed'} SLO flag is not read from {file}"
+    res = t.get("result")
+    if res == "met":
+        return False, f"read {file}; goal {gid} tier {tier} was judged and met on {day}"
+    if res == "missed":
+        return None, (f"{file} has goal {gid} tier {tier} missed on {day}, but its flag is "
+                      "not there")
+    return None, _because(f"goal {gid} tier {tier} was not judged on {day}", t.get("why"))
+
+
 def symptoms(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
     """{summary, signals: [{fingerprint, title, seen: True|False|None, why,
     rule_off}]}. `rule_off` ({pool, rule, since}, or None): the flag is not
@@ -190,6 +258,7 @@ def symptoms(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
     doc = sigmod.read(ws, day)
     off = turned_off(ws) if doc is not None else {}
     fps = {s.get("fingerprint") for s in (doc or {}).get("signals") or []}
+    goal_docs: dict[str, Any] = {}
     rows = []
     for s in case.get("signals") or []:
         fp = s.get("fingerprint")
@@ -212,6 +281,14 @@ def symptoms(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
                 row["why"] = f"a {src or 'typed'} flag is not read from a tool's output"
             elif not inp or inp.get("missing"):
                 row["why"] = f"the {src} output for pool {pid} is missing on {day}"
+            elif src in _GOAL_SOURCES:
+                file = str(inp.get("file") or "")
+                if file not in goal_docs:
+                    goal_docs[file] = _read_json(ws, file)
+                key = dict(s.get("key") or {}, source=src)
+                for f in ("goal", "tier", "kind"):
+                    key.setdefault(f, s.get(f))
+                row["seen"], row["why"] = _goal_look(goal_docs[file], pid, key, file, day)
             else:
                 row["seen"] = False
                 rid = str((s.get("key") or {}).get("rule") or "")
