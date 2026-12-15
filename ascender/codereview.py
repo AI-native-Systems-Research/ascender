@@ -218,7 +218,7 @@ def _git(*args: str):
 
 def _repo(ws: Path, unit: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     for name in [unit["component"], *unit["roles"]]:
-        r = versions.repo_for(ws, name)
+        r = versions.repo_for(ws, name, unit.get("pool_id"))
         if r is not None:
             return dict(r, matched=name)
     return None
