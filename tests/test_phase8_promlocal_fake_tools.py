@@ -7,8 +7,10 @@ Python programs where the pinned ones live, so `build_tsdb`, `serve`,
 
     promtool     records its arguments; fails when FAKE_PROMTOOL_FAIL is set
     prometheus   records its arguments, answers /-/ready and /api/v1/query
-                 on the address it is given, with the reply in
-                 FAKE_PROM_REPLY; exits at once when FAKE_PROM_EXIT is set
+                 on the address it is given, with the reply FAKE_PROM_REPLY
+                 holds for the question (or its default); records that it
+                 was stopped when it gets SIGTERM; exits at once when
+                 FAKE_PROM_EXIT is set
 
 Nothing here downloads or reaches beyond 127.0.0.1.
 """
@@ -41,16 +43,26 @@ if os.environ.get("FAKE_PROMTOOL_FAIL"):
 """
 
 PROMETHEUS = """\
-import json, os, sys
+import json, os, signal, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlsplit
 log = os.environ["FAKE_TOOLS_LOG"]
-with open(log, "a", encoding="utf-8") as f:
-    f.write(json.dumps({"prog": "prometheus", "argv": sys.argv[1:]}) + "\\n")
+
+def note(**kw):
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"prog": "prometheus", **kw}) + "\\n")
+
+def stopped(signum, frame):
+    note(stopped=signal.Signals(signum).name)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stopped)
+note(argv=sys.argv[1:])
 if os.environ.get("FAKE_PROM_EXIT"):
     sys.exit(3)
 listen = [a for a in sys.argv if a.startswith("--web.listen-address=")][0]
 host, port = listen.split("=", 1)[1].rsplit(":", 1)
-reply = open(os.environ["FAKE_PROM_REPLY"], "rb").read()
+replies = json.loads(open(os.environ["FAKE_PROM_REPLY"], "rb").read())
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -60,9 +72,10 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/-/ready":
             body, kind = b"ready", "text/plain"
         else:
-            with open(log, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"prog": "prometheus", "asked": self.path}) + "\\n")
-            body, kind = reply, "application/json"
+            note(asked=self.path)
+            query = parse_qs(urlsplit(self.path).query).get("query", [""])[0]
+            body = json.dumps(replies["by_query"].get(query, replies["default"])).encode()
+            kind = "application/json"
         self.send_response(200)
         self.send_header("content-type", kind)
         self.send_header("content-length", str(len(body)))
@@ -86,16 +99,30 @@ def fake_tools(tmp_path, monkeypatch):
         tools[name] = p
     log = tmp_path / "fake-tools.jsonl"
     reply = tmp_path / "reply.json"
-    reply.write_text(json.dumps({"status": "success", "data": {
-        "resultType": "vector", "result": [{"metric": {
-            "namespace": f8.NS["maple"], traffic.EPP_LABEL: f8.EPP["maple"],
-            "name": "maple-pool"}, "value": [0, "10.5"]}]}}),
+    reply.write_text(json.dumps({
+        "default": _vector([({"namespace": f8.NS["maple"], traffic.EPP_LABEL: f8.EPP["maple"],
+                              "name": "maple-pool"}, "10.5")]),
+        # The which-pool question answers what the saved day holds for the
+        # pool's namespace, plus rows of other namespaces (both spellings),
+        # which the check must leave out on both sides.
+        "by_query": {traffic.EPP_POOL_QUERY: _vector(
+            [({**lab, "name": "maple-pool"}, "1") for lab in (
+                {"namespace": f8.NS["maple"], traffic.EPP_LABEL: f8.EPP["maple"]},
+                {"namespace": f8.NS["maple"], traffic.EPP_LABEL: "maple-epp-v1"})]
+            + [({"namespace": f8.NS["oak"], traffic.EPP_LABEL: f8.EPP["oak"],
+                 "name": "oak-pool"}, "1"),
+               ({"exported_namespace": "new-serving", "name": "new-pool"}, "1")])}}),
         encoding="utf-8")
     monkeypatch.setenv("FAKE_TOOLS_LOG", str(log))
     monkeypatch.setenv("FAKE_PROM_REPLY", str(reply))
     for name in ("FAKE_PROMTOOL_FAIL", "FAKE_PROM_EXIT", "PROM_URL", "PROM_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     return tools
+
+
+def _vector(rows):
+    return {"status": "success", "data": {"resultType": "vector", "result": [
+        {"metric": lab, "value": [0, v]} for lab, v in rows]}}
 
 
 def _log(tmp_path):
@@ -105,13 +132,8 @@ def _log(tmp_path):
     return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
 
 
-def _answers(url: str) -> bool:
-    import requests
-    try:
-        requests.get(f"{url}/-/ready", timeout=2)
-    except requests.RequestException:
-        return False
-    return True
+def _stops(tmp_path):
+    return [x["stopped"] for x in _log(tmp_path) if "stopped" in x]
 
 
 def _workspace(tmp_path):
@@ -176,12 +198,21 @@ def test_a_local_replay_loads_each_day_checks_replays_and_stops_prometheus(tmp_p
     assert f"--storage.tsdb.path={tmp_path / 's' / 'local' / 'tsdb'}" in start["argv"]
     [url] = [s.split(" at ", 1)[1] for s in said if s.startswith("local Prometheus at ")]
     assert url == f"http://{listen[0].split('=', 1)[1]}"
-    assert not _answers(url)
+    assert _stops(tmp_path) == ["SIGTERM"]                  # stopped by its handle, once
 
     # The saved replies of the replayed day were asked again and compared.
     [check] = res["checks"]
     assert check["day"] == f8.days(2)[1]
     assert any(x.get("asked", "").startswith("/api/v1/query?") for x in log)
+    # A cluster-wide question compares the pool's namespace only: the other
+    # namespaces' rows, saved or local, are left out, so the which-pool
+    # question is the same; the made-up answer to the others is not.
+    rows = {x["label"]: x for cls in ("exact", "approximate") for x in check[cls]["differ"]}
+    assert traffic.question_label("epp_pools") not in rows
+    assert check["approximate"]["same"] == 1
+    assert rows[traffic.question_label("traffic")]["series"] == 2  # 5 saved, 2 maple's
+    assert all(lab.get("namespace") == f8.NS["maple"] for x in rows.values()
+               for lab in x["only_saved"] + x["only_local"])
     total = res["check_summary"]["exact"]["asked"] + res["check_summary"]["approximate"]["asked"]
     assert total == check["exact"]["asked"] + check["approximate"]["asked"] >= 1
     assert res["check_summary"]["rel_tol"] == promlocal.REL_TOL
@@ -240,6 +271,16 @@ def test_a_prometheus_that_stops_at_start_is_reported(tmp_path, fake_tools, monk
     assert (work / "prometheus.log").is_file()
 
 
+def test_prometheus_is_stopped_when_the_work_inside_fails(tmp_path, fake_tools):
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(RuntimeError, match="made-up failure"):
+        with promlocal.serve(fake_tools, tmp_path / "tsdb", work, ready_s=30) as url:
+            assert url.startswith(f"http://{promlocal.LOCAL_HOST}:")
+            raise RuntimeError("made-up failure")
+    assert _stops(tmp_path) == ["SIGTERM"]
+
+
 def test_promtool_arguments_must_be_text(fake_tools):
     with pytest.raises(promlocal.ToolError, match="must be text"):
         promlocal.run_promtool(fake_tools, ["tsdb", 3])
@@ -290,19 +331,6 @@ def test_compare_handles_scalars_nan_and_other_reply_kinds():
     assert promlocal.compare(matrix, zero) == {"same": None,
                                                "why": "not an instant vector or scalar"}
     assert promlocal.compare(zero, None)["same"] is None
-
-
-def test_only_namespace_keeps_the_pools_rows_and_unlabelled_ones():
-    body = {"status": "success", "data": {"resultType": "vector", "result": [
-        {"metric": {"namespace": "a"}, "value": [0, "1"]},
-        {"metric": {"namespace": "b"}, "value": [0, "2"]},
-        {"metric": {"exported_namespace": "a"}, "value": [0, "3"]},
-        {"metric": {}, "value": [0, "4"]}]}}
-    kept = promlocal._only_namespace(body, "a")
-    assert [r["value"][1] for r in kept["data"]["result"]] == ["1", "3", "4"]
-    assert kept["status"] == "success"
-    matrix = {"data": {"resultType": "matrix", "result": [{"metric": {"namespace": "b"}}]}}
-    assert promlocal._only_namespace(matrix, "a") is matrix
 
 
 def test_metric_names_skip_grouping_words():
