@@ -37,7 +37,18 @@ Two steps, each safe to run twice:
    ls-remote and its commit fetched, and no tag is written in the clone),
    and a repo with no clone but a `url:` in repos.yaml is cloned into
    Ascender's own folder (ascender.cases.versions). Both are reads from the
-   code host and may run unattended. When that fails, or there is no clone
+   code host and may run unattended.
+
+   A component may have several sources in repos.yaml (a team's fork and
+   the upstream project, say; versions.repos_for), tried in file order:
+   a tag is looked for in each in turn (its clone, then its own origin),
+   stopping at the first that has it. git log and diff need both commits
+   in one clone, so then (Sources.place): first, with no network, the
+   first source whose clone already holds both; else, in order, each
+   source with the missing commit fetched by sha from its own origin (a
+   GitHub fork's origin serves its upstream's commits), the first that then
+   holds both. A source is cloned or asked only when a step reaches it.
+   When no clone can hold both, the material says where each was found. When that fails, or there is no clone
    and no url, or a commit is not known at all, the material says what is
    missing and an inbox item (kind `code-review`) asks the owner:
    `fetched`, `supplied` (with `value:`), or `skip`. This step reads the
@@ -216,17 +227,155 @@ def _git(*args: str):
     return checkouts.git(*args)
 
 
-def _repo(ws: Path, unit: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def _repos(ws: Path, unit: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The sources of the unit's code for its pool, in the order repos.yaml
+    lists them (versions.repos_for): for the first of the component and its
+    roles that has any. Each is tagged with the name it `matched`."""
     for name in [unit["component"], *unit["roles"]]:
-        r = versions.repo_for(ws, name, unit.get("pool_id"))
-        if r is not None:
-            return dict(r, matched=name)
-    return None
+        rows = versions.repos_for(ws, name, unit.get("pool_id"))
+        if rows:
+            return [dict(r, matched=name) for r in rows]
+    return []
 
 
-def _full(clone: str, ref: str) -> Optional[str]:
-    r = _git("-C", clone, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
-    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+def _in(name: str, why: str) -> str:
+    return f"in {name}: {why}"
+
+
+class Sources:
+    """The sources of one review's code, in the order repos.yaml lists them.
+
+    A source's clone is found, or made from its `url:`, only when a step
+    reaches it (versions.ensure_clone), so a later source is neither cloned
+    nor asked when an earlier one had what was needed. What was cloned or
+    fetched, and in which source, goes in `log`."""
+
+    def __init__(self, ws: Path, rows: Sequence[Mapping[str, Any]]):
+        self.ws = Path(ws)
+        self.rows = [dict(r) for r in rows]
+        self.have: dict[str, dict[str, Any]] = {}     # name -> ensure_clone's answer
+        self.tags: dict[str, dict[str, Any]] = {}     # tag -> find_tag's answer
+        self.log: list[dict[str, Any]] = []
+
+    def __bool__(self) -> bool:
+        return bool(self.rows)
+
+    @property
+    def many(self) -> bool:
+        return len(self.rows) > 1
+
+    def names(self) -> list[str]:
+        return [r["name"] for r in self.rows]
+
+    def text(self) -> str:
+        return versions.sources_text(self.rows)
+
+    def ensure(self, src: Mapping[str, Any]) -> Optional[str]:
+        """The source's clone, made from its url when there is none."""
+        if src["name"] not in self.have:
+            self.have[src["name"]] = versions.ensure_clone(self.ws, src)
+        return self.have[src["name"]]["clone"]
+
+    def here(self, src: Mapping[str, Any]) -> Optional[str]:
+        """The source's clone when one is already here; none is made."""
+        if src["name"] not in self.have:
+            named = src.get("clone")
+            if not ((named and checkouts.is_clone(str(named)))
+                    or checkouts.is_clone(str(versions.own_clone(self.ws, src["name"])))):
+                return None
+        return self.ensure(src)
+
+    def why_no_clone(self) -> str:
+        """Why no source has a clone, for the sources asked."""
+        rows = [(n, h["why"]) for n, h in self.have.items() if h["clone"] is None]
+        if len(rows) == 1:
+            return str(rows[0][1])
+        return "; ".join(_in(n, str(w)) for n, w in rows)
+
+    def find_tag(self, tag: str) -> dict[str, Any]:
+        """Tag `tag` looked up in each source in turn (its clone, then its
+        origin: checkouts.fetch_tag), stopping at the first that has it:
+        {full, where, src, clone, why, no_clone}. `no_clone`: no source had
+        a clone to look it up in."""
+        if tag in self.tags:
+            return self.tags[tag]
+        out: dict[str, Any] = {"full": None, "where": None, "src": None, "clone": None,
+                               "why": None, "no_clone": False}
+        tried: list[tuple[str, str]] = []
+        clones = 0
+        for src in self.rows:
+            clone = self.ensure(src)
+            if clone is None:
+                tried.append((src["name"], "there is no clone to look the tag up in: "
+                                           f"{self.have[src['name']]['why']}"))
+                continue
+            clones += 1
+            got = checkouts.fetch_tag(clone, tag)
+            if got["full"]:
+                if got["fetched"]:
+                    self.log.append({"what": "tag", "tag": tag, "commit": got["full"],
+                                     "repo": src["name"], "clone": clone})
+                out.update(full=got["full"], where=got["where"], src=src, clone=clone)
+                break
+            tried.append((src["name"], got["why"]))
+        if out["full"] is None:
+            out["no_clone"] = clones == 0
+            out["why"] = (tried[0][1] if len(tried) == 1
+                          else "; ".join(_in(n, w) for n, w in tried))
+        self.tags[tag] = out
+        return out
+
+    def place(self, commits: Mapping[str, str]) -> dict[str, Any]:
+        """One clone that holds every commit in `commits` ({side: commit}),
+        for git log and diff: {src, clone, placed, full: {side: full},
+        found: {side: [source names]}, why: {side: [(name, why)]}}.
+
+        First, with no network: the first source, in order, whose clone is
+        already here and holds them all. Else, in order, each source (made
+        from its url when need be) with the missing commits fetched by sha
+        from its own origin; the first that then holds them all. When none
+        does, `src` and `clone` name the first source with a clone, and
+        `placed` is False. With no commit to place, the first source with
+        a clone."""
+        def holds(clone: str) -> dict[str, Optional[str]]:
+            return {s: checkouts.full_commit(clone, c) for s, c in commits.items()}
+
+        for src in self.rows:
+            clone = self.here(src)
+            if clone is not None:
+                got = holds(clone)
+                if all(got.values()):
+                    return {"src": src, "clone": clone, "placed": True, "full": got,
+                            "found": {}, "why": {}}
+        first: Optional[tuple[dict[str, Any], str]] = None
+        full: dict[str, Optional[str]] = {s: None for s in commits}
+        found: dict[str, list[str]] = {s: [] for s in commits}
+        why: dict[str, list[tuple[str, str]]] = {s: [] for s in commits}
+        for src in self.rows:
+            clone = self.ensure(src)
+            if clone is None:
+                continue
+            first = first or (src, clone)
+            got = holds(clone)
+            for s, c in commits.items():
+                if got[s] is None:
+                    f = checkouts.fetch_commit(clone, c)
+                    got[s] = f["full"]
+                    if f["fetched"]:
+                        self.log.append({"what": "commit", "commit": f["full"],
+                                         "asked_for": c, "repo": src["name"], "clone": clone})
+                    if f["full"] is None:
+                        why[s].append((src["name"], str(f["why"])))
+            for s, v in got.items():
+                if v:
+                    found[s].append(src["name"])
+                    full[s] = full[s] or v
+            if all(got.values()):
+                return {"src": src, "clone": clone, "placed": True, "full": got,
+                        "found": {}, "why": {}}
+        src, clone = first if first else (None, None)
+        return {"src": src, "clone": clone, "placed": False, "full": full, "found": found,
+                "why": why}
 
 
 def _containers(unit: Mapping[str, Any]) -> set[str]:
@@ -371,21 +520,28 @@ def _epp_names(cluster: scope.Cluster, pool: str) -> list[str]:
         return []
 
 
-def _tag_where(repo: Mapping[str, Any], got: Mapping[str, Any]) -> str:
-    """Where checkouts.fetch_tag found a tag, in words."""
+def _tag_where(got: Mapping[str, Any], many: bool) -> str:
+    """Where Sources.find_tag found a tag, in words (naming the source when
+    there are several)."""
+    of = f"{got['src']['name']}'s " if many else "the "
     if got["where"] == "clone":
-        return f"a tag in the clone {repo['clone']}"
-    return f"a tag on the clone's origin (its commit fetched into {repo['clone']})"
+        return f"a tag in {of}clone {got['clone']}"
+    return f"a tag on {of}clone's origin (its commit fetched into {got['clone']})"
 
 
 def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_day: str,
-                 new_day: str, repo: Optional[Mapping[str, Any]], clone_ok: bool,
+                 new_day: str, sources: Optional[Sources],
                  cluster: scope.Cluster, owner: Optional[Mapping[str, Any]],
-                 supplied: Sequence[Mapping[str, Any]],
-                 log: Optional[list] = None) -> dict[str, Any]:
+                 supplied: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """{side, day, images, tag, commit, how, source, note, in_clone, full,
-    fetch_failed}. What was fetched to get there goes in `log` (not in the
-    result, so the material reads the same before and after a fetch)."""
+    fetch_failed}, and `found_in` (the source a tag was found in) when
+    there are several sources. A release or image tag is looked up in each
+    source in turn (Sources.find_tag). `in_clone`, `full` and
+    `fetch_failed` are left for prepare_one, which puts both sides in one
+    clone (Sources.place). What was fetched goes in the sources' log (not
+    in the result, so the material reads the same before and after a
+    fetch)."""
+    srcs = sources if sources is not None else Sources(ws, [])
     pool = unit["pool_id"]
     images = _images(ws, day, pool, unit)
     tags = sorted({t for t in (image_tag(i) for i in images) if t})
@@ -393,14 +549,15 @@ def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_
                            "tag": tags[0] if len(tags) == 1 else None, "commit": None,
                            "how": "missing", "source": None, "note": None, "in_clone": None,
                            "full": None, "fetch_failed": None}
+    if srcs.many:
+        out["found_in"] = None
     notes = []
-    tried: dict[str, dict[str, Any]] = {}     # tag -> fetch_tag's answer, so none is asked twice
     if owner and owner.get(side):
         how = ANSWER_WORDS.get(str(owner.get("source") or "inbox"), "inbox answer")
         out.update(commit=owner[side], how="supplied",
                    source=f"the owner ({owner['who']}, {how} {owner['item_id']})")
     if out["commit"] is None:
-        names = sorted({unit["component"], *unit["roles"], *([repo["name"]] if repo else [])})
+        names = sorted({unit["component"], *unit["roles"], *srcs.names()})
         got = _from_supplied(supplied, names, pool, side, old_day, new_day)
         if got:
             out.update(commit=got["commit"], how="supplied",
@@ -414,17 +571,22 @@ def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_
             from_tag = seen.get("from") == vllm_info.HOW_TAG
             if code["commit"]:
                 out.update(commit=code["commit"], how="measured", source=src)
-            elif code["tag"] and clone_ok:
-                got = tried[code["tag"]] = checkouts.fetch_tag(repo["clone"], code["tag"])
+            elif code["tag"] and srcs:
+                got = srcs.find_tag(code["tag"])
                 if got["full"]:
+                    where = (f", {_tag_where(got, srcs.many)}" if from_tag
+                             else f" in {got['src']['name']}" if srcs.many else "")
                     out.update(commit=got["full"], how="from-tag" if from_tag else "measured",
-                               source=f"{src}; tag {code['tag']}"
-                                      + (f", {_tag_where(repo, got)}" if from_tag else ""))
-                    if got["fetched"] and log is not None:
-                        log.append({"what": "tag", "tag": code["tag"], "commit": got["full"]})
+                               source=f"{src}; tag {code['tag']}{where}")
+                    if srcs.many:
+                        out["found_in"] = got["src"]["name"]
+                elif got["no_clone"]:
+                    notes.append(f"vLLM said version {seen['version']} on {day}; the tag "
+                                 f"{code['tag']} can't be looked up: no local clone")
                 else:
+                    tried = f" (tried {srcs.text()})" if srcs.many else ""
                     notes.append(f"vLLM said version {seen['version']} on {day}, and tag "
-                                 f"{code['tag']} could not be found: {got['why']}")
+                                 f"{code['tag']} could not be found{tried}: {got['why']}")
             elif code["tag"]:
                 notes.append(f"vLLM said version {seen['version']} on {day}; the tag "
                              f"{code['tag']} can't be looked up: no local clone")
@@ -480,29 +642,23 @@ def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_
             # A CI convention: the image tag names the commit built, not a git tag
             out.update(commit=SHA_TAG.match(tags[0]).group(1), how="from-tag",
                        source=f"image tag {tags[0]} (a commit, not a git tag)")
-        elif not clone_ok:
-            notes.append(f"the image tag {tags[0]} can't be looked up: no local clone")
         else:
-            got = tried.get(tags[0]) or checkouts.fetch_tag(repo["clone"], tags[0])
-            if got["full"]:
+            got = srcs.find_tag(tags[0]) if srcs else {"no_clone": True}
+            if got.get("full"):
                 out.update(commit=got["full"], how="from-tag",
-                           source=f"image tag {tags[0]}, {_tag_where(repo, got)}")
-                if got["fetched"] and log is not None:
-                    log.append({"what": "tag", "tag": tags[0], "commit": got["full"]})
+                           source=f"image tag {tags[0]}, {_tag_where(got, srcs.many)}")
+                if srcs.many:
+                    out["found_in"] = got["src"]["name"]
+            elif got["no_clone"]:
+                notes.append(f"the image tag {tags[0]} can't be looked up: no local clone")
+            elif srcs.many:
+                notes.append(f"the image tag {tags[0]} is not a tag in any source's clone "
+                             f"(tried {srcs.text()}), and Ascender could not get it from "
+                             f"their origins: {got['why']}")
             else:
                 notes.append(f"the image tag {tags[0]} is not a tag in the clone "
-                             f"{repo['clone']}, and Ascender could not get it from the "
+                             f"{srcs.have[srcs.names()[0]]['clone']}, and Ascender could not get it from the "
                              f"clone's origin: {got['why']}")
-    if out["commit"] and clone_ok:
-        out["full"] = _full(repo["clone"], out["commit"])
-        if out["full"] is None:
-            got = checkouts.fetch_commit(repo["clone"], out["commit"])
-            out["full"] = got["full"]
-            if got["fetched"] and log is not None:
-                log.append({"what": "commit", "commit": got["full"],
-                            "asked_for": out["commit"]})
-            out["fetch_failed"] = got["why"]
-        out["in_clone"] = out["full"] is not None
     if notes and out["note"] is None:
         out["note"] = "; ".join(notes)
     return out
@@ -652,35 +808,38 @@ def _record_answers(ws: Path, unit: Mapping[str, Any], cid: str, day: str, folde
 
 
 def _record_fetches(ws: Path, unit: Mapping[str, Any], cid: str, day: str, folder: str,
-                    repo: Optional[Mapping[str, Any]], have: Optional[Mapping[str, Any]],
-                    log: Sequence[Mapping[str, Any]], *, by: str,
-                    at: Optional[str]) -> list[str]:
-    """What Ascender cloned or fetched for this review: an event each (source
-    agent), and a line for the output. A second run fetches nothing, so it
-    adds nothing."""
-    if not repo:
+                    srcs: Sources, *, by: str, at: Optional[str]) -> list[str]:
+    """What Ascender cloned or fetched for this review, in each source: an
+    event each (source agent, naming the source), and a line for the
+    output. A second run fetches nothing, so it adds nothing."""
+    if not srcs:
         return []
     evs, lines = [], []
-    if have and have.get("note"):
-        lines.append(have["note"])
-    if have and have.get("made"):
-        lines.append(f"cloned {repo.get('url')} into {repo['clone']}")
-        evs.append(ledger.make(
-            "cloned", who=by, source="agent", cluster_id=cid, pool_id=unit["pool_id"],
-            key=["code-review", "cloned", repo["name"], repo["clone"]], at=at, snapshot_id=day,
-            detail={"review": folder, "repo": repo["name"], "url": repo.get("url"),
-                    "clone": repo["clone"]}))
-    seen = set()
-    for x in log:
-        if x["commit"] in seen:
+    for src in srcs.rows:
+        have = srcs.have.get(src["name"])
+        if not have:
             continue
-        seen.add(x["commit"])
+        if have.get("note"):
+            lines.append(have["note"])
+        if have.get("made"):
+            lines.append(f"cloned {src.get('url')} into {have['clone']}")
+            evs.append(ledger.make(
+                "cloned", who=by, source="agent", cluster_id=cid, pool_id=unit["pool_id"],
+                key=["code-review", "cloned", src["name"], have["clone"]], at=at,
+                snapshot_id=day,
+                detail={"review": folder, "repo": src["name"], "url": src.get("url"),
+                        "clone": have["clone"]}))
+    seen = set()
+    for x in srcs.log:
+        if (x["repo"], x["commit"]) in seen:
+            continue
+        seen.add((x["repo"], x["commit"]))
         what = f"tag {x['tag']}" if x["what"] == "tag" else f"commit {x['asked_for']}"
-        lines.append(f"fetched {what} ({x['commit']}) from the origin of {repo['clone']}")
+        lines.append(f"fetched {what} ({x['commit']}) from the origin of {x['clone']}")
         evs.append(ledger.make(
             "fetched", who=by, source="agent", cluster_id=cid, pool_id=unit["pool_id"],
-            key=["code-review", "fetched", repo["name"], x["commit"]], at=at, snapshot_id=day,
-            detail={"review": folder, "repo": repo["name"], "clone": repo["clone"],
+            key=["code-review", "fetched", x["repo"], x["commit"]], at=at, snapshot_id=day,
+            detail={"review": folder, "repo": x["repo"], "clone": x["clone"],
                     "commit": x["commit"], "asked_for": x.get("asked_for") or x.get("tag")}))
     ledger.append(ledger.workspace_events(ws), evs)
     return lines
@@ -753,7 +912,9 @@ def material_md(m: Mapping[str, Any]) -> str:
              f"The {m['component']} image of pool `{m['pool_id']}` changed between "
              f"{m['old']['day']} and {m['day']}.", "",
              f"- Repo: {repo.get('name') or 'none named in repos.yaml'}"
-             + (f", local clone `{repo['clone']}`" if repo.get("clone") else ""),
+             + (f", local clone `{repo['clone']}`" if repo.get("clone") else "")
+             + (f" (sources tried in order: {', then '.join(m['sources'])})"
+                if m.get("sources") else ""),
              f"- Old ({m['old']['day']}): {_side_text(m['old'])}",
              f"- New ({m['new']['day']}): {_side_text(m['new'])}"]
     for side in SIDES:
@@ -821,17 +982,22 @@ def material_md(m: Mapping[str, Any]) -> str:
 
 
 def _ask(ws: Path, *, unit: Mapping[str, Any], day: str, cid: str, folder: Path,
-         missing: list[str], repo: Optional[Mapping[str, Any]], at: Optional[str], by: str,
-         both: bool) -> str:
+         missing: list[str], repo: Optional[Mapping[str, Any]], srcs: Optional[Sources] = None,
+         at: Optional[str], by: str, both: bool) -> str:
     rel = _rel(ws, folder)
     comp, pool = unit["component"], unit["pool_id"]
     body = [f"The {comp} image of pool `{pool}` changed on {day}. To review the new code "
             "against the pool's findings (in progress and done), Ascender needs the old and "
             "the new commit in a local clone. What is missing:", ""]
     body += [f"- {x}" for x in missing]
-    body += ["", "Ascender fetches a missing commit or tag from the clone's origin by itself, "
-             "and clones a repo whose `url:` repos.yaml gives; here that failed, could not be "
-             "tried, or the commit is not known at all. Then answer:", "",
+    many = bool(srcs and srcs.many)
+    body += ["", ("Ascender looks for a tag in each of the sources repos.yaml lists for "
+                  f"{comp} ({srcs.text()}), in that order, and needs both commits in one "
+                  "of their clones. It fetches a missing commit or tag from each source's "
+                  "own origin by itself" if many else
+                  "Ascender fetches a missing commit or tag from the clone's origin by itself")
+             + ", and clones a repo whose `url:` repos.yaml gives; here that failed, could not "
+             "be tried, or the commit is not known at all. Then answer:", "",
              "- `fetched`: you fetched the commit or the tag into the clone yourself (for "
              f"example `git -C {repo['clone'] if repo and repo.get('clone') else '<clone>'} "
              "fetch --tags origin`), or named the clone, or its `url:`, in repos.yaml "
@@ -868,47 +1034,79 @@ def prepare_one(ws: Path, *, doc: Mapping[str, Any], unit: Mapping[str, Any],
     cid = doc.get("cluster_id") or cluster.cluster_id
     folder = review_root(ws) / folder_name(day, unit["pool_id"], unit["component"])
     rel = _rel(ws, folder)
-    repo = _repo(ws, unit)
-    have = versions.ensure_clone(ws, repo) if repo else None
-    if repo and have["clone"]:
-        repo = dict(repo, clone=have["clone"])
-    clone_ok = bool(have and have["clone"])
-    log: list[dict[str, Any]] = []
+    srcs = Sources(ws, _repos(ws, unit))
     m: dict[str, Any] = {"schema": SCHEMA, "folder": folder.name, "day": day,
                          "compared_with": old_day, "cluster_id": cid, "pool_id": unit["pool_id"],
                          "component": unit["component"], "roles": unit["roles"],
-                         "changes": unit["changes"],
-                         "repo": ({"name": repo["name"], "clone": repo["clone"],
-                                   "matched": repo["matched"]} if repo else None),
+                         "changes": unit["changes"], "repo": None,
                          "missing": [], "asked": [],
                          "review_file": REVIEW}
+    if srcs.many:
+        m["sources"] = srcs.names()
     supplied = _supplied_rows(ws, [old_day, day])
 
-    def sides(owner: Optional[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-        return {side: resolve_side(ws, unit=unit, side=side, day=d, old_day=old_day,
-                                   new_day=day, repo=repo, clone_ok=clone_ok, cluster=cluster,
-                                   owner=owner, supplied=supplied, log=log)
-                for side, d in (("old", old_day), ("new", day))}
+    def sides(owner: Optional[Mapping[str, Any]]) -> tuple[dict[str, dict[str, Any]],
+                                                          dict[str, Any]]:
+        got = {side: resolve_side(ws, unit=unit, side=side, day=d, old_day=old_day,
+                                  new_day=day, sources=srcs, cluster=cluster,
+                                  owner=owner, supplied=supplied)
+               for side, d in (("old", old_day), ("new", day))}
+        if not srcs:
+            return got, {"src": None, "clone": None, "placed": False}
+        # Both commits in one clone: git log and diff need them together
+        where = srcs.place({k: s["commit"] for k, s in got.items() if s["commit"]})
+        for k, s in got.items():
+            if not s["commit"] or where["clone"] is None:
+                continue
+            s["full"] = where["full"][k]
+            s["in_clone"] = bool(where["placed"] or where["src"]["name"] in where["found"][k])
+            ws_ = where["why"].get(k) or []
+            if ws_ and not s["in_clone"]:
+                s["fetch_failed"] = (ws_[0][1] if len(ws_) == 1 and not srcs.many
+                                     else "; ".join(_in(n, w) for n, w in ws_))
+        return got, where
 
-    first = sides(None)
+    first, where = sides(None)
     answers = read_answers(ws, rel, [k for k, s in first.items() if not s["full"]], live)
-    m.update(sides(answers["supplied"]) if answers["supplied"] else first)
+    if answers["supplied"]:
+        first, where = sides(answers["supplied"])
+    m.update(first)
+    repo = None
+    if srcs:
+        src = where["src"] or srcs.rows[0]
+        repo = dict(src, clone=where["clone"] or src.get("clone"))
+        m["repo"] = {"name": repo["name"], "clone": repo["clone"], "matched": repo["matched"]}
     m["owner_answers"] = [{k: r[k] for k in ("item_id", "choice", "who", "value", "source")}
                           for r in answers["rows"]]
     m["problems"] = answers["problems"]
-    if not repo:
+    clone_ok = bool(where["clone"])
+    if not srcs:
         m["missing"].append(f"no clone: repos.yaml names no repo that holds "
                             f"{' or '.join([unit['component'], *unit['roles']])}")
     elif not clone_ok:
-        m["missing"].append(f"no clone: {have['why']}")
+        m["missing"].append(f"no clone: {srcs.why_no_clone()}")
     for side in SIDES:
         s = m[side]
+        other = "new" if side == "old" else "old"
         if not s["commit"]:
             m["missing"].append(f"the {side} commit ({s['day']}): {s['note'] or 'not known'}")
-        elif clone_ok and not s["in_clone"]:
+        elif not clone_ok or where["placed"] or (s["in_clone"] and not srcs.many):
+            continue
+        elif not srcs.many:
             m["missing"].append(f"the {side} commit {s['commit']} ({s['how']}, {s['source']}) "
                                 f"is not in the clone {repo['clone']}, and Ascender could not "
                                 f"fetch it from the clone's origin: {s['fetch_failed']}")
+        elif not where["found"][side]:
+            m["missing"].append(f"the {side} commit {s['commit']} ({s['how']}, {s['source']}) "
+                                f"is in none of the clones of {srcs.text()}, and Ascender "
+                                f"could not fetch it from their origins: "
+                                f"{'; '.join(_in(n, w) for n, w in where['why'][side])}")
+        elif m[other]["commit"] and where["why"][side]:
+            m["missing"].append(f"the {side} commit {s['commit']} ({s['how']}, {s['source']}) "
+                                f"is only in {' and '.join(where['found'][side])}, not in a "
+                                f"clone that also holds the {other} commit, and Ascender could "
+                                f"not fetch it from the other sources' origins: "
+                                f"{'; '.join(_in(n, w) for n, w in where['why'][side])}")
     if answers["skip"]:
         sk = answers["skip"]
         m["status"] = "skipped"
@@ -925,10 +1123,10 @@ def prepare_one(ws: Path, *, doc: Mapping[str, Any], unit: Mapping[str, Any],
         m["cases"] = _cases(ws, unit["pool_id"])
     notes = _record_answers(ws, unit, cid, day, folder.name, answers,
                             m["status"] in ("ready", "same-commit"), by=by, at=at)
-    notes += _record_fetches(ws, unit, cid, day, folder.name, repo, have, log, by=by, at=at)
+    notes += _record_fetches(ws, unit, cid, day, folder.name, srcs, by=by, at=at)
     if m["status"] == "missing":
         m["asked"] = [_ask(ws, unit=unit, day=day, cid=cid, folder=folder,
-                           missing=m["missing"], repo=repo, at=at, by=by,
+                           missing=m["missing"], repo=repo, srcs=srcs, at=at, by=by,
                            both=not m["old"]["full"] and not m["new"]["full"])]
     _write(folder / MATERIAL_JSON, json.dumps(m, indent=1, sort_keys=True) + "\n")
     _write(folder / MATERIAL_MD, material_md(m))

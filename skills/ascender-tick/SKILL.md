@@ -740,9 +740,12 @@ versions against the pool's findings:
    and done.
    A commit or tag the clone lacks is fetched from the clone's `origin`
    (objects only), and a repo with a `url:` in repos.yaml and no clone is
-   cloned into the workspace's `clones/`. Only when that fails, or a commit
-   is not known, does it say so, and an inbox item asks the owner. Don't
-   fetch or clone yourself; pass the question on.
+   cloned into the workspace's `clones/`. When repos.yaml lists more than
+   one source for the component (a fork, then its upstream, say), each is
+   tried in file order, and the diff is read in the first clone that holds
+   (or can fetch) both commits; `material.md` names that clone. Only when
+   that fails, or a commit is not known, does it say so, and an inbox item
+   asks the owner. Don't fetch or clone yourself; pass the question on.
 2. When the material says it is ready: read it, then read the changed code
    in the local clone it names (`git log`, `git show`, `git diff` between
    the two commits, read only). For each finding: does the new code fix it,
