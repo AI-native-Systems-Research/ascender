@@ -48,3 +48,28 @@ def test_after_a_rollout_the_epp_in_use_is_not_called_a_shadow():
     assert items[0]["what"] == ("Shadow EPP deployments v5, v7 emitting full "
                                 "metric sets at zero")
     assert "scoped to the v6 deployment" in items[0]["correct_response"]
+
+
+def test_short_names_drop_the_shared_dash_ended_start():
+    """No os.path.commonprefix (deprecated in Python 3.15), so this holds on
+    every Python version."""
+    among = ["x-epp-v5", "x-epp-v6", "x-epp-v7"]
+    assert di.short_epp_names(["x-epp-v6", "x-epp-v5"], among) == ["v6", "v5"]
+    # The shared start "x-epp-v" is cut back to its last dash.
+    assert di.short_epp_names(["x-epp-v8"], ["x-epp-v8", "x-epp-v9"]) == ["v8"]
+    # One EPP, or none: nothing is cut.
+    assert di.short_epp_names(["x-epp-v5"], ["x-epp-v5"]) == ["x-epp-v5"]
+    assert di.short_epp_names(["x-epp-v5"], []) == ["x-epp-v5"]
+    # No shared dash-ended start: names stay whole.
+    assert di.short_epp_names(["alpha", "beta"], ["alpha", "beta"]) == ["alpha", "beta"]
+    # A name equal to the cut start keeps its full form.
+    assert di.short_epp_names(["x-"], ["x-", "x-a"]) == ["x-"]
+
+
+def test_common_prefix_is_by_string_not_by_path():
+    assert di._common_prefix(["x-epp-v5", "x-epp-v6"]) == "x-epp-v"
+    assert di._common_prefix(["a/bc", "a/bd"]) == "a/b"
+    assert di._common_prefix(["same", "same"]) == "same"
+    assert di._common_prefix(["abc", "ab"]) == "ab"
+    assert di._common_prefix(["abc", "xyz"]) == ""
+    assert di._common_prefix([]) == ""
