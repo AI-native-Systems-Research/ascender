@@ -556,6 +556,21 @@ Each day's `flow-control.json` says which namespaces were asked, and why.
 adds them to earlier days, with the same preview, `--counts-only` and
 `--confirm` steps; above 20,000 series on a day it stops to ask you.
 
+**Per-pod traffic.** From the day `pod_traffic_from` in `recording.yaml`
+names, the daily run asks the traffic question by router pod, not by app
+label (the "pods" form, router facts Step 0). A day keeps the text it was
+asked with, so moving or removing the key never makes a stored day due
+again. Without the key, nothing changes. Each pods day gets a frozen
+`snapshots/<day>/traffic-carry.json` (schema `traffic-carry/1`): the
+history the traffic check needs from the last stored day. It is written
+once and never rewritten. A carry file that cannot be read, or is not a
+`traffic-carry/1` document, is skipped: the check goes on without it and
+says so. When a pool's router is gone and
+a new InferencePool cannot be placed (rule d), the pool runs on it
+provisionally: that pool-day's flags are watch-only, and the day raises
+one item, a possible new pool. See "The pods form" in
+`detectors/core/README.md`.
+
 **What a day left out.** A day's question list is built once, from
 `cluster.yaml` as it was that day. When `cluster.yaml` was wrong then (a
 namespace counted as holding several pools, so a pool's GPU questions

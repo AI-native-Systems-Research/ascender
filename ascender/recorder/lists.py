@@ -428,7 +428,8 @@ def pool_scopes(cluster_path: Path, *, lookback: str = "1d",
 STAND_IN_POOL = "undeclared-pool-{n}"
 
 
-def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[dict[str, Any]]:
+def day_traffic(day: date, workspace: Optional[Path], cluster: Any, *,
+                notes: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
     """core.traffic.check_traffic from the day's own saved replies to the
     shared traffic questions (asked first by the daily run), or None when
     the day has no saved traffic reply.
@@ -436,7 +437,11 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[
     The day is checked in the form it recorded, as the tools check it
     (core.traffic.recorded_form): legacy when it holds the old traffic
     question's reply, else pods when it holds the per-pod one, with the
-    day's frozen carry (ascender.recorder.traffic_carry)."""
+    day's frozen carry (ascender.recorder.traffic_carry). A carry file
+    that cannot be used is not used, as the runner and the tools do with
+    the same file: the day is checked with no carry, only with the saved
+    discovery its verdict run is given (none: no history at all), and
+    `notes` (when given) gets the tools' words for it."""
     if workspace is None:
         return None
     path = Path(workspace) / "snapshots" / day.isoformat() / "replies" / "replies.jsonl"
@@ -462,12 +467,19 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[
     if "traffic_by_pod" not in found:
         return None
     from ascender.recorder import traffic_carry
-    carry = core_traffic.day_carry(Path(workspace) / "snapshots" / day.isoformat())
-    if carry is None:
+    carry, bad = traffic_carry.stored_carry(Path(workspace), day.isoformat())
+    previous = None
+    if bad is not None:
+        # The runner and the tools then fall back on the --traffic-previous
+        # they are given (core.traffic._check_pods): the same here.
+        previous = traffic_carry.verdict_previous(Path(workspace), day.isoformat())
+        if notes is not None:
+            notes.append(bad)
+    elif carry is None:
         carry = traffic_carry.build_carry(Path(workspace), day.isoformat())
     return core_traffic.check_traffic(
         cluster, found["traffic_by_pod"], [found.get("epp_pools"), found.get("epp_pools_fallback")],
-        form="pods", carry=carry)
+        previous=previous, form="pods", carry=carry)
 
 
 def _pods_notes(cluster: Any, result: dict[str, Any]
@@ -645,7 +657,7 @@ def cluster_for_day(day: date, workspace: Optional[Path],
     real one), "pool_ids" (its declared pools that can be listed),
     "unlisted" ({pool: why} for a declared pool whose facts are missing,
     or there but broken, see `unfitted_pools`), "traffic" ({pool: note} or {"_cluster": why
-    not}). The real cluster.yaml unless the day's saved
+    not}; on a pods day whose carry file cannot be used, "_cluster" says so). The real cluster.yaml unless the day's saved
     traffic replies say the tools will use other EPPs (see above); then a
     temporary copy with those EPPs active, alive inside the `with`.
     `base_cluster`: another cluster.yaml instead of the workspace's (with
@@ -657,7 +669,8 @@ def cluster_for_day(day: date, workspace: Optional[Path],
     unlisted = unfitted_pools(base, cluster.pool_ids())
     info: dict[str, Any] = {"cluster": str(base), "unlisted": unlisted,
                             "pool_ids": [p for p in cluster.pool_ids() if p not in unlisted]}
-    result = day_traffic(day, workspace, cluster)
+    carry_notes: list[str] = []
+    result = day_traffic(day, workspace, cluster, notes=carry_notes)
     if result is None:
         info["traffic"] = {CLUSTER: "no saved traffic reply for this day; cluster.yaml's "
                                     "active EPPs"}
@@ -668,6 +681,8 @@ def cluster_for_day(day: date, workspace: Optional[Path],
         # (--traffic-result) and fill each pool's router variables from its
         # block, as the snapshot runs do. cluster.yaml is the real one.
         given, notes = _pods_notes(cluster, result)
+        if carry_notes:
+            notes[CLUSTER] = "; ".join(carry_notes)
         info["traffic"] = notes
         info["traffic_blocks"] = dict(given["pools"])
         with tempfile.TemporaryDirectory(prefix="ascender-traffic-") as t:

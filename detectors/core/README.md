@@ -840,7 +840,10 @@ the same answer. The first pods day's carry is seeded from the last
 legacy day's verdict of record (its discovery); until that verdict is
 there the recorder leaves the file to the verdict run. Expected names that
 do not exist under the new naming are dropped from that one comparison,
-with a report line.
+with a report line. A file that is not a `traffic-carry/1` document is not
+used by any reader: the day is checked with no carry (only the
+`--traffic-previous` a run is given), with the note "the day's traffic
+carry is not used: <why>".
 
 ```python
 carry_of(result, carry, day, *, from_day=None) -> dict     # pure; a legacy result seeds one
@@ -856,7 +859,8 @@ result's facts in the carry's shape (the rule pack's `traffic_discovery`,
 the runner's discovery file), so the history goes on from run to run.
 A stored day replayed live against a local Prometheus (`rules replay
 --local`, the busy pass) keeps its form: the rule pack's `--traffic-form`,
-and on a pods day the day's carry as `--traffic-previous`.
+and on a pods day the day's carry as `--traffic-previous` (none when the
+file cannot be used: that replay runs with no history and says so).
 
 **The pods block**: today's keys first, in today's order (`expected_from`
 is `cluster.yaml` or `last_stored_day`; `inference_pools` items gain `rule`

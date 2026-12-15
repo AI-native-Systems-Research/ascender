@@ -89,26 +89,49 @@ def last_stored_day(workspace: Path, day: str) -> Optional[tuple[str, str]]:
     return None
 
 
+#: The words a day's carry file that cannot be used is said with, as the
+#: runner and the three detectors say it (ascender.detect.day_carry,
+#: run_rules.snapshot_carry, peer_group, headroom).
+NOT_USED = "the day's traffic carry is not used: {}"
+
+
+def stored_carry(workspace: Path, day: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """(the day's frozen carry, a note). (carry, None): the file is good.
+    (None, None): the day has no file. (None, note): the file is there but
+    is not a traffic-carry/1 document. It is not used: the day is checked
+    with no carry, as the runner and the tools check it with the same file
+    (they fall back on the saved discovery they are given, if any)."""
+    try:
+        return core_traffic.day_carry(Path(workspace) / "snapshots" / day), None
+    except ValueError as exc:
+        return None, NOT_USED.format(exc)
+
+
 def day_result(workspace: Path, day: str, cluster: core_scope.Cluster, *,
                carry: Optional[dict[str, Any]] = None,
                previous: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """core.traffic.check_traffic for a stored day, from its own replies in
     the form it recorded; a pods day with its frozen carry (`carry`, else
     its file, else one built in memory), a legacy day with `previous` (the
-    saved discovery its verdict run is given). None when it recorded no
-    traffic question."""
+    saved discovery its verdict run is given). A pods day whose carry file
+    cannot be used (`stored_carry`): no carry, only the saved discovery its
+    verdict run is given, as the runner and the tools check it. None when
+    it recorded no traffic question."""
     client = day_client(workspace, day)
     form = day_form(workspace, day, client)
     if form is None or client is None:
         return None
     form, sources = core_traffic.recorded_sources(client, _moment(day))
+    pods_previous = None
     if form == "pods" and carry is None:
-        carry = core_traffic.day_carry(Path(workspace) / "snapshots" / day)
-        if carry is None:
+        carry, bad = stored_carry(workspace, day)
+        if bad is not None:
+            pods_previous = verdict_previous(workspace, day)
+        elif carry is None:
             carry = build_carry(workspace, day)
     return core_traffic.check_traffic(
         cluster, sources["traffic"], [sources["epp_pools"], sources["epp_pools_fallback"]],
-        previous=previous if form == "legacy" else None,
+        previous=previous if form == "legacy" else pods_previous,
         form=form, carry=carry if form == "pods" else None)
 
 
@@ -128,7 +151,7 @@ def _verdict_result(workspace: Path, day: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def _verdict_previous(workspace: Path, day: str) -> Optional[dict[str, Any]]:
+def verdict_previous(workspace: Path, day: str) -> Optional[dict[str, Any]]:
     """The saved discovery a day's verdict run is given as its previous run
     (ascender.detect.choose_previous at the day's moment), or None."""
     from ascender import detect
@@ -151,7 +174,7 @@ def _legacy_result(workspace: Path, day: str) -> Optional[dict[str, Any]]:
     if result is not None:
         return result
     return day_result(workspace, day, core_scope.load_cluster(Path(workspace) / "cluster.yaml"),
-                      previous=_verdict_previous(workspace, day))
+                      previous=verdict_previous(workspace, day))
 
 
 def seed_waits(workspace: Path, day: str) -> Optional[str]:
@@ -176,8 +199,10 @@ def seed_waits(workspace: Path, day: str) -> Optional[str]:
 def build_carry(workspace: Path, day: str) -> dict[str, Any]:
     """The carry for `day`, from the last stored day before it: a pods day's
     check with its own carry (core.traffic.carry_of), or the seed from a
-    legacy day's discovery. No earlier day: an empty carry. Pure in what it
-    reads: stored files only, nothing is written."""
+    legacy day's discovery. No earlier day: an empty carry. A pods day
+    whose own carry file cannot be used (`stored_carry`) is checked as its
+    verdict run checked it (`day_result`), and nothing older is kept from
+    it. Pure in what it reads: stored files only, nothing is written."""
     last = last_stored_day(workspace, day)
     if last is None:
         return core_traffic.empty_carry(day)
@@ -185,30 +210,38 @@ def build_carry(workspace: Path, day: str) -> dict[str, Any]:
     if form == "legacy":
         result = _legacy_result(workspace, prev)
         return core_traffic.carry_of(result or {}, None, day, from_day=prev)
-    prev_carry = core_traffic.day_carry(Path(workspace) / "snapshots" / prev)
-    if prev_carry is None:
+    prev_carry, bad = stored_carry(workspace, prev)
+    if prev_carry is None and bad is None:
         prev_carry = build_carry(workspace, prev)
     result = day_result(workspace, prev, day_cluster(workspace, prev), carry=prev_carry)
     return core_traffic.carry_of(result or {}, prev_carry, day, from_day=prev)
 
 
-def replay_inputs(workspace: Path, day: str, folder: Path) -> tuple[str, Optional[Path]]:
-    """(form, --traffic-previous file or None) for a stored day replayed
-    live against a local Prometheus (rules replay --local, busy rules).
-    The form is the one the day recorded, else the one it would be asked
-    in (record.traffic_form). A legacy day gets no file, as before. A pods
-    day gets its frozen carry (else one built from the earlier days),
-    written into `folder` (scratch), so the replay checks it as its
-    verdict did."""
+def replay_inputs(workspace: Path, day: str, folder: Path
+                  ) -> tuple[str, Optional[Path], Optional[str]]:
+    """(form, --traffic-previous file or None, a note or None) for a stored
+    day replayed live against a local Prometheus (rules replay --local,
+    busy rules). The form is the one the day recorded, else the one it
+    would be asked in (record.traffic_form). A legacy day gets no file, as
+    before. A pods day gets its frozen carry (else one built from the
+    earlier days), written into `folder` (scratch), so the replay checks
+    it as its verdict did. A pods day whose carry file cannot be used
+    (`stored_carry`) keeps its form but gets no file, so the replay runs
+    with no history (its verdict also had the saved earlier result, so
+    the two may differ); the note says so."""
     from ascender.recorder import record
     workspace = Path(workspace)
     form = day_form(workspace, day) or record.traffic_form(day, workspace)
     if form != "pods":
-        return form, None
-    carry = core_traffic.day_carry(workspace / "snapshots" / day) or build_carry(workspace, day)
+        return form, None, None
+    carry, bad = stored_carry(workspace, day)
+    if bad is not None:
+        return form, None, f"{bad}; the replay runs with no history"
+    if carry is None:
+        carry = build_carry(workspace, day)
     path = Path(folder) / f"traffic-previous-{day}.json"
     files.atomic_write_json(path, {"discovery": carry})
-    return form, path
+    return form, path, None
 
 
 def write_carry(workspace: Path, day: str, *, wait_for_verdict: bool = False

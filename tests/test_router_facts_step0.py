@@ -590,10 +590,12 @@ def test_g4_a_detector_that_disagrees_on_provisional_is_reported():
 # G3: the dry runs ask the snapshot run's texts, in all three tools
 # --------------------------------------------------------------------------- #
 
-def _asked(ws: Path, snap: Path, scratch: Path, mode: str) -> dict:
+def _asked(ws: Path, snap: Path, scratch: Path, mode: str,
+           traffic_previous: Path | None = None) -> dict:
     """Each real tool once per pool from `snapshot`, with the runner's
     arguments (tests/made_up_cluster.py's wrapper): every question asked
-    ("all"), or the ones the snapshot did not hold, answered made up."""
+    ("all"), or the ones the snapshot did not hold, answered made up.
+    `traffic_previous`: the saved discovery the runner passes, if any."""
     tests = Path(__file__).resolve().parent
     env = {k: v for k, v in os.environ.items() if k not in ("PROM_TOKEN", "PYTHONPATH")}
     env.update({"PROM_URL": "http://127.0.0.1:9", "PROM_TOKEN_FILE": "/nonexistent/token",
@@ -607,7 +609,7 @@ def _asked(ws: Path, snap: Path, scratch: Path, mode: str) -> dict:
             args = detect.tool_args(cluster_path=ws / "cluster.yaml", pool_id=pid,
                                     state=base / "state", out=base / "out",
                                     moment=timing.moment_for_day(D2), run_kind="snapshot",
-                                    snapshot=snap)
+                                    snapshot=snap, traffic_previous=traffic_previous)
             subprocess.run([sys.executable, "-I", "-B", "-c", mu._DISCOVER, str(log), mode,
                             str(tests), str(tests.parent), str(entry), "run", *args],
                            cwd=str(base), env=env, capture_output=True, text=True, timeout=600,
@@ -924,3 +926,123 @@ def test_p9_two_candidate_pools_raise_one_item(tmp_path):
     kinds = [c["kind"] for c in detect.changes_from_checks(two, {"traffic": r,
                                                                   "servers": servers})]
     assert "epp_change" not in kinds and "router_placement" in kinds
+
+
+# --------------------------------------------------------------------------- #
+# A carry file that cannot be used: every reader goes on without it
+# --------------------------------------------------------------------------- #
+
+BAD_CARRIES = ['{"schema": "something-else/9"}', "{not json at all"]
+
+
+def _d1_verdict_left(ws: Path) -> Path:
+    """The saved discovery D1's verdict run leaves (the runner saves a pods
+    day's facts in the carry's shape). Returns tool-state/."""
+    rm = timing.fixed_moment(at=timing.moment_for_day(D1))
+    result = traffic_carry.day_result(ws, D1, scope.load_cluster(ws / "cluster.yaml"))
+    saved = traffic.carry_of(result, traffic.day_carry(ws / "snapshots" / D1), None, from_day=D1)
+    detect.save_discovery(ws / "tool-state", cluster_id="c1", rm=rm, run_kind="snapshot",
+                          snapshot_id=D1, result={"discovery": saved})
+    return ws / "tool-state"
+
+
+@pytest.mark.parametrize("bad", BAD_CARRIES)
+def test_a_bad_carry_file_is_not_used_by_the_list_as_the_tools_do(tmp_path, no_prom, bad):
+    ws = tmp_path / "ws"
+    snap = three_days(ws)
+    state = _d1_verdict_left(ws)
+    (snap / traffic.CARRY_FILE).write_text(bad, encoding="utf-8")
+    day = date.fromisoformat(D2)
+    built = lists._build(day, REAL, ws)          # the build does not fail
+    note = built.traffic.pop(lists.CLUSTER)
+    assert note.startswith("the day's traffic carry is not used: ") and \
+        traffic.CARRY_FILE in note
+    assert built.traffic == {"pool-a": "ok: router-a2 (provisional)", "pool-b": "ok: router-b"}
+    assert built.questions
+    # The runner's check with the same file and the previous it is given:
+    # the same words, and the same check as the list's.
+    cluster = scope.load_cluster(ws / "cluster.yaml")
+    rm = timing.fixed_moment(at=timing.moment_for_day(D2))
+    prev_path, prev_doc, _notes = detect.choose_previous(state, rm)
+    assert prev_doc is not None
+    checks = detect.cluster_checks(cluster, rm=rm, snapshot=snap, previous=prev_doc)
+    assert checks["traffic_carry"] == note
+    listed = lists.day_traffic(day, ws, cluster)
+    assert listed == checks["traffic"]
+    # It follows that previous: with none, the check would differ.
+    assert listed != detect.cluster_checks(cluster, rm=rm, snapshot=snap,
+                                           previous=None)["traffic"]
+    # The rule pack does not use the file either.
+    from detectors.rule_pack import run_rules
+    assert run_rules.snapshot_carry(snap) is None
+    if bad != BAD_CARRIES[0]:
+        return                       # the texts once is enough
+    # G3: the dry runs ask the snapshot run's texts (the runner passes the
+    # tools the same previous).
+    dry: dict = {}
+    for q in built.questions:
+        dry.setdefault((q.tool, q.pool), set()).add(lists.normalize(q.query))
+    _answer_all(snap, [q.query for q in built.questions])
+    _answer_all(snap, [q for qs in _asked(ws, snap, tmp_path / "asked", "missing",
+                                          prev_path).values() for q in qs])
+    asked = _asked(ws, snap, tmp_path / "asked", "all", prev_path)
+    for (tool, pid), texts in asked.items():
+        selector = POD_SELECTOR if pid == "pool-a" else APP_SELECTOR
+        scoped = {lists.normalize(t) for t in texts if selector in t}
+        assert scoped, (tool, pid)
+        assert scoped <= dry[(tool, pid)], (tool, pid, sorted(scoped - dry[(tool, pid)])[:3])
+
+
+def test_replay_inputs_goes_on_without_a_bad_carry_file(tmp_path):
+    ws = tmp_path / "ws"
+    snap = three_days(ws)
+    folder = tmp_path / "scratch"
+    folder.mkdir()
+    # A good file gives what it gave before.
+    good = traffic.day_carry(snap)
+    form, path, note = traffic_carry.replay_inputs(ws, D2, folder)
+    assert (form, note) == ("pods", None)
+    assert json.loads(path.read_text()) == {"discovery": good}
+    path.unlink()
+    for bad in BAD_CARRIES:
+        (snap / traffic.CARRY_FILE).write_text(bad, encoding="utf-8")
+        # A pods day keeps its form; no carry is passed, so the replay runs
+        # with no history; the note says so.
+        form, path, note = traffic_carry.replay_inputs(ws, D2, folder)
+        assert (form, path) == ("pods", None)
+        assert note.startswith("the day's traffic carry is not used: ")
+        assert note.endswith("; the replay runs with no history")
+        assert list(folder.iterdir()) == []
+    # A legacy day reads as before, and another pods day is untouched.
+    assert traffic_carry.replay_inputs(ws, D0, folder) == ("legacy", None, None)
+    form, path, note = traffic_carry.replay_inputs(ws, D1, folder)
+    assert (form, note) == ("pods", None) and path is not None
+
+
+def test_a_bad_carry_file_does_not_stop_the_next_days_carry(tmp_path):
+    ws = tmp_path / "ws"
+    three_days(ws)
+    (ws / "snapshots" / D1 / traffic.CARRY_FILE).write_text(BAD_CARRIES[0], encoding="utf-8")
+    (ws / "snapshots" / D2 / traffic.CARRY_FILE).unlink()
+    # D1 is checked as its verdict run checked it (no carry, no previous
+    # here), and nothing older is kept from it.
+    d1 = traffic_carry.day_result(ws, D1, scope.load_cluster(ws / "cluster.yaml"))
+    assert d1["form"] == "pods"
+    path = traffic_carry.write_carry(ws, D2)
+    assert json.loads(path.read_text()) == traffic.carry_of(d1, None, D2, from_day=D1)
+
+
+def test_the_replays_say_a_carry_that_was_not_used():
+    from ascender import busy_rules
+    from ascender.rules import promlocal
+    note = "the day's traffic carry is not used: made-up reason; the replay runs with no history"
+    res = {"result": "judged", "rules_run": [], "windows": [], "check": {"words": "alike"},
+           "traffic_carry": note}
+    assert f"pool-a   {note}" in busy_rules.lines("pool-a", res)
+    cs = {"asked": 0, "same": 0, "worst_rel_diff": 0.0, "differ": []}
+    local = {"prometheus": "made-up", "loaded_days": [D2], "metrics": [],
+             "check_summary": {"exact": cs, "approximate": cs, "rel_tol": 0.01},
+             "metrics_with_no_raw_data": [], "checks": [],
+             "by_day": [{"day": D2, "ran": True, "partial_7d": None, "raw_data_missing_for": [],
+                         "rules": {}, "traffic_carry": note}]}
+    assert any(note in line for line in promlocal.lines(local))

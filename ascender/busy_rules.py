@@ -288,8 +288,12 @@ def _pass(ws: Path, day: str, pool_id: str, cluster: Any, scratch: Path,
             say(f"{wid}: the rule pack at {_moment(w['end'])}, lookback "
                 f"{int(w['end'] - w['start'])}s")
             # The day keeps its traffic form (a legacy day as before; a pods
-            # day with its carry).
-            form, prev = traffic_carry.replay_inputs(ws, day, scratch / "ws" / wid)
+            # day with its carry, or none when its carry file cannot be
+            # used: the note says so, once).
+            form, prev, carry_note = traffic_carry.replay_inputs(ws, day, scratch / "ws" / wid)
+            if carry_note and "traffic_carry" not in out:
+                out["traffic_carry"] = carry_note
+                say(f"{day}: {carry_note}")
             doc, log = rp.run_day(cluster_yaml=cy, pool_id=pool_id, snapshot=None,
                                   moment=_moment(w["end"]), state=state,
                                   out=scratch / "out" / wid, rules_dir=rules_dir, only=run,
@@ -328,6 +332,8 @@ def lines(pool_id: str, res: Mapping[str, Any]) -> list[str]:
            f"{len(res.get('windows') or [])} busy window(s) "
            f"({', '.join(w['start_text'] + '-' + w['end_text'] for w in res['windows'])} UTC); "
            f"local check: {(res.get('check') or {}).get('words')}"]
+    if res.get("traffic_carry"):
+        out.append(f"{pool_id}   {res['traffic_carry']}")
     for f in res.get("flags") or []:
         out.append(f"{pool_id}   flag {f['rule']}: {f['summary']}")
     for rid, r in sorted((res.get("rules") or {}).items()):
