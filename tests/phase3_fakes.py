@@ -88,9 +88,12 @@ def counter(day: str, labels: Mapping[str, str], total: float) -> dict[str, Any]
 def write_series(snap: Path, day: str, *, errors: Mapping[str, tuple[float, float]],
                  ttft: Mapping[str, Mapping[float, float]],
                  tpot: Optional[Mapping[str, Mapping[float, float]]] = None,
-                 drop: Iterable[str] = ()) -> None:
+                 drop: Iterable[str] = (), role_label: bool = True,
+                 pod: str = "{pool}-{role}-0") -> None:
     """errors: pool -> (requests, errors). ttft/tpot: pool -> le -> count over
-    the day (cumulative buckets). Metrics in `drop` are left out."""
+    the day (cumulative buckets). Metrics in `drop` are left out. Without
+    `role_label` the server series carry no role label (some clusters'
+    Prometheus does not copy it); `pod` names each pool's server."""
     drop = set(drop)
     req, err = [], []
     for pool, (r, e) in errors.items():
@@ -114,8 +117,11 @@ def write_series(snap: Path, day: str, *, errors: Mapping[str, tuple[float, floa
         rows = []
         for pool, buckets in data.items():
             for le, n in buckets.items():
-                lab = {"__name__": metric, "namespace": NS[pool], "llm_d_ai_role": role,
-                       "le": "+Inf" if le == float("inf") else str(le), "pod": f"{pool}-{role}-0"}
+                lab = {"__name__": metric, "namespace": NS[pool],
+                       "le": "+Inf" if le == float("inf") else str(le),
+                       "pod": pod.format(pool=pool, role=role)}
+                if role_label:
+                    lab["llm_d_ai_role"] = role
                 if pool in LABEL:
                     lab["llm_d_ai_guide"] = LABEL[pool]
                 rows.append(counter(day, lab, n))
@@ -163,7 +169,8 @@ def write_day(ws: Path, day: str, *, pools: Iterable[str] = POOLS,
               ttft: Optional[Mapping[str, Mapping[float, float]]] = None,
               tpot: Optional[Mapping[str, Mapping[float, float]]] = None,
               stopped: Iterable[str] = (), drop: Iterable[str] = (),
-              missing_tools: Mapping[str, Iterable[str]] = {}) -> Path:
+              missing_tools: Mapping[str, Iterable[str]] = {}, role_label: bool = True,
+              pod: str = "{pool}-{role}-0") -> Path:
     """One made-up snapshot with a verdict of record and raw data."""
     pools = list(pools)
     snap = ws / "snapshots" / day
@@ -203,7 +210,7 @@ def write_day(ws: Path, day: str, *, pools: Iterable[str] = POOLS,
     write_series(snap, day, errors=errors or {p: (10000.0, 5.0) for p in pools},
                  ttft=ttft or {p: {0.5: 50.0, 1.0: 90.0, 2.0: 100.0, float("inf"): 100.0}
                                for p in pools},
-                 tpot=tpot, drop=drop)
+                 tpot=tpot, drop=drop, role_label=role_label, pod=pod)
     from ascender.snapshot import manifest
     record["files"] = manifest.fingerprints(snap)
     (snap / "snapshot.json").write_text(json.dumps(record, sort_keys=True))

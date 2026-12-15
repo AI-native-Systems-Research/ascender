@@ -147,6 +147,12 @@ PREFIX_CACHED = "llm_d_epp_prefix_predicted_cached_tokens_sum"
 PREFIX_PROMPT = "llm_d_epp_prefix_prompt_tokens_sum"
 VLLM_SUCCESS = "vllm:request_success_total"
 VLLM_RUNNING = "vllm:num_requests_running"
+#: What this check reads raw from a stored day, name -> the label that scopes
+#: it to a namespace. The recorder exports these for every pool
+#: (ascender/recorder/rawdata.py check_metrics). Not TTFT: its histogram is
+#: saved summed over fairness_id (ascender/recorder/summed.py), never raw.
+RAW_INPUTS: dict[str, str] = {name: "namespace" for name in (
+    *REQUESTS, *ERRORS, *READY, PREFIX_CACHED, PREFIX_PROMPT, VLLM_SUCCESS, VLLM_RUNNING)}
 
 #: The flag kinds, in the order they are reported.
 KINDS = ("gap", "errors", "latency", "ready", "recovery", "flapping", "both-serving",
@@ -341,10 +347,41 @@ def _metric(series: wr.Series) -> Optional[str]:
     return None
 
 
+def _merge_readings(readings: Sequence[wr.Reading]) -> wr.Reading:
+    """One router's reading in one window from its pods' readings, as one
+    group of several series reads (windows.counter_table): a gap when any
+    pod has one, no points when no pod has any, else the sum of the pods'
+    known values."""
+    first = readings[0]
+    gap = next((r for r in readings if r.missing == wr.GAP), None)
+    if gap is not None:
+        return gap
+    known = [r for r in readings if r.known]
+    if not known:
+        return first
+    return wr.Reading(first.start, first.end, float(sum(r.value for r in known)))
+
+
+def _by_router(t: wr.Table, owner: Mapping[str, str]) -> dict[str, tuple[wr.Reading, ...]]:
+    """A table grouped by pod, as {router: readings}: each router's pods
+    added together, window by window."""
+    pods_of: dict[str, list[tuple[wr.Reading, ...]]] = {}
+    for (pod,), row in sorted(t.groups.items()):
+        pods_of.setdefault(owner[pod], []).append(row)
+    return {e: tuple(_merge_readings([row[i] for row in rows]) for i in range(len(t.windows)))
+            for e, rows in pods_of.items()}
+
+
 def timeline(series: wr.Series, day: str, namespace: str, label: str, epps: Iterable[str],
-             window: str = DEFAULT_WINDOW) -> Timeline:
+             window: str = DEFAULT_WINDOW, *,
+             pods: Optional[Mapping[str, Iterable[str]]] = None) -> Timeline:
     """Each EPP's share of the listed EPPs' requests in each window of the
-    day (see the module doc)."""
+    day (see the module doc).
+
+    `pods`: {router: its pods}, for routers told apart by their pods (a
+    pods-form day): the series are read by `pod` and each router's pods
+    added together; `label` is not used. A router with no pod listed reads
+    as absent."""
     wanted = sorted({str(e) for e in epps if e})
     metric = _metric(series)
     if metric is None:
@@ -353,18 +390,30 @@ def timeline(series: wr.Series, day: str, namespace: str, label: str, epps: Iter
     if not wanted:
         return Timeline(why="no router to read", metric=metric, window=window)
 
-    def keep(lab: Mapping[str, str]) -> bool:
-        return lab.get("namespace") in (None, namespace) and lab.get(label) in wanted
+    if pods is not None:
+        owner = {str(p): e for e in wanted for p in pods.get(e) or ()}
 
-    t = wr.counter_table(series, metric, day, window, by=(label,), keep=keep)
-    if not t.known:
-        return Timeline(why=t.why, metric=metric, window=window)
-    present = sorted(g[0] for g in t.groups)
+        def keep(lab: Mapping[str, str]) -> bool:
+            return lab.get("namespace") in (None, namespace) and lab.get(POD) in owner
+
+        t = wr.counter_table(series, metric, day, window, by=(POD,), keep=keep)
+        if not t.known:
+            return Timeline(why=t.why, metric=metric, window=window)
+        rows = _by_router(t, owner)
+    else:
+        def keep(lab: Mapping[str, str]) -> bool:
+            return lab.get("namespace") in (None, namespace) and lab.get(label) in wanted
+
+        t = wr.counter_table(series, metric, day, window, by=(label,), keep=keep)
+        if not t.known:
+            return Timeline(why=t.why, metric=metric, window=window)
+        rows = {g[0]: row for g, row in t.groups.items()}
+    present = sorted(rows)
     out = Timeline(metric=metric, window=window)
     out.absent = [e for e in wanted if e not in present]
     for i, (s, _e) in enumerate(t.windows):
         start = _iso(s)
-        rs = {e: t.groups[(e,)][i] for e in present}
+        rs = {e: rows[e][i] for e in present}
         gap = next((r.why for r in rs.values() if r.missing == wr.GAP), None)
         if gap or all(not r.known for r in rs.values()):
             out[start] = {e: None for e in present}
@@ -474,6 +523,16 @@ def groups_of(s: Mapping[str, Any], pool_id: str) -> dict[str, list[str]]:
     return {k: sorted(set(v)) for k, v in sorted(out.items())}
 
 
+def router_pods(block: Mapping[str, Any]) -> Optional[dict[str, list[str]]]:
+    """{router: its pods} when a pool's traffic block (pods form) tells its
+    routers apart by their pods (epp_selector form "pods"), else None: the
+    routers go by their app label, or the block is a legacy one."""
+    if block.get("form") != "pods" or (block.get("epp_selector") or {}).get("form") != "pods":
+        return None
+    return {str(name): [str(p) for p in r.get("pods") or []]
+            for name, r in (block.get("routers") or {}).items()}
+
+
 def pool_day(ws: Path, day: str, pool_id: str, namespace: str, *,
              series: Optional[wr.Series] = None, window: str = DEFAULT_WINDOW,
              min_share: float = MIN_SHARE, min_windows: float = MIN_WINDOWS,
@@ -488,7 +547,8 @@ def pool_day(ws: Path, day: str, pool_id: str, namespace: str, *,
                            "traffic_status": block.get("status"), "groups": {}}
     if not s:
         return dict(out, **{"class": NOT_KNOWN, "why": f"no verdict of record for {day}"})
-    if block.get("epp_match"):
+    pods = router_pods(block)
+    if block.get("epp_match") and pods is None:
         return dict(out, **{"class": NOT_KNOWN,
                             "why": "the pool's router is told apart by its job, not by name; "
                                    "its routers cannot be split by name"})
@@ -500,7 +560,7 @@ def pool_day(ws: Path, day: str, pool_id: str, namespace: str, *,
             results[label] = {"class": ONE, "epps": names, "serving": names[0] if names else None,
                               "why": "one router" if names else "no router"}
             continue
-        tl = timeline(series, day, namespace, EPP_LABEL, names, window=window)
+        tl = timeline(series, day, namespace, EPP_LABEL, names, window=window, pods=pods)
         r = classify(tl, min_share=min_share, min_windows=min_windows)
         if tl.absent:
             r["absent"] = list(tl.absent)

@@ -1437,6 +1437,46 @@ def _display_names(routers: Mapping[RouterKey, Mapping[str, Any]]
     return out
 
 
+def _routers_and_names(traffic_rows: Optional[Iterable], pool_rows: Optional[Iterable], *,
+                       default_namespace: Optional[str] = None
+                       ) -> tuple[dict[RouterKey, dict[str, Any]],
+                                  dict[RouterKey, tuple[str, str]]]:
+    """(routers, display names) from a pods-form day's rows: the one place
+    the pods form finds and names its routers (the check and day_routers)."""
+    ptraffic = parse_pod_traffic(traffic_rows or [], default_namespace=default_namespace)
+    pips = parse_pod_ips(pool_rows or [], default_namespace=default_namespace)
+    routers = _pod_routers(ptraffic, pips)
+    return routers, _display_names(routers)
+
+
+def day_routers(traffic_rows: Optional[Iterable], pool_rows: Optional[Iterable], *,
+                default_namespace: Optional[str] = None) -> list[dict[str, Any]]:
+    """Every router seen on a pods-form day, found and named as the traffic
+    check finds and names it, with no cluster.yaml and no carry.
+
+    traffic_rows  the rows of POD_TRAFFIC_QUERY's reply
+    pool_rows     the rows of EPP_POOL_QUERY's and EPP_POOL_FALLBACK_QUERY's
+                  replies, together
+
+    Each router: {"namespace", "name", "name_basis", "kind", "deployment",
+    "pods", "apps", "traffic", "inference_pools"}, sorted by namespace and
+    name. `apps`: the app label values its rows carry. `traffic` is the sum
+    of its pods' requests (a pod seen only in the which-pool rows adds 0;
+    None when any part is not a number). `name_basis` "none" is a row with
+    neither a pod nor an app label.
+
+    A which-pool row with no pod (the std-dev rows never have one) makes no
+    router of its own: it only gives InferencePools to a router that
+    carries its app label."""
+    routers, names = _routers_and_names(traffic_rows, pool_rows,
+                                        default_namespace=default_namespace)
+    return [{"namespace": rk[0], "name": names[rk][0], "name_basis": names[rk][1],
+             "kind": rk[1], "deployment": routers[rk]["deployment"],
+             "pods": sorted(routers[rk]["pods"]), "apps": sorted(routers[rk]["apps"]),
+             "traffic": routers[rk]["traffic"], "inference_pools": sorted(routers[rk]["ips"])}
+            for rk in sorted(routers, key=lambda rk: (rk[0], names[rk][0]))]
+
+
 def _ip_facts(routers: Mapping[RouterKey, Mapping[str, Any]]
               ) -> dict[tuple[str, str], dict[str, Any]]:
     """(namespace, InferencePool) -> what placement needs: its routers, its
@@ -1924,10 +1964,8 @@ def _check_pods(cluster: Cluster, traffic: Source, epp_pools: Union[Source, Sequ
         pool_rows = (pool_rows or []) + rows
     pool_why = "ok" if pool_rows is not None else ("; ".join(pool_whys) or "not asked")
 
-    ptraffic = parse_pod_traffic(traffic_rows or [], default_namespace=default_namespace)
-    pips = parse_pod_ips(pool_rows or [], default_namespace=default_namespace)
-    routers = _pod_routers(ptraffic, pips)
-    names = _display_names(routers)
+    routers, names = _routers_and_names(traffic_rows, pool_rows,
+                                        default_namespace=default_namespace)
     facts = _ip_facts(routers)
     stop_kind: Optional[str] = None
     if traffic_rows is None:

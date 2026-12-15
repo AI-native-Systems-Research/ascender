@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -94,7 +95,13 @@ CALL_TIMEOUT_S = 60.0
 
 #: Kubernetes names (DNS-1123 labels and subdomains).
 NAME = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
-CONTEXT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,252}$")
+#: kubeconfig context names. `#` is in because an IBM Cloud IAM `oc login`
+#: writes names like `default/c1-e-...:31234/IAM#avery@example.com`. The
+#: context is its own argv item (no shell), and cluster.yaml writes it with
+#: yaml.safe_dump, so none of these characters is read as anything else.
+CONTEXT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@#-]{0,252}$")
+_CONTEXT_FIRST = re.compile(r"[A-Za-z0-9]")
+_CONTEXT_CHAR = re.compile(r"[A-Za-z0-9_.:/@#-]")
 ENV_PASSED = ("HOME", "PATH", "KUBECONFIG")
 
 
@@ -130,14 +137,33 @@ class KubeSettings:
     route_namespaces: tuple[str, ...] = ()
 
 
+def check_context_name(context: str, label: str) -> None:
+    """Raise KubeSetupError unless `context` is a plain context name. The
+    message says what is wrong with it and how to rename it."""
+    if CONTEXT.fullmatch(context):
+        return
+    if not context:
+        why = "it is empty"
+    elif len(context) > 253:
+        why = f"it is {len(context)} characters long (at most 253)"
+    elif not _CONTEXT_FIRST.fullmatch(context[0]):
+        why = f"it starts with {context[0]!r} (it must start with a letter or digit)"
+    else:
+        bad = next(ch for ch in context if not _CONTEXT_CHAR.fullmatch(ch))
+        why = f"it holds {bad!r} (allowed: letters, digits and _ . : / @ # -)"
+    raise KubeSetupError(
+        f"{label} {context!r} is not a plain context name: {why}. Rename it with "
+        f"`kubectl config rename-context {shlex.quote(context)} <plain-name>` and use "
+        "the new name (nothing was read)")
+
+
 def discovery_settings(context: str, server: str, namespaces: Sequence[str] = (),
                        route_namespaces: Sequence[str] = ()) -> KubeSettings:
     """Settings for `ascender cluster discover`: the kubeconfig's context
     and server (no cluster.yaml yet), the namespaces the owner picked or
     named (none at first), and the namespaces whose routes may be read to
     find Prometheus (default: openshift-monitoring)."""
-    if not CONTEXT.match(context):
-        raise KubeSetupError(f"context {context!r} is not a plain context name")
+    check_context_name(context, "context")
     rns = tuple(dict.fromkeys(route_namespaces)) or (PROM_ROUTE_NAMESPACE,)
     for ns in (*namespaces, *rns):
         if not NAME.match(ns):
@@ -155,8 +181,7 @@ def settings_from(cluster_doc: Mapping[str, Any], namespaces: Sequence[str]) -> 
         raise KubeSetupError("cluster.yaml has no `kubernetes: {context: ..., server: ...}` "
                              "block; the collector does not guess which cluster to read")
     ctx, server = str(k["context"]), str(k["server"]).rstrip("/")
-    if not CONTEXT.match(ctx):
-        raise KubeSetupError(f"kubernetes.context {ctx!r} is not a plain context name")
+    check_context_name(ctx, "kubernetes.context")
     if not namespaces:
         raise KubeSetupError("no declared pool, so no namespace to read")
     for ns in namespaces:

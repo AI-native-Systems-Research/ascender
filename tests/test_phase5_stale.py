@@ -189,6 +189,135 @@ def test_the_symptoms_are_read_and_missing_is_not_gone(ws):
     assert stale.symptoms(ws, case, D3)["summary"] == "not known"   # no file for D3
 
 
+# Goal and SLO flags (issue #99): read by their own goal and tier in
+# goals.json, never by "the file is there".
+
+G1, G2, G3 = "2026-11-24", "2026-11-25", "2026-11-26"
+WINDOW = {"source": "slo", "goal": "latency", "tier": "all", "kind": "window"}
+BUDGET = {"source": "slo", "goal": "latency", "tier": "all", "kind": "budget"}
+GOAL = {"source": "goal", "goal": "latency"}
+
+
+def _goal_case(key, fp="fp-goal-0"):
+    return {"case_id": "pine-goal", "pool_id": "pine",
+            "signals": [{"fingerprint": fp, "title": "made-up goal", "pool_id": "pine",
+                         "key": dict(key, pool="pine", cluster="c1")}]}
+
+
+def _goal_day(ws, day, rows=None, *, flags=()):
+    """signals/<day>.json for pool pine, and its goals.json (`rows`; None:
+    the goals input is missing)."""
+    rel = f"snapshots/{day}/verdict/goals.json"
+    if rows is not None:
+        p = ws / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"pools": {"pine": {"goals": rows}}}))
+    inp = {"file": rel, "sha256": "0"} if rows is not None else {"file": rel, "missing": True}
+    sig = ws / "signals" / f"{day}.json"
+    sig.parent.mkdir(exist_ok=True)
+    sig.write_text(json.dumps({"signals": [{"fingerprint": f, "level": "missed"}
+                                           for f in flags],
+                               "pools": {"pine": {"inputs": {"goals": inp}}}}))
+
+
+def _row(result="met", why=None, slo=None):
+    r = {"id": "latency", "result": result}
+    if why:
+        r["why"] = why
+    if slo is not None:
+        r["slo"] = slo
+    return r
+
+
+def _tier(result="met", why=None, period=None):
+    t = {"result": result}
+    if why:
+        t["why"] = why
+    if period is not None:
+        t["period"] = period
+    return {"tiers": {"all": t}}
+
+
+def _look(ws, key, day=G1):
+    r = stale.symptoms(ws, _goal_case(key), day)
+    [row] = r["signals"]
+    return r["summary"], row["seen"], row["why"]
+
+
+def test_an_slo_window_flag_is_gone_only_when_its_tier_was_judged_and_met(ws):
+    _goal_day(ws, G1, [_row(slo=_tier("met"))])
+    summary, seen, why = _look(ws, WINDOW)
+    assert (summary, seen) == ("gone", False)
+    assert "judged and met" in why
+    # the goal's SLO block was not judged: not known, with its why
+    _goal_day(ws, G1, [_row("not known", slo={"result": "not known",
+                                              "why": "made-up reason the goal was not judged"})])
+    summary, seen, why = _look(ws, WINDOW)
+    assert (summary, seen) == ("not known", None)
+    assert "made-up reason the goal was not judged" in why
+    # the tier itself not judged
+    _goal_day(ws, G1, [_row(slo=_tier("not known", why="no window could be judged"))])
+    assert _look(ws, WINDOW)[1:] == (None, "goal latency tier all was not judged on "
+                                           f"{G1}: no window could be judged")
+    # the tier not in the file, or the goal not in the file
+    _goal_day(ws, G1, [_row(slo={"tiers": {"other": {"result": "met"}}})])
+    assert _look(ws, WINDOW)[:2] == ("not known", None)
+    _goal_day(ws, G1, [])
+    assert _look(ws, WINDOW)[:2] == ("not known", None)
+    # the goals input missing: as before
+    _goal_day(ws, G1, None)
+    assert _look(ws, WINDOW)[1:] == (None, f"the slo output for pool pine is missing on {G1}")
+    # seen again: still there, before goals.json is looked at
+    _goal_day(ws, G1, [], flags=["fp-goal-0"])
+    assert _look(ws, WINDOW)[:2] == ("still there", True)
+
+
+def test_an_slo_budget_flag_is_gone_only_when_its_period_is_within(ws):
+    _goal_day(ws, G1, [_row(slo=_tier(period={"result": "within"}))])
+    assert _look(ws, BUDGET)[:2] == ("gone", False)
+    _goal_day(ws, G1, [_row(slo=_tier(period={"result": "not known",
+                                              "why": "1 of 7 days missing"}))])
+    summary, seen, why = _look(ws, BUDGET)
+    assert (summary, seen) == ("not known", None) and "1 of 7 days missing" in why
+    # over, yet its flag is not there: not "gone"
+    _goal_day(ws, G1, [_row(slo=_tier(period={"result": "over"}))])
+    assert _look(ws, BUDGET)[1] is None
+    # a tier with no period at all
+    _goal_day(ws, G1, [_row(slo=_tier())])
+    assert _look(ws, BUDGET)[1] is None
+
+
+def test_a_goal_flag_is_gone_only_when_its_goal_was_judged_and_met(ws):
+    _goal_day(ws, G1, [_row("met")])
+    summary, seen, why = _look(ws, GOAL)
+    assert (summary, seen) == ("gone", False) and "judged and met" in why
+    # before #99 these read "gone": goals.json was there
+    _goal_day(ws, G1, [_row("not known", why="made-up reason")])
+    summary, seen, why = _look(ws, GOAL)
+    assert (summary, seen) == ("not known", None)
+    assert why == f"goal latency was not judged on {G1}: made-up reason"
+    _goal_day(ws, G1, [])
+    assert _look(ws, GOAL)[1:] == (None, "goal latency for pool pine is not in "
+                                         f"snapshots/{G1}/verdict/goals.json")
+
+
+def test_the_change_watch_reads_judged_goal_days_and_not_unjudged_ones(ws):
+    from ascender.changes import watch
+    w = {"since": G1, "before_day": G1, "until": G3}
+    # only an SLO flag, seen before the change, judged and met after: quiet
+    _goal_day(ws, G1, [_row(slo=_tier("missed"))], flags=["fp-goal-0"])
+    for d in (G2, G3):
+        _goal_day(ws, d, [_row(slo=_tier("met"))])
+    res = watch.check(ws, _goal_case(WINDOW), w, G3)
+    assert res["state"] == watch.QUIET and res["read_days"] == [G2, G3]
+    # only a goal flag, the goal not judged on any day after: blind
+    _goal_day(ws, G1, [_row("missed")], flags=["fp-goal-0"])
+    for d in (G2, G3):
+        _goal_day(ws, d, [_row("not known", why="made-up reason")])
+    res = watch.check(ws, _goal_case(GOAL), w, G3)
+    assert res["state"] == watch.BLIND and res["read_days"] == []
+
+
 # --------------------------------------------------------------------------- #
 # While paused, the case moves on only after the owner's choice
 # --------------------------------------------------------------------------- #
