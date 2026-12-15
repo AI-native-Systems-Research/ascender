@@ -237,6 +237,55 @@ def test_no_busy_window_runs_nothing_and_needs_no_tools(ws, monkeypatch):
     assert res["result"] == "not known" and "no saturation reading" in res["why"]
 
 
+def _to_pods_day(ws: Path, day: str) -> None:
+    """Make a made-up stored day one that recorded the per-pod traffic text."""
+    from detectors.core import replies, traffic
+    path = ws / "snapshots" / day / "replies" / "replies.jsonl"
+    out = []
+    for r in replies.read_replies(path):
+        if " ".join(r.question.query.split()) == traffic.TRAFFIC_QUERY:
+            q = r.question
+            r = replies.Reply(question=replies.Question(
+                tool=q.tool, label=traffic.POD_TRAFFIC_LABEL, query=traffic.POD_TRAFFIC_QUERY,
+                kind=q.kind, time=q.time, pool=q.pool), captured_at=r.captured_at, ok=r.ok,
+                http_status=r.http_status, body=r.body)
+        out.append(r)
+    replies.write_replies(path, out)
+
+
+def test_local_replays_keep_each_days_traffic_form(ws, made_up_rule, tmp_path, monkeypatch):
+    """A legacy day is replayed live with the old traffic text and no
+    history, as before Step 0; a pods day with its carry."""
+    from detectors.core import traffic
+    rules, fit = made_up_rule
+    legacy_day, pods_day = f8.days(2)
+    _to_pods_day(ws, pods_day)
+    fake = _Fake({"exact": {"asked": 2, "same": 2, "worst_rel_diff": 0.0},
+                  "approximate": {"asked": 0, "same": 0, "worst_rel_diff": 0.0}})
+    fake.install(monkeypatch)
+    # The busy pass, on the pods day.
+    _write_busy(ws, [_win(1.5, 3.5)])
+    br.run(ws, DAY, "maple", scratch=tmp_path / "s", rules=rules, fitted=fit, only=[RULE],
+           tools=TOOLS)
+    assert DAY == pods_day
+    [busy] = fake.runs
+    assert busy["traffic_form"] == "pods"
+    prev = json.loads(Path(busy["traffic_previous"]).read_text())
+    assert prev["discovery"]["schema"] == traffic.CARRY_SCHEMA
+    assert prev["discovery"]["from_day"] == legacy_day
+    # rules replay --local, on both days.
+    seen = []
+    monkeypatch.setattr(rp, "run_day", lambda **kw: (seen.append(kw), (None, "log\n"))[1])
+    promlocal.replay_local(ws, "maple", scratch=tmp_path / "r", rules=rules, fitted=fit,
+                           only=[RULE], days=[legacy_day, pods_day], tools=TOOLS)
+    forms = {Path(kw["out"]).name: (kw["traffic_form"], kw["traffic_previous"]) for kw in seen}
+    assert forms[legacy_day] == ("legacy", None)
+    assert forms[pods_day][0] == "pods"
+    assert json.loads(Path(forms[pods_day][1]).read_text())["discovery"]["day"] == pods_day
+    # The scratch copies only: the stored days hold no new file.
+    assert not (ws / "snapshots" / legacy_day / traffic.CARRY_FILE).exists()
+
+
 def test_busy_windows_without_the_tools_are_refused_plainly(ws, monkeypatch, tmp_path):
     monkeypatch.setattr(promlocal, "installed", lambda *a, **k: None)
     _write_busy(ws, [_win(1.5, 3.5)])

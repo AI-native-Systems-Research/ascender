@@ -425,6 +425,9 @@ def install_traffic(f: "PromFixture", rows: list[dict],
                   "app_kubernetes_io_name": r["app_kubernetes_io_name"],
                   "name": INFERENCE_POOL, "value": 1.0} for r in rows]
     f.set_series("^" + re.escape(core_traffic.TRAFFIC_QUERY) + "$", rows)
+    # The pods form (a live run asks it) gets the same rows. They carry no
+    # `pod`, so each router is told by its app label.
+    f.set_series("^" + re.escape(core_traffic.POD_TRAFFIC_QUERY) + "$", rows)
     f.set_series("^" + re.escape(core_traffic.EPP_POOL_QUERY) + "$", pools)
 
 

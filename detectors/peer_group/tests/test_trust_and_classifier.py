@@ -348,12 +348,13 @@ def test_epp_traffic_split_is_followed_and_reported(config, metrics_doc, state):
     tr = doc["header"]["traffic"]
     assert tr["status"] == "mixed" and tr["epp_rules_stopped"] is False
     assert tr["epps"] == sorted([active, spare])
-    assert tr["changes"] and tr["to_confirm"]
+    # The pods form (a live run) leaves nothing to confirm in the block.
+    assert tr["changes"] and tr["to_confirm"] == []
     # Both EPPs scope every EPP question of this run.
     epp_calls = [c for c in a.prom.calls if "llm_d_epp_flow_control" in c]
     assert epp_calls and all(active in c and spare in c for c in epp_calls)
     report = pg.render_report(doc)
-    assert "EPP CHANGE" in report and "To confirm:" in report
+    assert "EPP CHANGE" in report
 
 
 def test_unscoped_epp_query_is_refused(metrics_doc):
@@ -370,13 +371,18 @@ def test_epp_traffic_without_an_app_name_stops_the_epp_rules(config, metrics_doc
     from detectors.core import traffic as core_traffic
     responses = base_responses(metrics_doc)
     responses[core_traffic.TRAFFIC_QUERY] = vec([({"namespace": SCOPE.namespace}, 1000.0)])
+    # The pods form (a live run) gets the same row: no pod, no app name.
+    responses[core_traffic.POD_TRAFFIC_QUERY] = responses[core_traffic.TRAFFIC_QUERY]
     responses[core_traffic.EPP_POOL_QUERY] = vec([({"namespace": SCOPE.namespace}, 1)])
     responses[core_traffic.EPP_POOL_FALLBACK_QUERY] = vec([])
     doc, code, a = run_window(metrics_doc, config, state, responses, BASE_TS)
     assert code == pg.EXIT_OK
     assert doc["header"]["traffic"]["status"] == "unknown"
     assert doc["header"]["traffic"]["epp_rules_stopped"] is True
-    assert "cannot tell" in " ".join(doc["header"]["traffic"]["reasons"])
+    # The pods form's stop: no router of the pool carried traffic (the one
+    # with traffic reports no InferencePool, so it is in no pool).
+    assert doc["header"]["traffic"]["stop_kind"] == "no_router_traffic"
+    assert "no router of pool" in " ".join(doc["header"]["traffic"]["reasons"])
     assert doc["trust"]["epp_scope_applied"] is None
     assert not [c for c in a.prom.calls if "llm_d_epp_flow_control" in c]
 

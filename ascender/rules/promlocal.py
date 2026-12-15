@@ -52,6 +52,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from ascender.recorder import traffic_carry
 from ascender.rules import discover, replay as rp
 from detectors.core import files, scope
 
@@ -553,13 +554,17 @@ def replay_local(workspace: Path, pool_id: str, *, scratch: Path, rules: Optiona
             cy = rp.stage_workspace(scratch / "ws" / day, rp.day_config(ws, day), pool_id, over)
             env = rp._env()
             env.update({"PROM_URL": url, "PROM_TOKEN_FILE": str(token)})
+            # The day keeps its traffic form: a legacy day asks the old text
+            # with no history, as before; a pods day gets its carry.
+            form, prev = traffic_carry.replay_inputs(ws, day, scratch / "ws" / day)
             # A what-if run must come from a snapshot, so this is a "live" run in
             # the rule pack's words, against the local Prometheus, into scratch
             # state and output only.
             doc, log = rp.run_day(cluster_yaml=cy, pool_id=pool_id, snapshot=None,
                                   moment=rp._moment(snap), state=state,
                                   out=scratch / "out" / day, rules_dir=rules_dir, only=run,
-                                  cwd=scratch, env=env, run_kind="live")
+                                  cwd=scratch, env=env, run_kind="live",
+                                  traffic_form=form, traffic_previous=prev)
             files.atomic_write_text(scratch / "logs" / f"{day}.txt", log)
             got = {v["id"]: v for v in (doc or {}).get("verdicts") or []}
             gap = [d for d in missing

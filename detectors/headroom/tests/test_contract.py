@@ -155,18 +155,25 @@ def test_bad_run_kinds_are_refused(live, tmp_path, capsys):
 
 def test_traffic_previous_reports_a_change_as_a_change(live, tmp_path):
     """The previous run's discovery said another EPP was active; this run's
-    traffic says v7: the run adapts and says what changed."""
+    traffic says v7: the run adapts and says what changed. (It placed the
+    pool's InferencePool too, so the pods form carries that placement over
+    and the routers are the pool's own; an unplaced one runs
+    provisionally, and a provisional pool's routers are not compared.)"""
     transport, state_dir = live
     prev = tmp_path / "prev.json"
     prev.write_text(json.dumps({"discovery": {
         "schema": "traffic-discovery/1",
         "active_epps": {"maple": ["maple-production-epp-v6"]},
-        "inference_pools": {}, "epp_pools": {}, "pool_share": {"maple": 1.0}}}))
+        "inference_pools": {"maple-serving/maple-production": "maple"}, "epp_pools": {},
+        "pool_share": {"maple": 1.0}}}))
     out = tmp_path / "out"
     assert _main(*_contract(state_dir, out, "--at", AT,
                             "--traffic-previous", prev)) == 0
     t = json.loads((out / "2026-11-12" / "opportunities.json").read_text())["header"]["traffic"]
-    assert t["status"] == "adapted" and t["expected_from"] == "previous_run"
+    # A live run is the pods form: what it expected came from the last
+    # stored day (here, the discovery given).
+    assert t["status"] == "adapted" and t["expected_from"] == "last_stored_day"
+    assert t["provisional"] is False
     assert t["changes"] == ["active EPP changed from maple-production-epp-v6 "
                             "to maple-production-epp-v7"]
 

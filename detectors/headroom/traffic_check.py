@@ -56,36 +56,50 @@ def _body(result: Any) -> dict:
     return {"status": "success", "data": {"resultType": "vector", "result": rows}}
 
 
-def ask(query_fn: Callable[[str, str, str], Any]) -> dict[str, Any]:
-    """Ask the three questions. Returns {key: source} for check(): a body, or
-    core's Unavailable(reason) when the question failed. Never [] for a
-    failure."""
+def _asker(query_fn: Callable[[str, str, str], Any]) -> Callable[[str, str, str], Any]:
     from detectors.headroom.promql import ReplyNotRecordedError
 
-    sources: dict[str, Any] = {}
-    for key, query in QUESTIONS:
+    def one(key: str, label: str, query: str) -> Any:
         try:
-            sources[key] = _body(query_fn(LABELS[key], query, WINDOW))
+            return _body(query_fn(label, query, WINDOW))
         except ReplyNotRecordedError as exc:
             # From a snapshot with no saved reply: core reads this as
             # "reply not recorded", its own reason, never as no traffic.
-            sources[key] = core_replies.ReplyNotRecorded(
-                core_replies.Question(tool="headroom", label=LABELS[key],
+            return core_replies.ReplyNotRecorded(
+                core_replies.Question(tool="headroom", label=label,
                                       query=query, time=exc.at), exc.reason)
         except QueryError as exc:
-            sources[key] = core_traffic.Unavailable(f"reply failed: {exc}")
-    return sources
+            return core_traffic.Unavailable(f"reply failed: {exc}")
+    return one
+
+
+def ask(query_fn: Callable[[str, str, str], Any], form: str = "legacy") -> dict[str, Any]:
+    """Ask the three questions of a form. Returns {key: source} for check():
+    a body, or core's Unavailable(reason) when the question failed. Never []
+    for a failure."""
+    one = _asker(query_fn)
+    return {key: one(key, core_traffic.question_label(key, form), query)
+            for key, query in core_traffic.tool_questions(form)}
+
+
+def ask_recorded(query_fn: Callable[[str, str, str], Any], snapshot: Any,
+                 moment: str) -> tuple[str, dict[str, Any]]:
+    """(form, sources): the form a snapshot day recorded (a live run, with no
+    snapshot, asks the pods form; core.traffic.recorded_sources), and its
+    three questions asked through `query_fn`."""
+    return core_traffic.recorded_sources(snapshot, moment, ask=_asker(query_fn))
 
 
 def check(cluster: Any, pool_id: str, sources: dict[str, Any], *,
           previous: Optional[dict] = None,
-          min_share: float = core_traffic.DEFAULT_MIN_SHARE) -> dict[str, Any]:
+          min_share: float = core_traffic.DEFAULT_MIN_SHARE,
+          form: str = "legacy", carry: Optional[dict] = None) -> dict[str, Any]:
     """core.traffic.check_traffic for every declared pool; the caller takes
     its own pool's block from result["pools"][pool_id]."""
     return core_traffic.check_traffic(
         cluster, sources.get("traffic"),
         [sources.get("epp_pools"), sources.get("epp_pools_fallback")],
-        previous=previous, min_share=min_share)
+        previous=previous, min_share=min_share, form=form, carry=carry)
 
 
 def seen_epps(result: dict[str, Any]) -> tuple[tuple[str, str], ...]:

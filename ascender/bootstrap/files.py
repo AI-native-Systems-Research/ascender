@@ -7,8 +7,9 @@ files, drafted, then written on the owner's yes.
 
 **recording.yaml.** The first day the daily run records (`start`), and the
 day it starts to ask the EPP for its build info (`epp_info_from`), the
-EPP's per-request histograms (`summed_from`) and the flow-control metrics
-(`flow_control_from`). All four are the same day: 14 finished days back
+EPP's per-request histograms (`summed_from`), the flow-control metrics
+(`flow_control_from`) and the traffic question per router pod
+(`pod_traffic_from`). All five are the same day: 14 finished days back
 by default (`--days N`), or the day `--start` gives. A finished day is one
 before today (UTC), as the daily run counts them: 14 days back from
 2026-12-07 is 2026-11-23, and the first snapshot reads 2026-11-23 to
@@ -78,7 +79,8 @@ WRITTEN = "bootstrap-files-written"
 CODE_LEN = 12
 DEFAULT_DAYS = 14
 #: The recording.yaml keys the draft sets, all to the start day.
-RECORDING_KEYS = ("start", "epp_info_from", "summed_from", "flow_control_from")
+RECORDING_KEYS = ("start", "epp_info_from", "summed_from", "flow_control_from",
+                  "pod_traffic_from")
 #: Components by repo name: what Ascender looks a repo up by.
 VLLM_COMPONENTS = ("vllm", "prefill", "decode", "decode+prefill")
 ROUTER_COMPONENTS = ("epp",)
@@ -226,8 +228,9 @@ def short_lookback(first: date, last: date, oldest: date) -> list[str]:
 def render_recording(start: str, day: str) -> str:
     out = [f"# Drafted by `ascender bootstrap files draft` on {day}.",
            "# start: the first day the daily run records. From the same day it asks the EPP",
-           "# for its build info (epp_info_from), and records the EPP's per-request",
-           "# histograms (summed_from) and the flow-control metrics (flow_control_from)."]
+           "# for its build info (epp_info_from), records the EPP's per-request",
+           "# histograms (summed_from) and the flow-control metrics (flow_control_from),",
+           "# and asks the traffic question per router pod (pod_traffic_from)."]
     out += [f"{k}: {start}" for k in RECORDING_KEYS]
     return "\n".join(out) + "\n"
 
@@ -386,6 +389,7 @@ def check_loads(texts: Mapping[str, str]) -> None:
             if "recording.yaml" in texts:
                 daily.recording_start(d)
                 record.epp_info_from(d)
+                record.pod_traffic_from(d)
                 summed.summed_from(d)
                 summed.flow_control_from(d)
             if "repos.yaml" in texts:

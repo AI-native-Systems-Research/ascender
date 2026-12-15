@@ -283,6 +283,12 @@ def _signal(*, key: dict[str, Any], what: str, title: Optional[str], level: str,
     return sig
 
 
+#: Why every signal of a provisional pool-day is watch-only.
+PROVISIONAL_WHY = ("the pool ran provisionally that day: its routers' InferencePool "
+                   "could not be placed in a pool, so its findings wait for the owner's "
+                   "answer (router facts, rule d)")
+
+
 #: Said in a rule's flag when its drift is from an early baseline.
 EARLY_NOTE = ("The baseline it drifted from is early ({early}), so this may only be "
               "a normal day not seen yet; the baseline improves as days come in.")
@@ -662,6 +668,9 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
         pinfo["traffic_status"] = p.get("traffic_status")
         pinfo["epp_rules_stopped"] = p.get("epp_rules_stopped")
         pinfo["epps_in_use"] = p.get("epps_in_use")
+        if p.get("traffic_provisional"):
+            pinfo["traffic_provisional"] = True
+        first = len(signals)
         if p.get("onboarding"):
             # No detector ran for a pool still onboarding (ascender.pool_state):
             # nothing to read, and nothing of it may open a case.
@@ -736,6 +745,13 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
             signals += busy_rule_signals(busy_rules_doc, ws=ws, path=busy_rules_path,
                                          snap_id=snap_id, cluster_id=cluster.cluster_id,
                                          pool_id=pid, watch=watch, turned_on=turned_on)
+        if p.get("traffic_provisional"):
+            # The pool ran on routers whose InferencePool could not be placed
+            # (core.traffic, rule d): nothing it found that day opens a case.
+            for sig in signals[first:]:
+                if not sig.get("watch_only"):
+                    sig["watch_only"] = True
+                    sig["watch_why"] = PROVISIONAL_WHY
         doc["pools"][pid] = pinfo
     doc["signals"] = sorted(signals, key=lambda s: (s["pool_id"], s["source"], s["fingerprint"]))
     return doc

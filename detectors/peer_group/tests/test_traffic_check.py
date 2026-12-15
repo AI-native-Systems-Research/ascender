@@ -24,7 +24,8 @@ from detectors.peer_group import peer_group as pg
 from detectors.core import scope as core_scope
 from detectors.core import traffic as core_traffic
 
-TRAFFIC_TEXTS = {q for _k, _l, q in pg.TRAFFIC_QUESTIONS}
+#: The check's questions in both forms (a live run asks the pods form).
+TRAFFIC_TEXTS = set(core_traffic.all_traffic_texts())
 EPP_METRIC = re.compile(r"llm_d_epp_[a-z_]+\{")
 
 
@@ -102,7 +103,7 @@ def test_a_failed_traffic_question_stops_the_epp_rules_and_is_partial(
         config, metrics_doc, state):
     class FailTraffic(FakeProm):
         def prom_get(self, query, at=None, timeout=None):
-            if query == core_traffic.TRAFFIC_QUERY:
+            if query in (core_traffic.TRAFFIC_QUERY, core_traffic.POD_TRAFFIC_QUERY):
                 self.calls.append(query)
                 raise pg.PromError("prometheus returned HTTP 503")
             return super().prom_get(query, at, timeout)
@@ -141,9 +142,13 @@ def test_a_failed_run_still_carries_the_traffic_block(config, metrics_doc, state
 # A rollout to a new EPP version of the same pool
 # --------------------------------------------------------------------------- #
 
+#: alpha names its InferencePool, so the pods form (a live run) places it
+#: by cluster.yaml (rule a): v8 is the pool's own router and its change is
+#: judged. (Unnamed, a run with no earlier day runs it provisionally, and a
+#: provisional pool's routers are not compared.)
 ROLLOUT = {
     "cluster_id": "acme",
-    "pools": [{"id": "alpha", "namespace": "alpha-serving"}],
+    "pools": [{"id": "alpha", "namespace": "alpha-serving", "inference_pool": "alpha-pool"}],
     "epps": [{"name": "alpha-epp-v7", "pool": "alpha", "role": "active"},
              {"name": "alpha-epp-v6", "pool": "alpha", "role": "spare"}],
 }
@@ -168,8 +173,10 @@ def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(config, metrics
     assert tr["epps"] == ["alpha-epp-v8"]
     assert tr["roles"]["alpha-epp-v8"] == "undeclared"
     assert tr["changes"] == ["active EPP changed from alpha-epp-v7 to alpha-epp-v8"]
-    assert any("alpha-epp-v8 is not in cluster.yaml" in t for t in tr["to_confirm"])
-    assert any("Confirm it in cluster.yaml" in t for t in tr["to_confirm"])
+    # The pods form (a live run): nothing is left to confirm in the block.
+    assert tr["to_confirm"] == []
+    assert tr["form"] == "pods" and tr["provisional"] is False
+    assert [i["rule"] for i in tr["inference_pools"]] == ["a"]
     # Every EPP question of the run reads the new EPP, never the old one.
     epp_qs = _epp_questions(calls)
     assert epp_qs and all('app_kubernetes_io_name="alpha-epp-v8"' in q for q in epp_qs)
@@ -184,14 +191,20 @@ def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(config, metrics
 # Three pools, two in one namespace
 # --------------------------------------------------------------------------- #
 
+#: Each pool names its InferencePool. In the pods form (a live run) an
+#: InferencePool in a namespace with two pools is placed only by
+#: cluster.yaml (rule a), or by the last stored day (rule c, carried); a run
+#: with no earlier day has neither. pc names its own too, so its change of
+#: router is judged (a provisional pool's is not).
 THREE_POOLS = {
     "cluster_id": "acme",
     "pools": [
-        {"id": "pa", "namespace": "shared-serving",
+        {"id": "pa", "namespace": "shared-serving", "inference_pool": "pool-a",
          "server_label": {"name": "llm_d_ai_guide", "value": "model-a"}, "model": "model-a"},
-        {"id": "pb", "namespace": "shared-serving",
+        {"id": "pb", "namespace": "shared-serving", "inference_pool": "pool-b",
          "server_label": {"name": "llm_d_ai_guide", "value": "model-b"}, "model": "model-b"},
-        {"id": "pc", "namespace": "solo-serving", "model": "model-c"},
+        {"id": "pc", "namespace": "solo-serving", "inference_pool": "pool-c",
+         "model": "model-c"},
     ],
     "epps": [
         {"name": "pa-epp-v2", "pool": "pa", "role": "active"},
@@ -259,7 +272,9 @@ class PoolsFake(FakeProm):
 
     def prom_get(self, query: str, at=None, timeout=None):
         self.calls.append(query)
-        if query == core_traffic.TRAFFIC_QUERY:
+        if query in (core_traffic.TRAFFIC_QUERY, core_traffic.POD_TRAFFIC_QUERY):
+            # Both forms get the same rows. They carry no `pod`, so in the
+            # pods form each router is told by its app label.
             return vec([({"namespace": ns, "app_kubernetes_io_name": e}, v)
                         for (ns, e), v in self.traffic.items()])
         if query in (core_traffic.EPP_POOL_QUERY, core_traffic.EPP_POOL_FALLBACK_QUERY):
@@ -338,9 +353,10 @@ def test_three_pools_every_question_is_scoped_to_its_own_pool(three):
         assert code == pg.EXIT_OK, pid
         own = [c for c in calls if c not in TRAFFIC_TEXTS]
         assert len(own) >= 20, pid
-        # The only cluster-wide questions are the three shared traffic ones.
+        # The only cluster-wide questions are the three shared traffic ones,
+        # in the pods form (a live run).
         assert [c for c in calls if c in TRAFFIC_TEXTS] == [
-            q for _k, _l, q in pg.TRAFFIC_QUESTIONS], pid
+            q for _k, q in core_traffic.tool_questions("pods")], pid
         marks = _own_scope_marks(cluster, pid, doc)
         others = _other_names(cluster, pid)
         for q in own:
@@ -374,7 +390,10 @@ def test_three_pools_a_stop_for_one_pool_does_not_touch_the_others(three):
     assert pc["header"]["traffic"]["status"] == "adapted"
     assert pc["header"]["traffic"]["epps"] == ["pc-epp-v1", "pc-epp-v2"]
     assert pc["header"]["traffic"]["primary_epp"] == "pc-epp-v2"
-    assert any("pc-epp-v2 is not in cluster.yaml" in t for t in pc["header"]["traffic"]["to_confirm"])
+    # The pods form: no to_confirm line. pool-c is placed by cluster.yaml.
+    assert pc["header"]["traffic"]["to_confirm"] == []
+    assert pc["header"]["traffic"]["roles"]["pc-epp-v2"] == "undeclared"
+    assert pc["header"]["traffic"]["provisional"] is False
     # Shares are within each pool's own EPPs, never cluster-wide.
     assert pa["header"]["traffic"]["top_share"] == 1.0
     assert pc["header"]["traffic"]["top_share"] == pytest.approx(0.98)

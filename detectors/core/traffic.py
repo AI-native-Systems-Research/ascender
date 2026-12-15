@@ -65,13 +65,24 @@ its own InferencePool and sees every request. Each one's router is the
 pool's own (never `other_inference_pools`), and the share is judged within
 each InferencePool's own EPPs (`_by_inference_pool`). A pool with one
 InferencePool is checked exactly as before.
+
+All of the above is the "legacy" form: a day that recorded TRAFFIC_QUERY is
+checked exactly this way, forever. A day that recorded POD_TRAFFIC_QUERY is
+checked in the "pods" form (check_traffic(form="pods"), router facts Step
+0): routers are told apart by their pods, InferencePools are placed by
+checkable rules with a frozen per-day carry, and a pool's EPP rules stop
+only when there is no router data. See the section "The pods form" below.
 """
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence, Union
 
 from detectors.core.replies import CLUSTER, Question, Reply, ReplyNotRecorded, vector_rows
-from detectors.core.scope import Cluster, ServerLabel
+from detectors.core.scope import (DEPLOYMENT_POD_RE, STATEFULSET_POD_RE, Cluster, Pool,
+                                  ServerLabel)
 
 DEFAULT_MIN_SHARE = 0.9
 EPP_LABEL = "app_kubernetes_io_name"
@@ -86,7 +97,6 @@ DISCOVERY_SCHEMA = "traffic-discovery/1"
 SERVERS_SCHEMA = "servers/1"
 
 STATUSES = ("ok", "adapted", "mixed", "unknown", "setup_error")
-STOP_STATUSES = frozenset({"unknown", "setup_error"})
 
 #: The questions the check reads. Exact text of the recorder's extra
 #: questions (ascender/recorder/record.py), so a recorded snapshot answers them.
@@ -114,6 +124,37 @@ QUESTION_LABELS = {
     "servers_by_label": "vllm_servers.by_pool_label",
 }
 
+#: The pods form (router facts, Step 0). The same metric as TRAFFIC_QUERY,
+#: grouped finer: per pod, with the app label and the served name kept. It
+#: takes TRAFFIC_QUERY's place on a day from the recording key
+#: `pod_traffic_from`; a day that recorded TRAFFIC_QUERY stays "legacy".
+POD_TRAFFIC_QUERY = ("sum by (namespace, pod, app_kubernetes_io_name, target_model_name) "
+                     "(increase(llm_d_epp_request_total[1d]))")
+POD_TRAFFIC_KEY = "traffic_by_pod"
+POD_TRAFFIC_LABEL = "traffic_check.requests_by_pod"
+#: The name a router serves a request under (after any rewrite).
+MODEL_LABEL = "target_model_name"
+#: Recorded on a router, never used to tell routers apart: one gateway can
+#: front the old and the new router.
+GATEWAY_LABEL = "llm_d_router_gateway"
+FORMS = ("legacy", "pods")
+PODS_CHECK = "pods/1"
+CARRY_SCHEMA = "traffic-carry/1"
+CARRY_FILE = "traffic-carry.json"
+#: The only reasons a pool's EPP rules stop in the pods form.
+STOP_KINDS = ("traffic_reply", "which_pool_reply", "no_router_traffic")
+#: How an InferencePool is placed in a pool, first that fits (see
+#: place_inference_pools).
+PLACEMENT_RULES = ("a", "carried", "b", "c", "waiting", "d")
+#: Placements the next day carries. A provisional one (rule d) never is.
+CARRIED_RULES = frozenset({"a", "carried", "b", "c", "answer", "seed"})
+#: Today's `source` words for each rule.
+RULE_SOURCE = {"a": "cluster.yaml", "carried": "inferred", "b": "inferred", "c": "inferred",
+               "waiting": "undeclared", "d": "undeclared"}
+
+_DEPLOYMENT_POD = re.compile(r"(.+)" + DEPLOYMENT_POD_RE)
+_STATEFULSET_POD = re.compile(r"(.+)" + STATEFULSET_POD_RE)
+
 EppKey = tuple[str, str]
 
 
@@ -130,14 +171,93 @@ class Unavailable:
 Source = Union[Reply, Mapping[str, Any], ReplyNotRecorded, Unavailable, None]
 
 
-def traffic_questions(moment: str) -> list[Question]:
+def _check_form(form: str) -> str:
+    if form not in FORMS:
+        raise ValueError(f"unknown traffic check form {form!r} (known: {', '.join(FORMS)})")
+    return form
+
+
+def tool_questions(form: str = "legacy") -> tuple[tuple[str, str], ...]:
+    """TOOL_QUESTIONS for a day's form: the pods form asks POD_TRAFFIC_QUERY
+    in TRAFFIC_QUERY's place (still under the key "traffic")."""
+    if _check_form(form) == "pods":
+        return (("traffic", POD_TRAFFIC_QUERY),) + TOOL_QUESTIONS[1:]
+    return TOOL_QUESTIONS
+
+
+def question_label(key: str, form: str = "legacy") -> str:
+    """The recorder's label for one of the check's questions in a form."""
+    if _check_form(form) == "pods" and key == "traffic":
+        return POD_TRAFFIC_LABEL
+    return QUESTION_LABELS[key]
+
+
+def traffic_questions(moment: str, form: str = "legacy") -> list[Question]:
     """The cluster-wide questions the check needs, instant at `moment`
-    (tool "extra", pool "_cluster", the recorder's labels)."""
-    pairs = [("traffic", TRAFFIC_QUERY), ("epp_pools", EPP_POOL_QUERY),
-             ("epp_pools_fallback", EPP_POOL_FALLBACK_QUERY),
-             ("servers_by_label", SERVERS_BY_LABEL_QUERY)]
-    return [Question(tool="extra", label=QUESTION_LABELS[k], query=q, kind="instant",
+    (tool "extra", pool "_cluster", the recorder's labels). The pods form
+    asks POD_TRAFFIC_QUERY instead of TRAFFIC_QUERY."""
+    pairs = [*tool_questions(form), ("servers_by_label", SERVERS_BY_LABEL_QUERY)]
+    return [Question(tool="extra", label=question_label(k, form), query=q, kind="instant",
                      time=moment, pool=CLUSTER) for k, q in pairs]
+
+
+def all_traffic_texts() -> tuple[str, ...]:
+    """Every text the check asks in either form: the texts a detector shares
+    with the recorder, never listed under a tool."""
+    return tuple(dict.fromkeys(q for f in FORMS for _k, q in tool_questions(f)))
+
+
+def recorded_text(client: Any, text: str, moment: Optional[str]) -> bool:
+    """True when `client` holds a saved reply to `text` at `moment`. Looked
+    up with `find_text` or `find`, so a miss is never counted as asked."""
+    find_text = getattr(client, "find_text", None)
+    if find_text is not None:
+        return find_text(text, moment) is not None
+    return client.find(Question(tool="extra", label="", query=text, kind="instant",
+                                time=moment, pool=CLUSTER)) is not None
+
+
+def recorded_form(client: Any, moment: Optional[str] = None) -> str:
+    """Which form a day is checked in, from what it recorded.
+
+    A client of saved replies (one with `find_text(text, moment)` or core's
+    `find(question)`) says: "legacy" when it holds a reply to TRAFFIC_QUERY,
+    else "pods" when it holds one to POD_TRAFFIC_QUERY, else "legacy" (the
+    legacy text is then asked, and its miss is today's not-recorded stop).
+    Any other client asks Prometheus live: always "pods"."""
+    if client is None or not (hasattr(client, "find_text") or hasattr(client, "find")):
+        return "pods"
+    if recorded_text(client, TRAFFIC_QUERY, moment):
+        return "legacy"
+    if recorded_text(client, POD_TRAFFIC_QUERY, moment):
+        return "pods"
+    return "legacy"
+
+
+def _ask_saved(client: Any, moment: Optional[str]) -> Any:
+    def ask(key: str, label: str, text: str) -> Source:
+        try:
+            return client.ask(Question(tool="extra", label=label, query=text, kind="instant",
+                                       time=moment, pool=CLUSTER))
+        except ReplyNotRecorded as exc:
+            return exc
+    return ask
+
+
+def recorded_sources(client: Any, moment: Optional[str] = None, *,
+                     ask: Any = None, form: Optional[str] = None
+                     ) -> tuple[str, dict[str, Source]]:
+    """(form, {key: reply}) for the three questions of the day's form
+    (recorded_form): "traffic", "epp_pools", "epp_pools_fallback".
+
+    `ask(key, label, text)` asks one question the caller's way and returns
+    its reply (or Unavailable, or ReplyNotRecorded); by default
+    `client.ask(Question)`, with a miss returned as ReplyNotRecorded.
+    `form` given: that form is asked, whatever the client is (a stored
+    day replayed live against a local Prometheus keeps the day's form)."""
+    form = _check_form(form) if form is not None else recorded_form(client, moment)
+    ask = ask or _ask_saved(client, moment)
+    return form, {k: ask(k, question_label(k, form), q) for k, q in tool_questions(form)}
 
 
 # --------------------------------------------------------------------------- #
@@ -237,6 +357,14 @@ def _previous(previous: Optional[Mapping[str, Any]]) -> dict[str, Any]:
         return {}
     if "discovery" in previous and isinstance(previous["discovery"], Mapping):
         previous = previous["discovery"]
+    if previous.get("schema") == CARRY_SCHEMA:
+        # A pods day's carry (saved as the discovery) read by a legacy day:
+        # its placements and main routers in the discovery's own shape.
+        return {"inference_pools": {k: v.get("pool") for k, v in
+                                    (previous.get("inference_pools") or {}).items()
+                                    if isinstance(v, Mapping) and v.get("pool")},
+                "active_epps": dict(previous.get("main_routers") or {}),
+                "epp_pools": {}, "pool_share": dict(previous.get("pool_share") or {})}
     return dict(previous)
 
 
@@ -257,17 +385,28 @@ def check_traffic(cluster: Cluster, traffic: Source,
                   epp_pools: Union[Source, Sequence[Source]], *,
                   previous: Optional[Mapping[str, Any]] = None,
                   min_share: float = DEFAULT_MIN_SHARE,
-                  default_namespace: Optional[str] = None) -> dict[str, Any]:
+                  default_namespace: Optional[str] = None,
+                  form: str = "legacy",
+                  carry: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Run the traffic check for every declared pool.
 
-    traffic    reply to TRAFFIC_QUERY (requests per EPP)
+    traffic    reply to TRAFFIC_QUERY (requests per EPP); with form "pods",
+               the reply to POD_TRAFFIC_QUERY (requests per pod)
     epp_pools  reply to EPP_POOL_QUERY, or a list of replies (e.g. with
                EPP_POOL_FALLBACK_QUERY); usable if any one is usable
     previous   the previous run's result (or its "discovery" part)
+    form       "legacy" (the default: a day that recorded TRAFFIC_QUERY,
+               checked exactly as before) or "pods" (see _check_pods)
+    carry      form "pods" only: the day's frozen carry (carry_of)
 
     Returns {"schema": "traffic-check/1", "pools": {pool_id: block},
              "cluster": {...}, "discovery": {...}}; see README.md.
     """
+    if form == "pods":
+        return _check_pods(cluster, traffic, epp_pools, previous=previous, min_share=min_share,
+                           default_namespace=default_namespace, carry=carry)
+    if form != "legacy":
+        raise ValueError(f"unknown traffic check form {form!r} (known: {', '.join(FORMS)})")
     traffic_rows, traffic_why = read_rows(traffic)
     sources = list(epp_pools) if isinstance(epp_pools, (list, tuple)) else [epp_pools]
     pool_rows: Optional[list] = None
@@ -1071,6 +1210,1144 @@ def _shares(block: dict[str, Any], members: list[EppKey], value: Any, display: A
 def stopped_pools(result: Mapping[str, Any]) -> list[str]:
     """Pool IDs whose EPP rules are stopped in a check_traffic result."""
     return sorted(pid for pid, b in result["pools"].items() if b["epp_rules_stopped"])
+
+
+# --------------------------------------------------------------------------- #
+# The pods form (router facts, Step 0)
+# --------------------------------------------------------------------------- #
+#
+# A day that recorded POD_TRAFFIC_QUERY is checked in the pods form. Routers
+# are told apart by their pods, not by names or labels: a router is a
+# Deployment (or a StatefulSet, or a lone pod) found from its pod names
+# (router_identity). Its InferencePools come from its pods' ready-servers
+# rows (parse_pod_ips). Each InferencePool is placed in a pool by a rule
+# that can be checked in the data (place_inference_pools), and the history
+# the rules need comes from the day's frozen carry (carry_of), never from
+# when a day was recorded. A pool's EPP rules stop only when there is no
+# router data: no traffic reply, no which-pool reply, or no router of the
+# pool carried traffic.
+
+
+def _plus(old: Optional[float], new: Optional[float]) -> Optional[float]:
+    """Add two request counts; missing is never zero."""
+    return None if old is None or new is None else old + new
+
+
+def router_identity(pod: str) -> tuple[str, str, str]:
+    """(name, kind, named_by) of the router a pod belongs to. The first that
+    fits wins:
+
+      1. a Deployment's pod, <name>-<ReplicaSet hash>-<suffix>, in the
+         letters Kubernetes uses for both: ("router-v2", "deployment",
+         "pod_name") for router-v2-6fd477d685-4njlx
+      2. a StatefulSet's pod, <name>-<ordinal>: ("epp-a", "statefulset",
+         "ordinal") for epp-a-1
+      3. the pod alone: (pod, "pod", "pod_alone"). Splitting one router's
+         replicas is a safe mistake; merging two routers is not.
+
+    The scrape job, the gateway label and the app label are never used: a
+    job or a gateway can span the old and the new router."""
+    m = _DEPLOYMENT_POD.fullmatch(pod)
+    if m:
+        return m.group(1), "deployment", "pod_name"
+    m = _STATEFULSET_POD.fullmatch(pod)
+    if m:
+        return m.group(1), "statefulset", "ordinal"
+    return pod, "pod", "pod_alone"
+
+
+def parse_pod_traffic(rows: Iterable[tuple[Mapping[str, str], Optional[float]]], *,
+                      default_namespace: Optional[str] = None) -> dict[str, dict]:
+    """The POD_TRAFFIC_QUERY rows, as {"pods": {(namespace, pod): entry},
+    "apps": {(namespace, app name): entry}}.
+
+    A row with a `pod` goes under its pod. A row with no `pod` (an older
+    build) goes under its app label value, "" when it has none either.
+    Each entry is {"traffic", "apps", "models"}: the requests summed over
+    the rows (None when any part is not a number: missing, never 0), the
+    app label values seen, and the requests per served name
+    (target_model_name; a row with no such label counts in "traffic"
+    only)."""
+    pods: dict[tuple[str, str], dict[str, Any]] = {}
+    apps: dict[tuple[str, str], dict[str, Any]] = {}
+    for labels, value in rows:
+        ns = labels.get("namespace") or default_namespace or ""
+        pod = labels.get("pod") or ""
+        app = labels.get(EPP_LABEL) or ""
+        if pod:
+            e = pods.setdefault((ns, pod), {"traffic": 0.0, "apps": set(), "models": {}})
+        else:
+            e = apps.setdefault((ns, app), {"traffic": 0.0, "apps": set(), "models": {}})
+        if app:
+            e["apps"].add(app)
+        e["traffic"] = _plus(e["traffic"], value)
+        model = labels.get(MODEL_LABEL)
+        if model:
+            e["models"][model] = _plus(e["models"].get(model, 0.0), value)
+    return {"pods": pods, "apps": apps}
+
+
+def parse_pod_ips(rows: Iterable[tuple[Mapping[str, str], Optional[float]]], *,
+                  default_namespace: Optional[str] = None,
+                  pool_label: str = POOL_NAME_LABEL) -> dict[str, dict]:
+    """The which-pool rows, as {"pods": {(namespace, pod): entry},
+    "apps": {(namespace, app name): {InferencePools}}}.
+
+    Rows with a `pod` are the ready-servers rows (EPP_POOL_FALLBACK_QUERY,
+    every label kept): each pod's InferencePools with their ready server
+    count (the largest value seen; None when no value is a number), and the
+    app, job and gateway label values it carries (recorded only). Rows with
+    no `pod` are the std-dev rows (EPP_POOL_QUERY), by app label value: the
+    fallback for a router whose pods are not in the ready-servers rows."""
+    pods: dict[tuple[str, str], dict[str, Any]] = {}
+    apps: dict[tuple[str, str], set[str]] = {}
+    for labels, value in rows:
+        ns = labels.get("namespace") or default_namespace or ""
+        pod = labels.get("pod") or ""
+        ip = labels.get(pool_label) or ""
+        app = labels.get(EPP_LABEL) or ""
+        if pod:
+            e = pods.setdefault((ns, pod), {"ips": {}, "apps": set(), "jobs": set(),
+                                            "gateways": set()})
+            if app:
+                e["apps"].add(app)
+            if labels.get(IDENTITY_LABEL):
+                e["jobs"].add(labels[IDENTITY_LABEL])
+            if labels.get(GATEWAY_LABEL):
+                e["gateways"].add(labels[GATEWAY_LABEL])
+            if ip:
+                old = e["ips"].get(ip)
+                e["ips"][ip] = value if old is None else (old if value is None else max(old, value))
+        elif app and ip:
+            apps.setdefault((ns, app), set()).add(ip)
+    return {"pods": pods, "apps": apps}
+
+
+RouterKey = tuple[str, str, str]      # (namespace, kind, name)
+_POD_KINDS = ("deployment", "statefulset", "pod")
+
+
+def _pod_routers(ptraffic: Mapping[str, Any], pips: Mapping[str, Any]
+                 ) -> dict[RouterKey, dict[str, Any]]:
+    """Every router seen that day, from both replies: its pods, traffic (the
+    sum of its pods'; a pod seen only in the ready-servers rows adds 0),
+    requests per served name, InferencePools and recorded labels."""
+    routers: dict[RouterKey, dict[str, Any]] = {}
+
+    def new(ns: str, name: str, kind: str, named_by: str) -> dict[str, Any]:
+        return {"namespace": ns, "deployment": name, "kind": kind, "named_by": named_by,
+                "pods": set(), "pod_apps": {}, "apps": set(), "traffic": 0.0, "basis": set(),
+                "models": {}, "ips": {}, "ip_source": None, "jobs": set(), "gateways": set()}
+
+    for ns, pod in sorted(set(ptraffic["pods"]) | set(pips["pods"])):
+        name, kind, named_by = router_identity(pod)
+        r = routers.setdefault((ns, kind, name), new(ns, name, kind, named_by))
+        r["pods"].add(pod)
+        seen: set[str] = set()
+        t = ptraffic["pods"].get((ns, pod))
+        if t is not None:
+            r["traffic"] = _plus(r["traffic"], t["traffic"])
+            for m, v in t["models"].items():
+                r["models"][m] = _plus(r["models"].get(m, 0.0), v)
+            r["basis"].add("requests")
+            seen |= t["apps"]
+        else:
+            r["basis"].add("no_request_series")
+        i = pips["pods"].get((ns, pod))
+        if i is not None:
+            for ip, ready in i["ips"].items():
+                old = r["ips"].get(ip)
+                r["ips"][ip] = ready if old is None else (old if ready is None else max(old, ready))
+            seen |= i["apps"]
+            r["jobs"] |= i["jobs"]
+            r["gateways"] |= i["gateways"]
+        r["pod_apps"][pod] = seen
+        r["apps"] |= seen
+    for (ns, app), t in sorted(ptraffic["apps"].items()):
+        kind = "app_label" if app else "unknown"
+        r = routers.setdefault((ns, kind, app), new(ns, app, kind, kind))
+        r["traffic"] = _plus(r["traffic"], t["traffic"])
+        for m, v in t["models"].items():
+            r["models"][m] = _plus(r["models"].get(m, 0.0), v)
+        r["basis"].add("requests")
+        r["apps"] |= t["apps"]
+    for r in routers.values():
+        if r["ips"]:
+            r["ip_source"] = "ready_endpoints"
+            continue
+        found: set[str] = set()
+        for a in sorted(r["apps"]):
+            found |= pips["apps"].get((r["namespace"], a)) or set()
+        if found:
+            r["ips"] = {ip: None for ip in sorted(found)}
+            r["ip_source"] = "std_dev_by_app_label"
+    return routers
+
+
+def _display_names(routers: Mapping[RouterKey, Mapping[str, Any]]
+                   ) -> dict[RouterKey, tuple[str, str]]:
+    """{router: (display name, name basis)}. A router keeps its pods' app
+    label value as its name when every pod carries exactly that one value,
+    no other router in the namespace carries it that day, and it is not
+    another router's Deployment name: then a labelled pool reads exactly as
+    before. Else the name is the Deployment's (the StatefulSet's, the
+    pod's). When two names in a namespace still clash, every router there
+    goes by its Deployment name."""
+    by_ns: dict[str, list[RouterKey]] = {}
+    for k in routers:
+        by_ns.setdefault(k[0], []).append(k)
+    out: dict[RouterKey, tuple[str, str]] = {}
+    for ns, keys in sorted(by_ns.items()):
+        keys = sorted(keys)
+        owners: dict[str, set[RouterKey]] = {}
+        workloads: dict[str, set[RouterKey]] = {}
+        for k in keys:
+            for a in routers[k]["apps"]:
+                owners.setdefault(a, set()).add(k)
+            if k[1] in _POD_KINDS:
+                workloads.setdefault(k[2], set()).add(k)
+        names: dict[RouterKey, tuple[str, str]] = {}
+        for k in keys:
+            r = routers[k]
+            if k[1] == "app_label":
+                names[k] = (k[2], "app_label")
+                continue
+            if k[1] == "unknown":
+                names[k] = (f"{ns}/(no pod or app name)", "none")
+                continue
+            values = list(r["pod_apps"].values())
+            one = {a for v in values for a in v}
+            if values and len(one) == 1 and all(len(v) == 1 for v in values):
+                app = next(iter(one))
+                if owners.get(app) == {k} and not (workloads.get(app, set()) - {k}):
+                    names[k] = (app, "app_label")
+                    continue
+            names[k] = (k[2], k[1])
+        if len({n for n, _b in names.values()}) < len(names):
+            for k in keys:
+                if k[1] in _POD_KINDS:
+                    names[k] = (k[2], k[1])
+            counts: dict[str, int] = {}
+            for n, _b in names.values():
+                counts[n] = counts.get(n, 0) + 1
+            for k in keys:
+                if k[1] in _POD_KINDS and counts[names[k][0]] > 1:
+                    names[k] = (f"{k[2]} ({k[1]})", k[1])
+        out.update(names)
+    return out
+
+
+def _ip_facts(routers: Mapping[RouterKey, Mapping[str, Any]]
+              ) -> dict[tuple[str, str], dict[str, Any]]:
+    """(namespace, InferencePool) -> what placement needs: its routers, its
+    traffic (the sum of its routers'; None when any is missing), its ready
+    server count (the largest its routers' pods report; None when not
+    known), and the names it served (target_model_name with requests)."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for k in sorted(routers):
+        r = routers[k]
+        for ip, ready in sorted(r["ips"].items()):
+            f = out.setdefault((r["namespace"], ip), {"routers": [], "traffic": 0.0, "ready": None,
+                                                      "models": {}})
+            f["routers"].append(k)
+            f["traffic"] = _plus(f["traffic"], r["traffic"])
+            if ready is not None:
+                f["ready"] = ready if f["ready"] is None else max(f["ready"], ready)
+            for m, v in r["models"].items():
+                f["models"][m] = _plus(f["models"].get(m, 0.0), v)
+    for f in out.values():
+        f["served_models"] = sorted(m for m, v in f["models"].items() if v is not None and v > 0)
+        f["models_complete"] = all(v is not None for v in f["models"].values())
+    return out
+
+
+def _served_check(facts: Mapping[str, Any], pool: Pool, carry: Mapping[str, Any]
+                  ) -> tuple[bool, str]:
+    """Check 2 in Step 0: the InferencePool served exactly the names the
+    pool served on the last stored day (else cluster.yaml's `model`). Model
+    files are not read in Step 0."""
+    served = sorted(facts.get("served_models") or [])
+    last = (carry.get("served_models") or {}).get(pool.id) or {}
+    if last.get("models"):
+        ref, where = sorted(last["models"]), f"as on {last.get('day') or 'the last stored day'}"
+    elif pool.model:
+        ref, where = [pool.model], "as cluster.yaml's model says"
+    else:
+        return False, (f"pool {pool.id} has no served name to compare with (none measured, and "
+                       "no model in cluster.yaml)")
+    if not facts.get("models_complete", True):
+        return False, "the requests of some served names are missing"
+    if not served:
+        return False, f"its routers report no served name ({MODEL_LABEL}) with requests"
+    if served == ref:
+        return True, f"served {_fmt(served)} {where}"
+    return False, f"served {_fmt(served)}, not {_fmt(ref)} ({where})"
+
+
+def _ready_check(facts: Mapping[str, Any], pool: Pool, carry: Mapping[str, Any]
+                 ) -> tuple[bool, str]:
+    """Check 3: its ready servers fit the pool (no more than the larger of
+    `expected_servers` and the pool's ready count on the last stored day)."""
+    n = facts.get("ready")
+    refs: list[int] = []
+    if pool.expected_servers is not None:
+        refs.append(int(pool.expected_servers))
+    last = (carry.get("ready_servers") or {}).get(pool.id) or {}
+    if last.get("count") is not None:
+        refs.append(int(last["count"]))
+    if n is None:
+        return False, "its ready server count is not known"
+    if not refs:
+        return False, (f"pool {pool.id}'s server count is not known (no expected_servers, no "
+                       "count from the last stored day)")
+    if n <= max(refs):
+        return True, f"{n:g} ready <= {max(refs)}"
+    return False, f"{n:g} ready > {max(refs)}"
+
+
+def place_inference_pools(cluster: Cluster, ip_facts: Mapping[tuple[str, str], Mapping[str, Any]],
+                          carry: Optional[Mapping[str, Any]] = None, *,
+                          day: Optional[str] = None) -> dict[tuple[str, str], dict[str, Any]]:
+    """Place each InferencePool seen that day (and each cluster.yaml names)
+    in a pool. The first rule that fits wins:
+
+      a        cluster.yaml names it
+      carried  the carry placed it (by a, b, c, an answer or the seed) in a
+               pool still declared in its namespace
+      b        checks 1 to 4 pass
+      c        its namespace holds several pools; exactly one of them lost
+               an InferencePool that served on the last stored day, and
+               checks 2 and 3 pass against that pool
+      waiting  b or c would pass, but the old InferencePool still carried
+               traffic today; one day only
+      d        none of these: not placed. Each pool in the namespace that
+               lost its router since the last stored day is a candidate,
+               and runs on it provisionally.
+
+    The checks: 1 the namespace holds one declared pool; 2 it served the
+    same names as the pool on the last stored day (else cluster.yaml's
+    model); 3 its ready servers fit the pool; 4 the pool has a server label,
+    or one of the pool's InferencePools that served on the last stored day
+    carries none today. The pairing guard: when more new InferencePools
+    qualify by replacement than the pool has stopped ones, none is placed
+    that way.
+
+    `ip_facts` is {(namespace, name): {"traffic", "ready", "served_models",
+    "models_complete"}}; a name not in it carried no traffic. Returns
+    {(namespace, name): {"pool", "rule", "source", "confirmed", "why",
+    "placed_on", "candidates", "waiting_for"}}. Pure."""
+    carry = carry or {}
+    placed_before = carry.get("inference_pools") or {}
+    waiting_before = carry.get("waiting") or {}
+    serving_before = carry.get("serving_ips") or {}
+    history = bool(serving_before)
+    ns_of = {p.id: p.namespace for p in cluster.pools}
+    explicit = {(p.namespace, ip): p.id for p in cluster.pools for ip in p.inference_pools}
+
+    def entry(pool: Optional[str], rule: str, why: str, placed_on: Optional[str] = day,
+              **extra: Any) -> dict[str, Any]:
+        return {"pool": pool, "rule": rule, "source": RULE_SOURCE[rule],
+                "confirmed": rule == "a", "why": why, "placed_on": placed_on, **extra}
+
+    def traffic_today(key: tuple[str, str]) -> Optional[float]:
+        return (ip_facts.get(key) or {}).get("traffic", 0.0) if key in ip_facts else 0.0
+
+    def split(k: str) -> tuple[str, str]:
+        ns, _, ip = k.partition("/")
+        return ns, ip
+
+    served_last: dict[str, list[tuple[str, str]]] = {}
+    for k, e in serving_before.items():
+        if e.get("pool") and (e.get("traffic") or 0) > 0:
+            served_last.setdefault(e["pool"], []).append(split(k))
+    stopped = {pid: sorted(k for k in ks if traffic_today(k) == 0)
+               for pid, ks in served_last.items()}
+    still = {pid: sorted(k for k in ks if traffic_today(k) != 0)
+             for pid, ks in served_last.items()}
+
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for key, pid in sorted(explicit.items()):
+        out[key] = entry(pid, "a", f"cluster.yaml names it for pool {pid}")
+    pending: dict[str, list[tuple[tuple[str, str], str, str]]] = {}
+    for key in sorted(ip_facts):
+        if key in out:
+            continue
+        ns, ip = key
+        name = f"{ns}/{ip}"
+        prev = placed_before.get(name) or {}
+        if prev.get("rule") in CARRIED_RULES and prev.get("pool") in ns_of \
+                and ns_of[prev["pool"]] == ns:
+            out[key] = entry(prev["pool"], "carried",
+                             f"placed in pool {prev['pool']} by rule {prev['rule']}"
+                             + (f" on {prev['placed_on']}" if prev.get("placed_on") else ""),
+                             placed_on=prev.get("placed_on"))
+            continue
+        facts = ip_facts[key]
+        pools = cluster.pools_in_namespace(ns)
+        if not pools:
+            out[key] = entry(None, "d", f"no declared pool in namespace {ns}")
+            continue
+        checks = {p.id: (_served_check(facts, p, carry), _ready_check(facts, p, carry))
+                  for p in pools}
+        fits = [p for p in pools if checks[p.id][0][0] and checks[p.id][1][0]]
+
+        def why_of(p: Pool, *more: str) -> str:
+            return "; ".join([checks[p.id][0][1], checks[p.id][1][1], *more])
+
+        if len(pools) == 1:
+            p = pools[0]
+            if p not in fits:
+                out[key] = entry(None, "d", why_of(p))
+            elif p.server_label is not None:
+                out[key] = entry(p.id, "b", why_of(p, f"one pool in {ns}",
+                                                   f"pool {p.id} has a server label"))
+            elif stopped.get(p.id):
+                gone = _fmt([ip2 for _n, ip2 in stopped[p.id]])
+                pending.setdefault(p.id, []).append(
+                    (key, "b", why_of(p, f"one pool in {ns}", f"{gone} carried none today")))
+            elif still.get(p.id) and name not in waiting_before:
+                old = _fmt([ip2 for _n, ip2 in still[p.id]])
+                out[key] = entry(None, "waiting", why_of(p, f"{old} still carried traffic today"),
+                                 waiting_for=p.id)
+            elif name in waiting_before:
+                out[key] = entry(None, "d", why_of(p, "it waited one day already, and pool "
+                                                      f"{p.id}'s InferencePool still serves"))
+            else:
+                out[key] = entry(None, "d", why_of(
+                    p, f"pool {p.id} has no server label, and none of its InferencePools "
+                       "stopped carrying traffic" + ("" if history else
+                                                     " (no earlier day to compare with)")))
+            continue
+        takeover = [p for p in fits if stopped.get(p.id)]
+        if len(takeover) == 1:
+            p = takeover[0]
+            gone = _fmt([ip2 for _n, ip2 in stopped[p.id]])
+            pending.setdefault(p.id, []).append(
+                (key, "c", why_of(p, f"it takes over from {gone}, which carried none today")))
+        elif not takeover and len(fits) == 1 and still.get(fits[0].id) \
+                and name not in waiting_before:
+            p = fits[0]
+            old = _fmt([ip2 for _n, ip2 in still[p.id]])
+            out[key] = entry(None, "waiting", why_of(p, f"{old} still carried traffic today"),
+                             waiting_for=p.id)
+        else:
+            if len(takeover) > 1:
+                why = f"pools {_fmt(sorted(p.id for p in takeover))} each lost an InferencePool"
+            elif len(fits) > 1:
+                why = f"pools {_fmt(sorted(p.id for p in fits))} each fit it"
+            elif fits:
+                why = f"pool {fits[0].id} fits it but lost no InferencePool"
+            else:
+                why = "; ".join(f"pool {p.id}: {why_of(p)}" for p in pools)
+            out[key] = entry(None, "d", f"{len(pools)} pools in {ns}; {why}")
+    for pid, items in sorted(pending.items()):
+        if len(items) > len(stopped.get(pid) or []):
+            names = _fmt(sorted(k[1] for k, _r, _w in items))
+            for key, _rule, why in items:
+                out[key] = entry(None, "d", f"{why}; but {len(items)} new InferencePools "
+                                            f"({names}) for {len(stopped.get(pid) or [])} that "
+                                            "stopped: cannot tell which replaces which")
+        else:
+            for key, rule, why in items:
+                out[key] = entry(pid, rule, why)
+
+    # Rule d: each pool that lost its router since the last stored day runs
+    # on the unplaced InferencePool provisionally.
+    def serving_now(pid: str) -> bool:
+        return any(e["pool"] == pid and e["rule"] in ("a", "carried", "b", "c")
+                   and traffic_today(k) != 0 for k, e in out.items())
+
+    def had(pid: str) -> bool:
+        if not history:
+            return True
+        return any((e.get("traffic") or 0) > 0 and (e.get("pool") == pid
+                   or pid in (e.get("provisional_for") or [])) for e in serving_before.values())
+
+    lost = {p.id for p in cluster.pools if not serving_now(p.id) and had(p.id)}
+    for key, e in out.items():
+        e.setdefault("candidates", [])
+        e.setdefault("waiting_for", None)
+        if e["rule"] != "d" or traffic_today(key) == 0:
+            continue
+        cands = [p for p in cluster.pools_in_namespace(key[0]) if p.id in lost]
+        if len(cands) > 1:
+            facts = ip_facts[key]
+            fit = [p for p in cands if _served_check(facts, p, carry)[0]
+                   and _ready_check(facts, p, carry)[0]]
+            cands = fit or cands
+        e["candidates"] = sorted(p.id for p in cands)
+    return out
+
+
+def _seed_carry(result: Mapping[str, Any], day: Optional[str],
+                from_day: Optional[str]) -> dict[str, Any]:
+    """The first pods day's carry, from the last legacy day's check result
+    (or its discovery): its placements, and which InferencePools served."""
+    disc = result.get("discovery") if isinstance(result.get("discovery"), Mapping) else result
+    placed = {k: {"pool": p, "rule": "seed", "placed_on": from_day}
+              for k, p in sorted((disc.get("inference_pools") or {}).items()) if p}
+    serving: dict[str, dict[str, Any]] = {}
+    for row in (result.get("cluster") or {}).get("epps") or []:
+        for ip in row.get("inference_pools") or []:
+            k = f"{row.get('namespace')}/{ip}"
+            e = serving.setdefault(k, {"pool": (placed.get(k) or {}).get("pool"), "traffic": 0.0})
+            e["traffic"] = _plus(e["traffic"], row.get("traffic"))
+    return {"schema": CARRY_SCHEMA, "check": PODS_CHECK, "day": day, "from_day": from_day,
+            "from_form": "legacy", "seed": {"from": "the last legacy day's discovery",
+                                            "day": from_day},
+            "inference_pools": placed, "waiting": {}, "serving_ips": dict(sorted(serving.items())),
+            "main_routers": {pid: sorted(v) for pid, v in
+                             sorted((disc.get("active_epps") or {}).items()) if v},
+            "serving_routers": {}, "served_models": {}, "ready_servers": {},
+            "pool_share": dict(sorted((disc.get("pool_share") or {}).items()))}
+
+
+def empty_carry(day: Optional[str]) -> dict[str, Any]:
+    """The carry of a pods day with no earlier stored day: no history."""
+    return {"schema": CARRY_SCHEMA, "check": PODS_CHECK, "day": day, "from_day": None,
+            "from_form": None, "seed": None, "inference_pools": {}, "waiting": {},
+            "serving_ips": {}, "main_routers": {}, "serving_routers": {}, "served_models": {},
+            "ready_servers": {}, "pool_share": {}}
+
+
+def carry_of(result: Mapping[str, Any], carry: Optional[Mapping[str, Any]],
+             day: Optional[str], *, from_day: Optional[str] = None) -> dict[str, Any]:
+    """The frozen carry for `day` (schema traffic-carry/1): what the pods
+    form needs from the last stored day, built from that day's check result
+    and that day's own carry. Pure.
+
+    A pods-form result gives its placements (a, b, c and carried; never a
+    provisional one), the InferencePools waiting, which InferencePools
+    served, each pool's main routers, served names and ready servers.
+    Facts a day could not measure (a stopped or provisional pool) are kept
+    from the older carry. A legacy result (or its discovery) seeds the
+    carry: the first pods day starts from the last legacy day's
+    placements."""
+    old = dict(carry or {})
+    if from_day is None:
+        from_day = old.get("day")
+    if result.get("form") != "pods":
+        return _seed_carry(result, day, from_day)
+    rows = (result.get("cluster") or {}).get("inference_pools") or []
+    placed = {k: dict(v) for k, v in (old.get("inference_pools") or {}).items()}
+    waiting: dict[str, dict[str, Any]] = {}
+    serving: dict[str, dict[str, Any]] = {}
+    inputs = (result.get("cluster") or {}).get("inputs") or {}
+    if inputs.get("traffic") != "ok" or inputs.get("epp_pools") != "ok":
+        # A day with no router data measured nothing: keep the older facts.
+        waiting = {k: dict(v) for k, v in (old.get("waiting") or {}).items()}
+        serving = {k: dict(v) for k, v in (old.get("serving_ips") or {}).items()}
+    for row in rows:
+        k = f"{row['namespace']}/{row['name']}"
+        rule = row.get("rule")
+        if rule in ("a", "b", "c"):
+            placed[k] = {"pool": row["pool"], "rule": rule,
+                         "placed_on": row.get("placed_on") or from_day}
+        elif rule == "carried":
+            if (placed.get(k) or {}).get("pool") != row["pool"]:
+                placed[k] = {"pool": row["pool"], "rule": "carried",
+                             "placed_on": row.get("placed_on")}
+        else:
+            placed.pop(k, None)
+            was_waiting = (old.get("waiting") or {}).get(k)
+            if rule == "waiting":
+                waiting[k] = {"pool": row.get("waiting_for"), "since": from_day}
+            elif rule == "d" and was_waiting and (row.get("traffic") or 0) != 0:
+                # It waited its one day already: it stays rule d (it never
+                # waits again) while it carries traffic and is not placed.
+                waiting[k] = dict(was_waiting)
+        if row.get("seen"):
+            serving[k] = {"pool": row.get("pool"), "traffic": row.get("traffic")}
+            if row.get("candidates"):
+                serving[k]["provisional_for"] = list(row["candidates"])
+    disc = result.get("discovery") or {}
+    blocks = result.get("pools") or {}
+    # A provisional pool ran on routers not placed in it: its own routers,
+    # its share and its served names stay as the older carry has them.
+    provisional = {pid for pid, b in blocks.items() if b.get("provisional")}
+    main = dict(old.get("main_routers") or {})
+    main.update({pid: sorted(v) for pid, v in (disc.get("active_epps") or {}).items()
+                 if v and pid not in provisional})
+    routers_in_use = dict(old.get("serving_routers") or {})
+    served = dict(old.get("served_models") or {})
+    ready = dict(old.get("ready_servers") or {})
+    for pid, b in sorted(blocks.items()):
+        if b.get("epp_rules_stopped") or pid in provisional:
+            continue
+        routers_in_use[pid] = list(b.get("epps") or [])
+        if not b.get("traffic_complete"):
+            continue
+        models: set[str] = set()
+        complete = True
+        for r in (b.get("routers") or {}).values():
+            if r.get("serving") in ("main", "also"):
+                models |= set(r.get("served_models") or [])
+                complete = complete and bool(r.get("models_complete", True))
+        if models and complete:
+            served[pid] = {"models": sorted(models), "day": from_day}
+        counts = [row.get("ready") for row in rows if row.get("pool") == pid
+                  and row.get("rule") in ("a", "carried", "b", "c")
+                  and (row.get("traffic") or 0) > 0]
+        if counts and all(c is not None for c in counts):
+            ready[pid] = {"count": int(sum(counts)), "day": from_day}
+    share = dict(old.get("pool_share") or {})
+    share.update({pid: v for pid, v in (disc.get("pool_share") or {}).items()
+                  if pid not in provisional})
+    return {"schema": CARRY_SCHEMA, "check": PODS_CHECK, "day": day, "from_day": from_day,
+            "from_form": "pods", "seed": None,
+            "inference_pools": dict(sorted(placed.items())),
+            "waiting": dict(sorted(waiting.items())),
+            "serving_ips": dict(sorted(serving.items())),
+            "main_routers": dict(sorted(main.items())),
+            "serving_routers": dict(sorted(routers_in_use.items())),
+            "served_models": dict(sorted(served.items())),
+            "ready_servers": dict(sorted(ready.items())),
+            "pool_share": dict(sorted(share.items()))}
+
+
+def day_carry(snapshot_dir: Union[str, Path]) -> Optional[dict[str, Any]]:
+    """A stored day's frozen carry (snapshots/<day>/traffic-carry.json), or
+    None when the day has none. Raises ValueError for a file that is not a
+    traffic-carry/1 document."""
+    path = Path(snapshot_dir) / CARRY_FILE
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path} cannot be read: {exc}") from exc
+    if not isinstance(doc, dict) or doc.get("schema") != CARRY_SCHEMA:
+        raise ValueError(f"{path} is not a {CARRY_SCHEMA} document")
+    return doc
+
+
+def carry_from_previous(previous: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """The carry a pods-form check uses when no day's carry file is given
+    (a live run): the previous run's discovery when it is a carry (saved so
+    on a pods day), else a carry seeded from a legacy discovery, else None."""
+    if not previous:
+        return None
+    inner = previous.get("discovery")
+    if isinstance(inner, Mapping) and inner.get("schema") == CARRY_SCHEMA:
+        previous = inner          # the runner's discovery file, saved on a pods day
+    if previous.get("schema") == CARRY_SCHEMA:
+        return dict(previous)
+    if "discovery" in previous or "inference_pools" in previous:
+        return carry_of(previous, None, None)
+    return None
+
+
+def saved_discovery(result: Mapping[str, Any], carry: Optional[Mapping[str, Any]] = None,
+                    previous: Optional[Mapping[str, Any]] = None, *,
+                    day: Optional[str] = None) -> dict[str, Any]:
+    """What a run saves for the next live run's --traffic-previous. A
+    legacy result: its discovery, as before. A pods result: the day's facts
+    in the carry's shape (carry_of), built on the carry the check used
+    (`carry`, else the one `previous` gives), so the next run keeps the
+    history (waiting InferencePools, which ones served) and is not read as
+    a first pods day again. `day`: the run's data day. Pure."""
+    if result.get("form") != "pods":
+        return dict(result["discovery"])
+    used = carry if carry is not None else carry_from_previous(previous)
+    return carry_of(result, used, None, from_day=day)
+
+
+def read_traffic_result(path: Union[str, Path]) -> dict[str, Any]:
+    """A check_traffic result saved to a file (a dry run's --traffic-result:
+    the recorder's check of the day, from the day's own replies). Raises
+    ValueError for a file that is not one."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path} cannot be read: {exc}") from exc
+    if not isinstance(doc, dict) or doc.get("schema") != "traffic-check/1" \
+            or not isinstance(doc.get("pools"), dict):
+        raise ValueError(f"{path} is not a traffic-check/1 result")
+    return doc
+
+
+def result_block(result: Optional[Mapping[str, Any]], pool_id: str) -> Optional[dict[str, Any]]:
+    """A dry run's traffic block for one pool from a --traffic-result, or
+    None: no result, or the pool is left out of it (its EPP rules stopped
+    that day), so the dry run asks cluster.yaml's active routers."""
+    if not result:
+        return None
+    block = (result.get("pools") or {}).get(pool_id)
+    return dict(block) if isinstance(block, Mapping) else None
+
+
+def _stop(block: dict[str, Any], kind: str, reason: str) -> None:
+    block["status"] = "unknown"
+    block["epp_rules_stopped"] = True
+    block["stop_kind"] = kind
+    block["reasons"].append(reason)
+
+
+def _check_pods(cluster: Cluster, traffic: Source, epp_pools: Union[Source, Sequence[Source]], *,
+                previous: Optional[Mapping[str, Any]], min_share: float,
+                default_namespace: Optional[str],
+                carry: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """The traffic check for a pods-form day (check_traffic(form="pods")).
+
+    traffic    reply to POD_TRAFFIC_QUERY
+    epp_pools  the which-pool replies (EPP_POOL_QUERY and
+               EPP_POOL_FALLBACK_QUERY); usable if any one is usable
+    carry      the day's frozen carry; else `previous` when it is a carry
+               or a legacy result (which seeds one), else no history
+
+    Each pool's block holds today's keys in today's order, then: form,
+    stop_kind, provisional, provisional_why, traffic_complete, routers,
+    epp_pods, epp_selector, waiting_inference_pools, report. Statuses are
+    ok, adapted, mixed or unknown, never setup_error; `to_confirm` is
+    always empty (placements are report lines; rule d is one finding).
+    A router whose traffic is missing stays measured: the block's
+    `traffic_complete` is false and its status unknown, and nothing stops.
+    A provisional block (rule d) is ok or unknown, with no `changes` and no
+    `router_changes`: its routers are not the pool's own, so the one item
+    is the possible new pool, and the discovery's active_epps leave it out.
+    """
+    if carry is None:
+        carry = carry_from_previous(previous)
+    carry = dict(carry or {})
+    day = carry.get("day")
+    first_day = carry.get("from_form") == "legacy" or bool(carry.get("seed"))
+
+    traffic_rows, traffic_why = read_rows(traffic)
+    sources = list(epp_pools) if isinstance(epp_pools, (list, tuple)) else [epp_pools]
+    pool_rows: Optional[list] = None
+    pool_whys: list[str] = []
+    for src in sources:
+        rows, why = read_rows(src)
+        if rows is None:
+            pool_whys.append(why)
+            continue
+        pool_rows = (pool_rows or []) + rows
+    pool_why = "ok" if pool_rows is not None else ("; ".join(pool_whys) or "not asked")
+
+    ptraffic = parse_pod_traffic(traffic_rows or [], default_namespace=default_namespace)
+    pips = parse_pod_ips(pool_rows or [], default_namespace=default_namespace)
+    routers = _pod_routers(ptraffic, pips)
+    names = _display_names(routers)
+    facts = _ip_facts(routers)
+    stop_kind: Optional[str] = None
+    if traffic_rows is None:
+        stop_kind = "traffic_reply"
+    elif pool_rows is None:
+        stop_kind = "which_pool_reply"
+    placements = place_inference_pools(cluster, facts if stop_kind is None else {},
+                                       carry if stop_kind is None else None, day=day)
+
+    def value(rk: RouterKey) -> Optional[float]:
+        return routers[rk]["traffic"]
+
+    def ips_of(rk: RouterKey) -> list[str]:
+        return sorted(routers[rk]["ips"])
+
+    total = None
+    if traffic_rows is not None:
+        total = float(sum(v for v in (value(k) for k in routers) if v is not None and v > 0))
+
+    own_of: dict[str, list[tuple[str, str]]] = {}
+    prov_of: dict[str, list[tuple[str, str]]] = {}
+    for k, pl in sorted(placements.items()):
+        if pl["pool"]:
+            own_of.setdefault(pl["pool"], []).append(k)
+        for pid in pl.get("candidates") or []:
+            prov_of.setdefault(pid, []).append(k)
+
+    blocks: dict[str, dict[str, Any]] = {}
+    serving_of: dict[str, list[str]] = {}
+    for pool in cluster.pools:
+        pid, ns = pool.id, pool.namespace
+        declared_active = sorted(e.name for e in cluster.active_epps(pid))
+        last_main = (carry.get("main_routers") or {}).get(pid)
+        if last_main:
+            expected, expected_from = sorted(last_main), "last_stored_day"
+        else:
+            expected, expected_from = declared_active, "cluster.yaml"
+        own = own_of.get(pid, [])
+        prov = prov_of.get(pid, [])
+        pool_keys = own + prov
+        members = sorted({rk for k in pool_keys for rk in (facts.get(k) or {}).get("routers", [])})
+        prov_routers = {rk for k in prov for rk in (facts.get(k) or {}).get("routers", [])}
+        block: dict[str, Any] = {
+            "schema": TRAFFIC_SCHEMA,
+            "pool_id": pid,
+            "namespace": ns,
+            "status": "unknown",
+            "epp_rules_stopped": False,
+            "epps": [],
+            "expected_epps": expected,
+            "expected_from": expected_from,
+            "declared_active": declared_active,
+            "min_share": min_share,
+            "pool_traffic": None,
+            "pool_share_of_cluster": None,
+            "previous_pool_share_of_cluster": (carry.get("pool_share") or {}).get(pid),
+            "top_epp": None,
+            "top_share": None,
+            "mode": pool.epp_mode,
+            "primary_epp": None,
+            "primary_epps": [],
+            "router_changes": None,
+            "shares": {},
+            "traffic": {},
+            "roles": {},
+            "inference_pools": [],
+            "other_inference_pools": [],
+            "changes": [],
+            "to_confirm": [],
+            "reasons": [],
+            "form": "pods",
+            "stop_kind": None,
+            "provisional": False,
+            "provisional_why": [],
+            "traffic_complete": traffic_rows is not None,
+            "routers": {},
+            "epp_pods": [],
+            "epp_selector": None,
+            "waiting_inference_pools": [],
+            "report": [],
+        }
+        blocks[pid] = block
+        reasons, report = block["reasons"], block["report"]
+        for k in pool_keys:
+            pl = placements[k]
+            item = {"name": k[1], "source": pl["source"], "rule": pl["rule"],
+                    "confirmed": pl["confirmed"], "why": pl["why"]}
+            if k in prov:
+                item["provisional"] = True
+            block["inference_pools"].append(item)
+            if pl["rule"] in ("b", "c"):
+                report.append(f"InferencePool {k[1]} placed in pool {pid} by rule {pl['rule']}: "
+                              f"{pl['why']}")
+        if first_day and own and carry.get("seed"):
+            seeded = [k[1] for k in own if placements[k]["rule"] == "carried"]
+            if seeded:
+                report.append(f"first pods day: InferencePool {_fmt(seeded)} carried over from "
+                              f"the last legacy day ({carry.get('from_day') or 'not known'})")
+        for k, pl in sorted(placements.items()):
+            if k[0] != ns or pl["rule"] not in ("waiting", "d") or k in prov:
+                continue
+            t = (facts.get(k) or {}).get("traffic", 0.0)
+            if pl["rule"] == "waiting" and pl.get("waiting_for") == pid:
+                block["waiting_inference_pools"].append(k[1])
+                report.append(f"InferencePool {k[1]} is waiting to be placed in pool {pid}: "
+                              f"{pl['why']}; the pool keeps its own router today")
+            if t != 0:
+                block["other_inference_pools"].append(k[1])
+                reasons.append(
+                    f"namespace {ns} also holds InferencePool {k[1]}, which no declared pool "
+                    f"claims; pool {pid}'s vLLM and GPU questions are scoped by its server label "
+                    "and server names, not by namespace alone")
+        for rk in members:
+            n = names[rk][0]
+            block["traffic"][n] = value(rk)
+            e = cluster.epp(n, ns)
+            block["roles"][n] = e.role if e is not None and e.pool == pid else "undeclared"
+
+        if stop_kind == "traffic_reply":
+            block["traffic_complete"] = False
+            _stop(block, stop_kind, f"traffic per router is not available ({traffic_why}); "
+                                    "cannot tell which router serves this pool")
+            continue
+        if stop_kind == "which_pool_reply":
+            _stop(block, stop_kind, f"which InferencePool each router reports is not available "
+                                    f"({pool_why}); cannot tell which routers belong to this pool")
+            continue
+
+        vals = {rk: value(rk) for rk in members}
+        live = [rk for rk in members if (vals[rk] or 0) > 0]
+        missing = [rk for rk in members if vals[rk] is None]
+        pool_traffic = float(sum(vals[rk] for rk in live))
+        block["pool_traffic"] = pool_traffic if members else None
+        if pool_traffic > 0:
+            shares = {rk: (max(v, 0.0) / pool_traffic if v is not None else None)
+                      for rk, v in vals.items()}
+            block["shares"] = {names[rk][0]: s for rk, s in shares.items()}
+            top = max((rk for rk in members if shares[rk] is not None),
+                      key=lambda rk: (shares[rk], names[rk][0]))
+            block["top_epp"], block["top_share"] = names[top][0], shares[top]
+        else:
+            block["shares"] = {names[rk][0]: None for rk in members}
+        if total:
+            block["pool_share_of_cluster"] = pool_traffic / total if pool_traffic else 0.0
+        if not live and not missing:
+            seen = ", ".join(names[rk][0] for rk in members) or "none seen"
+            unplaced = [f"{k[1]} ({pl['rule']})" for k, pl in sorted(placements.items())
+                        if k[0] == ns and pl["rule"] in ("waiting", "d")]
+            _stop(block, "no_router_traffic",
+                  f"no router of pool {pid} carried traffic over the window (routers: {seen})"
+                  + (f"; InferencePools in {ns} not placed: {', '.join(unplaced)}"
+                     if unplaced else ""))
+            continue
+        if prov:
+            block["provisional"] = True
+            for k in prov:
+                pl = placements[k]
+                line = (f"pool {pid}'s own routers carried no traffic today, and InferencePool "
+                        f"{k[1]} in {ns} could not be placed ({pl['why']}); its routers are "
+                        f"measured as pool {pid}'s provisionally")
+                block["provisional_why"].append(line)
+                report.append(line)
+
+        # The bridge (first pods day): a name from the legacy day that no
+        # router in the namespace goes by today is not compared.
+        if first_day and expected_from == "last_stored_day":
+            today = {names[rk][0] for rk in routers if rk[0] == ns}
+            dropped = [n for n in expected if n not in today]
+            if dropped:
+                expected = [n for n in expected if n in today]
+                report.append(f"first pods day: expected router {_fmt(dropped)} is not a router "
+                              "name under the new naming, so it is not compared")
+
+        groups: dict[tuple[str, ...], list[RouterKey]] = {}
+        for rk in members:
+            groups.setdefault(tuple(i for i in ips_of(rk) if (ns, i) in pool_keys), []).append(rk)
+        several = len(groups) > 1
+        main: list[RouterKey] = []
+        also: list[RouterKey] = []
+        primaries: list[str] = []
+        split: list[str] = []
+        by_ip: dict[str, dict[str, Any]] = {}
+        for ips, rks in sorted(groups.items()):
+            label = " + ".join(ips) if ips else "(none reported)"
+            t = float(sum(vals[rk] for rk in rks if (vals[rk] or 0) > 0))
+            if t <= 0:
+                if not any(vals[rk] is None for rk in rks):
+                    reasons.append(f"no router of InferencePool {label} carried traffic over the "
+                                   f"window (routers: {', '.join(names[rk][0] for rk in rks)})")
+                continue
+            gshares = {rk: (max(vals[rk], 0.0) / t if vals[rk] is not None else None)
+                       for rk in rks}
+            gtop = max((rk for rk in rks if gshares[rk] is not None),
+                       key=lambda rk: (gshares[rk], names[rk][0]))
+            if several:
+                by_ip[label] = {"traffic": t, "top_epp": names[gtop][0],
+                                "top_share": gshares[gtop],
+                                "shares": {names[rk][0]: s for rk, s in gshares.items()}}
+            glive = sorted((rk for rk in rks if (vals[rk] or 0) > 0), key=lambda rk: names[rk][0])
+            if pool.epp_mode == "active-active":
+                main += glive
+                if gshares[gtop] >= min_share:
+                    primaries.append(names[gtop][0])
+                where = f", InferencePool {label}" if several else ""
+                reasons.append(f"routers serving together (active-active{where}): "
+                               + _fmt([f"{names[rk][0]} ({_pct(gshares[rk])})" for rk in glive]))
+            elif gshares[gtop] >= min_share:
+                main.append(gtop)
+                primaries.append(names[gtop][0])
+                also += [rk for rk in glive if rk != gtop]
+                reasons.append(f"{names[gtop][0]} carries {_pct(gshares[gtop])} of "
+                               + (f"InferencePool {label}'s" if several else f"pool {pid}'s")
+                               + f" EPP traffic (limit {_pct(min_share)})")
+            else:
+                main += glive
+                split.append(label)
+                reasons.append(("traffic is split across " if not several else
+                                f"InferencePool {label}'s traffic is split across ")
+                               + _fmt([f"{names[rk][0]} ({_pct(gshares[rk])})" for rk in glive])
+                               + f"; none carries {_pct(min_share)}; using all of them")
+        if several:
+            block["inference_pool_shares"] = by_ip
+        main_names = sorted({names[rk][0] for rk in main})
+        measured = sorted(set(main) | set(also) | set(missing), key=lambda rk: names[rk][0])
+        measured_names = sorted({names[rk][0] for rk in measured})
+        block["epps"] = measured_names
+        block["primary_epps"] = sorted(set(primaries))
+        block["primary_epp"] = primaries[0] if len(set(primaries)) == 1 else None
+        also_names = sorted({names[rk][0] for rk in also})
+        if also_names:
+            reasons.append("also measured: " + _fmt([f"{n} ({_pct(block['shares'].get(n))})"
+                                                     for n in also_names]))
+        if first_day and expected_from == "last_stored_day" and not expected:
+            expected = list(main_names)
+            report.append("first pods day: nothing left to compare with, so the routers in use "
+                          "are taken as expected")
+        block["expected_epps"] = sorted(expected)
+        if missing:
+            block["traffic_complete"] = False
+            block["status"] = "unknown"
+            reasons.append(f"traffic of router {_fmt([names[rk][0] for rk in missing])} (pool "
+                           f"{pid}) is missing; the shares are not complete, so the status "
+                           "cannot be told. Every router of the pool is still measured")
+        elif prov:
+            # Rule d: the routers are measured for the pool, but they are not
+            # its own, so no change of its routers is judged (one item: the
+            # possible new pool). The carry keeps the pool's own routers.
+            block["status"] = "ok"
+            if set(main_names) != set(expected):
+                report.append(f"routers {_fmt(main_names)} are not compared with pool {pid}'s "
+                              f"own ({_fmt(sorted(expected)) or 'none'}) while it runs "
+                              "provisionally")
+        elif pool.epp_mode == "active-active":
+            joined = [n for n in main_names if n not in set(expected)]
+            left = sorted(n for n in expected if n not in main_names)
+            block["router_changes"] = {"joined": joined, "left": left}
+            for n in joined:
+                block["changes"].append(f"router {n} joined pool {pid}: it carried "
+                                        f"{_pct(block['shares'].get(n))} of the traffic and was "
+                                        "not in use on the last stored day")
+            for n in left:
+                block["changes"].append(f"router {n} carried no traffic: it left pool {pid}'s "
+                                        "routers, or is down (the router check judges it)")
+            block["status"] = "adapted" if joined else "ok"
+            serving_of[pid] = main_names
+        elif split:
+            block["status"] = "mixed"
+            if set(main_names) != set(expected):
+                block["changes"].append(f"EPPs in use changed from {_fmt(sorted(expected))} to "
+                                        f"{_fmt(main_names)}")
+            serving_of[pid] = main_names
+        elif set(main_names) == set(expected):
+            block["status"] = "ok"
+            serving_of[pid] = main_names
+        else:
+            block["status"] = "adapted"
+            block["changes"].append(f"active EPP changed from {_fmt(sorted(expected))} to "
+                                    f"{_fmt(main_names)}")
+            serving_of[pid] = main_names
+
+        main_set, also_set = set(main), set(also)
+        for rk in members:
+            r = routers[rk]
+            v = vals[rk]
+            serving = ("main" if rk in main_set else "also" if rk in also_set else
+                       "not_known" if v is None else "quiet")
+            block["routers"][names[rk][0]] = {
+                "deployment": r["deployment"], "kind": r["kind"], "named_by": r["named_by"],
+                "name_basis": names[rk][1], "pods": sorted(r["pods"]),
+                "inference_pools": ips_of(rk), "ip_source": r["ip_source"], "traffic": v,
+                "traffic_basis": ("requests" if "requests" in r["basis"]
+                                  else "no_request_series"),
+                "served_models": sorted(m for m, x in r["models"].items()
+                                        if x is not None and x > 0),
+                "models_complete": all(x is not None for x in r["models"].values()),
+                "serving": serving, "provisional": rk in prov_routers,
+                "jobs": sorted(r["jobs"]), "gateways": sorted(r["gateways"]),
+            }
+        block["epp_pods"] = sorted({p for rk in measured for p in routers[rk]["pods"]})
+        if all(names[rk][1] == "app_label" for rk in measured):
+            block["epp_selector"] = {"form": "app", "routers": [
+                {"name": names[rk][0], "kind": "app_label"} for rk in measured]}
+        else:
+            with_pods = [rk for rk in measured if routers[rk]["pods"]]
+            no_pods = [names[rk][0] for rk in measured if not routers[rk]["pods"]]
+            others = sorted({p for rk, r in routers.items() if rk[0] == ns and rk not in measured
+                             for p in r["pods"]})
+            block["epp_selector"] = {"form": "pods", "routers": [
+                {"name": routers[rk]["deployment"], "kind": routers[rk]["kind"],
+                 "pods": sorted(routers[rk]["pods"])} for rk in with_pods],
+                "other_pods": others}
+            if block["epp_pods"]:
+                block["epp_match"] = {"label": "pod", "values": block["epp_pods"],
+                                      "source": "pods", "confirmed": True}
+            if no_pods:
+                reasons.append(f"router {_fmt(no_pods)} has no pod label on its series, so the "
+                               "pod selector cannot hold it; it is measured in the traffic "
+                               "check only")
+
+    # Cluster-wide view and findings
+    pools_of: dict[RouterKey, list[str]] = {}
+    for k, pl in placements.items():
+        for rk in (facts.get(k) or {}).get("routers", []):
+            if pl["pool"]:
+                pools_of.setdefault(rk, [])
+                if pl["pool"] not in pools_of[rk]:
+                    pools_of[rk].append(pl["pool"])
+    findings: list[dict[str, Any]] = []
+    if stop_kind is None:
+        for k, pl in sorted(placements.items()):
+            f = facts.get(k)
+            if pl["rule"] != "d" or f is None or f["traffic"] == 0:
+                continue
+            rnames = sorted(names[rk][0] for rk in f["routers"])
+            t = f["traffic"]
+            how = f"{t:.0f}" if t is not None else "an unknown number of"
+            cands = pl["candidates"]
+            findings.append({
+                "kind": "possible_new_pool", "namespace": k[0], "inference_pool": k[1],
+                "epps": rnames, "traffic": t, "rule": "d", "why": pl["why"],
+                "provisional_for": list(cands),
+                "message": f"namespace {k[0]}: router {_fmt(rnames)} carries {how} requests for "
+                           f"InferencePool {k[1]}, which could not be placed in a pool "
+                           f"({pl['why']}). "
+                           + (f"Pool {_fmt(cands)} runs on it provisionally until it is placed."
+                              if cands else "Possible new pool; not watched until it is "
+                                            "added to cluster.yaml."),
+            })
+        for rk in sorted(routers):
+            r = routers[rk]
+            if r["ips"] or not ((r["traffic"] or 0) > 0):
+                continue
+            findings.append({
+                "kind": "unmapped_epp_with_traffic", "namespace": rk[0], "epp": names[rk][0],
+                "traffic": r["traffic"],
+                "message": f"router {names[rk][0]} in namespace {rk[0]} carries "
+                           f"{r['traffic']:.0f} requests but reports no InferencePool, so its "
+                           "pool cannot be told",
+            })
+
+    def pool_source(rk: RouterKey) -> str:
+        pls = [pl for k, pl in placements.items() if rk in (facts.get(k) or {}).get("routers", [])]
+        if not pls:
+            return "unmapped"
+        if any(pl["pool"] for pl in pls):
+            return sorted({pl["source"] for pl in pls if pl["pool"]})[0]
+        return "undeclared"
+
+    def rule_of(rk: RouterKey) -> Optional[str]:
+        rules = sorted({pl["rule"] for k, pl in placements.items()
+                        if rk in (facts.get(k) or {}).get("routers", [])})
+        return " + ".join(rules) if rules else None
+
+    cluster_block = {
+        "schema": TRAFFIC_CLUSTER_SCHEMA,
+        "inputs": {"traffic": traffic_why, "epp_pools": pool_why},
+        "total_traffic": total,
+        "epps": [{
+            "namespace": rk[0], "name": names[rk][0], "display": names[rk][0],
+            "traffic": value(rk), "inference_pools": ips_of(rk),
+            "pool": pools_of[rk][0] if len(pools_of.get(rk) or []) == 1 else None,
+            "pool_source": pool_source(rk),
+            "declared_pool": (cluster.epp(names[rk][0], rk[0]).pool
+                              if cluster.epp(names[rk][0], rk[0]) else None),
+            "declared_role": (cluster.epp(names[rk][0], rk[0]).role
+                              if cluster.epp(names[rk][0], rk[0]) else None),
+            "pools": sorted(pools_of.get(rk) or []), "placement_rule": rule_of(rk),
+        } for rk in sorted(routers, key=lambda rk: (rk[0], names[rk][0]))],
+        "inference_pools": [{
+            "namespace": k[0], "name": k[1], "pool": pl["pool"], "source": pl["source"],
+            "confirmed": pl["confirmed"], "claimed_by": [pl["pool"]] if pl["pool"] else [],
+            "rule": pl["rule"], "why": pl["why"], "placed_on": pl["placed_on"],
+            "seen": k in facts, "traffic": (facts.get(k) or {}).get("traffic"),
+            "ready": (facts.get(k) or {}).get("ready"),
+            "served_models": (facts.get(k) or {}).get("served_models", []),
+            "candidates": list(pl["candidates"]), "waiting_for": pl["waiting_for"],
+        } for k, pl in sorted(placements.items())],
+        "findings": findings,
+        "form": "pods",
+        "routers": [{
+            "namespace": rk[0], "name": names[rk][0], "deployment": routers[rk]["deployment"],
+            "kind": routers[rk]["kind"], "named_by": routers[rk]["named_by"],
+            "name_basis": names[rk][1], "pods": sorted(routers[rk]["pods"]),
+            "inference_pools": ips_of(rk), "ip_source": routers[rk]["ip_source"],
+            "traffic": value(rk), "jobs": sorted(routers[rk]["jobs"]),
+            "gateways": sorted(routers[rk]["gateways"]),
+        } for rk in sorted(routers, key=lambda rk: (rk[0], names[rk][0]))],
+    }
+    discovery = {
+        "schema": DISCOVERY_SCHEMA,
+        "active_epps": {pid: v for pid, v in serving_of.items() if v},
+        "inference_pools": {f"{k[0]}/{k[1]}": pl["pool"] for k, pl in sorted(placements.items())
+                            if pl["pool"]},
+        "epp_pools": {f"{rk[0]}/{names[rk][0]}": pools_of[rk][0] for rk in sorted(routers)
+                      if len(pools_of.get(rk) or []) == 1},
+        "pool_share": {pid: b["pool_share_of_cluster"] for pid, b in blocks.items()
+                       if b["pool_share_of_cluster"] is not None},
+    }
+    return {"schema": "traffic-check/1", "pools": blocks, "cluster": cluster_block,
+            "discovery": discovery, "form": "pods", "check": PODS_CHECK}
 
 
 # --------------------------------------------------------------------------- #

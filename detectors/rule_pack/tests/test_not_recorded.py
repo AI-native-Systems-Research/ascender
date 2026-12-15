@@ -120,8 +120,9 @@ def test_a_missing_downgrade_reply_keeps_the_warning_full_and_says_so(tmp_path, 
 
 def test_a_missing_traffic_reply_stops_the_epp_rules_and_says_why(tmp_path, fixtures_dir,
                                                                    no_network):
-    key = run_rules.core_traffic.TRAFFIC_QUERY
-    _code, doc = _snapshot_run(tmp_path, fixtures_dir, key)
+    # No traffic reply in either form: the legacy text is asked, and missed.
+    keys = (run_rules.core_traffic.TRAFFIC_QUERY, run_rules.core_traffic.POD_TRAFFIC_QUERY)
+    _code, doc = _snapshot_run(tmp_path, fixtures_dir, *keys)
     block = doc["header"]["traffic"]
     assert block["status"] == "unknown" and block["epp_rules_stopped"] is True
     assert any("reply not recorded" in r for r in block["reasons"])

@@ -88,7 +88,9 @@ def test_a_missing_dark_reply_is_not_turned_into_a_dark_entry(live, tmp_path, mo
 
 
 def test_a_missing_traffic_reply_is_unknown_never_no_traffic(live, tmp_path, monkeypatch):
-    doc, _ = _run_snapshot(live, tmp_path, monkeypatch, {"traffic_check.request_total"})
+    # The live run that made the snapshot asked the pods form. With neither
+    # form's traffic reply saved, the legacy text is asked, and missed.
+    doc, _ = _run_snapshot(live, tmp_path, monkeypatch, {"traffic_check.requests_by_pod"})
     t = doc["header"]["traffic"]
     assert t["status"] == "unknown" and t["epp_rules_stopped"] is True
     assert any("reply not recorded" in r for r in t["reasons"])

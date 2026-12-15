@@ -424,6 +424,14 @@ class SnapshotProm:
     def base_url(self) -> str:
         return f"snapshot://{self.snapshot_id}"
 
+    def find_text(self, query: str, at: Optional[Any] = None) -> Optional[core_replies.Reply]:
+        """The saved reply to `query` at `at` (else the snapshot's moment),
+        or None. Not an ask: a miss is not counted (core.traffic)."""
+        when = at if at is not None else self.moment
+        return self._client.find(core_replies.Question(
+            tool=TOOL_NAME, label="", query=query, kind="instant",
+            time=core_timing.record_time(when) if when is not None else None))
+
     def prom_get(self, query: str, at: Optional[int] = None,
                  timeout: Optional[int] = None) -> dict[str, Any]:
         del timeout
@@ -1990,7 +1998,8 @@ class Analyzer:
                  cluster: Optional[core_scope.Cluster] = None,
                  traffic_previous: Optional[dict[str, Any]] = None,
                  dry_run: bool = False, run_kind: str = "live",
-                 snapshot_id: Optional[str] = None) -> None:
+                 snapshot_id: Optional[str] = None,
+                 dry_traffic: Optional[dict[str, Any]] = None) -> None:
         self.prom = prom
         self.recorder = recorder
         self.config = config
@@ -2004,6 +2013,8 @@ class Analyzer:
         self.role_label = scope.values["ROLE_LABEL"]
         self.traffic_previous = traffic_previous
         self.dry_run = dry_run
+        #: A dry run's --traffic-result: the day's check, by the recorder.
+        self.dry_traffic = dry_traffic
         try:
             self.run_kind = core_timing.check_run_kind(run_kind)
         except core_timing.TimingError as exc:
@@ -2018,7 +2029,7 @@ class Analyzer:
         self.not_recorded: list[dict[str, Any]] = []
         self._roles_resp: Optional[dict[str, Any]] = None
         self._roles_asked = False
-        self._cluster_queries = frozenset(q for _k, _l, q in TRAFFIC_QUESTIONS)
+        self._cluster_queries = frozenset(core_traffic.all_traffic_texts())
         self.state_path = state_path
         self.invoked_by = invoked_by
         self.force = force
@@ -2209,29 +2220,47 @@ class Analyzer:
         EPP rules stop. EPP questions are not sent and their inputs are
         missing, not zero, so no headroom verdict is possible.
         """
-        sources: dict[str, Any] = {}
-        for key, label, query in TRAFFIC_QUESTIONS:
+        def ask(key: str, label: str, query: str) -> Any:
             resp = self.q_safe(query, label)
             if resp is not None:
-                sources[key] = resp
-            elif self.not_recorded_reason(label):
-                sources[key] = core_replies.ReplyNotRecorded(core_replies.Question(
+                return resp
+            if self.not_recorded_reason(label):
+                return core_replies.ReplyNotRecorded(core_replies.Question(
                     tool=TOOL_NAME, label=label, query=query, time=iso(self.query_ts)),
                     self.not_recorded_reason(label) or "")
-            else:
-                sources[key] = core_traffic.Unavailable(
-                    f"query failed: {self.failure_reasons.get(label, 'no detail')}")
+            return core_traffic.Unavailable(
+                f"query failed: {self.failure_reasons.get(label, 'no detail')}")
+
+        if self.dry_run:
+            # A dry run asks the form of the day its --traffic-result is for
+            # (the legacy form without one); a live run, the pods form.
+            form = (self.dry_traffic or {}).get("form") or "legacy"
+            sources = {key: ask(key, core_traffic.question_label(key, form), query)
+                       for key, query in core_traffic.tool_questions(form)}
+        else:
+            form, sources = core_traffic.recorded_sources(self.prom, self.query_ts, ask=ask)
+        carry = None
+        if form == "pods" and isinstance(self.prom, SnapshotProm):
+            try:
+                carry = core_traffic.day_carry(self.prom.folder)
+            except ValueError as exc:
+                print(f"the day's traffic carry is not used: {exc}", file=sys.stderr)
         result = core_traffic.check_traffic(
             self.cluster, sources["traffic"],
             [sources["epp_pools"], sources["epp_pools_fallback"]],
-            previous=self.traffic_previous)
+            previous=self.traffic_previous, form=form, carry=carry)
         self.traffic_result = result
         self.traffic = result["pools"][self.pool_id]
         if not self.dry_run:
+            self.scope = self._scope_for(self.traffic)
+        else:
             # A dry run has no replies, so its check always says "unknown".
             # It keeps cluster.yaml's EPPs, so the printed list holds every
-            # question a live run sends.
-            self.scope = self._scope_for(self.traffic)
+            # question a live run sends; with --traffic-result, the pool's
+            # block from the day's own check, as the snapshot run uses.
+            block = core_traffic.result_block(self.dry_traffic, self.pool_id)
+            if block is not None:
+                self.scope = self._scope_for(block)
         return self.traffic
 
     def resolve_servers(self) -> None:
@@ -4277,6 +4306,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--traffic-previous", default=None, metavar="PATH",
                      help=("the previous run's traffic discovery JSON, so a "
                            "change is reported as a change"))
+    run.add_argument("--traffic-result", default=None, metavar="FILE",
+                     help=("with --dry-run only: the day's traffic check result (the "
+                           "recorder's, from the day's own replies). The pool's router "
+                           "questions follow its block, as the snapshot run's do. A pool "
+                           "left out of it asks cluster.yaml's active routers."))
     run.add_argument("--window-seconds", type=int, default=None)
     run.add_argument("--force", action="store_true")
     run.add_argument("--backfill-windows", type=int, default=0)
@@ -4460,6 +4494,14 @@ def main(argv: Optional[list[str]] = None,
             at = (parse_at(snapshot.moment) if snapshot is not None and snapshot.moment
                   else default_moment())
         previous = load_traffic_previous(args.traffic_previous)
+        dry_traffic = None
+        if getattr(args, "traffic_result", None):
+            if not getattr(args, "dry_run", False):
+                raise ConfigError("--traffic-result is for a dry run only (--dry-run)")
+            try:
+                dry_traffic = core_traffic.read_traffic_result(args.traffic_result)
+            except ValueError as exc:
+                raise ConfigError(f"--traffic-result: {exc}") from exc
 
         if getattr(args, "dry_run", False):
             # Print the queries and stop. No PROM_URL is read, no state file is
@@ -4470,7 +4512,7 @@ def main(argv: Optional[list[str]] = None,
                              state_path=state, scope=scope, at=at,
                              invoked_by=args.invoked_by, force=args.force,
                              window_seconds=window_seconds, cluster=cluster,
-                             dry_run=True)
+                             dry_run=True, dry_traffic=dry_traffic)
             # Walk the real collection phases in run() order. Each is wrapped
             # because an empty dry-run result set legitimately fails scoring --
             # we want the queries, not a verdict.

@@ -12,6 +12,7 @@ import pytest
 
 from .conftest import BASE_TS, CLUSTER_ARGS, SCOPE, FakeProm, base_responses, empty, render
 from detectors.peer_group import peer_group as pg
+from detectors.core import traffic as core_traffic
 
 TOKEN = "sekrit-token-abc123"
 QUESTION_KEYS = {"tool", "label", "query", "kind", "time", "start", "end",
@@ -72,7 +73,8 @@ def test_one_line_per_query_with_the_reply_shape(tmp_path, metrics_doc):
         assert q["time"] == pg.iso(BASE_TS)
         assert q["start"] is q["end"] is q["step"] is None
         # The shared traffic questions cover every pool: "_cluster".
-        cluster_wide = q["query"] in {t for _k, _l, t in pg.TRAFFIC_QUESTIONS}
+        # (A live run asks the pods form; core lists both forms' texts.)
+        cluster_wide = q["query"] in set(core_traffic.all_traffic_texts())
         assert q["pool"] == ("_cluster" if cluster_wide else "maple-pool")
         assert q["label"]
         assert l["captured_at"].endswith("Z")

@@ -26,7 +26,8 @@ from .conftest import write_cluster, CONFIG_PATH, EMPTY, RULES_DIR, run_rules, v
 
 core_scope = run_rules.core_scope
 core_traffic = run_rules.core_traffic
-TRAFFIC_TEXTS = {q for _k, q in run_rules.TRAFFIC_QUESTIONS}
+#: The check's questions in both forms (a live run asks the pods form).
+TRAFFIC_TEXTS = set(core_traffic.all_traffic_texts())
 #: An EPP matcher (not the `by (app_kubernetes_io_name)` grouping).
 EPP_MATCHER = re.compile(r'app_kubernetes_io_name\s*(=~|=|!=|!~)\s*"')
 
@@ -57,7 +58,9 @@ class Scenario:
 
     def answer(self, promql: str) -> dict[str, Any]:
         text = " ".join(promql.split())
-        if text == core_traffic.TRAFFIC_QUERY:
+        if text in (core_traffic.TRAFFIC_QUERY, core_traffic.POD_TRAFFIC_QUERY):
+            # Both forms get the same rows. They carry no `pod`, so in the
+            # pods form each router is told by its app label.
             return _rows([({"namespace": ns, **({"app_kubernetes_io_name": a} if a else {})}, n)
                           for ns, a, _ip, n in self.epps])
         if text in (core_traffic.EPP_POOL_QUERY, core_traffic.EPP_POOL_FALLBACK_QUERY):
@@ -150,6 +153,13 @@ epps:
   - {name: zz-epp-v0, pool: pz, role: spare}
 """
 
+#: The same, with its InferencePool named: the pods form (a live run)
+#: places zz-ip by cluster.yaml (rule a), so pz's routers are its own and a
+#: change of them is judged. Unnamed, a run with no earlier day cannot place
+#: it (rule d) and pz runs provisionally, with no change judged.
+ONE_POOL_NAMED = ONE_POOL.replace("    namespace: zz-ns\n",
+                                  "    namespace: zz-ns\n    inference_pool: zz-ip\n")
+
 
 @pytest.mark.parametrize("how", ["no traffic", "traffic question failed"])
 def test_a_traffic_loss_stops_the_epp_rules(tmp_path, live, how):
@@ -157,7 +167,7 @@ def test_a_traffic_loss_stops_the_epp_rules(tmp_path, live, how):
         scenario = Scenario([("zz-ns", "zz-epp-v1", "zz-ip", 0.0), ("zz-ns", "zz-epp-v0", "zz-ip", 0.0)])
     else:
         scenario = Scenario([("zz-ns", "zz-epp-v1", "zz-ip", 900.0)],
-                            fail={core_traffic.TRAFFIC_QUERY})
+                            fail={core_traffic.TRAFFIC_QUERY, core_traffic.POD_TRAFFIC_QUERY})
     code, doc, sent = live(tmp_path, ONE_POOL, scenario)
 
     block = doc["header"]["traffic"]
@@ -204,12 +214,17 @@ def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(tmp_path, live)
         ("zz-ns", "zz-epp-v1", "zz-ip", 0.0),
         ("zz-ns", "zz-epp-v2", "zz-ip", 5000.0),  # new, not in cluster.yaml
     ])
-    code, doc, sent = live(tmp_path, ONE_POOL, scenario)
+    # zz-ip is placed by cluster.yaml (rule a): the new router is the
+    # pool's own, so its change is judged.
+    code, doc, sent = live(tmp_path, ONE_POOL_NAMED, scenario)
     block = doc["header"]["traffic"]
     assert block["status"] == "adapted" and block["epp_rules_stopped"] is False
     assert block["epps"] == ["zz-epp-v2"]
     assert block["changes"] == ["active EPP changed from zz-epp-v1 to zz-epp-v2"]
-    assert any("zz-epp-v2" in c for c in block["to_confirm"])
+    # Nothing is left to confirm in the block.
+    assert block["to_confirm"] == []
+    assert block["form"] == "pods" and block["provisional"] is False
+    assert [i["rule"] for i in block["inference_pools"]] == ["a"]
     assert doc["run"]["cluster"]["epp_scope"] == "zz-epp-v2"
     assert doc["counts"]["stopped"] == 0
     rest = [q for q in sent if " ".join(q.split()) not in TRAFFIC_TEXTS]
@@ -221,11 +236,68 @@ def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(tmp_path, live)
     # v2: nothing changed since, so nothing is reported as a change.
     prev = tmp_path / "previous.json"
     prev.write_text(json.dumps(doc), encoding="utf-8")
-    _code, doc2, _sent = live(tmp_path, ONE_POOL, scenario, "--traffic-previous", str(prev))
+    _code, doc2, _sent = live(tmp_path, ONE_POOL_NAMED, scenario, "--traffic-previous",
+                              str(prev))
     assert doc2["header"]["traffic"]["status"] == "ok"
-    assert doc2["header"]["traffic"]["expected_from"] == "previous_run"
+    # The pods form's word for it: expected from the last stored day.
+    assert doc2["header"]["traffic"]["expected_from"] == "last_stored_day"
+    assert doc2["header"]["traffic"]["expected_epps"] == ["zz-epp-v2"]
     assert doc2["header"]["traffic"]["changes"] == []
     assert doc2["traffic_previous"] == {"path": str(prev), "used": True, "problem": None}
+    # The saved discovery is a carry, so the next run is not a first day.
+    assert doc["traffic_discovery"]["schema"] == core_traffic.CARRY_SCHEMA
+    assert not [r for r in doc2["header"]["traffic"]["report"] if "first pods day" in r]
+
+
+def test_a_rollout_onto_an_unplaced_inference_pool_runs_provisionally_with_no_change(
+        tmp_path, live):
+    """cluster.yaml names no InferencePool and the rows carry no served
+    name, so zz-ip is not placed (rule d): pz runs on it provisionally. Its
+    routers are not the pool's own, so no change is judged; the one item is
+    the possible new pool."""
+    scenario = Scenario([
+        ("zz-ns", "zz-epp-v0", "zz-ip", 0.0),
+        ("zz-ns", "zz-epp-v1", "zz-ip", 0.0),
+        ("zz-ns", "zz-epp-v2", "zz-ip", 5000.0),
+    ])
+    _code, doc, _sent = live(tmp_path, ONE_POOL, scenario)
+    block = doc["header"]["traffic"]
+    assert block["form"] == "pods" and block["provisional"] is True
+    assert any("zz-ip" in w for w in block["provisional_why"])
+    assert (block["status"], block["changes"], block["to_confirm"]) == ("ok", [], [])
+    assert block["epps"] == ["zz-epp-v2"] and block["epp_rules_stopped"] is False
+    assert doc["run"]["cluster"]["epp_scope"] == "zz-epp-v2"
+
+
+def test_traffic_form_legacy_asks_the_old_text_as_before(tmp_path, live):
+    """A stored legacy day replayed against a local Prometheus (rules
+    replay --local, the busy pass) keeps its form: the old text, the old
+    check, no new key."""
+    scenario = Scenario([("zz-ns", "zz-epp-v1", "zz-ip", 900.0)])
+    _code, doc, sent = live(tmp_path, ONE_POOL, scenario, "--traffic-form", "legacy")
+    asked = {" ".join(q.split()) for q in sent}
+    assert core_traffic.TRAFFIC_QUERY in asked and core_traffic.POD_TRAFFIC_QUERY not in asked
+    block = doc["header"]["traffic"]
+    assert "form" not in block and "provisional" not in block
+    assert block["status"] == "ok" and block["epps"] == ["zz-epp-v1"]
+    assert doc["traffic_discovery"]["schema"] == core_traffic.DISCOVERY_SCHEMA
+    # The pods form, asked for by name, is what a live run asks anyway.
+    _code, doc, sent = live(tmp_path, ONE_POOL, scenario, "--traffic-form", "pods")
+    assert core_traffic.POD_TRAFFIC_QUERY in {" ".join(q.split()) for q in sent}
+    assert doc["header"]["traffic"]["form"] == "pods"
+
+
+def test_traffic_form_is_for_a_live_run_only(tmp_path, clean_env, capsys):
+    snap = tmp_path / "snap"
+    (snap / "replies").mkdir(parents=True)
+    cluster = tmp_path / "cluster.yaml"
+    write_cluster(cluster, ONE_POOL, (RULES_DIR,))
+    code = run_rules.main(
+        ["run", "--rules-dir", str(RULES_DIR), "--config", str(CONFIG_PATH),
+         "--cluster", str(cluster), "--out", str(tmp_path / "v.json"), "--no-state",
+         "--from-snapshot", str(snap), "--traffic-form", "legacy"])
+    assert code == run_rules.EXIT_CONFIG
+    assert "--traffic-form is for a live run only" in capsys.readouterr().err
 
 
 def test_a_bad_traffic_previous_is_reported_not_fatal(tmp_path, live):
@@ -241,7 +313,7 @@ def test_a_bad_traffic_previous_is_reported_not_fatal(tmp_path, live):
 def test_traffic_split_over_two_epps_is_mixed_and_uses_both(tmp_path, live):
     scenario = Scenario([("zz-ns", "zz-epp-v1", "zz-ip", 500.0),
                          ("zz-ns", "zz-epp-v0", "zz-ip", 500.0)])
-    _code, doc, sent = live(tmp_path, ONE_POOL, scenario)
+    _code, doc, sent = live(tmp_path, ONE_POOL_NAMED, scenario)
     assert doc["header"]["traffic"]["status"] == "mixed"
     assert doc["header"]["traffic"]["epps"] == ["zz-epp-v0", "zz-epp-v1"]
     rest = [q for q in sent if " ".join(q.split()) not in TRAFFIC_TEXTS]
@@ -252,19 +324,27 @@ def test_traffic_split_over_two_epps_is_mixed_and_uses_both(tmp_path, live):
 # Three pools: every question stays inside its own pool
 # --------------------------------------------------------------------------- #
 
+#: Each pool names its InferencePool. In the pods form (a live run) an
+#: InferencePool in a namespace with two pools is placed only by
+#: cluster.yaml (rule a), or by the last stored day (rule c, carried); a run
+#: with no earlier day has neither (see the test after this one). pc names
+#: its own too, so its rollout is judged (a provisional pool's is not).
 THREE_POOLS = """\
 cluster_id: zz-cluster
 pools:
   - id: pa
     namespace: zz-shared
+    inference_pool: zz-pa-ip
     server_label: {name: llm_d_ai_guide, value: zz-pa-guide}
     expected_pods: {prefill: 4, decode: 6}
   - id: pb
     namespace: zz-shared
+    inference_pool: zz-pb-ip
     server_label: {name: llm_d_ai_guide, value: zz-pb-guide}
     expected_pods: {prefill: 4, decode: 6}
   - id: pc
     namespace: zz-solo
+    inference_pool: zz-pc-ip
     expected_pods: {prefill: 4, decode: 6}
 epps:
   - {name: zz-pa-epp, pool: pa, role: active}
@@ -359,6 +439,21 @@ def test_three_pools_stay_apart_and_one_stop_touches_no_other(tmp_path, live):
     # its job, per pool.
     for pool in ("pa", "pb", "pc"):
         assert not [r for r in by_id(runs[pool][1]) if r.endswith("-is-the-only-router")]
+
+
+def test_pods_form_two_pools_with_unnamed_inference_pools_run_provisionally(tmp_path, live):
+    """With no earlier day and no InferencePool named in cluster.yaml, the
+    pods form cannot tell whether zz-pa-ip is pa's or pb's: it never
+    guesses. Both pools run on it provisionally (owner decision, Dec 14)."""
+    unnamed = THREE_POOLS.replace("    inference_pool: zz-pa-ip\n", "").replace(
+        "    inference_pool: zz-pb-ip\n", "")
+    for pool in ("pa", "pb"):
+        _code, doc, _sent = live(tmp_path, unnamed, THREE_POOL_TRAFFIC, pool=pool)
+        block = doc["header"]["traffic"]
+        assert block["provisional"] is True, pool
+        assert block["epps"] == ["zz-pa-epp"] and block["to_confirm"] == [], pool
+        assert [i["name"] for i in block["inference_pools"]] == ["zz-pa-ip"], pool
+        assert block["inference_pools"][0]["rule"] == "d", pool
 
 
 def test_the_undeclared_pool_is_found_but_not_watched(tmp_path, live):

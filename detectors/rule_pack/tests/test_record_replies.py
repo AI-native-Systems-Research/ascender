@@ -77,6 +77,14 @@ def _dry_run_labels(capsys) -> dict[str, str]:
     return labels
 
 
+def _traffic_labels() -> dict[str, str]:
+    """label -> text of the shared traffic check's questions, in both forms
+    (a fixture run, like a live one, asks the pods form)."""
+    core_traffic = run_rules.core_traffic
+    return {core_traffic.question_label(k, form): q
+            for form in core_traffic.FORMS for k, q in core_traffic.tool_questions(form)}
+
+
 # --------------------------------------------------------------------------- #
 # Through the CLI, with fixtures
 # --------------------------------------------------------------------------- #
@@ -137,7 +145,7 @@ def test_labels_match_the_dry_run_scheme(tmp_path, clean_env, fixtures_dir, caps
     expected = _dry_run_labels(capsys)
     rec = tmp_path / "replies.jsonl"
     _run(tmp_path, fixtures_dir, "--record-replies", str(rec))
-    traffic = {run_rules.core_traffic.QUESTION_LABELS[k]: q for k, q in run_rules.TRAFFIC_QUESTIONS}
+    traffic = _traffic_labels()
     for line in _lines(rec):
         label = line["question"]["label"].removesuffix("+skipped")
         if label.endswith("/downgrade_saturation"):
@@ -158,7 +166,7 @@ def test_default_pool_is_the_runs_pool(tmp_path, clean_env, fixtures_dir):
 
     rec = tmp_path / "replies.jsonl"
     _run(tmp_path, fixtures_dir, "--record-replies", str(rec))
-    traffic = {run_rules.core_traffic.QUESTION_LABELS[k] for k, _q in run_rules.TRAFFIC_QUESTIONS}
+    traffic = set(_traffic_labels())
     lines = _lines(rec)
     assert {l["question"]["pool"] for l in lines if l["question"]["label"] not in traffic} == {
         TEST_SCOPE.pool_id

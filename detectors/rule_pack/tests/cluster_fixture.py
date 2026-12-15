@@ -61,6 +61,7 @@ SPARE_EPPS = [f"maple-production-epp-v{n}" for n in (5, 6)]
 INFERENCE_POOL = "maple-production"
 
 TRAFFIC_QUERY = traffic.TRAFFIC_QUERY
+POD_TRAFFIC_QUERY = traffic.POD_TRAFFIC_QUERY
 EPP_POOL_QUERY = traffic.EPP_POOL_QUERY
 EPP_POOL_FALLBACK_QUERY = traffic.EPP_POOL_FALLBACK_QUERY
 
@@ -76,13 +77,45 @@ def traffic_rows(rows: list[tuple[str, str, float]]) -> dict[str, Any]:
     return {"status": "success", "data": {"resultType": "vector", "result": result}}
 
 
-def pool_rows(rows: list[tuple[str, str, str]], value: float = 1.0) -> dict[str, Any]:
-    """Which InferencePool (`name`) each EPP reports."""
+#: One made-up router pod per EPP (a Deployment pod name: <name>-<hash>-<id>).
+ROUTER_POD_SUFFIX = {
+    "maple-production-epp-v5": "7c9d4b8f5d-x2k9q",
+    "maple-production-epp-v6": "5b6c8d9f7g-m4n7p",
+    "maple-production-epp-v7": "6fd477d685-4njlx",
+}
+#: The name the pool's routers serve requests under (cluster.yaml's model).
+SERVED_NAME = "madeup-org/maple-lm-4"
+
+
+def router_pod(app: str) -> str:
+    return f"{app}-{ROUTER_POD_SUFFIX[app]}"
+
+
+def pod_traffic_rows(rows: list[tuple[str, str, float]]) -> dict[str, Any]:
+    """`sum by (namespace, pod, app_kubernetes_io_name, target_model_name)
+    (increase(...[1d]))`: the routers of `rows` with their pod and served
+    name; a row with no app name stays as it is (no pod either)."""
+    result = []
+    for ns, app, value in rows:
+        labels = {"namespace": ns}
+        if app:
+            labels.update({"pod": router_pod(app), "app_kubernetes_io_name": app,
+                           "target_model_name": SERVED_NAME})
+        result.append({"metric": labels, "value": [1763000000, str(value)]})
+    return {"status": "success", "data": {"resultType": "vector", "result": result}}
+
+
+def pool_rows(rows: list[tuple[str, str, str]], value: float = 1.0, *,
+              pods: bool = False) -> dict[str, Any]:
+    """Which InferencePool (`name`) each EPP reports; with `pods`, each row
+    also names the EPP's router pod."""
     result = []
     for ns, app, pool in rows:
         labels = {"namespace": ns, "name": pool}
         if app:
             labels["app_kubernetes_io_name"] = app
+            if pods:
+                labels["pod"] = router_pod(app)
         result.append({"metric": labels, "value": [1763000000, str(value)]})
     return {"status": "success", "data": {"resultType": "vector", "result": result}}
 
@@ -160,12 +193,22 @@ def responses() -> dict[str, Any]:
         [(NAMESPACE, epp, 0.0) for epp in SPARE_EPPS]
         + [(NAMESPACE, ACTIVE_EPP, EPP_REQUEST_RATE * 86400), ("zzns-elsewhere", "", 5000.0)]
     )
+    # The pods form (a fixture run asks it, like a live one): the same
+    # requests, per router pod, with the served name. Each router keeps its
+    # app label name, so every selector text is the legacy one.
+    out[POD_TRAFFIC_QUERY] = pod_traffic_rows(
+        [(NAMESPACE, epp, 0.0) for epp in SPARE_EPPS]
+        + [(NAMESPACE, ACTIVE_EPP, EPP_REQUEST_RATE * 86400), ("zzns-elsewhere", "", 5000.0)]
+    )
     out[EPP_POOL_QUERY] = pool_rows(
         [(NAMESPACE, epp, INFERENCE_POOL) for epp in SPARE_EPPS + [ACTIVE_EPP]]
         + [("zzns-elsewhere", "", "zz-other-pool")]
     )
+    # The ready-servers rows carry the router's pod, as on a real cluster
+    # (the legacy check reads only their app and InferencePool labels).
     out[EPP_POOL_FALLBACK_QUERY] = pool_rows(
-        [(NAMESPACE, epp, INFERENCE_POOL) for epp in SPARE_EPPS + [ACTIVE_EPP]], value=40.0
+        [(NAMESPACE, epp, INFERENCE_POOL) for epp in SPARE_EPPS + [ACTIVE_EPP]], value=40.0,
+        pods=True,
     )
 
     # ---------------- 00-sanity -------------------------------------------- #

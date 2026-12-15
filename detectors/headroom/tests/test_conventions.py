@@ -230,8 +230,9 @@ def test_run_is_clean_on_the_verified_cluster(wired):
     assert doc["run"]["data_trust"] == "ok"
     assert doc["header"]["traffic"]["status"] == "ok" and doc["skipped"] == []
     asked = [r.query for r in fixture.requests]
-    assert asked[:3] == [q for _, q in traffic_check.QUESTIONS]
     from detectors.core import traffic as core_traffic
+    # A live run asks the pods form's three questions first.
+    assert asked[:3] == [q for _, q in core_traffic.tool_questions("pods")]
     assert traffic_check.QUESTIONS == core_traffic.TOOL_QUESTIONS
 
 

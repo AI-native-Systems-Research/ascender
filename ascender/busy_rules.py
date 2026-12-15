@@ -57,6 +57,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 import yaml
 
 from ascender import busy as busymod
+from ascender.recorder import traffic_carry
 from ascender.rules import discover, promlocal, replay as rp
 from detectors.core import facts, files, scope
 
@@ -286,11 +287,15 @@ def _pass(ws: Path, day: str, pool_id: str, cluster: Any, scratch: Path,
             state.mkdir(parents=True)
             say(f"{wid}: the rule pack at {_moment(w['end'])}, lookback "
                 f"{int(w['end'] - w['start'])}s")
+            # The day keeps its traffic form (a legacy day as before; a pods
+            # day with its carry).
+            form, prev = traffic_carry.replay_inputs(ws, day, scratch / "ws" / wid)
             doc, log = rp.run_day(cluster_yaml=cy, pool_id=pool_id, snapshot=None,
                                   moment=_moment(w["end"]), state=state,
                                   out=scratch / "out" / wid, rules_dir=rules_dir, only=run,
                                   cwd=scratch, env=env, run_kind="live",
-                                  lookback=f"{int(w['end'] - w['start'])}s")
+                                  lookback=f"{int(w['end'] - w['start'])}s",
+                                  traffic_form=form, traffic_previous=prev)
             files.atomic_write_text(scratch / "logs" / f"{wid}.txt", log)
             if doc is not None:
                 dest = snap / "verdict" / pool_id / OUT_DIR / wid / "verdicts.json"

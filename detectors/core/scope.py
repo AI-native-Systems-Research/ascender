@@ -55,6 +55,11 @@ VARIABLES: tuple[str, ...] = (
     "PREFILL_INDEX_PRODUCERS", "DECODE_INDEX_PRODUCERS",
     "PREFILL_PODS", "DECODE_PODS",
 )
+#: Not a variable: the marker that says $EPP_SELECTOR is the pods form. A
+#: plain mapping given to substitute() carries it ("EPP_FORM" or "$EPP_FORM")
+#: with the value EPP_FORM_PODS; a PoolScope carries it as `epp_form`.
+EPP_FORM_KEY = "EPP_FORM"
+EPP_FORM_PODS = "pods"
 #: The expected pod count per role, from cluster.yaml's `expected_pods`. A
 #: rule that needs "how many pods should report" uses these instead of a
 #: number of its own: a fixed number states one cluster's shape and is wrong
@@ -416,6 +421,67 @@ def set_matcher(label: str, values: Sequence[str]) -> str:
     return f"{label}=~{promql_string(regex_alternation(vals))}"
 
 
+#: The letters Kubernetes uses for a ReplicaSet hash and a pod's random
+#: suffix (no vowels, no 0, 1 or 3), so a word in a name never looks like one.
+POD_HASH_CHARS = "bcdfghjklmnpqrstvwxz2456789"
+_HASH = f"[{POD_HASH_CHARS}]"
+#: A Deployment's pod: <deployment>-<6 to 10 hash letters>-<5 letters>.
+DEPLOYMENT_POD_RE = f"-{_HASH}{{6,10}}-{_HASH}{{5}}"
+#: A StatefulSet's pod: <statefulset>-<ordinal>.
+STATEFULSET_POD_RE = "-(0|[1-9][0-9]*)"
+#: Router kinds a pod pattern can stand for (core.traffic.router_identity).
+POD_KINDS = ("deployment", "statefulset", "pod")
+
+
+def _escape_regex(value: str) -> str:
+    return "".join("\\" + ch if ch in _RE_SPECIAL else ch for ch in value)
+
+
+def pod_pattern(name: str, kind: str) -> str:
+    """The regex for every pod of one router: a Deployment's pods (any
+    ReplicaSet), a StatefulSet's pods (any ordinal), or one lone pod."""
+    if kind == "deployment":
+        return _escape_regex(name) + DEPLOYMENT_POD_RE
+    if kind == "statefulset":
+        return _escape_regex(name) + STATEFULSET_POD_RE
+    if kind == "pod":
+        return _escape_regex(name)
+    raise ScopeError(f"router {name}: no pod pattern for kind {kind!r} "
+                     f"(known: {', '.join(POD_KINDS)})")
+
+
+def pod_pattern_matcher(routers: Iterable[Mapping[str, Any]], *,
+                        avoid: Iterable[str] = ()) -> tuple[str, list[str]]:
+    """(`pod=~"<pattern>"`, notes) for the routers [{"name", "kind",
+    "pods"}] of one pool in one namespace.
+
+    A pattern covers every ReplicaSet of a Deployment, so a window longer
+    than the day still sees the old pods. It must never match another
+    router's pods seen that day (`avoid`): when it would, that router is
+    listed by its own pods instead, and a note says so. Sorted, so the same
+    routers always give the same text."""
+    others = sorted(set(avoid))
+    parts: set[str] = set()
+    notes: list[str] = []
+    for r in routers:
+        name, kind = str(r["name"]), str(r["kind"])
+        pattern = pod_pattern(name, kind)
+        clash = [p for p in others if re.fullmatch(pattern, p)]
+        if clash and kind != "pod":
+            pods = sorted(str(p) for p in r.get("pods") or [])
+            if not pods:
+                raise ScopeError(f"router {name}'s pod pattern matches another router's pods "
+                                 f"({', '.join(clash)}), and its own pods are not given")
+            parts.update(_escape_regex(p) for p in pods)
+            notes.append(f"router {name}'s pod pattern would also match {', '.join(clash)}, "
+                         "so its questions list its own pods instead")
+        else:
+            parts.add(pattern)
+    if not parts:
+        raise ScopeError("no routers for a pod selector")
+    return f"pod=~{promql_string('|'.join(sorted(parts)))}", notes
+
+
 @dataclass(frozen=True)
 class PoolScope:
     """The variables for one pool, ready for `substitute`."""
@@ -438,12 +504,33 @@ class PoolScope:
     #: one that carried at least its min_share (None: no such one, or only
     #: one EPP in use). A hand-written $EPP_ACTIVE baseline is its.
     primary_epp: Optional[str] = None
+    #: True when the pool runs on routers whose InferencePool could not be
+    #: placed (core.traffic, rule d): its results are watch-only.
+    provisional: bool = False
+    #: "pods" when $EPP_SELECTOR is the pods form (`namespace="ns",
+    #: pod=~"..."`, built by pool_scope from a pods-form traffic block), else
+    #: "app". substitute() writes the namespace once only for "pods": a value
+    #: of the same shape built another way (headroom's shared-name prefix on a
+    #: declared pod label) is legacy text and keeps its repeat.
+    epp_form: str = "app"
+
+    def mapping(self) -> dict[str, str]:
+        """The values as a plain mapping for substitute(), with the pods-form
+        marker (EPP_FORM_KEY) when it applies, so it renders as the scope."""
+        return {**self.values, **({EPP_FORM_KEY: EPP_FORM_PODS} if self.epp_form == EPP_FORM_PODS
+                                  else {})}
 
     def as_dict(self) -> dict[str, Any]:
-        """JSON-ready, for a snapshot's stored variable values."""
+        """JSON-ready, for a snapshot's stored variable values. A pods-form
+        scope also stores the marker (`$EPP_FORM: pods`) with its variables,
+        so the stored mapping renders the same texts; an app-form one stores
+        exactly what it did before."""
+        stored = {f"${k}": self.values[k] for k in VARIABLES if k in self.values}
+        if self.epp_form == EPP_FORM_PODS:
+            stored[f"${EPP_FORM_KEY}"] = EPP_FORM_PODS
         return {
             "cluster_id": self.cluster_id, "pool_id": self.pool_id, "namespace": self.namespace,
-            "variables": {f"${k}": self.values[k] for k in VARIABLES if k in self.values},
+            "variables": stored,
             "unavailable": {f"${k}": self.unavailable[k] for k in VARIABLES if k in self.unavailable},
             "shared_namespace": self.shared_namespace, "epps": list(self.epps),
             "epps_from": self.epps_from,
@@ -451,7 +538,8 @@ class PoolScope:
                              if self.server_label else None),
             "server_label_source": self.server_label_source, "notes": list(self.notes),
         } | ({"epp_match": dict(self.epp_match)} if self.epp_match else {}) \
-          | ({"primary_epp": self.primary_epp} if self.primary_epp else {})
+          | ({"primary_epp": self.primary_epp} if self.primary_epp else {}) \
+          | ({"provisional": True} if self.provisional else {})
 
 
 def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence[str]] = None,
@@ -475,6 +563,11 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
     block names an undeclared InferencePool there (`other_inference_pools`):
     that pool's servers and GPUs carry the same namespace, so the namespace
     alone would count them as this pool's.
+
+    A pods-form block (core.traffic, `form: "pods"`) whose `epp_selector`
+    has form "pods" renders $EPP_SELECTOR as `namespace="ns", pod=~"..."`
+    (pod_pattern_matcher). With form "app" it renders today's app-label
+    text. Its `provisional` flag is kept in the scope.
     """
     pool = cluster.pool(pool_id)
     ns = pool.namespace
@@ -558,6 +651,7 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
         epps_from = "cluster.yaml"
         epps = [e.name for e in cluster.active_epps(pool_id)]
     epps = sorted(set(epps))
+    epp_form = "app"
     primary = (traffic or {}).get("primary_epp")
     primary = str(primary) if primary and len(epps) > 1 and str(primary) in epps else None
     # An EPP with no app label goes by another label (its job): from the
@@ -572,7 +666,26 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
             if len(labels) == 1:
                 epp_match = {"label": labels.pop(), "values": sorted(e.match.value for e in declared),
                              "source": "cluster.yaml", "confirmed": True}
-    if epps and epp_match:
+    # The pods form (core.traffic, form "pods"): a pool whose routers are not
+    # each named by one app label value goes by its routers' pods. The
+    # namespace is inside the selector: pod names are unique per namespace
+    # only. A labelled pool's block says form "app": today's text, below.
+    selector = (traffic or {}).get("epp_selector") if traffic is not None \
+        and traffic.get("form") == "pods" else None
+    if epps and selector and selector.get("form") == "pods" and selector.get("routers"):
+        pods, pod_notes = pod_pattern_matcher(selector["routers"],
+                                              avoid=selector.get("other_pods") or ())
+        values["EPP_SELECTOR"] = f'{values["NAMESPACE_SELECTOR"]}, {pods}'
+        values["EPP_ACTIVE"] = ",".join(epps)
+        notes.extend(pod_notes)
+        epp_form = EPP_FORM_PODS
+    elif epps and selector and selector.get("form") == "pods":
+        reason = (f"pool {pool_id}'s routers {', '.join(epps)} carry no pod label, so no pod "
+                  "selector can hold them")
+        unavailable["EPP_SELECTOR"] = reason
+        unavailable["EPP_ACTIVE"] = reason
+        epp_match = None
+    elif epps and epp_match:
         values["EPP_SELECTOR"] = set_matcher(str(epp_match["label"]),
                                              [str(v) for v in epp_match["values"]])
         values["EPP_ACTIVE"] = ",".join(epps)
@@ -590,7 +703,8 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
     return PoolScope(cluster_id=cluster.cluster_id, pool_id=pool_id, namespace=ns, values=values,
                      unavailable=unavailable, shared_namespace=shared, epps=tuple(epps),
                      epps_from=epps_from, server_label=label, server_label_source=label_source,
-                     notes=tuple(notes), epp_match=epp_match, primary_epp=primary)
+                     notes=tuple(notes), epp_match=epp_match, primary_epp=primary,
+                     provisional=bool((traffic or {}).get("provisional")), epp_form=epp_form)
 
 
 def prefix_producer_values(index_roles: Optional[Mapping[str, str]], *, pool_id: str,
@@ -644,20 +758,63 @@ def variables_in(template: str) -> list[str]:
     return out
 
 
+def pods_epp_without_namespace(values: Mapping[str, str]) -> Optional[str]:
+    """For a pods-form $EPP_SELECTOR (`<$NAMESPACE_SELECTOR>, pod=~"..."`,
+    marked by EPP_FORM_KEY = "pods"), the value without its leading namespace
+    part (`pod=~"..."`). None for any other value.
+
+    Keyed on the marker, not on how the value looks: headroom's shared-name
+    prefix on a declared pod label (`namespace="ns", pod=~"a|b"`) has the
+    same shape, and is legacy text that keeps its repeat."""
+    if values.get(EPP_FORM_KEY) != EPP_FORM_PODS:
+        return None
+    ns, epp = values.get("NAMESPACE_SELECTOR"), values.get("EPP_SELECTOR")
+    if ns and epp and epp.startswith(f"{ns}, pod=~"):
+        return epp[len(ns) + 2:]
+    return None
+
+
+def _blocks_with_namespace_and_epp(template: str) -> list[tuple[int, int]]:
+    """(start, end) of every `{...}` selector block that holds both
+    $NAMESPACE_SELECTOR and $EPP_SELECTOR. Quoted strings are skipped, so a
+    brace inside a regex never counts as a block."""
+    masked = _mask_strings(template)
+    out = []
+    for m in re.finditer(r"\{[^{}]*\}", masked):
+        block = template[m.start():m.end()]
+        if uses_variable(block, "NAMESPACE_SELECTOR") and uses_variable(block, "EPP_SELECTOR"):
+            out.append((m.start(), m.end()))
+    return out
+
+
 def substitute(template: str, scope: Union[PoolScope, Mapping[str, str]]) -> str:
     """Fill every `$NAME`. Raises UnknownVariable for a name not in VARIABLES,
     VariableUnavailable for a known one this pool cannot render. A plain
-    mapping may use keys with or without `$`."""
+    mapping may use keys with or without `$`.
+
+    A pods-form $EPP_SELECTOR already holds the namespace
+    (`namespace="ns", pod=~"..."`). In a `{...}` block that also has
+    $NAMESPACE_SELECTOR it renders without that part, so the block names the
+    namespace once. Everywhere else, and for every other value, it renders
+    as it is. The pods form is told by its marker: a PoolScope's `epp_form`,
+    or EPP_FORM_KEY ("EPP_FORM" or "$EPP_FORM") = "pods" in a plain mapping
+    (PoolScope.mapping(), or a snapshot's stored variables), so both give
+    the same text."""
     if isinstance(scope, PoolScope):
-        values, unavailable = scope.values, scope.unavailable
+        values, unavailable = scope.mapping(), scope.unavailable
     else:
         values = {k.lstrip("$"): v for k, v in scope.items()}
         unavailable = {}
+    short_epp = pods_epp_without_namespace(values)
+    blocks = _blocks_with_namespace_and_epp(template) if short_epp is not None else []
 
     def fill(m: "re.Match[str]") -> str:
         name = m.group(1)
         if name not in VARIABLES:
             raise UnknownVariable(name)
+        if short_epp is not None and name == "EPP_SELECTOR" and \
+                any(a <= m.start() < b for a, b in blocks):
+            return short_epp
         if name in values:
             return values[name]
         default = (PREFIX_PRODUCERS_NOT_READ if name in PREFIX_PRODUCER_VARIABLES.values()
@@ -787,6 +944,7 @@ class LintProblem:
 
 _LITERAL_NAMESPACE = re.compile(r"(?<![A-Za-z0-9_])(?:exported_)?namespace\s*(?:=~|!~|!=|=)")
 _LITERAL_EPP = re.compile(r"(?<![A-Za-z0-9_])app_kubernetes_io_name\s*(?:=~|!~|!=|=)")
+_LITERAL_POD = re.compile(r"(?<![A-Za-z0-9_])pod\s*(?:=~|!~|!=|=)")
 
 
 def _has(block: str, name: str) -> bool:
@@ -811,6 +969,8 @@ def lint_query(template: str, *, cluster: Optional[Cluster] = None,
       unknown_variable              a $NAME that is not one of VARIABLES
       names_namespace               a literal namespace / exported_namespace matcher
       names_epp                     a literal app_kubernetes_io_name matcher
+      names_pod                     a literal pod matcher (a router's or a
+                                    server's pods come from the scope variables)
       names_cluster_value           (with `cluster`) a declared namespace, EPP,
                                     InferencePool or server-label value in the text
       display_variable_in_matcher   $NAMESPACE or $EPP_ACTIVE inside {...}
@@ -852,6 +1012,10 @@ def lint_query(template: str, *, cluster: Optional[Cluster] = None,
                                        "use $VLLM_SELECTOR, $NAMESPACE_SELECTOR or $DCGM_SELECTOR")
             if _LITERAL_EPP.search(_strip_vars(block)):
                 add("names_epp", f"{sel.name or '{...}'}: an EPP is named directly; use $EPP_SELECTOR")
+            if _LITERAL_POD.search(_strip_vars(block)):
+                add("names_pod", f"{sel.name or '{...}'}: a pod is named directly; use "
+                                 "$EPP_SELECTOR for a router's pods, $VLLM_SELECTOR or "
+                                 "$DCGM_SELECTOR for servers")
             for var in DISPLAY_VARIABLES:
                 if _has(block, var):
                     add("display_variable_in_matcher",

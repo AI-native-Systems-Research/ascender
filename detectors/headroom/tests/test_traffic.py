@@ -22,6 +22,7 @@ import pytest
 
 from .conftest import (CLUSTER_FILE, NS, OBSERVED, _epp_rows, fresh_out, install_traffic,
                        output_doc, write_cluster)
+from .test_contract import live  # noqa: F401  (a fixture)
 from .test_pools import _real_names, translating
 
 AT = "2026-11-12T16:20:00Z"
@@ -35,9 +36,10 @@ NON_EPP_ENTRIES = {"HL-005-mfu-dark", "HL-005-dcgm-unused"}
 
 
 def _traffic_queries() -> set[str]:
-    from detectors.headroom import traffic_check
+    """The check's questions in both forms (a live run asks the pods form)."""
+    from detectors.core import traffic as core_traffic
 
-    return {q for _, q in traffic_check.QUESTIONS}
+    return set(core_traffic.all_traffic_texts())
 
 
 def _epp_selectors(queries: list[str]) -> list[str]:
@@ -79,6 +81,19 @@ def _run(state_dir: Path, cluster: Path = CLUSTER_FILE, pool: str | None = None)
     return code, output_doc(out)
 
 
+def _named_cluster(tmp_path: Path) -> Path:
+    """The test cluster with its InferencePool named: the pods form (a live
+    run) places it by cluster.yaml (rule a), so the pool's routers are its
+    own and a change of them is judged. (Unnamed, the rows here carry no
+    served name and no ready count, so a run with no earlier day cannot
+    place it and the pool runs provisionally, with no change judged.)"""
+    text = CLUSTER_FILE.read_text(encoding="utf-8").replace(
+        f"    namespace: {NS_NAME}\n",
+        f"    namespace: {NS_NAME}\n    inference_pool: maple-production\n")
+    assert "inference_pool:" in text
+    return write_cluster(tmp_path / "named" / "cluster.yaml", text)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # One pool: a loss, and a rollout.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -106,10 +121,11 @@ def test_a_traffic_loss_stops_the_epp_rules(wired):
 
 def test_a_missing_traffic_reply_stops_the_epp_rules_too(wired):
     """A failed traffic question is "cannot tell", never "no traffic"."""
-    from detectors.headroom import traffic_check
+    from detectors.core import traffic as core_traffic
 
     fixture, state_dir = wired
-    for _, q in traffic_check.QUESTIONS[:1]:
+    # The traffic question in either form (a live run asks the pods form).
+    for q in (core_traffic.TRAFFIC_QUERY, core_traffic.POD_TRAFFIC_QUERY):
         fixture.set_http_error(q, 503)
     code, doc = _run(state_dir)
     assert code == 0
@@ -118,7 +134,7 @@ def test_a_missing_traffic_reply_stops_the_epp_rules_too(wired):
     assert {s["entry_id"] for s in doc["skipped"]} == EPP_ENTRIES
 
 
-def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(wired, monkeypatch):
+def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(wired, monkeypatch, tmp_path):
     from detectors.headroom import promql
 
     fixture, state_dir = wired
@@ -131,13 +147,14 @@ def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(wired, monkeypa
     # questions with them, so the run gets real numbers.
     monkeypatch.setattr(promql, "instant_query", translating(fixture, {v8: v7}))
     start = len(fixture.requests)
-    code, doc = _run(state_dir)
+    code, doc = _run(state_dir, _named_cluster(tmp_path))
     assert code == 0
     t = doc["header"]["traffic"]
     assert t["status"] == "adapted" and t["epps"] == [v8]
     assert t["epp_rules_stopped"] is False
     assert t["changes"] == [f"active EPP changed from {v7} to {v8}"]
-    assert any(v8 in c for c in t["to_confirm"])
+    # The pods form (a live run): nothing is left to confirm in the block.
+    assert t["to_confirm"] == [] and t["form"] == "pods" and t["provisional"] is False
     assert doc["run"]["data_trust"] == "ok" and doc["skipped"] == []
     assert doc["run"]["epp_scope"] == f'app_kubernetes_io_name="{v8}"'
     w = [w for w in doc["warnings"] if w["code"] == "active_epp_changed"]
@@ -146,7 +163,7 @@ def test_a_rollout_to_a_new_epp_version_is_followed_and_reported(wired, monkeypa
     assert sels and all(f'"{v8}"' in m and f'"{v7}"' not in m for m in sels)
 
 
-def test_traffic_split_across_two_epps_is_mixed_and_keeps_running(wired, monkeypatch):
+def test_traffic_split_across_two_epps_is_mixed_and_keeps_running(wired, monkeypatch, tmp_path):
     """No EPP has 90% of the pool's traffic: the day is mixed. The run keeps
     going on every EPP that carries traffic, says so, and stops nothing."""
     from detectors.headroom import promql
@@ -162,7 +179,7 @@ def test_traffic_split_across_two_epps_is_mixed_and_keeps_running(wired, monkeyp
     both = f'app_kubernetes_io_name=~"{v6}|{v7}"'
     monkeypatch.setattr(promql, "instant_query", _regex_to_one(fixture, both, v7))
     start = len(fixture.requests)
-    code, doc = _run(state_dir)
+    code, doc = _run(state_dir, _named_cluster(tmp_path))
     assert code == 0
     t = doc["header"]["traffic"]
     assert t["status"] == "mixed" and t["epp_rules_stopped"] is False
@@ -188,10 +205,18 @@ def _regex_to_one(fixture, selector: str, one: str):
     return query_fn
 
 
-def test_an_active_epp_that_reports_another_pool_is_a_setup_error(wired, tmp_path):
-    """cluster.yaml confirms the pool's InferencePool, and its active EPP
-    reports a different one: a setup error. The pool's EPP rules stop."""
-    fixture, state_dir = wired
+def test_an_active_epp_that_reports_another_pool_is_a_setup_error(
+        live, golden_fixture, tmp_path, monkeypatch):
+    """A legacy day (it recorded the legacy traffic text): cluster.yaml
+    confirms the pool's InferencePool, and its active EPP reports a
+    different one: a setup error. The pool's EPP rules stop. The pods form
+    has no setup error: the same day asked live runs on, provisionally."""
+    from detectors.core import traffic as core_traffic
+    from detectors.headroom import headroom, promql
+    from .test_contract import _ban_everything, _new_state
+
+    _transport, state_dir = live
+
     text = CLUSTER_FILE.read_text(encoding="utf-8")
     lines = text.splitlines()
     at = next(i for i, l in enumerate(lines) if l.strip().startswith("namespace:"))
@@ -200,11 +225,40 @@ def test_an_active_epp_that_reports_another_pool_is_a_setup_error(wired, tmp_pat
     rows = _epp_rows(OBSERVED["total_requests_24h"])
     pools = [{"namespace": NS_NAME, "app_kubernetes_io_name": r["app_kubernetes_io_name"],
               "name": "some-other-pool", "value": 1.0} for r in rows]
-    install_traffic(fixture, rows, pools)
-    start = len(fixture.requests)
-    code, doc = _run(state_dir, cluster)
-    assert code == 0
+    install_traffic(golden_fixture, rows, pools)
+
+    # The live run (pods form): no stop, the pool runs provisionally.
+    snap = tmp_path / "snap"
+    (snap / "replies").mkdir(parents=True)
+    out = fresh_out(state_dir)
+    assert headroom.main(["--state", str(state_dir), "run", "--at", AT, "--out", str(out),
+                          "--cluster", str(cluster), "--record-replies",
+                          str(snap / "replies" / "replies.jsonl")]) == 0
+    t = output_doc(out)["header"]["traffic"]
+    assert t["form"] == "pods" and t["status"] != "setup_error"
+    assert t["epp_rules_stopped"] is False and t["provisional"] is True
+
+    # The same replies as a legacy day: the traffic reply saved under the
+    # legacy text and label (its rows carry no pod, as a legacy reply's).
+    replies = snap / "replies" / "replies.jsonl"
+    saved = []
+    for line in replies.read_text(encoding="utf-8").splitlines():
+        doc = json.loads(line)
+        if doc["question"]["query"] == core_traffic.POD_TRAFFIC_QUERY:
+            doc["question"]["query"] = core_traffic.TRAFFIC_QUERY
+            doc["question"]["label"] = core_traffic.QUESTION_LABELS["traffic"]
+        saved.append(json.dumps(doc))
+    replies.write_text("".join(l + "\n" for l in saved), encoding="utf-8")
+    (snap / "manifest.json").write_text(json.dumps({"snap_id": "made-up-snap", "moment": AT}))
+    promql.set_token(None)
+    _ban_everything(monkeypatch)
+    state = _new_state(tmp_path / "snap-state")
+    out = tmp_path / "snap-out"
+    assert headroom.main(["run", "--cluster", str(cluster), "--state", str(state),
+                          "--out", str(out), "--from-snapshot", str(snap)]) == 0
+    doc = json.loads((out / "2026-11-12" / "opportunities.json").read_text())
     t = doc["header"]["traffic"]
+    assert "form" not in t     # a legacy block, as before
     assert t["status"] == "setup_error" and t["epp_rules_stopped"] is True
     assert t["epps"] == []
     assert doc["run"]["data_trust"] == "degraded"
@@ -212,26 +266,32 @@ def test_an_active_epp_that_reports_another_pool_is_a_setup_error(wired, tmp_pat
     assert {s["entry_id"] for s in doc["skipped"]} == EPP_ENTRIES
     assert all(s["kind"] == "epp_rules_stopped" for s in doc["skipped"])
     assert "epp_rules_stopped" in {w["code"] for w in doc["warnings"]}
-    assert _epp_selectors([r.query for r in fixture.requests[start:]]) == []
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Three pools, two in one namespace.
 # ─────────────────────────────────────────────────────────────────────────────
 
+#: Each pool names its InferencePool. In the pods form (a live run) an
+#: InferencePool is placed in a pool by cluster.yaml (rule a), by the last
+#: stored day, or by its served name and ready servers; these rows carry no
+#: served name and this run has no earlier day, so only rule a places them.
 THREE_POOLS = """\
 cluster_id: made-up-cluster
 pools:
   - id: pool-a
     namespace: ns-shared
+    inference_pool: ip-a
     server_label: {name: llm_d_ai_guide, value: guide-a}
     model: model-a
   - id: pool-b
     namespace: ns-shared
+    inference_pool: ip-b
     server_label: {name: llm_d_ai_guide, value: guide-b}
     model: model-b
   - id: pool-c
     namespace: ns-c
+    inference_pool: ip-c
     # Alone in ns-c in cluster.yaml, but traffic shows an undeclared pool
     # there too, so its servers are told apart by this label.
     server_label: {name: llm_d_ai_guide, value: guide-c}

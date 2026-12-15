@@ -177,8 +177,14 @@ def traffic_responses(traffic: Optional[dict[str, float]] = None, *,
                 for e, n in pools.items()], ts)
     ready = vec([({"namespace": ns, "app_kubernetes_io_name": e, "name": n,
                    "pod": f"{e}-0"}, 40) for e, n in pools.items()], ts)
-    return {core_traffic.TRAFFIC_QUERY: req, core_traffic.EPP_POOL_QUERY: rep_,
-            core_traffic.EPP_POOL_FALLBACK_QUERY: ready}
+    # The pods form (a live run asks it): the same requests, per router pod
+    # (the pod the ready rows name) and with the pool's served name.
+    model = CLUSTER.pool(SCOPE.pool_id).model
+    by_pod = vec([({"namespace": ns, "pod": f"{e}-0", "app_kubernetes_io_name": e,
+                    **({"target_model_name": model} if model else {})}, v)
+                  for e, v in traffic.items()], ts)
+    return {core_traffic.TRAFFIC_QUERY: req, core_traffic.POD_TRAFFIC_QUERY: by_pod,
+            core_traffic.EPP_POOL_QUERY: rep_, core_traffic.EPP_POOL_FALLBACK_QUERY: ready}
 
 
 @pytest.fixture(autouse=True)

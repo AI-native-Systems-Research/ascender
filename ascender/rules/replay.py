@@ -184,14 +184,21 @@ def run_day(*, cluster_yaml: Path, pool_id: str, snapshot: Optional[Path], momen
             state: Path, out: Path, rules_dir: Path, only: Sequence[str] = (),
             cwd: Path, env: Optional[Mapping[str, str]] = None,
             run_kind: str = "whatif", timeout: float = 1800.0,
-            lookback: Optional[str] = None) -> tuple[Optional[dict], str]:
+            lookback: Optional[str] = None, traffic_form: Optional[str] = None,
+            traffic_previous: Optional[Path] = None) -> tuple[Optional[dict], str]:
     """Run the rule pack once. (its verdicts.json, or None; the log).
     `lookback`: the rule pack's global $LOOKBACK (a busy window's length,
-    ascender/busy_rules.py); None: each rule's own."""
+    ascender/busy_rules.py); None: each rule's own. `traffic_form` and
+    `traffic_previous`: a stored day replayed live keeps its traffic form
+    and history (ascender.recorder.traffic_carry.replay_inputs)."""
     from ascender import detect
     args = detect.tool_args(cluster_path=cluster_yaml, pool_id=pool_id, state=state, out=out,
                             moment=moment, run_kind=run_kind, snapshot=snapshot)
     args += ["--rules-dir", str(rules_dir)]
+    if traffic_form is not None:
+        args += ["--traffic-form", traffic_form]
+    if traffic_previous is not None:
+        args += ["--traffic-previous", str(traffic_previous)]
     if only:
         args += ["--only", ",".join(only)]
     if lookback is not None:

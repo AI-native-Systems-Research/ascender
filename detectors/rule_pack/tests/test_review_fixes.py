@@ -225,9 +225,11 @@ def _no_epp_traffic(fixtures_dir):
     from detectors.core import traffic as core_traffic
     path = fixtures_dir / "queries.json"
     doc = json.loads(path.read_text(encoding="utf-8"))
-    key = " ".join(core_traffic.TRAFFIC_QUERY.split())
-    hits = [k for k in doc if " ".join(k.split()) == key]
-    assert hits
+    # Both forms' traffic texts (a fixture run asks the pods form).
+    keys = {" ".join(t.split()) for t in (core_traffic.TRAFFIC_QUERY,
+                                          core_traffic.POD_TRAFFIC_QUERY)}
+    hits = [k for k in doc if " ".join(k.split()) in keys]
+    assert len(hits) == 2
     for k in hits:
         for row in doc[k]["data"]["result"]:
             row["value"] = [row["value"][0], "0"]
@@ -268,11 +270,20 @@ def test_an_undeclared_pool_beside_a_lone_pool_stops_its_unlabelled_vllm_rules(
     GPU rules stop with the reason, never reading the other pool's servers."""
     cluster = tmp_path / "cluster.yaml"
     write_cluster(cluster, SPARE_ONLY_FIXTURE_NS)
+    # The pods form (a fixture run, like a live one) runs a pool that lost
+    # its router on an InferencePool it cannot place. Here the last stored
+    # day says `solo` lost nothing: the real EPPs' InferencePool already
+    # carried traffic then, placed in no pool. So it stays undeclared.
+    previous = tmp_path / "previous.json"
+    carry = run_rules.core_traffic.empty_carry("2026-11-11")
+    carry["serving_ips"] = {f"{TEST_SCOPE.namespace}/maple-production":
+                            {"pool": None, "traffic": 1000.0}}
+    previous.write_text(json.dumps({"discovery": carry}), encoding="utf-8")
     out = tmp_path / "v.json"
     run_rules.main(
         ["run", "--rules-dir", str(RULES_DIR), "--config", str(CONFIG_PATH),
          "--cluster", str(cluster), "--fixtures", str(fixtures_dir), "--out", str(out),
-         "--no-state"]
+         "--no-state", "--traffic-previous", str(previous)]
     )
     doc = json.loads(out.read_text(encoding="utf-8"))
     block = doc["traffic"] if "traffic" in doc else doc["header"]["traffic"]

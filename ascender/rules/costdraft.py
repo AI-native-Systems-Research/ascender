@@ -130,7 +130,8 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
 
     # requests per second: the shared traffic question, the pool's namespace
     req = None
-    rows = _rows(discover._reply(snap, traffic.TRAFFIC_QUERY))
+    traffic_label, traffic_reply = discover.traffic_reply(snap)
+    rows = _rows(traffic_reply)
     if rows is not None:
         vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns]
         if vals and all(v is not None for v in vals):
@@ -188,12 +189,12 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     tr: dict[str, Any] = {"requests_per_second": req,
                           "generated_tokens_per_second": None, "ttft_p50_seconds": None,
                           "ttft_p99_seconds": None, "tpot_p50_ms": None,
-                          "provenance": f"requests_per_second: traffic_check.request_total "
+                          "provenance": f"requests_per_second: {traffic_label} "
                                         f"in {src}, over 86,400 s. The rest: from raw data "
                                         "once stored (rate context only).",
                           "verified_on": day, "tier": "measured"}
     if req is not None:
-        inferred.append(f"traffic.requests_per_second {req}: traffic_check.request_total")
+        inferred.append(f"traffic.requests_per_second {req}: {traffic_label}")
 
     owner += [
         "cost.usd_per_gpu_hour: the price of one GPU-hour of this pool's GPU type. Until "

@@ -132,6 +132,10 @@ This is the part most likely to be reported wrongly. Read it twice.
   true` means the check could not tell which EPP serves the pool: no EPP question
   was sent, so pool saturation is "we could not measure" and there is no headroom
   verdict. Say that first, with `traffic.reasons`, before reporting anything else.
+  When `traffic.form` is `pods`, `to_confirm` is empty and `traffic.report`
+  says how the pool's InferencePools were placed. `traffic.provisional: true`
+  means the pool ran on routers whose InferencePool could not be placed:
+  say so, with `traffic.provisional_why`; its findings are watch-only.
 - `trust.data_gaps` with `status: zero_locked` means the metric returns a confident
   zero because a feature flag is off. Report it as "cannot measure," never as "zero."
 - `trust.data_gaps` is about **metrics**. `coverage.windows` with `status: "gap"` is

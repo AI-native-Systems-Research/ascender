@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from ascender.recorder import lists, rawdata, record
+from ascender.recorder import lists, rawdata, record, traffic_carry
 from ascender.recorder.model import CLUSTER, Question
 from ascender.recorder.prom import SafetyError, buildinfo_question
 
@@ -100,6 +100,7 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
             # The list follows the EPPs the day's traffic names (C2/C4), so
             # the shared traffic questions are asked first.
             record.ask_traffic_first(d.isoformat(), workspace, pause_s=pause_s, out=out)
+            _write_carry(workspace, d, out)
             try:
                 lists.write_snapshot(d, workspace, detectors)
             except (SafetyError, rawdata.StopExport):
@@ -150,6 +151,29 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
     except SafetyError as exc:
         out(f"probe skipped: {exc}")
     return 1 if bad else 0
+
+
+def _write_carry(workspace: Path, day: date, out) -> None:
+    """A pods-form day's frozen traffic carry (traffic_carry), written once,
+    right after its traffic questions and before its list and manifest. The
+    first pods day's carry waits when the last legacy day has no verdict
+    yet (it is seeded from that verdict). A carry that is not written is
+    said; the runner writes it later."""
+    d = day.isoformat()
+    try:
+        path = traffic_carry.write_carry(workspace, d, wait_for_verdict=True)
+        waits = None
+        if path is None and not (workspace / "snapshots" / d / traffic_carry.CARRY_FILE).exists() \
+                and traffic_carry.day_form(workspace, d) == "pods":
+            waits = traffic_carry.seed_waits(workspace, d)
+    except Exception as exc:  # noqa: BLE001 - the recording goes on without it
+        out(f"  the traffic carry for {day} could not be written ({type(exc).__name__}: "
+            f"{exc}); the verdict run writes it")
+        return
+    if path is not None:
+        out(f"  wrote {day}'s traffic carry ({path.name})")
+    elif waits:
+        out(f"  {day}'s traffic carry waits: {waits}")
 
 
 def _missed_why(workspace: Path, day: date, rc: int, failed: list, left: dict) -> str:

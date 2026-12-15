@@ -60,7 +60,9 @@
         {
           "name": "maple-production",
           "source": "inferred",
-          "confirmed": false
+          "rule": "b",
+          "confirmed": false,
+          "why": "served madeup-org/maple-lm-4 as cluster.yaml's model says; 40 ready <= 40; one pool in maple-serving; pool maple has a server label"
         }
       ],
       "other_inference_pools": [],
@@ -68,6 +70,94 @@
       "to_confirm": [],
       "reasons": [
         "maple-production-epp-v7 carries 100.0% of pool maple's EPP traffic (limit 90.0%)"
+      ],
+      "form": "pods",
+      "stop_kind": null,
+      "provisional": false,
+      "provisional_why": [],
+      "traffic_complete": true,
+      "routers": {
+        "maple-production-epp-v5": {
+          "deployment": "maple-production-epp-v5",
+          "kind": "deployment",
+          "named_by": "pod_name",
+          "name_basis": "app_label",
+          "pods": [
+            "maple-production-epp-v5-7c9d4b8f5d-x2k9q"
+          ],
+          "inference_pools": [
+            "maple-production"
+          ],
+          "ip_source": "ready_endpoints",
+          "traffic": 0.0,
+          "traffic_basis": "requests",
+          "served_models": [],
+          "models_complete": true,
+          "serving": "quiet",
+          "provisional": false,
+          "jobs": [],
+          "gateways": []
+        },
+        "maple-production-epp-v6": {
+          "deployment": "maple-production-epp-v6",
+          "kind": "deployment",
+          "named_by": "pod_name",
+          "name_basis": "app_label",
+          "pods": [
+            "maple-production-epp-v6-5b6c8d9f7g-m4n7p"
+          ],
+          "inference_pools": [
+            "maple-production"
+          ],
+          "ip_source": "ready_endpoints",
+          "traffic": 0.0,
+          "traffic_basis": "requests",
+          "served_models": [],
+          "models_complete": true,
+          "serving": "quiet",
+          "provisional": false,
+          "jobs": [],
+          "gateways": []
+        },
+        "maple-production-epp-v7": {
+          "deployment": "maple-production-epp-v7",
+          "kind": "deployment",
+          "named_by": "pod_name",
+          "name_basis": "app_label",
+          "pods": [
+            "maple-production-epp-v7-6fd477d685-4njlx"
+          ],
+          "inference_pools": [
+            "maple-production"
+          ],
+          "ip_source": "ready_endpoints",
+          "traffic": 1728000.0,
+          "traffic_basis": "requests",
+          "served_models": [
+            "madeup-org/maple-lm-4"
+          ],
+          "models_complete": true,
+          "serving": "main",
+          "provisional": false,
+          "jobs": [],
+          "gateways": []
+        }
+      },
+      "epp_pods": [
+        "maple-production-epp-v7-6fd477d685-4njlx"
+      ],
+      "epp_selector": {
+        "form": "app",
+        "routers": [
+          {
+            "name": "maple-production-epp-v7",
+            "kind": "app_label"
+          }
+        ]
+      },
+      "waiting_inference_pools": [],
+      "report": [
+        "InferencePool maple-production placed in pool maple by rule b: served madeup-org/maple-lm-4 as cluster.yaml's model says; 40 ready <= 40; one pool in maple-serving; pool maple has a server label"
       ]
     }
   },
@@ -87,19 +177,49 @@
     }
   },
   "traffic_discovery": {
-    "schema": "traffic-discovery/1",
-    "active_epps": {
+    "schema": "traffic-carry/1",
+    "check": "pods/1",
+    "day": null,
+    "from_day": "2026-11-12",
+    "from_form": "pods",
+    "seed": null,
+    "inference_pools": {
+      "maple-serving/maple-production": {
+        "pool": "maple",
+        "rule": "b",
+        "placed_on": "2026-11-12"
+      }
+    },
+    "waiting": {},
+    "serving_ips": {
+      "maple-serving/maple-production": {
+        "pool": "maple",
+        "traffic": 1728000.0
+      }
+    },
+    "main_routers": {
       "maple": [
         "maple-production-epp-v7"
       ]
     },
-    "inference_pools": {
-      "maple-serving/maple-production": "maple"
+    "serving_routers": {
+      "maple": [
+        "maple-production-epp-v7"
+      ]
     },
-    "epp_pools": {
-      "maple-serving/maple-production-epp-v5": "maple",
-      "maple-serving/maple-production-epp-v6": "maple",
-      "maple-serving/maple-production-epp-v7": "maple"
+    "served_models": {
+      "maple": {
+        "models": [
+          "madeup-org/maple-lm-4"
+        ],
+        "day": "2026-11-12"
+      }
+    },
+    "ready_servers": {
+      "maple": {
+        "count": 40,
+        "day": "2026-11-12"
+      }
     },
     "pool_share": {
       "maple": 0.9971148297749567
