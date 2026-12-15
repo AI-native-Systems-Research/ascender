@@ -47,3 +47,10 @@ python3 -m venv .venv
 - **Plain English** in docs, messages and pull requests: short sentences,
   common words.
 - Add or change only what the task needs.
+
+## Past mistakes
+
+[corrections.jsonl](corrections.jsonl) lists mistakes agents made here
+before, one per line, each with why it mattered and what to do instead.
+Read it before you start. When you are corrected on something that
+could happen again, add a line.
