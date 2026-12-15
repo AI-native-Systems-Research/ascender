@@ -989,3 +989,96 @@ def test_pool_routers_prints_the_timeline(ws, capsys):
     assert "00:00  pine-epp-v1 60%" in out
     rc = cli_main(["pool", "routers", "--workspace", str(ws), "--pool", "nope"])
     assert rc == 1
+
+
+# --------------------------------------------------------------------------- #
+# The CLI layer (ascender/changes/cli.py): what each command prints and the
+# code it ends with. The functions behind it are tested above; these check
+# that the owner is told the right thing and that each refusal stops.
+
+def test_confirm_epp_via_the_cli_says_what_changed_then_that_nothing_did(flow_ws, capsys):
+    argv = ["pool", "confirm-epp", "--workspace", str(flow_ws), "--pool", "pine",
+            "--epp", "pine-epp-v2", "--since", D2, "--who", "the owner"]
+    assert cli_main(argv) == 0
+    out = capsys.readouterr().out
+    assert "cluster.yaml: " in out and "nothing to change" not in out
+    assert f"{D2} is marked mixed for pool pine" in out
+    assert f"Note: no verdict of record for {D2}." in out
+    assert cli_main(argv) == 0
+    out = capsys.readouterr().out
+    assert "cluster.yaml: cluster.yaml already says so; nothing to change" in out
+    assert f"{D2} was already marked mixed for pool pine" in out
+
+
+def test_confirm_epp_via_the_cli_in_an_active_active_pool_marks_no_day(flow_ws, capsys):
+    (flow_ws / "cluster.yaml").write_text(AA_FLOW)
+    rc = cli_main(["pool", "confirm-epp", "--workspace", str(flow_ws), "--pool", "pine",
+                   "--epp", "pine-epp-v2", "--since", D2, "--who", "Avery"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert f"pool pine is active-active: no other router was demoted, and {D2} is not " \
+           "marked mixed" in out
+    assert "is marked mixed" not in out
+
+
+def test_confirm_epp_via_the_cli_stops_on_a_bad_day_and_changes_nothing(flow_ws, capsys):
+    before = (flow_ws / "cluster.yaml").read_text()
+    rc = cli_main(["pool", "confirm-epp", "--workspace", str(flow_ws), "--pool", "pine",
+                   "--epp", "pine-epp-v2", "--since", "yesterday", "--who", "the owner"])
+    assert rc == 1 and "STOPPED: --since must be a day" in capsys.readouterr().out
+    assert (flow_ws / "cluster.yaml").read_text() == before
+    assert not (flow_ws / rollout.MIXED_FILE).exists()
+
+
+def test_pool_mixed_lists_each_mixed_day_or_says_there_is_none(flow_ws, capsys):
+    assert cli_main(["pool", "mixed", "--workspace", str(flow_ws)]) == 0
+    assert capsys.readouterr().out == "No mixed day.\n"
+    rollout.confirm_epp(flow_ws, pool_id="pine", epp="pine-epp-v2", since=D2,
+                        who="the owner", at=AT)
+    for argv in (["pool", "mixed", "--workspace", str(flow_ws)],
+                 ["pool", "mixed", "--workspace", str(flow_ws), "--pool", "pine"]):
+        assert cli_main(argv) == 0
+        out = capsys.readouterr().out
+        assert out.startswith(f"pine {D2}: the owner confirmed pine-epp-v2")
+        assert "No mixed day." not in out
+
+
+def test_pool_routers_stops_without_a_cluster_yaml_or_a_stored_day(flow_ws, tmp_path, capsys):
+    rc = cli_main(["pool", "routers", "--workspace", str(tmp_path / "empty"), "--pool", "pine"])
+    assert rc == 1 and "STOPPED: cluster.yaml not found" in capsys.readouterr().out
+    rc = cli_main(["pool", "routers", "--workspace", str(flow_ws), "--pool", "pine"])
+    assert rc == 1
+    assert capsys.readouterr().out == "STOPPED: no stored day has a verdict yet\n"
+
+
+def test_code_review_post_refuses_day_or_pool(flow_ws, capsys):
+    for extra in (["--day", D2], ["--pool", "pine"]):
+        rc = cli_main(["changes", "code-review", "--workspace", str(flow_ws),
+                       "--post", "changes/code-review/x"] + extra)
+        assert rc == 2
+        assert capsys.readouterr().out == ("REFUSED: --post takes only the folder; --day and "
+                                           "--pool are for preparing\n")
+
+
+def test_code_review_stops_without_a_cluster_yaml(tmp_path, capsys):
+    rc = cli_main(["changes", "code-review", "--workspace", str(tmp_path)])
+    assert rc == 1 and "STOPPED: cluster.yaml not found" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["changes"],
+    ["changes", "code-review"],
+    ["pool", "confirm-epp", "--pool", "pine", "--epp", "pine-epp-v2", "--since", D2,
+     "--who", "the owner"],
+    ["pool", "mixed"],
+    ["pool", "routers", "--pool", "pine"],
+])
+def test_every_changes_command_stops_when_no_workspace_can_be_found(argv, tmp_path,
+                                                                    monkeypatch, capsys):
+    from detectors.core import facts
+    monkeypatch.delenv(facts.WORKSPACE_ENV, raising=False)
+    monkeypatch.delenv(unattended.ENV, raising=False)
+    monkeypatch.setattr(facts, "WORKSPACES_HOME", str(tmp_path / "none"))
+    assert cli_main(argv) == 2
+    assert "no workspace found" in capsys.readouterr().err
+    assert not any(tmp_path.iterdir())
