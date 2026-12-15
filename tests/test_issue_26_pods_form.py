@@ -324,3 +324,30 @@ def test_the_pickup_still_writes_a_legacy_job_match():
              "epp_match": {"label": "job", "values": ["ns1/epp-metrics"]}}
     assert cluster_pickup._match_of(block, "epp-metrics") == {"label": "job",
                                                               "value": "ns1/epp-metrics"}
+
+
+def test_a_labelled_router_seen_only_in_the_std_dev_rows_stays_in_the_census():
+    """A spare with no request series and no ready-servers rows shows only in
+    the std-dev rows, which never carry a pod: it is kept by its app label,
+    with no request count, so its pool does not drop out."""
+    moment = timing.moment_for_day(DAY)
+    b = bodies(ISSUE_26, moment)
+    b["epp_pools"] = _vector([({"namespace": NS, traffic.EPP_LABEL: "epp-spare",
+                                "name": "ip-spare"}, 1)], moment)
+    rows = {k: _rows(b[src]) for k, src in (("traffic", "pods"), ("epp_pools", "epp_pools"),
+                                             ("epp_pools_fallback", "epp_pools_fallback"))}
+    traffic_by, pools_by = discover._pods_census_rows(rows)
+    assert pools_by[(NS, "epp-spare")] == {"ip-spare"}
+    assert (NS, "epp-spare") not in traffic_by
+    assert traffic_by[(NS, "router-a")] == 100.0
+
+
+def test_a_std_dev_row_of_a_router_found_by_its_pods_adds_no_second_row():
+    moment = timing.moment_for_day(DAY)
+    rows = [({"namespace": NS, "pod": p, traffic.EPP_LABEL: "epp-a",
+              traffic.MODEL_LABEL: "m-1"}, 50.0) for p in pods_of("router-v1", 2)]
+    std = [({"namespace": NS, traffic.EPP_LABEL: "epp-a", "name": "ip-a"}, 1)]
+    got = discover._pods_census_rows({"traffic": _rows(_vector(rows, moment)),
+                                      "epp_pools": _rows(_vector(std, moment)),
+                                      "epp_pools_fallback": _rows(_vector([], moment))})
+    assert got == ({(NS, "epp-a"): 100.0}, {(NS, "epp-a"): {"ip-a"}})

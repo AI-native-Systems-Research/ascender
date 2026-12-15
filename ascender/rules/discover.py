@@ -334,16 +334,28 @@ def _pods_census_rows(rows: Mapping[str, tuple[Optional[list], str]]
     named as the traffic check names it. A row with neither a pod nor an app
     label has the name "" (the legacy form's namespace-level row). When the
     traffic reply cannot be read, no router has a request count (missing,
-    never 0)."""
+    never 0).
+
+    A which-pool row with no pod whose app label no router carries (a
+    router with no request series and no ready-servers rows, such as a
+    spare seen only in the std-dev rows) is kept by its app label, as the
+    legacy form keeps it, with no request count: the pools it reports stay
+    in the census."""
     pool_rows = (rows["epp_pools"][0] or []) + (rows["epp_pools_fallback"][0] or [])
     traffic_rows = rows["traffic"][0]
     traffic_by: dict[tuple[str, str], Optional[float]] = {}
     pools_by: dict[tuple[str, str], set[str]] = defaultdict(set)
+    covered: set[tuple[str, str]] = set()
     for r in traffic.day_routers(traffic_rows, pool_rows):
         key = (r["namespace"], "" if r["name_basis"] == "none" else r["name"])
         if traffic_rows is not None:
             traffic_by[key] = r["traffic"]
         pools_by[key] |= set(r["inference_pools"])
+        covered |= {(r["namespace"], a) for a in r["apps"]} | {key}
+    no_pod = [(lab, v) for lab, v in pool_rows if not lab.get("pod")]
+    for key, names in traffic.parse_epp_pools(no_pod).items():
+        if key not in covered:
+            pools_by[key] |= names
     return traffic_by, pools_by
 
 

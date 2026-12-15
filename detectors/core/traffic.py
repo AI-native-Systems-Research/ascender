@@ -1459,16 +1459,21 @@ def day_routers(traffic_rows: Optional[Iterable], pool_rows: Optional[Iterable],
                   replies, together
 
     Each router: {"namespace", "name", "name_basis", "kind", "deployment",
-    "pods", "traffic", "inference_pools"}, sorted by namespace and name.
-    `traffic` is the sum of its pods' requests (a pod seen only in the
-    which-pool rows adds 0; None when any part is not a number).
-    `name_basis` "none" is a row with neither a pod nor an app label."""
+    "pods", "apps", "traffic", "inference_pools"}, sorted by namespace and
+    name. `apps`: the app label values its rows carry. `traffic` is the sum
+    of its pods' requests (a pod seen only in the which-pool rows adds 0;
+    None when any part is not a number). `name_basis` "none" is a row with
+    neither a pod nor an app label.
+
+    A which-pool row with no pod (the std-dev rows never have one) makes no
+    router of its own: it only gives InferencePools to a router that
+    carries its app label."""
     routers, names = _routers_and_names(traffic_rows, pool_rows,
                                         default_namespace=default_namespace)
     return [{"namespace": rk[0], "name": names[rk][0], "name_basis": names[rk][1],
              "kind": rk[1], "deployment": routers[rk]["deployment"],
-             "pods": sorted(routers[rk]["pods"]), "traffic": routers[rk]["traffic"],
-             "inference_pools": sorted(routers[rk]["ips"])}
+             "pods": sorted(routers[rk]["pods"]), "apps": sorted(routers[rk]["apps"]),
+             "traffic": routers[rk]["traffic"], "inference_pools": sorted(routers[rk]["ips"])}
             for rk in sorted(routers, key=lambda rk: (rk[0], names[rk][0]))]
 
 
