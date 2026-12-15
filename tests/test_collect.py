@@ -102,6 +102,39 @@ BAD = {
 }
 
 
+#: The shape an IBM Cloud IAM `oc login` writes (issue #64): it holds '#'.
+IAM_CTX = "default/c100-e-region-containers-cloud-example-test:31234/IAM#avery@example.com"
+
+
+def test_an_iam_login_context_is_a_plain_context_name():
+    s = kube.settings_from({"kubernetes": {"context": IAM_CTX, "server": SERVER}}, [NS])
+    assert s.context == IAM_CTX
+    assert kube.discovery_settings(IAM_CTX, SERVER).context == IAM_CTX
+    argv = kube.get_argv(s, NS, "pods")
+    assert argv[1:3] == ["--context", IAM_CTX]
+
+
+@pytest.mark.parametrize("ctx,why", [
+    ("-admin", "it starts with '-'"),
+    ("#admin", "it starts with '#'"),
+    ("my context", "it holds ' '"),
+    ("ctx;rm", "it holds ';'"),
+    ("ctx\n", "it holds '\\n'"),          # `$` alone would let a trailing newline in
+    ("a" * 254, "254 characters long"),
+])
+def test_a_refused_context_says_why_and_how_to_rename_it(ctx, why):
+    for call, label in ((lambda: kube.discovery_settings(ctx, SERVER), "context"),
+                        (lambda: kube.settings_from(
+                            {"kubernetes": {"context": ctx, "server": SERVER}}, [NS]),
+                         "kubernetes.context")):
+        with pytest.raises(kube.KubeSetupError) as e:
+            call()
+        msg = str(e.value)
+        assert msg.startswith(f"{label} {ctx!r} is not a plain context name")
+        assert why in msg
+        assert "kubectl config rename-context" in msg and "nothing was read" in msg
+
+
 class FakeKubectl:
     def __init__(self, answers: dict[tuple[str, ...], Any] | None = None):
         self.calls: list[list[str]] = []
