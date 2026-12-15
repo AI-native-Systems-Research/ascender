@@ -54,7 +54,7 @@ class Holds:
 
 
 def _args(ws, **kw):
-    return argparse.Namespace(workspace=str(ws), case_id="c1", by="agent session", **kw)
+    return argparse.Namespace(workspace=str(ws), case_id="c1", by="Avery", **kw)
 
 
 def _raises(exc):
@@ -67,9 +67,10 @@ def _raises(exc):
 # _run: exit codes and what is recorded
 
 
-def test_no_workspace_is_exit_2_and_runs_nothing(monkeypatch, capsys):
+def test_no_workspace_is_exit_2_and_runs_nothing(tmp_path, monkeypatch, capsys):
     from detectors.core import facts
     monkeypatch.delenv(facts.WORKSPACE_ENV, raising=False)
+    monkeypatch.setattr(facts, "WORKSPACES_HOME", tmp_path / "no-workspaces")
     ran = []
     a = argparse.Namespace(workspace=None, case_id="c1")
     assert run_cli._run(lambda ws, a: ran.append(ws), a, "open") == 2
@@ -100,7 +101,7 @@ def test_a_step_refusal_is_recorded_with_its_text(ws, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.startswith("STOPPED: no plan yet\n")
     assert "recorded: finding c1 is stuck at this step until something changes" in out
-    assert ("refusal", "c1", "draft", "no plan yet", "agent session") in h.calls
+    assert ("refusal", "c1", "draft", "no plan yet", "Avery") in h.calls
 
 
 def test_a_refusal_move_on_does_not_offer_prints_no_recorded_line(ws, monkeypatch, capsys):
@@ -127,7 +128,7 @@ def test_a_step_that_changed_nothing_is_recorded_as_stuck(ws, monkeypatch, capsy
     h = Holds(monkeypatch, before=(3, "abc"), no_change={"kind": "step-stopped"})
     assert run_cli._run(lambda ws, a: None, _args(ws), "plan") == 0
     assert h.calls == [("before", "c1"),
-                       ("no_change", "c1", "plan", (3, "abc"), "agent session")]
+                       ("no_change", "c1", "plan", (3, "abc"), "Avery")]
     out = capsys.readouterr().out
     assert f"is stuck at this step: {holds.NO_CHANGE}" in out
 
@@ -161,6 +162,8 @@ def test_a_nonzero_return_is_passed_on_and_not_checked_for_change(ws, monkeypatc
 
 def test_the_by_of_the_args_is_who_the_record_names(ws, monkeypatch):
     h = Holds(monkeypatch)
+    run_cli._run(_raises(stages.StageError("x")), _args(ws), "open")
+    assert h.calls[-1][-1] == "Avery"
     a = _args(ws)
     a.by = None                           # a command without --by
     run_cli._run(_raises(stages.StageError("x")), a, "open")
@@ -171,25 +174,40 @@ def test_the_by_of_the_args_is_who_the_record_names(ws, monkeypatch):
 # Option checks the CLI makes before any stage runs (through `ascender`)
 
 
-@pytest.mark.parametrize("pairs, want", [
-    (None, {}),
-    (["a=1", " b = two "], {"a": "1", "b": "two"}),
-    (["k=v=w"], {"k": "v=w"}),
-])
-def test_pairs_reads_key_value(pairs, want):
-    assert run_cli._pairs(pairs, "--condition") == want
-
-
-@pytest.mark.parametrize("bad", ["novalue", "=v", " =v"])
-def test_pairs_refuses_a_pair_without_a_key(bad):
-    with pytest.raises(stages.StageError, match=r"--why .*give KEY=VALUE"):
-        run_cli._pairs([bad], "--why")
-
-
 def _never(name):
     def fn(*a, **k):
         raise AssertionError(f"{name} ran")
     return fn
+
+
+def _verdict_cmd(ws, *extra):
+    return ["case", "verdict", "c1", "--workspace", str(ws), "--level", "nothing-to-do",
+            "--reason", "r", *extra]
+
+
+@pytest.mark.parametrize("extra, conditions, reasons", [
+    ([], {}, {}),
+    (["--condition", "a=1", "--condition", " b = two "], {"a": "1", "b": "two"}, {}),
+    (["--why", "k=v=w"], {}, {"k": "v=w"}),
+])
+def test_verdict_reads_key_value_pairs(ws, monkeypatch, capsys, extra, conditions, reasons):
+    seen = {}
+
+    def verdict(ws, cid, **k):
+        seen.update(k)
+        return {"state": "already", "case": {}}
+    monkeypatch.setattr(stages, "verdict", verdict)
+    assert cli_main(_verdict_cmd(ws, *extra)) == 0
+    assert seen["conditions"] == conditions and seen["reasons"] == reasons
+    assert "verdict: already written" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag, bad", [("--condition", "novalue"), ("--why", "=v"),
+                                       ("--why", " =v")])
+def test_verdict_refuses_a_pair_without_a_key(ws, monkeypatch, capsys, flag, bad):
+    monkeypatch.setattr(stages, "verdict", _never("verdict"))
+    assert cli_main(_verdict_cmd(ws, flag, bad)) == 1
+    assert f"STOPPED: {flag} {bad!r}: give KEY=VALUE" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("extra", [[], ["--value", "8", "--unknown"]])
