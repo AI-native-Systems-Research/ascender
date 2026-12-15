@@ -14,7 +14,10 @@ reads the file as it is, as before.
           [--set-epp NAME=POOL:ROLE[:SINCE] ...] [--retire-pool ID ...]
           [--set-ca-bundle PATH]
           [--set-cost-limit hours=H,dollars=D | --clear-cost-limit]
-          [--set-loop-limits steps=N,captures=N] | --file PROPOSED.yaml
+          [--set-loop-limits steps=N,captures=N]
+          [--set-prometheus-url URL] [--set-kube-context NAME] [--set-kube-server URL]
+          [--set-notify-command '["prog", "arg"]' | --clear-notify-command]
+          | --file PROPOSED.yaml
     ascender cluster change approve NAME --digest D --who W --quote "the owner's words"
     ascender cluster change reject  NAME --digest D --who W [--note N]
     ascender cluster change list
@@ -93,6 +96,18 @@ the way standing_rule reads them, so a draft never writes a limit that
 would read as "no limit" or "no loop". The local page's Standing rule tab
 drafts these, and the owner's go is the same `cluster-change` card.
 
+**8. What Ascender reads from, and the notify command** (issue #34).
+`--set-prometheus-url URL` writes `prometheus.url`, `--set-kube-context
+NAME` and `--set-kube-server URL` write `kubernetes.context` and
+`kubernetes.server` (the block needs both, so the first time give both),
+`--set-notify-command '["prog", "arg"]'` writes `guide.notify_command`
+(an argv list, checked the way ascender.notify reads it, so a draft never
+writes a command that is then refused), and `--clear-notify-command`
+takes it out. Each widens what Ascender reads or runs, so the card says
+so. These are the owner's alone (OWNER_ONLY_OPS): the standing rule
+never applies them (apply_under_rule refuses), and the go is always the
+`cluster-change` card. The local page's Config tab drafts every edit here.
+
 Every step is safe to run twice.
 """
 from __future__ import annotations
@@ -127,7 +142,15 @@ _FLOW = re.compile(r"^(\s*)-\s*(\{.*\})\s*(#.*)?$")
 _TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:")
 OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label",
        "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle", "set_cost_limit",
-       "clear_cost_limit", "set_loop_limits")
+       "clear_cost_limit", "set_loop_limits", "set_prometheus_url", "set_kube_context",
+       "set_kube_server", "set_notify_command", "clear_notify_command")
+#: Edits only the owner's go applies (step 8): another server to read, or a
+#: program to run on the owner's machine. The standing rule never does.
+OWNER_ONLY_OPS = ("set_prometheus_url", "set_kube_context", "set_kube_server",
+                  "set_notify_command", "clear_notify_command")
+KUBE = "kubernetes"
+NOTIFY_KEY = "notify_command"
+_URL = re.compile(r"^https?://[^\s/?#]+[^\s]*$")
 #: Where the standing rule reads its limits (standing_rule.LIMIT_SECTION,
 #: LIMIT_KEY, LOOP_KEY; a test holds them equal).
 GUIDE = "guide"
@@ -274,10 +297,17 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
               set_ca_bundle: Optional[str] = None,
               set_epp_mode: Sequence[str] = (), set_cost_limit: Optional[str] = None,
               clear_cost_limit: bool = False,
-              set_loop_limits: Optional[str] = None) -> list[dict[str, Any]]:
+              set_loop_limits: Optional[str] = None,
+              set_prometheus_url: Optional[str] = None,
+              set_kube_context: Optional[str] = None,
+              set_kube_server: Optional[str] = None,
+              set_notify_command: Any = None,
+              clear_notify_command: bool = False) -> list[dict[str, Any]]:
     """The command line's edits as op dicts, in a fixed order (pools first,
     then their InferencePools and labels, then EPPs, then retirements, then
-    the Prometheus CA file, then the standing rule's limits)."""
+    the Prometheus server and CA file, then Kubernetes, then the standing
+    rule's limits, then the notify command). `set_notify_command`: a list,
+    or its JSON text (the command line's form)."""
     ops: list[dict[str, Any]] = []
 
     def two(text: str, flag: str, what: str) -> tuple[str, str]:
@@ -319,8 +349,16 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
                     "role": parts[1].strip(), "since": since})
     for pid in retire_pool:
         ops.append({"op": "retire_pool", "pool": str(pid).strip()})
+    if set_prometheus_url is not None:
+        ops.append({"op": "set_prometheus_url",
+                    "url": url_value(set_prometheus_url, "--set-prometheus-url")})
     if set_ca_bundle is not None:
         ops.append({"op": "set_ca_bundle", "path": ca_bundle_path(set_ca_bundle)})
+    if set_kube_context is not None:
+        ops.append({"op": "set_kube_context", "context": kube_context_value(set_kube_context)})
+    if set_kube_server is not None:
+        ops.append({"op": "set_kube_server",
+                    "server": url_value(set_kube_server, "--set-kube-server").rstrip("/")})
     if set_cost_limit is not None and clear_cost_limit:
         raise ClusterChangeError("--set-cost-limit and --clear-cost-limit: give one of the two")
     if set_cost_limit is not None:
@@ -329,7 +367,50 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
         ops.append({"op": "clear_cost_limit"})
     if set_loop_limits is not None:
         ops.append({"op": "set_loop_limits", "limits": loop_limits_value(set_loop_limits)})
+    if set_notify_command is not None and clear_notify_command:
+        raise ClusterChangeError("--set-notify-command and --clear-notify-command: give one of "
+                                 "the two")
+    if set_notify_command is not None:
+        ops.append({"op": "set_notify_command",
+                    "argv": notify_command_value(set_notify_command)})
+    if clear_notify_command:
+        ops.append({"op": "clear_notify_command"})
     return ops
+
+
+def url_value(text: Any, flag: str) -> str:
+    """An http(s) URL with a host and no spaces."""
+    url = str(text or "").strip()
+    if not _URL.match(url):
+        raise ClusterChangeError(f"{flag} {text!r}: give a URL such as https://host[:port]")
+    return url
+
+
+def kube_context_value(text: Any) -> str:
+    """A kubeconfig context name, as the collector takes it (kube.CONTEXT)."""
+    from ascender.collect import kube
+    ctx = str(text or "").strip()
+    if not kube.CONTEXT.match(ctx):
+        raise ClusterChangeError(f"--set-kube-context {text!r}: not a plain context name")
+    return ctx
+
+
+def notify_command_value(value: Any) -> list[str]:
+    """The notify command as an argv list: a list, or its JSON text. Checked
+    as ascender.notify reads it, so a draft never writes one it refuses."""
+    from ascender import notify
+    argv = value
+    if isinstance(value, str):
+        try:
+            argv = json.loads(value)
+        except ValueError:
+            raise ClusterChangeError("--set-notify-command: give the command as a JSON list, "
+                                     "such as '[\"notify-send\", \"Ascender\"]' (no shell "
+                                     "line)") from None
+    problem = notify.check_argv(argv, where="the notify command")
+    if problem:
+        raise ClusterChangeError(problem)
+    return [str(a) for a in argv]
 
 
 def _parts(text: Any, flag: str, parts: Sequence[str]) -> dict[str, str]:
@@ -418,9 +499,12 @@ def ca_bundle_path(path: str) -> str:
         raise ClusterChangeError(f"--set-ca-bundle: {exc}") from None
 
 
-def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]], *, whole: bool = True
+                 ) -> dict[str, Any]:
     """What the file must read as after the edits (a copy; `doc` is not
-    changed). The text patch is checked against this."""
+    changed). The text patch is checked against this. `whole`: these are
+    all the edits, so the result is checked as a whole too (patch_text
+    applies them one at a time with False)."""
     out = _plain(doc or {})
     for op in ops:
         kind = op.get("op")
@@ -484,6 +568,30 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             if not op.get("limits"):
                 raise ClusterChangeError("--set-loop-limits needs steps, captures or both")
             _guide_of(out, make=True)[LOOP_KEY] = dict(op["limits"])
+        elif kind == "set_prometheus_url":
+            prom = out.setdefault("prometheus", {})
+            if not isinstance(prom, dict):
+                raise ClusterChangeError("cluster.yaml's prometheus: is not a mapping")
+            prom["url"] = url_value(op["url"], "--set-prometheus-url")
+        elif kind in ("set_kube_context", "set_kube_server"):
+            k = out.setdefault(KUBE, {})
+            if not isinstance(k, dict):
+                raise ClusterChangeError(f"cluster.yaml's {KUBE}: is not a mapping; edit it by "
+                                         "hand, or draft the whole file with --file")
+            if kind == "set_kube_context":
+                k["context"] = kube_context_value(op["context"])
+            else:
+                k["server"] = url_value(op["server"], "--set-kube-server").rstrip("/")
+        elif kind == "set_notify_command":
+            _guide_of(out, make=True)[NOTIFY_KEY] = notify_command_value(op["argv"])
+        elif kind == "clear_notify_command":
+            g = _guide_of(out, make=False)
+            if g is None or NOTIFY_KEY not in g:
+                raise ClusterChangeError("there is no notify command to clear (cluster.yaml has "
+                                         f"no {GUIDE}.{NOTIFY_KEY})")
+            del g[NOTIFY_KEY]
+            if not g:
+                del out[GUIDE]
         elif kind == "retire_pool":
             _pool_of(out, op["pool"])
             out["pools"] = [p for p in out["pools"]
@@ -493,6 +601,12 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                                if not (isinstance(e, Mapping) and e.get("pool") == op["pool"])]
         else:
             raise ClusterChangeError(f"unknown edit {kind!r}")
+    if whole and any(o.get("op") in ("set_kube_context", "set_kube_server") for o in ops):
+        k = out.get(KUBE) or {}
+        if not (k.get("context") and k.get("server")):
+            raise ClusterChangeError("the kubernetes: block needs both its context and its "
+                                     "server (the collector reads neither alone); give "
+                                     "--set-kube-context and --set-kube-server together")
     return out
 
 
@@ -764,7 +878,17 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
             t.drop_top_key(GUIDE, COST_KEY)
         elif kind == "set_loop_limits":
             t.set_top_key(GUIDE, LOOP_KEY, dict(op["limits"]), make=True)
-        doc = apply_to_doc(doc, [op])
+        elif kind == "set_prometheus_url":
+            t.set_top_key("prometheus", "url", op["url"], make=True)
+        elif kind == "set_kube_context":
+            t.set_top_key(KUBE, "context", op["context"], make=True)
+        elif kind == "set_kube_server":
+            t.set_top_key(KUBE, "server", op["server"], make=True)
+        elif kind == "set_notify_command":
+            t.set_top_key(GUIDE, NOTIFY_KEY, list(op["argv"]), make=True)
+        elif kind == "clear_notify_command":
+            t.drop_top_key(GUIDE, NOTIFY_KEY)
+        doc = apply_to_doc(doc, [op], whole=False)
     new = t.text()
     try:
         got = _plain(yaml.safe_load(new) or {})
@@ -899,6 +1023,8 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
     for ns in sorted(set(old.namespaces()) - set(new.namespaces())):
         lines.append(f"Namespace {ns} is no longer read.")
     if (old.prometheus or {}).get("url") != (new.prometheus or {}).get("url"):
+        lines.append(f"Prometheus URL: {(old.prometheus or {}).get('url') or 'none'} -> "
+                     f"{(new.prometheus or {}).get('url') or 'none'}.")
         widens.append(f"another Prometheus server: {(new.prometheus or {}).get('url')}")
         reads.append(f"every daily read goes to {(new.prometheus or {}).get('url')}")
     op_, np_ = dict(old.prometheus or {}), dict(new.prometheus or {})
@@ -912,6 +1038,10 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
     if op_ != np_ and op_.get("url") == np_.get("url"):
         lines.append("The prometheus settings change (same server).")
     if (old_doc.get("kubernetes") or {}) != (new_doc.get("kubernetes") or {}):
+        was_k = old_doc.get("kubernetes")
+        lines.append(f"kubectl settings (kubernetes:): "
+                     f"{_flow(_plain(was_k)) if was_k else 'none'} -> "
+                     f"{_flow(_plain(new_doc.get('kubernetes') or {}))}.")
         widens.append("the kubectl settings (kubernetes:) change: "
                       f"{_flow(_plain(new_doc.get('kubernetes') or {}))}")
     og, ng = dict(old_doc.get("guide") or {}), dict(new_doc.get("guide") or {})
@@ -931,7 +1061,15 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
                      f" -> {loop(ng.get('loop_limits'))}: the most cheap steps in one study, "
                      "and the most read-only captures for one finding (a part left out is its "
                      "default; 0 steps is no loop).")
-    if og.get("notify_command") != ng.get("notify_command"):
+    if og.get("notify_command") != ng.get("notify_command") and ng.get("notify_command") is None:
+        lines.append(f"Takes the notify command out (was "
+                     f"{_flow(_plain(og.get('notify_command')))}): nothing is run when a "
+                     "decision waits; it still shows in the inbox and the map.")
+    elif og.get("notify_command") != ng.get("notify_command"):
+        was_n = og.get("notify_command")
+        lines.append(f"Notify command (guide.notify_command): "
+                     f"{_flow(_plain(was_n)) if was_n else 'none'} -> "
+                     f"{_flow(_plain(ng.get('notify_command')))}.")
         widens.append(f"the notify command: Ascender runs "
                       f"{_flow(_plain(ng.get('notify_command')))} once per decision that waits "
                       "on you")
@@ -1025,10 +1163,26 @@ def _decided(ws: Path, name: str) -> Optional[dict[str, Any]]:
 
 def default_name(day: str, ops: Sequence[Mapping[str, Any]]) -> str:
     words = {"set_ca_bundle": "ca-bundle", "set_cost_limit": "cost-limit",
-             "clear_cost_limit": "cost-limit", "set_loop_limits": "loop-limits"}
+             "clear_cost_limit": "cost-limit", "set_loop_limits": "loop-limits",
+             "set_prometheus_url": "prometheus", "set_kube_context": "kubernetes",
+             "set_kube_server": "kubernetes", "set_notify_command": "notify-command",
+             "clear_notify_command": "notify-command"}
     what = "-".join(str(o.get("pool") or o.get("name") or words.get(str(o.get("op")), ""))
                     for o in ops[:2]) or "file"
     name = re.sub(r"[^a-z0-9-]+", "-", f"{day}-{what}".lower()).strip("-")[:63].strip("-")
+    return name
+
+
+def free_name(ws: Path, base: str, folder_of: Any, decided: Any) -> str:
+    """`base`, or `base-2`, `base-3`, ... : the first whose draft was never
+    approved or rejected. A default name is taken again for the next change
+    of the same kind on the same day (the local page names no draft), and
+    an open draft of that name is drafted again in place, as before."""
+    name, n = base, 2
+    while (folder_of(ws, name) / "change.json").is_file() and decided(ws, name) is not None:
+        tail = f"-{n}"
+        name = base[:63 - len(tail)].rstrip("-") + tail
+        n += 1
     return name
 
 
@@ -1061,7 +1215,7 @@ def draft(ws: Path, *, why: str, by: str, ops: Sequence[Mapping[str, Any]] = (),
     old = scope.load_cluster(cy)
     old_doc = yaml.safe_load(text) or {}
     day = ledger.now_text()[:10]
-    name = name or default_name(day, ops)
+    name = name or free_name(ws, default_name(day, ops), folder, _decided)
     d = folder(ws, name)
     note = f"{day}, cluster change {name} ({note_words}): {why}"
     if file is not None:
@@ -1121,6 +1275,33 @@ def draft(ws: Path, *, why: str, by: str, ops: Sequence[Mapping[str, Any]] = (),
     item = _ask(ws, dr, cluster_id=old.cluster_id, pool_id=pid) if ask else None
     return {"name": name, "folder": _rel(ws, d), "sha256": digest, "code": digest[:CODE_LEN],
             "item": item, "explain": ex, "diff": diff, "words": explain_words(ex)}
+
+
+def preview(ws: Path, ops: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """What `draft` would propose for these edits, and its explanation,
+    with nothing written (the local page's check step). Refused, as draft
+    refuses it, when the edits do not apply, the result does not load, or
+    nothing a reader sees would change."""
+    ws = Path(ws)
+    if not ops:
+        raise ClusterChangeError("give at least one edit")
+    cy = ws / "cluster.yaml"
+    if not cy.is_file():
+        raise ClusterChangeError(f"no cluster.yaml in {ws}")
+    text = cy.read_text(encoding="utf-8")
+    old = scope.load_cluster(cy)
+    old_doc = yaml.safe_load(text) or {}
+    if apply_to_doc(old_doc, ops) == _plain(old_doc):
+        raise ClusterChangeError("no change: cluster.yaml already says that")
+    new_text = patch_text(text, ops, note="preview")
+    try:
+        new_doc = yaml.safe_load(new_text) or {}
+        new = scope.cluster_from_dict(new_doc, source="the proposed cluster.yaml")
+    except (yaml.YAMLError, scope.ScopeError) as exc:
+        raise ClusterChangeError(f"the proposed cluster.yaml does not load, so it is not "
+                                 f"drafted: {exc}") from None
+    ex = explain(ws, old_doc, new_doc, old, new)
+    return {"explain": ex, "words": explain_words(ex)}
 
 
 def _pool_of_ops(ops: Sequence[Mapping[str, Any]]) -> Optional[str]:
@@ -1354,6 +1535,11 @@ def apply_under_rule(ws: Path, name: str, *, grant: Any, item: Optional[str] = N
                                  + str(getattr(grant, "why", "no grant")))
     ws = Path(ws)
     dr = load(ws, name)
+    owner_only = sorted({str(o.get("op")) for o in dr.get("ops") or []} & set(OWNER_ONLY_OPS))
+    if owner_only:
+        raise ClusterChangeError(f"cluster change {name} changes {', '.join(owner_only)}: only "
+                                 "the owner's go on its card puts that in, never the standing "
+                                 "rule")
     last = _decided(ws, name)
     if last is not None and str((last.get("detail") or {}).get("sha256")) == dr["sha256"]:
         return {"state": "already", "name": name, "event": last["event_id"],
@@ -1700,7 +1886,12 @@ def _run(args: Any) -> int:
                             set_ca_bundle=args.set_ca_bundle,
                             set_cost_limit=args.set_cost_limit,
                             clear_cost_limit=args.clear_cost_limit,
-                            set_loop_limits=args.set_loop_limits)
+                            set_loop_limits=args.set_loop_limits,
+                            set_prometheus_url=args.set_prometheus_url,
+                            set_kube_context=args.set_kube_context,
+                            set_kube_server=args.set_kube_server,
+                            set_notify_command=args.set_notify_command,
+                            clear_notify_command=args.clear_notify_command)
             res = draft(ws, why=args.why, by=args.by, ops=ops,
                         file=Path(args.file) if args.file else None, name=args.name)
             print(f"cluster change {res['name']} ({res['folder']}, sha256 {res['sha256'][:12]})")
@@ -1771,7 +1962,20 @@ def add_parser(top: Any) -> None:
     c.add_argument("--set-loop-limits", default=None, metavar="steps=N,captures=N",
                    help="set guide.loop_limits, the cheap loop's limits (a part left out "
                         "takes its default)")
-    c = ws(csub.add_parser("approve", help="the owner's go on a draft (chat)"))
+    c.add_argument("--set-prometheus-url", default=None, metavar="URL",
+                   help="set prometheus.url: the Prometheus server every daily read goes to")
+    c.add_argument("--set-kube-context", default=None, metavar="NAME",
+                   help="set kubernetes.context: the kubeconfig context kubectl reads with")
+    c.add_argument("--set-kube-server", default=None, metavar="URL",
+                   help="set kubernetes.server: the API server that context must name")
+    note = c.add_mutually_exclusive_group()
+    note.add_argument("--set-notify-command", default=None, metavar="JSON_LIST",
+                      help="set guide.notify_command, the program run once per decision "
+                           "that waits on you, as a JSON list: '[\"notify-send\", "
+                           "\"Ascender\"]' (no shell)")
+    note.add_argument("--clear-notify-command", action="store_true",
+                      help="take the notify command out: nothing is run")
+    c = ws(csub.add_parser("approve",help="the owner's go on a draft (chat)"))
     c.add_argument("name")
     c.add_argument("--digest", required=True, help="the draft's sha256 (12+ characters)")
     c.add_argument("--who", required=True)

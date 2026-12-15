@@ -123,27 +123,35 @@ def command(workspace: Path) -> dict[str, Any]:
     argv = sec.get(KEY)
     if argv is None:
         return out
-    where = f"cluster.yaml `{SECTION}.{KEY}`"
+    problem = check_argv(argv)
+    if problem:
+        return dict(out, problem=problem)
+    return {"set": True, "argv": [str(a) for a in argv], "problem": None}
+
+
+def check_argv(argv: Any, where: str = f"cluster.yaml `{SECTION}.{KEY}`") -> Optional[str]:
+    """Why this notify command would be refused, or None when it would run.
+    `ascender cluster change` checks a new command with it too, so a draft
+    never writes one that is then refused."""
     if not isinstance(argv, list) or not argv:
-        return dict(out, problem=f"{where} must be a list such as [\"notify-send\", "
-                                 "\"Ascender\"]: no shell line")
+        return (f"{where} must be a list such as [\"notify-send\", \"Ascender\"]: no shell "
+                "line")
     if len(argv) > MAX_ARGS:
-        return dict(out, problem=f"{where} has over {MAX_ARGS} parts")
+        return f"{where} has over {MAX_ARGS} parts"
     for a in argv:
         if not isinstance(a, str) or not a.strip():
-            return dict(out, problem=f"{where} holds {a!r}: each part must be text")
+            return f"{where} holds {a!r}: each part must be text"
         if len(a) > MAX_ARG_CHARS or any(b in a for b in _BREAKS):
-            return dict(out, problem=f"{where}: each part must be one short line")
+            return f"{where}: each part must be one short line"
     prog = os.path.basename(argv[0]).lower()
     if prog in SHELLS:
-        return dict(out, problem=f"{where} starts a shell ({prog}); give the program and its "
-                                 "arguments as a list instead")
+        return (f"{where} starts a shell ({prog}); give the program and its arguments as a "
+                "list instead")
     if prog in NEVER_RUN:
-        return dict(out, problem=f"{where} starts {prog}, which Ascender never runs on its "
-                                 "own; it is not run")
+        return f"{where} starts {prog}, which Ascender never runs on its own; it is not run"
     if prog in WRAPPERS:
-        return dict(out, problem=f"{where} starts {prog}, which runs another program from "
-                                 "its arguments; name the notify program itself")
+        return (f"{where} starts {prog}, which runs another program from its arguments; name "
+                "the notify program itself")
     # A later part naming a shell, kubectl or the GitHub CLI is refused too: a
     # wrapper not on the list could start it. Exact name only. "ascender" is
     # left out here: an app name such as `notify-send -a ascender` is a
@@ -152,9 +160,9 @@ def command(workspace: Path) -> dict[str, Any]:
     for a in argv[1:]:
         name = os.path.basename(a)
         if name in NEVER_IN_ARGS:
-            return dict(out, problem=f"{where} names {name} in its arguments, which a "
-                                     "notify command may not start; it is not run")
-    return {"set": True, "argv": [str(a) for a in argv], "problem": None}
+            return (f"{where} names {name} in its arguments, which a notify command may not "
+                    "start; it is not run")
+    return None
 
 
 def read_notified(workspace: Path, problems: Optional[list[str]] = None

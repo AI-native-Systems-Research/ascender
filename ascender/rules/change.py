@@ -493,12 +493,10 @@ def _supersede_older(ws: Path, dr: Mapping[str, Any], *, cluster_id: str,
     return out
 
 
-def draft(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[str] = None,
-          levels: Sequence[str] = (), name: Optional[str] = None, local: bool = False,
-          say: Callable[[str], None] = lambda s: None) -> dict[str, Any]:
-    """Check, write the draft, try it on every stored day, write the event
-    and the owner's item. Safe to run twice."""
-    ws = Path(ws)
+def _checked(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[str],
+             levels: Sequence[str]) -> tuple[Any, dict[str, Any], dict[str, Any], str]:
+    """Every check `draft` makes before it writes: (cluster, the fit now,
+    the new fit, the day). ChangeError when one fails."""
     if turn not in (None, "on", "off"):
         raise ChangeError("turn the rule on or off")
     lv = parse_levels(levels)
@@ -537,7 +535,35 @@ def draft(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[s
                           "ask nothing. Give its levels with --level")
     if _judged(to) == _judged(old):
         raise ChangeError(f"no change: {rule} for pool {pool} is already {fit_words(old)}")
-    name = name or default_name(rule, pool, day)
+    return cluster, old, to, day
+
+
+def preview(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[str] = None,
+            levels: Sequence[str] = ()) -> dict[str, Any]:
+    """What `draft` would ask, with nothing written: the fit now and after,
+    in plain words (the local page's check step). The draft itself then
+    tries it on every stored day."""
+    _cluster, old, to, _day = _checked(Path(ws), pool=pool, rule=rule, why=why, by=by,
+                                       turn=turn, levels=levels)
+    return {"from": old, "to": to, "from_words": fit_words(old), "to_words": fit_words(to)}
+
+
+def draft(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[str] = None,
+          levels: Sequence[str] = (), name: Optional[str] = None, local: bool = False,
+          say: Callable[[str], None] = lambda s: None, source: str = "agent"
+          ) -> dict[str, Any]:
+    """Check, write the draft, try it on every stored day, write the event
+    and the owner's item. Safe to run twice. `source`: the drafted event's
+    source ("ui" when the owner drafts it on the local page's Config tab)."""
+    if source not in ("agent",) + ledger.HUMAN_SOURCES:
+        raise ChangeError(f"a change is drafted by an agent or the owner, not {source!r}")
+    ws = Path(ws)
+    cluster, old, to, day = _checked(ws, pool=pool, rule=rule, why=why, by=by, turn=turn,
+                                     levels=levels)
+    why, by = str(why).strip(), str(by).strip()
+    if not name:
+        from ascender import cluster_change
+        name = cluster_change.free_name(ws, default_name(rule, pool, day), folder, _decided)
     d = folder(ws, name)
     doc = {"schema": SCHEMA, "pool": pool, "rule": rule, "from": old, "to": to, "why": why,
            "by": by, "kind": "off" if turn == "off" else "replay"}
@@ -561,7 +587,7 @@ def draft(ws: Path, *, pool: str, rule: str, why: str, by: str, turn: Optional[s
     result = (_record_check(ws, dr) if doc["kind"] == "off"
               else _replay(ws, dr, local=local, say=say))
     ledger.append(ledger.workspace_events(ws), [ledger.make(
-        "rule-change-drafted", who=by, source="agent", cluster_id=cluster.cluster_id,
+        "rule-change-drafted", who=by, source=source, cluster_id=cluster.cluster_id,
         pool_id=pool,
         key=["rule-change", name, digest],
         detail={"name": name, "draft": _rel(ws, d), "sha256": digest, "pool": pool,
