@@ -57,6 +57,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 import yaml
 
 from ascender import busy as busymod
+from ascender.recorder import traffic_carry
 from ascender.rules import discover, promlocal, replay as rp
 from detectors.core import facts, files, scope
 
@@ -286,11 +287,19 @@ def _pass(ws: Path, day: str, pool_id: str, cluster: Any, scratch: Path,
             state.mkdir(parents=True)
             say(f"{wid}: the rule pack at {_moment(w['end'])}, lookback "
                 f"{int(w['end'] - w['start'])}s")
+            # The day keeps its traffic form (a legacy day as before; a pods
+            # day with its carry, or none when its carry file cannot be
+            # used: the note says so, once).
+            form, prev, carry_note = traffic_carry.replay_inputs(ws, day, scratch / "ws" / wid)
+            if carry_note and "traffic_carry" not in out:
+                out["traffic_carry"] = carry_note
+                say(f"{day}: {carry_note}")
             doc, log = rp.run_day(cluster_yaml=cy, pool_id=pool_id, snapshot=None,
                                   moment=_moment(w["end"]), state=state,
                                   out=scratch / "out" / wid, rules_dir=rules_dir, only=run,
                                   cwd=scratch, env=env, run_kind="live",
-                                  lookback=f"{int(w['end'] - w['start'])}s")
+                                  lookback=f"{int(w['end'] - w['start'])}s",
+                                  traffic_form=form, traffic_previous=prev)
             files.atomic_write_text(scratch / "logs" / f"{wid}.txt", log)
             if doc is not None:
                 dest = snap / "verdict" / pool_id / OUT_DIR / wid / "verdicts.json"
@@ -323,6 +332,8 @@ def lines(pool_id: str, res: Mapping[str, Any]) -> list[str]:
            f"{len(res.get('windows') or [])} busy window(s) "
            f"({', '.join(w['start_text'] + '-' + w['end_text'] for w in res['windows'])} UTC); "
            f"local check: {(res.get('check') or {}).get('words')}"]
+    if res.get("traffic_carry"):
+        out.append(f"{pool_id}   {res['traffic_carry']}")
     for f in res.get("flags") or []:
         out.append(f"{pool_id}   flag {f['rule']}: {f['summary']}")
     for rid, r in sorted((res.get("rules") or {}).items()):

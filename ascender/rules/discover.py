@@ -287,6 +287,20 @@ def _reply(snapshot: Path, query: str) -> Any:
         return traffic.Unavailable(f"reply not recorded ({type(exc).__name__})")
 
 
+def traffic_reply(snapshot: Path) -> tuple[str, Any]:
+    """(label, reply) of the day's traffic question, in whichever form the
+    day recorded (core.traffic.recorded_form): the old one per EPP, else the
+    one per router pod. Both carry the namespace and the app label, so
+    their rows sum the same way per EPP and per namespace."""
+    path = Path(snapshot) / "replies" / "replies.jsonl"
+    form = "legacy"
+    if path.is_file():
+        rec = _load(Path(snapshot) / "snapshot.json") or {}
+        form = traffic.recorded_form(SnapshotClient(read_replies(path)), rec.get("moment"))
+    text = dict(traffic.tool_questions(form))["traffic"]
+    return traffic.question_label("traffic", form), _reply(snapshot, text)
+
+
 def servers_counted(snapshot: Path, pool: scope.Pool) -> Optional[int]:
     """vLLM servers counted in the pool's namespace that day (the shared
     servers question), with its server label when it declares one. None
@@ -306,10 +320,10 @@ def pool_census(workspace: Path, cluster: Optional[scope.Cluster], day: str) -> 
     """The namespaces, the pools the EPPs report, the server labels, and a
     proposal of pools to watch, from one day's saved cluster-wide replies."""
     snap = Path(workspace) / "snapshots" / day
-    reads = {k: _reply(snap, q) for k, q in (("traffic", traffic.TRAFFIC_QUERY),
-                                             ("epp_pools", traffic.EPP_POOL_QUERY),
+    reads = {k: _reply(snap, q) for k, q in (("epp_pools", traffic.EPP_POOL_QUERY),
                                              ("epp_pools_fallback", traffic.EPP_POOL_FALLBACK_QUERY),
                                              ("servers", traffic.SERVERS_BY_LABEL_QUERY))}
+    reads = {"traffic": traffic_reply(snap)[1], **reads}
     rows = {k: traffic.read_rows(v) for k, v in reads.items()}
     problems = [f"{k}: {why}" for k, (r, why) in rows.items() if r is None]
     traffic_by = traffic.parse_epp_traffic(rows["traffic"][0] or [])

@@ -259,8 +259,9 @@ def write_fixture_dir(target: Path, responses: Mapping[str, Any]) -> Path:
                 expanded[run_rules._normalize_query(resolved)] = body
                 return
 
-    # The shared traffic questions (Phase 1 step 7), asked once per run.
-    for _key, promql in run_rules.TRAFFIC_QUESTIONS:
+    # The shared traffic questions (Phase 1 step 7), asked once per run, in
+    # both forms (a fixture run asks the pods form, like a live one).
+    for promql in run_rules.core_traffic.all_traffic_texts():
         record(promql, "1d")
     for rule in run_rules.load_rules(RULES_DIR, TEST_SCOPE, other_epps=TEST_OTHER_EPPS,
                                      fitting=TEST_FITTING, baselines=TEST_BASELINES):

@@ -111,7 +111,10 @@ def test_missing_replies_are_their_own_result_everywhere(tmp_path, metrics_doc, 
 def test_a_missing_traffic_reply_stops_the_epp_rules_as_not_recorded(
         tmp_path, metrics_doc, no_network):
     answers = _live_answers(tmp_path, metrics_doc)
-    del answers[core_traffic.TRAFFIC_QUERY]
+    # The live run asked the pods form. With neither form's traffic reply
+    # saved, the legacy text is asked, and missed.
+    answers.pop(core_traffic.TRAFFIC_QUERY, None)
+    del answers[core_traffic.POD_TRAFFIC_QUERY]
     code, doc, report, _raw = _run_snapshot(tmp_path, answers)
     assert code == pg.EXIT_PARTIAL
     tr = doc["header"]["traffic"]

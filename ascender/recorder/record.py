@@ -96,6 +96,17 @@ EXTRA_QUERIES: tuple[tuple[str, str], ...] = (
      "count by (namespace, llm_d_ai_guide, pod) (last_over_time(vllm:kv_cache_usage_perc[1d])))"),
 )
 
+#: The pods form of 1a (router facts, Step 0): the same metric per router
+#: pod, with the app label and the served name kept. It takes 1a's place on
+#: a day from recording.yaml's `pod_traffic_from` on (see `traffic_form`).
+#: Exact text of detectors/core/traffic.py POD_TRAFFIC_QUERY.
+EXTRA_QUERIES_POD: tuple[str, str] = (
+    "traffic_check.requests_by_pod",
+    "sum by (namespace, pod, app_kubernetes_io_name, target_model_name) "
+    "(increase(llm_d_epp_request_total[1d]))")
+#: The label of the question EXTRA_QUERIES_POD replaces.
+LEGACY_TRAFFIC_LABEL = "traffic_check.request_total"
+
 #: Retention probe: how many vLLM series have any sample in a window that
 #: ends at the probe point. vllm:kv_cache_usage_perc is a gauge every vLLM
 #: server always exports (the detectors use it more than any other). The
@@ -296,6 +307,72 @@ def epp_info_from(workspace: Path | str | None) -> Optional[date]:
     return None if value in (None, "") else date.fromisoformat(str(value))
 
 
+#: recording.yaml key: the first data day the traffic check's question is
+#: asked per router pod (EXTRA_QUERIES_POD). Absent: never. A day that
+#: already holds the old question's reply keeps it (see `traffic_form`).
+POD_TRAFFIC_FROM = "pod_traffic_from"
+
+
+def pod_traffic_from(workspace: Path | str | None) -> Optional[date]:
+    """recording.yaml's `pod_traffic_from`, or None (not set, or no workspace)."""
+    if workspace is None:
+        return None
+    import yaml
+    path = Path(os.path.expanduser(str(workspace))) / "recording.yaml"
+    if not path.is_file():
+        return None
+    value = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(POD_TRAFFIC_FROM)
+    return None if value in (None, "") else date.fromisoformat(str(value))
+
+
+#: A word only the pods text holds, for a quick look before reading replies.
+_POD_MARK = "target_model_name"
+
+
+def _holds(replies: list[Reply], text: str, moment: str) -> bool:
+    want = " ".join(text.split())
+    return any(" ".join(r.question.query.split()) == want and r.question.kind == "instant"
+               and r.question.time == moment for r in replies)
+
+
+def traffic_form(day: str, workspace: Path | str | None = None) -> str:
+    """Which text a day's traffic question is: "legacy" (1a) or "pods"
+    (EXTRA_QUERIES_POD). The first that fits:
+
+      1. legacy, when the day's replies already hold 1a's (a pin);
+      2. pods, when they hold the pods text (a pin too);
+      3. pods, when the day is on or after recording.yaml's pod_traffic_from;
+      4. legacy.
+
+    So a stored day keeps the text it was asked, and never becomes due
+    again, even if the key is set too early, moved, or taken out."""
+    if workspace is None:
+        return "legacy"
+    start = pod_traffic_from(workspace)
+    path = Path(os.path.expanduser(str(workspace))) / "snapshots" / day / "replies" / \
+        "replies.jsonl"
+    if start is None:
+        # No key: only a day that holds the pods text already (the key was
+        # set, then taken out) is pods. A quick look at the file first, so
+        # a workspace that never set the key parses no reply.
+        try:
+            raw = path.read_text(encoding="utf-8") if path.is_file() else ""
+        except OSError:
+            raw = ""
+        if _POD_MARK not in raw:
+            return "legacy"
+    replies = _read_replies(path)
+    moment = moment_for(day)
+    legacy = dict(EXTRA_QUERIES)[LEGACY_TRAFFIC_LABEL]
+    if _holds(replies, legacy, moment):
+        return "legacy"
+    if _holds(replies, EXTRA_QUERIES_POD[1], moment):
+        return "pods"
+    if start is None:
+        return "legacy"
+    return "pods" if _parse_day(day) >= start else "legacy"
+
+
 def listed_pools(workspace: Path | str, day: str) -> Optional[list[str]]:
     """The pool IDs a day's question list was built with, or None when the
     day has no list of its own yet (then the current cluster.yaml counts).
@@ -365,12 +442,15 @@ def epp_info_questions(day: str, workspace: Path | str) -> list[Question]:
 
 def extra_questions(day: str, workspace: Path | str | None = None) -> list[Question]:
     """The recorder's own extras for one day, all instant at the day's moment:
-    the cluster-wide ones, then (from recording.yaml's `epp_info_from` on)
-    each watched namespace's EPP build info."""
+    the cluster-wide ones (on a pods-form day, `traffic_form`, the traffic
+    question per router pod in 1a's place), then (from recording.yaml's
+    `epp_info_from` on) each watched namespace's EPP build info."""
     moment = moment_for(day)
+    pods = traffic_form(day, workspace) == "pods"
     out = [Question(tool="extra", label=label, query=query, kind="instant",
                     time=moment, pool=CLUSTER)
-           for label, query in EXTRA_QUERIES]
+           for label, query in ((EXTRA_QUERIES_POD if pods and label == LEGACY_TRAFFIC_LABEL
+                                 else (label, query)) for label, query in EXTRA_QUERIES)]
     start = epp_info_from(workspace)
     if start is not None and _parse_day(day) >= start:
         out += epp_info_questions(day, workspace)
@@ -918,13 +998,14 @@ def build_manifest(day: str, workspace: Path, questions: list[Question]) -> Mani
     )
 
 
-def traffic_questions_first(day: str) -> list[Question]:
-    """The day's shared traffic questions (among its extras): which EPP
-    carried each pool's traffic, and which pool each EPP reports."""
+def traffic_questions_first(day: str, workspace: Path | str | None = None) -> list[Question]:
+    """The day's shared traffic questions (among its extras, in the day's
+    form, `traffic_form`): which EPP carried each pool's traffic, and which
+    pool each EPP reports."""
     from detectors.core import traffic as core_traffic
-    wanted = {" ".join(q.split()) for q in (core_traffic.TRAFFIC_QUERY, core_traffic.EPP_POOL_QUERY,
-                                            core_traffic.EPP_POOL_FALLBACK_QUERY)}
-    return [q for q in extra_questions(day) if " ".join(q.query.split()) in wanted]
+    wanted = {" ".join(q.split()) for _k, q in
+              core_traffic.tool_questions(traffic_form(day, workspace))}
+    return [q for q in extra_questions(day, workspace) if " ".join(q.query.split()) in wanted]
 
 
 def ask_traffic_first(day: str, workspace: Path | str, *, client: Optional[PromClient] = None,
@@ -938,7 +1019,7 @@ def ask_traffic_first(day: str, workspace: Path | str, *, client: Optional[PromC
     _parse_day(day)
     folder = workspace / "snapshots" / day
     client = client or client_from_workspace(workspace)
-    qs = traffic_questions_first(day)
+    qs = traffic_questions_first(day, workspace)
     out(f"Traffic first for {day}: {len(qs)} shared questions")
     return ask_all(client, qs, folder / "replies", pause_s=pause_s, out=out, sleep=sleep)
 

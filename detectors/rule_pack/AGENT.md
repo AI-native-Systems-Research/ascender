@@ -181,6 +181,12 @@ flag levels are `hand_picked`: a flag means "worth a look", not "broken".
    such rule has verdict `stopped` (reason `epp_rules_stopped`) and asked
    nothing. **Lead the note with any status other than `ok`, quoting
    `reasons`.** A `stopped` rule is "we could not tell", never fine.
+   When `header.traffic.form` is `pods`: there is no `setup_error`,
+   `to_confirm` is empty, `report` says how the pool's InferencePools were
+   placed, and `stop_kind` says why rules stopped. If `provisional` is
+   true, say so near the top, quoting `provisional_why`: the pool ran on
+   routers whose InferencePool could not be placed, so its findings are
+   watch-only until the owner answers.
    Then check the sanity family. If `flow-control-stale-endpoints` is
    non-zero, **lead the note with that**: it means telemetry scraping
    problems, not overload, so the day's performance numbers are suspect.

@@ -114,7 +114,9 @@ the folder is named by that moment's day, not by the clock. Useful flags:
 | `--lookback 7d` | override every rule's `$LOOKBACK` |
 | `--record-replies PATH` | write one JSON line per question to PATH (raw body, status, errors; the token is scrubbed). The file is rewritten with temp file + rename after each reply; asking the same question again replaces its line, so the file holds what the newest run saw. Every failed reply is also kept in an errors file beside it (`errors.jsonl` next to `replies.jsonl`, else `<name>.errors.jsonl`). After the run's outputs are written, also sends the value and corroborate queries a guard skipped, labelled `<rule>/value[x]+skipped`. Those never change a verdict or an output file. Nothing is recorded without this flag, or with `--dry-run` |
 | `--record-pool NAME` | pool name written into each reply line (default: the run's pool; the cluster-wide traffic questions are `_cluster`) |
-| `--traffic-previous PATH` | the previous run's traffic discovery (the runner's discovery file, or a previous `verdicts.json`), so a change of active EPP is reported once, as a change |
+| `--traffic-previous PATH` | the previous run's traffic discovery (the runner's discovery file, or a previous `verdicts.json`), so a change of active EPP is reported once, as a change. On a pods day `verdicts.json` saves it in the traffic carry's shape, so the next run keeps the history |
+| `--traffic-form FORM` | a live run only: ask the traffic check in this form, `legacy` or `pods` (default `pods`). A stored day replayed against a local Prometheus keeps the form it recorded |
+| `--traffic-result FILE` | with `--dry-run` only: the day's traffic check result, written by the recorder on a pods day. The pool's router questions follow its block, so the dry run lists the same texts the snapshot run asks. A pool left out of it uses cluster.yaml's active routers |
 
 ### Exit codes
 
@@ -180,7 +182,7 @@ a change once.
 | `ok` | uses the expected EPP |
 | `adapted` | traffic moved to another EPP of the pool (a rollout): uses it, and says what changed |
 | `mixed` | several EPPs share the traffic: uses all of them |
-| `unknown`, `setup_error` | the check cannot tell which EPP serves the pool: the pool's EPP rules stop |
+| `unknown`, `setup_error` | the check cannot tell which EPP serves the pool: the pool's EPP rules stop (`setup_error` only on a legacy day) |
 
 A stopped rule has verdict `stopped`, `skipped_reason: epp_rules_stopped`,
 and asked nothing. Which rules stop is decided by reading each rule's value
@@ -191,6 +193,26 @@ leaves the raw severity standing. `stopped` with `scope_unavailable` means
 some other variable cannot be filled for this pool, such as a question
 scoped by the namespace only when two pools share the namespace. The run
 exits 6 (partial). A runner reads `header.traffic`, not the exit code.
+
+**The pods form.** From the recording key `pod_traffic_from` on, a day
+records requests per router pod (with the served name) instead of per app
+label, and the check runs in the "pods" form (`header.traffic.form`). A
+live run always uses it; a stored day uses the form it recorded, so old
+days give the same verdicts as before. In the pods form:
+
+- the EPP rules stop only when there is no router data: no traffic reply,
+  no which-pool reply, or no router of the pool carried traffic
+  (`stop_kind`). There is no `setup_error`, and `to_confirm` is empty;
+- a router with no app label is still measured, by its pods
+  (`namespace="ns", pod=~"..."`; in a rule's `{$NAMESPACE_SELECTOR,
+  $EPP_SELECTOR}` the namespace is written once); a labelled router keeps
+  today's text;
+- `provisional: true` means the pool ran on routers whose InferencePool
+  could not be placed in a pool (`provisional_why` says why). The verdicts
+  are real, but the runner treats that pool-day as watch-only;
+- `report` says how each InferencePool was placed that day.
+
+Details: `detectors/core/README.md`, "The pods form".
 
 ### The output header
 

@@ -398,15 +398,18 @@ def cluster_file(workspace: Optional[Path]) -> Path:
 
 
 def pool_scopes(cluster_path: Path, *, lookback: str = "1d",
-                pool_ids: Optional[Iterable[str]] = None) -> list[Any]:
+                pool_ids: Optional[Iterable[str]] = None,
+                traffic: Optional[Mapping[str, Any]] = None) -> list[Any]:
     """Each declared pool's variables (detectors.core.scope), in cluster.yaml
     order (only `pool_ids`, when given). The tools fill their templates from
-    exactly these."""
+    exactly these. `traffic`: {pool: block} of a pods-form day's check, so a
+    pool's router variables are the ones its tools use that day."""
     from detectors.core import scope as core_scope
     cluster = core_scope.load_cluster(cluster_path)
     wanted = None if pool_ids is None else set(pool_ids)
-    return [core_scope.pool_scope(cluster, pid, lookback=lookback) for pid in cluster.pool_ids()
-            if wanted is None or pid in wanted]
+    blocks = traffic or {}
+    return [core_scope.pool_scope(cluster, pid, lookback=lookback, traffic=blocks.get(pid))
+            for pid in cluster.pool_ids() if wanted is None or pid in wanted]
 
 
 # --------------------------------------------------------------------------- #
@@ -425,10 +428,20 @@ def pool_scopes(cluster_path: Path, *, lookback: str = "1d",
 STAND_IN_POOL = "undeclared-pool-{n}"
 
 
-def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[dict[str, Any]]:
+def day_traffic(day: date, workspace: Optional[Path], cluster: Any, *,
+                notes: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
     """core.traffic.check_traffic from the day's own saved replies to the
     shared traffic questions (asked first by the daily run), or None when
-    the day has no saved traffic reply."""
+    the day has no saved traffic reply.
+
+    The day is checked in the form it recorded, as the tools check it
+    (core.traffic.recorded_form): legacy when it holds the old traffic
+    question's reply, else pods when it holds the per-pod one, with the
+    day's frozen carry (ascender.recorder.traffic_carry). A carry file
+    that cannot be used is not used, as the runner and the tools do with
+    the same file: the day is checked with no carry, only with the saved
+    discovery its verdict run is given (none: no history at all), and
+    `notes` (when given) gets the tools' words for it."""
     if workspace is None:
         return None
     path = Path(workspace) / "snapshots" / day.isoformat() / "replies" / "replies.jsonl"
@@ -438,6 +451,7 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[
     from detectors.core import traffic as core_traffic
     moment = moment_for(day)
     texts = {normalize(core_traffic.TRAFFIC_QUERY): "traffic",
+             normalize(core_traffic.POD_TRAFFIC_QUERY): "traffic_by_pod",
              normalize(core_traffic.EPP_POOL_QUERY): "epp_pools",
              normalize(core_traffic.EPP_POOL_FALLBACK_QUERY): "epp_pools_fallback"}
     found: dict[str, Any] = {}
@@ -447,10 +461,48 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any) -> Optional[
             continue
         if key not in found or r.ok or not found[key].ok:
             found[key] = r
-    if "traffic" not in found:
+    if "traffic" in found:
+        return core_traffic.check_traffic(
+            cluster, found["traffic"], [found.get("epp_pools"), found.get("epp_pools_fallback")])
+    if "traffic_by_pod" not in found:
         return None
-    return core_traffic.check_traffic(cluster, found["traffic"],
-                                      [found.get("epp_pools"), found.get("epp_pools_fallback")])
+    from ascender.recorder import traffic_carry
+    carry, bad = traffic_carry.stored_carry(Path(workspace), day.isoformat())
+    previous = None
+    if bad is not None:
+        # The runner and the tools then fall back on the --traffic-previous
+        # they are given (core.traffic._check_pods): the same here.
+        previous = traffic_carry.verdict_previous(Path(workspace), day.isoformat())
+        if notes is not None:
+            notes.append(bad)
+    elif carry is None:
+        carry = traffic_carry.build_carry(Path(workspace), day.isoformat())
+    return core_traffic.check_traffic(
+        cluster, found["traffic_by_pod"], [found.get("epp_pools"), found.get("epp_pools_fallback")],
+        previous=previous, form="pods", carry=carry)
+
+
+def _pods_notes(cluster: Any, result: dict[str, Any]
+                ) -> tuple[dict[str, Any], dict[str, str]]:
+    """(the result the pods day's dry runs get, a note per pool). A pool
+    whose EPP rules stopped is left out of it: its dry runs ask
+    cluster.yaml's active routers, so its router metrics stay in the list."""
+    notes: dict[str, str] = {}
+    pools: dict[str, Any] = {}
+    for pid in cluster.pool_ids():
+        block = result["pools"][pid]
+        declared_active = sorted(e.name for e in cluster.active_epps(pid))
+        if block["epp_rules_stopped"]:
+            notes[pid] = (f"{block['status']}: EPP rules stopped; cluster.yaml's active EPPs "
+                          f"{', '.join(declared_active) or 'none'} are asked")
+            continue
+        pools[pid] = block
+        notes[pid] = f"{block['status']}: {', '.join(block['epps'])}"
+        if block.get("provisional"):
+            notes[pid] += " (provisional)"
+        for ip in block.get("other_inference_pools") or []:
+            notes[pid] += f"; namespace also holds undeclared InferencePool {ip}"
+    return dict(result, pools=pools), notes
 
 
 def _cluster_doc_for_traffic(doc: dict[str, Any], cluster: Any, result: dict[str, Any]
@@ -605,7 +657,7 @@ def cluster_for_day(day: date, workspace: Optional[Path],
     real one), "pool_ids" (its declared pools that can be listed),
     "unlisted" ({pool: why} for a declared pool whose facts are missing,
     or there but broken, see `unfitted_pools`), "traffic" ({pool: note} or {"_cluster": why
-    not}). The real cluster.yaml unless the day's saved
+    not}; on a pods day whose carry file cannot be used, "_cluster" says so). The real cluster.yaml unless the day's saved
     traffic replies say the tools will use other EPPs (see above); then a
     temporary copy with those EPPs active, alive inside the `with`.
     `base_cluster`: another cluster.yaml instead of the workspace's (with
@@ -617,11 +669,28 @@ def cluster_for_day(day: date, workspace: Optional[Path],
     unlisted = unfitted_pools(base, cluster.pool_ids())
     info: dict[str, Any] = {"cluster": str(base), "unlisted": unlisted,
                             "pool_ids": [p for p in cluster.pool_ids() if p not in unlisted]}
-    result = day_traffic(day, workspace, cluster)
+    carry_notes: list[str] = []
+    result = day_traffic(day, workspace, cluster, notes=carry_notes)
     if result is None:
         info["traffic"] = {CLUSTER: "no saved traffic reply for this day; cluster.yaml's "
                                     "active EPPs"}
         yield base, info
+        return
+    if result.get("form") == "pods":
+        # A pods-form day: the dry runs get the day's check itself
+        # (--traffic-result) and fill each pool's router variables from its
+        # block, as the snapshot runs do. cluster.yaml is the real one.
+        given, notes = _pods_notes(cluster, result)
+        if carry_notes:
+            notes[CLUSTER] = "; ".join(carry_notes)
+        info["traffic"] = notes
+        info["traffic_blocks"] = dict(given["pools"])
+        with tempfile.TemporaryDirectory(prefix="ascender-traffic-") as t:
+            path = Path(t) / "traffic-result.json"
+            path.write_text(json.dumps(given, indent=2, sort_keys=True) + "\n",
+                            encoding="utf-8")
+            info["traffic_result"] = str(path)
+            yield base, info
         return
     doc = yaml.safe_load(Path(base).read_text(encoding="utf-8")) or {}
     eff, notes = _cluster_doc_for_traffic(doc, cluster, result)
@@ -655,9 +724,11 @@ def _renumber(stdouts: list[str]) -> str:
 
 def run_dry_runs(detectors_dir: Path, moment: str,
                  workspace: Optional[Path] = None, *, cluster_path: Optional[Path] = None,
-                 pool_ids: Optional[Iterable[str]] = None) -> dict[str, dict[str, Any]]:
+                 pool_ids: Optional[Iterable[str]] = None,
+                 traffic_result: Optional[str] = None) -> dict[str, dict[str, Any]]:
     """Run every detector's dry run once per declared pool, each with
-    --cluster (`cluster_file`) and --pool.
+    --cluster (`cluster_file`) and --pool. `traffic_result`: a pods-form
+    day's check (`cluster_for_day`), passed to each as --traffic-result.
 
     Returns per tool: "runs" (one {"pool", "stdout", "sidecar"} per pool, in
     cluster.yaml order), the joined "stdout" (and "sidecar"), and "cluster",
@@ -683,6 +754,8 @@ def run_dry_runs(detectors_dir: Path, moment: str,
         (tmp / "headroom-state" / HEADROOM_DB).touch()
         env = dry_run_env(tmp)
         where = ["--cluster", str(cluster)]
+        if traffic_result is not None:
+            where += ["--traffic-result", str(traffic_result)]
         rp = detectors_dir / TOOL_DIRS["rule_pack"]
         # the workspace's approved cluster rules ask their questions too (Q9)
         from detectors.core import facts as core_facts
@@ -769,7 +842,8 @@ def _module_constant(path: Path, name: str) -> Any:
 
 def _rule_pack_downgrade(detectors_dir: Path, lookbacks: dict[str, str],
                          cluster_path: Path,
-                         pools: Optional[Iterable[str]] = None) -> list[RawQ]:
+                         pools: Optional[Iterable[str]] = None,
+                         traffic: Optional[Mapping[str, Any]] = None) -> list[RawQ]:
     """The saturation question `apply_downgrade` sends for a warn/crit
     imbalance rule. The dry run does not print it.
 
@@ -778,11 +852,16 @@ def _rule_pack_downgrade(detectors_dir: Path, lookbacks: dict[str, str],
     with $LOOKBACK set to the rule's lookback, exactly as the rule pack
     fills it. A pool that cannot fill it (an EPP variable with no value)
     does not ask it, as the rule pack does not. Nothing is ever recorded
-    with a `$VARIABLE` left in it."""
+    with a `$VARIABLE` left in it.
+
+    `traffic`: {pool: block} of a pods-form day (cluster_for_day's
+    "traffic_blocks"). Each pool's router variables then come from its
+    block, as the rule pack's snapshot run fills them, never from
+    cluster.yaml."""
     from detectors.core import scope as core_scope
     rp = Path(detectors_dir) / TOOL_DIRS["rule_pack"]
     default = _module_constant(rp / "run_rules.py", "DEFAULT_SATURATION_QUERY")
-    scopes = pool_scopes(cluster_path)
+    scopes = pool_scopes(cluster_path, traffic=traffic)
     if pools is not None:
         wanted = set(pools)
         scopes = [sc for sc in scopes if sc.pool_id in wanted]
@@ -796,7 +875,7 @@ def _rule_pack_downgrade(detectors_dir: Path, lookbacks: dict[str, str],
             lookback = lookbacks.get(rid) or raw.get("lookback") or "1d"
             for sc in scopes:
                 try:
-                    text = core_scope.substitute(template, {**sc.values, "LOOKBACK": lookback})
+                    text = core_scope.substitute(template, {**sc.mapping(), "LOOKBACK": lookback})
                 except core_scope.VariableUnavailable:
                     continue
                 left = core_scope.variables_in(text)
@@ -877,10 +956,11 @@ def _build(day: date, detectors_dir: Path, workspace: Optional[Path],
             return Built(questions=[], traffic=info["traffic"],
                          unlisted=dict(info["unlisted"]))
         dry = run_dry_runs(detectors_dir, moment_for(day), workspace, cluster_path=cluster,
-                           pool_ids=info["pool_ids"])
+                           pool_ids=info["pool_ids"], traffic_result=info.get("traffic_result"))
         failed = dict(dry.pop("failed", None) or {})
         ids = [p for p in info["pool_ids"] if p not in failed]
-        built = _build_from(day, detectors_dir, workspace, dry, cluster, ids)
+        built = _build_from(day, detectors_dir, workspace, dry, cluster, ids,
+                            traffic=info.get("traffic_blocks"))
         built.traffic = info["traffic"]
         built.unlisted = dict(info["unlisted"])
         failed = {p: f"its dry run failed ({why})" for p, why in failed.items()}
@@ -893,7 +973,8 @@ def _build(day: date, detectors_dir: Path, workspace: Optional[Path],
 
 def _build_from(day: date, detectors_dir: Path, workspace: Optional[Path],
                 dry: dict[str, dict[str, Any]], cluster: Path,
-                pool_ids: Optional[list[str]]) -> Built:
+                pool_ids: Optional[list[str]], *,
+                traffic: Optional[Mapping[str, Any]] = None) -> Built:
     moment = moment_for(day)
     pools = load_pools(workspace, detectors_dir, cluster)
     if pool_ids is not None:                     # no stand-in pool ever owns a question
@@ -903,7 +984,8 @@ def _build_from(day: date, detectors_dir: Path, workspace: Optional[Path],
     for run in _runs(dry["rule_pack"]):
         raws = parse_rule_pack(run["stdout"])
         raws += _rule_pack_downgrade(detectors_dir, parse_rule_lookbacks(run["stdout"]), cluster,
-                                     pools=None if run["pool"] is None else [run["pool"]])
+                                     pools=None if run["pool"] is None else [run["pool"]],
+                                     traffic=traffic)
         for r in raws:
             r.pool = r.pool or run["pool"]
         per_tool["rule_pack"] += raws
@@ -916,6 +998,8 @@ def _build_from(day: date, detectors_dir: Path, workspace: Optional[Path],
     # The shared traffic questions are recorded once, under the recorder's
     # extras, never again under a tool (deduped by text across all tools).
     shared = {normalize(q.query) for q in shared_questions(moment)}
+    from detectors.core import traffic as core_traffic
+    shared |= {normalize(q) for q in core_traffic.all_traffic_texts()}
     built = Built(questions=[])
     for tool in TOOLS:
         raws = [r for r in per_tool[tool] if normalize(r.query) not in shared]
@@ -1018,11 +1102,12 @@ def _tool_of(path: Path, detectors_dir: Path) -> tuple[str, Path]:
 
 
 def _scope_values(tool: str, cluster_path: Path, lookback: str,
-                  pool_ids: Optional[Iterable[str]] = None) -> dict[str, str]:
+                  pool_ids: Optional[Iterable[str]] = None,
+                  traffic: Optional[Mapping[str, Any]] = None) -> dict[str, str]:
     """`<tool>.$NAME` (one pool) or `<tool>.<pool>.$NAME` (several) for every
     variable of every declared pool, rendered by detectors.core.scope with the
     tool's own $LOOKBACK. A variable a pool cannot fill says why."""
-    scopes = pool_scopes(cluster_path, lookback=lookback, pool_ids=pool_ids)
+    scopes = pool_scopes(cluster_path, lookback=lookback, pool_ids=pool_ids, traffic=traffic)
     out: dict[str, str] = {}
     for sc in scopes:
         prefix = f"{tool}." if len(scopes) == 1 else f"{tool}.{sc.pool_id}."
@@ -1096,7 +1181,8 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
     for pid in ids:
         key = "rule_pack.model" if len(ids) == 1 else f"rule_pack.{pid}.model"
         v[key] = real.pool(pid).model or "(not declared in cluster.yaml)"
-    rpv = _scope_values("rule_pack", cluster, default_lb, ids)
+    blocks = info.get("traffic_blocks")
+    rpv = _scope_values("rule_pack", cluster, default_lb, ids, blocks)
     rpv = {k: val for k, val in rpv.items() if not k.endswith(".$LOOKBACK")}
     v.update(rpv)
     v["rule_pack.$LOOKBACK"] = ",".join(sorted(lbs))
@@ -1106,7 +1192,7 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
     win = int(toml.get("window", {}).get("window_seconds", 86400))
     from detectors.core import timing as core_timing
     pg_lb = core_timing.lookback_text(win)        # the peer group's own rule
-    v.update(_scope_values("peer_group", cluster, pg_lb, ids))
+    v.update(_scope_values("peer_group", cluster, pg_lb, ids, blocks))
     v["peer_group.{SHORT_WIN}"] = str(toml.get("window", {}).get("short_rate_window", "30m"))
     v["peer_group.window_seconds"] = str(win)
     v["peer_group.coverage_windows"] = str(toml.get("gate", {}).get("coverage_windows", 7))
@@ -1130,7 +1216,7 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
                   "absent_window_hours", "default_mode"):
             if k in windows:
                 v[f"{prefix}windows.{k}"] = str(windows[k])
-        for k, val in _scope_values("headroom", cluster, lookback, [pid]).items():
+        for k, val in _scope_values("headroom", cluster, lookback, [pid], blocks).items():
             v[prefix + k[len("headroom."):]] = val
 
     # The Phase 0 keys, same values, when there is one pool.

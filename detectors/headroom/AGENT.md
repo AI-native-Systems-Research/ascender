@@ -301,6 +301,11 @@ short:
     stop: the run is degraded (tiers capped at modeled, close-out blocked)
     and every entry that needs an EPP question is listed under `skipped`
     with the reason. A skipped entry is not measured and is never a zero.
+  - When `traffic.form` is `pods` (traffic asked per router pod): there is
+    no `setup_error`, `to_confirm` is empty, and the rules stop only with
+    no router data (`stop_kind`). `provisional: true` means the pool ran on
+    routers whose InferencePool could not be placed: say so, with
+    `provisional_why`; its entries are watch-only until the owner answers.
 - **A value the pool's cost model leaves empty.** A new pool's cost model
   may leave the owner's values empty (the price, the prefill throughput,
   the pinned values). The run goes on and leaves out only what needs each:

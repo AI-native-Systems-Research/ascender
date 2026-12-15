@@ -322,7 +322,9 @@ def test_live_mode_asks_the_cluster_questions_once(env):
     bodies = fk.multi_bodies()
     fk.write_plan(env.plan, cluster_id="acme", calls=env.calls,
                   traffic_blocks=fk.blocks_for(cluster, bodies))
+    # A live run asks the pods form: the fake answers it with the same rows.
     queries = {traffic.TRAFFIC_QUERY: bodies["traffic"], traffic.EPP_POOL_QUERY: bodies["epp_pools"],
+               traffic.POD_TRAFFIC_QUERY: bodies["traffic"],
                traffic.SERVERS_BY_LABEL_QUERY: bodies["servers_by_label"]}
     made = []
 
@@ -691,7 +693,9 @@ def test_live_detectors_ask_the_same_prometheus_as_the_runner(env, monkeypatch):
     bodies = fk.multi_bodies()
     fk.write_plan(env.plan, cluster_id="acme", calls=env.calls,
                   traffic_blocks=fk.blocks_for(cluster, bodies))
+    # A live run asks the pods form: the fake answers it with the same rows.
     queries = {traffic.TRAFFIC_QUERY: bodies["traffic"], traffic.EPP_POOL_QUERY: bodies["epp_pools"],
+               traffic.POD_TRAFFIC_QUERY: bodies["traffic"],
                traffic.SERVERS_BY_LABEL_QUERY: bodies["servers_by_label"]}
     monkeypatch.setenv("PROM_URL", "https://prom-b.example:9091")
     monkeypatch.setenv("PROM_TOKEN", "made-up-env-token")

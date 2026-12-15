@@ -472,10 +472,17 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
     if info is not None and info.ok and isinstance(info.body, Mapping):
         prometheus["version"] = (info.body.get("data") or {}).get("version")
 
-    keys = _key_for_label()
+    # The day's form (core.traffic.recorded_form): a snapshot day is checked
+    # in the form it recorded, so a legacy day reads exactly as before; a
+    # live run asks the pods form.
+    if snapshot is not None:
+        form = traffic.recorded_form(client, rm.iso) if client is not None else "legacy"
+    else:
+        form = "pods"
+    keys = {**_key_for_label(), traffic.POD_TRAFFIC_LABEL: "traffic"}
     sources: dict[str, Any] = {}
     questions: dict[str, str] = {}
-    for q in traffic.traffic_questions(rm.iso):
+    for q in traffic.traffic_questions(rm.iso, form):
         key = keys[q.label]
         if client is None or not prometheus["ok"]:
             src: Any = traffic.Unavailable(f"not asked: {prometheus['detail']}")
@@ -491,13 +498,32 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
     if client is not None and snapshot is None:
         client.close()
 
+    carry, carry_note = day_carry(snapshot) if form == "pods" else (None, None)
     result = traffic.check_traffic(cluster, sources["traffic"],
                                    [sources["epp_pools"], sources["epp_pools_fallback"]],
-                                   previous=previous)
+                                   previous=previous, form=form, carry=carry)
     servers = traffic.infer_servers(cluster, by_label=sources["servers_by_label"],
                                     traffic_result=result)
-    return {"cluster_id": cluster.cluster_id, "pool_id": CLUSTER, "prometheus": prometheus,
-            "questions": questions, "traffic": result, "servers": servers}
+    out = {"cluster_id": cluster.cluster_id, "pool_id": CLUSTER, "prometheus": prometheus,
+           "questions": questions, "traffic": result, "servers": servers}
+    if carry_note:
+        out["traffic_carry"] = carry_note
+    return out
+
+
+def day_carry(snapshot: Optional[Path]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """(the snapshot day's frozen traffic carry, a note when it is not used).
+    A live run has none: its carry comes from the previous discovery."""
+    if snapshot is None:
+        return None, None
+    try:
+        carry = traffic.day_carry(snapshot)
+    except ValueError as exc:
+        return None, f"the day's traffic carry is not used: {exc}"
+    if carry is None:
+        return None, (f"no {traffic.CARRY_FILE} in {snapshot}: the check had no earlier "
+                      "day to compare with")
+    return carry, None
 
 
 # --------------------------------------------------------------------------- #
@@ -527,6 +553,9 @@ def changes_from_checks(cluster: scope.Cluster, checks: Mapping[str, Any]) -> li
     result = checks["traffic"]
     for pool in cluster.pools:
         block = result["pools"][pool.id]
+        for line in block.get("report") or []:
+            # The pods form: how the pool's InferencePools were placed today.
+            out.append(_record(cid, pool.id, "router_placement", f"{pool.id}: {line}"))
         for c in block["changes"]:
             out.append(_record(cid, pool.id, "epp_change",
                                f"{pool.id}: {c}. Please confirm in cluster.yaml."))
@@ -538,7 +567,7 @@ def changes_from_checks(cluster: scope.Cluster, checks: Mapping[str, Any]) -> li
                                f"{pool.id}: EPP rules stopped, because the loop cannot tell which "
                                f"EPP serves this pool (traffic {block['status']}): {why}"))
     for f in result["cluster"]["findings"]:
-        if f["kind"] == "possible_new_pool":
+        if f["kind"] == "possible_new_pool" and result.get("form") != "pods":
             epps = " + ".join(f["epps"]) or "an EPP"
             out.append(_record(cid, CLUSTER, "possible_new_pool",
                                f"possible new pool {f['inference_pool']} in namespace "
@@ -569,7 +598,11 @@ def problems_from_checks(cluster: scope.Cluster, checks: Mapping[str, Any]) -> l
         out.append(_record(cid, CLUSTER, "prometheus", f"{what}: {prom_info['detail']}"))
     q = checks["questions"]
     labels = traffic.QUESTION_LABELS
-    if q[labels["traffic"]] != "ok":
+    if traffic.POD_TRAFFIC_LABEL in q:          # a pods-form day
+        if q[traffic.POD_TRAFFIC_LABEL] != "ok":
+            out.append(_record(cid, CLUSTER, "question",
+                               f"traffic per router pod: {q[traffic.POD_TRAFFIC_LABEL]}"))
+    elif q[labels["traffic"]] != "ok":
         out.append(_record(cid, CLUSTER, "question",
                            f"traffic per EPP: {q[labels['traffic']]}"))
     if q[labels["epp_pools"]] != "ok" and q[labels["epp_pools_fallback"]] != "ok":
@@ -688,8 +721,23 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
         tool_env = child_env(prom_settings)
 
     say(f"cluster {cid}: moment {rm.iso}, run kind {kind}, pools {', '.join(chosen)}")
+    if snapshot is not None and kind != "whatif" \
+            and snapshot.parent == (workspace / "snapshots").resolve():
+        # A pods day recorded without its frozen carry (the recorder writes
+        # it): written once, from the earlier days' stored replies.
+        from ascender.recorder import traffic_carry
+        try:
+            wrote = traffic_carry.write_carry(workspace, snapshot.name)
+        except (OSError, ValueError) as exc:
+            problems.append(_record(cid, CLUSTER, "traffic_carry",
+                                    f"the day's traffic carry could not be written: {exc}"))
+        else:
+            if wrote is not None:
+                say(f"wrote the day's traffic carry: {wrote}")
     checks = cluster_checks(cluster, rm=rm, snapshot=snapshot, previous=prev_doc,
                             client_factory=client_factory)
+    if checks.get("traffic_carry"):
+        problems.append(_record(cid, CLUSTER, "traffic_carry", checks["traffic_carry"]))
     changes = changes_from_checks(cluster, checks)
     problems += problems_from_checks(cluster, checks)
 
@@ -708,6 +756,12 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
         }
         if block.get("epp_match"):        # only a pool whose EPP has no app label
             entry["epp_match"] = block["epp_match"]
+        if block.get("form") == "pods":   # a legacy day's entry is exactly as before
+            entry["traffic_form"] = "pods"
+            if block.get("provisional"):
+                # Runs on routers whose InferencePool is not placed (rule d):
+                # every signal of the pool-day is watch-only (signals.py).
+                entry["traffic_provisional"] = True
         st = states.get(pid)
         if st is not None and not st.watched:
             # Only an onboarding pool gets this key: a watched pool's entry
@@ -737,9 +791,16 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
     elif not traffic_ok:
         discovery_note = "not updated: the traffic questions could not be read"
     else:
+        saved = checks["traffic"]
+        if saved.get("form") == "pods":
+            # The next live run's --traffic-previous: this day's facts in the
+            # carry's shape (core.traffic.carry_of), as the next day's file.
+            used = day_carry(snapshot)[0] if snapshot is not None else \
+                traffic.carry_from_previous(prev_doc)
+            saved = {"discovery": traffic.carry_of(saved, used, None, from_day=rm.day)}
         written_discovery = [str(p) for p in save_discovery(
             state_root, cluster_id=cid, rm=rm, run_kind=kind, snapshot_id=snapshot_id,
-            result=checks["traffic"])]
+            result=saved)]
         discovery_note = "updated"
 
     summary = {
@@ -897,14 +958,19 @@ def _read_traffic(rec: dict[str, Any], heads: Sequence[Mapping[str, Any]], *, ci
         problems.append(_record(cid, pool_id, "mixed_output",
                                 f"{pool_id}: {tool}'s traffic block is for pool "
                                 f"{block.get('pool_id')}"))
-    same = status == cluster_block["status"] and epps == list(cluster_block["epps"])
+    provisional = bool(block.get("provisional"))
+    same = status == cluster_block["status"] and epps == list(cluster_block["epps"]) \
+        and provisional == bool(cluster_block.get("provisional"))
     rec["matches_cluster_check"] = same
     if not same:
+        def prov(p: bool) -> str:
+            return ", provisional" if p else ""
         problems.append(_record(
             cid, pool_id, "traffic_disagrees",
             f"{pool_id}: {tool}'s traffic check says {status} "
-            f"({' + '.join(epps) or 'no EPP'}); the cluster-wide check says "
-            f"{cluster_block['status']} ({' + '.join(cluster_block['epps']) or 'no EPP'})"))
+            f"({' + '.join(epps) or 'no EPP'}{prov(provisional)}); the cluster-wide check says "
+            f"{cluster_block['status']} ({' + '.join(cluster_block['epps']) or 'no EPP'}"
+            f"{prov(bool(cluster_block.get('provisional')))})"))
     return problems
 
 

@@ -2663,6 +2663,14 @@ class SnapshotQueryClient:
             )
         return reply.http_status, reply.body
 
+    def find_text(self, promql: str, at: Any = None) -> core_replies.Reply | None:
+        """The saved reply to `promql` at `at` (else the run's moment), or
+        None. Not an ask: a miss is not counted (core.traffic.recorded_form)."""
+        return self._client.find(core_replies.Question(
+            tool="", label="", query=promql, kind="instant",
+            time=self._at if at is None else core_timing.record_time(at),
+            pool=core_replies.CLUSTER))
+
     def buildinfo(self, timeout: float | None = None) -> Mapping[str, Any]:
         del timeout
         try:
@@ -3029,21 +3037,46 @@ def _reply_body(result: QueryResult) -> dict[str, Any]:
     }
 
 
-def ask_traffic_questions(cache: QueryCache) -> dict[str, Any]:
-    """Ask the traffic questions. A question that fails is Unavailable with
-    the reason, never an empty reply: missing traffic is never zero."""
-    out: dict[str, Any] = {}
-    for key, promql in TRAFFIC_QUESTIONS:
-        label = core_traffic.QUESTION_LABELS[key]
+def _ask_traffic(cache: QueryCache) -> Any:
+    def ask(key: str, label: str, promql: str) -> Any:
         try:
-            out[key] = _reply_body(cache.query(promql, label, core_replies.CLUSTER))
+            return _reply_body(cache.query(promql, label, core_replies.CLUSTER))
         except ReplyNotRecordedError as exc:
-            out[key] = core_traffic.Unavailable(exc.detail)
+            return core_traffic.Unavailable(exc.detail)
         except (QueryError, RuleError) as exc:
-            out[key] = core_traffic.Unavailable(
+            return core_traffic.Unavailable(
                 f"query failed: {getattr(exc, 'detail', None) or exc}"
             )
-    return out
+    return ask
+
+
+def ask_traffic_questions(cache: QueryCache, form: str = "legacy") -> dict[str, Any]:
+    """Ask the traffic questions of the day's form. A question that fails is
+    Unavailable with the reason, never an empty reply: missing traffic is
+    never zero."""
+    ask = _ask_traffic(cache)
+    return {key: ask(key, core_traffic.question_label(key, form), promql)
+            for key, promql in core_traffic.tool_questions(form)}
+
+
+def recorded_traffic(cache: QueryCache, client: Any, moment: str, *,
+                     form: str | None = None) -> tuple[str, dict[str, Any]]:
+    """(form, replies): the day's form from what the snapshot recorded (a
+    live run asks the pods form, or --traffic-form's), and its questions
+    asked through `cache`."""
+    return core_traffic.recorded_sources(client, moment, ask=_ask_traffic(cache), form=form)
+
+
+def snapshot_carry(snapshot_dir: Path | None) -> dict[str, Any] | None:
+    """The snapshot day's frozen traffic carry, or None (no snapshot, no
+    file). A file that cannot be used is said on stderr and not used."""
+    if snapshot_dir is None:
+        return None
+    try:
+        return core_traffic.day_carry(snapshot_dir)
+    except ValueError as exc:
+        LOG.warning("the day's traffic carry is not used: %s", exc)
+        return None
 
 
 def check_pool_traffic(
@@ -3051,6 +3084,9 @@ def check_pool_traffic(
     pool_id: str,
     sources: Mapping[str, Any],
     previous: Mapping[str, Any] | None = None,
+    *,
+    form: str = "legacy",
+    carry: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(the whole check_traffic result, this pool's traffic block)."""
     result = core_traffic.check_traffic(
@@ -3058,6 +3094,8 @@ def check_pool_traffic(
         sources.get("traffic"),
         [sources.get("epp_pools"), sources.get("epp_pools_fallback")],
         previous=previous,
+        form=form,
+        carry=carry,
     )
     return result, result["pools"][pool_id]
 
@@ -5254,6 +5292,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="the previous run's traffic discovery JSON, so a change of active EPP "
         "is reported as a change",
     )
+    run_p.add_argument(
+        "--traffic-form",
+        choices=core_traffic.FORMS,
+        default=None,
+        help="a live run only: ask the traffic check in this form (default pods). For a "
+        "stored day replayed against a local Prometheus, so the day keeps the form it "
+        "recorded",
+    )
+    run_p.add_argument(
+        "--traffic-result",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="with --dry-run only: the day's traffic check result (the recorder's, from "
+        "the day's own replies). The pool's router questions follow its block, as the "
+        "snapshot run's do. A pool left out of it asks cluster.yaml's active routers.",
+    )
 
     lint_p = sub.add_parser("lint", help="validate rule files. no network, no token.")
     shared(lint_p)
@@ -5571,6 +5626,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         problem = "a what-if run needs --from-snapshot DIR: it runs only from a snapshot"
     elif snapshot_dir is not None and not (snapshot_dir / "replies").is_dir():
         problem = f"--from-snapshot: no replies/ folder in {snapshot_dir}"
+    elif getattr(args, "traffic_result", None) is not None and not args.dry_run:
+        problem = "--traffic-result is for a dry run only (--dry-run)"
+    elif getattr(args, "traffic_form", None) is not None and (snapshot_dir is not None
+                                                              or using_fixtures):
+        problem = ("--traffic-form is for a live run only: a snapshot is checked in the "
+                   "form it recorded")
     if problem:
         print(f"config error: {problem}", file=sys.stderr)
         return EXIT_CONFIG
@@ -5610,12 +5671,21 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"startup safety check failed: {exc}", file=sys.stderr)
         return EXIT_SAFETY
 
+    dry_traffic: dict[str, Any] | None = None
     try:
         cluster, scope = load_pool_scope(args)
         # The pool's own fitting and baselines, from the workspace (Phase 1
         # step 8). A missing file stops the run here, naming it.
         fitting, baselines = load_pool_facts(cluster, scope.pool_id)
-    except ConfigError as exc:
+        if args.dry_run and getattr(args, "traffic_result", None) is not None:
+            # The day's traffic check, done by the recorder from the day's
+            # replies: the dry run fills the pool's router variables from
+            # the same block the snapshot run will, so both ask one text.
+            dry_traffic = core_traffic.read_traffic_result(args.traffic_result)
+            block = core_traffic.result_block(dry_traffic, scope.pool_id)
+            if block is not None:
+                scope = core_scope.pool_scope(cluster, scope.pool_id, traffic=block)
+    except (ConfigError, ValueError, core_scope.ScopeError) as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
 
@@ -5645,10 +5715,12 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         # The traffic check is asked once per run, before any rule. The dry
-        # run cannot ask it, so the EPPs here are cluster.yaml's active ones.
+        # run cannot ask it, so the EPPs here are cluster.yaml's active ones,
+        # or the --traffic-result block's.
         print("# traffic check (asked once per run, every namespace; not a rule)")
-        for key, promql in TRAFFIC_QUESTIONS:
-            print(f"  traffic[{core_traffic.QUESTION_LABELS[key]}]: {promql}")
+        dry_form = (dry_traffic or {}).get("form") or "legacy"
+        for key, promql in core_traffic.tool_questions(dry_form):
+            print(f"  traffic[{core_traffic.question_label(key, dry_form)}]: {promql}")
         servers_question = None
         if needs_server_names(scope):
             # A shared namespace: GPU questions name the pool's servers, so
@@ -5785,10 +5857,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         # ok / adapted / mixed: the EPPs it names fill $EPP_SELECTOR, so a
         # rollout to a new EPP version is followed and reported. unknown /
         # setup_error: every rule whose question uses $EPP_SELECTOR stops.
+        form, sources = recorded_traffic(cache, client, moment.iso,
+                                         form=getattr(args, "traffic_form", None))
+        carry = snapshot_carry(snapshot_dir) if form == "pods" else None
         traffic_result, traffic_block = check_pool_traffic(
-            cluster, scope.pool_id, ask_traffic_questions(cache), previous
+            cluster, scope.pool_id, sources, previous, form=form, carry=carry,
         )
-        traffic_discovery = traffic_result["discovery"]
+        # On a pods day, in the carry's shape: the next run's history.
+        traffic_discovery = core_traffic.saved_discovery(
+            traffic_result, carry, previous, day=moment.day)
         log_traffic(traffic_block)
         scope = core_scope.pool_scope(cluster, scope.pool_id, traffic=traffic_block)
         servers_missing: ReplyNotRecordedError | None = None

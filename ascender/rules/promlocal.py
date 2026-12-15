@@ -52,6 +52,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from ascender.recorder import traffic_carry
 from ascender.rules import discover, replay as rp
 from detectors.core import files, scope
 
@@ -553,13 +554,20 @@ def replay_local(workspace: Path, pool_id: str, *, scratch: Path, rules: Optiona
             cy = rp.stage_workspace(scratch / "ws" / day, rp.day_config(ws, day), pool_id, over)
             env = rp._env()
             env.update({"PROM_URL": url, "PROM_TOKEN_FILE": str(token)})
+            # The day keeps its traffic form: a legacy day asks the old text
+            # with no history, as before; a pods day gets its carry (none
+            # when its carry file cannot be used: the note says so).
+            form, prev, carry_note = traffic_carry.replay_inputs(ws, day, scratch / "ws" / day)
+            if carry_note:
+                say(f"{day}: {carry_note}")
             # A what-if run must come from a snapshot, so this is a "live" run in
             # the rule pack's words, against the local Prometheus, into scratch
             # state and output only.
             doc, log = rp.run_day(cluster_yaml=cy, pool_id=pool_id, snapshot=None,
                                   moment=rp._moment(snap), state=state,
                                   out=scratch / "out" / day, rules_dir=rules_dir, only=run,
-                                  cwd=scratch, env=env, run_kind="live")
+                                  cwd=scratch, env=env, run_kind="live",
+                                  traffic_form=form, traffic_previous=prev)
             files.atomic_write_text(scratch / "logs" / f"{day}.txt", log)
             got = {v["id"]: v for v in (doc or {}).get("verdicts") or []}
             gap = [d for d in missing
@@ -568,7 +576,8 @@ def replay_local(workspace: Path, pool_id: str, *, scratch: Path, rules: Optiona
             by_day.append({"day": day, "ran": doc is not None,
                            "partial_7d": rp.partial_7d(day, stored),
                            "raw_data_missing_for": gap,
-                           "rules": {rid: {"replay": rp._row(got.get(rid))} for rid in watch}})
+                           "rules": {rid: {"replay": rp._row(got.get(rid))} for rid in watch},
+                           **({"traffic_carry": carry_note} if carry_note else {})})
     res = {"schema": SCHEMA, "pool_id": pool_id, "cluster_id": cluster.cluster_id,
            "prometheus": VERSION, "days": days, "loaded_days": load, "metrics": need,
            "metrics_with_no_raw_data": no_raw, "replaced": replaced, "added": added,
@@ -606,6 +615,8 @@ def lines(res: Mapping[str, Any]) -> list[str]:
             flags.append(f"raw data missing for {', '.join(d['raw_data_missing_for'])}")
         if not d["ran"]:
             flags.append("the rule pack wrote no output (see logs/)")
+        if d.get("traffic_carry"):
+            flags.append(d["traffic_carry"])
         cells = [f"{rid}={(r['replay'] or {}).get('verdict', 'no verdict')}"
                  f" ({(r['replay'] or {}).get('value_fmt')})" for rid, r in d["rules"].items()]
         out.append(f"  {d['day']}: {'; '.join(cells)}" + (f"  [{'; '.join(flags)}]" if flags else ""))

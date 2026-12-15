@@ -49,6 +49,7 @@ from detectors.core import prom as core_prom
 from detectors.core import replies as core_replies
 from detectors.core import safety as core_safety
 from detectors.core import timing as core_timing
+from detectors.core import traffic as core_traffic
 from detectors.headroom import promql
 from detectors.headroom import state_names
 from detectors.headroom.config import (
@@ -1139,12 +1140,20 @@ def _dry_run_collect(args: argparse.Namespace, cost: "CostModel",
     # questions itself too). Every reply here is empty, so the EPPs stay
     # cluster.yaml's active ones: a dry run lists every question.
     from detectors.headroom import traffic_check as traffic_mod
+    dry_traffic = getattr(args, "dry_traffic", None)
+    block = core_traffic.result_block(dry_traffic, promql.get_scope().pool_id)
+    if block is not None:
+        # --traffic-result: the day's own check (the recorder's). The pool's
+        # router variables come from its block, as the snapshot run's do.
+        promql.set_scope(promql.pool_scope_for(
+            promql.get_cluster(), promql.get_scope().pool_id, f"{lookback_hours}h",
+            traffic=block, seen=traffic_mod.seen_epps(dry_traffic)), promql.get_cluster())
     try:
         scalar("T0_stale_endpoints", promql.epp_query(
             "max(llm_d_epp_flow_control_stale_endpoints{$EPP_SELECTOR})"))
     except Exception:
         pass
-    traffic_mod.ask(query_fn)
+    traffic_mod.ask(query_fn, (dry_traffic or {}).get("form") or "legacy")
     try:
         dcgm = guards_mod.gpus_per_pod_queries(promql.render("$DCGM_SELECTOR"))
     except Exception:
@@ -1346,9 +1355,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     # question: which EPPs serve this pool. `$EPP_SELECTOR` is filled from
     # the EPPs it says to use; when it cannot tell, the pool's EPP rules
     # stop and every EPP question below is skipped.
+    traffic_form, traffic_sources = traffic_mod.ask_recorded(query_fn, snapshot, moment.iso)
+    traffic_carry = None
+    if traffic_form == "pods" and getattr(args, "from_snapshot", None):
+        try:
+            traffic_carry = core_traffic.day_carry(Path(args.from_snapshot).expanduser())
+        except ValueError as exc:
+            print(f"the day's traffic carry is not used: {exc}", file=sys.stderr)
     traffic_result = traffic_mod.check(
-        promql.get_cluster(), scope.pool_id, traffic_mod.ask(query_fn),
-        previous=previous_traffic, min_share=guards_mod.ACTIVE_EPP_MIN_SHARE)
+        promql.get_cluster(), scope.pool_id, traffic_sources,
+        previous=previous_traffic, min_share=guards_mod.ACTIVE_EPP_MIN_SHARE,
+        form=traffic_form, carry=traffic_carry)
     traffic_block = traffic_result["pools"][scope.pool_id]
     scope = promql.pool_scope_for(
         promql.get_cluster(), scope.pool_id, f"{lookback_hours}h",
@@ -1797,7 +1814,15 @@ def cmd_run_recorded(args: argparse.Namespace) -> int:
 
 
 def _cmd_run_recorded(args: argparse.Namespace) -> int:
+    if getattr(args, "traffic_result", None) and not getattr(args, "dry_run", False):
+        raise ConfigError("--traffic-result is for a dry run only (--dry-run)")
     if getattr(args, "dry_run", False):
+        if getattr(args, "traffic_result", None):
+            try:
+                args.dry_traffic = core_traffic.read_traffic_result(
+                    Path(args.traffic_result).expanduser())
+            except ValueError as exc:
+                raise ConfigError(f"--traffic-result: {exc}") from exc
         return cmd_run(args)
     snapshot, args.snapshot_id = open_snapshot(args)
     args.moment = run_moment(args, snapshot)
@@ -2809,6 +2834,11 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--traffic-previous", dest="traffic_previous", metavar="PATH",
                    help=("the previous run's traffic discovery JSON, so a "
                          "change is reported as a change"))
+    r.add_argument("--traffic-result", dest="traffic_result", metavar="FILE",
+                   help=("with --dry-run only: the day's traffic check result (the "
+                         "recorder's, from the day's own replies). The pool's router "
+                         "questions follow its block, as the snapshot run's do. A pool "
+                         "left out of it asks cluster.yaml's active routers."))
     r.add_argument("--raw", help="raw audit path template, gz if .gz")
     r.add_argument("--report", help="also render the markdown report here")
     r.add_argument("--invoked-by", dest="invoked_by",

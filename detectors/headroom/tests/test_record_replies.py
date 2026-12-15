@@ -136,7 +136,8 @@ def test_one_line_per_query_with_the_reply_shape(live, tmp_path):
         assert l["body"]["status"] == "success"
         assert isinstance(l["elapsed_s"], float)
     labels = [l["question"]["label"] for l in lines]
-    assert labels[:4] == ["traffic_check.request_total", "epp_pool.std_dev_name",
+    # A live run asks the pods form's traffic question.
+    assert labels[:4] == ["traffic_check.requests_by_pod", "epp_pool.std_dev_name",
                           "epp_pool.ready_endpoints", "T0_stale_endpoints"]
     assert "T1_epp_share" not in labels
 

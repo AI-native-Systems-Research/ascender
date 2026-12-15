@@ -206,7 +206,9 @@ def test_traffic_previous_makes_a_change_a_change(tmp_path, metrics_doc):
                         responses=base_responses(metrics_doc))
     assert code == pg.EXIT_OK
     tr = _findings(out / pg.output_tag(END_OF_DAY))["header"]["traffic"]
-    assert tr["expected_from"] == "previous_run" and tr["expected_epps"] == [spare]
+    # A live run is the pods form: what it expected came from the last
+    # stored day (here, the discovery given).
+    assert tr["expected_from"] == "last_stored_day" and tr["expected_epps"] == [spare]
     assert tr["status"] == "adapted" and tr["epps"] == [active]
     assert tr["changes"] == [f"active EPP changed from {spare} to {active}"]
     assert tr["previous_pool_share_of_cluster"] == 0.5

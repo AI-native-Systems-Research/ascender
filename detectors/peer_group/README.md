@@ -160,6 +160,10 @@ python3 -m detectors.peer_group prune
   (it works on an in-memory copy); history never counts it.
 - `--traffic-previous PATH`: the previous run's traffic discovery, so a
   change of EPP is reported as a change.
+- `--traffic-result FILE`: with `--dry-run` only. The day's traffic check
+  result, written by the recorder on a pods day; the pool's router
+  questions follow its block, so the dry run lists the texts the snapshot
+  run asks. A pool left out of it uses cluster.yaml's active routers.
 
 From a snapshot, a question with no saved reply is its own result, "reply
 not recorded", everywhere: `trust.replies_not_recorded` lists each one with
@@ -247,6 +251,15 @@ missing, unreadable or not writable. Apart from `5`, these are disjoint from the
     verdict is possible. Each finding carries the `epp_rules_stopped` override.
   - The traffic questions cover every namespace on purpose; every other
     question is scoped to the one pool.
+  - The pods form (`traffic.form: "pods"`, from the recording key
+    `pod_traffic_from` on, and every live run): traffic is asked per
+    router pod. The EPP rules stop only with no router data (`stop_kind`);
+    there is no `setup_error` and `to_confirm` is empty. A router with no
+    app label is measured by its pods (`namespace="ns", pod=~"..."`).
+    `provisional: true` means the pool ran on routers whose InferencePool
+    could not be placed; its findings are watch-only. A stored day uses
+    the form it recorded, so old days read as before. Details:
+    `detectors/core/README.md`, "The pods form".
 - In a namespace that holds several pools, the GPU questions are tied to the
   pool's servers by name: the server names come first from the pool's own
   vLLM series (scoped by its server label).

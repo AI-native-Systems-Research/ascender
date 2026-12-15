@@ -411,6 +411,7 @@ Exact rendering (`ns` = the pool's namespace):
 | `$DCGM_SELECTOR` | `exported_namespace="maple-serving"` | `exported_namespace="ns", exported_pod=~"p1\|p2"` (one pod: `exported_pod="p1"`); unavailable without `servers` |
 | `$EPP_SELECTOR` | one EPP: `app_kubernetes_io_name="maple-production-epp-v7"`; several: `app_kubernetes_io_name=~"a\|b"` | same |
 | `$EPP_SELECTOR`, EPP with no app label | `job="<its scrape job>"`: the label the traffic check told it apart by (block `epp_match`), or cluster.yaml's `match` | same |
+| `$EPP_SELECTOR`, pods form, routers not named by one app label | `namespace="ns", pod=~"<router>-[bcdfghjklmnpqrstvwxz2456789]{6,10}-[bcdfghjklmnpqrstvwxz2456789]{5}"` (block `epp_selector` form `pods`; see "The pods form" below) | same |
 | `$EPP_ACTIVE` | `maple-production-epp-v7`; several: `a,b` | same |
 | `$ROLE_LABEL` | `llm_d_ai_role` (or the pool's `role_label`) | same |
 | `$LOOKBACK` | the `lookback` argument, default `1d` | same |
@@ -430,6 +431,23 @@ Exact rendering (`ns` = the pool's namespace):
   unavailable with reason `"EPP rules are stopped for pool <id> (traffic
   <status>): <reasons joined by '; '>"`. (2) `active_epps`. (3) cluster.yaml's
   `active` EPPs. No EPP at all: unavailable, `"pool <id> has no EPP in use"`.
+- A pods-form block (`form: "pods"`) picks the text by its `epp_selector`:
+  form `app` gives today's app-label text, byte for byte; form `pods` gives
+  `namespace="ns", pod=~"..."` from `pod_pattern_matcher(routers,
+  avoid=other_pods)`. The namespace is inside this selector, because pod
+  names are unique per namespace only. In a `{...}` block that also holds
+  `$NAMESPACE_SELECTOR` (the rule pack's `{$NAMESPACE_SELECTOR,
+  $EPP_SELECTOR}`), `substitute` drops the leading `namespace="ns", ` part,
+  so the block names the namespace once: `{namespace="ns", pod=~"..."}`.
+  `$EPP_SELECTOR` alone keeps it. The rule is keyed on the value (it starts
+  with exactly `<$NAMESPACE_SELECTOR>, pod=~`), so a stored mapping gives
+  the same text as the PoolScope, and every other value (app label,
+  headroom's namespace-in-front case) renders as before. A Deployment's pattern covers every
+  ReplicaSet, so a 7-day window still sees the old pods. A pattern that
+  would also match another router's pods that day lists the router's own
+  pods instead, with a note. Routers with no pod label: unavailable, with
+  the reason. The block's `provisional` flag is kept as
+  `PoolScope.provisional`.
 - `tests/test_scope.py` fills the rule pack's rule-file templates and the
   peer group's metrics.yaml from testdata/cluster-test.yaml and lints every
   template.
@@ -473,6 +491,7 @@ Run on the TEMPLATE, before substitution. `[]` means ok. Codes:
 | `unknown_variable` | `$NAME` not in `VARIABLES` |
 | `names_namespace` | a literal `namespace` or `exported_namespace` matcher (`=`, `!=`, `=~`, `!~`) in `{...}` |
 | `names_epp` | a literal `app_kubernetes_io_name` matcher in `{...}` |
+| `names_pod` | a literal `pod` matcher in `{...}` (a router's or a server's pods come from the scope variables) |
 | `names_cluster_value` | with `cluster`: any declared namespace, EPP name, `inference_pool` or server-label value anywhere in the text |
 | `display_variable_in_matcher` | `$NAMESPACE` or `$EPP_ACTIVE` inside `{...}` |
 | `vllm_scoped_by_namespace_only` | a `vllm:` selector with `$NAMESPACE_SELECTOR` but no `$VLLM_SELECTOR` |
@@ -500,8 +519,13 @@ SERVERS_BY_LABEL_QUERY = ("count by (namespace, llm_d_ai_guide) (count by (names
                           "(last_over_time(vllm:kv_cache_usage_perc[1d])))")
 TOOL_QUESTIONS = (("traffic", TRAFFIC_QUERY), ("epp_pools", EPP_POOL_QUERY),
                   ("epp_pools_fallback", EPP_POOL_FALLBACK_QUERY))   # what every detector asks
-traffic_questions(moment) -> list[Question]   # tool "extra", pool "_cluster", the recorder's labels:
+traffic_questions(moment, form="legacy") -> list[Question]   # tool "extra", pool "_cluster", the recorder's labels:
     # traffic_check.request_total, epp_pool.std_dev_name, epp_pool.ready_endpoints, vllm_servers.by_pool_label
+POD_TRAFFIC_QUERY = ("sum by (namespace, pod, app_kubernetes_io_name, target_model_name) "
+                     "(increase(llm_d_epp_request_total[1d]))")   # the pods form; label traffic_check.requests_by_pod
+tool_questions(form="legacy") -> TOOL_QUESTIONS, with POD_TRAFFIC_QUERY under "traffic" for "pods"
+question_label(key, form="legacy") -> the recorder's label of one question in a form
+all_traffic_texts() -> both forms' texts (what a detector never lists under a tool)
 ```
 
 These are the recorder's exact texts, so every recorded day answers them. They
@@ -531,9 +555,13 @@ never a partial sum.
 
 ```python
 check_traffic(cluster, traffic, epp_pools, *, previous=None, min_share=0.9,
-              default_namespace=None) -> dict
+              default_namespace=None, form="legacy", carry=None) -> dict
 stopped_pools(result) -> list[str]
 ```
+
+This section is the **legacy form** (the default): a day that recorded
+`TRAFFIC_QUERY`. It is checked exactly as before. `form="pods"` is a
+separate check; see "The pods form" below.
 
 `epp_pools` may be one source or a list (e.g. `[EPP_POOL_QUERY reply,
 EPP_POOL_FALLBACK_QUERY reply]`); rows of every usable one are combined.
@@ -706,6 +734,166 @@ it); an active one is a `setup_error` instead.
 
 Top level: `{"schema": "traffic-check/1", "pools": {...}, "cluster": {...}, "discovery": {...}}`.
 Everything is JSON-ready (`json.dumps(result, allow_nan=False)` works).
+
+### The pods form (router facts, Step 0)
+
+A day is checked in one of two forms. The form comes from what the day
+recorded, so an old day always reads the same:
+
+- **legacy**: the day recorded `TRAFFIC_QUERY` (requests per app label).
+  Every day before the recording key `pod_traffic_from` is legacy, and
+  stays legacy. Its check, selectors and outputs are exactly as before.
+- **pods**: the day recorded `POD_TRAFFIC_QUERY` (requests per router pod,
+  with the app label and the served name kept). The recorder asks it in
+  `TRAFFIC_QUERY`'s place from `pod_traffic_from` on (recording.yaml). A
+  day that already holds the legacy reply stays legacy, so a stored day
+  never becomes due again.
+
+```python
+recorded_form(client, moment=None) -> "legacy" | "pods"
+recorded_sources(client, moment=None, *, ask=None, form=None) -> (form, {"traffic", "epp_pools", "epp_pools_fallback": source})
+```
+
+`recorded_form` looks the replies up with `find_text(text, moment)` or
+`find(question)`, so a look-up is never counted as a miss. Legacy reply
+found: legacy. Else pods reply found: pods. Else legacy: the legacy text
+is asked, and its miss is the usual "reply not recorded" stop. A client
+with neither method is a live Prometheus: always pods. All six copies of
+the check (the runner, the three detectors, the manifest, the recorder's
+lists) use these two helpers, so they agree on the form.
+
+**Which router a pod belongs to** (`router_identity(pod)`), first that fits:
+
+1. a Deployment's pod, `<name>-<6 to 10 hash letters>-<5 letters>` in the
+   letters Kubernetes uses (`bcdfghjklmnpqrstvwxz2456789`):
+   `router-v2-6fd477d685-4njlx` is router `router-v2`;
+2. a StatefulSet's pod, `<name>-<ordinal>`: `epp-a-1` is router `epp-a`;
+3. the pod alone. Splitting one router's replicas is a safe mistake;
+   merging two routers is not.
+
+The scrape `job` and the `llm_d_router_gateway` label are recorded only.
+They never merge routers: one job or gateway can span the old and the new
+router. A traffic row with no `pod` (an older build, or a test fake) goes
+by its app label value instead.
+
+**Names.** A router keeps its pods' app label value as its name when every
+pod carries exactly that one value, no other router in the namespace
+carries it that day, and it is not another router's Deployment name. So a
+labelled pool reads exactly as before, with the same selector text. Else
+the name is the Deployment's (the StatefulSet's, the pod's).
+
+**Which InferencePool a router reports** comes from the ready-servers rows
+(`EPP_POOL_FALLBACK_QUERY`, by pod), else from the std-dev rows
+(`EPP_POOL_QUERY`) by app label.
+
+**Which pool an InferencePool belongs to** (`place_inference_pools`), first
+rule that fits. Nothing is guessed:
+
+| rule | when | `source` |
+| --- | --- | --- |
+| `a` | cluster.yaml names it for a pool | `cluster.yaml` |
+| `carried` | the last stored day placed it (by a, b, c, an answer or the first-day seed) in a pool still declared in its namespace | `inferred` |
+| `b` | checks 1 to 4 pass | `inferred` |
+| `c` | several pools in the namespace; exactly one lost an InferencePool that served on the last stored day; checks 2 and 3 pass for it | `inferred` |
+| `waiting` | b or c would pass, but the old InferencePool still carried traffic today (one day only) | `undeclared` |
+| `d` | none of these: not placed | `undeclared` |
+
+The checks: (1) the namespace holds one declared pool; (2) it served
+exactly the names (`target_model_name`) the pool served on the last stored
+day, else cluster.yaml's `model` (model files are not read in Step 0);
+(3) its ready servers are no more than the pool's `expected_servers` or
+its ready count on the last stored day; (4) the pool has a server label,
+or one of its InferencePools that served on the last stored day carries
+none today. When more new InferencePools qualify by replacement than the
+pool has stopped ones, none is placed that way.
+
+**Rule d.** The InferencePool is measured on its own and is one finding
+(`possible_new_pool`, with `rule: "d"`). Each pool in its namespace that
+lost its router since the last stored day (every pool, on a day with no
+earlier day) runs on it **provisionally**: the block's `provisional` is
+true and `provisional_why` says why. A provisional pool-day opens no case:
+the runner copies the flag into the summary (`traffic_provisional`) and
+every signal of that pool-day is watch-only. Several candidate pools each
+run on it. The routers it runs on are not the pool's own, so a
+provisional block's status is `ok` (or `unknown` when traffic is missing),
+with no `changes` and no `router_changes`: the one item is the
+`possible_new_pool` finding. The discovery's `active_epps` and the carry
+keep the pool's own routers, share and served names. An InferencePool that
+waited its one day stays rule d (the carry keeps it under `waiting`) while
+it carries traffic and is not placed; it never waits again.
+
+**Stops.** In the pods form a pool's EPP rules stop for three reasons
+only (`stop_kind`): `traffic_reply` (no traffic reply), `which_pool_reply`
+(neither which-pool reply), `no_router_traffic` (no placed or provisional
+router of the pool carried traffic). There is no `setup_error`, and no
+stop for a missing name or label. A router whose traffic is missing (NaN)
+keeps being measured: `traffic_complete` is false and the status
+`unknown`, and nothing stops. `to_confirm` is always empty: placements are
+`report` lines, and rule d is one finding.
+
+**The carry** (`snapshots/<day>/traffic-carry.json`, schema
+`traffic-carry/1`): what the pods form needs from the last stored day
+(placements, InferencePools waiting, which served, each pool's main
+routers, served names and ready count). It is built once from earlier
+days' stored replies, then never rewritten, so a day re-run later gets
+the same answer. The first pods day's carry is seeded from the last
+legacy day's verdict of record (its discovery); until that verdict is
+there the recorder leaves the file to the verdict run. Expected names that
+do not exist under the new naming are dropped from that one comparison,
+with a report line. A file that is not a `traffic-carry/1` document is not
+used by any reader: the day is checked with no carry (only the
+`--traffic-previous` a run is given), with the note "the day's traffic
+carry is not used: <why>".
+
+```python
+carry_of(result, carry, day, *, from_day=None) -> dict     # pure; a legacy result seeds one
+day_carry(snapshot_dir) -> dict | None                       # the stored file; ValueError if not a carry
+carry_from_previous(previous) -> dict | None                 # a live run's carry, from --traffic-previous
+saved_discovery(result, carry=None, previous=None, *, day=None) -> dict  # what a run saves for the next
+empty_carry(day) -> dict
+```
+
+A run saves `saved_discovery(...)` for the next live run's
+`--traffic-previous`: a legacy result's discovery as before, a pods
+result's facts in the carry's shape (the rule pack's `traffic_discovery`,
+the runner's discovery file), so the history goes on from run to run.
+A stored day replayed live against a local Prometheus (`rules replay
+--local`, the busy pass) keeps its form: the rule pack's `--traffic-form`,
+and on a pods day the day's carry as `--traffic-previous` (none when the
+file cannot be used: that replay runs with no history and says so).
+
+**The pods block**: today's keys first, in today's order (`expected_from`
+is `cluster.yaml` or `last_stored_day`; `inference_pools` items gain `rule`
+and `why`), then:
+
+```json
+{"form": "pods", "stop_kind": null, "provisional": false, "provisional_why": [],
+ "traffic_complete": true,
+ "routers": {"router-v2": {"deployment": "router-v2", "kind": "deployment",
+   "named_by": "pod_name", "name_basis": "deployment",
+   "pods": ["router-v2-6fd477d685-4njlx"], "inference_pools": ["ip-a2"],
+   "ip_source": "ready_endpoints", "traffic": 86400.0, "traffic_basis": "requests",
+   "served_models": ["m-1"], "models_complete": true, "serving": "main",
+   "provisional": false, "jobs": [], "gateways": []}},
+ "epp_pods": ["router-v2-6fd477d685-4njlx"],
+ "epp_selector": {"form": "pods", "routers": [{"name": "router-v2", "kind": "deployment",
+                  "pods": ["router-v2-6fd477d685-4njlx"]}], "other_pods": []},
+ "epp_match": {"label": "pod", "values": ["router-v2-6fd477d685-4njlx"], "source": "pods",
+               "confirmed": true},
+ "waiting_inference_pools": [], "report": ["InferencePool ip-a2 placed in pool pool-a by rule b: ..."]}
+```
+
+`epp_selector` is `{"form": "app", "routers": [{"name", "kind": "app_label"}]}`
+when every measured router goes by its app label; then there is no
+`epp_match`. The result also carries `"form": "pods"` and `"check":
+"pods/1"` at the top, and `cluster.inference_pools` and `cluster.routers`
+give every placement and router of the day.
+
+**Dry runs.** On a pods day the recorder writes the day's check result to a
+file and passes `--traffic-result FILE` to each detector's `--dry-run`.
+The dry run then fills the pool's router variables from the same block the
+snapshot run uses, so both ask the same text. A pool left out of the file
+(a stopped one) uses cluster.yaml's active routers, as before.
 
 ### infer_servers (C2)
 

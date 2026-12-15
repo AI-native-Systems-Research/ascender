@@ -115,7 +115,11 @@ def pool_scope_for(cluster: "core_scope.Cluster", pool_id: str,
 
     When an EPP name in use for this pool also exists in another namespace,
     `$EPP_SELECTOR` gets the pool's namespace in front, so EPP numbers are
-    this pool's alone. The scope's notes say so.
+    this pool's alone. The scope's notes say so. A pods-form selector
+    (core's `epp_form` "pods") already names the namespace and is left as
+    it is. The prefixed value stays app form, so a block with both
+    $NAMESPACE_SELECTOR and $EPP_SELECTOR keeps its legacy text, even when
+    the prefixed value is a pod label (`namespace="ns", pod=~"a|b"`).
     """
     try:
         scope = core_scope.pool_scope(cluster, pool_id, lookback=lookback,
@@ -124,7 +128,8 @@ def pool_scope_for(cluster: "core_scope.Cluster", pool_id: str,
         raise ConfigError(str(exc)) from exc
     scope = with_fit_producers(cluster, scope)
     shared = epp_names_elsewhere(cluster, pool_id, scope.epps, seen)
-    if shared and "EPP_SELECTOR" in scope.values:
+    pods_form = scope.epp_form == core_scope.EPP_FORM_PODS
+    if shared and "EPP_SELECTOR" in scope.values and not pods_form:
         values = dict(scope.values)
         values["EPP_SELECTOR"] = (f"{values['NAMESPACE_SELECTOR']}, "
                                   f"{values['EPP_SELECTOR']}")
