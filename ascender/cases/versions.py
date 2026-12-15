@@ -267,12 +267,7 @@ def commit_evidence(ws: Path, case: Mapping[str, Any], repo: Mapping[str, Any]
         if seen:
             out["version"] = seen
     elif base and "epp" in comps:
-        try:
-            names = [e.name for e in scope.load_cluster(Path(ws) / "cluster.yaml")
-                     .active_epps(pool)]
-        except (OSError, ValueError, KeyError):
-            names = []
-        got = _epp_info(ws, base, pool, names) if names else None
+        got = epp_build_of_day(ws, base, pool)["info"]     # the day's routers (#102)
         if got and got.get("commits"):
             out["build"] = list(got["commits"])
     return out
@@ -525,6 +520,66 @@ def cluster_of_day(ws: Path, day: str) -> tuple[Optional[scope.Cluster], Optiona
         return None, None
 
 
+def _traffic_epps(ws: Path, day: str, pool_id: str) -> list[str]:
+    """The EPPs the day's saved traffic names for the pool (snapshot.json)."""
+    doc = _load_json(Path(ws) / "snapshots" / day / "snapshot.json") if day else None
+    for p in (doc.get("pools") or []) if isinstance(doc, Mapping) else []:
+        if isinstance(p, Mapping) and p.get("pool_id") == pool_id:
+            v = p.get("variables")
+            epps = v.get("epps") if isinstance(v, Mapping) else None
+            return sorted(str(e) for e in epps or [])
+    return []
+
+
+def epp_build_of_day(ws: Path, day: str, pool_id: str,
+                     cluster: Optional[scope.Cluster] = None) -> dict[str, Any]:
+    """The routers pool `pool_id` ran on `day` and their build info:
+    {names, where, info (_epp_info, or None), served}.
+
+    The routers are the day's own, first found wins: the EPPs its saved
+    traffic names (snapshot.json), the active EPPs of the cluster.yaml it ran
+    with (config-used), and only then today's cluster.yaml (`cluster`, else
+    read from the workspace). Today's roles say who serves now, not then
+    (issue #102). With today's active EPPs naming no commit that day, a
+    router of the pool today's cluster.yaml keeps as spare or retired that
+    did report that day is the one taken. `served` is false when the names
+    are today's active EPPs and the day did not show them serving."""
+    names = _traffic_epps(ws, day, pool_id)
+    if names:
+        return {"names": names, "where": f"the traffic saved on {day} "
+                f"(snapshots/{day}/snapshot.json)",
+                "info": _epp_info(ws, day, pool_id, names), "served": True}
+    day_cluster, where = cluster_of_day(ws, day) if day else (None, None)
+    if day_cluster is not None:
+        names = [e.name for e in day_cluster.active_epps(pool_id)]
+        return {"names": names, "where": where, "served": True,
+                "info": _epp_info(ws, day, pool_id, names) if names else None}
+    if cluster is None:
+        try:
+            cluster = scope.load_cluster(Path(ws) / "cluster.yaml")
+        except (OSError, ValueError, KeyError):
+            cluster = None
+    names = [e.name for e in cluster.active_epps(pool_id)] if cluster else []
+    where = f"today's cluster.yaml ({day} kept neither its traffic's EPPs nor a cluster.yaml)"
+    got = _epp_info(ws, day, pool_id, names) if names and day else None
+    out = {"names": names, "where": where, "info": got,
+           "served": bool(got and got.get("commits"))}
+    if out["served"] or not (got and got.get("other_pods")) or cluster is None:
+        return out
+    # Today's active EPP named no commit that day, and other pods did: a
+    # router the pool has since put aside may be the one the day ran.
+    ran = [e for e in cluster.epps_for(pool_id, ("spare", "retired"))
+           if e.name not in names and (_epp_info(ws, day, pool_id, [e.name]) or {})
+           .get("commits")]
+    if not ran:
+        return out
+    names = [e.name for e in ran]
+    return {"names": names, "info": _epp_info(ws, day, pool_id, names), "served": True,
+            "where": f"the build info saved on {day}, where "
+                     + ", ".join(f"{e.name} ({e.role} in today's cluster.yaml)" for e in ran)
+                     + " reported and today's active EPP did not"}
+
+
 def commit_for(ws: Path, case: Mapping[str, Any], repo: Mapping[str, Any],
                component: str) -> dict[str, Any]:
     """{commit, how: supplied|measured|inferred|missing, source, note}, and
@@ -552,28 +607,39 @@ def commit_for(ws: Path, case: Mapping[str, Any], repo: Mapping[str, Any],
                 "note": f"no recorded data names the commit of {component}; the owner "
                         "supplies it"}
     cluster = scope.load_cluster(Path(ws) / "cluster.yaml")
-    names = [e.name for e in cluster.active_epps(case["pool_id"])]
     base = str((case.get("baseline") or {}).get("snapshot_id") or "")
-    got = _epp_info(ws, base, case["pool_id"], names) if base else None
+    # The routers the baseline day ran, not today's active ones (issue #102)
+    day = epp_build_of_day(ws, base, case["pool_id"], cluster)
+    names, got = day["names"], day["info"]
     if got and len(got.get("commits") or []) == 1:
         return {"commit": got["commits"][0], "how": "measured",
-                "source": f"snapshots/{base} {EPP_INFO_LABEL} (active EPP {', '.join(names)})",
-                "note": None}
+                "source": f"snapshots/{base} {EPP_INFO_LABEL} (EPP {', '.join(names)}, from "
+                          f"{day['where']})", "note": None}
     why = (f"the baseline day {base} " + ("did not record the EPP build info"
                                           if not got else
                                           f"gave {got.get('commits') or got.get('error')}"))
+    if not day["served"] and got and got.get("other_pods"):
+        # The day ran routers that today's cluster.yaml does not tie to the
+        # pool: a commit of today's active EPP read on another day would
+        # name a router that may not have served then.
+        return {"commit": None, "how": "missing", "source": None,
+                "note": f"{why} for {', '.join(names) or 'no EPP'} (from {day['where']}), and "
+                        f"commits for pods {', '.join(got['other_pods'])}; which router served "
+                        "the pool that day is not known"}
     snaps = Path(ws) / "snapshots"
     days = sorted(p.name for p in (snaps.iterdir() if snaps.is_dir() else ())
                   if p.is_dir() and p.name[:1].isdigit() and p.name != base)
     for d in sorted(days, key=lambda d: (abs(_n(d) - _n(base)), d)):
-        other = _epp_info(ws, d, case["pool_id"], names)
+        other = _epp_info(ws, d, case["pool_id"], names) if names else None
         if other and len(other.get("commits") or []) == 1:
             return {"commit": other["commits"][0], "how": "inferred",
-                    "source": f"snapshots/{d} {EPP_INFO_LABEL} (active EPP {', '.join(names)})",
+                    "source": f"snapshots/{d} {EPP_INFO_LABEL} (EPP {', '.join(names)}, the "
+                              f"baseline day's router from {day['where']})",
                     "note": f"{why}; read on {d} instead, so the pool may have run something "
                             "else on the baseline day"}
     return {"commit": None, "how": "missing", "source": None,
-            "note": why + "; no complete snapshot names one commit for the active EPP"}
+            "note": why + "; no complete snapshot names one commit for EPP "
+                    + (", ".join(names) or f"of pool {case['pool_id']} (from {day['where']})")}
 
 
 def _n(day: str) -> int:

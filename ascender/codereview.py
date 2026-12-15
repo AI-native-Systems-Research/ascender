@@ -364,13 +364,6 @@ def _from_supplied(rows: Sequence[Mapping[str, Any]], names: Sequence[str], pool
     return best
 
 
-def _epp_names(cluster: scope.Cluster, pool: str) -> list[str]:
-    try:
-        return [e.name for e in cluster.active_epps(pool)]
-    except scope.ScopeError:
-        return []
-
-
 def _tag_where(repo: Mapping[str, Any], got: Mapping[str, Any]) -> str:
     """Where checkouts.fetch_tag found a tag, in words."""
     if got["where"] == "clone":
@@ -440,16 +433,14 @@ def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_
             out.update(commit=got["commit"], how="measured", source=got["source"])
         digest_note = got.get("note")
     if out["commit"] is None and unit["component"] == "epp":
-        # By router name: the names the day itself ran with, as roles in
-        # today's cluster.yaml have no dates
-        day_cluster, where = versions.cluster_of_day(ws, day)
-        if day_cluster is None:
-            where = f"today's cluster.yaml ({day} kept no cluster.yaml of its own)"
-        names = _epp_names(day_cluster or cluster, pool)
-        got = versions._epp_info(ws, day, pool, names) if names else None
+        # By router name: the routers the day itself ran (its saved traffic,
+        # else its own cluster.yaml), as roles in today's cluster.yaml have
+        # no dates (issue #102)
+        ran = versions.epp_build_of_day(ws, day, pool, cluster)
+        names, where, got = ran["names"], ran["where"], ran["info"]
         if got and len(got.get("commits") or []) == 1:
             out.update(commit=got["commits"][0], how="measured",
-                       source=f"snapshots/{day} {versions.EPP_INFO_LABEL} (active EPP "
+                       source=f"snapshots/{day} {versions.EPP_INFO_LABEL} (EPP "
                               f"{', '.join(names)}, from {where})")
         elif not names:
             notes.append(f"{where} lists no active EPP for pool {pool}")

@@ -18,9 +18,9 @@ from pathlib import Path
 import pytest
 
 from ascender import inbox, ledger, report, unattended
-from ascender.cases import apply as apply_mod, stages, store
+from ascender.cases import apply as apply_mod, stages, store, versions
 from ascender.seams import approvals as approvals_mod, memory
-from phase4_fakes import PLAN, git, world  # noqa: F401  (fixture)
+from phase4_fakes import CLUSTER, PLAN, git, world  # noqa: F401  (fixture)
 
 
 def _case(w, cid=None):
@@ -386,6 +386,88 @@ def test_a_commit_read_on_another_day_is_inferred_and_asked(world):
     assert res["state"] == "waiting"
     (bs,) = res["case"]["blind_spots"]
     assert w.commit in bs["question"] and "inferred" in " ".join(res["why"])
+
+
+# --------------------------------------------------------------------------- #
+# A router swapped after the baseline day (issue #102)
+# --------------------------------------------------------------------------- #
+
+NEW_COMMIT = "f" * 40          # the replacement router's commit: never the baseline's
+
+
+def _build_info(w, day: str, pod: str, commit: str, snapshot: object = None) -> Path:
+    d = w.ws / "snapshots" / day
+    (d / "replies").mkdir(parents=True)
+    (d / "snapshot.json").write_text(json.dumps(snapshot or {}))
+    (d / "replies" / "replies.jsonl").write_text(json.dumps(
+        {"ok": True, "body": {"data": {"result": [{"metric": {"commit": commit, "pod": pod}}]}},
+         "question": {"label": "versions.epp_info", "pool": "p1"}}) + "\n")
+    return d
+
+
+def _swapped(w, *, baseline_pod: str = "p1-epp-abc-1", snapshot: object = None) -> Path:
+    """p1 ran p1-epp (w.commit) on the baseline day; later it moved to
+    p1-router (NEW_COMMIT), and today's cluster.yaml retires p1-epp."""
+    (w.ws / "supplied-versions.yaml").unlink()
+    base = _build_info(w, "2026-11-21", baseline_pod, w.commit, snapshot)
+    _build_info(w, "2026-11-22", "p1-router-abc-1", NEW_COMMIT)
+    (w.ws / "cluster.yaml").write_text(
+        "cluster_id: c1\npools:\n  - id: p1\n    namespace: ns1\nepps:\n"
+        "  - {name: p1-router, pool: p1, role: active, since: '2026-11-22'}\n"
+        "  - {name: p1-epp, pool: p1, role: retired, since: null}\n")
+    return base
+
+
+def _measured_old(w) -> dict:
+    res = opened(w)
+    assert res["case"]["blind_spots"] == []
+    (co,) = res["case"]["checkouts"]
+    assert (co["commit_how"], co["commit"]) == ("measured", w.commit)
+    return co
+
+
+def test_a_swapped_router_is_read_by_the_routers_the_baseline_days_traffic_named(world):
+    w = world
+    _swapped(w, snapshot={"pools": [{"pool_id": "p1", "variables": {"epps": ["p1-epp"]}}]})
+    co = _measured_old(w)
+    assert "snapshot.json" in co["commit_source"] and "p1-epp" in co["commit_source"]
+
+
+def test_a_swapped_router_is_read_by_the_cluster_yaml_the_baseline_day_ran_with(world):
+    w = world
+    base = _swapped(w)
+    used = base / "config-used" / "cluster" / "cluster.yaml"
+    used.parent.mkdir(parents=True)
+    used.write_text(CLUSTER)                               # p1-epp active that day
+    co = _measured_old(w)
+    assert "config-used" in co["commit_source"]
+
+
+def test_a_retired_router_that_reported_on_the_baseline_day_is_the_one_read(world):
+    w = world
+    _swapped(w)                    # the day kept neither its traffic's EPPs nor a cluster.yaml
+    co = _measured_old(w)
+    assert "retired in today's cluster.yaml" in co["commit_source"]
+
+
+def test_a_router_nobody_declares_is_not_answered_with_todays_routers_commit(world):
+    w = world
+    _swapped(w, baseline_pod="p1-gateway-abc-1")
+    res = stages.open_case(w.ws, w.case_id, by="test agent", tools=w.tools())
+    assert res["state"] == "waiting"
+    (bs,) = res["case"]["blind_spots"]
+    assert bs["key"] == "commit:router"
+    assert NEW_COMMIT not in bs["question"] and NEW_COMMIT not in json.dumps(res["case"])
+    [asked] = (w.ws / "inbox").rglob("*blind-spot*.md")
+    assert "p1-gateway-abc-1" in asked.read_text()     # the day's router, named for the owner
+
+
+def test_commit_evidence_reads_the_baseline_days_routers(world):
+    w = world
+    _swapped(w)
+    case = {"pool_id": "p1", "baseline": {"snapshot_id": "2026-11-21"}}
+    ev = versions.commit_evidence(w.ws, case, {"name": "router", "components": ["epp"]})
+    assert ev["build"] == [w.commit]
 
 
 # --------------------------------------------------------------------------- #

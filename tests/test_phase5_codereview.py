@@ -604,6 +604,43 @@ def test_a_past_day_reads_its_routers_from_the_cluster_yaml_it_ran_with(ws, tmp_
     assert "today's cluster.yaml" in m["new"]["source"]
 
 
+def _swap_pine(ws: Path, tmp_path: Path) -> dict[str, str]:
+    """D1 ran pine-epp-v1 (old commit), D2 pine-epp-v2 (new); today's
+    cluster.yaml retires v1. D1 keeps no cluster.yaml of its own."""
+    import yaml
+    c = _router_repo(ws, tmp_path)
+    for day, epp, pod, commit in ((D1, "sha256:e1", "pine-epp-v1-abc-1", c["old"]),
+                                  (D2, "sha256:e2", "pine-epp-v2-abc-1", c["new"])):
+        snap = f5.write_snapshot(ws, day, versions_doc=_versions("v1.0.0", epp=epp))
+        _replies(snap, pod, commit[:9])
+    now = yaml.safe_load((ws / "cluster.yaml").read_text())
+    now["epps"] = [e for e in now["epps"] if e["pool"] != "pine"] + [
+        {"name": "pine-epp-v2", "pool": "pine", "role": "active"},
+        {"name": "pine-epp-v1", "pool": "pine", "role": "retired"}]
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(now, sort_keys=False))
+    return c
+
+
+def test_a_past_day_reads_its_routers_from_its_saved_traffic(ws, tmp_path):
+    c = _swap_pine(ws, tmp_path)
+    p = ws / "snapshots" / D1 / "snapshot.json"
+    doc = json.loads(p.read_text())
+    doc["pools"] = [{"pool_id": "pine", "variables": {"epps": ["pine-epp-v1"]}}]
+    p.write_text(json.dumps(doc))
+    m = _epp_material(ws)
+    assert (m["old"]["how"], m["old"]["full"]) == ("measured", c["old"])
+    assert "pine-epp-v1" in m["old"]["source"] and "snapshot.json" in m["old"]["source"]
+    assert (m["new"]["how"], m["new"]["full"]) == ("measured", c["new"])
+
+
+def test_a_past_day_with_no_routers_of_its_own_reads_the_retired_router_that_reported(
+        ws, tmp_path):
+    c = _swap_pine(ws, tmp_path)
+    m = _epp_material(ws)
+    assert (m["old"]["how"], m["old"]["full"]) == ("measured", c["old"])
+    assert "pine-epp-v1 (retired in today's cluster.yaml)" in m["old"]["source"]
+
+
 def test_build_info_for_routers_cluster_yaml_does_not_name_says_so(ws, tmp_path):
     c = _router_repo(ws, tmp_path)
     for day, epp, commit in ((D1, "sha256:e1", c["old"]), (D2, "sha256:e2", c["new"])):
