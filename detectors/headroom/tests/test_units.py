@@ -25,24 +25,35 @@ def const(key):
 
 # tokens_to_gpu_seconds: each phase reads its own rate, anything else refused.
 
+def _watching():
+    asked = []
+
+    def read(key):
+        asked.append(key)
+        return RATES[key]
+
+    return asked, read
+
+
 def test_prefill_tokens_use_the_prefill_rate():
-    assert units.tokens_to_gpu_seconds(5000.0, "prefill", const) == 5.0
+    asked, read = _watching()
+    assert units.tokens_to_gpu_seconds(5000.0, "prefill", read) == 5.0
+    assert asked == ["throughput.prefill_tokens_per_gpu_second"]
 
 
 def test_decode_tokens_use_the_decode_rate():
-    assert units.tokens_to_gpu_seconds(5000.0, "decode", const) == 250.0
+    asked, read = _watching()
+    assert units.tokens_to_gpu_seconds(5000.0, "decode", read) == 250.0
+    assert asked == ["throughput.decode_tokens_per_gpu_second"]
 
 
 @pytest.mark.parametrize("phase", ["Prefill", "both", "", None])
 def test_an_unknown_phase_is_refused_before_any_rate_is_read(phase):
-    asked = []
-
-    def watching(key):
-        asked.append(key)
-        return RATES[key]
-
-    with pytest.raises(ValueError, match="phase must be prefill|decode"):
-        units.tokens_to_gpu_seconds(5000.0, phase, watching)
+    asked, read = _watching()
+    # The "|" is escaped: unescaped, it is a regex "or", and the match would
+    # pass on any message that merely contains "decode".
+    with pytest.raises(ValueError, match=r"phase must be prefill\|decode, got "):
+        units.tokens_to_gpu_seconds(5000.0, phase, read)
     assert asked == []
 
 
