@@ -1001,13 +1001,22 @@ def test_confirm_epp_via_the_cli_says_what_changed_then_that_nothing_did(flow_ws
             "--epp", "pine-epp-v2", "--since", D2, "--who", "the owner"]
     assert cli_main(argv) == 0
     out = capsys.readouterr().out
-    assert "cluster.yaml: " in out and "nothing to change" not in out
+    assert "cluster.yaml: pine-epp-v1: role active -> spare\n" in out
+    assert f"cluster.yaml: pine-epp-v2: added, role active, since {D2}\n" in out
+    assert "nothing to change" not in out
     assert f"{D2} is marked mixed for pool pine" in out
     assert f"Note: no verdict of record for {D2}." in out
+    text = (flow_ws / "cluster.yaml").read_text()
+    roles = {e["name"]: (e["role"], e["since"]) for e in yaml.safe_load(text)["epps"]}
+    assert roles == {"pine-epp-v1": ("spare", None), "pine-epp-v0": ("spare", None),
+                     "pine-epp-v2": ("active", D2)}
+    assert list(rollout.mixed_days(flow_ws, "pine")) == [D2]
     assert cli_main(argv) == 0
     out = capsys.readouterr().out
     assert "cluster.yaml: cluster.yaml already says so; nothing to change" in out
+    assert "role active -> spare" not in out and "added" not in out
     assert f"{D2} was already marked mixed for pool pine" in out
+    assert (flow_ws / "cluster.yaml").read_text() == text
 
 
 def test_confirm_epp_via_the_cli_in_an_active_active_pool_marks_no_day(flow_ws, capsys):
@@ -1016,9 +1025,12 @@ def test_confirm_epp_via_the_cli_in_an_active_active_pool_marks_no_day(flow_ws, 
                    "--epp", "pine-epp-v2", "--since", D2, "--who", "Avery"])
     out = capsys.readouterr().out
     assert rc == 0
+    assert f"cluster.yaml: pine-epp-v2: added, role active, since {D2}\n" in out
+    assert "role active -> spare" not in out
     assert f"pool pine is active-active: no other router was demoted, and {D2} is not " \
            "marked mixed" in out
     assert "is marked mixed" not in out
+    assert D2 not in rollout.mixed_days(flow_ws, "pine")
 
 
 def test_confirm_epp_via_the_cli_stops_on_a_bad_day_and_changes_nothing(flow_ws, capsys):
@@ -1052,17 +1064,20 @@ def test_pool_routers_stops_without_a_cluster_yaml_or_a_stored_day(flow_ws, tmp_
 
 
 def test_code_review_post_refuses_day_or_pool(flow_ws, capsys):
+    before = _tree(flow_ws)
     for extra in (["--day", D2], ["--pool", "pine"]):
         rc = cli_main(["changes", "code-review", "--workspace", str(flow_ws),
                        "--post", "changes/code-review/x"] + extra)
         assert rc == 2
         assert capsys.readouterr().out == ("REFUSED: --post takes only the folder; --day and "
                                            "--pool are for preparing\n")
+        assert _tree(flow_ws) == before
 
 
 def test_code_review_stops_without_a_cluster_yaml(tmp_path, capsys):
     rc = cli_main(["changes", "code-review", "--workspace", str(tmp_path)])
     assert rc == 1 and "STOPPED: cluster.yaml not found" in capsys.readouterr().out
+    assert not any(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("argv", [
