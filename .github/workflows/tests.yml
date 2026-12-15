@@ -28,4 +28,4 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install -e '.[test]'
       - name: Tests under coverage (floor in .coveragerc)
-        run: scripts/coverage.sh -q
+        run: scripts/coverage.sh -q -n auto
