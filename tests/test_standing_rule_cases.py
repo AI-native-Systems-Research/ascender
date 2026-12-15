@@ -24,6 +24,7 @@ identities the runtime recorded.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -291,11 +292,25 @@ def _ruled_run(w, *, estimate=UNDER, limit=None):
     return on
 
 
+def _release(launched: dict, timeout: float = 30) -> None:
+    """Let a sleep_until_signalled run finish: once its engine has started,
+    put a `go` file in its work dir (the runs dir holds .runtime/logs)."""
+    runs = Path(launched["logs"]["engine"]).parents[2]
+    log = runs / "starts.log"
+    end = time.monotonic() + timeout
+    while not (log.exists() and log.read_text().split()):
+        assert time.monotonic() < end, f"the engine never started: {log}"
+        time.sleep(0.1)
+    (runs / log.read_text().split()[0] / "go").write_text("")
+
+
 @pytest.mark.parametrize("unattended_", [False, True], ids=["attended", "unattended"])
 def test_a_run_under_the_limit_starts_with_no_go_and_adds_one_cost_line(world, unattended_):
     w = world
     on = _ruled_run(w, limit={"hours": 1, "dollars": 5})
-    prep = w.prepared()
+    # Held until released: a run that ends inside ask_launch's own sync gets
+    # its cost line there, recorded by ask-launch, not by the sync below.
+    prep = w.prepared(experiment="sleep_until_signalled")
     appr = approvals_mod.local(w.ws, w.tools(unattended_))
     res = stages.ask_launch(w.ws, w.case_id, prep["prep_id"], appr=appr)
     assert res["state"] == "approved-under-rule", res
@@ -308,6 +323,8 @@ def test_a_run_under_the_limit_starts_with_no_go_and_adds_one_cost_line(world, u
     if unattended_:
         assert a["launched_unattended"]
     inv = res["launched"]["inv_id"]
+    assert guide.read_run_costs(w.ws) == []
+    _release(res["launched"])
     assert w.wait_done(w.study(), inv)["terminal"]
     c = stages.sync(w.ws, w.case_id, appr=appr, by="test sync")
     (launch,) = c["launches"]
