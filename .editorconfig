@@ -1,0 +1,41 @@
+# EditorConfig (https://editorconfig.org): tells your editor how the files
+# here are written. Each setting matches the files as they are today.
+root = true
+
+# Every file: UTF-8, Unix line endings, spaces (no tabs).
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+
+[*.py]
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{yaml,yml}]
+indent_size = 2
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.sh]
+indent_size = 2
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{html,css,js}]
+indent_size = 2
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.toml]
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# A few JSON test fixtures end without a newline. To leave them as they
+# are, only the indent is set here.
+[*.json]
+indent_size = 2
+
+# Markdown, patches and diffs: no trim and no added final newline. Trailing
+# spaces are a hard line break in Markdown and part of a patch's content.
