@@ -34,6 +34,10 @@ In order:
      changed, a new llm-d or vLLM image, and an edit to objective.yaml get
      inbox items. It opens no case and launches nothing.
    - **Traffic stop**: a pool whose EPP rules stopped gets an inbox item.
+     An earlier day's traffic-stop item is closed once the pool's router
+     checks run again; an earlier day's which-pool item (unmapped-epp,
+     possible-new-pool) once the day's traffic check places its
+     InferencePools with one pool (ascender/changes/placed.py).
    - **Due dates**: dates whose day has come get an inbox item.
    - **Follow-ups** (Phase 6, ascender.cases.followup): a shipped change
      whose check is due is compared with its predicted gain and its side
@@ -73,7 +77,7 @@ from ascender import routers as routersmod
 from ascender import goals as goalmod, inbox, ledger, notices, signals as sigmod, unattended, view
 from ascender.cases import followup, group
 from ascender.rules import costkey
-from ascender.changes import objective_watch, run as changes_run
+from ascender.changes import objective_watch, placed as placedmod, run as changes_run
 from ascender.seams import signals_in, work_queue
 from detectors.core import files, scope
 
@@ -343,6 +347,11 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["traffic_stops_ended"] = ended
         out(f"  traffic check: {_n(len(ended), 'router question')} of an earlier day closed, "
             "not needed: the pool's router was found again and its checks ran")
+    placed_ended = placedmod.end_placed_items(ws, snap_id, at)
+    if placed_ended:
+        res["placed_items_ended"] = placed_ended
+        out(f"  traffic check: {_n(len(placed_ended), 'which-pool question')} of an earlier "
+            "day closed, not needed: the traffic check placed its InferencePools")
     items += _due_items(ws, snap_id, at)
     items += _follow_ups(ws, snap_id, res, at, out)
     for pid, p in sdoc["pools"].items():
