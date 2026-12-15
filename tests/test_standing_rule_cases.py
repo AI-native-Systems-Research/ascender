@@ -295,9 +295,18 @@ def _ruled_run(w, *, estimate=UNDER, limit=None):
 def test_a_run_under_the_limit_starts_with_no_go_and_adds_one_cost_line(world, unattended_):
     w = world
     on = _ruled_run(w, limit={"hours": 1, "dollars": 5})
-    prep = w.prepared()
+    # The run waits for its `go` file, so it is still running when
+    # ask_launch syncs. A run that ended first got its cost line from
+    # ask_launch's own sync, not from the sync this test checks below.
+    prep = w.prepared(experiment="sleep_until_signalled")
     appr = approvals_mod.local(w.ws, w.tools(unattended_))
     res = stages.ask_launch(w.ws, w.case_id, prep["prep_id"], appr=appr)
+    assert guide.read_run_costs(w.ws) == []
+    # Let it finish: its runs folder holds .runtime/prepared/<prep>/card.md,
+    # and its run id is the one w.prepared() gave it.
+    work = Path(prep["card_path"]).parents[3] / f"fakerun{w.n:04d}{w.study().name[-6:]}"
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "go").write_text("")
     assert res["state"] == "approved-under-rule", res
     assert res["launched"] and res["launched"].get("inv_id"), res
     assert _items(w, "launch-approval") == []
