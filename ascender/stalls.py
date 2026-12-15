@@ -103,6 +103,7 @@ import yaml
 
 from ascender import steps as st
 from ascender import windows as wr
+from ascender.goals import server_role
 from detectors.core import files, scope
 
 SCHEMA = "stalls/1"
@@ -133,6 +134,17 @@ READY = "llm_d_epp_ready_endpoints"
 STALE = "llm_d_epp_flow_control_stale_endpoints"
 SAT = "llm_d_epp_flow_control_pool_saturation"
 ENGINE = "engine"
+
+#: What this check reads from a stored day, name -> the label that scopes it
+#: to a namespace. The recorder exports these for every pool
+#: (ascender/recorder/rawdata.py check_metrics), so a day recorded while the
+#: pool is onboarding has them too.
+RAW_INPUTS: dict[str, str] = {
+    **{name: "namespace" for name in (RUNNING, WAITING_BY_REASON, WAITING, KV, GEN, PROMPT,
+                                      PREEMPT, KV_FAIL, UP, ERRORS, OUTCOMES, REQUESTS, READY,
+                                      STALE, SAT)},
+    GPU: "exported_namespace",
+}
 
 #: Not recorded today. Each needs the owner's go (spec 4.8).
 NOT_RECORDED = {
@@ -283,15 +295,9 @@ class PoolDay:
     why: Optional[str] = None
 
 
-def _role_of(lab: Mapping[str, str], role_label: str) -> tuple[str, str]:
-    r = lab.get(role_label)
-    if r:
-        return str(r), "label"
-    pod = str(lab.get("pod") or "").lower()
-    for name in ("prefill", "decode"):
-        if name in pod:
-            return name, "pod name"
-    return "unknown", "not known"
+#: The role of a server series (ascender/goals.py server_role); the old name
+#: stays for ascender/survey.py.
+_role_of = server_role
 
 
 def _input(t: Any, metric: str) -> str:

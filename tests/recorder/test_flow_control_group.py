@@ -110,7 +110,9 @@ def _replies(w, d):
 
 
 def _flow(q):
-    return "flow_control" in q.query
+    """Does the question ask the flow-control group? (Not any flow_control
+    name: the stalls check reads two of them raw, rawdata.check_metrics.)"""
+    return any(name in q.query for name in summed.FLOW_METRICS)
 
 
 def _files(folder):
