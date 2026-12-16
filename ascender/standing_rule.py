@@ -315,18 +315,77 @@ def _no(step: str, why: str, *, gate: str = CHECK, on: Optional[Mapping[str, Any
     return Grant(False, step, why, facts=dict(facts), gate=gate, on=dict(on or {}))
 
 
-class _Checklist:
-    """The conditions of one step's check, asked in order. `yes` passes the
-    next one; `stop` fails it (no, or not known), marks the rest "not
-    checked" and gives the refusal; `grant` gives the approval once every
-    condition passed. The decision still stops at the first no."""
+#: The schema of Reading.explain() (issue #148).
+READING_SCHEMA = "standing-rule-reading/1"
+#: What a Reading does not have, because it is not an approval.
+_NOT_A_GRANT = ("ok", "record", "rule_event", "rule_by", "rule_on_at", "gate", "on", "text")
 
-    def __init__(self, g: Grant, labels: Sequence[str]):
-        self.g, self.labels, self.done = g, list(labels), []
+
+@dataclass(frozen=True)
+class Reading:
+    """What one step's conditions say, worked out whether the rule is on or
+    not (issue #148: "know what is routine, with the rule off").
+
+    It is never an approval. It is not a Grant: it has no `ok`, no
+    `record()` and names no event, so it can't be stored as an approval or
+    used where a Grant is expected (asking it for one of those raises
+    AttributeError). With the rule off, nothing may be approved by anyone
+    but the owner; a Reading only says which condition would fail.
+
+    `passed`: every condition said yes. `checks`: every condition, in
+    order, as a check keeps them (the ones after the first no are "not
+    checked"). `facts`: what the check would keep with an approval."""
+    step: str
+    passed: bool
+    why: str
+    checks: Sequence[Condition] = ()
+    facts: Mapping[str, Any] = field(default_factory=dict)
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _NOT_A_GRANT:
+            raise AttributeError(f"a Reading of {self.step!r} is not an approval: it has no "
+                                 f"{name}; only a Grant from a check can approve")
+        raise AttributeError(name)
+
+    def failed(self) -> Optional[Condition]:
+        """The first condition that said no or can't be told, or None."""
+        return next((c for c in self.checks if c.result in (NO, NOT_KNOWN)), None)
+
+    def explain(self, rule_why: str = "") -> dict[str, Any]:
+        """As plain data, to store or show (why_parts lays it out).
+        `rule_why`: why the rule itself does not approve the step (it is
+        off, or not on for this step), as covers() says it."""
+        return {"schema": READING_SCHEMA, "step": self.step, "list": LIST.get(self.step),
+                "passed": self.passed, "why": self.why, "rule_why": rule_why,
+                "checks": [c.to_dict() for c in self.checks]}
+
+
+def _grant_of(g: Grant, r: Reading) -> Grant:
+    """The check's answer once the rule covers the step (`g` is covers()'s
+    yes): the reading's refusal, or the approval with its checklist. The
+    same Grant the checks gave before readings existed."""
+    if not isinstance(g, Grant) or not g.ok or not isinstance(r, Reading) or r.step != g.step:
+        raise RuleError(f"{getattr(r, 'step', r)!r}: a reading becomes an answer only under "
+                        "the rule's own yes for the same step")
+    if not r.passed:
+        return Grant(False, g.step, r.why, facts=dict(r.facts), checks=tuple(r.checks),
+                     gate=CHECK, on=g.on)
+    return replace(_with(g, r.why, **r.facts), checks=tuple(r.checks))
+
+
+class _Checklist:
+    """The conditions of one step, asked in order. `yes` passes the next
+    one; `stop` fails it (no, or not known), marks the rest "not checked"
+    and gives the reading; `passed` gives the reading once every condition
+    passed. It stops at the first no. A check turns the reading into a
+    Grant (_grant_of) only when the rule covers the step."""
+
+    def __init__(self, step: str, labels: Sequence[str]):
+        self.step, self.labels, self.done = step, list(labels), []
 
     def _next(self) -> str:
         if len(self.done) >= len(self.labels):
-            raise RuntimeError(f"{self.g.step}: more conditions than labels")
+            raise RuntimeError(f"{self.step}: more conditions than labels")
         return self.labels[len(self.done)]
 
     def yes(self, detail: str = "") -> None:
@@ -336,16 +395,16 @@ class _Checklist:
         return [Condition(x, NOT_CHECKED) for x in self.labels[len(self.done):]]
 
     def stop(self, why: str, *, result: str = NO, detail: Optional[str] = None,
-             means: str = "", **facts: Any) -> Grant:
+             means: str = "", **facts: Any) -> Reading:
         self.done.append(Condition(self._next(), result, why if detail is None else detail,
                                    means))
-        return Grant(False, self.g.step, why, facts=dict(facts),
-                     checks=tuple(self.done + self._rest()), gate=CHECK, on=self.g.on)
+        return Reading(self.step, False, why, checks=tuple(self.done + self._rest()),
+                       facts=dict(facts))
 
-    def grant(self, why: str, **facts: Any) -> Grant:
+    def passed(self, why: str, **facts: Any) -> Reading:
         if len(self.done) != len(self.labels):
-            raise RuntimeError(f"{self.g.step}: a condition was not checked")
-        return replace(_with(self.g, why, **facts), checks=tuple(self.done))
+            raise RuntimeError(f"{self.step}: a condition was not checked")
+        return Reading(self.step, True, why, checks=tuple(self.done), facts=dict(facts))
 
 
 def never(step: str, what: str) -> Grant:
@@ -632,11 +691,23 @@ def check_stale_keep_going(ws: Path, *, recommended: Optional[str],
     turned off for its pool in rules/fitted.yaml, {pool, rule, since}
     (ascender.changes.stale.symptoms). It changes only the reason, never
     whether the check passes: such a flag still counts as not seen. Whether
-    it should count at all is the owner's call (issue #36), not decided."""
+    it should count at all is the owner's call (issue #36), not decided.
+
+    It stops at once when the rule does not cover the step; the conditions
+    alone are read_stale_keep_going's."""
     g = covers(ws, STALE_KEEP_GOING)
     if not g.ok:
         return g
-    c = _Checklist(g, STALE_CONDITIONS)
+    return _grant_of(g, read_stale_keep_going(recommended=recommended, hits=hits, seen=seen,
+                                              day=day, turned_off=turned_off))
+
+
+def read_stale_keep_going(*, recommended: Optional[str], hits: Sequence[Mapping[str, Any]],
+                          seen: Sequence[Optional[bool]], day: Optional[str],
+                          turned_off: Sequence[Optional[Mapping[str, Any]]] = ()) -> Reading:
+    """The conditions of check_stale_keep_going, worked out whether the rule
+    is on or not (issue #148). A Reading, never an approval."""
+    c = _Checklist(STALE_KEEP_GOING, STALE_CONDITIONS)
     if recommended != "keep-going":
         return c.stop(f"Ascender recommends {recommended or 'nothing yet'}, not keep-going",
                       detail=f"it recommends {recommended or 'nothing yet'}",
@@ -681,7 +752,7 @@ def check_stale_keep_going(ws: Path, *, recommended: Optional[str],
                       result=NOT_KNOWN, detail=f"for {_part(k, n)}, it can't be told",
                       means="Ascender can't tell whether the problem is still there")
     c.yes(f"all {n} on {day}")
-    return c.grant(f"every one of its flags is still seen on {day}, and the change named "
+    return c.passed(f"every one of its flags is still seen on {day}, and the change named "
                    "nothing it depends on", day=day, changes=len(hits))
 
 
@@ -868,11 +939,20 @@ def check_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
     and the plan's own estimate gives a figure for every part the limit
     sets, none of them over it. Anything else asks: a second run, over either
     part, no estimate, no limit, another kind of launch. `estimate_text` is
-    the plan's cost_estimate, as written."""
+    the plan's cost_estimate, as written. It stops at once when the rule
+    does not cover the step; the conditions alone are read_launch's."""
     g = covers(ws, LAUNCH)
     if not g.ok:
         return g
-    c = _Checklist(g, LAUNCH_CONDITIONS)
+    return _grant_of(g, read_launch(ws, capability=capability, estimate_text=estimate_text,
+                                    runs_before=runs_before))
+
+
+def read_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
+                runs_before: int) -> Reading:
+    """The conditions of check_launch, worked out whether the rule is on or
+    not (issue #148). A Reading, never an approval."""
+    c = _Checklist(LAUNCH, LAUNCH_CONDITIONS)
     if capability not in SIM_CAPABILITIES:
         return c.stop(f"a {capability or 'unknown'} launch is not a simulator run; "
                       "only a simulator run under the cost limit starts without your go",
@@ -929,7 +1009,7 @@ def check_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
                       result=NOT_KNOWN, means="Ascender can't tell whether the run stays "
                       "under the limit", **facts)
     c.yes(f"under {limit_text(lim)}")
-    return c.grant(f"under the cost limit ({limit_text(lim)}): the plan says "
+    return c.passed(f"under the cost limit ({limit_text(lim)}): the plan says "
                    f"{est['text']!r}", **facts)
 
 
@@ -966,11 +1046,20 @@ def check_decision_fact(ws: Path, *, rel: str, meta: Mapping[str, Any],
     own decision fact (knowledge/cluster/decision-<case>.md, type decision),
     the case's verdict.json is there, and the fact's source names that
     verdict's sha256 (its first 12 digits, as knowledge.draft_decision
-    writes it). A sweep fact, or any other fact, asks the owner."""
+    writes it). A sweep fact, or any other fact, asks the owner. It stops at
+    once when the rule does not cover the step; the conditions alone are
+    read_decision_fact's."""
     g = covers(ws, DECISION_FACT)
     if not g.ok:
         return g
-    c = _Checklist(g, FACT_CONDITIONS)
+    return _grant_of(g, read_decision_fact(ws, rel=rel, meta=meta, case_id=case_id))
+
+
+def read_decision_fact(ws: Path, *, rel: str, meta: Mapping[str, Any],
+                       case_id: Optional[str]) -> Reading:
+    """The conditions of check_decision_fact, worked out whether the rule is
+    on or not (issue #148). A Reading, never an approval."""
+    c = _Checklist(DECISION_FACT, FACT_CONDITIONS)
     cid = str(case_id or "").strip()
     if not cid:
         return c.stop("the fact names no finding, so it is not a verdict's decision fact; "
@@ -999,7 +1088,7 @@ def check_decision_fact(ws: Path, *, rel: str, meta: Mapping[str, Any],
                       means="the verdict changed since the fact was drafted, or the fact "
                             "was drafted from something else")
     c.yes(f"sha256 {vsha[:12]}...")
-    return c.grant(f"it restates the verdict of {cid} (verdict.json sha256 {vsha[:12]}...)",
+    return c.passed(f"it restates the verdict of {cid} (verdict.json sha256 {vsha[:12]}...)",
                    case_id=cid, verdict_sha256=vsha, fact=Path(str(rel)).as_posix())
 
 
@@ -1019,10 +1108,21 @@ def check_sweep_rule(ws: Path, *, name: str, draft_sha256: str, pools: Sequence[
     under the rule only when its replay is clean: for every pool it is for,
     a replay of this very draft (its sha256), complete, with no gaps, on
     exactly the days stored now, and at least one such day. "Clean" is what
-    the owner's approval needs today (ascender.rules.drafts.decide)."""
+    the owner's approval needs today (ascender.rules.drafts.decide). It
+    stops at once when the rule does not cover the step; the conditions
+    alone are read_sweep_rule's."""
     g = covers(ws, SWEEP_RULE)
     if not g.ok:
         return g
+    return _grant_of(g, read_sweep_rule(name=name, draft_sha256=draft_sha256, pools=pools,
+                                        replays=replays, stored_days=stored_days))
+
+
+def read_sweep_rule(*, name: str, draft_sha256: str, pools: Sequence[str],
+                    replays: Mapping[str, Optional[Mapping[str, Any]]],
+                    stored_days: Sequence[str]) -> Reading:
+    """The conditions of check_sweep_rule, worked out whether the rule is on
+    or not (issue #148). A Reading, never an approval."""
     # Every condition is asked (the reason names every gap, as before).
     gaps, conds = [], []
     no_pool = not list(pools)
@@ -1054,12 +1154,12 @@ def check_sweep_rule(ws: Path, *, name: str, draft_sha256: str, pools: Sequence[
     if gaps:
         conds = [replace(x, means="Ascender can't tell how the rule would have acted on "
                                   "every stored day") if x.result == NO else x for x in conds]
-        return Grant(False, SWEEP_RULE, f"rule-{name}'s replay is not clean, so it asks you: "
-                     + "; ".join(gaps), facts={"name": name, "sha256": draft_sha256},
-                     checks=tuple(conds), gate=CHECK, on=g.on)
-    return replace(_with(g, f"rule-{name} replayed cleanly on every stored day ({len(days)}) "
-                            f"for {', '.join(pools)}", name=name, sha256=draft_sha256,
-                         days=len(days)), checks=tuple(conds))
+        return Reading(SWEEP_RULE, False, f"rule-{name}'s replay is not clean, so it asks "
+                       "you: " + "; ".join(gaps), checks=tuple(conds),
+                       facts={"name": name, "sha256": draft_sha256})
+    return Reading(SWEEP_RULE, True, f"rule-{name} replayed cleanly on every stored day "
+                   f"({len(days)}) for {', '.join(pools)}", checks=tuple(conds),
+                   facts={"name": name, "sha256": draft_sha256, "days": len(days)})
 
 
 #: The conditions of check_sweep_rule (all asked: the reason names each gap).
