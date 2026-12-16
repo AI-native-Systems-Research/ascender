@@ -12,6 +12,12 @@ def main(argv: list[str] | None = None) -> int:
     unattended.refuse_old_name()
     parser = build_parser()
     args = parser.parse_args(argv)
+    # A finding's short ID (F-33) works wherever its long ID does (#148).
+    from ascender.cases import numbers
+    why = numbers.resolve_args(args)
+    if why:
+        print(f"ascender: {why}", file=sys.stderr)
+        return 2
     if args.command == "record":
         from ascender.recorder import cli as recorder_cli
         if not recorder_cli.resolve_workspace(args):

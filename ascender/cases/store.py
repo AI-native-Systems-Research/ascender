@@ -66,6 +66,9 @@ CLOSED_AS = ("nothing-to-do", "cant-tell", "merged", "duplicate", "denied", "res
 #: the owner said no, and the next sighting should not start it again. So
 #: does a rejected action, and a filed issue (the fix is upstream's now).
 REPEAT_INTO = ("nothing-to-do", "cant-tell", "denied", "filed", "rejected")
+#: Fields given once and never taken away (issue #148): the short number
+#: and the measured part of the title.
+ONCE = ("number", "first_measured")
 LABEL = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 #: How a done finding ended (CLOSED_AS), in the words a person reads
 #: (findings guide design, owner 2026-11-25, "Words": a closed case is
@@ -148,6 +151,10 @@ def new_case(*, case_id: str, cluster_id: str, pool_id: str, namespace: Optional
         # untested ([{lead, setting, sim_check, rung3, why, at, by}]). Both
         # are set aside with the round.
         "escalation": None, "untested": [],
+        # Issue #148: the finding's short number (F-33, ascender.cases.numbers)
+        # and the measured part of its title (ascender.cases.measured). Both
+        # are given once, when the finding is first saved, and never change.
+        "number": None, "first_measured": None,
     }
 
 
@@ -290,11 +297,46 @@ class LocalWorkQueue:
         return cid
 
     def save(self, case: Mapping[str, Any]) -> Path:
+        """Write case.json. The first save of a finding (it opens) gives it
+        its number and its measured part (ONCE); a later save from a copy
+        read before they were given keeps them. The caller's dict gets them
+        too."""
         p = case_dir(self.workspace, case["case_id"]) / CASE_FILE
+        old = p.read_text(encoding="utf-8") if p.is_file() else None
+        keep = self._once(case, old)
+        if keep:
+            if isinstance(case, dict):
+                case.update(keep)
+            case = dict(case, **keep)
         text = json.dumps(case, indent=1, sort_keys=True) + "\n"
-        if p.is_file() and p.read_text(encoding="utf-8") == text:
+        if old == text:
             return p
         return files.atomic_write_text(p, text)
+
+    def _once(self, case: Mapping[str, Any], old: Optional[str]) -> dict[str, Any]:
+        """The ONCE fields this save must add: new ones for a finding that
+        opens, the stored ones for a copy that lacks them."""
+        keep: dict[str, Any] = {}
+        if old is None:
+            from ascender.cases import measured, numbers
+            if case.get("number") is None:
+                n, _why = numbers.take(self.workspace)    # the tick says why, if None
+                if n is not None:
+                    keep["number"] = n
+            if case.get("first_measured") is None:
+                try:
+                    keep["first_measured"] = measured.first(self.workspace, case)
+                except (OSError, ValueError):
+                    pass                                   # the tick reads it again
+            return keep
+        try:
+            stored = json.loads(old)
+        except ValueError:
+            return keep
+        if isinstance(stored, Mapping):
+            keep = {k: stored[k] for k in ONCE
+                    if case.get(k) is None and stored.get(k) is not None}
+        return keep
 
     def add_events(self, case_id: str, events: Iterable[Mapping[str, Any]]) -> list[dict]:
         return ledger.append(case_dir(self.workspace, case_id) / EVENTS_FILE, events)

@@ -49,6 +49,10 @@ In order:
 
    A day with no verdict of record is not ticked: the tick says so for
    that day, reads nothing for it, and goes on with the other days.
+
+   Before the days, findings opened before short IDs get their number
+   (F-33, in the order they opened) and the measured part of their title,
+   once (ascender/cases/numbers.py, measured.py).
 3. **Grouping.** With `--group auto`, one case per waiting signal. Without
    it, the signals wait, and the agent groups them by the playbook
    (references/grouping.md) with `ascender group draft` / `apply`.
@@ -75,7 +79,7 @@ from ascender import stalls as stallsmod
 from ascender import tiers as tiersmod
 from ascender import routers as routersmod
 from ascender import goals as goalmod, inbox, ledger, notices, signals as sigmod, unattended, view
-from ascender.cases import followup, group
+from ascender.cases import followup, group, measured, numbers
 from ascender.rules import costkey
 from ascender.changes import objective_watch, placed as placedmod, run as changes_run
 from ascender.seams import signals_in, work_queue
@@ -459,6 +463,10 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
         bad += 1 if rc else 0
         days = days_to_tick(ws)
     for line in costkey.rename_in_workspace(ws):
+        out(line)
+    # Findings opened before short IDs and measured titles (issue #148): each
+    # gets its number and its measured part once. Only those fields change.
+    for line in numbers.number_old(ws) + measured.fill_old(ws):
         out(line)
     if not days:
         out("Tick: no new day to go through.")
