@@ -818,3 +818,102 @@ def test_a_router_with_no_ready_pods_drafts_no_mode():
 def test_one_router_drafts_no_mode(ws, tmp_path):
     res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool", "2"])
     assert "epp_mode" not in res["text"]
+
+
+# --------------------------------------------------------------------------- #
+# The deployments find: no InferencePool read
+# --------------------------------------------------------------------------- #
+
+
+def _component_epp(name: str, pool: str, component: str) -> dict:
+    return {"metadata": {"name": name},
+            "spec": {"replicas": 1, "template": {"metadata": {"labels": {
+                "app.kubernetes.io/component": component,
+                "llm-d-router-gateway": name}},
+                "spec": {"containers": [{"name": "epp", "args": [
+                    "--pool-name", pool]}]}}}}
+
+
+def _role_sts(name: str, app: str, role: str) -> dict:
+    return {"metadata": {"name": name},
+            "spec": {"replicas": 2, "template": {"metadata": {"labels": {
+                "app": app, "llm-d.ai/role": role}},
+                "spec": {"containers": [{"name": "vllm", "args": [
+                    "--model", "made-up/delta-9b"]}]}}}}
+
+
+DELTA = {
+    "deployments.apps": {"items": [
+        _component_epp("delta-g1-epp", "delta-g1", "epp-prefill"),
+        _component_epp("delta-g1-decode-epp", "delta-g1-decode", "epp-decode")]},
+    "statefulsets.apps": {"items": [
+        _role_sts("delta-prefill", "delta-prefill", "prefill"),
+        _role_sts("delta-decode", "delta-decode", "decode")]},
+    "leaderworkersets.leaderworkerset.x-k8s.io": {"items": []},
+    "services": {"items": [
+        service("delta-g1-epp", {"llm-d-router-gateway": "delta-g1-epp"}),
+        service("delta-g1-decode-epp", {"llm-d-router-gateway": "delta-g1-decode-epp"})]}}
+
+
+def test_find_from_deployments_reads_no_inferencepool(ws, tmp_path):
+    env = _kubeconfig(tmp_path)
+    fake = FakeKubectl({"delta-serving": DELTA}, routes=ROUTES)
+    out = cd.find_from_deployments(ws, namespaces=["delta-serving"], runner=fake, environ=env)
+    assert not any("inferencepools" in " ".join(c) for c in fake.calls)
+    assert [(p["number"], p["name"]) for p in out["pools"]] == [
+        (1, "delta-g1"), (2, "delta-g1-decode")]
+    by = {p["name"]: p for p in out["pools"]}
+    assert by["delta-g1"]["selector"] == {"app": "delta-prefill"}
+    assert by["delta-g1"]["epp_service"] == "delta-g1-epp"
+    assert by["delta-g1-decode"]["selector"] == {"app": "delta-decode"}
+    assert by["delta-g1-decode"]["epp_service"] == "delta-g1-decode-epp"
+    assert out["pools_from"] == "deployments" and out["notes"] == []
+    assert out["prometheus_url"] == "https://thanos-querier.apps.demo.example.test"
+    # The reads: the draft step's four types in the named namespace, then
+    # the routes. No InferencePool anywhere.
+    assert [(c[4], c[6]) for c in fake.calls] == [
+        ("delta-serving", "deployments.apps"), ("delta-serving", "statefulsets.apps"),
+        ("delta-serving", "leaderworkersets.leaderworkerset.x-k8s.io"),
+        ("delta-serving", "services"), ("openshift-monitoring", kube.PROM_ROUTE_TYPE)]
+    saved = json.loads((ws / "cluster-discover" / "found.json").read_text())
+    assert saved["pools"] == out["pools"] and saved["pools_from"] == "deployments"
+
+
+def test_find_from_deployments_needs_a_namespace(ws, tmp_path):
+    with pytest.raises(cd.DiscoverError, match="name at least one namespace"):
+        cd.find_from_deployments(ws, runner=FakeKubectl({}, routes=ROUTES),
+                                 environ=_kubeconfig(tmp_path))
+
+
+def test_find_from_deployments_notes_what_it_could_not_derive(ws, tmp_path):
+    # A messy namespace: two pools whose EPPs name no role and whose servers
+    # share no one label that tells them apart, and no services.
+    messy = {
+        "deployments.apps": {"items": [
+            epp_deploy("one-epp", None, "one-pool"), epp_deploy("two-epp", None, "two-pool"),
+            vllm_deploy("one-server", {"llm-d.ai/inferenceServing": "true"}, 1,
+                        ["--model", "made-up/one"]),
+            vllm_deploy("two-server", {"llm-d.ai/inferenceServing": "true"}, 1,
+                        ["--model", "made-up/two"])]},
+        "statefulsets.apps": {"items": []},
+        "services": {"items": []}}
+    out = cd.find_from_deployments(ws, namespaces=["mixed-serving"],
+                                   runner=FakeKubectl({"mixed-serving": messy}, routes=ROUTES),
+                                   environ=_kubeconfig(tmp_path))
+    assert [p["name"] for p in out["pools"]] == ["one-pool", "two-pool"]
+    assert all(p["selector"] == {} for p in out["pools"])
+    assert sum("no one label tells its servers apart" in n for n in out["notes"]) == 2
+    assert sum("no service was found" in n for n in out["notes"]) == 2
+    # The words carry the notes, so the owner sees what was derived.
+    assert any("note:" in line for line in cd.found_words(out))
+
+
+def test_find_from_deployments_skips_a_namespace_it_cannot_read(ws, tmp_path):
+    # One unreadable namespace (no permission, say) is noted and skipped,
+    # not a stop: the others still yield their pools.
+    out = cd.find_from_deployments(ws, namespaces=["delta-serving", "locked-serving"],
+                                   runner=FakeKubectl({"delta-serving": DELTA}, routes=ROUTES),
+                                   environ=_kubeconfig(tmp_path))
+    assert [p["name"] for p in out["pools"]] == ["delta-g1", "delta-g1-decode"]
+    assert any("locked-serving: nothing could be read" in n and "skipped" in n
+               for n in out["notes"])
