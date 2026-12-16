@@ -1,0 +1,89 @@
+{
+  "about": [
+    "This file lists Ascender's quality thresholds, where each one lives, and the rule for moving it when the results we see call for it.",
+    "Nothing reads this file. No script or workflow uses it, and nothing moves a threshold by itself.",
+    "A person checks the results, and when a rule below says so, changes the source file and this file in the same pull request.",
+    "If this file and a source file disagree, the source file is right. Fix this file.",
+    "It was added for issue #120 (the ACMM 'Auto-QA self-tuning' check)."
+  ],
+  "how_to_see_results": {
+    "coverage_on_main": [
+      "gh run list --workflow test.yml --branch main --status success --limit 5 --json databaseId",
+      "gh run view <id> --log | grep -E ' TOTAL |Per-file coverage floor'"
+    ],
+    "coverage_locally": "scripts/coverage.sh (runs the full suite; prints the same TOTAL and per-file lines)",
+    "run_time_on_main": "gh run list --workflow test.yml --branch main --status success --limit 10 --json createdAt,updatedAt"
+  },
+  "thresholds": [
+    {
+      "id": "total-coverage-floor",
+      "what": "Lowest total test coverage (statements and branches) that CI accepts, for ascender/, detectors/ and scripts/ together.",
+      "value": 88,
+      "unit": "percent",
+      "source": ".coveragerc",
+      "setting": "[report] fail_under",
+      "checked_by": "scripts/coverage.sh, which .github/workflows/test.yml runs on every pull request and every push to main",
+      "raise_when": "The last 5 green runs on main all print a TOTAL at least 4 points above the floor.",
+      "raise_to": "The lowest of those 5 totals, minus 2, rounded down. The 2-point gap keeps small changes from run to run from failing main.",
+      "lower_when": "Never by this rule. Only with the owner's yes and a stated reason.",
+      "when_a_pull_request_falls_below": "Add tests. Do not lower the floor to let a pull request pass.",
+      "limits": [
+        "At least 80 (tests/test_coverage_config.py).",
+        "Never below the per-file floor (tests/test_coverage_config.py, tests/test_check_file_coverage.py)."
+      ],
+      "also_update": "The comment above fail_under in .coveragerc: the measured total and the date."
+    },
+    {
+      "id": "per-file-coverage-floor",
+      "what": "Lowest coverage any one measured file may have, so the total cannot hide one weak file (issue #65).",
+      "value": 65,
+      "unit": "percent",
+      "source": ".coveragerc",
+      "setting": "[file_floor] fail_under",
+      "checked_by": "scripts/check_file_coverage.py, run by scripts/coverage.sh after the coverage report",
+      "raise_when": "The last 5 green runs on main all name a lowest file at least 4 points above the floor.",
+      "raise_to": "The lowest of those 5 lowest-file numbers, minus 2, rounded down, and never above the total floor.",
+      "lower_when": "Never by this rule. Only with the owner's yes and a stated reason.",
+      "when_a_pull_request_falls_below": "Add tests for the file the check names. Do not lower the floor to let a pull request pass.",
+      "limits": [
+        "At least 50 and not above the total floor (tests/test_coverage_config.py, tests/test_check_file_coverage.py)."
+      ],
+      "also_update": "The comment above fail_under in the [file_floor] section of .coveragerc: the lowest file's number and the date."
+    },
+    {
+      "id": "ci-time-limit",
+      "what": "Longest time the CI test job may run before GitHub stops it.",
+      "value": 60,
+      "unit": "minutes",
+      "source": ".github/workflows/test.yml",
+      "setting": "jobs.suite.timeout-minutes",
+      "checked_by": "GitHub Actions",
+      "keep": "At least twice the slowest of the last 10 green runs on main.",
+      "when_runs_get_close": "If a green run on main takes more than half the limit, first make the slow tests faster (issue #57 did this for one slow group). Raise the limit only if that is not enough.",
+      "lower_when": "Not needed. A limit far above the run time costs nothing.",
+      "who_changes_it": "A person. This is a workflow file, and agents cannot push workflow changes."
+    }
+  ],
+  "fixed_gates": [
+    {
+      "what": "Any warning fails the test run.",
+      "source": "pyproject.toml",
+      "setting": "[tool.pytest.ini_options] filterwarnings = [\"error\"]",
+      "why_not_tuned": "It is on or off, not a number."
+    },
+    {
+      "what": "A SKILL.md must stay under 500 lines.",
+      "source": "scripts/check_skill_spec.py",
+      "setting": "MAX_LINES = 500",
+      "why_not_tuned": "The limit comes from the Agent Skills spec, not from this repo's results."
+    }
+  ],
+  "last_checked": {
+    "date": "2026-12-16",
+    "run": "tests workflow on main, commit 56907ba",
+    "total": "91%",
+    "lowest_file": "ascender/seams/memory.py, 67%",
+    "run_time": "about 17 minutes",
+    "result": "No threshold moves. The total is 3 points above its floor and the lowest file 2 points above its floor; both rules need 4. The run used under a third of the time limit."
+  }
+}
