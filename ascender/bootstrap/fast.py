@@ -611,6 +611,18 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
         kwargs["runner"] = runner
     disc = _discover_draft(ws, answers, ev, by, runner, environ, at)
     cluster = disc["cluster"]
+    # A rule-off for a pool the draft does not have would be saved and never
+    # applied: stop on it here, before any read is sent.
+    stray = [x for x in answers.get("rule_offs") or []
+             if x.partition(":")[0].strip() not in cluster.pool_ids()]
+    if stray:
+        x = stray[0]
+        has = f"the draft has no pool {x.partition(':')[0].strip()}; pools: " \
+            + ", ".join(cluster.pool_ids())
+        if x in rule_offs:
+            raise FastError(f"--rule-off {x}: {has}")
+        raise FastError(f"{ROOT}/{STAGE}/{ANSWERS}: rule_offs entry {x!r}: {has}. Fix it "
+                        "by hand (a split or a drop renames or removes pools)")
     today = (now or datetime.now(timezone.utc)).date()
     day = today.isoformat()
 
@@ -827,7 +839,7 @@ def _apply_goal_overrides(pid: str, goals_: list[dict[str, Any]],
 def _apply_rule_offs(folder: Path, pid: str, answers: Mapping[str, Any]) -> None:
     """The owner's `--rule-off P:X`, written into the pool's draft fit."""
     offs = [x.split(":", 1) for x in answers.get("rule_offs") or []]
-    mine = {r.strip() for p, r in offs if p == pid and r.strip()}
+    mine = {r.strip() for p, r in offs if p.strip() == pid and r.strip()}
     if not mine or not folder.is_dir():
         return
     p = folder / "fitted.yaml"

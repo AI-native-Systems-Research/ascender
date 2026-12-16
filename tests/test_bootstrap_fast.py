@@ -779,6 +779,16 @@ def test_tweaks_redraft_and_change_the_code(owner):
     rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all",
                     "--rule-off", "app:no-such-rule")
     assert rc == 1 and "no rule no-such-rule" in out, out
+    # A pool the draft does not have stops too, and is not saved.
+    rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all",
+                    "--rule-off", f"nosuchpool:{rid}")
+    assert rc == 1 and "the draft has no pool nosuchpool; pools: " in out, out
+    assert "nosuchpool" not in (fast.stage(o.ws) / "answers.yaml").read_text()
+    # A padded pool part still matches its pool.
+    _draft(o, "--rule-off", f" app :{rid}")
+    fitted = yaml.safe_load((fast.stage(o.ws) / "rules" / "drafts" /
+                             f"onboard-app-{day}-so-far" / "fitted.yaml").read_text())
+    assert fitted["pools"]["app"]["rules"][rid]["state"] == "off"
     off = _draft(o, "--rule-off", f"app:{rid}")
     fitted = yaml.safe_load((fast.stage(o.ws) / "rules" / "drafts" /
                              f"onboard-app-{day}-so-far" / "fitted.yaml").read_text())
@@ -804,6 +814,16 @@ def test_tweaks_redraft_and_change_the_code(owner):
     goals = yaml.safe_load((fast.stage(o.ws) / "objective.yaml").read_text())
     assert sorted(goals["pools"]) == ["app"]
 
+    # Split the pair: the saved rule-offs name pool app, which the split
+    # renames, so the draft stops until they are fixed by hand.
+    rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all",
+                    "--split", "app")
+    assert rc == 1 and "rule_offs entry ' app :" in out and "Fix it by hand" in out \
+        and "pools: app-decode, app-prefill" in out, out
+    answers = fast.stage(o.ws) / "answers.yaml"
+    doc = yaml.safe_load(answers.read_text())
+    doc["rule_offs"] = [f"app-decode:{rid}"]
+    answers.write_text(yaml.safe_dump(doc))
     # Split the pair: two pools, a new code.
     split = _draft(o, "--split", "app")
     assert split["code"] != dropped["code"]
