@@ -1351,7 +1351,16 @@ def _summary(doc: Mapping[str, Any]) -> str:
 
 
 #: What the hand-offs line asks of you.
-HANDOFF_ASK = "Open one to say it shipped."
+HANDOFF_ASK = "Tick any that have shipped."
+#: Where the ticks go (ascender.ui.actions.HANDOFFS_PATH; a test holds them
+#: equal): one day, one name and one Confirm for every tick.
+SHIP_ACTION = "/handoffs/shipped"
+
+
+def ship_value(iid: str, digest: str) -> str:
+    """A tick's value: the item ID and the digest of its file, so an item
+    that changed since the page was drawn is refused."""
+    return f"{iid}:{digest}"
 
 
 def _seen(f: Mapping[str, Any]) -> str:
@@ -1365,11 +1374,17 @@ def _seen(f: Mapping[str, Any]) -> str:
     return f"Seen {n} days, last on {days[-1]}"
 
 
-def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any]) -> str:
+def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any],
+                 digests: Mapping[str, str]) -> str:
     words, red = worst_first.label(f)
     passed = (' <span class="tag passed" title="you passed it to the operators; it has not '
               'shipped yet">Passed on</span>') if f.get("passed_on") else ""
-    return (f'<li class="ho"><div class="ho-main"><a href="{e(wait_link(w))}" '
+    d = digests.get(w["item_id"])
+    tick = (f'<input type="checkbox" class="ship-tick" name="item" '
+            f'value="{e(ship_value(w["item_id"], d))}" aria-label="Shipped: {e(f["title"])}">'
+            if d else '<span class="muted small" title="the item could not be read; reload '
+                      'the page">-</span>')
+    return (f'<li class="ho">{tick}<div class="ho-main"><a href="{e(wait_link(w))}" '
             f'title="{e(w["item_id"])}">{e(f["title"])}</a> '
             f'<span class="cid">{e(f["case_id"])}</span>'
             f'<br><span class="muted small">{e(_seen(f))}</span></div>'
@@ -1377,11 +1392,15 @@ def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any]) -> str:
             f'{passed}</div></li>')
 
 
-def _handoffs(doc: Mapping[str, Any]) -> str:
-    """The hand-offs, one list grouped by pool: the pool with the worst
+def _handoffs(ctx: Ctx, doc: Mapping[str, Any], digests: Mapping[str, str]) -> str:
+    """The hand-offs, one checklist grouped by pool: the pool with the worst
     finding first, worst first inside a pool (ascender.worst_first, from
     saved data only), POOL_ROWS a pool and the rest in a fold that says how
-    many it holds. A plain <details>: it works with no script."""
+    many it holds. A plain <details>: it works with no script. Tick the ones
+    that shipped, give the day and your name: a check step, then one
+    Confirm (issue #110; this puts one form back on the first page, which
+    the owner's "a finding's buttons are on its own page" of 2026-12-02 had
+    kept off it)."""
     ho = handoff_waits(doc)
     if not ho:
         return ""
@@ -1391,7 +1410,7 @@ def _handoffs(doc: Mapping[str, Any]) -> str:
     found = {f["case_id"]: f for f, _ in ho}
     groups = []
     for pool, fs in worst_first.by_pool(found.values()):
-        rows = [_handoff_row(f, w) for f in fs for w in asks[f["case_id"]]]
+        rows = [_handoff_row(f, w, digests) for f in fs for w in asks[f["case_id"]]]
         more = rows[POOL_ROWS:]
         fold = (f'<details class="more"><summary>Show {len(more)} more</summary>'
                 f'<ul class="checklist">{"".join(more)}</ul></details>') if more else ""
@@ -1401,7 +1420,12 @@ def _handoffs(doc: Mapping[str, Any]) -> str:
             f'<span class="muted">{n} finding{"" if n == 1 else "s"}</span></div>'
             f'<ul class="checklist">{"".join(rows[:POOL_ROWS])}</ul>{fold}</div>')
     return (f'<h2 id="handoffs">Hand-offs <span class="muted">({len(ho)})</span></h2>'
+            f'<form method="post" action="{SHIP_ACTION}" class="ship-form">'
+            f'{_hidden(ctx.token, step="preview")}'
             f'<div class="handoffs">{"".join(groups)}</div>'
+            '<div class="ship-bar"><span class="ticked muted" aria-live="polite"></span>'
+            '<label>Shipped on <input type="date" name="day" required></label>'
+            f'{_who_field()}<button type="submit">Mark as shipped</button></div></form>'
             '<p class="muted small">Worst first: goals missed by the most, then goal '
             'priority, then days seen. Red: '
             f'{worst_first.times(worst_first.RED_AT)} over goal or more.</p>')
@@ -1419,10 +1443,10 @@ def findings_page(ctx: Ctx, view: Mapping[str, Any], f: Mapping[str, str], *,
     A headline with the decisions that wait on you, and the hand-offs on the
     line below; the "Waiting on you" table of gos and questions, one row per
     finding, each ask a link to where it is answered; the hand-offs, one
-    list grouped by pool, worst first; the ask form; then every finding, with
-    filters, a page at a time, in a fold that opens by itself when the link
-    holds a filter or a page number. A finding's buttons are on its own
-    page."""
+    checklist grouped by pool, worst first, to mark the ones that shipped;
+    the ask form; then every finding, with filters, a page at a time, in a
+    fold that opens by itself when the link holds a filter or a page number.
+    A finding's other buttons are on its own page."""
     doc, rows = view["map"], view["rows"]
     by_case = {x["case_id"]: x for x in list(doc["findings"]) + list(doc["done"])}
     last_seen = {r["case_id"]: r["last_seen"] for r in rows["open"] + rows["closed"]}
@@ -1439,7 +1463,7 @@ def findings_page(ctx: Ctx, view: Mapping[str, Any], f: Mapping[str, str], *,
             f'<tbody>{"".join(waiting)}</tbody></table>'
             '<p class="muted small">Click an ask to answer it. Click a finding to read it and '
             'act on it.</p>')
-    parts.append(_handoffs(doc))
+    parts.append(_handoffs(ctx, doc, view.get("handoff_digests") or {}))
     answered = len(doc.get("other_answered") or []) + sum(
         len(x.get("answered") or []) for x in by_case.values())
     if answered:

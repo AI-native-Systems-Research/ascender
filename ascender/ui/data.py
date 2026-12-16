@@ -557,12 +557,30 @@ def findings_view(workspace: Path, f: Optional[Mapping[str, str]] = None) -> dic
     """The Findings page (owner 2026-12-02: "Your findings" and "All
     findings" made one page): {"map": guide.build_map(ws), "rows":
     case_rows(ws), "shown": filter_rows(rows, f), "pools": the cluster's
-    pools, "pool_goals": each pool's goals and priorities}."""
+    pools, "pool_goals": each pool's goals and priorities, "handoff_digests":
+    {item ID: digest} for each waiting hand-off}."""
     doc = guide.build_map(workspace)
     rows = case_rows(workspace)
     return {"map": doc, "rows": rows, "shown": filter_rows(rows, f or {}),
             "pools": cluster_info(workspace)["pools"],
-            "pool_goals": store.goal_priorities(workspace)}
+            "pool_goals": store.goal_priorities(workspace),
+            "handoff_digests": _handoff_digests(workspace, doc)}
+
+
+def _handoff_digests(workspace: Path, doc: Mapping[str, Any]) -> dict[str, str]:
+    """Each waiting hand-off's item digest, for its tick on the page (issue
+    #110). An item that can't be read now gets no tick."""
+    out = {}
+    for f in list(doc["findings"]) + list(doc["done"]):
+        for s in f["steps"]:
+            for w in s["waits"]:
+                if w.get("kind") != "handoff":
+                    continue
+                try:
+                    out[w["item_id"]] = item_digest(workspace, w["item_id"])
+                except (NotFound, OSError):
+                    continue
+    return out
 
 
 def finding_map(workspace: Path, case_id: str) -> dict[str, Any]:

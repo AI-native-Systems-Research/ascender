@@ -13,8 +13,9 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     /[?show=&pool=&ns=&stage=&closed_as=&mine=&q=&open_page=&done_page=]
                            "Findings" (owner 2026-12-02: "Your findings" and
                            "All findings" made one page): what waits on you,
-                           one row per finding, then every finding with
-                           filters, 25 rows a page
+                           one row per finding; the hand-offs by pool, worst
+                           first, with a box to tick each (issue #110); then
+                           every finding with filters, 25 rows a page
     /cases                 sends you to / with the same filters (old links)
     /case/<id>             the finding's full map, above the case's sections
     /rules                 each pool's goals and every rule, with the newest day's numbers (read only)
@@ -29,6 +30,9 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     POST /inbox/<id>/answer        an answer; a go is one click, then Confirm:
                                    no code to type (the page takes the item's
                                    own short code), used once, `source: ui`
+    POST /handoffs/shipped         the ticked hand-offs shipped on one day: each
+                                   checked first, then one Confirm with your name;
+                                   each is the same answer as one at a time (issue #110)
     POST /finding/<id>/not-worth-it   ends it as "nothing to do", with a reason
     POST /finding/<id>/change-plan    the plan goes back with a note
     POST /finding/<id>/do-now         queues its next step in guide/requests/
@@ -277,7 +281,8 @@ class Handler(BaseHTTPRequestHandler):
             except (data.NotFound, store.CaseError) as exc:
                 self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
             return
-        if m or path == "/ask" or _ITEM_PATH.match(path) or _FINDING_PATH.match(path) or \
+        if m or path in ("/ask", actions.HANDOFFS_PATH) or _ITEM_PATH.match(path) or \
+                _FINDING_PATH.match(path) or \
                 _RULE_PATH.match(path) or _CONFIG_PATH.match(path):
             raise Refusal(HTTPStatus.METHOD_NOT_ALLOWED, "refused: an action must be a POST")
         raise Refusal(HTTPStatus.NOT_FOUND, "not found")
@@ -314,6 +319,8 @@ class Handler(BaseHTTPRequestHandler):
             cm = _CONFIG_PATH.match(path)
             if path == "/ask":
                 name, cid = "ask", None
+            elif path == actions.HANDOFFS_PATH:
+                name, cid = actions.HANDOFFS_SHIPPED, None
             elif rm:
                 name, cid = "rule-" + rm.group(1), None
             elif cm:
@@ -341,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         except actions.Stale as exc:
             title = ("This changed" if name in actions.RULE_ACTIONS + actions.CONFIG_ACTIONS
-                     else "This finding changed")
+                     + (actions.HANDOFFS_SHIPPED,) else "This finding changed")
             self._html(409, pages.message_page(ctx, title, str(exc), back=back, kind="warn"))
             return
         except data.NotFound as exc:

@@ -383,3 +383,7 @@ details.more > summary { cursor: pointer; padding: 6px 0; color: var(--agent); f
 details.all-fold { margin: 18px 0; }
 details.all-fold > summary.all-sum { cursor: pointer; font-size: 18px; font-weight: 700; padding: 8px 0; }
 details > summary:focus-visible { outline: 2px solid var(--agent); outline-offset: 2px; border-radius: 6px; }
+ul.checklist li.ho > input.ship-tick { margin: 4px 0 0; width: 18px; height: 18px; flex: 0 0 auto; }
+.ship-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 12px;
+  background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+.ship-bar .ticked { min-width: 5em; }
