@@ -100,39 +100,60 @@ Open: http://127.0.0.1:53817/?t=...
 Ctrl-C to stop.
 ```
 
-- **"Findings"** (`/`): the headline says how many gos and questions
-  wait on you, or "No decisions waiting on you". Hand-offs are counted on
-  the line below it, not as questions. Then a "Waiting on you" table of
-  the gos and questions, gos first, one row per finding, each ask a link
-  to where you answer it. Then the hand-offs, one list grouped by pool.
-  The pool with the worst finding comes first, and inside a pool the
-  worst comes first. The order uses saved data only: how far over its
-  goal a finding is, then goal priority, then days seen, then the newest
-  day, then the finding ID. A miss of 5× or more is red. A hand-off you
-  passed on says "Passed on". Each pool shows three rows; the rest are in
-  a fold that says how many it holds. Tick the hand-offs that shipped,
-  give the day and your name, and press "Mark as shipped": a check page
-  lists each finding and its `ascender inbox answer` command, then one
-  Confirm records each one as a single answer would (`source: ui`; the
-  follow-up is due about a week later). If an item changed since the page
-  was drawn, is no longer an open hand-off, or its finding is done,
-  nothing is recorded. If one fails part way, the page says which were
-  recorded and which were not. There is no undo. Below that, the form to ask a
-  question, then "All findings", in progress and done, with filters, 25
-  rows a page, in a fold. It opens by itself when the link holds a filter
-  or a page number. Each finding has its own page. It opens with four
-  short lines from Ascender's notes: what happened, why, what to do and
-  how sure. A line Ascender has not written says so; an older finding
-  shows "In short" and "What it affects" as before. Right under them is
-  your next step: a go's card, a question's short form, or, for a
-  hand-off, its write-up and its answer form. Everything else is in
-  folds: what was ruled out, what is not known, the full answer, what
-  was found, the notes, worth, leads, the goal and the path. When the
-  notes give a "Short title:", the finding's page, the "Waiting on you"
-  table and the hand-offs list show it in place of the full title (the
-  full title stays on the finding's page and as hover text). Every title
-  ends with what was first measured ("... at first"), and the short ID
-  (`F-33`) shows next to the long ID. The inbox is at `/inbox`.
+- **"To do"** (`/`): only what needs you. On the left, the list names
+  and how many each holds, in two groups. "Questions": Fix on this
+  machine; Costs money, or can't be undone; Only you know this; A finding
+  could go either way; How daily checks work. "Quick ones": Routine
+  approvals; Hand-offs; Steps that need a chat. A list with nothing in it
+  is not shown, and there is no grand total. On the right, only the list
+  you picked (at first, the first one that holds something). Each row is
+  the question and its finding (short ID and title); the note on the
+  right is only a cost, or that the finding is held up. "Steps that need
+  a chat" lists the findings whose next step needs a session with you.
+  The facts with no finding wait together as one row.
+- **Hand-offs** (on To do): one list grouped by pool. The pool with the
+  worst finding comes first, and inside a pool the worst comes first.
+  The order uses saved data only: how far over its goal a finding is,
+  then goal priority, then days seen, then the newest day, then the
+  finding ID. A miss of 5× or more is red. A hand-off you passed on says
+  "Passed on". Each pool shows three rows; the rest are in a fold that
+  says how many it holds. Tick the hand-offs that shipped, give the day
+  and your name, and press "Mark as shipped": a check page lists each
+  finding and its `ascender inbox answer` command, then one Confirm
+  records each one as a single answer would (`source: ui`; the follow-up
+  is due about a week later). If an item changed since the page was
+  drawn, is no longer an open hand-off, or its finding is done, nothing
+  is recorded. If one fails part way, the page says which were recorded
+  and which were not. There is no undo.
+- **"Findings"** (`/findings`): every finding, in one list per state.
+  "Needs you": waiting for your go, waiting for your input, paused by a
+  change, on your test cluster, needs a chat with you. "Nothing for you
+  to do": running, moving on, waiting for data, stuck, parked, done (each
+  says how it ended). A finding whose hand-off waits is under "Waiting for
+  your input", noted "hand-off ready". A paused finding, or one on your
+  test cluster, whose answer you gave is under "Moving on", noted "your
+  answer is in". "Handled" lists every answered and handled item, newest
+  first. Below the lists is the form to ask a question.
+- **An item's page** and **a finding's page**: the list you came from
+  stays on the left, your place marked, with Previous, Next and "3 of 8"
+  above. The question comes first, with Ascender's suggestion and the
+  choices. Then the finding: four short lines from Ascender's notes (what
+  happened, why, what to do, how sure; a line Ascender has not written
+  says so), and the full ID with a Copy button. Everything else is in
+  folds: what was ruled out, what is not known, the full answer, what was
+  found, the notes, worth, leads, the goal and the path. An item with no
+  finding has the same page without the finding's parts. After you
+  confirm an answer, the next item still waiting in that list opens, with a line
+  that says what was recorded; when none is left, the list opens.
+- **Titles**: when the notes give a "Short title:", the rows and the
+  finding's page show it in place of the full title (the full title stays
+  on the finding's page and as hover text). Every title ends with what
+  was first measured ("... at first"), and the short ID (`F-33`) shows
+  next to the long ID.
+- **Find**: the box at the top of every page finds a finding by its
+  name, its short ID (`F-33`) or its full ID. It only reads.
+- **Old links** still work: `/inbox` opens To do, `/inbox?item=ID` the
+  item's page, and the old "All findings" filters open Findings.
 - **"Goals and rules"** (`/rules`): each pool's goals, with their error
   budget, then a card each for the SLO check, the traffic shape alert,
   the tier check, the stall check and the router check: that they run,
@@ -180,8 +201,8 @@ Ctrl-C to stop.
     change where Ascender reads from (the Prometheus URL and CA bundle,
     the Kubernetes context and server), or change the notify command.
     Each is an `ascender cluster change draft` with `source: ui`; nothing
-    changes until your go on its `cluster-change` card in the inbox, which
-    says what it widens.
+    changes until your go on its `cluster-change` card, which opens on its
+    own page and says what it widens.
   - A rule's fit for one pool: off, on, or new alert levels. It is the
     same draft as `ascender rules change draft --pool P --rule R --off
     --why TEXT --by NAME`, with `source: ui`, tried on every stored day; its `rule-change` card shows what it would have done on them, and
