@@ -48,6 +48,20 @@ breaks: a finding lives in `cases/<id>/case.json` and has a `case_id`,
 flags are in `signals/`. The commands keep their names too:
 `ascender cases`, `ascender case show ID`, `--case ID`.
 
+Each finding also has a short ID, like `F-33`. It is given once, when the
+finding opens, in the order findings open, and never used again. Findings
+from before short IDs get theirs at the next tick; until then the page and
+the map show the long ID. Any command that takes a finding's ID takes the
+short ID too (`ascender case show F-33`, `ascender map --case F-33`; `f-33`
+works as well). The long ID stays the real key in the files.
+
+A finding's title is its plain name, then what was first measured, from
+saved data: "Slow evenings: e2e-p95 72.00 s at first, goal < 30 s". That
+part is the goal's value on the finding's first day; with no goal, the
+first flag's own number; with neither, the pool and the first day. It
+never changes, so it says "at first". The newest value is on the
+finding's page.
+
 ## The map (`ascender map`)
 
 `ascender map` reads the files and writes nothing. Its top part says what
@@ -116,7 +130,9 @@ Ctrl-C to stop.
   was found, the notes, worth, leads, the goal and the path. When the
   notes give a "Short title:", the finding's page, the "Waiting on you"
   table and the hand-offs list show it in place of the full title (the
-  full title stays on the finding's page and as hover text). The inbox is at `/inbox`.
+  full title stays on the finding's page and as hover text). Every title
+  ends with what was first measured ("... at first"), and the short ID
+  (`F-33`) shows next to the long ID. The inbox is at `/inbox`.
 - **"Goals and rules"** (`/rules`): each pool's goals, with their error
   budget, then a card each for the SLO check, the traffic shape alert,
   the tier check, the stall check and the router check: that they run,

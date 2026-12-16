@@ -29,7 +29,9 @@ everything else:
 - **Short title**: always, once you can say it in under 8 plain words. The
   page shows it in place of the finding's full title, in the Findings
   page's "Waiting on you" table and hand-offs list, and as the heading of
-  the finding's page.
+  the finding's page. Keep it a plain name, with no numbers: the page adds
+  the numbers itself (the short ID, like F-33, and what was first
+  measured, from saved data), so the line should not repeat them.
 - **Why it happened**, **What to do** and **How sure**: once the finding has
   an answer (a draft or final one), or earlier if you already know. Write
   only what the study or the data shows. "What to do" says whether the fix
