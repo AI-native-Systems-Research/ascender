@@ -215,7 +215,10 @@ def test_all_findings_lists_every_finding_in_order(ui, made):
 
 
 def test_the_first_page_has_no_buttons_only_the_filters_and_the_ask(ui):
-    """A finding's buttons are on its own page (owner 2026-12-02)."""
+    """A finding's buttons are on its own page (owner 2026-12-02). Issue
+    #110 puts one form back, for hand-offs only (tests/
+    test_handoffs_shipped.py); this workspace has none, so it has no such
+    form."""
     _, _, page = ui.get("/")
     assert re.findall(r'<form method="post" action="([^"]+)"', main(page)) == ["/ask"]
     assert 'class="go-form"' not in page and "/finding/" not in page

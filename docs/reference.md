@@ -96,7 +96,14 @@ Ctrl-C to stop.
   goal a finding is, then goal priority, then days seen, then the newest
   day, then the finding ID. A miss of 5× or more is red. A hand-off you
   passed on says "Passed on". Each pool shows three rows; the rest are in
-  a fold that says how many it holds. Below that, the form to ask a
+  a fold that says how many it holds. Tick the hand-offs that shipped,
+  give the day and your name, and press "Mark as shipped": a check page
+  lists each finding and its `ascender inbox answer` command, then one
+  Confirm records each one as a single answer would (`source: ui`; the
+  follow-up is due about a week later). If an item changed since the page
+  was drawn, is no longer an open hand-off, or its finding is done,
+  nothing is recorded. If one fails part way, the page says which were
+  recorded and which were not. There is no undo. Below that, the form to ask a
   question, then "All findings", in progress and done, with filters, 25
   rows a page, in a fold. It opens by itself when the link holds a filter
   or a page number. Each finding has its own page with its full map and

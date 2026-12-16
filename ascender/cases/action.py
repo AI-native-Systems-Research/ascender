@@ -563,6 +563,12 @@ def decline_issue(ws: Path, case_id: str, *, who: str, source: str, note: Option
 # --------------------------------------------------------------------------- #
 
 
+def parse_day(day: Optional[str]) -> str:
+    """The day a hand-off shipped (YYYY-MM-DD, a real day); ActionError
+    otherwise. The page checks it before it records anything."""
+    return _parse_day(day)
+
+
 def _parse_day(day: Optional[str]) -> str:
     d = str(day or "").strip()
     if not _DAY.match(d):

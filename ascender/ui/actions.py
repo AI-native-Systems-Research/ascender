@@ -76,6 +76,7 @@ The Config tab's forms (issue #34; CONFIG_ACTIONS):
 """
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -109,6 +110,12 @@ CONFIG_PAGE = "/config"
 #: New limits are a cluster.yaml draft (ascender.cluster_change), and the
 #: owner's go is its `cluster-change` card in the inbox.
 RULE_ACTIONS = ("rule-on", "rule-off", "rule-limits")
+#: Mark several hand-offs as shipped at once, from the Findings page's
+#: checklist (issue #110): POST /handoffs/shipped.
+HANDOFFS_SHIPPED = "handoffs-shipped"
+HANDOFFS_PATH = pages.SHIP_ACTION
+#: At most this many ticks a request (the page never shows near this many).
+MAX_TICKS = 200
 RULE_PAGE = "/standing-rule"
 #: Words shown after an action, by the `msg` key in the link. Fixed words,
 #: so a link cannot make the page say something else.
@@ -136,7 +143,9 @@ DONE = {"closed": "Closed.", "reopened": "Reopened.", "merged": "Merged.",
         "baselines-adopted": "The drafted baselines are in use. Entries a person wrote were "
                              "kept, and the old file is kept as a dated copy.",
         "finding-done": "That card's finding was done, so nothing was acted on and the card "
-                        "is closed. This is the finding it went into."}
+                        "is closed. This is the finding it went into.",
+        "shipped": "Marked as shipped. Ascender checks each one about a week after the day "
+                   "it shipped."}
 
 
 class ActionError(ValueError):
@@ -215,7 +224,8 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
             "rule-limits": "changing the standing rule's limits",
             "config-cluster": "drafting a change to cluster.yaml",
             "config-rule": "drafting a change to a rule",
-            "config-baselines": "putting a pool's baselines in use"}.get(name)
+            "config-baselines": "putting a pool's baselines in use",
+            HANDOFFS_SHIPPED: "marking hand-offs as shipped"}.get(name)
     if what is None:
         raise data.NotFound(f"no action {name!r}")
     unattended.refuse_if_set(what, environ)
@@ -226,6 +236,8 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
         return _ask(ws, form, step, environ)
     if name == "answer":
         return _answer(ws, case_id or "", form, step, environ, tools)
+    if name == HANDOFFS_SHIPPED:
+        return _handoffs_shipped(ws, form, step, environ, tools)
     if name in RULE_ACTIONS:
         return {"rule-on": _rule_on, "rule-off": _rule_off,
                 "rule-limits": _rule_limits}[name](ws, form, step, environ)
@@ -380,6 +392,8 @@ def error_back(ws: Path, name: str, case_id: Optional[str],
         return RULE_PAGE
     if name in CONFIG_ACTIONS:
         return CONFIG_PAGE
+    if name == HANDOFFS_SHIPPED:
+        return "/"
     if name != "answer":
         return pages.case_link(case_id) if case_id else "/"
     back = _one(form, "back") or "inbox"
@@ -488,6 +502,177 @@ def _answer(ws, iid, form, step, environ, tools=None):
         fields={"digest": _one(form, "digest"), "choice": choice, "who": who, "note": note,
                 "value": value, "back": back},
         card=_card(ws, item) if is_go else None)
+
+
+# --------------------------------------------------------------------------- #
+# Several hand-offs marked as shipped at once (issue #110)
+# --------------------------------------------------------------------------- #
+
+
+def _ticks(form: Mapping[str, Sequence[str]]) -> list[tuple[str, str]]:
+    """(item ID, digest) for each tick, in the page's order."""
+    raw = [str(v).strip() for v in form.get("item") or [] if str(v).strip()]
+    if not raw:
+        raise ActionError("tick at least one hand-off")
+    if len(raw) > MAX_TICKS:
+        raise ActionError(f"at most {MAX_TICKS} hand-offs at once")
+    out = []
+    for v in raw:
+        iid, sep, digest = v.rpartition(":")
+        if not sep or not iid or not digest:
+            raise ActionError(f"{v!r} is not a hand-off from the page")
+        out.append((iid, digest))
+    seen = [i for i, _ in out]
+    twice = sorted({i for i in seen if seen.count(i) > 1})
+    if twice:
+        raise ActionError(f"ticked twice: {', '.join(twice)}")
+    return out
+
+
+def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
+                 ) -> tuple[str, str, list[tuple[dict[str, Any], str]]]:
+    """Check every tick before anything is written: (day, who, [(item, the
+    finding's title)]). Refuses the whole request when one item changed
+    since the page was drawn (Stale), is not an open hand-off that can take
+    "shipped", or belongs to a finding that is done; or when the day is not
+    a real day or no person is named. Reads only."""
+    from ascender.cases import action as action_mod, apply as apply_mod, stages
+    ticks = _ticks(form)
+    who = _who(form)
+    # apply.answer's own checks on the name, before anything is written.
+    if who.startswith("<") or "\n" in who or len(who) > apply_mod.MAX_TEXT:
+        raise ActionError("say who chose: the person's name")
+    try:
+        day = action_mod.parse_day(_need(form, "day", "the day it shipped"))
+    except action_mod.ActionError as exc:
+        raise ActionError(str(exc)) from None
+    q = store.LocalWorkQueue(ws)
+    changed, wrong, out = [], [], []
+    mine: set[str] = set()
+    for iid, digest in ticks:
+        try:
+            item = data.check_item(ws, iid)
+            now = data.item_digest(ws, iid)
+        except (data.NotFound, OSError):
+            wrong.append(f"{iid}: no such inbox item")
+            continue
+        if digest != now:
+            changed.append(iid)
+            continue
+        cid = str(item.get("case_id") or "")
+        if item.get("kind") != pages.HANDOFF_KIND:
+            wrong.append(f"{iid}: not a hand-off")
+            continue
+        if inbox.status(ws, item) != "open":
+            wrong.append(f"{iid}: already answered")
+            continue
+        if "shipped" not in apply_mod.choices_for(item):
+            wrong.append(f"{iid}: it can't take \"shipped\"")
+            continue
+        try:
+            case = q.get(cid) if cid else None
+        except store.CaseError:
+            case = None
+        if case is None:
+            wrong.append(f"{iid}: it belongs to no finding")
+            continue
+        a = case.get("action") or {}
+        if case.get("status") != "open" or case.get("stage") != "action" \
+                or a.get("route") != "handoff" or (a.get("shipped") or {}).get("day"):
+            wrong.append(f"{iid}: its finding {cid} is done")
+            continue
+        try:      # the holds action.choose checks too (stages._need)
+            stages.not_paused(case)
+            stages.not_waiting_rung3(case)
+        except stages.StageError as exc:
+            wrong.append(f"{iid}: {exc}")
+            continue
+        if cid in mine:
+            wrong.append(f"{iid}: its finding {cid} is ticked twice")
+            continue
+        mine.add(cid)
+        out.append((item, str(case.get("title") or cid)))
+    if changed:
+        raise Stale(f"{_n_items(changed)} changed since you opened the page "
+                    f"({', '.join(changed)}); nothing was recorded. Reload and tick again.")
+    if wrong:
+        raise ActionError("Nothing was recorded. " + "; ".join(wrong) + ".")
+    return day, who, out
+
+
+def _shipped_on(ws: Path, cid: str, iid: str, day: str) -> bool:
+    """Did this answer reach the finding (its shipped day, from this item)
+    before it failed? Read again, so a failure part way is reported as it
+    is."""
+    try:
+        a = store.LocalWorkQueue(ws).get(cid).get("action") or {}
+    except (store.CaseError, OSError, ValueError):
+        return False
+    s = a.get("shipped") or {}
+    return s.get("day") == day and s.get("item_id") == iid
+
+
+def _n_items(ids: Sequence[str]) -> str:
+    return "1 hand-off" if len(ids) == 1 else f"{len(ids)} hand-offs"
+
+
+def _ship_argv(ws: Path, iid: str, day: str, who: str) -> list[str]:
+    return ["ascender", "inbox", "answer", iid, "--choice", "shipped", "--value", day,
+            "--who", who] + _ws_args(ws)
+
+
+def _handoffs_shipped(ws, form, step, environ, tools=None):
+    """Mark several hand-offs as shipped with one day, one name and one
+    Confirm. Each is the same answer as one at a time (apply.answer, choice
+    "shipped", value the day, source ui), so its events, its follow-up date
+    and the unattended check stay the same. Everything is checked first,
+    again at Confirm; if one still fails part way, it stops and says which
+    were recorded and which were not."""
+    from ascender.cases import apply as apply_mod
+    day, who, ticked = _ship_checks(ws, form)
+    if step == "do":
+        done: list[str] = []
+        for n, (item, title) in enumerate(ticked):
+            iid = str(item["item_id"])
+            try:
+                apply_mod.answer(ws, iid, choice="shipped", who=who, source=SOURCE,
+                                 value=day, tools=tools, environ=environ)
+            except Exception as exc:      # noqa: BLE001 - said in full below, never hidden
+                half = _shipped_on(ws, str(item.get("case_id") or ""), iid, day)
+                if not done and not half:      # nothing recorded: the error as it is
+                    raise
+                exc_text = str(exc) or type(exc).__name__
+            else:
+                done.append(f"{title} ({iid})")
+                continue
+            left = [f"{t} ({i['item_id']})" for i, t in ticked[n + 1:]]
+            this = (f"{title} ({iid}): its finding is marked shipped, but its inbox item "
+                    f"was not closed, because {exc_text}" if half else
+                    f"Not recorded: {title} ({iid}), because {exc_text}")
+            raise ActionError(
+                f"Stopped part way. Recorded as shipped on {day}: "
+                + ("; ".join(done) if done else "none") + ". " + this
+                + (f". Not tried: {'; '.join(left)}" if left else "") + ".")
+        return Done("/", "shipped")
+    n = len(ticked)
+    lines = [f"{t} ({i['item_id']})" for i, t in ticked]
+    cmds = [" ".join(shlex.quote(a) for a in _ship_argv(ws, str(i["item_id"]), day, who))
+            for i, _ in ticked]
+    return Confirm(
+        title=f"Mark {_n_items([str(i['item_id']) for i, _ in ticked])} as shipped?",
+        summary=(f"Each of these {n} hand-offs shipped on {day}, by {who}. "
+                 if n > 1 else f"This hand-off shipped on {day}, by {who}. ")
+                 + "Ascender records each answer at once, the same way as one at a time, and "
+                 "checks each change about a week after it shipped. There is no undo.",
+        argv=_ship_argv(ws, str(ticked[0][0]["item_id"]), day, who),
+        argv_words=("The same from a terminal, one command a hand-off (the record then says "
+                    "source: chat instead of source: ui). The first is below; every one is "
+                    "listed above it."),
+        action=HANDOFFS_PATH, back="/#handoffs",
+        fields={"day": day, "who": who,
+                "item": [pages.ship_value(str(i["item_id"]), data.item_digest(ws, str(i["item_id"])))
+                         for i, _ in ticked]},
+        details=lines + [""] + cmds)
 
 
 # --------------------------------------------------------------------------- #

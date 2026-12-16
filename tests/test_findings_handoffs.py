@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 
 import guide_fakes as gf
-from ascender import guide, unattended
+from ascender import guide, inbox, unattended
+from ascender.seams import actions as seams_actions
 from ascender.ui import pages
 from test_case_ui import Running
 
@@ -48,10 +49,19 @@ def write_goals(ws: gf.Workspace, day: str, pools: dict) -> None:
 
 
 def handoff_case(ws, cid, *, pool="oak", goal=None, days=(DAY,), title=None, **action):
+    """A finding at its hand-off, and the hand-off's item with the choices
+    the real one offers (fewer once it was passed on)."""
     ws.case(cid, pool=pool, goal=goal, days=days, title=title, stage="action",
             plan=gf.plan(1, approved=gf.approval("plan")), rung=1, answer=gf.answer(),
             verdict=gf.verdict("operator-config"), action=gf.action("handoff", **action))
-    return ws.item("handoff", case_id=cid, pool=pool, key=["handoff", cid])
+    passed = bool(action.get("approved"))
+    path, _ = inbox.write_item(
+        ws.root, day=DAY, kind="handoff", key=[cid, "shipped?" if passed else "handoff"],
+        title="Has the change shipped?" if passed else "A change for the operators",
+        body="Made up for a test.",
+        choices=seams_actions.SHIPPED_CHOICES if passed else seams_actions.HANDOFF_CHOICES,
+        cluster_id=gf.CLUSTER_ID, pool_id=pool, case_id=cid, at=f"{DAY}T06:00:00Z")
+    return path.stem
 
 
 def made(root: Path, *, decisions: bool = True) -> gf.Workspace:
@@ -241,11 +251,6 @@ def test_all_findings_is_a_fold_that_opens_for_a_filter_or_a_page(ws):
     for q in ("?pool=oak", "?done_page=2", "?q=slow", "?mine=1", "?show=closed"):
         assert '<details class="all-fold" open>' in get(ws, "/" + q), q
     assert '<details class="all-fold" open>' not in get(ws, "/?msg=answered")
-
-
-def test_the_first_page_still_has_only_the_ask_form(ws):
-    page = get(ws)
-    assert re.findall(r'<form method="post" action="([^"]+)"', page) == ["/ask"]
 
 
 def test_several_gos_and_questions_are_counted_in_the_plural(tmp_path):
