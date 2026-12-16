@@ -334,8 +334,8 @@ def test_the_code_review_uses_the_recorded_version(tmp_path):
     ws = _ws(tmp_path, cache=_cache())
     got = codereview.resolve_side(
         ws, unit={"pool_id": "main", "component": "vllm", "roles": ["decode"]}, side="new",
-        day="2026-11-21", old_day="2026-11-20", new_day="2026-11-21", repo=None,
-        clone_ok=False, cluster=None, owner=None, supplied=[])
+        day="2026-11-21", old_day="2026-11-20", new_day="2026-11-21", sources=None,
+        cluster=None, owner=None, supplied=[])
     assert got["how"] == "measured" and got["commit"] == "1a2b3c4d5"
     assert got["source"].startswith("vLLM 0.9.9.dev100+g1a2b3c4d5")
 
