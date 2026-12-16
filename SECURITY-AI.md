@@ -86,9 +86,9 @@ that no agent may:
 - close an issue without evidence (a merged PR, or why the issue is
   invalid or a duplicate).
 
-At this level Hive puts a `hold` label on the PRs its agents open. A
-person reviews the PR and lifts the hold; a reviewer agent's comments
-do not. See Hive's
+A PR a Hive agent opens waits for a person. A person reviews it and
+decides whether to merge it; a reviewer agent's comments do not. See
+Hive's
 [ACMM policy matrix](https://github.com/hivecommons/hive/blob/v6/src/docs/acmm-policy-matrix.md)
 and [Level 4 rules](https://github.com/hivecommons/hive/blob/v6/examples/acmm/l4.md).
 
