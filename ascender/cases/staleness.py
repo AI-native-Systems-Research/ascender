@@ -271,6 +271,7 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
     grant = standing_rule.check_stale_keep_going(
         ws, recommended=choice, hits=hits, seen=[r.get("seen") for r in look["signals"]],
         day=look.get("day"), turned_off=[r.get("rule_off") for r in look["signals"]])
+    reading = _reading(choice, hits, look)
     answered = bool(rec.get("item_id")) and \
         inbox.status(ws, {"item_id": rec["item_id"]}) == "answered"
     # The whole answer, kept beside the one line (issue #36): which step,
@@ -285,10 +286,18 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
     else:
         why_asks = None if grant.ok else grant.why
         why_doc = None if grant.ok else grant.explain()
+    # With the rule not covering the step (off, say), its own answer says
+    # only that; the step's conditions, worked out all the same, say which
+    # one failed (issue #148). Never an approval.
+    read_doc = (reading.explain(rule_why=grant.why)
+                if choice == "keep-going" and not answered and not grant.ok
+                and grant.gate != standing_rule.CHECK else None)
     rec["recommendation"] = {"choice": choice, "because": because, "evidence": ev_files,
                              "by": by, "at": at, "item_id": rec.get("item_id"),
                              "look": {"day": look.get("day"), "summary": look.get("summary")},
-                             "asks_you_because": why_asks, "why_asks": why_doc}
+                             "changes": sorted(str(h.get("fingerprint")) for h in hits),
+                             "asks_you_because": why_asks, "why_asks": why_doc,
+                             "reading": read_doc}
     q.save(case)
     q.add_events(case_id, [stages._ev(
         "stale-recommended", case, who=by, source="agent", at=at,
@@ -297,7 +306,8 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
                 "item_id": rec.get("item_id"), "look": rec["recommendation"]["look"],
                 "rule": grant.text(), "why_asks": why_doc})])
     if why_doc is not None and not answered:
-        _item_with_why(ws, case, rec, why_doc)
+        _item_with_why(ws, case, rec, why_doc
+                       if standing_rule.why_parts(why_doc) or not read_doc else read_doc)
     out = {"state": "recommended", "grant": grant.text(), "asks_you_because": why_asks,
            "why_asks": why_doc, "look": look}
     if choice == "keep-going" and grant.ok and not answered:
@@ -309,6 +319,50 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
         return out
     out["case"] = q.get(case_id)
     return out
+
+
+def _reading(choice: str, hits: Sequence[Mapping[str, Any]], look: Mapping[str, Any]
+             ) -> standing_rule.Reading:
+    """The keep-going step's conditions for this pause, whether the rule is
+    on or not (standing_rule.read_stale_keep_going). Never an approval."""
+    rows = list(look.get("signals") or [])
+    return standing_rule.read_stale_keep_going(
+        recommended=choice, hits=hits, seen=[r.get("seen") for r in rows],
+        day=look.get("day"), turned_off=[r.get("rule_off") for r in rows])
+
+
+def keep_going_reading(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """For the guide (issue #148): Ascender's saved recommendation on this
+    paused finding, and the keep-going step's conditions as they are now,
+    read from the files (the pause record, the newest flags). Reads only.
+
+    {"recommendation": the saved one or None, "reading": Reading or None,
+    "changed": why the saved one no longer fits this pause, or None}.
+    None when the finding is not paused by a change. The reading is worked
+    out for the saved choice (keep-going's own conditions, its first being
+    that Ascender recommends keep-going), and is None with no saved one.
+    `changed`: a change touched the finding after Ascender looked, or the
+    saved one names another item than the pause's. A recommendation saved
+    before it kept the changes it saw can't be told: not known counts as
+    changed."""
+    rec = case.get("stale") or {}
+    if case.get("waiting") != store.PAUSED_STALE or not rec or rec.get("choice"):
+        return None
+    saved = rec.get("recommendation")
+    if not isinstance(saved, Mapping) or saved.get("choice") not in CHOICES:
+        return {"recommendation": None, "reading": None, "changed": None}
+    hits = _hits(rec)
+    changed = None
+    if saved.get("item_id") != rec.get("item_id"):
+        changed = (f"it was made for item {saved.get('item_id')}, not this pause's "
+                   f"({rec.get('item_id')})")
+    elif not isinstance(saved.get("changes"), list):
+        changed = "it does not say which changes it looked at, so whether one came since is " \
+                  "not known"
+    elif sorted(str(h.get("fingerprint")) for h in hits) != sorted(map(str, saved["changes"])):
+        changed = "a change touched the finding after Ascender looked"
+    return {"recommendation": dict(saved), "changed": changed,
+            "reading": _reading(str(saved["choice"]), hits, newest_look(ws, case, rec))}
 
 
 def _item_with_why(ws: Path, case: Mapping[str, Any], rec: Mapping[str, Any],

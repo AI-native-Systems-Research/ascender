@@ -38,15 +38,25 @@ returns a Grant. `Grant.ok` is False, with the reason in plain words, when
 the rule is off, when the step is not on the list the owner turned on, or
 when this case does not qualify (over the limit, no estimate, no limit, an
 incomplete replay, a fact that does not restate a verdict). A step that does
-not qualify goes to the owner, as today.
+not qualify goes to the owner, as today. Each check stops at once when the
+rule does not cover the step, so its conditions are not worked out there.
+
+**The reading** (`read_*`, issue #148): the conditions of a check, worked
+out whether the rule is on or not, so the guide can tell which items are
+routine with the rule off. A `Reading` is not a Grant and never an
+approval: it has no `ok`, no `record()` and names no event, and asking it
+for one of those raises. With the rule off, nothing may be approved by
+anyone but the owner. A check is the rule's yes for the step, then the
+step's reading.
 
 **Why this asks you** (issue #36): each check also keeps its whole
 checklist (`Grant.checks`: every condition, with yes / no / not known /
 not checked), and `Grant.gate` says whether a check said no or the rule
 itself did not cover the step (off, not on for it yet). A caller that
 refuses stores `Grant.explain()`; `why_lines` and `why_parts` lay it out
-for the inbox item, the page and the guide. With the rule off, nothing new
-is shown: every card is as it was before the rule existed.
+for the inbox item, the page and the guide. With the rule off, the rule's
+own answer adds nothing; a caller that also stores the step's reading
+(`Reading.explain()`) shows which condition failed (issue #148).
 
 **The record** (`Grant.record()`): every approval the rule gives has the
 source `standing-rule` (beside chat, inbox and ui; ledger.SOURCES), the who
@@ -427,30 +437,10 @@ NEVER_WHAT = {
 WHY_HEAD = "Why this asks you."
 
 
-def why_parts(doc: Any) -> Optional[dict[str, Any]]:
-    """A stored Grant.explain() as the parts of the "Why this asks you"
-    block: {"head", "rows": [{"n", "label", "result", "detail"}], "tail"}.
-    The inbox item, the page and the guide each lay them out. None when
-    there is nothing to show: an approval, or not a stored explanation (an
-    old item's one-line reason is shown as it is by its caller), or the rule
-    is off: with it off, every card is exactly as it was before the rule
-    existed (the reason is still stored). With no checklist (not on for
-    this step yet, never covers it, can't be read, or a reason outside the
-    checks), only "head" is set."""
-    if not isinstance(doc, Mapping) or doc.get("schema") != WHY_SCHEMA or doc.get("ok") \
-            or doc.get("gate") == OFF_GATE:
-        return None
-    why = " ".join(str(doc.get("why") or "").split())
-    rows = [r for r in doc.get("checks") or [] if isinstance(r, Mapping)]
-    if doc.get("gate") != CHECK or not rows:
-        return {"head": (why[:1].upper() + why[1:] + ".") if why else "It asks you.",
-                "rows": [], "tail": ""}
-    step = str(doc.get("step") or "")
-    rule = doc.get("rule") or {}
-    who = (f"turned on by {rule.get('by')} on {str(rule.get('at') or '')[:10]}"
-           if rule.get("by") else "turned on")
-    head = (f"Your standing rule lets Ascender {STEP_DO.get(step, 'do this step')} by itself "
-            f"(step `{step}`, {who}) only when all of these hold:")
+def _rows(rows: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]],
+                                                      Optional[tuple[int, str, str]]]:
+    """The rows of a checklist as the block shows them, and the first one
+    that failed: (n, result, what it means here), or None."""
     out, failed = [], None
     for i, r in enumerate(rows, 1):
         res = str(r.get("result") or "")
@@ -459,13 +449,73 @@ def why_parts(doc: Any) -> Optional[dict[str, Any]]:
                     "detail": detail if res != YES else ""})
         if failed is None and res in (NO, NOT_KNOWN):
             failed = (i, res, " ".join(str(r.get("means") or "").split()))
+    return out, failed
+
+
+def _cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def why_parts(doc: Any) -> Optional[dict[str, Any]]:
+    """A stored Grant.explain() as the parts of the "Why this asks you"
+    block: {"head", "rows": [{"n", "label", "result", "detail"}], "tail"}.
+    The inbox item, the page and the guide each lay them out. None when
+    there is nothing to show: an approval, or not a stored explanation (an
+    old item's one-line reason is shown as it is by its caller), or the rule
+    is off: with it off, the rule's own answer adds nothing to the card (the
+    reason is still stored). With no checklist (not on for this step yet,
+    never covers it, can't be read, or a reason outside the checks), only
+    "head" is set.
+
+    A stored Reading.explain() (issue #148: the rule is off, or does not
+    cover the step, and its conditions were worked out all the same) shows
+    which condition failed. One whose conditions all pass shows nothing:
+    the rule itself is then the only reason, as before."""
+    if isinstance(doc, Mapping) and doc.get("schema") == READING_SCHEMA:
+        return _reading_parts(doc)
+    if not isinstance(doc, Mapping) or doc.get("schema") != WHY_SCHEMA or doc.get("ok") \
+            or doc.get("gate") == OFF_GATE:
+        return None
+    why = " ".join(str(doc.get("why") or "").split())
+    rows = [r for r in doc.get("checks") or [] if isinstance(r, Mapping)]
+    if doc.get("gate") != CHECK or not rows:
+        return {"head": (_cap(why) + ".") if why else "It asks you.", "rows": [], "tail": ""}
+    step = str(doc.get("step") or "")
+    rule = doc.get("rule") or {}
+    who = (f"turned on by {rule.get('by')} on {str(rule.get('at') or '')[:10]}"
+           if rule.get("by") else "turned on")
+    head = (f"Your standing rule lets Ascender {STEP_DO.get(step, 'do this step')} by itself "
+            f"(step `{step}`, {who}) only when all of these hold:")
+    out, failed = _rows(rows)
     tail = ""
     if failed:
         n, res, means = failed
         tail = (f"Check {n} failed, so it asks you." if res == NO else
                 f"Check {n} can't be told, so it asks you.")
         if means:
-            tail += f" {means[:1].upper()}{means[1:]}."
+            tail += f" {_cap(means)}."
+    return {"head": head, "rows": out, "tail": tail}
+
+
+def _reading_parts(doc: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """why_parts for a stored Reading.explain(): the rule's own reason
+    first, then the conditions, and which one failed. None when every
+    condition passed (nothing failed to show)."""
+    rows = [r for r in doc.get("checks") or [] if isinstance(r, Mapping)]
+    out, failed = _rows(rows)
+    if doc.get("passed") or failed is None:
+        return None
+    step = str(doc.get("step") or "")
+    rule_why = " ".join(str(doc.get("rule_why") or "").split()).rstrip(".")
+    head = ((_cap(rule_why) + ". ") if rule_why else "") + (
+        f"Even with the rule on for this step, Ascender would "
+        f"{STEP_DO.get(step, 'do this step')} by itself (step `{step}`) only when all of "
+        "these hold:")
+    n, res, means = failed
+    tail = (f"Check {n} failed, so it would ask you even with the rule on." if res == NO else
+            f"Check {n} can't be told, so it would ask you even with the rule on.")
+    if means:
+        tail += f" {_cap(means)}."
     return {"head": head, "rows": out, "tail": tail}
 
 

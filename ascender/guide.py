@@ -1456,13 +1456,19 @@ def stale_recommendation(case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     why = _short(rec.get("because"), 600) or None
     asks = rec.get("asks_you_because")
     # The standing rule's whole answer (issue #36), when it was stored; an
-    # older recommendation has only its one line, shown as it is.
-    block = standing_rule.why_lines(rec.get("why_asks"), markdown=False)
+    # older recommendation has only its one line, shown as it is. With the
+    # rule not covering the step, the conditions worked out all the same
+    # (issue #148) say which one failed.
+    doc = rec.get("why_asks")
+    block = standing_rule.why_lines(doc, markdown=False)
+    if not block:
+        doc = rec.get("reading")
+        block = standing_rule.why_lines(doc, markdown=False)
     said = (f"Ascender recommends: {text}" + (f", because {why}" if why else "") + "."
             + (f" It asks you because {asks}." if asks else ""))
     return {"text": text, "why": why, "date": str(rec.get("at") or "")[:10] or None,
             "said": said, "choice": rec["choice"], "item_id": rec.get("item_id"),
-            "why_asks": rec.get("why_asks") if block else None, "why_lines": block}
+            "why_asks": doc if block else None, "why_lines": block}
 
 
 def best_guess(notes: Optional[Mapping[str, Any]], item_id: str) -> dict[str, Any]:
