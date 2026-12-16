@@ -799,22 +799,30 @@ def _routine_title(item: Mapping[str, Any], case: Optional[Mapping[str, Any]]) -
 
 
 def _routine_checks(ws: Path, form: Mapping[str, Sequence[str]]
-                    ) -> tuple[str, list[tuple[dict[str, Any], str, str]]]:
+                    ) -> tuple[str, list[tuple[dict[str, Any], str, str, str]]]:
     """Check every tick before anything is written: (who, [(item, title,
-    choice)]). Each item must be open, unchanged since the page was drawn
-    (its digest: Stale), still suggested with the very choice the owner saw,
-    and still routine, worked out fresh (guide.routine: reads only, and
-    approves nothing). A kind that is never routine (a draft answer, a new
-    rule, new baselines, a launch, the card of facts with no finding) is
-    refused the same way. If one is not, the whole request is refused,
-    saying which and why. Reads only."""
+    choice, the digest the owner's page was drawn with)]). Each item must be
+    open, unchanged since the page was drawn (its digest: Stale), ticked
+    once (by its own ID, so a tick in other letter case is the same item),
+    still suggested with the very choice the owner saw, and still routine,
+    worked out fresh (guide.routine: reads only, and approves nothing). A
+    kind that is never routine (a draft answer, a new rule, new baselines,
+    a launch, the card of facts with no finding) is refused the same way.
+    If one is not, the whole request is refused, saying which and why.
+    Reads only."""
     from ascender.cases import apply as apply_mod
     ticks = _ticks(form, what="routine item", parts=3)
     who = _answer_who(form)
     q = store.LocalWorkQueue(ws)
+    mine: set[str] = set()
 
-    def one(item: dict[str, Any], tick: tuple[str, ...]) -> tuple[dict[str, Any], str, str]:
+    def one(item: dict[str, Any], tick: tuple[str, ...]
+            ) -> tuple[dict[str, Any], str, str, str]:
         choice = tick[2]
+        iid = str(item["item_id"])
+        if iid in mine:
+            raise _Wrong(f"ticked twice (it is {iid})")
+        mine.add(iid)
         if inbox.status(ws, item) != "open":
             raise _Wrong("already answered")
         cid = str(item.get("case_id") or "")
@@ -835,7 +843,7 @@ def _routine_checks(ws: Path, form: Mapping[str, Sequence[str]]
             raise _Wrong("its finding is done")
         if _is_go(item, choice) and not item.get("short_code"):
             raise _Wrong("it has no short code, so no go can name it")
-        return item, _routine_title(item, case), choice
+        return item, _routine_title(item, case), choice, tick[1]
     return who, _check_each(ws, ticks, one, noun="routine item")
 
 
@@ -865,7 +873,7 @@ def _routine_approve(ws, form, step, environ, tools=None):
     from ascender.cases import apply as apply_mod
     who, ticked = _routine_checks(ws, form)
     if step == "do":
-        choices = {str(i["item_id"]): c for i, _t, c in ticked}
+        choices = {str(i["item_id"]): c for i, _t, c, _d in ticked}
 
         def record(item: Mapping[str, Any]) -> None:
             choice = choices[str(item["item_id"])]
@@ -879,17 +887,18 @@ def _routine_approve(ws, form, step, environ, tools=None):
                 return inbox.status(ws, inbox.find_item(ws, str(item["item_id"]))) != "open"
             except (inbox.InboxError, OSError, ValueError):
                 return False
-        _one_by_one([(i, t) for i, t, _c in ticked], record,
+        _one_by_one([(i, t) for i, t, _c, _d in ticked], record,
                     recorded=f"Recorded as your answer, by {who}", half=half,
                     half_words="Ascender acted on it, but its answer was not fully recorded")
         return Done(lists.list_link("routine"), "routine-approved")
     n = len(ticked)
+    ids = [str(i["item_id"]) for i, _t, _c, _d in ticked]
     lines = [f"{t} ({i['item_id']}): {plain.choice_words(i.get('kind'), c) or c}"
-             for i, t, c in ticked]
+             for i, t, c, _d in ticked]
     cmds = [" ".join(shlex.quote(a) for a in _routine_argv(ws, i, c, who))
-            for i, _t, c in ticked]
+            for i, _t, c, _d in ticked]
     return Confirm(
-        title=f"Approve {_n_items([str(i['item_id']) for i, _t, _c in ticked], 'routine item')}?",
+        title=f"Approve {_n_items(ids, 'routine item')}?",
         summary=((f"Each of these {n} items gets the answer Ascender suggests, by {who}. "
                   if n > 1 else f"This item gets the answer Ascender suggests, by {who}. ")
                  + "Each is recorded on its own, as your own answer from the page (source: "
@@ -900,10 +909,12 @@ def _routine_approve(ws, form, step, environ, tools=None):
                     "source: chat instead of source: ui). The first is below; every one is "
                     "listed above it."),
         action=ROUTINE_PATH, back=lists.list_link("routine"),
+        # The digest the owner's page was drawn with, never read again
+        # here: a change between the check and this form is then refused
+        # at Confirm, as a single answer's is.
         fields={"who": who,
-                "item": [pages.routine_value(str(i["item_id"]),
-                                             data.item_digest(ws, str(i["item_id"])), c)
-                         for i, _t, c in ticked]},
+                "item": [pages.routine_value(str(i["item_id"]), d, c)
+                         for i, _t, c, d in ticked]},
         details=lines + [""] + cmds)
 
 

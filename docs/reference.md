@@ -130,14 +130,16 @@ Ctrl-C to stop.
   is recorded. If one fails part way, the page says which were recorded
   and which were not. There is no undo.
 - **Routine approvals** (on To do): the yeses that need no thought of
-  yours: a test plan Ascender drafted (approving it starts nothing), a
-  paused finding Ascender says can go on as it was, and a finding's own
-  decision fact, each only when every check the standing rule would make
-  passes. Every row is ticked, with what Ascender suggests. Untick any you
-  want to answer on its own page, give your name, and press "Approve
-  all": a check page lists each item and its `ascender inbox answer`
-  command, then one Confirm records each one on its own, as your own
-  answer (`source: ui`). A plan's go uses that plan's own short code. If
+  yours. A test plan Ascender drafted and saved, unchanged and not sent
+  back, is routine because approving it starts nothing (the standing rule
+  has no checks of its own for a plan). A paused finding Ascender says can
+  go on as it was, and a finding's own decision fact, are routine only
+  when every check the standing rule would make passes. Every row is
+  ticked, with what Ascender suggests. Untick any you want to answer on
+  its own page, give your name, and press "Approve all": a check page
+  lists each item and its `ascender inbox answer` command, then one
+  Confirm records each one on its own, as your own answer (`source:
+  ui`). A plan's go uses that plan's own short code. If
   an item changed, its suggestion changed, or it is no longer routine,
   nothing is recorded and the page says which and why. If one fails part
   way, the page says which were recorded and which were not. None is

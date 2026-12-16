@@ -279,6 +279,32 @@ def test_a_tick_sent_twice_is_refused(ui, ws):
     assert gf.tree(ws.root) == before
 
 
+def test_the_same_item_ticked_twice_in_other_letter_case_is_refused(ui, ws, monkeypatch):
+    """On a file system that ignores letter case (a Mac's usual one), an
+    item ID in capitals opens the same file. Both ticks then pass every
+    other check, so the twice check is by the item's own ID: the whole
+    request is refused before anything is written, at both steps."""
+    iid = plan_item(ws, "oak-1")
+    assert iid.upper() != iid
+    one = tick(ws.root, iid)
+    body = {"item": [one, iid.upper() + one[len(iid):]], "who": WHO}
+    before = gf.tree(ws.root)
+    # Whatever this file system does with letter case, nothing is written.
+    for step in ("preview", "do"):
+        st, _, page = post(ui, body, step)
+        assert st == 400 and "Nothing was recorded." in page, page
+    assert gf.tree(ws.root) == before
+    # Now as on a file system that ignores letter case, on every system.
+    real_check = data.check_item
+    monkeypatch.setattr(data, "check_item", lambda w, i: real_check(w, i.lower()))
+    for step in ("preview", "do"):
+        st, _, page = post(ui, body, step)
+        assert st == 400 and "Nothing was recorded." in page, page
+        assert pages.e(f"{iid.upper()}: ticked twice (it is {iid})") in page
+    assert gf.tree(ws.root) == before
+    assert inbox.status(ws.root, inbox.find_item(ws.root, iid)) == "open"
+
+
 # -- refusals: changed, not routine, not suggested -------------------------------- #
 
 
@@ -310,6 +336,35 @@ def test_an_item_that_changed_between_check_and_confirm_is_refused(ui, ws):
     assert gf.tree(ws.root) == before
 
 
+def test_confirm_sends_back_the_digest_the_page_was_drawn_with(ui, ws, monkeypatch):
+    """An item that changes after the check step compared its digest, but
+    before the Confirm form is built, is still refused at Confirm: the
+    form carries the digest the owner's page was drawn with, not one read
+    again."""
+    iid = plan_item(ws, "oak-1")
+    body = form(ws.root, iid)
+    p = inbox.inbox_dir(ws.root) / f"{iid}.md"
+    real_routine = guide.routine
+    changed = []
+
+    def routine_then_change(*a, **kw):
+        out = real_routine(*a, **kw)
+        if not changed:                          # once: just after the digest check
+            p.write_text(p.read_text(encoding="utf-8") + "\nchanged\n", encoding="utf-8")
+            changed.append(True)
+        return out
+    monkeypatch.setattr(guide, "routine", routine_then_change)
+    st, _, page = post(ui, body)
+    assert st == 200 and changed, page
+    sent = confirm_fields(page)
+    assert sent["item"] == body["item"]
+    before = gf.tree(ws.root)
+    st, _, page = ui.post(pages.ROUTINE_ACTION, sent)
+    assert st == 409 and "nothing was recorded" in page, page
+    assert gf.tree(ws.root) == before
+    assert inbox.status(ws.root, inbox.find_item(ws.root, iid)) == "open"
+
+
 def _edit_plan(ws, cid):
     p = store.case_dir(ws.root, cid) / "study" / "plan.md"
     p.write_text("# A made-up plan, edited by hand\n", encoding="utf-8")
@@ -338,6 +393,17 @@ def test_an_item_that_stopped_being_routine_between_check_and_confirm_is_refused
     assert gf.tree(ws.root) == before
     for c in ("oak-1", "oak-2"):
         assert inbox.status(ws.root, inbox.find_item(ws.root, plan_item(ws, c))) == "open"
+
+
+def test_an_item_that_lost_its_suggestion_before_the_check_is_refused(ui, ws):
+    body = form(ws.root, plan_item(ws, "oak-1"), plan_item(ws, "oak-3"))
+    ws.update("oak-3", plan={})                  # no plan of Ascender's saved now
+    before = gf.tree(ws.root)
+    for step in ("preview", "do"):
+        st, _, page = post(ui, body, step)
+        assert st == 400 and "no plan of Ascender" in page, page
+        assert "Nothing was recorded." in page
+    assert gf.tree(ws.root) == before
 
 
 def test_an_item_that_lost_its_suggestion_is_refused(ui, ws):
