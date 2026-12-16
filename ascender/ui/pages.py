@@ -1086,6 +1086,58 @@ def _handoff_line(doc: Mapping[str, Any]) -> str:
             + f'. {HANDOFF_ASK}</p>')
 
 
+#: Where the routine ticks go (ascender.ui.actions.ROUTINE_PATH; a test
+#: holds them equal): one name and one Confirm for every tick (issue #148,
+#: part 4).
+ROUTINE_ACTION = "/routine/approve"
+#: The routine approvals' one button (issue #148: "One list, one button").
+APPROVE_ALL = "Approve all"
+#: What the routine approvals list says above its rows.
+ROUTINE_ASK = ("Every item is ticked. Untick any you want to answer on its own page, then "
+               "Approve all and Confirm. Each is recorded on its own, as your own answer, "
+               "under your name.")
+
+
+def routine_value(iid: str, digest: str, choice: str) -> str:
+    """A routine tick's value: the item ID, the digest of its file and the
+    choice Ascender suggests, as the page shows it. An item that changed, or
+    whose suggestion changed, since the page was drawn is refused."""
+    return f"{iid}:{digest}:{choice}"
+
+
+def _routine_form(ctx: Ctx, rows: Sequence[Mapping[str, Any]],
+                  digests: Mapping[str, str]) -> str:
+    """The routine approvals (issue #148, part 4; this changes on purpose
+    the owner's "A finding's buttons are only on its own page" of
+    2026-12-02: routine approvals join hand-offs as an exception). Every
+    item is ticked by default, with what Ascender suggests; one button,
+    "Approve all", then a Confirm page as everywhere. A plain form: it
+    works with no script. An item that can't be read now gets no tick."""
+    out = []
+    for r in rows:
+        ref = r.get("ref") or {}
+        choice = (ref.get("routine") or {}).get("suggests")
+        d = digests.get(r["id"])
+        if choice and d:
+            words = plain.choice_words(ref.get("kind"), choice) or choice
+            tick = (f'<input type="checkbox" class="routine-tick" name="item" '
+                    f'value="{e(routine_value(r["id"], d, choice))}" checked '
+                    f'aria-label="Approve: {e(_question(ref))}">')
+            more = (f'<span class="r-sug small">Ascender suggests: '
+                    f'{e(_cap(str(words)))}</span>')
+        else:
+            tick = ('<span class="tick-off muted small" title="the item could not be read; '
+                    'reload the page">-</span>')
+            more = ""
+        out.append(_row(r, "routine", tick=tick, more=more))
+    return (f'<form method="post" action="{ROUTINE_ACTION}" class="ship-form routine-form" '
+            f'id="routine">{_hidden(ctx.token, step="preview")}'
+            f'<p class="muted small">{e(ROUTINE_ASK)}</p>'
+            f'<ol class="rows">{"".join(out)}</ol>'
+            '<div class="ship-bar"><span class="ticked muted" aria-live="polite"></span>'
+            f'{_who_field()}<button type="submit">{e(APPROVE_ALL)}</button></div></form>')
+
+
 def _step_text(s: Mapping[str, Any]) -> str:
     return (e(s["text"])
             + (e(guide.RUN_UNDER_RULE) if s["step"] == "run" and s.get("under_standing_rule")
@@ -1365,11 +1417,12 @@ def _question(ref: Mapping[str, Any]) -> str:
 
 
 def _row(row: Mapping[str, Any], key: Optional[str], *, here: bool = False,
-         steps: bool = False, rid: str = "") -> str:
+         steps: bool = False, rid: str = "", tick: str = "", more: str = "") -> str:
     """One row of a list: the question and the finding (To do), the finding
     (Findings), or the item and what came of it (Handled); a short note on
     the right. `here` marks your place; `steps` adds where the finding is
-    on its path."""
+    on its path. `tick` (HTML) goes before the row's link, `more` (HTML)
+    under the finding (the routine approvals' ticks and suggestions)."""
     f = row.get("finding")
     if row["type"] == "finding":
         top = _finding_words(f)
@@ -1397,9 +1450,10 @@ def _row(row: Mapping[str, Any], key: Optional[str], *, here: bool = False,
     side = f'<span class="r-note small">{e(note)}</span>' if note else ""
     here = here or (bool(rid) and any(w["item_id"] == rid for w in row.get("batch") or ()))
     cur = ' aria-current="true"' if here else ""
-    return (f'<li class="row{" here" if here else ""}"><a href="{e(lists.row_link(row, key))}"'
+    cls = "row" + (" here" if here else "") + (" tick-row" if tick else "")
+    return (f'<li class="{cls}">{tick}<a href="{e(lists.row_link(row, key))}"'
             f'{cur}><span class="r-main"><span class="r-q">{top}</span>'
-            f'<span class="r-f small">{sub}</span></span>{side}</a></li>')
+            f'<span class="r-f small">{sub}</span>{more}</span>{side}</a></li>')
 
 
 def _rows(rows: Sequence[Mapping[str, Any]], key: Optional[str], *, here: str = "",
@@ -1459,7 +1513,8 @@ def todo_page(ctx: Ctx, view: Mapping[str, Any], key: Optional[str] = None, *,
     on the right, only the chosen list (else the first that has a row).
     A row is the question and the finding; its note is only a cost, or
     that something is held up. No grand total. The hand-offs keep their
-    checklist (issue #110)."""
+    checklist (issue #110); the routine approvals are ticked, with one
+    button, "Approve all" (issue #148, part 4)."""
     import datetime as dt
     today = today or dt.date.today().isoformat()
     doc, ls = view["map"], view["lists"]
@@ -1483,6 +1538,8 @@ def todo_page(ctx: Ctx, view: Mapping[str, Any], key: Optional[str] = None, *,
         off = [r for r in rows if r["finding"] is None]
         pane = (_handoff_line(doc) + _handoffs(ctx, doc, view.get("handoff_digests") or {})
                 + (_rows(off, chosen) if off else ""))
+    elif chosen == "routine":
+        pane = _routine_form(ctx, rows, view.get("routine_digests") or {})
     else:
         pane = _rows(rows, chosen)
     parts.append(

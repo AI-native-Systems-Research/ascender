@@ -483,13 +483,16 @@ def case_view(workspace: Path, case_id: str) -> dict[str, Any]:
 def todo_view(workspace: Path) -> dict[str, Any]:
     """To do (`/`; issue #148): {"map": guide.build_map(ws), "lists": every
     To do list (ascender.ui.lists.todo_lists), "handoff_digests": {item ID:
-    digest} for each waiting hand-off, "handled": {item ID: its handled
-    record}}."""
+    digest} for each waiting hand-off, "routine_digests": the same for each
+    routine item, "handled": {item ID: its handled record}}."""
     doc = guide.build_map(workspace)
     hd = inbox.handled(workspace) if (inbox.inbox_dir(workspace) / inbox.HANDLED).is_file() \
         else {}
-    return {"map": doc, "lists": lists.todo_lists(doc),
-            "handoff_digests": _handoff_digests(workspace, doc), "handled": hd}
+    ls = lists.todo_lists(doc)
+    return {"map": doc, "lists": ls,
+            "handoff_digests": _handoff_digests(workspace, doc),
+            "routine_digests": _digests(workspace, [r["id"] for r in ls["routine"]]),
+            "handled": hd}
 
 
 def findings_view(workspace: Path) -> dict[str, Any]:
@@ -597,6 +600,18 @@ def find(workspace: Path, text: str) -> dict[str, Any]:
         if all(w in hay for w in words):
             hits.append(f)
     return {"rows": hits[:MAX_FOUND], "more": max(0, len(hits) - MAX_FOUND)}
+
+
+def _digests(workspace: Path, iids: Sequence[str]) -> dict[str, str]:
+    """Each item's digest, for its tick on the page. An item that can't be
+    read now gets none (and so no tick)."""
+    out = {}
+    for iid in iids:
+        try:
+            out[iid] = item_digest(workspace, iid)
+        except (NotFound, OSError):
+            continue
+    return out
 
 
 def _handoff_digests(workspace: Path, doc: Mapping[str, Any]) -> dict[str, str]:
