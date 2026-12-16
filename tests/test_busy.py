@@ -441,3 +441,195 @@ def test_the_words_people_see_on_a_part_read_none_day_say_only_the_steps_read(ws
     assert note == part
     full = {"result": "none", "steps": {"read": busy.STEPS}}
     assert evidence._busy_json_spans(full, DAY)[1] == "no busy period that day"
+
+
+# --------------------------------------------------------------------------- #
+# The busy commands' refusals and other outputs (ascender/busy_cli.py)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("argv", [
+    ["busy", "check", "--day", DAY],
+    ["busy", "replay"],
+    ["busy", "rules", "--day", DAY, "--pool", tf.POOL],
+])
+def test_each_busy_command_stops_with_2_when_the_workspace_cannot_be_told(
+        argv, monkeypatch, capsys):
+    from ascender import cli
+    from detectors.core import facts
+
+    def no_workspace(*_a, **_k):
+        raise facts.FactsError("no workspace found")
+    monkeypatch.setattr(facts, "find_workspace", no_workspace)
+    assert cli.main(argv) == 2
+    assert "no workspace found" in capsys.readouterr().err
+
+
+def test_the_check_command_refuses_a_pool_not_in_cluster_yaml(ws, capsys):
+    write_day(ws, busy_spans=[(hm("10:00"), hm("10:20"))])
+    from ascender import cli
+    assert cli.main(["busy", "check", "--workspace", str(ws), "--day", DAY,
+                     "--pool", "elm"]) == 1
+    assert "STOPPED: pool 'elm' is not in cluster.yaml" in capsys.readouterr().out
+    assert not busy.path_for(ws, DAY).exists()
+
+
+def test_the_check_command_stops_on_a_day_with_no_verdict(ws, capsys):
+    write_day(ws)
+    from ascender import cli
+    assert cli.main(["busy", "check", "--workspace", str(ws), "--day", "2026-11-15"]) == 1
+    assert "STOPPED: 2026-11-15 has no verdict of record yet" in capsys.readouterr().out
+
+
+def test_the_check_command_says_a_day_found_before_and_prints_only_the_pool_asked(
+        ws, monkeypatch, capsys):
+    write_day(ws, busy_spans=[(hm("10:00"), hm("10:20"))])
+    from ascender import cli
+    argv = ["busy", "check", "--workspace", str(ws), "--day", DAY, "--pool", tf.POOL]
+    assert cli.main(argv) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(busy, "lines", lambda doc: ["elm: not this pool", f"{tf.POOL}: this one"])
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "(already found; --redo to look again)" in out
+    assert f"  {tf.POOL}: this one" in out
+    assert "elm" not in out
+    assert "Wrote" not in out
+
+
+def test_the_replay_prints_to_stdout_and_says_days_left_out(ws, capsys):
+    write_day(ws, busy_spans=[(hm("10:00"), hm("10:20"))])
+    (ws / "snapshots" / "2026-11-15" / "series").mkdir(parents=True)
+    from ascender import cli
+    assert cli.main(["busy", "replay", "--workspace", str(ws)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"Busy periods replay: 1 day(s), {DAY} to {DAY}; settings from ")
+    assert "Left out (no verdict yet): 2026-11-15." in out
+    assert f"  {tf.POOL}: 1 busy period(s)" in out
+    assert "0 busy flag(s) would be raised. They are only for watching" in out
+
+
+@pytest.mark.parametrize("inside", ["", "2026-11-14/out"])
+def test_the_replay_refuses_an_out_folder_in_the_snapshots(ws, inside, capsys):
+    write_day(ws)
+    out_dir = ws / "snapshots" / inside if inside else ws / "snapshots"
+    before = sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*"))
+    from ascender import cli
+    assert cli.main(["busy", "replay", "--workspace", str(ws), "--out", str(out_dir)]) == 1
+    assert ("STOPPED: the --out folder must not be inside the snapshots"
+            in capsys.readouterr().out)
+    assert sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*")) == before
+
+
+def test_the_replay_stops_on_bad_busy_settings(ws, tmp_path, capsys):
+    write_day(ws)
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("busy:\n  defaults:\n    min_length: soon\n")
+    from ascender import cli
+    assert cli.main(["busy", "replay", "--workspace", str(ws), "--config", str(bad)]) == 1
+    assert capsys.readouterr().out.startswith("STOPPED: ")
+
+
+def test_the_replay_flags_only_a_missed_busy_set_on_a_day_not_missed_and_not_busy_all_day(
+        ws, monkeypatch):
+    """A goal missed on the whole day raises no busy flag; a set busy most of
+    the day raises none either; a missed set on a day met raises one."""
+    from ascender import goals
+    write_day(ws, busy_spans=[(hm("10:00"), hm("10:20"))])
+    (ws / "objective.yaml").write_text(yaml.safe_dump({"status": "draft", "pools": {tf.POOL: {
+        "goals": [{"id": "g-met", "metric": "headroom HL-001 pods", "target": "< 3"},
+                  {"id": "g-missed", "metric": "headroom HL-001 pods", "target": "< 3"}]}}}))
+    monkeypatch.setattr(goals, "_day_row", lambda g, *_a: {
+        "result": "met" if g["id"] == "g-met" else "missed", "value_text": "1"})
+    monkeypatch.setattr(goals, "busy_sets", lambda *_a, **_k: {
+        "pressure": {"result": "missed", "value_text": "4", "minutes": 21, "windows": 1},
+        "peak": {"result": "missed", "busy_most_of_day": True, "value_text": "5",
+                 "per_window": [{"start_text": "10:00", "end_text": "10:21"}]},
+        "top1pct": {"result": "met"}})
+    rep = busy_cli.replay(ws)
+    assert [(f["day"], f["pool"], f["goal"], f["set"]) for f in rep["flags_would_be"]] == [
+        (DAY, tf.POOL, "g-met", "pressure")]
+    assert [r["id"] for r in rep["per_day"][DAY]["goals"][tf.POOL]] == ["g-met", "g-missed"]
+    text = busy_cli.replay_lines(rep)
+    assert text[-1].startswith(f"1 busy flag(s) would be raised: {DAY} {tf.POOL} g-met "
+                               "(pressure). They are only for watching")
+
+
+def test_the_replay_lines_skip_a_goal_with_no_words():
+    rep = {"days": [DAY], "skipped_no_verdict": [], "config": {"file": "windows.yaml"},
+           "flags_would_be": [],
+           "per_day": {DAY: {"busy": {"pools": {}}, "goals": {tf.POOL: [
+               {"id": "quiet", "words": None},
+               {"id": "said", "words": "met on its busy periods"}]}}}}
+    out = busy_cli.replay_lines(rep)
+    assert f"  {tf.POOL} said: met on its busy periods" in out
+    assert not any("quiet" in line for line in out)
+
+
+def test_the_replay_lines_with_no_days():
+    out = busy_cli.replay_lines({"days": [], "skipped_no_verdict": [], "flags_would_be": [],
+                                 "config": {"file": "windows.yaml"}, "per_day": {}})
+    assert out[0] == "Busy periods replay: 0 day(s); settings from windows.yaml."
+
+
+def _rules_argv(ws, *extra):
+    return ["busy", "rules", "--workspace", str(ws), "--day", DAY, "--pool", tf.POOL, *extra]
+
+
+def test_the_rules_command_prints_the_results_and_where_they_went(ws, tmp_path, monkeypatch,
+                                                                   capsys):
+    from ascender import busy_rules, cli
+    seen = {}
+
+    def fake_run(w, day, pool_id, *, scratch, only, say):
+        seen.update(ws=w, day=day, pool=pool_id, scratch=scratch, only=only)
+        say("loading the stored raw data")
+        return {"made": "up"}
+    monkeypatch.setattr(busy_rules, "run", fake_run)
+    monkeypatch.setattr(busy_rules, "lines", lambda pid, res: [f"{pid}: {res['made']}"])
+    scratch = tmp_path / "scratch"
+    assert cli.main(_rules_argv(ws, "--scratch", str(scratch), "--only", "R-1,,R-2")) == 0
+    assert seen == {"ws": ws, "day": DAY, "pool": tf.POOL, "scratch": scratch,
+                    "only": ["R-1", "R-2"]}
+    out = capsys.readouterr().out
+    assert "  loading the stored raw data" in out
+    assert f"  {tf.POOL}: up" in out
+    assert f"Wrote {busy.rules_path_for(ws, DAY)}." in out
+    assert f"`ascender tick --snapshot {DAY}`" in out
+
+
+def test_the_rules_command_with_no_scratch_or_only_passes_none_and_every_rule(ws, monkeypatch):
+    from ascender import busy_rules, cli
+    seen = {}
+
+    def fake_run(w, day, pool_id, *, scratch, only, say):
+        seen.update(scratch=scratch, only=only)
+        return {}
+    monkeypatch.setattr(busy_rules, "run", fake_run)
+    monkeypatch.setattr(busy_rules, "lines", lambda pid, res: [])
+    assert cli.main(_rules_argv(ws)) == 0
+    assert seen == {"scratch": None, "only": []}
+
+
+def _raise(exc):
+    def run(*_a, **_k):
+        raise exc
+    return run
+
+
+@pytest.mark.parametrize("make, said", [
+    (lambda: __import__("ascender.rules.promlocal", fromlist=["x"]).ToolError("no promtool"),
+     "Not run: no promtool"),
+    (lambda: __import__("ascender.busy_rules", fromlist=["x"]).BusyRulesError("no windows"),
+     "STOPPED: no windows"),
+    (lambda: busy.BusyError("bad settings"), "STOPPED: bad settings"),
+    (lambda: __import__("ascender.rules.replay", fromlist=["x"]).ReplayError("no raw data"),
+     "STOPPED: no raw data"),
+])
+def test_the_rules_command_stops_with_1_and_says_why(ws, monkeypatch, capsys, make, said):
+    from ascender import busy_rules, cli
+    monkeypatch.setattr(busy_rules, "run", _raise(make()))
+    assert cli.main(_rules_argv(ws)) == 1
+    out = capsys.readouterr().out
+    assert said in out
+    assert "Wrote" not in out
