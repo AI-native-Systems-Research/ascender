@@ -203,12 +203,29 @@ class TestRunsRoot(IsolatedEnv):
             self.assertEqual(_config.runs_root(), Path("/env/ws/runs"))
             self.assertEqual(_config.runs_dir("r", "s"), Path("/env/ws/runs/r/s"))
 
-    def test_the_one_workspace_under_home_is_found(self):
+    def chdir(self, folder):
+        old = os.getcwd()
+        os.chdir(folder)
+        self.addCleanup(os.chdir, old)
+
+    def test_the_one_workspace_under_home_is_not_picked(self):
+        # Issue #150: the only workspace under home is named, never taken.
         ws = self.home / "ascender-workspaces" / "c1"
         ws.mkdir(parents=True)
         (ws / "cluster.yaml").write_text("cluster_id: c1\n")
+        self.chdir(self.tmp)
         with mock.patch.dict(os.environ, self.env()):
-            self.assertEqual(_config.runs_root(), ws / "runs")
+            with self.assertRaisesRegex(_config.ConfigError,
+                                        "will not pick one on its own.*c1"):
+                _config.runs_root()
+
+    def test_the_workspace_in_the_current_folder_is_found(self):
+        ws = self.home / "ascender-workspaces" / "c1"
+        ws.mkdir(parents=True)
+        (ws / "cluster.yaml").write_text("cluster_id: c1\n")
+        self.chdir(ws)
+        with mock.patch.dict(os.environ, self.env()):
+            self.assertEqual(_config.runs_root().resolve(), (ws / "runs").resolve())
 
     def test_groundworks_old_choices_no_longer_choose(self):
         # groundwork's old runs variable and the machine config's runs_dir
@@ -219,6 +236,7 @@ class TestRunsRoot(IsolatedEnv):
             self.assertEqual(_config.runs_root(), Path("/env/ws/runs"))
 
     def test_no_workspace_is_an_error_never_a_guess(self):
+        self.chdir(self.tmp)
         with mock.patch.dict(os.environ, self.env()):
             with self.assertRaisesRegex(_config.ConfigError, "workspace"):
                 _config.runs_root()
@@ -227,7 +245,7 @@ class TestRunsRoot(IsolatedEnv):
             ws.mkdir(parents=True)
             (ws / "cluster.yaml").write_text("cluster_id: x\n")
         with mock.patch.dict(os.environ, self.env()):
-            with self.assertRaisesRegex(_config.ConfigError, "cannot tell"):
+            with self.assertRaisesRegex(_config.ConfigError, "will not pick one on its own"):
                 _config.runs_root()
 
 
