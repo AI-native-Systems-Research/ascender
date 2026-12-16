@@ -3,7 +3,7 @@ cluster.yaml "shouldn't be hand done -- the agent with kubectl access
 should be able to do it").
 
     ascender cluster discover find  --workspace W [--context CTX] [--namespace NS ...]
-          [--route-namespace NS ...] [--confirm]
+          [--route-namespace NS ...] [--from-deployments] [--confirm]
     ascender cluster discover draft --workspace W --pick NS/NAME ... --cluster-id ID
           --token-file PATH --by WHO [--id NS/NAME=ID ...] [--prometheus-url URL]
           [--ca-bundle PATH] [--confirm]
@@ -21,6 +21,18 @@ ones), for the Prometheus URL: the `thanos-querier` route first, else a
 route whose name holds `thanos` or `prometheus`. Writes
 `cluster-discover/found.json` and lists the pools. Without `--confirm` it
 only says which reads it would make.
+
+With `--from-deployments --namespace NS ...` no InferencePool is read
+(owner, 2026-12-16: for an account with no InferencePool read). The pools
+come from the EPP deployments' `--pool-name` arguments in the named
+namespaces; each pool's servers are the role its EPPs name (their
+component label, else the word prefill or decode in a name), split by
+name when two pools could take the same servers; its pod selector is the
+one label that separates its servers from the rest of the namespace, and
+its EPP service the service in front of its own EPPs. The reads
+are the draft step's four types per named namespace, plus the routes.
+found.json then carries `pools_from: "deployments"` and the notes say what
+was derived and what a name gave away.
 
 **2. Draft.** The owner picks pools (each one an InferencePool, by
 `namespace/name` or its number in the list). Two InferencePools given the
@@ -262,7 +274,8 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
     `route_namespaces`, routes are read there instead of openshift-monitoring."""
     from ascender.bootstrap import fastscope
     s = settings_for(context, environ, namespaces, route_namespaces)
-    fastscope.gate_read(ws, "the InferencePool find", server=s.server)
+    fastscope.gate_read(ws, "the InferencePool find", server=s.server, find="inferencepools",
+                        find_namespaces=s.namespaces)
     pools: list[dict[str, Any]] = []
     for argv in _pool_argvs(s):
         doc, why = _read(argv, s, runner, environ)
@@ -275,6 +288,24 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
         pools.extend(pool_entry(o) for o in infer.items(doc))
     pools = sorted((p for p in pools if p["namespace"] and p["name"]),
                    key=lambda p: (p["namespace"], p["name"]))
+    url, prom_from, candidates = _prom_lookup(s, runner, environ)
+    for i, p in enumerate(pools, 1):
+        p["number"] = i
+    out = {"schema": SCHEMA_FOUND, "at": at or ledger.now_text(), "context": s.context,
+           "server": s.server, "namespaces": list(s.namespaces),
+           "route_namespaces": list(s.route_namespaces), "pools": pools,
+           "pools_from": "inferencepools",
+           "prometheus_url": url, "prometheus_from": prom_from,
+           "prometheus_candidates": candidates}
+    files.atomic_write_text(folder(ws) / FOUND, json.dumps(out, indent=2, sort_keys=True) + "\n")
+    return out
+
+
+def _prom_lookup(s: kube.KubeSettings, runner: kube.Runner,
+                 environ: Optional[Mapping[str, str]]) -> tuple[Optional[str], str,
+                                                                list[dict[str, str]]]:
+    """(the Prometheus URL, where it came from, every candidate), from the
+    routes in the route namespaces."""
     candidates: list[dict[str, str]] = []
     failed: list[str] = []
     no_type = False
@@ -299,15 +330,7 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
                      "URL")
     else:
         prom_from = f"no Prometheus or Thanos route in {where}; ask the owner"
-    for i, p in enumerate(pools, 1):
-        p["number"] = i
-    out = {"schema": SCHEMA_FOUND, "at": at or ledger.now_text(), "context": s.context,
-           "server": s.server, "namespaces": list(s.namespaces),
-           "route_namespaces": list(s.route_namespaces), "pools": pools,
-           "prometheus_url": url, "prometheus_from": prom_from,
-           "prometheus_candidates": candidates}
-    files.atomic_write_text(folder(ws) / FOUND, json.dumps(out, indent=2, sort_keys=True) + "\n")
-    return out
+    return url, prom_from, candidates
 
 
 def load_found(ws: Path) -> dict[str, Any]:
@@ -323,20 +346,289 @@ def load_found(ws: Path) -> dict[str, Any]:
 
 def found_words(found: Mapping[str, Any]) -> list[str]:
     lines = [f"context {found['context']} ({found['server']})"]
+    if found.get("pools_from") == "deployments":
+        lines.append("pools from the EPP deployments' --pool-name arguments (no "
+                     "InferencePool was read)")
     if not found["pools"]:
         nss = found.get("namespaces") or []
-        lines.append("no InferencePool found in "
-                     + (", ".join(nss) if nss else "any namespace you can read"))
+        where = ", ".join(nss) if nss else "any namespace you can read"
+        if found.get("pools_from") == "deployments":
+            lines.append(f"no EPP deployment (no --pool-name argument) in {where}")
+        else:
+            lines.append(f"no InferencePool found in {where}")
     for p in found["pools"]:
         sel = ", ".join(f"{k}={v}" for k, v in sorted(p["selector"].items())) or "no selector"
         lines.append(f"{p['number']}. {p['namespace']}/{p['name']}: pods with {sel}; EPP "
                      f"service {p['epp_service'] or 'not named'}")
+    for n in found.get("notes") or []:
+        lines.append(f"  note: {n}")
     lines.append("Prometheus: " + (found["prometheus_url"] or "not found")
                  + f" ({found['prometheus_from']})")
     others = (found.get("prometheus_candidates") or [])[1:]
     for c in others:
         lines.append(f"  also: {c['url']} (route {c['name']} in {c['namespace']})")
     return lines
+
+
+# --------------------------------------------------------------------------- #
+# 1b. Find without the InferencePool read: the pools from the EPP deployments
+# --------------------------------------------------------------------------- #
+
+
+def _tpl_role(tpl: Mapping[str, Any]) -> Optional[str]:
+    """This template's prefill/decode role label, else None."""
+    for k, v in _labels(tpl).items():
+        if (k == ROLE_KEY or k.endswith("/role")) and v in ("prefill", "decode"):
+            return str(v)
+    return None
+
+
+def _is_server_template(tpl: Mapping[str, Any]) -> bool:
+    """Does this pod template look like a vLLM server: a prefill/decode role
+    label, or a model argument? EPPs, proxies, coordinators and test bots
+    carry neither, and llm-d's own components (a tokenizer, a renderer) say
+    so with the `llm-d.ai/component` label even when they name a model."""
+    if _labels(tpl).get("llm-d.ai/component"):
+        return False
+    if _tpl_role(tpl) is not None:
+        return True
+    return model_of(tpl) is not None
+
+
+def _epp_component_role(d: Mapping[str, Any]) -> Optional[str]:
+    """The pool's role from the EPP deployment's component label
+    (`epp-prefill` / `epp-decode`), else None."""
+    v = _labels((d.get("spec") or {}).get("template") or {}).get(
+        "app.kubernetes.io/component")
+    if v == "epp-prefill":
+        return "prefill"
+    if v == "epp-decode":
+        return "decode"
+    return None
+
+
+def _selector_for(servers: Sequence[Mapping[str, Any]],
+                  others: Sequence[Mapping[str, Any]],
+                  non_servers: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """The pool's pod selector, as the InferencePool would have given it:
+    the one label every server template carries with one value that no
+    other pool's server and no non-server workload carries. Empty when no
+    one label separates the pool (the first key in alphabetical order
+    wins, so the choice is stable)."""
+    keys = sorted({k for t in servers for k, v in _labels(t).items()
+                   if isinstance(v, str)})
+    taken = {(k, v) for t in (*others, *non_servers) for k, v in _labels(t).items()
+             if isinstance(v, str)}
+    for k in keys:
+        vals = {_labels(t).get(k) for t in servers}
+        if len(vals) == 1 and None not in vals:
+            v = next(iter(vals))
+            if (k, v) not in taken:
+                return {k: str(v)}
+    return {}
+
+
+def _pool_role(pn: str, ds: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """The role a pool's EPPs name: their component label, else the word
+    prefill or decode in the pool's or an EPP's name, else None (a pool
+    that serves both). EPPs whose labels name both roles make a pool that
+    serves both, whatever its name says."""
+    roles = {_epp_component_role(d) for d in ds} - {None}
+    if len(roles) == 1:
+        return next(iter(roles))
+    if len(roles) > 1:
+        return None
+    for word in ("prefill", "decode"):
+        if word in pn or any(word in str(_meta(d).get("name") or "") for d in ds):
+            return word
+    return None
+
+
+def _names_pool(pn: str, workload: str, tpl: Mapping[str, Any]) -> bool:
+    """Does this server name pool `pn`: its workload name is the pool name
+    or starts with it (then a dash), or one of its labels has the pool name
+    as its value?"""
+    if workload == pn or workload.startswith(pn + "-"):
+        return True
+    return any(v == pn for v in _labels(tpl).values())
+
+
+def _pools_from_deployments(namespaces: Sequence[str],
+                            replies: Mapping[str, Mapping[str, Any]]
+                            ) -> tuple[list[dict[str, Any]], list[str]]:
+    """(pool entries, notes) from each namespace's workloads and services:
+    one pool per --pool-name the EPP deployments give. A server goes to the
+    pools whose role it has (`_pool_role`; a pool with no role takes either);
+    when that leaves more than one, to the one it names (`_names_pool`; the
+    longest pool name wins). Its selector comes from the servers' labels;
+    its EPP service is the service in front of its own EPPs and nothing
+    else."""
+    out: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for ns in namespaces:
+        reps = replies.get(ns) or {}
+        workloads = _workloads(reps)
+        templates = [t for kind, w in workloads for t, _n in _templates(w, kind)]
+        deploys = [w for kind, w in workloads if kind == "deploy"]
+        by_pool: dict[str, list[Mapping[str, Any]]] = {}
+        for d in deploys:
+            pn = infer.pool_name_arg(d)
+            if pn is not None:
+                by_pool.setdefault(str(pn), []).append(d)
+        if "deployments.apps" not in reps:
+            notes.append(f"{ns}: its deployments could not be read, so no EPP and no pool "
+                         "could be found here")
+            continue
+        if not by_pool:
+            notes.append(f"{ns}: no EPP deployment here (none has a --pool-name argument), "
+                         "so no pool")
+            continue
+        servers = [(str(_meta(w).get("name") or ""), t) for kind, w in workloads
+                   for t, _n in _templates(w, kind) if _is_server_template(t)]
+        non_servers = [t for t in templates if not _is_server_template(t)]
+        role_of = {pn: _pool_role(pn, ds) for pn, ds in by_pool.items()}
+        mine_by_pool: dict[str, list[Mapping[str, Any]]] = {pn: [] for pn in by_pool}
+        by_name: set[str] = set()
+        unclaimed: dict[str, list[Mapping[str, Any]]] = {}
+        for wname, t in servers:
+            claim = [pn for pn in sorted(by_pool)
+                     if role_of[pn] is None or role_of[pn] == _tpl_role(t)]
+            if not claim:
+                unclaimed.setdefault(wname, []).append(t)
+                continue
+            if len(claim) > 1:
+                linked = [pn for pn in claim if _names_pool(pn, wname, t)]
+                if linked:
+                    best = max(len(pn) for pn in linked)
+                    claim = [pn for pn in linked if len(pn) == best]
+                    by_name.update(claim)
+            for pn in claim:
+                mine_by_pool[pn].append(t)
+        # A server no pool claims (no role, or a role no pool here has) is
+        # in no pool: its labels are taken too, so no pool's selector takes
+        # it, and the owner is told.
+        non_servers += [t for ts in unclaimed.values() for t in ts]
+        for wname, ts in sorted(unclaimed.items()):
+            role = _tpl_role(ts[0])
+            notes.append(f"{ns}: {wname} looks like a server, but "
+                         + (f"its role ({role}) is no pool's here"
+                            if role else "it has no role label and every pool here names one")
+                         + ", so no pool claims it and no pool's selector takes it; check it")
+        for pn in sorted(by_pool):
+            ds = by_pool[pn]
+            role = role_of[pn]
+            mine = mine_by_pool[pn]
+            # What another pool in this namespace also claims: the selector
+            # has to tell the pools apart, so those labels are taken. A
+            # server two pools both claim stays in `others`, so neither gets
+            # a selector that also takes the other's servers.
+            others = [t for qn, ts in mine_by_pool.items() if qn != pn for t in ts]
+            shared = any(t is m for t in others for m in mine)
+            # api_version and port come from the InferencePool, which is not
+            # read here; nothing reads them from a found entry today.
+            entry = {"namespace": ns, "name": pn, "api_version": "",
+                     "selector": _selector_for(mine, others, non_servers),
+                     "epp_service": None, "port": None}
+            if not mine:
+                notes.append(f"{ns}/{pn}: no server workload was found for it, so no pod "
+                             "selector, server count or model")
+            elif not entry["selector"]:
+                why = ("another pool here claims the same servers (no role or name tells "
+                       "them apart)" if shared else "no one label tells its servers apart "
+                       "from the rest of the namespace")
+                notes.append(f"{ns}/{pn}: {why}, so no pod selector could be derived; its "
+                             "server count and model will be left out")
+            if role and not any(_epp_component_role(d) for d in ds):
+                notes.append(f"{ns}/{pn}: its role ({role}) was taken from a name, not from "
+                             "the EPPs' component labels; check it")
+            if pn in by_name:
+                notes.append(f"{ns}/{pn}: its servers were told apart from the other pools' "
+                             "by a name (a workload name or a label value that is the pool "
+                             "name); check them")
+            # The EPP service: the one whose selector matches this pool's
+            # EPPs' pods and nothing else (not another pool's EPPs either).
+            own = {str(_meta(d).get("name")) for d in ds}
+            cands: list[tuple[int, str]] = []
+            for svc in infer.items(reps.get("services")):
+                ssel = {str(k): str(v) for k, v in
+                        ((svc.get("spec") or {}).get("selector") or {}).items()}
+                if not ssel or not any(
+                        _matches(_labels((d.get("spec") or {}).get("template") or {}), ssel)
+                        for d in ds):
+                    continue
+                behind = {str(_meta(w).get("name")) for kind, w in workloads
+                          if any(_matches(_labels(t), ssel) for t, _n in _templates(w, kind))}
+                if behind - own:
+                    continue
+                cands.append((len(ssel), str(_meta(svc).get("name"))))
+            if cands:
+                entry["epp_service"] = sorted(cands, key=lambda c: (-c[0], c[1]))[0][1]
+            else:
+                notes.append(f"{ns}/{pn}: no service was found in front of its EPP "
+                             "deployment(s)")
+            out.append(entry)
+    out.sort(key=lambda p: (p["namespace"], p["name"]))
+    return out, notes
+
+
+def find_from_deployments(ws: Path, *, context: Optional[str] = None,
+                          namespaces: Sequence[str] = (),
+                          route_namespaces: Sequence[str] = (),
+                          runner: kube.Runner = kube.subprocess_runner,
+                          environ: Optional[Mapping[str, str]] = None,
+                          at: Optional[str] = None) -> dict[str, Any]:
+    """The discovery reads without reading InferencePools (owner,
+    2026-12-16: for an account with no InferencePool read). The pools come
+    from the EPP deployments' --pool-name arguments in the namespaces the
+    owner names; each selector is derived from the servers' labels and each
+    EPP service from the services. Reads the same four types per named
+    namespace as the draft step, plus the routes for Prometheus. Writes
+    cluster-discover/found.json like `find`."""
+    from ascender.bootstrap import fastscope
+    if not namespaces:
+        raise DiscoverError("name at least one namespace (--namespace NS): the pools come "
+                            "from the EPP deployments there")
+    s = settings_for(context, environ, namespaces, route_namespaces)
+    fastscope.gate_read(ws, "the deployments find", server=s.server, find="deployments",
+                        find_namespaces=s.namespaces)
+    replies: dict[str, dict[str, Any]] = {}
+    skipped: list[str] = []
+    gaps: list[str] = []
+    for ns in s.namespaces:
+        replies[ns] = {}
+        first: Optional[str] = None
+        for t in DRAFT_TYPES:
+            doc, why = _read(kube.get_argv(s, ns, t), s, runner, environ)
+            if why:
+                if t.startswith("leaderworkersets") and why.startswith("no such"):
+                    continue
+                if first is None:
+                    first = f"{t} in {ns}: {why}"
+                gaps.append(f"{t} in {ns}: {why}")
+                continue
+            replies[ns][t] = doc
+        if first is not None and not replies[ns]:
+            # Nothing could be read there (no permission, usually): say so
+            # and go on, so one unreadable namespace does not stop the find.
+            del replies[ns]
+            skipped.append(f"{ns}: nothing could be read ({first}); the namespace was "
+                           "skipped")
+    if not replies:
+        raise DiscoverError(f"nothing could be read in any named namespace (first: "
+                            f"{gaps[0] if gaps else 'no reply'})")
+    pools, notes = _pools_from_deployments(sorted(replies), replies)
+    notes = skipped + gaps + notes
+    for i, p in enumerate(pools, 1):
+        p["number"] = i
+    url, prom_from, candidates = _prom_lookup(s, runner, environ)
+    out = {"schema": SCHEMA_FOUND, "at": at or ledger.now_text(), "context": s.context,
+           "server": s.server, "namespaces": list(s.namespaces),
+           "route_namespaces": list(s.route_namespaces), "pools": pools,
+           "pools_from": "deployments", "notes": notes,
+           "prometheus_url": url, "prometheus_from": prom_from,
+           "prometheus_candidates": candidates}
+    files.atomic_write_text(folder(ws) / FOUND, json.dumps(out, indent=2, sort_keys=True) + "\n")
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -1163,17 +1455,34 @@ def _run(args: Any) -> int:
         return 2
     try:
         if args.action == "find":
+            if args.from_deployments and not (args.namespace or []):
+                raise DiscoverError("--from-deployments needs --namespace NS (repeat): the "
+                                    "pools come from the EPP deployments there")
             if not args.confirm:
                 ctx = args.context or current_context()
                 if not ctx:
                     raise DiscoverError("the kubeconfig names no current context; give "
                                         "--context")
                 print(f"would read, with context {ctx} (add --confirm to send):")
-                for r in find_reads(ctx, args.namespace or [], args.route_namespace or []):
-                    print(f"  {r}")
+                if args.from_deployments:
+                    s = settings_for(ctx, None, args.namespace or [],
+                                     args.route_namespace or [])
+                    for ns in s.namespaces:
+                        for t in DRAFT_TYPES:
+                            print("  " + " ".join(kube.get_argv(s, ns, t)))
+                    for ns in s.route_namespaces:
+                        print("  " + " ".join(kube.prom_route_argv(s, ns)))
+                else:
+                    for r in find_reads(ctx, args.namespace or [], args.route_namespace or []):
+                        print(f"  {r}")
                 return 0
-            res = find(ws, context=args.context, namespaces=args.namespace or [],
-                       route_namespaces=args.route_namespace or [])
+            if args.from_deployments:
+                res = find_from_deployments(ws, context=args.context,
+                                            namespaces=args.namespace or [],
+                                            route_namespaces=args.route_namespace or [])
+            else:
+                res = find(ws, context=args.context, namespaces=args.namespace or [],
+                           route_namespaces=args.route_namespace or [])
             for line in found_words(res):
                 print(line)
             print(f"saved {ROOT}/{FOUND}")
@@ -1261,6 +1570,10 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--namespace", action="append", metavar="NS",
                    help="list InferencePools only in this namespace (default: every "
                         "namespace); repeat")
+    c.add_argument("--from-deployments", action="store_true",
+                   help="find the pools from the EPP deployments' --pool-name arguments, "
+                        "not from InferencePools (for an account with no InferencePool "
+                        "read); needs --namespace")
     c.add_argument("--route-namespace", action="append", metavar="NS",
                    help="read routes here to find Prometheus (default: openshift-monitoring); "
                         "repeat")

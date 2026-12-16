@@ -1165,3 +1165,159 @@ def test_leave_goals_keeps_the_interview_for_it(owner):
     assert row["state"] in (bstatus.NEXT, bstatus.WAITING, bstatus.READY)
     # The interview path then asks about the goals as today.
     assert "objective" in row["how"]
+
+
+# --------------------------------------------------------------------------- #
+# The deployments find: no InferencePool read
+# --------------------------------------------------------------------------- #
+
+
+class NoInferencePools(FakeKubectl):
+    """An account with no InferencePool read at all: every inferencepools
+    read is Forbidden. The deployments find must not send one."""
+
+    def __call__(self, argv, env, timeout):
+        if "inferencepools" in argv:
+            return kube.Result(tuple(argv), 1, "", "Error from server (Forbidden): "
+                               "inferencepools.inference.networking.k8s.io is forbidden",
+                               None)
+        return super().__call__(argv, env, timeout)
+
+
+def _yes1_deployments(o: Owner, *nss: str) -> str:
+    """Yes 1 through the deployments find, after the preview checks."""
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code",
+                    "--from-deployments", *(x for ns in nss for x in ("--namespace", ns)))
+    assert rc == 0 and o.sent() == (0, 0), out
+    # The preview says what the deployments find reads, and not what it does
+    # not: no InferencePool read, only the four types per named namespace.
+    assert "no InferencePool is read" in out and "Namespaces it will look in" in out
+    assert "every InferencePool, in every namespace" not in out
+    # The command to run on the yes keeps the find's flags, so its code matches.
+    assert "--from-deployments " + "".join(f"--namespace {ns} " for ns in nss) + "--digest" in out
+    for r in ("deployments, statefulsets, leaderworkersets and services", "routes in "
+              "openshift-monitoring", "one Prometheus probe", "today's data so far"):
+        assert r in out, r
+    code = code_in(out)
+    # The plain mode's code is a different scope.
+    rc, plain = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    assert code_in(plain) != code
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--from-deployments",
+                    *(x for ns in nss for x in ("--namespace", ns)), "--digest", code,
+                    "--who", OWNER, "--quote", f"Yes, read it all: {code}")
+    assert rc == 0, out
+    assert (fast.stage(o.ws) / "cluster-discover" / "found.json").is_file()
+    found = json.loads((fast.stage(o.ws) / "cluster-discover" / "found.json").read_text())
+    assert found["pools_from"] == "deployments"
+    assert sorted(f"{p['namespace']}/{p['name']}" for p in found["pools"]) == [
+        f"{NS1}/app-decode", f"{NS1}/app-prefill", f"{NS2}/solo-pool"]
+    # The same wiring the InferencePool read would have given: the guide
+    # label as the selector, the EPP service in front of each pool.
+    by_name = {p["name"]: p for p in found["pools"]}
+    assert by_name["app-prefill"]["selector"] == {"llm-d.ai/guide": "app-prefill-guide"}
+    assert by_name["app-decode"]["selector"] == {"llm-d.ai/guide": "app-decode-guide"}
+    assert by_name["solo-pool"]["selector"] == {"llm-d.ai/guide": "solo-guide"}
+    for pn, svc in (("app-prefill", "app-prefill-epp"), ("app-decode", "app-decode-epp"),
+                    ("solo-pool", "solo-epp")):
+        assert by_name[pn]["epp_service"] == svc
+    # No InferencePool was read.
+    assert not any("inferencepools" in " ".join(c) for c in o.kubectl.calls)
+    # The words say where the pools came from.
+    assert "pools from the EPP deployments' --pool-name arguments" in out
+    [ev] = [e for e in ledger.read(ledger.workspace_events(o.ws)) if e["kind"] == fast.READS]
+    assert ev["detail"]["pools_from"] == "deployments"
+    assert ev["detail"]["namespaces"] == list(nss)
+    return code
+
+
+def test_the_deployments_find_when_no_inferencepool_read(owner):
+    o = _owner(owner.tmp, owner.mp, owner.capsys, fresh=True, kubectl=NoInferencePools())
+    _yes1_deployments(o, NS1, NS2)
+    # The plain mode cannot run on this account: with its own yes, the find
+    # is Forbidden, and the recorded yes is kept for the rerun.
+    rc, plain = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    code = code_in(plain)
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--digest", code,
+                    "--who", OWNER, "--quote", f"Yes, read it all: {code}")
+    assert rc == 1 and out.startswith("STOPPED:") and "Forbidden" in out, out
+    assert "the same `ascender bootstrap fast start` command again" in out
+
+
+def test_the_deployments_find_flows_to_yes2(owner):
+    o = _owner(owner.tmp, owner.mp, owner.capsys, fresh=True, kubectl=NoInferencePools())
+    _yes1_deployments(o, NS1, NS2)
+    o.make_token()
+    got = _draft(o)
+    rc, out = o.run(*_approve_argv(o, got["code"]), "--pause", "0")
+    assert rc == 0, out
+    # The same files as the InferencePool find: cluster.yaml, the fit, the
+    # baselines, the goals, the cost models, every pool watched.
+    assert (o.ws / "cluster.yaml").is_file()
+    doc = yaml.safe_load((o.ws / "cluster.yaml").read_text())
+    assert sorted(p["id"] for p in doc["pools"]) == ["app", "solo"]
+    for pid in ("app", "solo"):
+        assert pool_state.pool_state(o.ws, pid).watched
+        assert (o.ws / "baselines" / pid / "rule-pack.yaml").is_file()
+        assert (o.ws / "cost-models" / f"{pid}.yaml").is_file()
+    assert o.status()["done"] is True
+    # Still no InferencePool read, from yes 1 to the end.
+    assert not any("inferencepools" in " ".join(c) for c in o.kubectl.calls)
+
+
+def test_the_deployments_find_needs_a_namespace(owner):
+    o = owner
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code",
+                    "--from-deployments")
+    assert rc == 1 and out.startswith("STOPPED:") and "--namespace" in out, out
+    assert not o.ws.exists()
+
+
+def test_a_find_the_yes_did_not_name_is_refused(owner):
+    # Yes 1 names which find, and where. A find by hand under it must be
+    # that find, in those namespaces.
+    o = _owner(owner.tmp, owner.mp, owner.capsys, fresh=True, kubectl=NoInferencePools())
+    _yes1_deployments(o, NS1, NS2)
+    st = fast.stage(o.ws)
+    sent = o.sent()
+    rc, out = o.run("cluster", "discover", "find", "--workspace", str(st), "--confirm",
+                    ws=False)
+    assert rc == 1 and out.startswith("STOPPED:"), out
+    assert "covers the find from the EPP deployments only" in out
+    rc, out = o.run("cluster", "discover", "find", "--workspace", str(st), "--confirm",
+                    "--from-deployments", "--namespace", "other-ns", ws=False)
+    assert rc == 1 and out.startswith("STOPPED:") and "other-ns" in out, out
+    assert o.sent() == sent                    # neither sent a read
+    rc, out = o.run("cluster", "discover", "find", "--workspace", str(st), "--confirm",
+                    "--from-deployments", "--namespace", NS1, ws=False)
+    assert rc == 0, out                        # inside the yes: reads
+
+
+def test_the_inferencepool_find_in_named_namespaces(owner):
+    o = owner
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--namespace", NS2)
+    assert rc == 0 and o.sent() == (0, 0), out
+    assert f"the InferencePools in {NS2} only" in out
+    assert "InferencePools are listed only there" in out
+    assert "every InferencePool, in every namespace" not in out
+    assert "no InferencePool is read" not in out
+    assert f"--namespace {NS2} --digest" in out
+    code = code_in(out)
+    rc, plain = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    assert code_in(plain) != code
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--namespace", NS2,
+                    "--digest", code, "--who", OWNER, "--quote", f"Yes, read it all: {code}")
+    assert rc == 0, out
+    found = json.loads((fast.stage(o.ws) / "cluster-discover" / "found.json").read_text())
+    assert found["pools_from"] == "inferencepools"
+    assert {p["namespace"] for p in found["pools"]} == {NS2}
+    # One InferencePool read, in the named namespace; none across them all.
+    reads = [c for c in o.kubectl.calls if "inferencepools" in c]
+    assert reads and all(c[4] == NS2 for c in reads)
+    [ev] = [e for e in ledger.read(ledger.workspace_events(o.ws)) if e["kind"] == fast.READS]
+    assert ev["detail"]["namespaces"] == [NS2]
+    assert ev["detail"]["pools_from"] == "inferencepools"
+    # The find across every namespace is not covered by this yes.
+    st = fast.stage(o.ws)
+    rc, out = o.run("cluster", "discover", "find", "--workspace", str(st), "--confirm",
+                    ws=False)
+    assert rc == 1 and "would read every namespace" in out, out

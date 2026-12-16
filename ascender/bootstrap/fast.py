@@ -4,6 +4,7 @@ draft-and-approve (owner, 2026-12-15).
     ascender bootstrap fast start --workspace W --host claude-code|codex|other
                                    [--context C] [--cluster-id ID]
                                    [--token-file PATH]
+                                   [--namespace NS ...] [--from-deployments]
                                    [--digest CODE --who NAME --quote "..."]
     ascender bootstrap fast draft --workspace W --by WHO [--pick NS/NAME ...]
                                   [--all] [--drop P ...] [--split P ...]
@@ -131,10 +132,14 @@ def token_lines(token_file: str, server: str) -> list[str]:
 
 def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
              cluster_id: Optional[str] = None, token_file: Optional[str] = None,
+             namespaces: Sequence[str] = (), from_deployments: bool = False,
              environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """What yes 1 covers, and its short code. Reads the local kubeconfig
     file only (its `contexts` and `clusters`; the `users` part, which holds
-    tokens, is never looked at); sends nothing."""
+    tokens, is never looked at); sends nothing. With `namespaces` the
+    InferencePools are listed only there; with `from_deployments` (which
+    needs `namespaces`) the pools come from the EPP deployments there, and
+    no InferencePool is read."""
     from ascender.bootstrap import guard
     from ascender.collect import kube
     from ascender.cluster_discover import current_context
@@ -152,39 +157,67 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
     default_ws = home / "ascender-workspaces" / cid
     real = Path(ws).expanduser() if ws else default_ws
     tf = (token_file or "").strip() or str(home / ".ascender" / f"{cid}-prom-token")
-    reads = [
-        "every InferencePool, in every namespace (one kubectl get)",
-        "on OpenShift: the routes in openshift-monitoring (for the Prometheus URL), and the "
-        "ingress CA ConfigMap (one named get)",
-        "in the namespaces of the pools you pick only: kubectl get of deployments, "
-        "statefulsets, leaderworkersets and services",
-        "one Prometheus probe (how far back it keeps data)",
-        "today's data so far for the picked pools (the last 24 hours), twice: once to draft, "
-        "and once right after yes 2 so the rules run",
-    ]
-    sha = _sha_text(json.dumps({"what": READS, "workspace": str(real), "host": host,
-                                "context": ctx, "server": str(server), "cluster_id": cid,
-                                "token_file": tf, "reads": reads}, sort_keys=True))
+    nss = list(dict.fromkeys(str(n).strip() for n in namespaces if str(n).strip()))
+    if from_deployments and not nss:
+        raise FastError("--from-deployments needs --namespace NS (repeat): the pools come "
+                        "from the EPP deployments there")
+    where = ", ".join(nss)
+    if from_deployments:
+        reads = [
+            f"the deployments, statefulsets, leaderworkersets and services in {where} only "
+            "(the pools come from the EPP deployments' --pool-name arguments; no "
+            "InferencePool is read)",
+            "on OpenShift: the routes in openshift-monitoring (for the Prometheus URL), and "
+            "the ingress CA ConfigMap (one named get)",
+            "one Prometheus probe (how far back it keeps data)",
+            "today's data so far for the picked pools (the last 24 hours), twice: once to "
+            "draft, and once right after yes 2 so the rules run",
+        ]
+    else:
+        reads = [
+            (f"the InferencePools in {where} only (one kubectl get each)" if nss
+             else "every InferencePool, in every namespace (one kubectl get)"),
+            "on OpenShift: the routes in openshift-monitoring (for the Prometheus URL), and "
+            "the ingress CA ConfigMap (one named get)",
+            "in the namespaces of the pools you pick only: kubectl get of deployments, "
+            "statefulsets, leaderworkersets and services",
+            "one Prometheus probe (how far back it keeps data)",
+            "today's data so far for the picked pools (the last 24 hours), twice: once to "
+            "draft, and once right after yes 2 so the rules run",
+        ]
+    pools_from = "deployments" if from_deployments else "inferencepools"
+    hashed: dict[str, Any] = {"what": READS, "workspace": str(real), "host": host,
+                              "context": ctx, "server": str(server), "cluster_id": cid,
+                              "token_file": tf, "reads": reads}
+    if from_deployments or nss:
+        # Only then, so the plain find keeps the short code it had before.
+        hashed.update({"pools_from": pools_from, "namespaces": nss})
+    sha = _sha_text(json.dumps(hashed, sort_keys=True))
     return {"workspace": str(real), "host": host, "context": ctx, "server": str(server),
             "cluster_id": cid, "token_file": tf, "reads": reads,
+            "namespaces": nss, "pools_from": pools_from,
             "default_workspace": str(default_ws), "sha256": sha, "code": sha[:CODE_LEN]}
 
 
 def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
           cluster_id: Optional[str] = None, token_file: Optional[str] = None,
+          namespaces: Sequence[str] = (), from_deployments: bool = False,
           digest: Optional[str] = None, who: str = "", quote: str = "",
           environ: Optional[Mapping[str, str]] = None, at: Optional[str] = None,
           runner: Any = None) -> dict[str, Any]:
     """The fast path's yes 1. The preview (no `--digest`) reads the
     kubeconfig file only and sends nothing. With the owner's words it
     records the `fast-reads` event, makes the workspace folder and lists
-    the InferencePools."""
+    the InferencePools (only in `namespaces`, when named; or, with
+    `from_deployments`, the pools the EPP deployments' --pool-name
+    arguments there name, for an account with no InferencePool read)."""
     from ascender import cluster_change
     from ascender.cluster_discover import found_words
     unattended.refuse_if_set("the fast path's read yes", environ)
     ws = Path(ws).expanduser() if ws else None
     p = scope_of(ws, host=host, context=context, cluster_id=cluster_id,
-                 token_file=token_file, environ=environ)
+                 token_file=token_file, namespaces=namespaces,
+                 from_deployments=from_deployments, environ=environ)
     real = Path(p["workspace"])
     if digest is None:
         if who or quote:
@@ -220,6 +253,8 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                          detail={"workspace": str(real), "host": host, "context": p["context"],
                                  "server": p["server"], "cluster_id": p["cluster_id"],
                                  "token_file": p["token_file"], "reads": p["reads"],
+                                 "namespaces": p["namespaces"],
+                                 "pools_from": p["pools_from"],
                                  "short_code": p["code"], "sha256": p["sha256"],
                                  "quote": str(quote),
                                  "expires_at": (_parse_at(at or ledger.now_text())
@@ -227,12 +262,18 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                                      "%Y-%m-%dT%H:%M:%SZ")})
         ledger.append(ledger.workspace_events(real), [ev])
     # The find: the one read yes 1 always makes, into the stage.
-    from ascender.cluster_discover import find
+    from ascender.cluster_discover import find, find_from_deployments
     kwargs: dict[str, Any] = {}
     if runner is not None:
         kwargs["runner"] = runner
     try:
-        found = find(stage(real), context=p["context"], environ=environ, **kwargs)
+        if from_deployments:
+            found = find_from_deployments(stage(real), context=p["context"],
+                                          namespaces=p["namespaces"], environ=environ,
+                                          **kwargs)
+        else:
+            found = find(stage(real), context=p["context"], namespaces=p["namespaces"],
+                         environ=environ, **kwargs)
     except (ValueError, OSError, RuntimeError) as exc:
         raise FastError(f"{exc}. The read yes is recorded (event {ev['event_id']}); fix "
                         "that, then run the same `ascender bootstrap fast start` command "
@@ -1324,7 +1365,9 @@ def _run_start(args: Any) -> int:
     ws = Path(os.path.expanduser(w)) if w else None
     try:
         res = start(ws, host=args.host, context=args.context, cluster_id=args.cluster_id,
-                    token_file=args.token_file, digest=args.digest, who=args.who or "",
+                    token_file=args.token_file, namespaces=args.namespace or (),
+                    from_deployments=bool(getattr(args, "from_deployments", False)),
+                    digest=args.digest, who=args.who or "",
                     quote=args.quote or "")
         if res["state"] == "preview":
             print(f"the fast path, yes 1 of 2: the reads. Cluster: context {res['context']}, "
@@ -1338,6 +1381,11 @@ def _run_start(args: Any) -> int:
                   + ("" if res["token"] else " (there, and only you can read it)"))
             for line in res["token"]:
                 print(f"  {line}")
+            if res.get("namespaces"):
+                how = ("the pools come from the EPP deployments' --pool-name arguments; no "
+                       "InferencePool is read" if res.get("pools_from") == "deployments"
+                       else "InferencePools are listed only there")
+                print(f"Namespaces it will look in: {', '.join(res['namespaces'])} ({how})")
             print("It may read, and nothing else:")
             for r in res["reads"]:
                 print(f"  - {r}")
@@ -1346,8 +1394,11 @@ def _run_start(args: Any) -> int:
             print(f"short code: {res['code']}")
             print(f"nothing is read until the owner says yes with the code {res['code']}; "
                   "then:")
+            # The same find flags, or the code would not match.
+            find = ("--from-deployments " if res.get("pools_from") == "deployments" else "") \
+                + "".join(f"--namespace {shlex.quote(n)} " for n in res.get("namespaces") or [])
             print(f"  ascender bootstrap fast start --workspace {shlex.quote(res['workspace'])} "
-                  f"--host {res['host']} --digest {res['code']} --who <name> "
+                  f"--host {res['host']} {find}--digest {res['code']} --who <name> "
                   "--quote \"<their words>\"")
             return 0
         print(f"the read yes is recorded (event {res['event']}); the workspace folder is "
@@ -1452,6 +1503,13 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--context", default=None, help="the kubeconfig context to read")
     c.add_argument("--cluster-id", default=None,
                    help="the cluster's name (default: the server's host name)")
+    c.add_argument("--namespace", action="append", metavar="NS",
+                   help="look in this namespace only (default: InferencePools in every "
+                        "namespace); repeat. --from-deployments needs it")
+    c.add_argument("--from-deployments", action="store_true",
+                   help="find the pools from the EPP deployments' --pool-name arguments, "
+                        "not from InferencePools (for an account with no InferencePool "
+                        "read); needs --namespace")
     c.add_argument("--token-file", default=None,
                    help="the Prometheus token file's path (default: "
                         "~/.ascender/<cluster-id>-prom-token)")
