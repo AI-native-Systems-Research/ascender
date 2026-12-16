@@ -2062,13 +2062,13 @@ def _plan_routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, A
 
 def _stale_routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, Any]],
                    rule_why: Callable[[str], str]) -> dict[str, Any]:
-    from ascender.changes import stale as stale_mod
+    from ascender.changes import pause_look
     kind, r = STALE_KIND, _Routine()
     if not case:
         return r.stop("it names no finding", kind)
     if (case.get("stale") or {}).get("item_id") != it["item_id"]:
         return r.stop("it is not the question of the finding's pause", kind)
-    kr = stale_mod.keep_going_reading(ws, case)
+    kr = pause_look.keep_going_reading(ws, case)
     if kr is None or kr["recommendation"] is None:
         return r.stop("Ascender has not suggested a choice yet", kind)
     if kr["changed"]:
