@@ -45,7 +45,8 @@ waits on time, with its `until`. `next` is the first ready step, or None
 when no step is ready (setup waits on time, or is done). Exit 0 when every
 step is done (setup reaches the end of phase E), 1 otherwise.
 
-The workspace comes from --workspace or $ASCENDER_WORKSPACE. With none, or
+The workspace comes from --workspace or $ASCENDER_WORKSPACE, else the
+current folder when it holds a cluster.yaml. With none, or
 with no folder there yet, status still runs and says the workspace step is
 next.
 """
@@ -339,7 +340,8 @@ def check_skills(ctx: Context) -> Check:
 def check_workspace(ctx: Context) -> Check:
     if ctx.workspace is None:
         return Check(False, "no workspace named: give --workspace or set ASCENDER_WORKSPACE, "
-                            "once you pick the folder")
+                            "once you pick the folder (or run it from inside the "
+                            "workspace folder)")
     if ctx.workspace.exists() and not ctx.workspace.is_dir():
         return Check(False, f"{ctx.workspace} is there but is not a folder", owner=True)
     if not ctx.workspace.is_dir():
@@ -1389,7 +1391,8 @@ def words(doc: Mapping[str, Any]) -> list[str]:
 
 
 def run(args: Any) -> int:
-    ws = args.workspace or os.environ.get("ASCENDER_WORKSPACE") or None
+    from detectors.core import facts
+    ws = args.workspace or os.environ.get("ASCENDER_WORKSPACE") or facts.workspace_here()
     doc = status(Path(ws) if ws else None, host=args.host)
     if args.json:
         print(json.dumps(doc, indent=1))

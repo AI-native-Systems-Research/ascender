@@ -1309,9 +1309,12 @@ def _after_words(ws: Path, now: Optional[datetime]) -> list[str]:
 
 
 def _workspace(args: Any) -> Optional[Path]:
-    w = getattr(args, "workspace", None) or os.environ.get("ASCENDER_WORKSPACE")
+    from detectors.core import facts
+    w = (getattr(args, "workspace", None) or os.environ.get("ASCENDER_WORKSPACE")
+         or facts.workspace_here())
     if not w:
-        print("STOPPED: give --workspace (or set ASCENDER_WORKSPACE)")
+        print("STOPPED: give --workspace (or set ASCENDER_WORKSPACE), or run it from "
+              "inside the workspace folder")
         return None
     return Path(os.path.expanduser(w))
 

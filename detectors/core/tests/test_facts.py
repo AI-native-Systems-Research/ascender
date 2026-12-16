@@ -270,23 +270,69 @@ def test_the_workspace_comes_from_the_environment_first(tmp_path):
     assert facts.find_workspace(env, home=tmp_path / "home") == tmp_path / "elsewhere"
 
 
-def test_else_the_one_workspace_under_home(tmp_path):
-    for name in ("one", "not-a-workspace"):
-        (tmp_path / name).mkdir()
-    (tmp_path / "one" / "cluster.yaml").write_text("pools: []\n")
-    assert facts.find_workspace({}, home=tmp_path) == tmp_path / "one"
-    assert facts.find_workspace({facts.WORKSPACE_ENV: "  "}, home=tmp_path) == tmp_path / "one"
+def _workspace(path: Path) -> Path:
+    path.mkdir(parents=True)
+    (path / "cluster.yaml").write_text("pools: []\n")
+    return path
+
+
+def test_else_the_current_folder_when_it_is_a_workspace(tmp_path):
+    # issue #150: the current folder wins over the one folder under home
+    _workspace(tmp_path / "home" / "other")
+    here = _workspace(tmp_path / "here")
+    assert facts.find_workspace({}, home=tmp_path / "home", cwd=here) == here
+    assert facts.find_workspace({facts.WORKSPACE_ENV: "  "}, home=tmp_path / "home",
+                                cwd=here) == here
+
+
+def test_the_environment_outranks_the_current_folder(tmp_path):
+    here = _workspace(tmp_path / "here")
+    env = {facts.WORKSPACE_ENV: str(tmp_path / "named")}
+    assert facts.find_workspace(env, home=tmp_path / "home", cwd=here) == tmp_path / "named"
+
+
+def test_the_current_folder_uses_the_real_one_when_none_is_given(tmp_path, monkeypatch):
+    here = _workspace(tmp_path / "here")
+    monkeypatch.chdir(here)
+    assert facts.workspace_here() == here
+    assert facts.find_workspace({}, home=tmp_path / "home") == here
+    monkeypatch.chdir(tmp_path)
+    assert facts.workspace_here() is None
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_outside_a_workspace_it_never_picks_one_and_names_them(tmp_path, count):
+    home = tmp_path / "home"
+    made = [_workspace(home / f"ws{i}") for i in range(count)]
+    (tmp_path / "not-a-workspace").mkdir()
+    with pytest.raises(facts.FactsError) as err:
+        facts.find_workspace({}, home=home, cwd=tmp_path / "not-a-workspace")
+    text = str(err.value)
+    assert "not-a-workspace" in text and "is not one" in text
+    for ws in made:
+        assert str(ws) in text
+    for way in ("inside the workspace folder", "--workspace", "$ASCENDER_WORKSPACE"):
+        assert way in text
+    with pytest.raises(facts.FactsError):
+        facts.find_workspace({}, home=tmp_path / "missing", cwd=tmp_path)
+
+
+def test_read_only_tools_still_take_the_one_workspace_under_home(tmp_path):
+    one = _workspace(tmp_path / "one")
+    (tmp_path / "not-a-workspace").mkdir()
+    assert facts.only_workspace_to_read({}, home=tmp_path) == one
+    env = {facts.WORKSPACE_ENV: str(tmp_path / "named")}
+    assert facts.only_workspace_to_read(env, home=tmp_path) == tmp_path / "named"
 
 
 @pytest.mark.parametrize("count", [0, 2])
-def test_none_or_several_workspaces_stop_and_say_why(tmp_path, count):
+def test_read_only_tools_stop_on_none_or_several(tmp_path, count):
     for i in range(count):
-        (tmp_path / f"ws{i}").mkdir()
-        (tmp_path / f"ws{i}" / "cluster.yaml").write_text("pools: []\n")
+        _workspace(tmp_path / f"ws{i}")
     with pytest.raises(facts.FactsError, match="ASCENDER_WORKSPACE"):
-        facts.find_workspace({}, home=tmp_path)
+        facts.only_workspace_to_read({}, home=tmp_path)
     with pytest.raises(facts.FactsError):
-        facts.find_workspace({}, home=tmp_path / "missing")
+        facts.only_workspace_to_read({}, home=tmp_path / "missing")
 
 
 def test_no_default_names_a_cluster():

@@ -33,8 +33,8 @@ you can't tell which folder this file was read from, try `~/git/ascender`.
 If neither holds that file, this skill is a copy, not a link into a clone:
 stop, and tell the owner to run `ascender skills link` from their clone.
 Each `ascender` command below means `<repo>/.venv/bin/ascender`, run from
-`<repo>`. The bootstrap commands never look for the workspace by
-themselves, so give `--workspace <folder>` every time (or set
+`<repo>`. That is not a workspace, so the commands cannot find the
+workspace by themselves: give `--workspace <folder>` every time (or set
 `ASCENDER_WORKSPACE`), even under `~/ascender-workspaces`.
 
 ## The fast path or the interview
@@ -194,9 +194,8 @@ If setup was started in an earlier session, the folder is already there:
 ask the owner for it, and don't make a new one.
 
 Else ask the owner where the workspace folder goes. It is private and never
-pushed: it will hold the cluster's data. Some commands (not the bootstrap
-ones) look under `~/ascender-workspaces` once a folder there holds a
-cluster.yaml, so a folder there is handy, but the
+pushed: it will hold the cluster's data. A folder under
+`~/ascender-workspaces` is the usual place, but the
 path is the owner's choice. Make it (`mkdir -p <folder>`). From now
 on, pass `--workspace <folder>` every time.
 

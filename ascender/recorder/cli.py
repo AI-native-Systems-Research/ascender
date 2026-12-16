@@ -4,9 +4,10 @@ Each recorder module adds its own subcommands through a `register(sub)`
 function, so the two halves never edit the same file.
 
 The workspace: `--workspace PATH` when given. Otherwise $ASCENDER_WORKSPACE.
-Otherwise the one folder under ~/ascender-workspaces that holds a
-cluster.yaml. With none there, or several, the command stops and says so
-(exit 2): it cannot tell which. No default path names a cluster.
+Otherwise the current folder, when it holds a cluster.yaml. Otherwise the
+command stops and says so (exit 2), naming the workspaces under
+~/ascender-workspaces and how to pick one: it never picks one on its own
+(issue #150). No default path names a cluster.
 """
 from __future__ import annotations
 

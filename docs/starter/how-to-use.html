@@ -102,7 +102,7 @@
       </div>
 
       <h3>How it finds your workspace</h3>
-      <p>In this order: <code>--workspace PATH</code>, then <code>$ASCENDER_WORKSPACE</code>, then the one folder under <code>~/ascender-workspaces</code> that holds a <code>cluster.yaml</code>. If it can't tell, it stops and says so.</p>
+      <p>In this order: <code>--workspace PATH</code>, then <code>$ASCENDER_WORKSPACE</code>, then the current folder if it holds a <code>cluster.yaml</code>. If none of these names one, it stops and lists the workspaces under <code>~/ascender-workspaces</code>. It never picks one on its own.</p>
 
       <h3>Running twice is safe</h3>
       <p>A second run does nothing new. If a run stops part way, the next one picks up where it left off. Don't stop a long run on purpose, though.</p>

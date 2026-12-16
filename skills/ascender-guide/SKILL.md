@@ -29,8 +29,10 @@ copy, not a link into a clone: stop, and tell the owner to run
 means `<repo>/.venv/bin/ascender`, run from `<repo>`.
 
 The workspace is found as for every `ascender` command:
-`--workspace PATH`, else `$ASCENDER_WORKSPACE`, else the one folder under
-`~/ascender-workspaces` that holds a `cluster.yaml`.
+`--workspace PATH`, else `$ASCENDER_WORKSPACE`, else the current folder if
+it holds a `cluster.yaml`. Run from `<repo>` with neither set, a command
+stops and lists the workspaces it found: ask the owner which one and pass
+`--workspace` from then on (unattended, stop and say so).
 Short paths in this file such as `rules/`, `cases/`, `snapshots/` and
 `inbox/` are in the workspace, not in `<repo>`: read and write them
 there.

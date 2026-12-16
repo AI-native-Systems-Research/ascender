@@ -30,10 +30,10 @@ copy, not a link into a clone: stop, and tell the owner to run
 means `<repo>/.venv/bin/ascender`, run from `<repo>`.
 
 The workspace is the folder given with `--workspace PATH`. Without it, the
-command uses `$ASCENDER_WORKSPACE`, or else the one folder under
-`~/ascender-workspaces` that holds a `cluster.yaml`. If it cannot tell which
-(none there, or several), it stops with exit code 2 and says so: then pass
-`--workspace`.
+command uses `$ASCENDER_WORKSPACE`, or else the current folder if it holds
+a `cluster.yaml`. With none of these, it stops with exit code 2 and lists
+the workspaces it found: ask the owner which one and pass `--workspace`
+(unattended, stop and say so).
 
 ## Steps
 

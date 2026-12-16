@@ -149,8 +149,8 @@ def workspace(ws):
 def runs_root() -> Path:
     """<the Ascender workspace>/runs: the one place run output goes.
 
-    The workspace is $ASCENDER_WORKSPACE, else the one folder under
-    ~/ascender-workspaces that holds a cluster.yaml (detectors.core.facts).
+    The workspace is $ASCENDER_WORKSPACE, else the current folder when it
+    holds a cluster.yaml (detectors.core.facts.find_workspace).
     When it cannot be told: ConfigError, never a guess. groundwork's old
     runs variable and the machine config's runs_dir no longer choose
     where new output goes (see legacy_runs_roots for reading old studies)."""

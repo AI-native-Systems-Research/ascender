@@ -410,8 +410,8 @@ def _cmd_labels(args: argparse.Namespace) -> int:
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("snapshot", help="the snapshot-first daily run (Phase 2)")
     p.add_argument("--workspace", default=None,
-                   help="workspace folder (default: $ASCENDER_WORKSPACE, else the one folder "
-                        "under ~/ascender-workspaces that holds a cluster.yaml)")
+                   help="workspace folder (default: $ASCENDER_WORKSPACE, else the current "
+                        "folder when it holds a cluster.yaml)")
     p.add_argument("--confirm", action="store_true",
                    help="actually do it (without it, only print the plan)")
     p.add_argument("--no-kube", action="store_true", help="do not run kubectl this time")
