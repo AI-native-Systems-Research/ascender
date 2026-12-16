@@ -243,12 +243,21 @@ def _words(v: Any) -> bool:
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
 
+def _pool_rule(x: str) -> bool:
+    """Is x a `POOL:RULE` word, with both parts there?"""
+    p, sep, r = x.partition(":")
+    return bool(sep and p.strip() and r.strip())
+
+
 def _shape_problem(doc: Mapping[str, Any]) -> str:
     """What is the wrong shape in the answers file, or "". An empty value
     is fine everywhere: the readers take it as none."""
     for k in _WORD_LISTS:
         if doc.get(k) and not _words(doc[k]):
             return f"{k} must be a list of words"
+    bad = [x for x in doc.get("rule_offs") or [] if not _pool_rule(x)]
+    if bad:
+        return f"rule_offs entry {bad[0]!r} must be POOL:RULE"
     cs = doc.get("cost_sets")
     if cs and not (isinstance(cs, Mapping)
                    and all(not v or isinstance(v, Mapping) for v in cs.values())):
@@ -577,6 +586,9 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     if split:
         answers["splits"] = _add(list(answers.get("splits") or []), split)
     if rule_offs:
+        bad = [x for x in rule_offs if not _pool_rule(x)]
+        if bad:
+            raise FastError(f"--rule-off {bad[0]}: must be POOL:RULE")
         answers["rule_offs"] = _add(list(answers.get("rule_offs") or []), rule_offs)
     if sets:
         if not pool:

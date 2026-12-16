@@ -1039,11 +1039,20 @@ def test_answers_of_the_wrong_shape_stop_cleanly(owner):
                         ("cost_sets: [1, 2]\n", "cost_sets must"),
                         ("cost_sets:\n  app: 7\n", "cost_sets must"),
                         ("rule_offs: [[1]]\n", "rule_offs must"),
+                        ("rule_offs: [foo]\n", "rule_offs entry 'foo' must be POOL:RULE"),
+                        ("rule_offs: ['app:']\n", "rule_offs entry 'app:' must be POOL:RULE"),
                         ("picks: one/pool\n", "picks must")):
         answers.write_text(text)
         rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all")
         assert rc == 1 and out.startswith("STOPPED:") and "fix it by hand" in out, out
         assert where in out, out
+    # the same word given on the command line stops before it is saved
+    answers.write_text("{}\n")
+    rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all",
+                    "--rule-off", "foo")
+    assert rc == 1 and out.startswith("STOPPED:") and "--rule-off foo: must be POOL:RULE" in out, out
+    assert "foo" not in answers.read_text()
+    answers.write_text("picks: one/pool\n")
     # yes 2 reads the same file: it stops the same way, and writes nothing
     rc, out = o.run(*_approve_argv(o, code), "--pause", "0")
     assert rc == 1 and out.startswith("STOPPED:") and "cost_sets must" not in out \
