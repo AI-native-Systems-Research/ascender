@@ -62,6 +62,7 @@ HANDOFF_KIND = "handoff"
 #: The notes a finding's row may carry on Findings.
 HANDOFF_READY = "hand-off ready"
 ANSWER_IN = "your answer is in"
+RUNNING_WAITS = "running; also waits on you"
 #: The item a paused finding, or one on your test cluster, waits on: once it
 #: is answered, the finding waits on Ascender, not on you.
 _ANSWER_KIND = {"paused": guide.STALE_KIND, "test-cluster": "rung3-results"}
@@ -147,8 +148,8 @@ def todo_lists(doc: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """Every To do list (TODO_KEYS, empty ones too), each in its order:
     the map's order (findings that wait on a go first), then the items on
     no finding; the hand-offs worst first. Each open item is in exactly one
-    list, its ItemRef "list"; "needs-chat" holds the findings in state
-    needs-session."""
+    list, its ItemRef "list"; "needs-chat" holds the findings whose next
+    step needs a chat with you (needs_chat)."""
     out: dict[str, list[dict[str, Any]]] = {k: [] for k in TODO_KEYS}
     every = list(doc["findings"]) + list(doc["done"])
     for f in every:
@@ -171,8 +172,18 @@ def todo_lists(doc: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
     out["handoffs"] = _handoff_order(out["handoffs"])
     out["needs-chat"] = [{"type": "finding", "id": f["case_id"], "ref": None, "item": None,
                           "finding": f, "note": None}
-                         for f in every if f.get("state") == guide.NEEDS_CHAT_STATE]
+                         for f in every if needs_chat(f)]
     return out
+
+
+def needs_chat(f: Mapping[str, Any]) -> bool:
+    """A finding whose next step needs a chat with you: state needs-session,
+    or one that waits on you while no item asks it (a paused finding, or
+    one on your test cluster, whose item was handled or never written:
+    guide._waits_with_no_item, "in chat: no item asks it")."""
+    if f.get("state") == guide.NEEDS_CHAT_STATE:
+        return True
+    return f.get("group") == "input" and not _waits(f) and not answer_in(f)
 
 
 def answer_in(f: Mapping[str, Any]) -> bool:
@@ -188,13 +199,15 @@ def answer_in(f: Mapping[str, Any]) -> bool:
 def finding_place(f: Mapping[str, Any]) -> tuple[str, Optional[str]]:
     """(the Findings list a finding is under, the note on its row).
 
-    The list is its state, with three rules (issue #148, "Findings, by
+    The list is its state, with four rules (issue #148, "Findings, by
     state"): a paused or test-cluster finding whose answer is in waits on
     Ascender, so it is under "Moving on", noted "your answer is in"; a
     finding with an open hand-off is under "Waiting for your input", noted
     "hand-off ready" (the map calls a hand-off's finding done: its path
-    ended at the work item); and any other done finding that still waits on
-    you (an issue to file) is under the go or input list it waits on."""
+    ended at the work item); any other done finding that still waits on
+    you (an issue to file) is under the go or input list it waits on; and a
+    running finding that also waits on you is under that go or input list,
+    noted "running; also waits on you"."""
     st = str(f.get("state"))
     waits = _waits(f)
     hand = any(w.get("kind") == HANDOFF_KIND for w in waits)
@@ -209,6 +222,10 @@ def finding_place(f: Mapping[str, Any]) -> tuple[str, Optional[str]]:
         return key, (_cap(str(left)) if left else None)
     if hand:
         return (st if st in STATE_KEYS else "waits-input"), HANDOFF_READY
+    if st == "running" and f.get("group") in ("go", "input"):
+        # A test runs while a second go or a question waits on you: it is
+        # under what it waits on, not under "Nothing for you to do".
+        return ("waits-go" if f["group"] == "go" else "waits-input"), RUNNING_WAITS
     if st == "done":
         return "done", _cap(str((f.get("ended") or {}).get("text") or "done"))
     if st in ("stuck", "waiting-data"):
@@ -288,6 +305,16 @@ def place(rows: Sequence[Mapping[str, Any]], rid: str
     if i is None:
         return None, None, None
     return i, (rows[i - 1] if i > 0 else None), (rows[i + 1] if i + 1 < len(rows) else None)
+
+
+def order(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A list's IDs in order, for moving on after an answer: a row's ID, or
+    for the facts that wait together, each fact's item ID (so after one of
+    them the next fact opens)."""
+    out: list[str] = []
+    for r in rows:
+        out += [w["item_id"] for w in r["batch"]] if r.get("batch") else [r["id"]]
+    return out
 
 
 def next_after(before: Sequence[str], after: Sequence[str], rid: str) -> Optional[str]:

@@ -18,12 +18,14 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     /findings[?list=KEY]   "Findings": every finding by its state, and the
                            handled items; then the form to ask a question
     /item/<id>[?list=KEY]  one item: the question first, with the list on the
-                           left and Previous / Next above
+                           left and Previous / Next above (with no list in
+                           the link, an open item's own To do list)
     /case/<id>[?list=KEY]  the finding's full map, above the case's sections
                            (with the list it came from, the same way)
     /find?q=TEXT           a finding by its name, short ID or full ID
     /inbox, /cases         old links: To do (or the item's page, or the
-                           Handled list), and Findings. Owner rules changed on
+                           Handled list), and Findings (its Done list for
+                           "show=closed"). Owner rules changed on
                            purpose by issue #148: "Your findings and All
                            findings are one page" and "The inbox has its own
                            page" (both 2026-12-02)
@@ -267,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/findings":
             self._html(200, pages.findings_page(ctx, data.findings_view(ws), q.get("list"),
-                                                msg=msg))
+                                                msg=msg, done=self._done(q)))
             return
         if path in ("/inbox", "/cases"):
             self._redirect(self._inbox_link(path, q))
@@ -279,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             except (data.NotFound, store.CaseError) as exc:
                 self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
                 return
-            self._html(200, pages.item_page(ctx, v, side=data.side_view(ws, q.get("list")),
+            self._html(200, pages.item_page(ctx, v, side=data.side_view(ws, self._item_list(v, q)),
                                             msg=msg, done=self._done(q)))
             return
         if path == "/find":
@@ -309,7 +311,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._html(200, pages.file_page(ctx, m.group(1), shown, text))
                     return
                 v = data.case_view(ws, m.group(1))
-                self._html(200, pages.case_page(ctx, v, msg=msg,
+                self._html(200, pages.case_page(ctx, v, msg=msg, done=self._done(q),
                                                 side=data.side_view(ws, q.get("list"))))
             except (data.NotFound, store.CaseError) as exc:
                 self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
@@ -322,14 +324,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def _done(self, q: Mapping[str, str]) -> Optional[Mapping[str, Any]]:
         """The item just answered (`done=<item ID>` after Confirm), for the
-        line that says what was recorded; None when there is none."""
+        line that says what was recorded; None when there is none, or when
+        the item is open (an old link: nothing is recorded on it now)."""
         iid = q.get("done")
         if not iid:
             return None
         try:
-            return data.item_view(self.server.workspace, iid)["item"]
+            item = data.item_view(self.server.workspace, iid)["item"]
         except (data.NotFound, store.CaseError, OSError):
             return None
+        return None if item.get("state") == "open" else item
+
+    @staticmethod
+    def _item_list(v: Mapping[str, Any], q: Mapping[str, str]) -> Optional[str]:
+        """The list an item's page shows on the left: the one in the link,
+        else, for an open item, its own To do list (the old /inbox?item=ID
+        and "its own page" links name none)."""
+        if lists.known(q.get("list")):
+            return q.get("list")
+        own = (v.get("ref") or {}).get("list")
+        if v["item"].get("state") != "open" or v.get("ref") is None:
+            return None
+        return own if own in lists.TODO_KEYS else "either-way"
 
     @staticmethod
     def _old_link(q: Mapping[str, str]) -> Optional[str]:
@@ -348,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
         has its own page", 2026-12-02)."""
         msg = {"msg": q["msg"]} if q.get("msg") in actions.DONE else {}
         if path == "/cases":
-            return "/findings"
+            return Handler._old_link(q) or "/findings"
         if q.get("item"):
             return lists.item_page(q["item"], **msg)
         if q.get("show") in ("answered", "handled", "all"):

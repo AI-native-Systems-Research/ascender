@@ -274,7 +274,7 @@ def test_a_queued_request_is_shown_and_not_offered_again(made):
 
 def test_old_links_go_to_findings(ui):
     st, h, _ = ui.get("/cases?show=closed&pool=oak")
-    assert st == 303 and h["Location"] == "/findings"
+    assert st == 303 and h["Location"] == "/findings?list=done"
     st, h, _ = ui.get("/?show=closed&pool=oak")
     assert st == 303 and h["Location"] == "/findings?list=done"
     st, h, _ = ui.get("/?pool=oak&done_page=2")

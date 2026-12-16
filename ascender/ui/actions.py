@@ -388,22 +388,36 @@ def _back_link(back: str, item: Mapping[str, Any]) -> str:
     return "/"
 
 
-def _list_order(ws: Path, key: str) -> list[str]:
-    """The IDs in one To do list now, in its order (reads only)."""
+def _list_rows(ws: Path, key: str) -> list[dict[str, Any]]:
+    """One list's rows now, in its order (reads only)."""
     try:
-        return [r["id"] for r in lists.todo_lists(guide.build_map(ws))[key]]
+        doc = guide.build_map(ws)
+        return lists.rows_for(key, doc, data.inbox_view(ws) if key == lists.HANDLED else ())
     except (guide.GuideError, OSError, ValueError):
         return []
 
 
-def _after_answer(ws: Path, back: str, iid: str, before: Sequence[str]) -> str:
-    """Where Confirm on an item opened from a To do list goes (issue
-    #148): the next open item in that list, with a line saying what was
-    recorded; or the list itself when none is left."""
-    nxt = lists.next_after(before, _list_order(ws, back), iid)
+def _list_order(ws: Path, key: str) -> list[str]:
+    """The IDs in one list now, in its order (lists.order; reads only)."""
+    return lists.order(_list_rows(ws, key))
+
+
+def _after_answer(ws: Path, key: str, rid: str, before: Sequence[str], done: str) -> str:
+    """Where Confirm goes when the page was opened from a list (issue #148):
+    the next open row in that list, with a line saying what was recorded
+    (`done`, the item answered); or the list itself when none is left.
+    `rid` is the row answered on: the item, or the finding whose page it
+    was. A finding still in the list (another question of it still waits)
+    stays open."""
+    rows = _list_rows(ws, key)
+    after = lists.order(rows)
+    nxt = rid if rid in after and rid != done else lists.next_after(before, after, rid)
     if nxt is None:
-        return lists.list_link(back) + "&" + urlencode({"done": iid})
-    return lists.item_page(nxt, back, done=iid)
+        return lists.list_link(key) + "&" + urlencode({"done": done})
+    row = next((r for r in rows if r["id"] == nxt), None)
+    if row is not None and row["type"] == "finding":
+        return lists.finding_page(nxt, key) + "&" + urlencode({"done": done})
+    return lists.item_page(nxt, key, done=done)
 
 
 def error_back(ws: Path, name: str, case_id: Optional[str],
@@ -485,8 +499,13 @@ def _answer(ws, iid, form, step, environ, tools=None):
     # A card of a done finding (issue #37): nothing is acted on, the card is
     # closed, and the owner is sent to the finding it went into.
     dead = ended_cards.dead_card_words(ws, item)
+    # The list the page was opened from, and the row answered on: after
+    # Confirm the next open row of that list opens (issue #148).
+    key = back if back in lists.TODO_KEYS else lists.known(back.partition(":")[2]) \
+        if back.startswith("finding:") else None
+    rid = iid if back in lists.TODO_KEYS else str(item.get("case_id") or "")
     if step == "do":
-        before = _list_order(ws, back) if back in lists.TODO_KEYS else []
+        before = _list_order(ws, key) if key and rid else []
         apply_mod.answer(ws, iid, choice=choice, who=who, source=SOURCE, note=note,
                          value=value, quote=PAGE_GO_QUOTE.format(code=code) if is_go else None,
                          tools=tools, environ=environ)
@@ -496,8 +515,8 @@ def _answer(ws, iid, form, step, environ, tools=None):
             if nxt:
                 return Done(pages.case_link(nxt), "finding-done")
         msg = "answered" if dead or not is_go else "gone"
-        if back in lists.TODO_KEYS:
-            return Done(_after_answer(ws, back, iid, before), msg)
+        if key and rid:
+            return Done(_after_answer(ws, key, rid, before, iid), msg)
         return Done(_back_link(back, item), msg)
     argv = ["ascender", "inbox", "answer", iid, "--choice", choice, "--who", who]
     for flag, v in (("--note", note), ("--value", value)):

@@ -92,9 +92,10 @@ def page(ctx: Ctx, title: str, body: str, *, active: str = "") -> str:
   {FIND_FORM}
   <div class="ws">cluster: <b>{e(ctx.cluster_id)}</b><br><span title="workspace">{e(ctx.workspace)}</span>
    · loaded {e(ctx.loaded_at)}</div>
-</div></header>
+</div>
 <div id="changed-bar" class="changed-bar" hidden>Something changed since you opened this page.
  <a href="" class="reload">Reload to see it</a>.</div>
+</header>
 <main class="ui">
 {body}
 </main>
@@ -178,7 +179,8 @@ def _section(title: str, body: str, *, open_: bool = False, sid: str = "") -> st
 
 
 def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None,
-              side: Optional[Mapping[str, Any]] = None) -> str:
+              side: Optional[Mapping[str, Any]] = None,
+              done: Optional[Mapping[str, Any]] = None) -> str:
     """A finding's page. With `side` (data.side_view), the list it was
     opened from stays on the left, its place marked, with Previous and
     Next above (issue #148); its answers come back to this page and list."""
@@ -199,9 +201,7 @@ def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None,
         wait += f' <span class="flag">⚑ {len(open_items)} inbox item(s) for you</span>'
     also = f' · also {e(", ".join(c["also_pools"]))}' if c.get("also_pools") else ""
     base = (c.get("baseline") or {}).get("snapshot_id") or "none"
-    parts = []
-    if msg:
-        parts.append(f'<div class="note safe">{e(msg)}</div>')
+    parts = [_top_notes(msg, done)]
     if status == "closed":
         cl = c.get("closed") or {}
         into = (f' into <a href="{case_link(cl["into"])}">{e(cl["into"])}</a>'
@@ -253,7 +253,7 @@ def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None,
     parts.append(_section("Ledger (plan, rung, gains, verdict, cost)", _ledger(v["ledger"]),
                           sid="ledger"))
     parts.append(_section("Links (merged, split, related findings)", _links(c), sid="links"))
-    body = "\n".join(parts)
+    body = "\n".join(x for x in parts if x)
     return page(ctx, cid, _with_side(side, cid, body) if side else body, active="findings")
 
 
@@ -1409,7 +1409,8 @@ def _side_lists(groups: Sequence[tuple[str, Sequence[str]]],
         li = "".join(
             f'<li><a href="{e(lists.list_link(k))}"'
             + (' class="on" aria-current="page"' if k == current else "")
-            + f'>{e(lists.NAMES[k])}<span class="count">{len(ls.get(k) or [])}</span></a></li>'
+            + f'>{e(lists.NAMES[k])}<span class="sr">, </span>'
+            f'<span class="count">{len(ls.get(k) or [])}</span></a></li>'
             for k in shown)
         out.append(f'<div class="side-group"><h2 class="side-head">{e(name)}</h2>'
                    f'<ul class="side-lists">{li}</ul></div>')
@@ -1495,7 +1496,8 @@ def _pickup_line(handled: Iterable[Optional[Mapping[str, Any]]], today: str, *,
 
 
 def findings_page(ctx: Ctx, view: Mapping[str, Any], key: Optional[str] = None, *,
-                  msg: Optional[str] = None, today: Optional[str] = None) -> str:
+                  msg: Optional[str] = None, done: Optional[Mapping[str, Any]] = None,
+                  today: Optional[str] = None) -> str:
     """Findings (`/findings`; issue #148): every finding, by state (the 11
     of guide.STATES), grouped "Needs you" and "Nothing for you to do"; and
     the handled items, the history /inbox showed. Only the chosen list on
@@ -1503,7 +1505,7 @@ def findings_page(ctx: Ctx, view: Mapping[str, Any], key: Optional[str] = None, 
     import datetime as dt
     today = today or dt.date.today().isoformat()
     doc, ls = view["map"], view["lists"]
-    parts = [_top_notes(msg, None), '<h1>Findings</h1>']
+    parts = [_top_notes(msg, done), '<h1>Findings</h1>']
     for p in doc.get("problems") or []:
         parts.append(f'<div class="note warn">Problem: {e(p)}</div>')
     chosen = key if key in lists.FINDING_KEYS else None
@@ -1554,7 +1556,9 @@ def _move_bar(side: Mapping[str, Any], rid: str) -> str:
 
 def _with_side(side: Optional[Mapping[str, Any]], rid: str, body: str) -> str:
     """A finding's or an item's page with the list it came from on the left,
-    your place marked."""
+    your place marked. The page comes first in the HTML, so the keyboard
+    and a phone reach the question before the list (the CSS puts the list
+    on the left at desktop width)."""
     if not side:
         return body
     key = side["key"]
@@ -1562,8 +1566,8 @@ def _with_side(side: Optional[Mapping[str, Any]], rid: str, body: str) -> str:
             f'<h2 class="side-head"><a href="{e(lists.list_link(key))}">'
             f'{e(lists.NAMES[key])}</a> <span class="count">{len(side["rows"])}</span></h2>'
             + _rows(side["rows"], key, here=rid, cls="rows compact") + "</nav>")
-    return (_move_bar(side, rid) + f'<div class="lists with-page">{left}'
-            f'<section class="list-pane">{body}</section></div>')
+    return (_move_bar(side, rid) + '<div class="lists with-page">'
+            f'<section class="list-pane">{body}</section>{left}</div>')
 
 
 def _back_for(side: Optional[Mapping[str, Any]], ref: Optional[Mapping[str, Any]]) -> str:

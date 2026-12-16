@@ -130,9 +130,10 @@ Ctrl-C to stop.
   change, on your test cluster, needs a chat with you. "Nothing for you
   to do": running, moving on, waiting for data, stuck, parked, done (each
   says how it ended). A finding whose hand-off waits is under "Waiting for
-  your input", noted "hand-off ready". A paused finding, or one on your
-  test cluster, whose answer you gave is under "Moving on", noted "your
-  answer is in". "Handled" lists every answered and handled item, newest
+  your input", noted "hand-off ready". A running finding that also waits
+  on your go or your input is under that list, noted "running; also waits
+  on you". A paused finding, or one on your test cluster, whose answer
+  you gave is under "Moving on", noted "your answer is in". "Handled" lists every answered and handled item, newest
   first. Below the lists is the form to ask a question.
 - **An item's page** and **a finding's page**: the list you came from
   stays on the left, your place marked, with Previous, Next and "3 of 8"
@@ -144,7 +145,10 @@ Ctrl-C to stop.
   found, the notes, worth, leads, the goal and the path. An item with no
   finding has the same page without the finding's parts. After you
   confirm an answer, the next item still waiting in that list opens, with a line
-  that says what was recorded; when none is left, the list opens.
+  that says what was recorded; when none is left, the list opens. On a
+  finding's page, the finding stays open while another of its questions
+  still waits in that list; else the next finding opens. An item's page
+  opened with no list (an old link) shows the item's own To do list.
 - **Titles**: when the notes give a "Short title:", the rows and the
   finding's page show it in place of the full title (the full title stays
   on the finding's page and as hover text). Every title ends with what
@@ -153,7 +157,8 @@ Ctrl-C to stop.
 - **Find**: the box at the top of every page finds a finding by its
   name, its short ID (`F-33`) or its full ID. It only reads.
 - **Old links** still work: `/inbox` opens To do, `/inbox?item=ID` the
-  item's page, and the old "All findings" filters open Findings.
+  item's page, and `/cases` and the old "All findings" filters open
+  Findings (with "closed", its Done list).
 - **"Goals and rules"** (`/rules`): each pool's goals, with their error
   budget, then a card each for the SLO check, the traffic shape alert,
   the tier check, the stall check and the router check: that they run,

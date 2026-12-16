@@ -120,7 +120,8 @@ def side(page: str) -> str:
 
 def count(page: str, key: str) -> int:
     m = re.search(re.escape(f'href="{pages.e(lists.list_link(key))}"') +
-                  r'[^>]*>[^<]*<span class="count">(\d+)</span>', side(page))
+                  r'[^>]*>[^<]*<span class="sr">, </span><span class="count">(\d+)</span>',
+                  side(page))
     return int(m.group(1)) if m else 0
 
 

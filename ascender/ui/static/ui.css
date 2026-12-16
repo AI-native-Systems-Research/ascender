@@ -14,7 +14,8 @@ main.ui h4 { margin: 14px 0 6px; }
 .you { color: var(--you); }
 .stop { color: var(--stop); }
 
-.changed-bar { position: sticky; top: 60px; z-index: 19; background: var(--warn-bg); color: var(--warn);
+/* In the top bar, so it shows below it however tall the bar grows. */
+.changed-bar { background: var(--warn-bg); color: var(--warn);
   border-bottom: 1px solid #f3d19c; padding: 8px 24px; text-align: center; font-weight: 600; }
 
 .counts { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -189,8 +190,15 @@ ul.key li { margin: 4px 0; }
 
 /* To do and Findings (issue #148): the list names and counts on the left,
    one list on the right. A finding's or an item's page keeps its list on
-   the left, with Previous and Next above. One column at phone width, the
-   chosen list (or the page) first. */
+   the left, with Previous and Next above; its HTML has the page first and
+   the list after, so the keyboard reaches the question first. One column
+   at phone width, in the HTML's order. */
+/* The top bar grows a row when the links, the search box and the
+   workspace do not fit on one; the links never wrap inside it. */
+.topbar .wrap { height: auto; min-height: 60px; flex-wrap: wrap; row-gap: 4px; padding-top: 6px;
+  padding-bottom: 6px; }
+.topbar .nav { flex: 0 0 auto; }
+.topbar .ws { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .topbar .find { display: flex; gap: 6px; align-items: center; }
 .topbar .find input { width: 210px; }
 form.find.big { margin: 10px 0 16px; }
@@ -198,6 +206,8 @@ form.find.big input { width: min(420px, 70vw); }
 .lists { display: grid; grid-template-columns: minmax(220px, 280px) 1fr; gap: 18px; margin-top: 14px;
   align-items: start; }
 .lists.with-page { grid-template-columns: minmax(240px, 320px) 1fr; }
+.lists.with-page > .list-pane { grid-column: 2; grid-row: 1; }
+.lists.with-page > .side { grid-column: 1; grid-row: 1; }
 .side { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 10px 0; box-shadow: var(--shadow); }
 main.ui .side-head { font-size: 12px; text-transform: uppercase; letter-spacing: .6px; color: var(--ink-soft);
@@ -205,6 +215,7 @@ main.ui .side-head { font-size: 12px; text-transform: uppercase; letter-spacing:
 .side-lists { list-style: none; margin: 0; padding: 0; }
 .side-lists a { display: flex; gap: 8px; padding: 7px 14px; color: var(--ink); }
 .side-lists a:hover { background: #f3f5fa; text-decoration: none; }
+.side-lists a:focus-visible { outline: 2px solid var(--agent); outline-offset: -2px; }
 .side-lists a.on { background: var(--you-bg); box-shadow: inset 3px 0 0 var(--you); font-weight: 600; }
 .count { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--ink-soft); font-size: 13px; }
 main.ui h2 .count { margin-left: 8px; font-size: 15px; }
@@ -216,12 +227,18 @@ ol.rows li > a { display: flex; gap: 12px; align-items: baseline; padding: 10px 
   border-bottom: 1px solid var(--line); color: var(--ink); }
 ol.rows li:last-child > a { border-bottom: 0; }
 ol.rows li > a:hover { background: #f3f5fa; text-decoration: none; }
+/* The list clips what overflows it (its round corners), so the focus ring
+   is drawn inside the row. */
+ol.rows li > a:focus-visible { outline: 2px solid var(--agent); outline-offset: -2px;
+  background: #f3f5fa; }
 ol.rows li.here > a { background: var(--you-bg); box-shadow: inset 3px 0 0 var(--you); }
 .r-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
 .r-q { font-weight: 600; line-height: 1.35; }
 .r-f { color: var(--ink-soft); overflow-wrap: anywhere; }
 .r-note { margin-left: auto; color: var(--ink-soft); text-align: right; flex: 0 1 34%; }
-ol.rows.compact { box-shadow: none; border: 0; border-radius: 0; max-height: 70vh; overflow-y: auto; }
+/* The side list on an item's or a finding's page grows with its rows (no
+   box of its own to scroll), so your marked place is always on the page. */
+ol.rows.compact { box-shadow: none; border: 0; border-radius: 0; }
 ol.rows.compact .r-note { display: none; }
 .side-rows { padding-bottom: 0; }
 .go-tag { font-size: 11px; font-weight: 700; background: var(--you); color: #fff; border-radius: 999px;
@@ -239,8 +256,7 @@ nav.move .pos { font-variant-numeric: tabular-nums; }
 .full-id .copy-wrap pre { user-select: all; }
 @media (max-width: 900px) {
   .lists, .lists.with-page { grid-template-columns: 1fr; }
-  .lists > .list-pane { order: -1; }
-  ol.rows.compact { max-height: 40vh; }
+  .lists.with-page > .list-pane, .lists.with-page > .side { grid-column: auto; grid-row: auto; }
   .r-note { flex-basis: 40%; }
   /* At phone width the top bar wraps: the links, then the search box. */
   .topbar { position: static; }
@@ -248,8 +264,10 @@ nav.move .pos { font-variant-numeric: tabular-nums; }
   .topbar .find { flex: 1 1 100%; }
   .topbar .find label { flex: 1 1 auto; }
   .topbar .find input { width: 100%; }
+  .topbar .nav { flex: 1 1 100%; }
   .topbar .ws { margin-left: 0; text-align: left; }
-  .changed-bar { top: 0; }
+  /* The bar scrolls away here, so the "something changed" line stays on top. */
+  .changed-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 21; }
 }
 
 /* An item's full text, laid out from its Markdown (ascender/ui/md.py). */

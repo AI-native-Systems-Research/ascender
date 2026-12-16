@@ -33,6 +33,9 @@ from test_findings_handoffs import handoff_case
 TITLE = "<script>alert(\"t\")</script> & 'odd' finding"
 ITEM_TITLE = "<img src=x onerror=alert(1)> & 'odd' question"
 WHO = "Avery"
+#: Free text a session gives a hold (a refusal, a wait's why): drawn escaped.
+MARKUP = '<b>x</b> & "y"'
+COST = "about 3 h, ~$9"
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +58,12 @@ def every(root: Path) -> tuple[gf.Workspace, dict[str, str]]:
             plan=gf.plan(2, approved=gf.approval("plan")), rung=2,
             approvals=[gf.approval("plan"), gf.approval("launch", source="inbox")],
             launches=[gf.launch("running", started_at="2026-11-25T10:02:00Z")])
+    # A test runs while a second go waits on you (its cost on the row).
+    ws.case("oak-run-go", stage="run", checkouts=[gf.checkout()],
+            plan=gf.plan(2, approved=gf.approval("plan"), estimate=COST), rung=2,
+            approvals=[gf.approval("plan"), gf.approval("launch", source="inbox")],
+            launches=[gf.launch("running", started_at="2026-11-25T11:05:00Z")])
+    ws.go_item("launch-approval", case_id="oak-run-go", code="L2")
     for cid in ("oak-test", "oak-test-in"):
         ws.case(cid, stage="run", plan=gf.plan(3, approved=gf.approval("plan")), rung=3,
                 waiting="waiting-rung3",
@@ -70,15 +79,18 @@ def every(root: Path) -> tuple[gf.Workspace, dict[str, str]]:
         iid = ws.item("staleness", case_id=cid, key=["st", cid])
         if cid.endswith("-in"):
             ws.answer(iid, "keep-going")
+    # Paused, and no item asks it: it needs a chat with you.
+    ws.case("oak-paused-chat", stage="plan", checkouts=[gf.checkout()], waiting="paused-stale",
+            stale={"days": ["2026-11-24"], "item_id": None, "stage": "plan"})
     ws.case("oak-parked", stage="plan", waiting=store.PARKED)
     ws.case("oak-move", stage="checkout")
     ws.case("oak-chat", stage="draft-answer", rung=1,
             plan=gf.plan(1, approved=gf.approval("plan")))
     ws.case("oak-stuck", stage="open")
-    assert holds.record_refusal(ws.root, "oak-stuck", "open", "no code repo for gpu",
+    assert holds.record_refusal(ws.root, "oak-stuck", "open", MARKUP + " no code repo",
                                 by="agent session", environ={})
     ws.case("oak-wait", stage="plan", checkouts=[gf.checkout()])
-    holds.wait_for(ws.root, "oak-wait", days=["2026-12-04"], why="the plan needs Dec 4",
+    holds.wait_for(ws.root, "oak-wait", days=["2026-12-04"], why=MARKUP + " the plan needs it",
                    by="agent session")
     handoff_case(ws, "oak-hand")
     for i, how in enumerate(store.CLOSED_AS):
@@ -180,6 +192,8 @@ def test_every_finding_is_on_findings_once_under_its_state(ui, made):
             want = "moving-on"              # your answer is in: Ascender acts on it
         if f["case_id"] == "oak-hand":
             want = "waits-input"            # the hand-off waits for your input
+        if f["case_id"] == "oak-run-go":
+            want = "waits-go"               # running, and a second go waits on you
         assert seen[f["case_id"]] == want, f["case_id"]
 
 
@@ -198,6 +212,7 @@ def test_notes_say_hand_off_ready_answer_in_and_how_it_ended(ui, made):
         if f["case_id"].startswith("elm-end-"):
             assert pages.e(pages._cap(f["ended"]["text"])) in _row_of(ui, "done", f["case_id"])
     assert "Since 10:02 UTC" in _row_of(ui, "running", "oak-run")
+    assert pages.e(lists.RUNNING_WAITS) in _row_of(ui, "waits-go", "oak-run-go")
     assert "Until Dec 4 is saved" in _row_of(ui, "waiting-data", "oak-wait")
 
 
@@ -220,8 +235,10 @@ def test_every_open_item_is_on_to_do_once_under_its_list(ui, made):
     assert seen == want
     for k, iid in kinds.items():
         assert seen[iid] in (guide.KIND_LIST[k], "routine"), k
-    # "Steps that need a chat": the findings in state needs-session.
-    assert chats == [("needs-chat", lists.finding_page("oak-chat", "needs-chat"))]
+    # "Steps that need a chat": the findings in state needs-session, and a
+    # paused one that waits on you while no item asks it.
+    assert chats == [("needs-chat", lists.finding_page(c, "needs-chat"))
+                     for c in ("oak-chat", "oak-paused-chat")]
     # Nothing that waits on Ascender is on To do.
     assert not any(seen.get(w["item_id"]) for f in every_finding(doc)
                    for w in f.get("answered") or [])
@@ -264,6 +281,26 @@ def test_a_row_says_the_question_and_the_finding_and_a_cost_or_held_up_only(ui, 
     notes = re.findall(r'<span class="r-note small">([^<]*)</span>', part)
     assert all("$" in n or " h" in n for n in notes), notes      # only costs here
     assert "Not tied to a finding" in part
+    # On the costly list, a go shows its cost.
+    _, _, page = ui.get(lists.list_link("costly"))
+    run_go = next(c for c in pane(page).split('<li class="row')[1:] if "oak-run-go" in c)
+    assert f'<span class="r-note small">{pages.e(COST)}</span>' in run_go
+
+
+def test_notes_and_held_up_lines_are_escaped(ui):
+    """A hold's reason is free text a session gives: drawn escaped."""
+    _, _, page = ui.get(lists.list_link("stuck"))
+    assert pages.e(MARKUP) in _row_of(ui, "stuck", "oak-stuck")
+    for path in (lists.list_link("stuck"), lists.list_link("waiting-data"),
+                 lists.finding_page("oak-stuck", "stuck"),
+                 lists.finding_page("oak-wait", "waiting-data")):
+        _, _, page = ui.get(path)
+        assert MARKUP not in page and "<b>x</b>" not in page, path
+    # A To do row's "Held up:" note, drawn the same way.
+    row = {"type": "item", "id": "x", "ref": {"item_id": "x", "kind": "due", "what": "q"},
+           "item": None, "finding": None, "note": "Held up: " + MARKUP}
+    drawn = pages._row(row, "either-way")
+    assert pages.e("Held up: " + MARKUP) in drawn and "<b>" not in drawn
 
 
 def test_a_routine_item_is_under_routine_approvals_with_its_own_page(tmp_path, monkeypatch):
@@ -552,7 +589,8 @@ def test_titles_are_escaped_on_both_pages(ui):
     ("/inbox?show=all&item=", "/findings?list=handled"),
     ("/inbox?show=open", "/"),
     ("/cases", "/findings"),
-    ("/cases?show=closed&pool=oak", "/findings"),
+    ("/cases?show=closed&pool=oak", "/findings?list=done"),
+    ("/cases?pool=oak", "/findings"),
     ("/?show=closed", "/findings?list=done"),
     ("/?pool=oak&stage=plan&q=x&open_page=2", "/findings"),
     ("/?mine=1", "/findings"),
@@ -573,3 +611,163 @@ def test_the_unattended_flag_still_refuses_an_answer(tmp_path):
     finally:
         r.stop()
     assert st == 403 and inbox.status(ws, inbox.find_item(ws, iid)) == "open"
+
+
+# --------------------------------------------------------------------------- #
+# After Confirm on a finding's page: the next finding in that list
+# --------------------------------------------------------------------------- #
+
+
+def _inputs(root: Path, names: list[str]) -> tuple[gf.Workspace, dict[str, str]]:
+    """Findings that each wait on one question (their item IDs by finding)."""
+    ws = gf.Workspace(root)
+    ws.tick(gf.DAY, signals=3)
+    ids = {}
+    for cid in names:
+        ws.case(cid, stage="open")
+        q = store.LocalWorkQueue(ws.root)
+        case = q.get(cid)
+        path, evs = stages.ask_value(ws.root, case, key=f"k-{cid}", question=f"Which {cid}?",
+                                     why="made up", by="test", day="2026-11-15")
+        q.save(case)
+        q.add_events(cid, evs)
+        ids[cid] = path.stem
+    return ws, ids
+
+
+def _waiting(ws: gf.Workspace) -> list[str]:
+    return [r["id"] for r in lists.finding_lists(guide.build_map(ws.root))["waits-input"]]
+
+
+def _answer_on_finding(r: Running, ws: gf.Workspace, cid: str, iid: str):
+    _, _, page = r.get(lists.finding_page(cid, "waits-input"))
+    assert 'name="back" value="finding:waits-input"' in page
+    return r.act(f"/inbox/{quote(iid, safe='')}/answer",
+                 {"digest": data.item_digest(ws.root, iid), "choice": "unknown", "who": WHO,
+                  "back": "finding:waits-input"})
+
+
+@pytest.fixture
+def on_findings(tmp_path):
+    ws, ids = _inputs(tmp_path / "ws", ["oak-a", "oak-b", "oak-c"])
+    r = Running(ws.root)
+    yield ws, ids, r
+    r.stop()
+
+
+def test_confirm_on_a_finding_page_opens_the_next_finding(on_findings):
+    ws, ids, r = on_findings
+    a, b, c = _waiting(ws)
+    st, h, _ = _answer_on_finding(r, ws, a, ids[a])
+    assert st == 303
+    assert h["Location"] == (lists.finding_page(b, "waits-input") + "&done="
+                             + quote(ids[a], safe="") + "&msg=answered")
+    st, _, page = r.get(h["Location"])
+    assert st == 200 and "Recorded: your answer on" in page
+    assert '<span class="pos">1 of 2</span>' in _move(page)
+    # At the last finding it wraps to the first left.
+    _, h, _ = _answer_on_finding(r, ws, c, ids[c])
+    assert h["Location"].startswith(lists.finding_page(b, "waits-input") + "&done=")
+    # After the only one, back to the list, with what was recorded.
+    _, h, _ = _answer_on_finding(r, ws, b, ids[b])
+    assert h["Location"] == ("/findings?list=waits-input&done=" + quote(ids[b], safe="")
+                             + "&msg=answered")
+    st, _, page = r.get(h["Location"])
+    assert st == 200 and "Recorded: your answer on" in page and not _waiting(ws)
+
+
+def test_a_finding_answered_meanwhile_is_skipped(on_findings):
+    ws, ids, r = on_findings
+    a, b, c = _waiting(ws)
+    from ascender.cases import apply as apply_mod
+    apply_mod.answer(ws.root, ids[b], choice="unknown", who=WHO, source="chat", environ={})
+    _, h, _ = _answer_on_finding(r, ws, a, ids[a])
+    assert h["Location"].startswith(lists.finding_page(c, "waits-input") + "&done=")
+
+
+def test_a_finding_that_still_waits_in_the_list_stays_open(tmp_path):
+    ws, ids = _inputs(tmp_path / "ws", ["oak-a", "oak-b"])
+    q = store.LocalWorkQueue(ws.root)
+    case = q.get("oak-a")
+    path, evs = stages.ask_value(ws.root, case, key="k-more", question="Which more?",
+                                 why="made up", by="test", day="2026-11-15")
+    q.save(case)
+    q.add_events("oak-a", evs)
+    r = Running(ws.root)
+    try:
+        _, h, _ = _answer_on_finding(r, ws, "oak-a", ids["oak-a"])
+    finally:
+        r.stop()
+    assert h["Location"].startswith(lists.finding_page("oak-a", "waits-input") + "&done=")
+
+
+# --------------------------------------------------------------------------- #
+# Smaller rules
+# --------------------------------------------------------------------------- #
+
+
+def test_after_a_fact_of_the_batch_the_next_fact_opens(tmp_path):
+    from ascender import knowledge
+    ws = gf.Workspace(tmp_path / "ws")
+    for s in ("cache-a", "cache-b", "cache-c"):
+        knowledge.draft(ws.root, folder="cluster", slug=s, title=f"Fact {s}", type_="gotcha",
+                        body="Made up.\n", source="the weekly sweep", author="sweep agent",
+                        by="sweep agent")
+    ws.item("metric-change", key=["m"])
+    rows = lists.todo_lists(guide.build_map(ws.root))["daily-checks"]
+    [batch] = [r["batch"] for r in rows if r.get("batch")]
+    f1, f2, f3 = [w["item_id"] for w in batch]
+    r = Running(ws.root)
+    try:
+        st, _, page = r.get(lists.item_page(f2, "daily-checks"))
+        assert st == 200 and 'name="back" value="daily-checks"' in page
+        _, h, _ = r.act(f"/inbox/{quote(f2, safe='')}/answer",
+                        {"digest": data.item_digest(ws.root, f2), "choice": "reject",
+                         "who": WHO, "back": "daily-checks", "note": "made up"})
+    finally:
+        r.stop()
+    assert h["Location"].startswith(lists.item_page(f3, "daily-checks", done=f2))
+    assert lists.order(rows).index(f2) == lists.order(rows).index(f1) + 1
+
+
+def test_an_item_page_with_no_list_shows_its_own_list(ui, made):
+    _, kinds = made
+    doc = guide.build_map(made[0].root)
+    rows = lists.todo_lists(doc)["only-you"]
+    st, _, page = ui.get(lists.item_page(kinds["traffic-stop"]))
+    assert st == 200 and '<nav class="side side-rows" aria-label="Only you know this">' in page
+    n = [r["id"] for r in rows].index(kinds["traffic-stop"])
+    assert f'<span class="pos">{n + 1} of {len(rows)}</span>' in _move(page)
+    # The old link lands there too; a handled item shows no list.
+    _, h, _ = ui.get("/inbox?item=" + kinds["traffic-stop"])
+    assert h["Location"] == lists.item_page(kinds["traffic-stop"])
+    made[0].handle(kinds["due"])
+    _, _, page = ui.get(lists.item_page(kinds["due"]))
+    assert '<nav class="move"' not in page
+
+
+def test_recorded_shows_only_for_an_answered_item(ui, made):
+    _, kinds = made
+    _, _, page = ui.get("/?list=either-way&done=" + quote(kinds["due"], safe=""))
+    assert "Recorded:" not in page                       # still open: nothing recorded
+    made[0].handle(kinds["due"])
+    _, _, page = ui.get("/?list=either-way&done=" + quote(kinds["due"], safe=""))
+    assert "Recorded: your answer on" in page
+
+
+def test_the_page_comes_before_the_side_list_and_counts_are_spoken_apart(ui, made):
+    doc = guide.build_map(made[0].root)
+    [w] = [w for f in doc["findings"] if f["case_id"] == "oak-input" for s in f["steps"]
+           for w in s["waits"]]
+    _, _, page = ui.get(lists.item_page(w["item_id"], "only-you"))
+    body = main(page)
+    assert body.index('class="action answer-form"') < body.index('<nav class="side side-rows"')
+    _, _, page = ui.get(lists.finding_page("oak-stuck", "stuck"))
+    assert main(page).index('<section class="list-pane">') < \
+        main(page).index('<nav class="side side-rows"')
+    _, _, page = ui.get("/")
+    side = main(page).split('<nav class="side"', 1)[1].split("</nav>", 1)[0]
+    assert re.search(r'</a></li>', side) and not re.search(r'[A-Za-z]<span class="count">', side)
+    assert '<span class="sr">, </span><span class="count">' in side
+    # The "something changed" line is in the top bar, so it shows below it.
+    assert page.index('id="changed-bar"') < page.index("</header>")
