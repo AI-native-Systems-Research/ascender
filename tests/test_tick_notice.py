@@ -279,11 +279,13 @@ def test_no_old_words_on_the_page(w):
     w.go_item("plan-approval", case_id="oak-plan")
     ctx = pages.Ctx(workspace="WS", cluster_id=gf.CLUSTER_ID, token="t" * 8,
                     fingerprint="f", loaded_at="00:00:00")
-    lists = [pages.findings_page(ctx, data.findings_view(ws, {"show": s}), {"show": s})
-             for s in ("open", "closed", "all")]
+    from ascender.ui import lists as lists_mod
+    lists = [pages.findings_page(ctx, data.findings_view(ws), k)
+             for k in lists_mod.FINDING_KEYS] + [
+             pages.todo_page(ctx, data.todo_view(ws), k) for k in lists_mod.TODO_KEYS]
     found = [pages.case_page(ctx, data.case_view(ws, c["case_id"]))
              for c in store.LocalWorkQueue(ws).all()]
-    assert "In progress" in _text(lists[0]) and "Done" in _text(lists[1])
+    assert "Nothing for you to do" in _text(lists[0]) and "To do" in _text(lists[-1])
     # The timeline shows each event's detail as JSON, whose keys keep their
     # names (case_id, signals): those are not words a person reads.
     keys = ['"case_id"', '"signals"', '"case"', '"cases"']

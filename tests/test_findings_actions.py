@@ -222,7 +222,7 @@ def test_a_go_form_needs_who_and_a_known_back_and_ignores_a_typed_code(world, pa
     assert "code" not in sent
     sent["code"] = ["000000000000"]
     st, h, page = pg.post(action, sent)
-    assert st == 303 and h["Location"] == "/inbox?msg=gone", page
+    assert st == 303 and h["Location"] == "/?msg=gone", page    # "inbox" is To do now
     assert _case(w)["plan"]["approved"]["source"] == "ui"
     assert _no_answer_files(w.ws)
 

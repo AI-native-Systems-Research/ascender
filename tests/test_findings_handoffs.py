@@ -1,8 +1,7 @@
-"""The Findings page's headline and hand-offs list (issue #110), on a
-made-up workspace: the headline is the answer, decisions come first, the
-hand-offs are one list grouped by pool and worst first, rows past three a
-pool are folded but always counted and in the page, and "All findings" is a
-fold that opens by itself when the link holds a filter or a page number.
+"""The hand-offs list (issue #110), To do's "Hand-offs" list since issue
+#148, on a made-up workspace: the hand-offs are one list grouped by pool
+and worst first, rows past three a pool are folded but always counted and
+in the page, and each other question is in its own list on To do, once.
 
 Each test starts its own server, in a thread, and stops only that server,
 through the handle it kept (Running.stop), never anything by name."""
@@ -18,7 +17,7 @@ import pytest
 import guide_fakes as gf
 from ascender import guide, inbox, unattended
 from ascender.seams import actions as seams_actions
-from ascender.ui import pages
+from ascender.ui import lists, pages
 from test_case_ui import Running
 
 DAY = gf.DAY
@@ -107,7 +106,22 @@ def get(ws, path="/"):
 
 
 def handoffs(page: str) -> str:
-    return page.split('<h2 id="handoffs">', 1)[1].split("<details class=\"action ask\">", 1)[0]
+    """The Hand-offs list on To do (open it with get(ws, HANDOFFS))."""
+    return page.split('<section class="list-pane"', 1)[1]
+
+
+HANDOFFS = lists.list_link("handoffs")
+
+
+def side(page: str) -> str:
+    """The list names and counts on the left of To do."""
+    return page.split('<nav class="side"', 1)[1].split("</nav>", 1)[0]
+
+
+def count(page: str, key: str) -> int:
+    m = re.search(re.escape(f'href="{pages.e(lists.list_link(key))}"') +
+                  r'[^>]*>[^<]*<span class="count">(\d+)</span>', side(page))
+    return int(m.group(1)) if m else 0
 
 
 def pools_in(part: str) -> list[tuple[str, str]]:
@@ -148,19 +162,19 @@ def test_a_value_that_is_not_a_number_is_kept_as_none(tmp_path):
     assert f["goal"]["value"] is None and f["goal"]["result"] == "missed"
 
 
-def test_the_headline_counts_decisions_and_the_hand_offs_go_below(ws):
+def test_the_side_list_counts_the_hand_offs_apart_from_the_questions(ws):
     page = get(ws)
-    head = re.search(r'<p class="summary">(.*?)</p>', page).group(1)
-    assert "<b>1</b> go to give. <b>1</b> question to answer." in head
-    line = re.search(r'<p class="handoff-line">(.*?)</p>', page).group(1)
-    assert line.startswith("6 hand-offs are ready for the operators (1 passed on).")
+    assert count(page, "handoffs") == 6
+    assert count(page, "either-way") == 2          # the plan's go and the staleness
+    line = re.search(r'<p class="handoff-line">(.*?)</p>', get(ws, HANDOFFS)).group(1)
+    assert line == ("6 hand-offs are ready for the operators (1 passed on). "
+                    f"{pages.HANDOFF_ASK}")
 
 
-def test_with_only_hand_offs_no_decision_waits(tmp_path):
+def test_with_only_hand_offs_the_hand_offs_list_shows_first(tmp_path):
     page = get(made(tmp_path / "ws", decisions=False))
-    head = re.search(r'<p class="summary">(.*?)</p>', page).group(1)
-    assert "No decisions waiting on you." in head
-    assert "6 hand-offs are ready" in page
+    assert [k for k in lists.TODO_KEYS if count(page, k)] == ["handoffs"]
+    assert "6 hand-offs are ready" in page and 'id="handoffs"' in page
 
 
 @pytest.mark.parametrize("n,words", [(0, None), (1, "1 hand-off is ready")])
@@ -169,15 +183,15 @@ def test_the_hand_off_line_counts_one_or_none(tmp_path, n, words):
     for i in range(n):
         handoff_case(ws, f"oak-h{i}")
     page = get(ws)
-    assert "No decisions waiting on you." in page
     if words:
         assert words in page and 'id="handoffs"' in page
     else:
+        assert pages.NOTHING_TO_DO in page
         assert "handoff-line" not in page and 'id="handoffs"' not in page
 
 
 def test_hand_offs_are_grouped_by_pool_worst_pool_first_and_worst_first_inside(ws):
-    part = handoffs(get(ws))
+    part = handoffs(get(ws, HANDOFFS))
     got = pools_in(part)
     assert [p for p, _ in got] == ["oak", "elm"]
     oak = dict(got)["oak"]
@@ -188,7 +202,7 @@ def test_hand_offs_are_grouped_by_pool_worst_pool_first_and_worst_first_inside(w
 
 
 def test_three_rows_a_pool_and_the_rest_in_a_fold_that_says_how_many(ws):
-    oak = dict(pools_in(handoffs(get(ws))))["oak"]
+    oak = dict(pools_in(handoffs(get(ws, HANDOFFS))))["oak"]
     shown, fold = oak.split('<details class="more">', 1)
     assert cids(shown) == ["oak-err", "oak-ttft", "oak-tpot"]
     assert "<summary>Show 2 more</summary>" in fold
@@ -196,7 +210,7 @@ def test_three_rows_a_pool_and_the_rest_in_a_fold_that_says_how_many(ws):
 
 
 def test_each_row_says_how_far_over_and_only_a_big_miss_is_red(ws):
-    part = handoffs(get(ws))
+    part = handoffs(get(ws, HANDOFFS))
     assert '<span class="miss red">5× over goal</span>' in row(part, "oak-err")
     assert '<span class="miss">2× over goal</span>' in row(part, "oak-ttft")
     assert '<span class="miss">1.5× over goal</span>' in row(part, "oak-tpot")
@@ -208,73 +222,62 @@ def test_each_row_says_how_far_over_and_only_a_big_miss_is_red(ws):
 
 
 def test_a_hand_off_passed_on_says_so(ws):
-    part = handoffs(get(ws))
+    part = handoffs(get(ws, HANDOFFS))
     assert ">Passed on</span>" in row(part, "oak-router")
     assert part.count(">Passed on</span>") == 1
 
 
 def test_a_finding_with_a_hand_off_and_another_ask_shows_each_ask_once(ws):
-    page = get(ws)
     doc = guide.build_map(ws.root)
     f = next(x for x in doc["done"] if x["case_id"] == "oak-ttft")
     waits = {w["kind"]: w for s in f["steps"] for w in s["waits"]}
     assert set(waits) == {"handoff", "staleness"}
-    table = page.split('<h2 id="waiting">', 1)[1].split('<h2 id="handoffs">', 1)[0]
-    for kind, place in (("staleness", table), ("handoff", handoffs(page))):
-        href = pages.e(pages.wait_link(waits[kind]))
-        assert page.count(f'href="{href}"') == 1 and f'href="{href}"' in place
-    # The table's row for it holds the question only.
-    assert pages.e(pages.wait_link(waits["handoff"])) not in table
+    for kind, key in (("staleness", "either-way"), ("handoff", "handoffs")):
+        href = f'href="{pages.e(lists.item_page(waits[kind]["item_id"], key))}"'
+        page = get(ws, lists.list_link(key))
+        assert page.count(href) == 1
+    where = [k for k, rows in lists.todo_lists(doc).items() for r in rows
+             if r["id"] in (waits["staleness"]["item_id"], waits["handoff"]["item_id"])]
+    assert sorted(where) == ["either-way", "handoffs"]
 
 
-def test_every_waiting_item_is_in_the_page_folded_or_not(ws):
-    page = get(ws)
+def test_every_waiting_item_is_in_its_list_folded_or_not(ws):
     doc = guide.build_map(ws.root)
     every = [w for f in list(doc["findings"]) + list(doc["done"])
              for s in f["steps"] for w in s["waits"]] + list(doc["other"])
     assert len(every) == 8
     for w in every:
-        assert f'href="{pages.e(pages.wait_link(w))}"' in page
+        href = f'href="{pages.e(lists.item_page(w["item_id"], w["list"]))}"'
+        assert href in get(ws, lists.list_link(w["list"]))
 
 
 def test_titles_are_escaped_in_the_hand_offs_list(ws):
-    part = handoffs(get(ws))
+    part = handoffs(get(ws, HANDOFFS))
     assert "<script>" not in part
     assert pages.e(TITLE) in row(part, "oak-tpot")
 
 
-def test_all_findings_is_a_fold_that_opens_for_a_filter_or_a_page(ws):
-    page = get(ws)
-    assert '<details class="all-fold"><summary class="all-sum">All findings' in page
-    # The ask form stays outside the fold.
-    assert page.index('<details class="action ask">') < page.index('<details class="all-fold"')
-    for q in ("?pool=oak", "?done_page=2", "?q=slow", "?mine=1", "?show=closed"):
-        assert '<details class="all-fold" open>' in get(ws, "/" + q), q
-    assert '<details class="all-fold" open>' not in get(ws, "/?msg=answered")
-
-
-def test_several_gos_and_questions_are_counted_in_the_plural(tmp_path):
+def test_several_gos_and_questions_are_each_in_their_list(tmp_path):
     ws = made(tmp_path / "ws")
     ws.case("oak-run", stage="run", plan=gf.plan(2, approved=gf.approval("plan")), rung=2,
             checkouts=[gf.checkout()])
     ws.go_item("launch-approval", case_id="oak-run", code="RUN7")
     ws.case("oak-open", stage="open", waiting="blind-spot")
     ws.item("blind-spot", case_id="oak-open", key=["blind", "oak-open"])
-    head = re.search(r'<p class="summary">(.*?)</p>', get(ws)).group(1)
-    assert "<b>2</b> gos to give. <b>2</b> questions to answer." in head
+    page = get(ws)
+    assert (count(page, "costly"), count(page, "only-you"), count(page, "either-way")) == \
+        (1, 1, 2)
 
 
 def test_a_hand_off_with_no_finding_stays_a_question_counted_once(tmp_path):
-    """Its finding can't be placed, so it can't be in a pool's list: it is
-    a row in "Waiting on you" and counted in the headline."""
+    """Its finding can't be placed, so it can't be in a pool's checklist:
+    it is a plain row of the Hand-offs list, counted once."""
     ws = gf.Workspace(tmp_path / "ws")
     ws.tick(DAY)
     iid = ws.item("handoff", case_id="oak-gone", key=["handoff", "oak-gone"])
     page = get(ws)
-    head = re.search(r'<p class="summary">(.*?)</p>', page).group(1)
-    assert "<b>1</b> question to answer." in head
-    assert 'id="handoffs"' not in page and "handoff-line" not in page
-    w = next(x for x in guide.build_map(ws.root)["other"] if x["item_id"] == iid)
-    href = f'href="{pages.e(pages.wait_link(w))}"'
-    table = page.split('<h2 id="waiting">', 1)[1]
-    assert page.count(href) == 1 and href in table
+    assert count(page, "handoffs") == 1
+    part = handoffs(get(ws, HANDOFFS))
+    assert 'class="ship-form"' not in part and "handoff-line" not in part
+    href = f'href="{pages.e(lists.item_page(iid, "handoffs"))}"'
+    assert part.count(href) == 1

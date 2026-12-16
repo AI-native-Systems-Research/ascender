@@ -20,7 +20,7 @@ import phase3_fakes as fk
 from ascender import cli, inbox, knowledge, ledger, tick, unattended
 from ascender.cases import edit, stages, store
 from ascender.rules import drafts
-from ascender.ui import actions, data, server
+from ascender.ui import actions, data, pages as pages_mod, server
 from detectors.core import facts
 
 AT = "2026-11-23T10:00:00Z"
@@ -116,39 +116,30 @@ def _digest(ws, cid):
 # --------------------------------------------------------------------------- #
 
 
-def _all_findings(page: str) -> str:
-    """"All findings" on the Findings page: the counts, filters and tables
-    (the "Waiting on you" table above it lists findings too)."""
-    return page.split('<h2 id="all"', 1)[1]
-
-
-def test_the_list_shows_open_cases_in_cases_order(ui, ws):
-    # The list is under "All findings" on / (owner 2026-12-02: one Findings
-    # page; tests/test_findings_page.py). /cases sends you there.
-    st, _, page = ui.get("/?show=open")
-    assert st == 200
-    order = re.findall(r'<span class="cid">([^<]+)</span>', _all_findings(page))
-    q = store.LocalWorkQueue(ws)
-    assert order == [c["case_id"] for c in q.ordered(store.goal_priorities(ws))]
-    assert "<b>2</b> in progress" in page
+def test_findings_lists_every_finding_and_the_frame_names_the_workspace(ui, ws):
+    # Every finding is on Findings, under its state (issue #148; tests/
+    # test_todo_pages_148.py). /cases sends you there.
+    from ascender import guide
+    from ascender.ui import lists
+    doc = guide.build_map(ws)
+    shown = ""
+    for key in lists.STATE_KEYS:
+        st, _, page = ui.get(lists.list_link(key))
+        assert st == 200
+        shown += page.split('<section class="list-pane"', 1)[1] if lists.finding_lists(
+            doc)[key] else ""
+    for c in store.LocalWorkQueue(ws).all():
+        assert pages_mod.e(lists.finding_page(c["case_id"])) in shown
     assert "cluster:" in page and str(ws) in page
 
 
-def test_filters_live_in_the_link(ui, ws):
+def test_a_closed_finding_is_under_done_with_how_it_ended(ui, ws):
     edit.close(ws, ELM, as_="nothing-to-do", reason="fine as is", who="the owner",
                source="chat", at=AT)
-    _, _, page = ui.get("/?show=closed")
-    part = _all_findings(page)
-    assert ELM in part and OAK not in part and "nothing to do" in part
-    assert 'action="/"' in part and '<a href="/">Clear</a>' in part
-    part = _all_findings(ui.get("/?show=all&pool=oak")[2])
-    assert OAK in part and ELM not in part
-    part = _all_findings(ui.get("/?show=all&q=elm+errors")[2])
-    assert ELM in part and OAK not in part
-    part = _all_findings(ui.get("/?show=open&mine=1")[2])
-    rows = data.case_rows(ws)["open"]
-    want = [r["case_id"] for r in rows if r["waiting_on_me"]]
-    assert re.findall(r'<span class="cid">([^<]+)</span>', part) == want
+    _, _, page = ui.get("/findings?list=done")
+    part = page.split('<section class="list-pane"', 1)[1]
+    assert f"/case/{ELM}?list=done" in part and f"/case/{OAK}" not in part
+    assert "Nothing to do" in part
 
 
 def test_the_case_page_has_every_section_and_escapes(ui, ws):
@@ -245,13 +236,14 @@ def test_a_closed_case_shows_a_banner(ui, ws):
     assert "/reopen" in page and "/close" not in page
 
 
-def test_the_inbox_page_offers_a_go_form_that_needs_no_code(ui, ws):
+def test_the_item_page_offers_a_go_form_that_needs_no_code(ui, ws):
     """A go on the page is one click, then Confirm: no code to type
     (findings guide design, owner 2026-11-25). Chat still needs it."""
     inbox.write_item(ws, day="2026-11-15", kind="plan-approval", key=["p"], title="Go?",
                      body="A plan.", choices=[{"choice": "go", "means": "run"}],
                      cluster_id="c", pool_id="oak", case_id=OAK)
-    st, _, page = ui.get("/inbox")
+    iid = next(p.stem for p in inbox.inbox_dir(ws).glob("*plan-approval*.md"))
+    st, _, page = ui.get(f"/item/{iid}")
     main = page.split("</header>")[1]
     assert st == 200 and "/answer" in main and 'name="code"' not in main
     assert 'value="rework"' in main and 'value="deny"' in main

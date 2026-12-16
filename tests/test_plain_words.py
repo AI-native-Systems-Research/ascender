@@ -134,7 +134,7 @@ def test_with_no_notes_in_short_says_none_is_written(ws):
 
 def test_the_page_shows_the_plain_words_first_and_leaves_the_item_as_it_is(ws):
     from test_case_ui import Running
-    from ascender.ui import pages
+    from ascender.ui import lists, pages
     ws.case("oak-1", stage="open", waiting="blind-spot")
     iid = ws.item("staleness", case_id="oak-1", key=["s"])
     go = ws.go_item("draft-approval", case_id="oak-1")
@@ -143,14 +143,14 @@ def test_the_page_shows_the_plain_words_first_and_leaves_the_item_as_it_is(ws):
     before = [hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]
     r = Running(ws.root)
     try:
-        _, _, home = r.get("/")
+        _, _, home = r.get("/?list=either-way")
         _, _, page = r.get(pages.case_link("oak-1"))
-        _, _, box = r.get("/inbox")
+        _, _, box = r.get(lists.item_page(iid))
     finally:
         r.stop()
-    # The finding page shows them; the first page links each ask there
-    # (owner 2026-12-02: one Findings page, no cards).
-    assert pages.e(pages.case_link("oak-1") + "#w-" + iid) in home
+    # The finding page shows them, and so does each item's own page; To do
+    # links each ask to its own page (issue #148).
+    assert pages.e(lists.item_page(iid, "either-way")) in home
     assert pages.e("replies are a bit slow.") in page
     assert pages.e("users' wait.") in page
     assert "What we are asking:" in page
@@ -264,9 +264,9 @@ def test_the_notes_command_wants_an_id_or_other_but_not_both(ws):
     assert all(x.startswith("STOPPED: give a finding ID, or --other") for x in said)
 
 
-def test_the_inbox_page_shows_ascenders_suggestion_for_an_item(ws):
+def test_the_item_page_shows_ascenders_suggestion_for_an_item(ws):
     from test_case_ui import Running
-    from ascender.ui import pages
+    from ascender.ui import lists, pages
     ws.case("oak-1", stage="open", waiting="blind-spot")
     iid = ws.item("blind-spot", case_id="oak-1", key=["v"])
     ws.notes("oak-1", f"In short: x.\nAscender's best guess ({iid}): wait, because it comes "
@@ -276,7 +276,7 @@ def test_the_inbox_page_shows_ascenders_suggestion_for_an_item(ws):
         "Ascender's best guess: wait, because it comes by itself")
     r = Running(ws.root)
     try:
-        _, _, box = r.get("/inbox")
+        _, _, box = r.get(lists.item_page(iid))
     finally:
         r.stop()
     assert pages.e("Ascender's best guess: wait, because it comes by itself") in box

@@ -382,6 +382,13 @@ def _files(ws):
     return {str(p.relative_to(ws)): p.read_bytes() for p in ws.rglob("*") if p.is_file()}
 
 
+def _all_lists(ws):
+    """Every list of the Findings page, one after the other."""
+    from ascender.ui import data, lists, pages
+    view = data.findings_view(ws)
+    return "".join(pages.findings_page(_ctx(ws), view, k) for k in lists.FINDING_KEYS)
+
+
 def test_the_page_shows_the_short_id_and_the_measured_title_and_escapes_them(ws):
     from ascender.ui import data, pages
     fk.write_day(ws, "2026-11-14", errors=BAD)
@@ -390,8 +397,8 @@ def test_the_page_shows_the_short_id_and_the_measured_title_and_escapes_them(ws)
     c["title"] = "<b>Many errors</b>"
     c["first_measured"] = {"from": "flag", "what": "<i>x</i>", "value_text": "3 <&>"}
     _q(ws).save(c)
-    page = pages.findings_page(_ctx(ws), data.findings_view(ws, {}), {})
-    assert f'<span class="sid">F-1</span> · <span class="cid">{c["case_id"]}</span>' in page
+    page = _all_lists(ws)
+    assert f'<span class="sid">F-1</span>' in page
     assert ("&lt;b&gt;Many errors&lt;/b&gt;: &lt;i&gt;x&lt;/i&gt; 3 &lt;&amp;&gt; at first"
             in page)
     assert "<b>Many errors</b>" not in page and "<i>x</i>" not in page
@@ -399,9 +406,8 @@ def test_the_page_shows_the_short_id_and_the_measured_title_and_escapes_them(ws)
     assert f'<span class="sid">F-1</span> · <span class="cid">{c["case_id"]}</span>' in one
     assert "<i>x</i>" not in one
     assert "&lt;i&gt;x&lt;/i&gt; 3 &lt;&amp;&gt; at first</h1>" in one
-    # The list's filter finds it by its short ID.
-    shown = data.filter_rows(data.case_rows(ws), {"q": "f-1"})
-    assert [r["case_id"] for r in shown["open"]] == [c["case_id"]]
+    # The search box finds it by its short ID (issue #148).
+    assert data.find(ws, "f-1") == {"case_id": c["case_id"]}
     # The inbox names it by its short ID too, and its title has the
     # measured part, escaped.
     from ascender import inbox
@@ -416,15 +422,16 @@ def test_the_page_shows_the_short_id_and_the_measured_title_and_escapes_them(ws)
     assert item["finding_title"] == "<b>Many errors</b>: <i>x</i> 3 <&> at first"
     card = pages.item_card(item)
     assert f'>F-1 · {c["case_id"]}</a>' in card
-    box = pages.inbox_page(_ctx(ws), data.inbox_view(ws), selected=item["item_id"])
+    box = pages.item_page(_ctx(ws), data.item_view(ws, item["item_id"]))
     assert "&lt;i&gt;x&lt;/i&gt; 3 &lt;&amp;&gt; at first" in box and "<i>x</i>" not in box
+    assert f'<span class="sid">F-1</span> · <span class="cid">{c["case_id"]}</span>' in box
 
 
 def test_the_page_writes_nothing_and_shows_the_long_id_until_numbered(ws):
     from ascender.ui import data, pages
     _case(ws, "oak-20261114-old", opened_at=AT)
     before = _files(ws)
-    page = pages.findings_page(_ctx(ws), data.findings_view(ws, {}), {})
+    page = _all_lists(ws)
     one = pages.case_page(_ctx(ws), data.case_view(ws, "oak-20261114-old"))
     assert _files(ws) == before
     assert '<span class="cid">oak-20261114-old</span>' in page and 'class="sid"' not in page
@@ -582,7 +589,7 @@ def test_the_measured_part_stays_as_it_was_at_first(ws, capsys):
     [again] = _q(ws).all()
     assert again["first_measured"] == first
     assert measured.for_case(ws, again) == first
-    page = pages.findings_page(_ctx(ws), data.findings_view(ws, {}), {})
+    page = _all_lists(ws)
     import html
     assert html.escape(words) in page and row["value_text"] + " at first" not in page
     assert cli.main(["cases", "--workspace", str(ws)]) == 0

@@ -23,7 +23,7 @@ from ascender import cli, guide, guide_requests, inbox, moving_on as M, unattend
 from ascender.cases import action as action_mod, stages, store
 from ascender.investigation.runtime import goes
 from ascender.seams import approvals as approvals_mod
-from ascender.ui import actions, data, pages
+from ascender.ui import actions, data, lists, pages
 
 from phase4_fakes import world  # noqa: F401  (fixture)
 from test_findings_actions import Page, _case_events
@@ -146,24 +146,29 @@ def test_a_launch_go_from_the_finding_page_to_the_record(world, page_of):
 
 
 def test_a_plan_go_from_the_first_page_to_the_record(world, page_of):
-    """The same from the first page, "Findings": its ask links to the go's
-    place on the finding page (owner 2026-12-02: the buttons are there), and
-    the go given there is recorded once, back to the finding."""
+    """The same from the first page, "To do" (issue #148): its row opens
+    the go's own page, with the list on the left; the go given there is
+    recorded once, and the next open item in that list opens (or the list,
+    when none is left)."""
     w = world
     iid = planned(w)["item_id"]
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
-    first = _get(pg, "/")
-    link = f"{pages.case_link(w.case_id)}#w-{iid}"
+    key = next(r["list"] for f in guide.build_map(w.ws)["findings"] for s in f["steps"]
+               for r in s["waits"] if r["item_id"] == iid)
+    first = _get(pg, lists.list_link(key))
+    link = lists.item_page(iid, key)
     assert f'href="{html.escape(link)}"' in first and 'class="go-form"' not in first
-    page = _get(pg, pages.case_link(w.case_id))
-    assert f'id="w-{html.escape(iid)}"' in page
+    page = _get(pg, link)
     action = pages.item_link(iid) + "/answer"
     inner, sent = _form(page, action, "go-form")
-    assert 'name="code"' not in inner and sent["back"] == ["finding"]
+    assert 'name="code"' not in inner and sent["back"] == [key]
     conf, _ = _press(pg, page, action, {"who": WHO}, "go-form")
     assert 'class="go-card"' in conf
     st, h, _page, again = _confirm(pg, conf)
-    assert st == 303 and h["Location"] == pages.case_link(w.case_id) + "?msg=gone"
+    left = [r["id"] for r in lists.todo_lists(guide.build_map(w.ws))[key]]
+    assert st == 303 and h["Location"] == (
+        lists.item_page(left[0], key, done=iid) if left
+        else lists.list_link(key) + "&done=" + iid) + "&msg=gone"
     assert _case(w)["plan"]["approved"]["source"] == "ui"
     used = _case_events(w.ws, w.case_id, "go-used")
     assert [e["source"] for e in used] == ["ui"]
@@ -225,7 +230,7 @@ def test_change_the_plan_at_the_run_go_then_do_this_now(world, page_of, capsys):
 
 def test_every_form_on_the_pages_sends_what_the_actions_read(world, page_of):
     """The FORM CONTRACT (ascender/ui/actions.py): a go or answer form sends
-    the item digest and back (home | inbox | finding); a finding's form
+    the item digest and back (one of actions.BACK); a finding's form
     sends the case digest; "Do this now" sends `what`; no form has a code
     field."""
     w = world
@@ -235,7 +240,10 @@ def test_every_form_on_the_pages_sends_what_the_actions_read(world, page_of):
                       appr=approvals_mod.local(w.ws, w.tools()))
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
     seen = set()
-    for path in ("/", pages.case_link(w.case_id), "/inbox"):
+    items = [lists.item_page(i["item_id"]) for i in data.inbox_view(w.ws)
+             if i["state"] == "open"]
+    assert items
+    for path in ("/", "/findings", pages.case_link(w.case_id), *items):
         for action, inner, sent in _forms(_get(pg, path)):
             assert 'name="code"' not in inner, (path, action)
             if action.endswith("/answer"):
@@ -253,21 +261,23 @@ def test_every_form_on_the_pages_sends_what_the_actions_read(world, page_of):
     assert {"answer", "change-plan", "not-worth-it"} <= seen
 
 
-@pytest.mark.parametrize("back, where", [("finding", "case"), ("home", "/"),
-                                         ("inbox", "/inbox"), ("elsewhere", "/inbox")])
+@pytest.mark.parametrize("back, where", [
+    ("finding", "case"), ("finding:waits-go", "case:waits-go"), ("either-way", "item"),
+    ("home", "/"), ("inbox", "/"), ("elsewhere", "/")])
 def test_a_refused_answer_goes_back_to_the_page_it_came_from(world, page_of, back, where):
-    """A go posted from the finding page or the inbox that is refused (here:
-    no name) links Back to that page, not always to the inbox. "home" (/)
-    stays one of BACK, for a form drawn before the first page lost its
-    buttons (owner 2026-12-02). A `back` that is not one of BACK goes to the
-    inbox."""
+    """A go posted from the finding page, an item's page or To do that is
+    refused (here: no name) links Back to that page. "home" and "inbox"
+    stay in BACK for a form drawn before issue #148; both are To do now. A
+    `back` that is not one of BACK goes to To do."""
     w = world
     iid = planned(w)["item_id"]
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
     st, _, page = pg.preview(pages.item_link(iid) + "/answer", {
         "digest": data.item_digest(w.ws, iid), "choice": "go", "back": back})
     assert st == 400, page
-    link = pages.case_link(w.case_id) if where == "case" else where
+    link = {"case": pages.case_link(w.case_id),
+            "case:waits-go": lists.finding_page(w.case_id, "waits-go"),
+            "item": lists.item_page(iid, "either-way")}.get(where, where)
     assert f'<a href="{html.escape(link)}">Back</a>' in page
     assert _answers(w.ws) == []
 

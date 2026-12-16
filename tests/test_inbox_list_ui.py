@@ -1,14 +1,14 @@
-"""The inbox page as a short list with the picked item beside it (owner,
-2026-12-02, option C): each row says what is needed, what it is for, when
-it was opened and when it last changed; a click shows that item and its
-answer form on the right."""
+"""Inbox items on the page (issue #148, which changes on purpose the owner's
+"The inbox has its own page", 2026-12-02): each open item is a row on To
+do, under its list, saying what is asked and what it is for; a click opens
+its own page, with the question first and its answer form."""
 from __future__ import annotations
 
 import re
 
 from ascender import guide, inbox, plain
 from ascender.cases import store
-from ascender.ui import data, pages
+from ascender.ui import data, lists, pages
 
 from test_case_ui import OAK, Running, ui, ws  # noqa: F401  (pytest fixtures)
 
@@ -29,39 +29,31 @@ def _two_items(ws):
     return old.stem, new.stem
 
 
-def _rows(page):
-    return re.findall(r'<a class="ibx-row ([a-z]+)( sel)?"[^>]*href="([^"]+)"', page)
+def _pane(page):
+    return page.split('<section class="list-pane"', 1)[1]
 
 
-def test_the_list_shows_every_open_item_newest_first_and_the_newest_beside_it(ui, ws):
+def test_each_open_item_is_a_row_under_its_list_saying_what_and_for_what(ui, ws):
     old, new = _two_items(ws)
-    st, _, page = ui.get("/inbox")
-    assert st == 200
-    rows = _rows(page)
-    hrefs = [h for _, _, h in rows]
-    assert hrefs.index(pages.e(pages.inbox_link(new))) < hrefs.index(pages.e(pages.inbox_link(old)))
-    assert rows[0][1] == " sel"
-    # Its tag and few words, from the kind when the notes say nothing.
-    assert '<span class="need need-approve">Approve</span>' in page
-    assert "Approve a fact" in page and "Give a fact Ascender can&#x27;t find" in page
-    # What it is for: the finding's title, or the cluster for an item with none.
-    assert pages.e(store.LocalWorkQueue(ws).get(OAK)["title"]) in page
-    assert "The whole cluster" in page
-    # The picked item is on the right, with its answer form.
-    pane = page.split('<section class="ibx-pane">')[1]
-    assert f'action="/inbox/{new}/answer"' in pane and f'/inbox/{old}/answer' not in pane
+    _, _, page = ui.get(lists.list_link("only-you"))
+    part = _pane(page)
+    assert pages.e(lists.item_page(old, "only-you")) in part
+    assert "Give a fact Ascender can&#x27;t find" in part
+    assert pages.e(store.LocalWorkQueue(ws).get(OAK)["title"]) in part
+    _, _, page = ui.get(lists.list_link("daily-checks"))
+    part = _pane(page)
+    assert pages.e(lists.item_page(new, "daily-checks")) in part
+    assert "Approve a fact" in part and "Not tied to a finding · the whole cluster" in part
 
 
-def test_a_click_picks_an_item_and_an_unknown_one_says_so(ui, ws):
+def test_a_click_opens_the_item_and_an_unknown_one_says_so(ui, ws):
     old, new = _two_items(ws)
-    _, _, page = ui.get(pages.inbox_link(old))
-    pane = page.split('<section class="ibx-pane">')[1]
-    assert f'action="/inbox/{old}/answer"' in pane
-    assert [h for _, s, h in _rows(page) if s] == [pages.e(pages.inbox_link(old))]
-    _, _, page = ui.get("/inbox?item=no-such-item")
-    assert "not in the inbox any more" in page
-    _, _, page = ui.get("/inbox?show=handled")
-    assert "Nothing handled yet." in page or all(s == "handled" for s, _, _ in _rows(page))
+    _, _, page = ui.get(lists.item_page(old, "only-you"))
+    assert f'action="/inbox/{old}/answer"' in page and f"/inbox/{new}/answer" not in page
+    assert ui.get("/item/2026-11-25-no-such-item-00000000")[0] == 404
+    st, h, _ = ui.get("/inbox?item=no-such-item")
+    assert st == 303 and h["Location"] == "/item/no-such-item"
+    assert ui.get(h["Location"])[0] == 404
 
 
 def test_the_notes_few_words_name_the_row_and_stay_out_of_the_details(ws):
@@ -87,36 +79,31 @@ def test_last_changed_is_the_latest_of_the_item_and_its_finding(ws):
     assert by[new]["changed_at"] == by[new]["opened_at"] == "2026-12-01T09:00:00Z"
 
 
-def test_an_item_waiting_two_days_shows_its_age(ws):
+def test_an_item_page_says_when_it_was_opened(ui, ws):
     old, new = _two_items(ws)
-    ctx = pages.Ctx(workspace=str(ws), cluster_id="c", token="t", fingerprint="f",
-                    loaded_at="10:00:00")
-    page = pages.inbox_page(ctx, data.inbox_view(ws), today="2026-12-02")
-    assert "Nov 28 · 4 days" in page and "Dec 1 · 1 day" in page
-    row = {iid: re.search(r'href="[^"]*item=' + iid + r'".*?</a>', page, re.S).group(0)
-           for iid in (old, new)}
-    assert 'class="ibx-old"' in row[old] and 'class="ibx-old"' not in row[new]
-    assert "oldest waiting" in page
+    _, _, page = ui.get(lists.item_page(old))
+    assert "opened Nov 28" in page
+    _, _, page = ui.get(lists.item_page(new))
+    assert "opened Dec 1" in page
 
 
 def test_what_it_affects_links_to_the_finding(ui, ws):
     old, new = _two_items(ws)
-    _, _, page = ui.get(pages.inbox_link(old))
-    pane = page.split('<section class="ibx-pane">')[1]
+    _, _, page = ui.get(lists.item_page(old))
+    pane = page.split("</header>")[1]
     affects = re.search(r"<b>What it affects:</b> (.*?)</p>", pane).group(1)
     assert affects.startswith(f'<a href="{pages.case_link(OAK)}">')
     # An item on no finding has nothing to link to.
-    _, _, page = ui.get(pages.inbox_link(new))
-    pane = page.split('<section class="ibx-pane">')[1]
+    _, _, page = ui.get(lists.item_page(new))
+    pane = page.split("</header>")[1]
     m = re.search(r"<b>What it affects:</b> (.*?)</p>", pane)
     assert m is None or "<a " not in m.group(1)
 
 
 def test_the_full_text_is_laid_out_from_its_markdown(ui, ws):
     old, _ = _two_items(ws)
-    _, _, page = ui.get(pages.inbox_link(old))
-    pane = page.split('<section class="ibx-pane">')[1]
-    full = pane.split("<summary>The full text</summary>")[1]
+    _, _, page = ui.get(lists.item_page(old))
+    full = page.split(f"<summary>The full text ({old})</summary>")[1]
     assert full.startswith('<div class="md"><h3>') and "<h4>Choices</h4>" in full
     assert "<ul><li><code>supply</code>: here is the value</li>" in full
     assert '<pre class="md-code">item: ' in full

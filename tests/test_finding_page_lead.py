@@ -107,14 +107,14 @@ def test_the_short_title_is_on_both_pages_and_the_full_title_stays(ws):
     assert f'title="{full} ({iid})"' in row      # the hover still gives the item ID
 
 
-def test_the_waiting_table_shows_the_short_title_and_escapes_both(tmp_path):
+def test_the_to_do_row_shows_the_short_title_and_escapes_both(tmp_path):
     w = gf.Workspace(tmp_path / "ws")
     w.tick(gf.DAY)
     handoff_case(w, "oak-q", title="A <b>long</b> made-up title")
     w.notes("oak-q", "In short: x.\nShort title: Short <i>one</i>\n")
     w.item("staleness", case_id="oak-q", key=["staleness", "oak-q"])
-    m, first = get(w, "oak-q")
-    table = first.split('<h2 id="waiting">', 1)[1].split("</table>", 1)[0]
+    m, first = get(w, "oak-q")       # To do opens on the staleness's list
+    table = first.split('<section class="list-pane"', 1)[1]
     assert ">Short &lt;i&gt;one&lt;/i&gt;: pool oak, first seen " in table
     assert 'title="A &lt;b&gt;long&lt;/b&gt; made-up title"' in table
     assert '<p class="muted full-title">A &lt;b&gt;long&lt;/b&gt; made-up title</p>' in m
@@ -127,15 +127,17 @@ def test_with_no_short_title_the_full_title_shows_on_both_pages(ws):
     assert ">Made-up finding oak-old: pool oak, first seen " in first
 
 
-def test_the_next_step_of_a_hand_off_is_right_under_the_lines(ws):
+def test_the_next_step_of_a_hand_off_comes_first_then_the_lines(ws):
     m, _ = get(ws, "oak-new")
     f = guide.build_map(ws.root, case_id="oak-new")["done"][0]
     w = next(x for s in f["steps"] for x in s["waits"])
-    at = [m.index("</table>"), m.index('<div class="next-step" id="next">'),
+    # The question first (issue #148), then the four short lines, then the
+    # folds.
+    at = [m.index('<div class="next-step" id="next">'),
           m.index(f'<div class="waits" id="{pages.wait_anchor(w["item_id"])}">'),
-          m.index('<div class="folds">')]
+          m.index('<table class="ledger facts lead">'), m.index('<div class="folds">')]
     assert at == sorted(at)
-    nxt = m[at[1]:at[3]]
+    nxt = m[at[0]:at[2]]
     assert ">Open the write-up</a>" in nxt
     assert 'href="/case/oak-new/file?p=action%2Fhandoff.md"' in nxt
     assert f'action="{pages.item_link(w["item_id"])}/answer"' in nxt
