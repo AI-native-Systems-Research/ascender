@@ -433,6 +433,50 @@ def test_the_preview_sends_nothing_and_lists_every_read(owner):
     assert rc == 0 and "ascender-workspaces" in out and "(the default" in out
 
 
+def _token_help_in(o: Owner, out: str) -> None:
+    """How to make the token, with the real paths filled in (issue #137)."""
+    from ascender.recorder.daily import TOKEN_SCRIPT
+    tf = o.token_file()
+    assert f"oc login {SERVER}" in out
+    assert f"{TOKEN_SCRIPT} --token-file {tf} --server {SERVER}" in out
+    assert "cluster-monitoring-view" in out and f"chmod 600 {tf}" in out
+    assert "from your own terminal" in out
+
+
+def test_the_preview_says_how_to_make_a_missing_token(owner):
+    o = owner
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    assert rc == 0 and o.sent() == (0, 0), out
+    assert f"The token file is not ready: the token file {o.token_file()} is not there yet" \
+        in out
+    _token_help_in(o, out)
+    # The folder is not there either: it says how to make it, privately.
+    assert f"mkdir -p {o.token_file().parent} && chmod 700 {o.token_file().parent}" in out
+    assert not o.token_file().parent.exists()           # the preview makes nothing
+    # A token readable by others: it names the fix.
+    o.make_token()
+    o.token_file().chmod(0o644)
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    assert rc == 0 and f"others can read the token file {o.token_file()}" in out, out
+    assert "mkdir -p" not in out
+    # A ready token: one short line, and the file is never opened.
+    o.token_file().chmod(0o600)
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    assert rc == 0 and "(there, and only you can read it)" in out, out
+    assert "not ready" not in out and "refresh-prom-token" not in out
+    assert FAKE_PROM_TOKEN not in out
+
+
+def test_the_yes_says_the_draft_needs_the_token(owner):
+    o = owner
+    code = code_in(o.run("bootstrap", "fast", "start", "--host", "claude-code")[1])
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--digest", code,
+                    "--who", OWNER, "--quote", f"yes: {code}")
+    assert rc == 0, out
+    assert "The draft reads Prometheus, so it needs the token file first." in out
+    _token_help_in(o, out)
+
+
 def test_yes1_records_the_event_makes_the_folder_and_finds_the_pools(owner):
     o = owner
     code = _yes1(o)
@@ -645,8 +689,9 @@ def test_a_draft_with_every_part_and_the_bundle(owner):
     o = owner
     _yes1(o)
     rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all")
-    assert rc == 1 and "the Prometheus token file" in out and "refresh-prom-token.sh" in out
-    assert str(fast.stage(o.ws)) in out       # the owner runs it on the stage
+    assert rc == 1 and "the Prometheus token file" in out and "is not there yet" in out
+    _token_help_in(o, out)                    # the command, ready to copy (#137)
+    assert str(fast.stage(o.ws)) not in out   # no stage folder: the flags are enough
     o.make_token()
     got = _draft(o, "--all")
     code = got["code"]
