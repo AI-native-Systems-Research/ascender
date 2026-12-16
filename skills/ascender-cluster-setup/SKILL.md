@@ -39,6 +39,14 @@ change` instead.
    InferencePool objects.
 3. With the owner's yes, send them:
    `ascender cluster discover find --workspace <folder> --confirm`
+   If the find answers Forbidden because the account may not read
+   InferencePools, it can find the pools from the EPP deployments in the
+   namespaces the owner names instead. Show those reads first, then send
+   them with the owner's yes:
+   `ascender cluster discover find --workspace <folder> --from-deployments --namespace NS`
+   and the same with `--confirm` (repeat `--namespace` for each). No
+   InferencePool is read. Read the notes it prints to the owner: they say
+   what was worked out from names and labels.
 4. Read the list back in plain words: each pool's number, namespace and
    name, and which EPP service it names. Say where the Prometheus URL came
    from, or that it was not found.

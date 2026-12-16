@@ -431,10 +431,13 @@ def _selector_for(servers: Sequence[Mapping[str, Any]],
 def _pool_role(pn: str, ds: Sequence[Mapping[str, Any]]) -> Optional[str]:
     """The role a pool's EPPs name: their component label, else the word
     prefill or decode in the pool's or an EPP's name, else None (a pool
-    that serves both)."""
+    that serves both). EPPs whose labels name both roles make a pool that
+    serves both, whatever its name says."""
     roles = {_epp_component_role(d) for d in ds} - {None}
     if len(roles) == 1:
         return next(iter(roles))
+    if len(roles) > 1:
+        return None
     for word in ("prefill", "decode"):
         if word in pn or any(word in str(_meta(d).get("name") or "") for d in ds):
             return word
@@ -472,6 +475,10 @@ def _pools_from_deployments(namespaces: Sequence[str],
             pn = infer.pool_name_arg(d)
             if pn is not None:
                 by_pool.setdefault(str(pn), []).append(d)
+        if "deployments.apps" not in reps:
+            notes.append(f"{ns}: its deployments could not be read, so no EPP and no pool "
+                         "could be found here")
+            continue
         if not by_pool:
             notes.append(f"{ns}: no EPP deployment here (none has a --pool-name argument), "
                          "so no pool")
@@ -482,9 +489,13 @@ def _pools_from_deployments(namespaces: Sequence[str],
         role_of = {pn: _pool_role(pn, ds) for pn, ds in by_pool.items()}
         mine_by_pool: dict[str, list[Mapping[str, Any]]] = {pn: [] for pn in by_pool}
         by_name: set[str] = set()
+        unclaimed: dict[str, list[Mapping[str, Any]]] = {}
         for wname, t in servers:
             claim = [pn for pn in sorted(by_pool)
                      if role_of[pn] is None or role_of[pn] == _tpl_role(t)]
+            if not claim:
+                unclaimed.setdefault(wname, []).append(t)
+                continue
             if len(claim) > 1:
                 linked = [pn for pn in claim if _names_pool(pn, wname, t)]
                 if linked:
@@ -493,6 +504,16 @@ def _pools_from_deployments(namespaces: Sequence[str],
                     by_name.update(claim)
             for pn in claim:
                 mine_by_pool[pn].append(t)
+        # A server no pool claims (no role, or a role no pool here has) is
+        # in no pool: its labels are taken too, so no pool's selector takes
+        # it, and the owner is told.
+        non_servers += [t for ts in unclaimed.values() for t in ts]
+        for wname, ts in sorted(unclaimed.items()):
+            role = _tpl_role(ts[0])
+            notes.append(f"{ns}: {wname} looks like a server, but "
+                         + (f"its role ({role}) is no pool's here"
+                            if role else "it has no role label and every pool here names one")
+                         + ", so no pool claims it and no pool's selector takes it; check it")
         for pn in sorted(by_pool):
             ds = by_pool[pn]
             role = role_of[pn]
@@ -503,6 +524,8 @@ def _pools_from_deployments(namespaces: Sequence[str],
             # a selector that also takes the other's servers.
             others = [t for qn, ts in mine_by_pool.items() if qn != pn for t in ts]
             shared = any(t is m for t in others for m in mine)
+            # api_version and port come from the InferencePool, which is not
+            # read here; nothing reads them from a found entry today.
             entry = {"namespace": ns, "name": pn, "api_version": "",
                      "selector": _selector_for(mine, others, non_servers),
                      "epp_service": None, "port": None}

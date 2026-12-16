@@ -998,3 +998,83 @@ def test_a_service_in_front_of_two_pools_epps_is_neither_pools(ws, tmp_path):
     assert by["one-pool"]["epp_service"] == "one-epp"
     assert by["two-pool"]["epp_service"] is None
     assert any(n.startswith("mixed-serving/two-pool: no service was found") for n in out["notes"])
+
+
+def _find_one(ws, tmp_path, items: dict) -> dict:
+    """The deployments find over one made-up namespace."""
+    return cd.find_from_deployments(ws, namespaces=["mixed-serving"],
+                                    runner=FakeKubectl({"mixed-serving": items}, routes=ROUTES),
+                                    environ=_kubeconfig(tmp_path))
+
+
+def test_a_pool_whose_epps_name_both_roles_serves_both(ws, tmp_path):
+    # One pool, two EPPs (epp-prefill and epp-decode): it serves both roles,
+    # even though its name holds the word prefill.
+    items = {
+        "deployments.apps": {"items": [
+            _component_epp("app-p-epp", "app-prefill", "epp-prefill"),
+            _component_epp("app-d-epp", "app-prefill", "epp-decode")]},
+        "statefulsets.apps": {"items": [
+            vllm_deploy("app-p", {"app": "app-p", "guide": "app", "llm-d.ai/role": "prefill"},
+                        2, ["--model", "made-up/m"]),
+            vllm_deploy("app-d", {"app": "app-d", "guide": "app", "llm-d.ai/role": "decode"},
+                        2, ["--model", "made-up/m"])]},
+        "services": {"items": []}}
+    out = _find_one(ws, tmp_path, items)
+    [pool] = out["pools"]
+    # The one label both roles' servers share; a prefill-only pool would
+    # have taken app=app-p.
+    assert pool["selector"] == {"guide": "app"}
+    assert not any("was taken from a name" in n for n in out["notes"])
+
+
+def test_a_server_with_no_role_is_noted_not_counted(ws, tmp_path):
+    # Every pool names a role; a server with a model but no role label is
+    # in no pool. The owner is told, and no selector takes it.
+    items = {
+        "deployments.apps": {"items": [
+            _component_epp("p-epp", "p-pool", "epp-prefill"),
+            _component_epp("d-epp", "d-pool", "epp-decode"),
+            vllm_deploy("plain-server", {"app": "d"}, 1, ["--model", "made-up/m"])]},
+        "statefulsets.apps": {"items": [
+            _role_sts("prefill-server", "p", "prefill"),
+            _role_sts("decode-server", "d", "decode")]},
+        "services": {"items": []}}
+    out = _find_one(ws, tmp_path, items)
+    by = {p["name"]: p for p in out["pools"]}
+    assert by["p-pool"]["selector"] == {"app": "p"}
+    # app=d would take plain-server too, so the decode pool is told apart by
+    # its role instead.
+    assert by["d-pool"]["selector"] == {"llm-d.ai/role": "decode"}
+    assert ("mixed-serving: plain-server looks like a server, but it has no role label and "
+            "every pool here names one, so no pool claims it and no pool's selector takes "
+            "it; check it") in out["notes"]
+
+
+def test_an_orphan_server_is_noted_and_left_out_of_the_selector(ws, tmp_path):
+    # A decode server no pool's EPPs point at (left from a removed pool),
+    # sharing its app label with the prefill pool's servers.
+    items = {
+        "deployments.apps": {"items": [
+            _component_epp("p-epp", "p-pool", "epp-prefill")]},
+        "statefulsets.apps": {"items": [
+            _role_sts("prefill-server", "shared", "prefill"),
+            _role_sts("old-decode", "shared", "decode")]},
+        "services": {"items": []}}
+    out = _find_one(ws, tmp_path, items)
+    [pool] = out["pools"]
+    assert pool["selector"] == {"llm-d.ai/role": "prefill"}
+    assert any(n.startswith("mixed-serving: old-decode looks like a server, but its role "
+                            "(decode) is no pool's here") for n in out["notes"])
+
+
+def test_unread_deployments_are_named_as_the_reason(ws, tmp_path):
+    # Deployments Forbidden, services fine: the note says the deployments
+    # were not read, not that the namespace has no EPP.
+    items = {"statefulsets.apps": {"items": []}, "services": {"items": []}}
+    out = _find_one(ws, tmp_path, items)
+    assert out["pools"] == []
+    assert any(n.startswith("deployments.apps in mixed-serving:") for n in out["notes"])
+    assert ("mixed-serving: its deployments could not be read, so no EPP and no pool could "
+            "be found here") in out["notes"]
+    assert not any("no EPP deployment here" in n for n in out["notes"])

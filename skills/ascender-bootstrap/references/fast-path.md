@@ -73,7 +73,8 @@ check any role, or any split of servers, that came from a name.
    token file in their reply; show the preview again then, and a new code.
    On their yes (their reply holds the code), run the same command with
    `--digest <code> --who <owner-name> --quote "<their words>"`. It makes
-   the folder and lists the InferencePools.
+   the folder and lists the pools: the InferencePools, or, with
+   `--from-deployments`, the pools the EPP deployments name, with notes.
 3. **Pick.** One pool: say which, and go on. Several: ask which to watch
    before reading any namespace. "All of them" is fine.
 4. **Token.** When the token file is not ready, the preview, the yes and
