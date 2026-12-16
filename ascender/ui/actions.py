@@ -536,9 +536,12 @@ def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
     since the page was drawn (Stale), is not an open hand-off that can take
     "shipped", or belongs to a finding that is done; or when the day is not
     a real day or no person is named. Reads only."""
-    from ascender.cases import action as action_mod, apply as apply_mod
+    from ascender.cases import action as action_mod, apply as apply_mod, stages
     ticks = _ticks(form)
     who = _who(form)
+    # apply.answer's own checks on the name, before anything is written.
+    if who.startswith("<") or "\n" in who or len(who) > apply_mod.MAX_TEXT:
+        raise ActionError("say who chose: the person's name")
     try:
         day = action_mod.parse_day(_need(form, "day", "the day it shipped"))
     except action_mod.ActionError as exc:
@@ -574,9 +577,15 @@ def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
             wrong.append(f"{iid}: it belongs to no finding")
             continue
         a = case.get("action") or {}
-        if case.get("status") == "closed" or case.get("stage") != "action" \
+        if case.get("status") != "open" or case.get("stage") != "action" \
                 or a.get("route") != "handoff" or (a.get("shipped") or {}).get("day"):
             wrong.append(f"{iid}: its finding {cid} is done")
+            continue
+        try:      # the holds action.choose checks too (stages._need)
+            stages.not_paused(case)
+            stages.not_waiting_rung3(case)
+        except stages.StageError as exc:
+            wrong.append(f"{iid}: {exc}")
             continue
         if cid in mine:
             wrong.append(f"{iid}: its finding {cid} is ticked twice")
@@ -589,6 +598,18 @@ def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
     if wrong:
         raise ActionError("Nothing was recorded. " + "; ".join(wrong) + ".")
     return day, who, out
+
+
+def _shipped_on(ws: Path, cid: str, iid: str, day: str) -> bool:
+    """Did this answer reach the finding (its shipped day, from this item)
+    before it failed? Read again, so a failure part way is reported as it
+    is."""
+    try:
+        a = store.LocalWorkQueue(ws).get(cid).get("action") or {}
+    except (store.CaseError, OSError, ValueError):
+        return False
+    s = a.get("shipped") or {}
+    return s.get("day") == day and s.get("item_id") == iid
 
 
 def _n_items(ids: Sequence[str]) -> str:
@@ -617,18 +638,21 @@ def _handoffs_shipped(ws, form, step, environ, tools=None):
                 apply_mod.answer(ws, iid, choice="shipped", who=who, source=SOURCE,
                                  value=day, tools=tools, environ=environ)
             except Exception as exc:      # noqa: BLE001 - said in full below, never hidden
-                if not done:      # nothing recorded yet: the error as it is
+                half = _shipped_on(ws, str(item.get("case_id") or ""), iid, day)
+                if not done and not half:      # nothing recorded: the error as it is
                     raise
                 exc_text = str(exc) or type(exc).__name__
             else:
                 done.append(f"{title} ({iid})")
                 continue
             left = [f"{t} ({i['item_id']})" for i, t in ticked[n + 1:]]
+            this = (f"{title} ({iid}): its finding is marked shipped, but its inbox item "
+                    f"was not closed, because {exc_text}" if half else
+                    f"Not recorded: {title} ({iid}), because {exc_text}")
             raise ActionError(
                 f"Stopped part way. Recorded as shipped on {day}: "
-                + ("; ".join(done) if done else "none") + ". Not recorded: "
-                + f"{title} ({iid}), because {exc_text}"
-                + (f"; and, not tried, {'; '.join(left)}" if left else "") + ".")
+                + ("; ".join(done) if done else "none") + ". " + this
+                + (f". Not tried: {'; '.join(left)}" if left else "") + ".")
         return Done("/", "shipped")
     n = len(ticked)
     lines = [f"{t} ({i['item_id']})" for i, t in ticked]

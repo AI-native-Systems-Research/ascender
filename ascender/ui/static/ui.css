@@ -374,7 +374,7 @@ ul.checklist { list-style: none; margin: 0; padding: 0; }
 ul.checklist li.ho { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px;
   padding: 8px 0; border-bottom: 1px solid var(--line); }
 ul.checklist li.ho:last-child { border-bottom: 0; }
-.ho-main { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+.ho-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .ho-side { display: flex; gap: 8px; align-items: baseline; white-space: nowrap; }
 .miss { font-weight: 600; }
 .miss.red { color: var(--stop); background: var(--stop-bg); border-radius: 6px; padding: 0 6px; }
@@ -383,7 +383,8 @@ details.more > summary { cursor: pointer; padding: 6px 0; color: var(--agent); f
 details.all-fold { margin: 18px 0; }
 details.all-fold > summary.all-sum { cursor: pointer; font-size: 18px; font-weight: 700; padding: 8px 0; }
 details > summary:focus-visible { outline: 2px solid var(--agent); outline-offset: 2px; border-radius: 6px; }
-ul.checklist li.ho > input.ship-tick { margin: 4px 0 0; width: 18px; height: 18px; flex: 0 0 auto; }
+.ho-left { display: flex; gap: 10px; align-items: flex-start; flex: 1 1 200px; min-width: 0; }
+.ho-left > input.ship-tick { margin: 3px 0 0; width: 18px; height: 18px; flex: 0 0 auto; }
 .ship-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 12px;
   background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
 .ship-bar .ticked { min-width: 5em; }

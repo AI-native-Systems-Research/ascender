@@ -1384,10 +1384,11 @@ def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any],
             f'value="{e(ship_value(w["item_id"], d))}" aria-label="Shipped: {e(f["title"])}">'
             if d else '<span class="muted small" title="the item could not be read; reload '
                       'the page">-</span>')
-    return (f'<li class="ho">{tick}<div class="ho-main"><a href="{e(wait_link(w))}" '
+    return (f'<li class="ho"><div class="ho-left">{tick}<div class="ho-main">'
+            f'<a href="{e(wait_link(w))}" '
             f'title="{e(w["item_id"])}">{e(f["title"])}</a> '
             f'<span class="cid">{e(f["case_id"])}</span>'
-            f'<br><span class="muted small">{e(_seen(f))}</span></div>'
+            f'<br><span class="muted small">{e(_seen(f))}</span></div></div>'
             f'<div class="ho-side"><span class="miss{" red" if red else ""}">{e(words)}</span>'
             f'{passed}</div></li>')
 

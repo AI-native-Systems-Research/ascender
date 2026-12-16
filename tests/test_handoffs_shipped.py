@@ -12,12 +12,14 @@ import html
 import json
 import re
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
 import guide_fakes as gf
 from ascender import inbox, ledger, unattended
 from ascender.cases import action as action_mod, store
+from ascender.seams import actions as seams_actions
 from ascender.ui import actions, data, pages
 from test_case_ui import Running
 from test_findings_handoffs import TITLE, handoff_case, made
@@ -283,7 +285,7 @@ def test_a_failure_part_way_says_what_was_recorded_and_what_was_not(ui, ws, monk
     assert f"Recorded as shipped on {DAY}: Made-up finding oak-err ({ids['oak-err']})" in text
     assert f"Not recorded: {TITLE} ({ids['oak-tpot']}), because the disk is full (made up)" \
         in text
-    assert f"not tried, Made-up finding elm-slow ({ids['elm-slow']})" in text
+    assert f"Not tried: Made-up finding elm-slow ({ids['elm-slow']})" in text
     assert calls == [ids["oak-err"], ids["oak-tpot"]]
     q = store.LocalWorkQueue(ws.root)
     assert q.get("oak-err")["stage"] == "follow-up"
@@ -312,3 +314,131 @@ def test_a_hand_off_not_passed_on_can_be_marked_shipped_too(tmp_path):
         r.stop()
     assert st == 303
     assert store.LocalWorkQueue(ws.root).get("oak-new")["stage"] == "follow-up"
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "closed"}, {"stage": "follow-up"}, {"stage": "verdict"},
+])
+def test_a_finding_that_is_done_or_moved_on_is_refused(ui, ws, change):
+    body = form(ws, "oak-tpot", "oak-err")
+    ws.update("oak-err", **change)
+    before = gf.tree(ws.root)
+    for step in ("preview", "do"):
+        st, _, page = post(ui, body, step)
+        assert st == 400 and "its finding oak-err is done" in page, page
+    assert gf.tree(ws.root) == before
+
+
+def test_a_finding_whose_work_item_is_not_a_hand_off_is_refused(ui, ws):
+    body = form(ws, "oak-tpot", "oak-err")
+    ws.update("oak-err", action=gf.action("issue"))
+    before = gf.tree(ws.root)
+    st, _, page = post(ui, body, "do")
+    assert st == 400 and "its finding oak-err is done" in page
+    assert gf.tree(ws.root) == before
+
+
+@pytest.mark.parametrize("waiting", [store.PAUSED_STALE, store.WAITING[0]])
+def test_a_paused_finding_is_refused_before_anything_is_written(ui, ws, waiting):
+    """A finding paused by a change, or waiting on rung 3, is refused at the
+    check, not half way through Confirm."""
+    body = form(ws, "oak-err", "elm-slow")
+    ws.update("elm-slow", waiting=waiting)
+    before = gf.tree(ws.root)
+    for step in ("preview", "do"):
+        st, _, page = post(ui, body, step)
+        assert st == 400 and "Nothing was recorded." in page, page
+    assert gf.tree(ws.root) == before
+
+
+def test_two_items_of_one_finding_are_refused(ui, ws):
+    second, _ = inbox.write_item(
+        ws.root, day=gf.DAY, kind="handoff", key=["oak-err", "shipped?"],
+        title="Has the change shipped?", body="Made up for a test.",
+        choices=seams_actions.SHIPPED_CHOICES, cluster_id=gf.CLUSTER_ID, pool_id="oak",
+        case_id="oak-err", at=f"{gf.DAY}T07:00:00Z")
+    sid = second.stem
+    body = {"item": [pages.ship_value(i, data.item_digest(ws.root, i))
+                     for i in (handoff_ids_all(ws)["oak-err"])], "day": DAY, "who": "Avery"}
+    assert sid in " ".join(body["item"]) and len(body["item"]) == 2
+    before = gf.tree(ws.root)
+    st, _, page = post(ui, body, "do")
+    assert st == 400 and "its finding oak-err is ticked twice" in page
+    assert gf.tree(ws.root) == before
+
+
+def handoff_ids_all(ws) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for it in inbox.items(ws.root):
+        if it.get("kind") == "handoff" and inbox.status(ws.root, it) == "open":
+            out.setdefault(str(it["case_id"]), []).append(str(it["item_id"]))
+    return out
+
+
+def test_an_item_that_cant_take_shipped_or_has_no_finding_is_refused(ui, ws):
+    odd = ws.item("handoff", case_id="oak-ttft", key=["odd", "oak-ttft"])   # yes/no only
+    lost, _ = inbox.write_item(
+        ws.root, day=gf.DAY, kind="handoff", key=["lost"], title="Lost", body="Made up.",
+        choices=seams_actions.HANDOFF_CHOICES, cluster_id=gf.CLUSTER_ID, pool_id="oak",
+        case_id="oak-gone", at=f"{gf.DAY}T06:00:00Z")
+    body = {"item": [pages.ship_value(i, data.item_digest(ws.root, i))
+                     for i in (odd, lost.stem)] + ["2026-11-25-handoff-nothere:ab"],
+            "day": DAY, "who": "Avery"}
+    before = gf.tree(ws.root)
+    st, _, page = post(ui, body)
+    assert st == 400
+    assert pages.e(f"{odd}: it can't take \"shipped\"") in page
+    assert pages.e(f"{lost.stem}: it belongs to no finding") in page
+    assert "2026-11-25-handoff-nothere: no such inbox item" in page
+    assert gf.tree(ws.root) == before
+
+
+def test_too_many_ticks_are_refused(ui, ws):
+    body = {"item": [f"made-up-{i}:ab" for i in range(actions.MAX_TICKS + 1)], "day": DAY,
+            "who": "Avery"}
+    st, _, page = post(ui, body)
+    assert st == 400 and f"at most {actions.MAX_TICKS} hand-offs at once" in page
+
+
+@pytest.mark.parametrize("who", ["<your name>", "Avery\nLee"])
+def test_a_name_apply_would_refuse_is_refused_first(ui, ws, who):
+    before = gf.tree(ws.root)
+    st, _, page = post(ui, form(ws, "oak-err", who=who), "do")
+    assert st == 400 and "the person" in page
+    assert gf.tree(ws.root) == before
+
+
+def test_a_two_word_name_is_quoted_in_the_commands_and_escaped(ui, ws):
+    st, _, page = post(ui, form(ws, "oak-err", who="Avery <Lee>"))
+    assert st == 200
+    assert pages.e("--who 'Avery <Lee>'") in page and "Avery <Lee>" not in page
+
+
+def test_a_half_written_answer_is_reported_as_it_is(ui, ws, monkeypatch):
+    """apply.answer records the finding first, then its event: a failure in
+    between is said, never reported as "not recorded"."""
+    from ascender import ledger as ledger_mod
+    ids = handoff_ids(ws)
+    real = ledger_mod.append
+
+    def fails_on_tpot(path, evs, *a, **kw):
+        evs = list(evs)
+        if any(e.get("kind") == "inbox-answered" and e["detail"].get("item_id")
+               == ids["oak-tpot"] for e in evs):
+            raise OSError("the disk is full (made up)")
+        return real(path, evs, *a, **kw)
+    monkeypatch.setattr(ledger_mod, "append", fails_on_tpot)
+    st, _, page = ui.act(pages.SHIP_ACTION, form(ws, "oak-tpot", "elm-slow"))
+    text = html.unescape(page)
+    assert st == 400, page
+    assert f"Recorded as shipped on {DAY}: none." in text
+    assert (f"{TITLE} ({ids['oak-tpot']}): its finding is marked shipped, but its inbox "
+            "item was not closed, because the disk is full (made up)") in text
+    assert f"Not tried: Made-up finding elm-slow ({ids['elm-slow']})" in text
+
+
+def test_the_page_script_keeps_ticks_and_counts_them():
+    """No JS tests here: hold the two lines that keep ticks from a reload."""
+    text = (Path(pages.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
+    assert 'document.querySelector("input.ship-tick:checked")' in text
+    assert 'n + " ticked"' in text
