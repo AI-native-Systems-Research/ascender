@@ -17,7 +17,10 @@ and goes through each open one:
   and a `cluster-change-picked-up` event. The item is marked handled with
   what was done, so nothing waits on the owner.
 - **Nothing to change**: the item is marked handled, saying why (the EPP
-  is already the pool's active one in cluster.yaml, say).
+  is already the pool's active one in cluster.yaml, say). An
+  `unmapped-epp` or `possible-new-pool` item whose InferencePools a later
+  day's traffic check placed (rule a, b, c or carried) is closed by the
+  tick before it gets here (ascender/changes/placed.py).
 - **A pool with no servers**: retired only once it had none 3 stored days
   in a row (owner, 2026-12-03). Before that the item is handled as
   "watching"; each run looks again (`_quiet_pools`) and retires it on the
@@ -84,7 +87,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from ascender import cluster_change, inbox, ledger, standing_rule
-from ascender.changes import pools as poolmod
+from ascender.changes import placed, pools as poolmod
 from detectors.core import scope
 
 PICKED = "cluster-change-picked-up"
@@ -106,27 +109,8 @@ class PickupError(ValueError):
 # --------------------------------------------------------------------------- #
 
 
-def _changes(ws: Path, day: str) -> dict[str, Any]:
-    p = Path(ws) / "changes" / f"{day}.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-
-
-def thing_of(ws: Path, item: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    """The pool change behind an item, from changes/<day>.json."""
-    doc = _changes(ws, str(item.get("day")))
-    rec = next((r for r in doc.get("inbox") or [] if r.get("item_id") == item.get("item_id")),
-               None)
-    if rec is None:
-        return None
-    key = list(rec.get("key") or [])
-    for t in ((doc.get("pools") or {}).get("new") or []):
-        if item.get("kind") == "pool-change" and [t.get("kind"), *(t.get("key") or [])] == key:
-            return dict(t)
-        if item.get("kind") == "epp-rollout" and \
-                t.get("kind") in ("active-epp-changed", "epps-split") and \
-                list(t.get("key") or []) == key:
-            return dict(t)
-    return None
+#: The pool change behind an item (shared with the tick's closer).
+thing_of = placed.thing_of
 
 
 def _summary(ws: Path, day: str) -> dict[str, Any]:

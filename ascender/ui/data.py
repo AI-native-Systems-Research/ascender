@@ -1562,7 +1562,7 @@ def _fitted_config(ws: Path, pools: Sequence[str], problems: list[str]) -> dict[
         for r in f.rules.values():
             counts[r.state] = counts.get(r.state, 0) + 1
         out[pid] = {"counts": counts, "fitted_on": f.fitted_on, "fitted_by": f.fitted_by,
-                    "problem": None}
+                    "problem": None, "rules": sorted(f.rules)}
     return out
 
 
@@ -1658,7 +1658,72 @@ def config_view(workspace: Path, environ: Optional[Mapping[str, str]] = None
     problems: list[str] = []
     cluster = _cluster_config(ws, problems)
     pools = [p["id"] for p in (cluster or {}).get("pools") or []]
+    from detectors.core import facts, scope
     return {"cluster": cluster, "fitted": _fitted_config(ws, pools, problems),
             "approved": _approved_config(ws, problems),
             "baselines": _baselines_config(ws, pools, problems),
-            "env": _env_rows(environ), "problems": list(dict.fromkeys(problems))}
+            "env": _env_rows(environ), "problems": list(dict.fromkeys(problems)),
+            "cluster_sha": cluster_sha(ws), "fitted_sha": fitted_sha(ws),
+            "drafts": config_drafts(ws, problems), "level_keys": list(facts.LEVEL_KEYS),
+            "epp_modes": list(scope.EPP_MODES),
+            "flag_levels": list(facts.FLAG_LEVELS)}
+
+
+def fitted_sha(workspace: Path) -> str:
+    """rules/fitted.yaml's sha256 now ("" when it can't be read): a rule
+    change form carries it, so a change made since the page was drawn is
+    caught."""
+    from detectors.core import facts
+    try:
+        return hashlib.sha256(facts.fitted_path(workspace).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def config_drafts(workspace: Path, problems: Optional[list[str]] = None
+                  ) -> list[dict[str, Any]]:
+    """The cluster.yaml and rule changes that wait on the owner's go: what,
+    what they change, the inbox card and its short code. Read only."""
+    from ascender import cluster_change as cc
+    from ascender.rules import change, drafts
+    ws = Path(workspace)
+    out: list[dict[str, Any]] = []
+    try:
+        rows = cc.status(ws)
+    except (OSError, ValueError) as exc:
+        rows = []
+        if problems is not None:
+            problems.append(f"the cluster.yaml drafts can't be read: {exc}")
+    for row in rows:
+        if row.get("state") != "draft":
+            continue
+        try:
+            dr = cc.load(ws, row["name"])
+            item = cc._existing_item(ws, row["folder"], dr["sha256"])
+        except (cc.ClusterChangeError, ValueError, OSError):
+            continue
+        if item and inbox.status(ws, {"item_id": item}) != "open":
+            continue
+        out.append({"kind": "cluster.yaml", "name": row["name"], "item": item,
+                    "lines": row.get("lines") or [], "why": row.get("why"),
+                    "code": dr["sha256"][:cc.CODE_LEN]})
+    try:
+        rows = change.status(ws)
+    except (OSError, ValueError) as exc:
+        rows = []
+        if problems is not None:
+            problems.append(f"the rule change drafts can't be read: {exc}")
+    for row in rows:
+        if row.get("state") != "draft":
+            continue
+        try:
+            item = drafts._existing_item(ws, change.ITEM_KIND, row["folder"], row["sha256"])
+        except (OSError, ValueError):
+            item = None
+        if item and inbox.status(ws, {"item_id": item}) != "open":
+            continue
+        out.append({"kind": "rules/fitted.yaml", "name": "change-" + row["name"],
+                    "item": item, "code": row["sha256"][:12],
+                    "lines": [f"{row['rule']} for pool {row['pool']}: {row['from']} -> "
+                              f"{row['to']}"]})
+    return out

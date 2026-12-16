@@ -59,6 +59,20 @@ The form fields each one reads (the page writes them; ascender.ui.pages):
                   digest (case.json's sha256), note, who
     reopen-finding
                   digest (case.json's sha256), reason, who
+
+The Config tab's forms (issue #34; CONFIG_ACTIONS):
+
+    config-cluster    base (cluster.yaml's sha256), why, who, and the
+                      boxes of one form: pool with server_label, epp_mode,
+                      inference_pools or retire; new_pool_id,
+                      new_pool_namespace, new_pool_ip; epp_name, epp_pool,
+                      epp_role, epp_since; prometheus_url, ca_bundle,
+                      kube_context, kube_server; notify_command (one part
+                      per line) or clear_notify
+    config-rule       base (rules/fitted.yaml's sha256), pool, rule,
+                      how (on | off | levels), levels (K=V, ...), why, who
+    config-baselines  pool, who; Confirm adds code (the short code the
+                      check step showed)
 """
 from __future__ import annotations
 
@@ -80,6 +94,14 @@ FINDING_ACTIONS = ("not-worth-it", "change-plan", "do-now", "reject-fact",
 #: draws "home" (/) since the first page lost its buttons (owner
 #: 2026-12-02); it stays for a form drawn before that.
 BACK = ("home", "inbox", "finding")
+#: The Config tab's forms (issue #34): each drafts through the command that
+#: exists today, and the page writes no config file itself. cluster.yaml
+#: and rules/fitted.yaml changes end on their go card in the inbox
+#: (`cluster-change`, `rule-change`); a baselines draft is put in use on
+#: one click and Confirm, as `ascender rules baselines-adopt` does on the
+#: owner's yes with its code.
+CONFIG_ACTIONS = ("config-cluster", "config-rule", "config-baselines")
+CONFIG_PAGE = "/config"
 #: The Standing rule tab's buttons (issue #33): turn the rule on (for every
 #: step, or the ticked ones), turn it off, and draft new limits. On and off
 #: call standing_rule.turn_on / turn_off with `source: ui`, after one click
@@ -107,6 +129,12 @@ DONE = {"closed": "Closed.", "reopened": "Reopened.", "merged": "Merged.",
         "rule-same": "Nothing changed: the standing rule was already like that.",
         "limits-drafted": "Drafted. Nothing in cluster.yaml changed yet: your go on its card "
                           "in the inbox puts it in.",
+        "config-drafted": "Drafted. Nothing in cluster.yaml changed yet: your go on this card "
+                          "puts it in.",
+        "rule-drafted": "Drafted and tried on every stored day. Nothing in rules/fitted.yaml "
+                        "changed yet: your approve on this card puts it in.",
+        "baselines-adopted": "The drafted baselines are in use. Entries a person wrote were "
+                             "kept, and the old file is kept as a dated copy.",
         "finding-done": "That card's finding was done, so nothing was acted on and the card "
                         "is closed. This is the finding it went into."}
 
@@ -133,6 +161,8 @@ class Confirm:
     #: terminal" (pages.SAME_FROM_A_TERMINAL). "Do this now" has no command
     #: that queues it; its command only lists the queue, so it says so.
     argv_words: Optional[str] = None
+    #: Lines shown under the summary: what a draft would say (the Config tab).
+    details: Optional[list[str]] = None
 
 
 @dataclass
@@ -182,7 +212,10 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
             "reopen-finding": "reopening a finding",
             "rule-on": "turning the standing rule on",
             "rule-off": "turning the standing rule off",
-            "rule-limits": "changing the standing rule's limits"}.get(name)
+            "rule-limits": "changing the standing rule's limits",
+            "config-cluster": "drafting a change to cluster.yaml",
+            "config-rule": "drafting a change to a rule",
+            "config-baselines": "putting a pool's baselines in use"}.get(name)
     if what is None:
         raise data.NotFound(f"no action {name!r}")
     unattended.refuse_if_set(what, environ)
@@ -196,6 +229,9 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
     if name in RULE_ACTIONS:
         return {"rule-on": _rule_on, "rule-off": _rule_off,
                 "rule-limits": _rule_limits}[name](ws, form, step, environ)
+    if name in CONFIG_ACTIONS:
+        return {"config-cluster": _config_cluster, "config-rule": _config_rule,
+                "config-baselines": _config_baselines}[name](ws, form, step, environ)
     case_id = data.check_case_id(ws, case_id or "")
     _fresh(ws, case_id, _one(form, "digest"))
     if name in FINDING_ACTIONS:
@@ -342,6 +378,8 @@ def error_back(ws: Path, name: str, case_id: Optional[str],
     owner 2026-11-25, build step 4), else the case, else /. Reads only."""
     if name in RULE_ACTIONS:
         return RULE_PAGE
+    if name in CONFIG_ACTIONS:
+        return CONFIG_PAGE
     if name != "answer":
         return pages.case_link(case_id) if case_id else "/"
     back = _one(form, "back") or "inbox"
@@ -816,3 +854,217 @@ def _rule_limits(ws, form, step, environ):
                 "loop_steps": _one(form, "loop_steps"),
                 "loop_captures": _one(form, "loop_captures"),
                 "why": _one(form, "why"), "who": who})
+
+
+# --------------------------------------------------------------------------- #
+# The Config tab's forms (issue #34)
+# --------------------------------------------------------------------------- #
+
+#: The reason a cluster.yaml draft gives when the owner leaves it empty.
+CONFIG_WHY = "changed on the local page's Config tab"
+#: The words above the command on a draft's Confirm page.
+DRAFT_ARGV_WORDS = ("The same draft from a terminal (the draft's record then says source: "
+                    "agent instead of source: ui):")
+#: What the owner's yes to a baselines draft holds as "what the owner typed"
+#: (baselines_update.adopt's quote), like a go from the page (PAGE_GO_QUOTE):
+#: the code is the one the check step showed, and adopt checks it again.
+PAGE_YES_QUOTE = "yes {code} (one click on the local page, then Confirm)"
+BASELINES_ARGV_WORDS = ("The same from a terminal (in chat, the yes is your reply with the "
+                        "short code, as below):")
+
+
+def _config_fresh(form: Mapping[str, Sequence[str]], field_name: str, now: str,
+                  what: str) -> str:
+    if not _one(form, field_name) or _one(form, field_name) != now:
+        raise Stale(f"{what} changed since you opened the page; reload and look again")
+    return now
+
+
+def _cluster_edits(form: Mapping[str, Sequence[str]]) -> tuple[dict[str, Any], list[str],
+                                                               dict[str, Any]]:
+    """The form's edits as parse_ops arguments, the same edits as command
+    flags, and the fields the Confirm page sends again. A form sends only
+    its own fields; an empty box keeps what is there."""
+    kw: dict[str, Any] = {}
+    flags: list[str] = []
+    keep: dict[str, Any] = {}
+
+    def take(name: str) -> str:
+        v = _one(form, name)
+        if v:
+            keep[name] = v
+        return v
+
+    pool = take("pool")
+    retire = take("retire") == "1"
+    label, mode, ips = take("server_label"), take("epp_mode"), take("inference_pools")
+    if (label or mode or ips or retire) and not pool:
+        raise ActionError("name the pool to change")
+    if retire and (label or mode or ips):
+        raise ActionError("retiring a pool is a change of its own: leave the other boxes empty")
+    if label:
+        kw["set_server_label"] = [f"{pool}={label}"]
+        flags += ["--set-server-label", f"{pool}={label}"]
+    if mode:
+        kw["set_epp_mode"] = [f"{pool}={mode}"]
+        flags += ["--set-epp-mode", f"{pool}={mode}"]
+    if ips:
+        names = ",".join(x.strip() for x in ips.replace("\n", ",").split(",") if x.strip())
+        kw["set_inference_pool"] = [f"{pool}={names}"]
+        flags += ["--set-inference-pool", f"{pool}={names}"]
+    if retire:
+        kw["retire_pool"] = [pool]
+        flags += ["--retire-pool", pool]
+
+    nid, nns, nip = take("new_pool_id"), take("new_pool_namespace"), take("new_pool_ip")
+    if nid or nns or nip:
+        if not (nid and nns):
+            raise ActionError("a new pool needs its ID and its namespace")
+        text = f"{nid}={nns}" + (f":{nip}" if nip else "")
+        kw["add_pool"] = [text]
+        flags += ["--add-pool", text]
+
+    en, ep, er, es = (take("epp_name"), take("epp_pool"), take("epp_role"),
+                      take("epp_since"))
+    if en or ep or er or es:
+        if not (en and ep and er):
+            raise ActionError("an EPP needs its name, its pool and its role")
+        text = f"{en}={ep}:{er}" + (f":{es}" if es else "")
+        kw["set_epp"] = [text]
+        flags += ["--set-epp", text]
+
+    for name, arg, flag in (("prometheus_url", "set_prometheus_url", "--set-prometheus-url"),
+                            ("ca_bundle", "set_ca_bundle", "--set-ca-bundle"),
+                            ("kube_context", "set_kube_context", "--set-kube-context"),
+                            ("kube_server", "set_kube_server", "--set-kube-server")):
+        v = take(name)
+        if v:
+            kw[arg] = v
+            flags += [flag, v]
+
+    import json
+    # One part per line in the box; the Confirm page sends each part as its
+    # own field, so every value of the field is read.
+    parts = [x.strip() for v in form.get("notify_command") or [] for x in str(v).splitlines()
+             if x.strip()]
+    clear_notify = take("clear_notify") == "1"
+    if parts and clear_notify:
+        raise ActionError("give a new notify command, or tick \"take it out\", not both")
+    if parts:
+        keep["notify_command"] = parts
+        kw["set_notify_command"] = parts
+        flags += ["--set-notify-command", json.dumps(parts)]
+    if clear_notify:
+        kw["clear_notify_command"] = True
+        flags.append("--clear-notify-command")
+    if not kw:
+        raise ActionError("fill in at least one box: an empty box keeps what is there")
+    return kw, flags, keep
+
+
+def _config_cluster(ws, form, step, environ):
+    """A change to cluster.yaml from the Config tab: a draft through
+    ascender.cluster_change, the same edits as `ascender cluster change
+    draft`, with `source: ui`. Nothing in cluster.yaml changes: the owner's
+    go is the draft's `cluster-change` card in the inbox, which says what it
+    widens (a new namespace, another server, a program to run)."""
+    from ascender import cluster_change as cc
+    who = _who(form)
+    why = " ".join(_one(form, "why").split()) or CONFIG_WHY
+    base = _config_fresh(form, "base", data.cluster_sha(ws), "cluster.yaml")
+    kw, flags, keep = _cluster_edits(form)
+    ops = cc.parse_ops(**kw)
+    if step == "do":
+        res = cc.draft(ws, why=why, by=who, ops=ops, source=SOURCE)
+        return Done(pages.inbox_link(res["item"]) if res.get("item") else CONFIG_PAGE,
+                    "config-drafted")
+    pv = cc.preview(ws, ops)
+    return Confirm(
+        title="Draft this change to cluster.yaml?",
+        summary=(f"Draft a change to cluster.yaml, by {who}. Why: {why}. Nothing changes yet: "
+                 "the draft gets a card in the inbox, and your go there puts it in "
+                 "cluster.yaml (a dated copy of the old file is kept). What the draft says:"),
+        details=pv["words"],
+        argv=["ascender", "cluster", "change", "draft", "--why", why, "--by", who] + flags
+        + _ws_args(ws), argv_words=DRAFT_ARGV_WORDS,
+        action=CONFIG_PAGE + "/cluster", back=CONFIG_PAGE,
+        fields=dict(keep, base=base, why=_one(form, "why"), who=who))
+
+
+def _config_rule(ws, form, step, environ):
+    """A change to one rule's fit for one pool from the Config tab: a draft
+    through ascender.rules.change, the same as `ascender rules change draft`,
+    with `source: ui`. The draft is tried on every stored day; the owner's
+    approve is its `rule-change` card in the inbox, which shows that."""
+    from ascender.rules import change
+    who = _who(form)
+    pool, rule = _need(form, "pool", "the pool"), _need(form, "rule", "the rule")
+    how = _need(form, "how", "what changes (on, off, or new levels)")
+    if how not in ("on", "off", "levels"):
+        raise ActionError("what changes is on, off or levels")
+    why = " ".join(_need(form, "why", "why (it goes in the file and the history)").split())
+    base = _config_fresh(form, "base", data.fitted_sha(ws), "rules/fitted.yaml")
+    text = _one(form, "levels")
+    levels = [x.strip() for x in text.replace("\n", ",").split(",") if x.strip()]
+    if how == "off" and levels:
+        raise ActionError("turning a rule off takes no levels: leave the levels box empty")
+    if how == "levels" and not levels:
+        raise ActionError("give the new levels, such as warn_above=5, crit_above=10")
+    turn = None if how == "levels" else how
+    args = dict(pool=pool, rule=rule, why=why, by=who, turn=turn, levels=levels)
+    if step == "do":
+        res = change.draft(ws, source=SOURCE, **args)
+        return Done(pages.inbox_link(res["item"]) if res.get("item") else CONFIG_PAGE,
+                    "rule-drafted")
+    pv = change.preview(ws, **args)
+    argv = ["ascender", "rules", "change", "draft", "--pool", pool, "--rule", rule]
+    if turn:
+        argv.append(f"--{turn}")
+    if levels:
+        argv += ["--level"] + levels
+    return Confirm(
+        title=f"Draft a change to {rule} for pool {pool}?",
+        summary=(f"Draft a change to the rule {rule} for pool {pool}, by {who}. Now: "
+                 f"{pv['from_words']}. After: {pv['to_words']}. Why: {why}. Nothing changes "
+                 "yet: Ascender tries the change on every stored day, and its card in the "
+                 "inbox shows what it would have done on them. Your approve there puts it in "
+                 "rules/fitted.yaml. The standing rule never approves a rule change."),
+        argv=argv + ["--why", why, "--by", who] + _ws_args(ws), argv_words=DRAFT_ARGV_WORDS,
+        action=CONFIG_PAGE + "/rule", back=CONFIG_PAGE,
+        fields={"base": base, "pool": pool, "rule": rule, "how": how, "levels": text,
+                "why": why, "who": who})
+
+
+def _config_baselines(ws, form, step, environ):
+    """Put a pool's drafted baselines in use from the Config tab, the same
+    as `ascender rules baselines-adopt`: the check step shows what would
+    change and its short code; Confirm is the owner's yes with that code
+    (one click, no code to type, PAGE_YES_QUOTE), `source: ui`. Entries a
+    person wrote are kept."""
+    from ascender.rules import baselines_update as bu
+    who = _who(form)
+    pool = _need(form, "pool", "the pool")
+    pv = bu.preview(ws, pool=pool)
+    if not pv["changed"]:
+        raise ActionError(f"nothing to change in pool {pool}'s baselines"
+                          + (": " + "; ".join(pv["lines"]) if pv["lines"] else ""))
+    if step == "do":
+        code = _one(form, "code")
+        if not code or code != pv["code"]:
+            raise Stale(f"pool {pool}'s baselines or their draft changed since you looked; "
+                        "reload and look again")
+        bu.adopt(ws, pool=pool, who=who, source=SOURCE, digest=code,
+                 quote=PAGE_YES_QUOTE.format(code=code), environ=environ)
+        return Done(CONFIG_PAGE, "baselines-adopted")
+    code = pv["code"]
+    return Confirm(
+        title=f"Put pool {pool}'s drafted baselines in use?",
+        summary=(f"Put the baselines drafted in {pv['draft']} in use for pool {pool}, by "
+                 f"{who} (short code {code}). Entries a person wrote are kept. The old file "
+                 "is kept as a dated copy. What changes:"),
+        details=pv["lines"],
+        argv=["ascender", "rules", "baselines-adopt", "--pool", pool, "--digest", code,
+              "--who", who, "--quote", f"yes {code}"] + _ws_args(ws),
+        argv_words=BASELINES_ARGV_WORDS,
+        action=CONFIG_PAGE + "/baselines", back=CONFIG_PAGE,
+        fields={"pool": pool, "code": code, "who": who})

@@ -122,6 +122,13 @@ class ProcIdTest(unittest.TestCase):
     def alive(self, pid):
         return procid.identity(pid) is not None
 
+    def started(self, p):
+        # Alive is not enough to read the child's command line: between the
+        # fork and the exec, /proc/<pid>/cmdline can read empty (seen on CI).
+        # Started = alive and showing its own argv.
+        ident = procid.identity(p.pid)
+        return ident is not None and procid.argv_matches(ident.cmdline, p.args)
+
 
 # --- method selection and launch blocking ------------------------------------
 
@@ -251,7 +258,7 @@ class PsIdentity(ProcIdTest):
 class ProcIdentity(ProcIdTest):
     def test_identity_of_a_live_process(self):
         p = self.spawn()
-        wait_for(lambda: self.alive(p.pid), what="child alive")
+        wait_for(lambda: self.started(p), what="child started")
         ident = procid.identity(p.pid)
         self.assertTrue(ident.start.startswith("proc-stat:"))
         self.assertEqual(ident.pid, p.pid)
@@ -411,7 +418,7 @@ class FindByArgv(ProcIdTest):
     def test_proc_path_finds_and_excludes_self_and_the_dead(self):
         argv = [sys.executable, "-c", "import time; time.sleep(30)  # procid-marker"]
         p = self.spawn(argv)
-        wait_for(lambda: self.alive(p.pid), what="child alive")
+        wait_for(lambda: self.started(p), what="child started")
         self.assertIn(p.pid, procid.find_by_argv(argv))
         # The searching process itself is never reported.
         self.assertNotIn(os.getpid(), procid.find_by_argv(

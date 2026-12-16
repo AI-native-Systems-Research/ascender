@@ -2406,6 +2406,13 @@ def _all_studies(ws: Path) -> list[tuple[dict[str, Any], Path]]:
     return out
 
 
+def _lifecycle(st: Mapping[str, Any]) -> Any:
+    """A run's reported lifecycle state (accepted, running, cancel_requested,
+    ...), which IN_FLIGHT and RUN_FINISHED name; the runtime's stored state
+    (reserved, spawning, exited) is not one of them."""
+    return st.get("lifecycle") or st.get("state")
+
+
 def simulator_busy(ws: Path, appr: approvals_mod.LocalApprovals) -> list[str]:
     """Simulator runs in flight in any case on this machine."""
     busy = []
@@ -2416,7 +2423,7 @@ def simulator_busy(ws: Path, appr: approvals_mod.LocalApprovals) -> list[str]:
             if a.get("capability") in SIM_CAPABILITIES and a.get("invocation") \
                     and a.get("state") not in (None, "completed", "failed", "cancelled",
                                                "rejected"):
-                st = appr.status(sp, a["invocation"]).get("state")
+                st = _lifecycle(appr.status(sp, a["invocation"]))
                 if st in IN_FLIGHT:
                     busy.append(f"{c['case_id']}: {a['invocation']} ({st})")
     return busy
@@ -2629,7 +2636,7 @@ def sync(ws: Path, case_id: str, *, appr: Optional[approvals_mod.LocalApprovals]
             spend = st.get("spend") if isinstance(st.get("spend"), Mapping) else {}
             row = {"inv_id": a["invocation"], "prep_id": a["prep_id"],
                    "capability": a.get("capability"), "rung": case.get("rung"),
-                   "state": st.get("state"), "started_at": st.get("created_at"),
+                   "state": _lifecycle(st), "started_at": st.get("created_at"),
                    "ended_at": st.get("ended_at"), "seconds": secs,
                    "cost": None, "cost_estimate": estimate,
                    "cost_note": "not measured: the runtime records no cost; this is the "
