@@ -1094,6 +1094,7 @@ def test_every_changes_command_stops_when_no_workspace_can_be_found(argv, tmp_pa
     monkeypatch.delenv(facts.WORKSPACE_ENV, raising=False)
     monkeypatch.delenv(unattended.ENV, raising=False)
     monkeypatch.setattr(facts, "WORKSPACES_HOME", str(tmp_path / "none"))
+    monkeypatch.chdir(tmp_path)
     assert cli_main(argv) == 2
-    assert "no workspace found" in capsys.readouterr().err
+    assert "no workspace named" in capsys.readouterr().err
     assert not any(tmp_path.iterdir())

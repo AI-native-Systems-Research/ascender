@@ -16,7 +16,7 @@ runs only under the owner's standing rule (findings guide design, owner
 costs nothing). ascender/standing_rule.py alone decides whether the rule is
 on and covers a capture; this script only asks it, for the workspace whose
 runs/ it writes to (_config.runs_root(): the in-process workspace, else
-$ASCENDER_WORKSPACE, else the one workspace found). Under the rule the study
+$ASCENDER_WORKSPACE, else the current folder when it is a workspace). Under the rule the study
 must lie inside that workspace, and so must the runs dir where a large
 capture's bulk is moved: the rule is the owner's for that workspace, not a
 pass to write anywhere. capture.json then records the approval

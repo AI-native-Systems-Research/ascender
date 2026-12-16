@@ -196,8 +196,8 @@ Ctrl-C to stop.
 How it runs:
 
 - It finds the workspace the same way every other command does
-  (`--workspace`, then `$ASCENDER_WORKSPACE`, then the one folder under
-  `~/ascender-workspaces`). `--port N` picks the port; `--no-open` does
+  (`--workspace`, then `$ASCENDER_WORKSPACE`, then the current folder if
+  it holds a `cluster.yaml`). `--port N` picks the port; `--no-open` does
   not open the browser.
 - Every page reads the files again, and reloads by itself when a file
   changes (not while you are typing in a form).
@@ -1303,7 +1303,9 @@ folder.
 
 The workspace is the folder that holds `cluster.yaml`. Ascender finds it
 through configuration: `--workspace PATH`, else `$ASCENDER_WORKSPACE`, else
-the one folder under `~/ascender-workspaces` that holds a `cluster.yaml`.
+the current folder if it holds a `cluster.yaml`. With none of these, a
+command stops and lists the workspaces under `~/ascender-workspaces`; it
+never picks one on its own, as that may not be the one you are looking at.
 
 ## Names
 

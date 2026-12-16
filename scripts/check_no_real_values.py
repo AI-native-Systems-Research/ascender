@@ -749,7 +749,7 @@ def main(argv: Optional[list[str]] = None, stdin=None) -> int:
             return 2
     try:
         workspace = Path(args.workspace).expanduser() if args.workspace \
-            else facts.find_workspace()
+            else facts.only_workspace_to_read()
         values = real_values(workspace, all_dates=args.all_dates)
         if args.pre_push:
             hits = search_push(values, args.pre_push[0], stdin or sys.stdin, repo)

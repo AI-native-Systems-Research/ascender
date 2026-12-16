@@ -1481,8 +1481,8 @@ def register(sub: "argparse._SubParsersAction") -> None:
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--day", type=_day, required=True, help="data day, YYYY-MM-DD")
         p.add_argument("--workspace", default=DEFAULT_WORKSPACE,
-                       help="workspace folder (default: $ASCENDER_WORKSPACE, else the one "
-                            "folder under ~/ascender-workspaces that holds a cluster.yaml)")
+                       help="workspace folder (default: $ASCENDER_WORKSPACE, else the current "
+                            "folder when it holds a cluster.yaml)")
         p.add_argument("--detectors", default=str(DEFAULT_DETECTORS))
 
     p = sub.add_parser("list", help="build a day's question list from the dry runs (offline)")

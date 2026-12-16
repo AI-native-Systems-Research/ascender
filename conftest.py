@@ -2,9 +2,10 @@
 real data).
 
 Ascender finds its workspace by itself when none is given: $ASCENDER_WORKSPACE,
-else the one folder under ~/ascender-workspaces (detectors.core.facts
-.find_workspace). On a machine with a real workspace, a test that forgot to
-pass its own would read it. So every test starts with $ASCENDER_WORKSPACE at
+else the current folder when it is a workspace (detectors.core.facts
+.find_workspace); the repo's read-only tools also take the one folder under
+~/ascender-workspaces (facts.only_workspace_to_read). On a machine with a
+real workspace, a test that forgot to pass its own would read it. So every test starts with $ASCENDER_WORKSPACE at
 an empty temp folder (a program a test starts gets it too) and with no
 workspaces under the home folder. A test that needs a workspace makes one in a
 temp folder and sets it; one that unsets the variable finds nothing.

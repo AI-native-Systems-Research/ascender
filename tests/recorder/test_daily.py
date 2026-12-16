@@ -263,14 +263,30 @@ def test_record_daily_finds_the_workspace_through_the_environment(ws, monkeypatc
     assert FIXED_DUE in capsys.readouterr().out
 
 
-def test_record_daily_finds_the_one_workspace_under_home(ws, monkeypatch, capsys):
+def test_record_daily_finds_the_workspace_it_runs_in(ws, monkeypatch, capsys):
+    from ascender.cli import main
+    _fixed_today(monkeypatch)
+    monkeypatch.delenv("ASCENDER_WORKSPACE", raising=False)
+    monkeypatch.chdir(ws)
+    assert main(["record", "daily"]) == 2
+    assert FIXED_DUE in capsys.readouterr().out
+
+
+def test_record_daily_never_picks_the_one_workspace_under_home(ws, tmp_path, monkeypatch,
+                                                                capsys):
+    # Issue #150: it names the only workspace there, but does not take it.
     from ascender.cli import main
     from detectors.core import facts
     _fixed_today(monkeypatch)
     monkeypatch.delenv("ASCENDER_WORKSPACE", raising=False)
     monkeypatch.setattr(facts, "WORKSPACES_HOME", ws.parent)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
     assert main(["record", "daily"]) == 2
-    assert FIXED_DUE in capsys.readouterr().out
+    err = capsys.readouterr()
+    assert "will not pick one on its own" in err.err and str(ws) in err.err
+    assert "Days due" not in err.out
 
 
 def test_record_daily_stops_when_it_cannot_tell_the_workspace(tmp_path, monkeypatch, capsys):
@@ -278,9 +294,10 @@ def test_record_daily_stops_when_it_cannot_tell_the_workspace(tmp_path, monkeypa
     from detectors.core import facts
     monkeypatch.delenv("ASCENDER_WORKSPACE", raising=False)
     monkeypatch.setattr(facts, "WORKSPACES_HOME", tmp_path / "none-here")
+    monkeypatch.chdir(tmp_path)
     assert main(["record", "daily"]) == 2
     err = capsys.readouterr()
-    assert "no workspace found" in err.err and "Days due" not in err.out
+    assert "no workspace named" in err.err and "Days due" not in err.out
 
 
 def test_an_explicit_workspace_is_used_as_given(ws, monkeypatch, capsys):

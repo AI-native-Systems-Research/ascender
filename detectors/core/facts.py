@@ -88,25 +88,33 @@ class FactsError(ScopeError):
 
 #: The environment variable that names the workspace folder.
 WORKSPACE_ENV = "ASCENDER_WORKSPACE"
-#: Where workspaces live when the variable is not set: each is a folder
-#: here that holds a cluster.yaml. No default names a cluster.
+#: Where workspaces usually live: each is a folder here that holds a
+#: cluster.yaml. Only listed in the error when none is named; never picked
+#: on its own (issue #150). No default names a cluster.
 WORKSPACES_HOME = Path("~", "ascender-workspaces")
 
 
-def find_workspace(environ: Optional[Mapping[str, str]] = None,
-                   home: Optional[PathLike] = None) -> Path:
-    """The workspace folder, found without naming a cluster.
+def workspaces_found(home: Optional[PathLike] = None) -> tuple[Path, list[Path]]:
+    """The workspaces folder, and each folder in it that holds a
+    cluster.yaml, sorted."""
+    root = Path(home if home is not None else WORKSPACES_HOME).expanduser()
+    found = sorted(p.parent for p in root.glob("*/cluster.yaml")) if root.is_dir() else []
+    return root, found
 
-    $ASCENDER_WORKSPACE when it is set. Otherwise the one folder under
-    ~/ascender-workspaces that holds a cluster.yaml. None there, or several:
-    FactsError, since it cannot tell which (set the variable or pass the
-    folder)."""
+
+def only_workspace_to_read(environ: Optional[Mapping[str, str]] = None,
+                           home: Optional[PathLike] = None) -> Path:
+    """For local tools that run from the repo and only READ a workspace's
+    names (the real-value check before a push, the name swap):
+    $ASCENDER_WORKSPACE, else the one folder under ~/ascender-workspaces
+    that holds a cluster.yaml. They write nothing there, so taking the only
+    one cannot send work to the wrong workspace. Commands use
+    find_workspace, which never picks one on its own."""
     env = os.environ if environ is None else environ
     value = (env.get(WORKSPACE_ENV) or "").strip()
     if value:
         return Path(value).expanduser()
-    root = Path(home if home is not None else WORKSPACES_HOME).expanduser()
-    found = sorted(p.parent for p in root.glob("*/cluster.yaml")) if root.is_dir() else []
+    root, found = workspaces_found(home)
     if len(found) == 1:
         return found[0]
     if not found:
@@ -114,6 +122,44 @@ def find_workspace(environ: Optional[Mapping[str, str]] = None,
                          f"Set ${WORKSPACE_ENV} or pass the workspace folder")
     raise FactsError(f"{len(found)} workspaces under {root} ({', '.join(p.name for p in found)}); "
                      f"cannot tell which. Set ${WORKSPACE_ENV} or pass the workspace folder")
+
+
+def workspace_here(cwd: Optional[PathLike] = None) -> Optional[Path]:
+    """The current folder when it is a workspace (it holds a cluster.yaml),
+    else None. `cwd` stands in for the current folder."""
+    here = Path(cwd).expanduser() if cwd is not None else Path.cwd()
+    return here if (here / "cluster.yaml").is_file() else None
+
+
+def find_workspace(environ: Optional[Mapping[str, str]] = None,
+                   home: Optional[PathLike] = None,
+                   cwd: Optional[PathLike] = None) -> Path:
+    """The workspace folder, found without naming a cluster.
+
+    $ASCENDER_WORKSPACE when it is set. Otherwise the current folder, when
+    it holds a cluster.yaml. Otherwise FactsError: it never picks a
+    workspace on its own, even when ~/ascender-workspaces holds just one,
+    as that may not be the one the caller is looking at (issue #150). The
+    error names the workspaces found there and how to pick one, so an
+    attended session can ask the owner and an unattended one stops."""
+    env = os.environ if environ is None else environ
+    value = (env.get(WORKSPACE_ENV) or "").strip()
+    if value:
+        return Path(value).expanduser()
+    here = workspace_here(cwd)
+    if here is not None:
+        return here
+    shown = Path(cwd).expanduser() if cwd is not None else Path.cwd()
+    root, found = workspaces_found(home)
+    pick = (f"Pick one: run the command from inside the workspace folder, pass "
+            f"--workspace PATH, or set ${WORKSPACE_ENV}")
+    if not found:
+        raise FactsError(f"no workspace named, and the current folder ({shown}) is not one "
+                         f"(it has no cluster.yaml); no folder under {root} holds a "
+                         f"cluster.yaml either. {pick}")
+    raise FactsError(f"no workspace named, and the current folder ({shown}) is not one "
+                     f"(it has no cluster.yaml). Ascender will not pick one on its own. "
+                     f"Found under {root}: {', '.join(str(p) for p in found)}. {pick}")
 
 
 def workspace_of(cluster_or_path: Union[Cluster, PathLike]) -> Path:

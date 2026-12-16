@@ -37,8 +37,8 @@ from ascender.recorder import prom
 from ascender.recorder.prom import PromClient, PromSettings, buildinfo_question
 
 #: No default path: the workspace is found by ascender.recorder.cli
-#: (--workspace, else $ASCENDER_WORKSPACE, else the one workspace under
-#: ~/ascender-workspaces). No default names a cluster.
+#: (--workspace, else $ASCENDER_WORKSPACE, else the current folder when it
+#: is a workspace). No default names a cluster.
 DEFAULT_WORKSPACE = None
 DEFAULT_PAUSE_S = 0.5
 CHECKPOINT_EVERY = 10
@@ -1130,8 +1130,8 @@ def _cmd_days(args: argparse.Namespace) -> int:
 
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--workspace", default=DEFAULT_WORKSPACE,
-                   help="workspace folder (default: $ASCENDER_WORKSPACE, else the one "
-                        "folder under ~/ascender-workspaces that holds a cluster.yaml)")
+                   help="workspace folder (default: $ASCENDER_WORKSPACE, else the current "
+                        "folder when it holds a cluster.yaml)")
     p.add_argument("--confirm", action="store_true",
                    help="actually send the requests (without it, only print how many)")
     p.add_argument("--pause", type=float, default=DEFAULT_PAUSE_S,

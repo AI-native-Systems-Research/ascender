@@ -218,7 +218,7 @@ def _map(arg: str | None) -> NameMap:
     if arg:
         return load(arg)
     try:
-        found = for_workspace(facts.find_workspace())
+        found = for_workspace(facts.only_workspace_to_read())
     except (NameMapError, facts.FactsError) as exc:
         raise SystemExit(str(exc)) from None
     if found is None:
