@@ -77,8 +77,10 @@ def miss(f: Mapping[str, Any]) -> Optional[float]:
 
 
 def times(x: float) -> str:
-    """"5×", "2.5×", "12×": one decimal below 10, none from 10 up."""
-    text = f"{x:.0f}" if x >= 10 else f"{x:.1f}".removesuffix(".0")
+    """"5×", "2.5×", "12×": one decimal below 10, none from 10 up, always
+    rounded down, so a row that says 5× is at least 5× (and red)."""
+    text = str(math.floor(x + 1e-9)) if x >= 10 else \
+        f"{math.floor(x * 10 + 1e-9) / 10:.1f}".removesuffix(".0")
     return text + "×"
 
 
@@ -91,7 +93,10 @@ def label(f: Mapping[str, Any]) -> tuple[str, bool]:
         return "No goal", False
     x = miss(f)
     if x is not None:
-        return f"{times(x)} {side(g.get('target')) or 'over'} goal", x >= RED_AT
+        way = side(g.get("target")) or "over"
+        if times(x) == "1×":      # missed, by less than a tenth
+            return f"Just {way} goal", False
+        return f"{times(x)} {way} goal", x >= RED_AT
     result = g.get("result")
     if result == "missed":
         return "Goal missed", False

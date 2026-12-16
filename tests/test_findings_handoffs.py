@@ -246,3 +246,30 @@ def test_all_findings_is_a_fold_that_opens_for_a_filter_or_a_page(ws):
 def test_the_first_page_still_has_only_the_ask_form(ws):
     page = get(ws)
     assert re.findall(r'<form method="post" action="([^"]+)"', page) == ["/ask"]
+
+
+def test_several_gos_and_questions_are_counted_in_the_plural(tmp_path):
+    ws = made(tmp_path / "ws")
+    ws.case("oak-run", stage="run", plan=gf.plan(2, approved=gf.approval("plan")), rung=2,
+            checkouts=[gf.checkout()])
+    ws.go_item("launch-approval", case_id="oak-run", code="RUN7")
+    ws.case("oak-open", stage="open", waiting="blind-spot")
+    ws.item("blind-spot", case_id="oak-open", key=["blind", "oak-open"])
+    head = re.search(r'<p class="summary">(.*?)</p>', get(ws)).group(1)
+    assert "<b>2</b> gos to give. <b>2</b> questions to answer." in head
+
+
+def test_a_hand_off_with_no_finding_stays_a_question_counted_once(tmp_path):
+    """Its finding can't be placed, so it can't be in a pool's list: it is
+    a row in "Waiting on you" and counted in the headline."""
+    ws = gf.Workspace(tmp_path / "ws")
+    ws.tick(DAY)
+    iid = ws.item("handoff", case_id="oak-gone", key=["handoff", "oak-gone"])
+    page = get(ws)
+    head = re.search(r'<p class="summary">(.*?)</p>', page).group(1)
+    assert "<b>1</b> question to answer." in head
+    assert 'id="handoffs"' not in page and "handoff-line" not in page
+    w = next(x for x in guide.build_map(ws.root)["other"] if x["item_id"] == iid)
+    href = f'href="{pages.e(pages.wait_link(w))}"'
+    table = page.split('<h2 id="waiting">', 1)[1]
+    assert page.count(href) == 1 and href in table

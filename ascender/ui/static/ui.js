@@ -50,10 +50,19 @@
   var fp = document.body.getAttribute("data-fp");
   var bar = document.getElementById("changed-bar");
   // Typing in any form counts too (a go's "who" field sits in no fold).
+  // So does a fold of the Findings page you opened or closed yourself: a
+  // reload would draw it as the link says, and lose your place.
+  var folds = document.querySelectorAll("details.all-fold, details.more");
+  var drawn = [];
+  folds.forEach(function (d) { drawn.push(d.open); });
+  function moved() {
+    for (var i = 0; i < folds.length; i++) { if (folds[i].open !== drawn[i]) { return true; } }
+    return false;
+  }
   function busy() {
     var a = document.activeElement;
     return document.querySelector("details.action[open]") ||
-      document.querySelector(".confirm") || (a && a.form);
+      document.querySelector(".confirm") || (a && a.form) || moved();
   }
   function check() {
     fetch("/_changed", { credentials: "same-origin", cache: "no-store" })

@@ -61,14 +61,18 @@ def test_miss_reads_only_a_goal_the_map_says_was_missed():
 
 
 @pytest.mark.parametrize("x,text", [(5.0, "5×"), (2.0, "2×"), (1.94, "1.9×"),
-                                    (12.4, "12×"), (1.0, "1×")])
+                                    (1.9, "1.9×"), (4.98, "4.9×"), (12.4, "12×"),
+                                    (19.99, "19×"), (1.0, "1×")])
 def test_times(x, text):
     assert wf.times(x) == text
 
 
 def test_label_says_how_far_and_only_red_from_five_times():
     assert wf.label(finding("a", target="< 2", value=10.0)) == ("5× over goal", True)
-    assert wf.label(finding("a", target="< 2", value=9.9)) == ("5× over goal", False)
+    # Rounded down, so the words and the red agree.
+    assert wf.label(finding("a", target="< 2", value=9.9)) == ("4.9× over goal", False)
+    assert wf.label(finding("a", target="< 2 s", value=2.08)) == ("Just over goal", False)
+    assert wf.label(finding("a", target=">= 1", value=0.99)) == ("Just under goal", False)
     assert wf.label(finding("a", target="< 2", value=4.0)) == ("2× over goal", False)
     assert wf.label(finding("a", target=">= 0.9", value=0.1)) == ("9× under goal", True)
     assert wf.label(finding("a", goal=False)) == ("No goal", False)

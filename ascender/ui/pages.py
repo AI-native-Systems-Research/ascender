@@ -1317,10 +1317,11 @@ def handoff_waits(doc: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mappi
 
 def _decisions(doc: Mapping[str, Any]) -> tuple[int, int]:
     """(gos, questions) that need you: the map's counts (`ascender map
-    --top`), less the hand-offs."""
+    --top`), less the hand-offs in the hand-offs list. A hand-off item
+    whose finding the map can't place (it is in "other") stays a question,
+    in the "Waiting on you" table, so it is counted and shown once."""
     t = doc["top"]
     ho = {w["item_id"] for _, w in handoff_waits(doc)}
-    ho |= {w["item_id"] for w in doc.get("other") or [] if is_handoff(w)}
     return len(t["decisions"]), len([q for q in t["questions"] if q["item_id"] not in ho])
 
 
