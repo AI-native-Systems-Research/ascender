@@ -70,8 +70,12 @@ def _locked(workspace: Path):
 
 def _read_counter(workspace: Path) -> tuple[Optional[int], Optional[str]]:
     """(next number, None); (None, None) with no counter yet; (None, why)
-    when the file can't be read. A bad file is never guessed at."""
+    when the file can't be read. A bad file is never guessed at. A link is
+    refused, not read through (as guide._read_json), and not taken as no
+    counter either: that would start again from 1."""
     p = counter_path(workspace)
+    if p.is_symlink():
+        return None, f"cases/{COUNTER} is a link, not a file; put the file itself there"
     if not p.is_file():
         return None, None
     try:
@@ -98,6 +102,9 @@ def _scan(workspace: Path) -> tuple[dict[int, list[str]], list[tuple[str, str, P
     bad: list[str] = []
     d = store.cases_dir(workspace)
     for p in sorted(d.glob(f"*/{store.CASE_FILE}")) if d.is_dir() else []:
+        if p.is_symlink():          # never read through a link (as guide._read_json)
+            bad.append(f"{p.parent.name}/{store.CASE_FILE}")
+            continue
         try:
             c = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError):

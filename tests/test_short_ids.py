@@ -516,6 +516,39 @@ def test_a_goals_file_that_is_a_link_is_not_read(ws, tmp_path):
     assert measured.first(ws, c)["value_text"] == "9.00 s"
 
 
+def test_a_counter_that_is_a_link_is_refused_not_read_or_restarted(ws, tmp_path):
+    """A link at cases/next-number.json is not read through (as
+    guide._read_json), and not taken as no counter: that would start again
+    from 1 and give a number twice. Nothing is written through it."""
+    _case(ws, "oak-20261114-y", opened_at=AT)
+    outside = tmp_path / "elsewhere.json"
+    outside.write_text('{"next": 40}')
+    numbers.counter_path(ws).parent.mkdir(parents=True, exist_ok=True)
+    numbers.counter_path(ws).symlink_to(outside)
+    n, why = numbers.take(ws)
+    assert n is None and "is a link" in why
+    numbers.number_old(ws)
+    assert "number" not in _read(ws, "oak-20261114-y")
+    assert outside.read_text() == '{"next": 40}'
+    assert numbers.counter_path(ws).is_symlink()
+
+
+def test_a_finding_file_that_is_a_link_is_not_read(ws, tmp_path):
+    """A case.json that is a link counts as a file that can't be read: its
+    number is not found by F-n, and while the counter is missing nothing
+    is numbered (whether it took a number is not known)."""
+    outside = tmp_path / "elsewhere.json"
+    outside.write_text(json.dumps({"case_id": "oak-20261114-link", "number": 7}))
+    p = store.case_dir(ws, "oak-20261114-link") / store.CASE_FILE
+    p.parent.mkdir(parents=True)
+    p.symlink_to(outside)
+    with pytest.raises(store.CaseError, match="no finding F-7"):
+        numbers.resolve(ws, "F-7")
+    _case(ws, "oak-20261114-y", opened_at=AT)
+    n, why = numbers.take(ws)
+    assert n is None and "oak-20261114-link/case.json can't be read" in why
+
+
 def test_a_finding_that_opens_comes_after_older_ones_still_unnumbered(ws):
     """The counter was bad, so two findings opened with no number; the owner
     put it right. A finding that opens before the next tick comes after
