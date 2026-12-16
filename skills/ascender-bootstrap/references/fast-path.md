@@ -28,7 +28,9 @@ cluster.
 ## When the account can read only some namespaces
 
 If the account may list InferencePools only in some namespaces, add
-`--namespace NS` to `ascender bootstrap fast start` (repeat it for each).
+`--namespace NS` to the start command (repeat it for each):
+`ascender bootstrap fast start --workspace <folder> --host <host>
+--namespace NS`.
 The find then lists InferencePools only there. The preview names those
 namespaces, and the yes covers them only.
 
@@ -37,10 +39,10 @@ namespaces, and the yes covers them only.
 Some accounts may read deployments, statefulsets, leaderworkersets and
 services in their namespaces, but no InferencePool at all. The plain find
 then answers Forbidden, and yes 1 cannot run. For them the fast path has a
-second find: `ascender bootstrap fast start --from-deployments --namespace
-NS ...` (repeat `--namespace` for each). No InferencePool is read. The
-pools come from the EPP deployments' `--pool-name` arguments in the named
-namespaces:
+second find: `ascender bootstrap fast start --workspace <folder> --host
+<host> --from-deployments --namespace NS` (repeat `--namespace` for each).
+No InferencePool is read. The pools come from the EPP deployments'
+`--pool-name` arguments in the named namespaces:
 
 - A pool's servers are those with the role its EPPs name. When two pools
   could take the same servers, each server goes to the pool it names (its
