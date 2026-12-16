@@ -79,7 +79,7 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlencode
 
 from ascender import guide, inbox, ledger, unattended
@@ -554,24 +554,104 @@ def _answer(ws, iid, form, step, environ, tools=None):
 # --------------------------------------------------------------------------- #
 
 
-def _ticks(form: Mapping[str, Sequence[str]]) -> list[tuple[str, str]]:
-    """(item ID, digest) for each tick, in the page's order."""
+class _Wrong(Exception):
+    """One ticked item can't be done, and why (said with its ID)."""
+
+
+def _ticks(form: Mapping[str, Sequence[str]], *, what: str = "hand-off",
+           parts: int = 2) -> list[tuple[str, ...]]:
+    """Each tick's parts, in the page's order: (item ID, digest) for a
+    hand-off; (item ID, digest, choice) for a routine item (parts=3). The
+    parts are split from the right, at ":". `what` names a tick in the
+    words a refusal says."""
     raw = [str(v).strip() for v in form.get("item") or [] if str(v).strip()]
     if not raw:
-        raise ActionError("tick at least one hand-off")
+        raise ActionError(f"tick at least one {what}")
     if len(raw) > MAX_TICKS:
-        raise ActionError(f"at most {MAX_TICKS} hand-offs at once")
+        raise ActionError(f"at most {MAX_TICKS} {what}s at once")
     out = []
     for v in raw:
-        iid, sep, digest = v.rpartition(":")
-        if not sep or not iid or not digest:
-            raise ActionError(f"{v!r} is not a hand-off from the page")
-        out.append((iid, digest))
-    seen = [i for i, _ in out]
+        bits = tuple(v.rsplit(":", parts - 1))
+        if len(bits) != parts or not all(bits):
+            raise ActionError(f"{v!r} is not a {what} from the page")
+        out.append(bits)
+    seen = [t[0] for t in out]
     twice = sorted({i for i in seen if seen.count(i) > 1})
     if twice:
         raise ActionError(f"ticked twice: {', '.join(twice)}")
     return out
+
+
+def _answer_who(form: Mapping[str, Sequence[str]]) -> str:
+    """The person's name, with apply.answer's own checks on it, before
+    anything is written."""
+    from ascender.cases import apply as apply_mod
+    who = _who(form)
+    if who.startswith("<") or "\n" in who or len(who) > apply_mod.MAX_TEXT:
+        raise ActionError("say who chose: the person's name")
+    return who
+
+
+def _check_each(ws: Path, ticks: Sequence[tuple[str, ...]],
+                one: Callable[[dict[str, Any], tuple[str, ...]], Any], *,
+                noun: str) -> list[Any]:
+    """Check every tick before anything is written (issue #110; shared by
+    the hand-offs and the routine approvals, issue #148). Each tick's item
+    must exist and be unchanged since the page was drawn (its digest); then
+    `one(item, tick)` gives the row to keep, or raises _Wrong with why not.
+    Refuses the whole request: Stale when one changed, ActionError naming
+    each that is wrong. Reads only."""
+    changed, wrong, out = [], [], []
+    for t in ticks:
+        iid, digest = t[0], t[1]
+        try:
+            item = data.check_item(ws, iid)
+            now = data.item_digest(ws, iid)
+        except (data.NotFound, OSError):
+            wrong.append(f"{iid}: no such inbox item")
+            continue
+        if digest != now:
+            changed.append(iid)
+            continue
+        try:
+            out.append(one(item, t))
+        except _Wrong as exc:
+            wrong.append(f"{iid}: {exc}")
+    if changed:
+        raise Stale(f"{_n_items(changed, noun)} changed since you opened the page "
+                    f"({', '.join(changed)}); nothing was recorded. Reload and tick again.")
+    if wrong:
+        raise ActionError("Nothing was recorded. " + "; ".join(wrong) + ".")
+    return out
+
+
+def _one_by_one(ticked: Sequence[tuple[Mapping[str, Any], str]],
+                record: Callable[[Mapping[str, Any]], Any], *, recorded: str,
+                half: Callable[[Mapping[str, Any]], bool], half_words: str) -> None:
+    """Record each checked item, in order (`record(item)`). If one fails
+    part way, stop and say which were recorded and which were not: the
+    error as it is when nothing was recorded yet; else "Stopped part way.
+    <recorded>: ...". `half(item)` says whether the failed one was half
+    done (read again, so it is reported as it is), in `half_words`."""
+    done: list[str] = []
+    for n, (item, title) in enumerate(ticked):
+        iid = str(item["item_id"])
+        try:
+            record(item)
+        except Exception as exc:      # noqa: BLE001 - said in full below, never hidden
+            part = half(item)
+            if not done and not part:      # nothing recorded: the error as it is
+                raise
+            exc_text = str(exc) or type(exc).__name__
+        else:
+            done.append(f"{title} ({iid})")
+            continue
+        left = [f"{t} ({i['item_id']})" for i, t in ticked[n + 1:]]
+        this = (f"{title} ({iid}): {half_words}, because {exc_text}" if part else
+                f"Not recorded: {title} ({iid}), because {exc_text}")
+        raise ActionError(
+            f"Stopped part way. {recorded}: " + ("; ".join(done) if done else "none") + ". "
+            + this + (f". Not tried: {'; '.join(left)}" if left else "") + ".")
 
 
 def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
@@ -583,66 +663,42 @@ def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
     a real day or no person is named. Reads only."""
     from ascender.cases import action as action_mod, apply as apply_mod, stages
     ticks = _ticks(form)
-    who = _who(form)
-    # apply.answer's own checks on the name, before anything is written.
-    if who.startswith("<") or "\n" in who or len(who) > apply_mod.MAX_TEXT:
-        raise ActionError("say who chose: the person's name")
+    who = _answer_who(form)
     try:
         day = action_mod.parse_day(_need(form, "day", "the day it shipped"))
     except action_mod.ActionError as exc:
         raise ActionError(str(exc)) from None
     q = store.LocalWorkQueue(ws)
-    changed, wrong, out = [], [], []
     mine: set[str] = set()
-    for iid, digest in ticks:
-        try:
-            item = data.check_item(ws, iid)
-            now = data.item_digest(ws, iid)
-        except (data.NotFound, OSError):
-            wrong.append(f"{iid}: no such inbox item")
-            continue
-        if digest != now:
-            changed.append(iid)
-            continue
+
+    def one(item: dict[str, Any], _tick: tuple[str, ...]) -> tuple[dict[str, Any], str]:
         cid = str(item.get("case_id") or "")
         if item.get("kind") != pages.HANDOFF_KIND:
-            wrong.append(f"{iid}: not a hand-off")
-            continue
+            raise _Wrong("not a hand-off")
         if inbox.status(ws, item) != "open":
-            wrong.append(f"{iid}: already answered")
-            continue
+            raise _Wrong("already answered")
         if "shipped" not in apply_mod.choices_for(item):
-            wrong.append(f"{iid}: it can't take \"shipped\"")
-            continue
+            raise _Wrong("it can't take \"shipped\"")
         try:
             case = q.get(cid) if cid else None
         except store.CaseError:
             case = None
         if case is None:
-            wrong.append(f"{iid}: it belongs to no finding")
-            continue
+            raise _Wrong("it belongs to no finding")
         a = case.get("action") or {}
         if case.get("status") != "open" or case.get("stage") != "action" \
                 or a.get("route") != "handoff" or (a.get("shipped") or {}).get("day"):
-            wrong.append(f"{iid}: its finding {cid} is done")
-            continue
+            raise _Wrong(f"its finding {cid} is done")
         try:      # the holds action.choose checks too (stages._need)
             stages.not_paused(case)
             stages.not_waiting_rung3(case)
         except stages.StageError as exc:
-            wrong.append(f"{iid}: {exc}")
-            continue
+            raise _Wrong(str(exc)) from None
         if cid in mine:
-            wrong.append(f"{iid}: its finding {cid} is ticked twice")
-            continue
+            raise _Wrong(f"its finding {cid} is ticked twice")
         mine.add(cid)
-        out.append((item, str(case.get("title") or cid)))
-    if changed:
-        raise Stale(f"{_n_items(changed)} changed since you opened the page "
-                    f"({', '.join(changed)}); nothing was recorded. Reload and tick again.")
-    if wrong:
-        raise ActionError("Nothing was recorded. " + "; ".join(wrong) + ".")
-    return day, who, out
+        return item, str(case.get("title") or cid)
+    return day, who, _check_each(ws, ticks, one, noun="hand-off")
 
 
 def _shipped_on(ws: Path, cid: str, iid: str, day: str) -> bool:
@@ -657,8 +713,8 @@ def _shipped_on(ws: Path, cid: str, iid: str, day: str) -> bool:
     return s.get("day") == day and s.get("item_id") == iid
 
 
-def _n_items(ids: Sequence[str]) -> str:
-    return "1 hand-off" if len(ids) == 1 else f"{len(ids)} hand-offs"
+def _n_items(ids: Sequence[str], noun: str = "hand-off") -> str:
+    return f"1 {noun}" if len(ids) == 1 else f"{len(ids)} {noun}s"
 
 
 def _ship_argv(ws: Path, iid: str, day: str, who: str) -> list[str]:
@@ -676,28 +732,15 @@ def _handoffs_shipped(ws, form, step, environ, tools=None):
     from ascender.cases import apply as apply_mod
     day, who, ticked = _ship_checks(ws, form)
     if step == "do":
-        done: list[str] = []
-        for n, (item, title) in enumerate(ticked):
-            iid = str(item["item_id"])
-            try:
-                apply_mod.answer(ws, iid, choice="shipped", who=who, source=SOURCE,
-                                 value=day, tools=tools, environ=environ)
-            except Exception as exc:      # noqa: BLE001 - said in full below, never hidden
-                half = _shipped_on(ws, str(item.get("case_id") or ""), iid, day)
-                if not done and not half:      # nothing recorded: the error as it is
-                    raise
-                exc_text = str(exc) or type(exc).__name__
-            else:
-                done.append(f"{title} ({iid})")
-                continue
-            left = [f"{t} ({i['item_id']})" for i, t in ticked[n + 1:]]
-            this = (f"{title} ({iid}): its finding is marked shipped, but its inbox item "
-                    f"was not closed, because {exc_text}" if half else
-                    f"Not recorded: {title} ({iid}), because {exc_text}")
-            raise ActionError(
-                f"Stopped part way. Recorded as shipped on {day}: "
-                + ("; ".join(done) if done else "none") + ". " + this
-                + (f". Not tried: {'; '.join(left)}" if left else "") + ".")
+        _one_by_one(
+            ticked,
+            lambda item: apply_mod.answer(ws, str(item["item_id"]), choice="shipped", who=who,
+                                          source=SOURCE, value=day, tools=tools,
+                                          environ=environ),
+            recorded=f"Recorded as shipped on {day}",
+            half=lambda item: _shipped_on(ws, str(item.get("case_id") or ""),
+                                          str(item["item_id"]), day),
+            half_words="its finding is marked shipped, but its inbox item was not closed")
         return Done(lists.list_link("handoffs"), "shipped")
     n = len(ticked)
     lines = [f"{t} ({i['item_id']})" for i, t in ticked]
