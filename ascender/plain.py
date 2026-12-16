@@ -17,8 +17,19 @@ Two parts:
 
        In short: <one or two plain sentences>
        What it affects: <what in the cluster, or who, in plain words>
+       Short title: <the finding in under 8 words>
+       Why it happened: <one or two plain sentences>
+       What to do: <the one next step, and whether it was tested>
+       How sure: <what is certain, and what is not>
+       Ruled out: <one line each, can repeat>
+       Not known: <one line each, can repeat>
        In plain words (<item ID>): <what that question asks, plainly>
        In a few words (<item ID>): <the question in a few words, for the list>
+
+   The lines from "Short title" to "Not known" (issue #110) lead a finding's
+   page. They live in the notes, not in the study's answer, so an approved
+   answer is never changed. Any of them may be missing (older findings
+   have none): the page then says it is not written yet, never a guess.
 
    "Ascender recommends: ..." and "Ascender's best guess: ..." are read by
    ascender.guide, as before.
@@ -314,7 +325,16 @@ _ITEM_PLAIN = re.compile(_LEAD + r"in plain words\s*\(([^)]*)\)(?:\*\*)?\s*:\s*(
 #: 2026-12-02: "a brief list of items that need my attention").
 _ITEM_FEW = re.compile(_LEAD + r"in a few words\s*\(([^)]*)\)(?:\*\*)?\s*:\s*(?:\*\*)?"
                        r"\s*(.+?)\s*$", re.I)
-PLAIN_LINES = (_SHORT, _AFFECTS, _ITEM_PLAIN, _ITEM_FEW)
+#: The lines that lead a finding's page (issue #110). The first four are
+#: one line each (the first one written wins); the last two can repeat.
+_TITLE = re.compile(_LEAD + r"short title(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$", re.I)
+_WHY = re.compile(_LEAD + r"why it happened(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$", re.I)
+_TODO = re.compile(_LEAD + r"what to do(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$", re.I)
+_SURE = re.compile(_LEAD + r"how sure(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$", re.I)
+_RULED_OUT = re.compile(_LEAD + r"ruled out(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$", re.I)
+_NOT_KNOWN = re.compile(_LEAD + r"not known(?:\*\*)?\s*:\s*(?:\*\*)?\s*(.+?)\s*$", re.I)
+PLAIN_LINES = (_SHORT, _AFFECTS, _ITEM_PLAIN, _ITEM_FEW, _TITLE, _WHY, _TODO, _SURE,
+               _RULED_OUT, _NOT_KNOWN)
 #: What each kind needs from the owner, as one word for the inbox list's
 #: tag (and the colour it gets there). A kind not named here is "Answer".
 NEED_TAG = {
@@ -333,6 +353,12 @@ NEED_TAG = {
     "setup": "Fix",
 }
 NO_SHORT = "Ascender has not written a short summary yet. It does on its next run."
+#: A lead line of a finding's page that the notes do not give yet.
+NOT_WRITTEN = "not written yet"
+#: An older finding, with none of the lines "Why it happened", "What to do"
+#: and "How sure".
+NO_LEAD_LINES = ("Ascender has not written why it happened, what to do or how sure it "
+                 "is yet. The full answer and the notes are below.")
 
 
 def _fill(text: str, *, pool: Any, day: Any, finding: Any, subject: Any = None) -> str:
@@ -406,10 +432,24 @@ def _match(notes: Optional[Mapping[str, Any]], rx: re.Pattern) -> Optional[str]:
     return None
 
 
-def notes_plain(notes: Optional[Mapping[str, Any]]) -> dict[str, Optional[str]]:
+def _all(notes: Optional[Mapping[str, Any]], rx: re.Pattern) -> list[str]:
+    out = []
+    for line in str((notes or {}).get("text") or "").splitlines():
+        m = rx.match(line)
+        if m and m.group(m.lastindex).strip(" *"):
+            out.append(m.group(m.lastindex).strip(" *"))
+    return out
+
+
+def notes_plain(notes: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     """The finding's plain summary from Ascender's notes: {"short",
-    "affects"}; each None when the notes don't give it. Never made up."""
-    return {"short": _match(notes, _SHORT), "affects": _match(notes, _AFFECTS)}
+    "affects", "title", "why", "todo", "sure"} (each None when the notes
+    don't give it) and {"ruled_out", "not_known"} (lists, [] when none).
+    Never made up."""
+    return {"short": _match(notes, _SHORT), "affects": _match(notes, _AFFECTS),
+            "title": _match(notes, _TITLE), "why": _match(notes, _WHY),
+            "todo": _match(notes, _TODO), "sure": _match(notes, _SURE),
+            "ruled_out": _all(notes, _RULED_OUT), "not_known": _all(notes, _NOT_KNOWN)}
 
 
 def item_note(notes: Optional[Mapping[str, Any]], item_id: str) -> Optional[str]:

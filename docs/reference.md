@@ -106,8 +106,16 @@ Ctrl-C to stop.
   recorded and which were not. There is no undo. Below that, the form to ask a
   question, then "All findings", in progress and done, with filters, 25
   rows a page, in a fold. It opens by itself when the link holds a filter
-  or a page number. Each finding has its own page with its full map and
-  its buttons at the top. The inbox is at `/inbox`.
+  or a page number. Each finding has its own page. It opens with four
+  short lines from Ascender's notes: what happened, why, what to do and
+  how sure. A line Ascender has not written says so; an older finding
+  shows "In short" and "What it affects" as before. Right under them is
+  your next step: a go's card, a question's short form, or, for a
+  hand-off, its write-up and its answer form. Everything else is in
+  folds: what was ruled out, what is not known, the full answer, what
+  was found, the notes, worth, leads, the goal and the path. When the
+  notes give a "Short title:", both pages show it in place of the full
+  title. The inbox is at `/inbox`.
 - **"Goals and rules"** (`/rules`): each pool's goals, with their error
   budget, then a card each for the SLO check, the traffic shape alert,
   the tier check, the stall check and the router check: that they run,

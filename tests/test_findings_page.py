@@ -180,7 +180,12 @@ def test_each_ask_lands_on_its_place_on_the_finding_page(ui, made):
         for s in f["steps"]:
             for w in s["waits"]:
                 _, _, page = ui.get(pages.case_link(f["case_id"]))
-                assert f'<tr class="waits" id="w-{w["item_id"]}">' in finding_map(page)
+                m = finding_map(page)
+                # Under "Your next step", above every fold (issue #110), so
+                # a link to #w-<item> lands on the ask, never in a closed fold.
+                at = m.index(f'<div class="waits" id="w-{w["item_id"]}">')
+                assert m.index('<div class="next-step" id="next">') < at
+                assert at < m.index('<div class="folds">')
 
 
 def test_where_it_is_shows_each_step_and_says_it_in_words(ui, made):
