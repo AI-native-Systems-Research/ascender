@@ -21,7 +21,7 @@ import pytest
 import guide_fakes as gf
 from ascender import guide, inbox, knowledge, ledger, standing_rule as sr
 from ascender.cases import stages, staleness, store
-from ascender.changes import stale as stale_mod
+from ascender.changes import pause_look
 from test_phase5_stale import D2, _case, ws  # noqa: F401  (fixture)
 from test_stale_recommend import CID, _paused, _recommend, _rule_on
 
@@ -293,7 +293,7 @@ def test_with_the_rule_on_the_keep_going_is_ascenders_as_before(ws):
     _paused(ws)
     _rule_on(ws)
     assert _recommend(ws)["state"] == "kept-going"
-    assert stale_mod.keep_going_reading(ws, _case(ws, CID)) is None   # not paused now
+    assert pause_look.keep_going_reading(ws, _case(ws, CID)) is None   # not paused now
 
 
 def test_with_the_rule_on_a_failed_check_is_not_said_as_if_the_rule_were_off(ws):

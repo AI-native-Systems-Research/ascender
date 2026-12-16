@@ -77,7 +77,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from ascender import study_tools as tools_mod, inbox, ledger, standing_rule
 from ascender.cases import stages, store
-from ascender.changes import stale as stale_mod
+from ascender.changes import pause_look, stale as stale_mod
 
 CHOICES = tuple(c for c, _m in stale_mod.CHOICES)
 NEW_FINDING = "new-finding"
@@ -213,9 +213,9 @@ EVIDENCE_MAX = 12
 
 
 #: The finding's flags on the newest day, and the changes a pause names
-#: (in ascender.changes.stale, so the map can read them without this module).
-newest_look = stale_mod.newest_look
-_hits = stale_mod.pause_hits
+#: (in ascender.changes.pause_look, so the map can read them without this module).
+newest_look = pause_look.newest_look
+_hits = pause_look.pause_hits
 
 
 def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
@@ -302,8 +302,8 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
     return out
 
 
-_reading = stale_mod.keep_going_from
-keep_going_reading = stale_mod.keep_going_reading
+_reading = pause_look.keep_going_from
+keep_going_reading = pause_look.keep_going_reading
 
 
 def _item_with_why(ws: Path, case: Mapping[str, Any], rec: Mapping[str, Any],
