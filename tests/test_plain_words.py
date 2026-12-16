@@ -90,14 +90,18 @@ def test_the_notes_plain_lines_are_read_and_left_out_of_the_details():
     notes = {"text": "In short: one pod is slow.\n- **What it affects:** reply speed\n\n"
                      "In plain words (item-1): which version ran?\n\nMore detail here.\n"
                      "Ascender recommends: wait, because it is small.\n"}
-    assert plain.notes_plain(notes) == {"short": "one pod is slow.", "affects": "reply speed"}
+    assert plain.notes_plain(notes) == {
+        "short": "one pod is slow.", "affects": "reply speed", "title": None, "why": None,
+        "todo": None, "sure": None, "ruled_out": [], "not_known": []}
     assert plain.item_note(notes, "item-1") == "which version ran?"
     assert plain.item_note(notes, "item-2") is None
     rest = plain.notes_details(notes["text"])
     assert "In short" not in rest and "What it affects" not in rest
     assert "In plain words" not in rest
     assert "More detail here." in rest and "Ascender recommends: wait" in rest
-    assert plain.notes_plain(None) == {"short": None, "affects": None}
+    assert plain.notes_plain(None) == {
+        "short": None, "affects": None, "title": None, "why": None, "todo": None,
+        "sure": None, "ruled_out": [], "not_known": []}
 
 
 def test_the_map_shows_in_short_and_the_question_in_plain_words(ws):
@@ -108,7 +112,8 @@ def test_the_map_shows_in_short_and_the_question_in_plain_words(ws):
                       f"In plain words ({b}): how many copies of the model run?\nDetail.\n")
     doc = guide.build_map(ws.root)
     f = doc["findings"][0]
-    assert f["plain"] == {"short": "replies are a bit slow.", "affects": "users' wait."}
+    assert (f["plain"]["short"], f["plain"]["affects"]) == \
+        ("replies are a bit slow.", "users' wait.")
     w = {x["item_id"]: x for s in f["steps"] for x in s["waits"]}
     assert w[b]["plain"]["ask"] == "how many copies of the model run?"
     assert w[a]["plain"]["ask"].startswith("Ascender needs a fact it could not find")

@@ -14,12 +14,34 @@ everything else:
 
     In short: <one or two sentences: what is going on, and does it matter>
     What it affects: <what in the cluster, or who, and how much>
+    Short title: <the finding in under 8 words>
+    Why it happened: <one or two plain sentences>
+    What to do: <the one next step, and whether it was tested>
+    How sure: <what is certain, and what is not>
+    Ruled out: <one thing it is not, one line each; repeat the line>
+    Not known: <one thing still unknown, one line each; repeat the line>
     Ascender recommends: <what to do>, because <why>        (a finding that waits on a go)
     Ascender's best guess (ITEM ID): <answer>, because <why> (a finding that waits on a question)
     In plain words (ITEM ID): <what that question asks, in everyday words>
     In a few words (ITEM ID): <the same question in under 10 words>
 
 - **In short** and **What it affects**: always.
+- **Short title**: always, once you can say it in under 8 plain words. The
+  page shows it in place of the finding's full title, in the Findings
+  page's "Waiting on you" table and hand-offs list, and as the heading of
+  the finding's page.
+- **Why it happened**, **What to do** and **How sure**: once the finding has
+  an answer (a draft or final one), or earlier if you already know. Write
+  only what the study or the data shows. "What to do" says whether the fix
+  was tested. "How sure" says what is certain and what is not. These
+  three, with "In short", are the four lines at the top of the finding's
+  page.
+- **Ruled out** and **Not known**: one line for each thing, as many lines as
+  you need. Leave them out when there is nothing to say.
+- For each of these lines: **leave the line out rather than make it up.**
+  The page says "not written yet" for a missing line. It never guesses.
+  They live in the notes, never in the study's answer, so an approved answer
+  is never changed.
 - **Ascender recommends** or **Ascender's best guess**: when the finding waits
   on the owner and you have one. Leave it out rather than make one up.
 - **In plain words (ITEM ID)**: one for each question or go that waits on

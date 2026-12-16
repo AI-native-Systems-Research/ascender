@@ -119,7 +119,8 @@ its card. Then explain in a few short sentences, in plain words (the
 or hashes, round numbers, any technical word explained):
 
 - **In short**, and **what it affects**: the map's "In short" and "What it
-  affects" lines. Start with these.
+  affects" lines. Start with these. Then its "Why it happened", "What to
+  do" and "How sure" lines, when the map has them.
 - **What was found**, and **what it means** (Ascender's notes, marked
   "notes by Ascender, DATE"), retold plainly; don't read the notes out.
   For a flag from the SLO, traffic shape or tier check, the receipt is
@@ -262,9 +263,10 @@ asks, do its next steps now, in this session. Follow the `ascender-case` skill's
    `ascender-tick` skill's `plain-words.md` says. Start with the
    `In short:` and `What it affects:` lines, and add an `In plain words
    (ITEM ID): ...` line and an `In a few words (ITEM ID): ...` line for each
-   question or go that waits on the owner.
-   Then the cost (or what it is worth), how sure we are, and what is still
-   unknown. Never a state or a step: the map says that. The notes replace
+   question or go that waits on the owner. Add the lines that lead the
+   finding's page (`Short title:`, `Why it happened:`, `What to do:`,
+   `How sure:`, `Ruled out:`, `Not known:`) as `plain-words.md` says.
+   Then the cost (or what it is worth). Never a state or a step: the map says that. The notes replace
    the old ones, so write them whole.
 6. If the finding now waits on a go, add one line to the notes that starts
    exactly like this: `Ascender recommends: <what>, because <why>`, as the

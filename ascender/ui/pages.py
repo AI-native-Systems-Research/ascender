@@ -1268,7 +1268,8 @@ def _waiting_rows(doc: Mapping[str, Any], last_seen: Mapping[str, Any]) -> list[
         waits.sort(key=lambda w: w.get("need") != "go")
         found.append((waits[0].get("need") != "go", f, waits))
     found.sort(key=lambda x: x[0])
-    out = [f'<tr><td><a href="{case_link(f["case_id"])}">{e(f["title"])}</a>'
+    out = [f'<tr><td><a href="{case_link(f["case_id"])}" title="{e(f["title"])}">'
+           f'{e(finding_title(f))}</a>'
            f'<br><span class="cid">{e(f["case_id"])}</span></td>'
            f'<td>{e(f.get("pool_id"))}</td>'
            f'<td><ul class="asks">{"".join(_ask_line(w) for w in waits)}</ul></td>'
@@ -1386,7 +1387,7 @@ def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any],
                       'the page">-</span>')
     return (f'<li class="ho"><div class="ho-left">{tick}<div class="ho-main">'
             f'<a href="{e(wait_link(w))}" '
-            f'title="{e(w["item_id"])}">{e(f["title"])}</a> '
+            f'title="{e(f["title"])} ({e(w["item_id"])})">{e(finding_title(f))}</a> '
             f'<span class="cid">{e(f["case_id"])}</span>'
             f'<br><span class="muted small">{e(_seen(f))}</span></div></div>'
             f'<div class="ho-side"><span class="miss{" red" if red else ""}">{e(words)}</span>'
@@ -1512,71 +1513,76 @@ def _answer_row(cid: str, a: Mapping[str, Any]) -> tuple[str, str]:
     return label, body
 
 
-def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
-                        items: Mapping[str, Mapping[str, Any]], digest: Optional[str]) -> str:
-    """A finding's full map, for the top of its page (findings guide design,
-    owner 2026-11-25, "Finding page" and "One finding"): what was found, what
-    it means (Ascender's notes, shown as written), what it's worth, the path
-    step by step with what waits on you under each step (a go's card and its
-    one-click form, or the short answer form), then what comes next and the
-    finding's other buttons."""
-    cid = f["case_id"]
-    p = f.get("plain") or {}
-    rows = [("In short", e(p["short"]) if p.get("short")
-             else f'<span class="muted">{e(plain.NO_SHORT)}</span>')]
+def finding_title(f: Mapping[str, Any]) -> str:
+    """A finding's title on the pages: its "Short title:" when Ascender's
+    notes give one, else the full title (issue #110)."""
+    return str((f.get("plain") or {}).get("title") or f["title"])
+
+
+def _lead_rows(p: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The four short lines at the top of a finding's page (issue #110):
+    what happened, why, what to do, how sure; then what it affects. An
+    older finding, with none of the new lines, shows "In short" and "What
+    it affects" as before, and says the rest is not written yet. A line
+    that is not written says so; nothing is guessed."""
+    def text(v: Any) -> str:
+        return e(v) if v else f'<span class="muted">{e(plain.NOT_WRITTEN)}</span>'
+    if any(p.get(k) for k in ("why", "todo", "sure")):
+        rows = [("What happened", text(p.get("short"))), ("Why", text(p.get("why"))),
+                ("What to do", text(p.get("todo"))), ("How sure", text(p.get("sure")))]
+    else:
+        rows = [("In short", e(p["short"]) if p.get("short")
+                 else f'<span class="muted">{e(plain.NO_SHORT)}</span>')]
     if p.get("affects"):
         rows.append(("What it affects", e(p["affects"])))
-    rows.append(("What was found", e(f["found"].get("text") or "nothing recorded")))
-    a = f.get("answer")
-    if a:
-        rows.append(_answer_row(cid, a))
-    g = f.get("goal")
-    if g:
-        pr = f' (priority {e(g["priority"])})' if g.get("priority") is not None else ""
-        tgt = f', target {e(g["target"])}' if g.get("target") else ""
-        rows.append(("Goal", f'<b>{e(g["goal_id"])}</b>{pr}{tgt}'))
-    n = f.get("notes")
-    if n:
-        cut = (f'<p class="muted small">[cut: the notes are over {guide.MAX_NOTES_BYTES} bytes]'
-               '</p>' if n.get("cut") else "")
-        rows.append(("What it means",
-                     f'<p class="muted small">notes by Ascender, {e(n.get("date"))}</p>'
-                     f'<pre class="text notes">{e(plain.notes_details(n.get("text")))}</pre>'
-                     f'{cut}'))
-    else:
-        rows.append(("What it means", f'<span class="muted">{e(guide.NO_NOTES)}</span>'))
-    rows.append(("Worth", e(f.get("worth") or "not known yet")))
-    if f.get("leads"):
-        rows.append(("Leads", f'{e(leads_mod.summary_words(f["leads"]))} '
-                              '<a href="#leads">(the list)</a>'))
-    rows.append(("Now", e(f["state_text"])))
-    facts = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in rows)
+    if not any(p.get(k) for k in ("why", "todo", "sure")):
+        rows.append(("Why, what to do", f'<span class="muted">{e(plain.NO_LEAD_LINES)}</span>'))
+    return rows
+
+
+def _fold(title: str, body: str, sid: str, *, n: Optional[int] = None) -> str:
+    """One fold of a finding's page: a plain <details>, closed, so it works
+    with no script. Nothing that waits on you is in one: the asks are at
+    the top, under "Your next step"."""
+    count = f' <span class="muted">({n})</span>' if n is not None else ""
+    return (f'<details class="fold" id="{e(sid)}"><summary>{e(title)}{count}</summary>'
+            f'<div class="inner">{body}</div></details>')
+
+
+def _next_step(ctx: Ctx, f: Mapping[str, Any], items: Mapping[str, Mapping[str, Any]],
+               digest: Optional[str]) -> str:
+    """Right under the four lines: what waits on you here (a go's card and
+    its one-click form, a question's short form; for a hand-off, its
+    write-up too), each where links to #w-<item> land; then how it ended,
+    what comes next and the finding's other buttons."""
+    cid = f["case_id"]
     refs = _waits_by_id(f)
     by_item = {b["item_id"]: b for b in f.get("buttons") or [] if b.get("item_id")
                and b["do"] in ("go", "answer")}
-    steps = []
-    for s in f["steps"]:
-        st = s["state"]
-        steps.append(
-            f'<tr class="step {e(st)}"><td class="mark" title="{e(STEP_STATE_WORDS.get(st, st))}">'
-            f'{e(PAGE_MARKS.get(st, "·"))}<span class="sr"> ({e(STEP_STATE_WORDS.get(st, st))})'
-            f'</span></td><td class="lbl">{e(s["label"])}</td><td>{_step_text(s)}</td>'
-            f'<td class="muted">{e(s.get("by") or "")}</td></tr>')
-        for w in s["waits"]:
-            b = by_item.get(w["item_id"])
-            if b is None:
-                body = (f'<p class="muted small">{e(w["what"])} <span class="cid">'
-                        f'{e(w["item_id"])}</span>: answer it in the <a href="/inbox">inbox</a>.'
-                        '</p>')
-            elif b["do"] == "go":
-                body = _go_block(ctx, b, refs.get(w["item_id"]), items.get(w["item_id"]),
-                                 "finding")
-            else:
-                body = _answer_button(ctx, b, items.get(w["item_id"]), "finding", w)
-            need = "YOUR GO" if w.get("need") == "go" else "YOUR INPUT"
-            steps.append(f'<tr class="waits" id="{e(wait_anchor(w["item_id"]))}"><td></td>'
-                         f'<td colspan="3"><p class="you"><b>{need}:'
-                         f'</b> {e(w["what"])}</p>{body}</td></tr>')
+    waits = sorted((w for s in f["steps"] for w in s["waits"]), key=lambda w: w["need"] != "go")
+    asks = []
+    for w in waits:
+        b = by_item.get(w["item_id"])
+        if b is None:
+            body = (f'<p class="muted small">{e(w["what"])} <span class="cid">'
+                    f'{e(w["item_id"])}</span>: answer it in the <a href="/inbox">inbox</a>.'
+                    '</p>')
+        elif b["do"] == "go":
+            body = _go_block(ctx, b, refs.get(w["item_id"]), items.get(w["item_id"]),
+                             "finding")
+        else:
+            body = _answer_button(ctx, b, items.get(w["item_id"]), "finding", w)
+        rel = str(f.get("write_up") or "")
+        if is_handoff(w) and rel.startswith(f"cases/{cid}/"):
+            body = (f'<p><a href="{case_link(cid)}/file?'
+                    f'{urlencode({"p": rel[len(f"cases/{cid}/"):]})}">Open the write-up</a>'
+                    ' <span class="muted small">(what to hand to the operators)</span></p>'
+                    + body)
+        need = "YOUR GO" if w.get("need") == "go" else "YOUR INPUT"
+        asks.append(f'<div class="waits" id="{e(wait_anchor(w["item_id"]))}">'
+                    f'<p class="you"><b>{need}:</b> {e(w["what"])} '
+                    f'<span class="muted small">(step: {e(guide.STEP_LABELS.get(w.get("step"), w.get("step") or "-"))})</span>'
+                    f'</p>{body}</div>')
     en = f.get("ended")
     ended = ""
     if en:
@@ -1584,23 +1590,90 @@ def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
                  + (f', {e(_day(en.get("at")))}' if en.get("at") else "") + "."
                  + (f' <span class="you">Left for you: {e(en["left_for_you"])}.</span>'
                     if en.get("left_for_you") else "") + "</p>")
-    return (f'<div class="card finding-map" id="map">'
-            f'<div class="title-row"><h1>{e(f["title"])}</h1>'
-            f'<span class="fstate {e(f["state"])}">{e(STATE_TAG.get(f["state"], f["state"]))}'
-            '</span></div>'
-            f'<p class="muted small">{_pools_text(f)} · finding <span class="cid">{e(cid)}</span>'
-            ' · the map, as <code>ascender map --case</code> shows it</p>'
-            f'<table class="ledger facts"><tbody>{facts}</tbody></table>'
-            '<h3>Path to an answer</h3>'
-            + (f'<p class="muted small">{e(guide.rounds_line(f))}</p>' if guide.rounds_line(f)
-               else '')
-            + '<table class="path"><thead><tr><th></th><th>Step</th><th>What</th><th>By</th></tr>'
-            f'</thead><tbody>{"".join(steps)}</tbody></table>'
-            + _answered(f) + ended + _requested(f)
+    return ('<div class="next-step" id="next"><h3>Your next step</h3>'
+            + "".join(asks) + _answered(f) + ended + _requested(f)
             + f'<p class="next"><b>Next:</b> {e(f["next"])}</p>'
+            + f'<p class="muted small"><b>Now:</b> {e(f["state_text"])}</p>'
             + _buttons_html(ctx, f, items=items, digest=digest, back="finding",
                             which=("change-plan", "not-worth-it", "do-now", *guide.UNDO))
             + "</div>")
+
+
+def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
+                        items: Mapping[str, Mapping[str, Any]], digest: Optional[str]) -> str:
+    """A finding's map, for the top of its page (findings guide design,
+    owner 2026-11-25, "Finding page" and "One finding"; issue #110). Four
+    short lines first: what happened, why, what to do, how sure (from
+    Ascender's notes, shown as written). Then the next step: what waits on
+    you (a go's card and its one-click form, or the short answer form; a
+    hand-off's write-up), what comes next and the finding's other buttons.
+    Then everything else in folds: what was ruled out, what is not known,
+    the full answer, what was found, the notes, worth, leads, the goal and
+    the path, with the finding ID. Nothing is removed."""
+    cid = f["case_id"]
+    p = f.get("plain") or {}
+    facts = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in _lead_rows(p))
+    folds = []
+    ruled, unknown = list(p.get("ruled_out") or []), list(p.get("not_known") or [])
+    if ruled:
+        folds.append(_fold("What was ruled out", "<ul>" + "".join(
+            f"<li>{e(x)}</li>" for x in ruled) + "</ul>", "ruled-out", n=len(ruled)))
+    if unknown:
+        folds.append(_fold("What is not known", "<ul>" + "".join(
+            f"<li>{e(x)}</li>" for x in unknown) + "</ul>", "not-known", n=len(unknown)))
+    a = f.get("answer")
+    if a:
+        label, body = _answer_row(cid, a)
+        folds.append(_fold("The full answer" if label == "Answer" else f"The {label.lower()}",
+                           body, "answer"))
+    folds.append(_fold("What was found", f'<p>{e(f["found"].get("text") or "nothing recorded")}'
+                       '</p>', "found"))
+    n = f.get("notes")
+    if n:
+        cut = (f'<p class="muted small">[cut: the notes are over {guide.MAX_NOTES_BYTES} bytes]'
+               '</p>' if n.get("cut") else "")
+        notes = (f'<p class="muted small">notes by Ascender, {e(n.get("date"))}</p>'
+                 f'<pre class="text notes">{e(plain.notes_details(n.get("text")))}</pre>{cut}')
+    else:
+        notes = f'<p class="muted">{e(guide.NO_NOTES)}</p>'
+    folds.append(_fold("What it means (Ascender's notes)", notes, "notes"))
+    folds.append(_fold("Worth", f'<p>{e(f.get("worth") or "not known yet")}</p>', "worth"))
+    if f.get("leads"):
+        folds.append(_fold("Leads", f'<p>{e(leads_mod.summary_words(f["leads"]))} '
+                                    '<a href="#leads">(the list)</a></p>', "lead-summary"))
+    g = f.get("goal")
+    if g:
+        pr = f' (priority {e(g["priority"])})' if g.get("priority") is not None else ""
+        tgt = f', target {e(g["target"])}' if g.get("target") else ""
+        folds.append(_fold("Goal", f'<p><b>{e(g["goal_id"])}</b>{pr}{tgt}</p>', "goal"))
+    steps = []
+    for s in f["steps"]:
+        st = s["state"]
+        waits = "".join(
+            f'<br><a class="you small" href="#{e(wait_anchor(w["item_id"]))}">waits on you: '
+            f'{e(w["what"])} (above)</a>' for w in s["waits"])
+        steps.append(
+            f'<tr class="step {e(st)}"><td class="mark" title="{e(STEP_STATE_WORDS.get(st, st))}">'
+            f'{e(PAGE_MARKS.get(st, "·"))}<span class="sr"> ({e(STEP_STATE_WORDS.get(st, st))})'
+            f'</span></td><td class="lbl">{e(s["label"])}</td><td>{_step_text(s)}{waits}</td>'
+            f'<td class="muted">{e(s.get("by") or "")}</td></tr>')
+    rounds = guide.rounds_line(f)
+    folds.append(_fold(
+        "Path to an answer",
+        f'<p class="muted small">{_pools_text(f)} · finding <span class="cid">{e(cid)}</span>'
+        ' · the map, as <code>ascender map --case</code> shows it</p>'
+        + (f'<p class="muted small">{e(rounds)}</p>' if rounds else '')
+        + '<table class="path"><thead><tr><th></th><th>Step</th><th>What</th><th>By</th></tr>'
+        f'</thead><tbody>{"".join(steps)}</tbody></table>', "path"))
+    title = finding_title(f)
+    full = (f'<p class="muted full-title">{e(f["title"])}</p>' if title != f["title"] else "")
+    return (f'<div class="card finding-map" id="map">'
+            f'<div class="title-row"><h1>{e(title)}</h1>'
+            f'<span class="fstate {e(f["state"])}">{e(STATE_TAG.get(f["state"], f["state"]))}'
+            f'</span></div>{full}'
+            f'<table class="ledger facts lead"><tbody>{facts}</tbody></table>'
+            + _next_step(ctx, f, items, digest)
+            + '<div class="folds">' + "".join(folds) + "</div></div>")
 
 
 # --------------------------------------------------------------------------- #

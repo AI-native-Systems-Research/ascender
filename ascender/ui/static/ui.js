@@ -61,9 +61,10 @@
   var fp = document.body.getAttribute("data-fp");
   var bar = document.getElementById("changed-bar");
   // Typing in any form counts too (a go's "who" field sits in no fold).
-  // So does a fold of the Findings page you opened or closed yourself: a
+  // So does a fold you opened or closed yourself (the Findings page's, or a
+  // finding page's): a
   // reload would draw it as the link says, and lose your place.
-  var folds = document.querySelectorAll("details.all-fold, details.more");
+  var folds = document.querySelectorAll("details.all-fold, details.more, details.fold");
   var drawn = [];
   folds.forEach(function (d) { drawn.push(d.open); });
   function moved() {

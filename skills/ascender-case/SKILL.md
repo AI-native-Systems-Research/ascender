@@ -120,8 +120,10 @@ a question, a running test, or the end (findings guide design, owner
 5. After it stops, write Ascender's notes on what the finding means:
    `ascender move-on notes ID`, with the text on stdin, in plain words as
    the `ascender-tick` skill's `plain-words.md` says. Start with the
-   `In short:` and `What it affects:` lines; then the cost (or what it is
-   worth), how sure we are, and what is still unknown. Never a state or a
+   `In short:` and `What it affects:` lines, then `Short title:`,
+   `Why it happened:`, `What to do:`, `How sure:`, and a `Ruled out:` or
+   `Not known:` line for each such thing (leave one out rather than make
+   it up); then the cost (or what it is worth). Never a state or a
    step: the map says that. If it stopped at a go, add the one
    `Ascender recommends: <what>, because <why>` line, as the
    `ascender-tick` skill's notes step says (the go card shows it; leave it

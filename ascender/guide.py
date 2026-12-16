@@ -145,8 +145,13 @@ class GuideError(ValueError):
 #             "value_text", "why", "what", "day"} | None,
 #    "worth": "<text>" | None,
 #    "notes": {"text", "date", "file", "cut": bool} | None,
-#    "plain": {"short", "affects"}   the notes' "In short:" and "What it affects:"
-#             lines (ascender.plain.notes_plain); each None when not written,
+#    "plain": {"short", "affects", "title", "why", "todo", "sure", "ruled_out": [..],
+#              "not_known": [..]}   the notes' "In short:", "What it affects:",
+#             "Short title:", "Why it happened:", "What to do:", "How sure:",
+#             "Ruled out:" and "Not known:" lines (ascender.plain.notes_plain;
+#             issue #110); each None (or []) when not written,
+#    "write_up": "cases/<id>/..." | None   the drafted work item's file (the
+#                hand-off's write-up), when it is in the finding's folder,
 #    "answer": {"kind" (final | draft | earlier: a round set aside at a reopen),
 #               "text", "file", "problem", "level", "round", "set_aside_at",
 #               "why"} | None   the study's answer (_answer),
@@ -1208,7 +1213,18 @@ def _finding(ws: Path, case: Mapping[str, Any], events: Sequence[Mapping[str, An
             "steps": steps, "answered": [], "ended": _ended(case) if done else None,
             "next": None, "running_since": None, "requested": [], "buttons": [],
             "hold": None, "leads": leads_mod.summary(ws, case["case_id"]),
-            "passed_on": _passed_on(case)}
+            "passed_on": _passed_on(case), "write_up": _write_up(case)}
+
+
+def _write_up(case: Mapping[str, Any]) -> Optional[str]:
+    """The drafted work item's file, when it is in the finding's own folder
+    (the page links to it there); else None."""
+    a = case.get("action")
+    rel = str((a.get("file") if isinstance(a, Mapping) else None) or "")
+    prefix = f"cases/{case['case_id']}/"
+    if not rel.startswith(prefix) or ".." in rel.split("/"):
+        return None
+    return rel
 
 
 def _passed_on(case: Mapping[str, Any]) -> bool:
@@ -2082,9 +2098,19 @@ def _finding_lines(f: Mapping[str, Any], *, cards: bool = False) -> list[str]:
     pools = ", ".join([str(f["pool_id"])] + [str(p) for p in f.get("also_pools") or []])
     out = [f"{f['title']}, on pool {pools} (finding {f['case_id']})"]
     p = f.get("plain") or {}
+    if p.get("title"):
+        out.append(f"  Short title: {p['title']}")
     out.append(f"  In short: {p.get('short') or plain.NO_SHORT}")
     if p.get("affects"):
         out.append(f"  What it affects: {p['affects']}")
+    # The lines that lead the finding's page (issue #110): shown here too,
+    # since the notes below leave them out.
+    for key, label in (("why", "Why it happened"), ("todo", "What to do"),
+                       ("sure", "How sure")):
+        if p.get(key):
+            out.append(f"  {label}: {p[key]}")
+    for key, label in (("ruled_out", "Ruled out"), ("not_known", "Not known")):
+        out += [f"  {label}: {x}" for x in p.get(key) or []]
     out.append(f"  What was found: {f['found']['text'] or 'nothing recorded'}")
     a = f.get("answer")
     if a and cards:
