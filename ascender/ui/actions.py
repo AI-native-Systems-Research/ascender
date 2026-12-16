@@ -49,7 +49,7 @@ The form fields each one reads (the page writes them; ascender.ui.pages):
 
     every form    token, step (preview | do)
     go            digest (the item file's sha256), choice=go, who,
-                  back (optional: home | inbox | finding; default inbox)
+                  back (optional: one of BACK; default inbox, which is To do)
     answer        digest, choice, who, note, value, back (as above)
     not-worth-it  digest (case.json's sha256), reason, who
     change-plan   digest (case.json's sha256), note, who
@@ -80,10 +80,11 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
+from urllib.parse import urlencode
 
-from ascender import inbox, ledger, unattended
+from ascender import guide, inbox, ledger, unattended
 from ascender.cases import edit, ended_cards, store
-from ascender.ui import data, pages
+from ascender.ui import data, lists, pages
 
 SOURCE = ledger.UI
 CASE_ACTIONS = ("close", "reopen", "merge", "split")
@@ -91,10 +92,14 @@ CASE_ACTIONS = ("close", "reopen", "merge", "split")
 FINDING_ACTIONS = ("not-worth-it", "change-plan", "do-now", "reject-fact",
                    "reject-work-item", "reopen-finding")
 #: Where an answer may send the owner back to, by the form's `back` field.
-#: Fixed values, so a form cannot send the browser anywhere else. No page
-#: draws "home" (/) since the first page lost its buttons (owner
-#: 2026-12-02); it stays for a form drawn before that.
-BACK = ("home", "inbox", "finding")
+#: Fixed values, so a form cannot send the browser anywhere else (issue
+#: #148): a To do list's key (after Confirm, the next open item in that
+#: list opens, or the list when none is left); "finding" (the finding's
+#: page), or "finding:<list>" (the finding's page, opened from that list).
+#: "home" and "inbox" stay for a form drawn before: both now go to To do
+#: (`/inbox` became To do; issue #148).
+BACK = ("home", "inbox", "finding", *lists.TODO_KEYS,
+        *(f"finding:{k}" for k in lists.KEYS))
 #: The Config tab's forms (issue #34): each drafts through the command that
 #: exists today, and the page writes no config file itself. cluster.yaml
 #: and rules/fitted.yaml changes end on their go card in the inbox
@@ -360,7 +365,7 @@ def _ask(ws, form, step, environ):
                  f"{', cause label ' + label if label else ''}, asked by {who}. A finding in "
                  "progress of the same pool with the same cause label takes the question "
                  "instead."),
-        argv=argv + ["--who", who] + _ws_args(ws), action="/ask", back="/",
+        argv=argv + ["--who", who] + _ws_args(ws), action="/ask", back="/findings",
         fields={"question": question, "pool": pool, "goal": goal, "cause_label": label,
                 "who": who})
 
@@ -376,11 +381,29 @@ def _back(form: Mapping[str, Sequence[str]]) -> str:
 
 def _back_link(back: str, item: Mapping[str, Any]) -> str:
     cid = str(item.get("case_id") or "")
-    if back == "home":
-        return "/"
-    if back == "finding" and cid:
-        return pages.case_link(cid)
-    return "/inbox"
+    if back.startswith("finding") and cid:
+        return lists.finding_page(cid, back.partition(":")[2] or None)
+    if back in lists.TODO_KEYS:
+        return lists.item_page(str(item["item_id"]), back)
+    return "/"
+
+
+def _list_order(ws: Path, key: str) -> list[str]:
+    """The IDs in one To do list now, in its order (reads only)."""
+    try:
+        return [r["id"] for r in lists.todo_lists(guide.build_map(ws))[key]]
+    except (guide.GuideError, OSError, ValueError):
+        return []
+
+
+def _after_answer(ws: Path, back: str, iid: str, before: Sequence[str]) -> str:
+    """Where Confirm on an item opened from a To do list goes (issue
+    #148): the next open item in that list, with a line saying what was
+    recorded; or the list itself when none is left."""
+    nxt = lists.next_after(before, _list_order(ws, back), iid)
+    if nxt is None:
+        return lists.list_link(back) + "&" + urlencode({"done": iid})
+    return lists.item_page(nxt, back, done=iid)
 
 
 def error_back(ws: Path, name: str, case_id: Optional[str],
@@ -393,18 +416,17 @@ def error_back(ws: Path, name: str, case_id: Optional[str],
     if name in CONFIG_ACTIONS:
         return CONFIG_PAGE
     if name == HANDOFFS_SHIPPED:
-        return "/"
+        return lists.list_link("handoffs")
     if name != "answer":
         return pages.case_link(case_id) if case_id else "/"
     back = _one(form, "back") or "inbox"
     if back not in BACK:
-        return "/inbox"
+        return "/"
     item: Mapping[str, Any] = {}
-    if back == "finding":
-        try:
-            item = data.check_item(ws, case_id or "")
-        except (data.NotFound, OSError, ValueError):
-            item = {}
+    try:
+        item = data.check_item(ws, case_id or "")
+    except (data.NotFound, OSError, ValueError):
+        return "/"
     return _back_link(back, item)
 
 
@@ -464,15 +486,19 @@ def _answer(ws, iid, form, step, environ, tools=None):
     # closed, and the owner is sent to the finding it went into.
     dead = ended_cards.dead_card_words(ws, item)
     if step == "do":
+        before = _list_order(ws, back) if back in lists.TODO_KEYS else []
         apply_mod.answer(ws, iid, choice=choice, who=who, source=SOURCE, note=note,
                          value=value, quote=PAGE_GO_QUOTE.format(code=code) if is_go else None,
                          tools=tools, environ=environ)
         if dead:
             q = store.LocalWorkQueue(ws)
             nxt = ended_cards.next_finding(q, q.get(str(item["case_id"])))
-            return (Done(pages.case_link(nxt), "finding-done") if nxt
-                    else Done(_back_link(back, item), "answered"))
-        return Done(_back_link(back, item), "gone" if is_go else "answered")
+            if nxt:
+                return Done(pages.case_link(nxt), "finding-done")
+        msg = "answered" if dead or not is_go else "gone"
+        if back in lists.TODO_KEYS:
+            return Done(_after_answer(ws, back, iid, before), msg)
+        return Done(_back_link(back, item), msg)
     argv = ["ascender", "inbox", "answer", iid, "--choice", choice, "--who", who]
     for flag, v in (("--note", note), ("--value", value)):
         if v:
@@ -653,7 +679,7 @@ def _handoffs_shipped(ws, form, step, environ, tools=None):
                 f"Stopped part way. Recorded as shipped on {day}: "
                 + ("; ".join(done) if done else "none") + ". " + this
                 + (f". Not tried: {'; '.join(left)}" if left else "") + ".")
-        return Done("/", "shipped")
+        return Done(lists.list_link("handoffs"), "shipped")
     n = len(ticked)
     lines = [f"{t} ({i['item_id']})" for i, t in ticked]
     cmds = [" ".join(shlex.quote(a) for a in _ship_argv(ws, str(i["item_id"]), day, who))
@@ -668,7 +694,7 @@ def _handoffs_shipped(ws, form, step, environ, tools=None):
         argv_words=("The same from a terminal, one command a hand-off (the record then says "
                     "source: chat instead of source: ui). The first is below; every one is "
                     "listed above it."),
-        action=HANDOFFS_PATH, back="/#handoffs",
+        action=HANDOFFS_PATH, back=lists.list_link("handoffs"),
         fields={"day": day, "who": who,
                 "item": [pages.ship_value(str(i["item_id"]), data.item_digest(ws, str(i["item_id"])))
                          for i, _ in ticked]},
@@ -1161,8 +1187,8 @@ def _config_cluster(ws, form, step, environ):
     ops = cc.parse_ops(**kw)
     if step == "do":
         res = cc.draft(ws, why=why, by=who, ops=ops, source=SOURCE)
-        return Done(pages.inbox_link(res["item"]) if res.get("item") else CONFIG_PAGE,
-                    "config-drafted")
+        return Done(lists.item_page(res["item"], guide.KIND_LIST["cluster-change"])
+                    if res.get("item") else CONFIG_PAGE, "config-drafted")
     pv = cc.preview(ws, ops)
     return Confirm(
         title="Draft this change to cluster.yaml?",
@@ -1199,8 +1225,8 @@ def _config_rule(ws, form, step, environ):
     args = dict(pool=pool, rule=rule, why=why, by=who, turn=turn, levels=levels)
     if step == "do":
         res = change.draft(ws, source=SOURCE, **args)
-        return Done(pages.inbox_link(res["item"]) if res.get("item") else CONFIG_PAGE,
-                    "rule-drafted")
+        return Done(lists.item_page(res["item"], guide.KIND_LIST["rule-change"])
+                    if res.get("item") else CONFIG_PAGE, "rule-drafted")
     pv = change.preview(ws, **args)
     argv = ["ascender", "rules", "change", "draft", "--pool", pool, "--rule", rule]
     if turn:

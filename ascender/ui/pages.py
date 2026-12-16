@@ -20,7 +20,7 @@ from urllib.parse import quote, urlencode
 
 from ascender import guide, plain, worst_first
 from ascender.cases import edit, leads as leads_mod
-from ascender.ui import md
+from ascender.ui import lists, md
 
 BRAND_SVG = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="14.5" y="1" width="3" '
              'height="30" rx="1.5" fill="#f59e0b"/><rect x="8" y="11" width="16" height="10" '
@@ -33,8 +33,6 @@ STATUS_WORDS = {"open": "in progress", "closed": "done"}
 OPENED_FROM_WORDS = {"signals": "flags", "question": "a typed question", "split": "a split",
                      "follow-up": "a follow-up",
                      "stale": "an older finding a change made out of date"}
-#: The list page's Show choices (the form's values keep their names).
-SHOW_WORDS = {"open": "In progress", "closed": "Done", "all": "All"}
 #: A letter per level, so the grid reads without colour too.
 LEVEL_LETTER = {"crit": "C", "critical": "C", "warn": "w", "warning": "w", "open": "o",
                 "headroom": "h", "watch": "v", "missed": "M", "changed": "~", "seen": "•"}
@@ -66,6 +64,14 @@ def _js(v: Any) -> str:
 # --------------------------------------------------------------------------- #
 
 
+#: The search box on every page (issue #148): a finding by its name, short
+#: ID or full ID. A GET to /find, which reads only.
+FIND_FORM = ('<form class="find" method="get" action="/find" role="search">'
+             '<label><span class="sr">Find a finding</span><input type="search" name="q" '
+             'placeholder="Find: F-33, an ID or words" aria-label="Find a finding by name, '
+             'short ID or full ID"></label> <button type="submit">Find</button></form>')
+
+
 def page(ctx: Ctx, title: str, body: str, *, active: str = "") -> str:
     def nav(href: str, name: str, key: str) -> str:
         cls = ' class="active"' if key == active else ""
@@ -82,7 +88,8 @@ def page(ctx: Ctx, title: str, body: str, *, active: str = "") -> str:
 <body data-fp="{e(ctx.fingerprint)}">
 <header class="topbar"><div class="wrap">
   <a class="brand" href="/">{BRAND_SVG} Ascender</a>
-  <nav class="nav">{nav("/", "Findings", "findings")}{nav("/inbox", "Inbox", "inbox")}{nav("/rules", "Goals and rules", "rules")}{nav("/standing-rule", "Standing rule", "standing-rule")}{nav("/config", "Config", "config")}</nav>
+  <nav class="nav">{nav("/", "To do", "todo")}{nav("/findings", "Findings", "findings")}{nav("/rules", "Goals and rules", "rules")}{nav("/standing-rule", "Standing rule", "standing-rule")}{nav("/config", "Config", "config")}</nav>
+  {FIND_FORM}
   <div class="ws">cluster: <b>{e(ctx.cluster_id)}</b><br><span title="workspace">{e(ctx.workspace)}</span>
    · loaded {e(ctx.loaded_at)}</div>
 </div></header>
@@ -106,32 +113,6 @@ def _tag(text: str, cls: str = "") -> str:
     return f'<span class="tag {e(cls)}">{e(text)}</span>'
 
 
-def _goal(r: Mapping[str, Any]) -> str:
-    if r.get("goal_id"):
-        p = f" (p{r['priority']})" if r.get("priority") is not None else ""
-        return e(r["goal_id"]) + p
-    return '<span class="muted">no goal</span>'
-
-
-def _pools(r: Mapping[str, Any]) -> str:
-    also = r.get("also_pools") or []
-    return e(r["pool_id"]) + (f'<br><span class="muted">also {e(", ".join(also))}</span>'
-                              if also else "")
-
-
-# --------------------------------------------------------------------------- #
-# 1. Findings (the first page): what waits on you, then every finding
-# --------------------------------------------------------------------------- #
-
-
-def _select(name: str, current: str, values: Iterable[str], all_label: str = "all") -> str:
-    opts = [f'<option value="">{e(all_label)}</option>']
-    for v in values:
-        sel = " selected" if v == current else ""
-        opts.append(f'<option value="{e(v)}"{sel}>{e(v)}</option>')
-    return f'<select name="{e(name)}" class="autosubmit">{"".join(opts)}</select>'
-
-
 def _who_field() -> str:
     return ('<label>Who <input name="who" class="who" required autocomplete="off" '
             'placeholder="your name"></label>')
@@ -143,113 +124,6 @@ def _hidden(token: str, **fields: Any) -> str:
         if v is not None:
             out.append(f'<input type="hidden" name="{e(k)}" value="{e(v)}">')
     return "".join(out)
-
-
-#: Rows per page in each table under "All findings" (owner 2026-12-02). The
-#: "Waiting on you" table is never cut: nothing that waits on you is hidden.
-#: The hand-offs list folds rows past POOL_ROWS a pool, always counted and
-#: always in the page (issue #110).
-PAGE_ROWS = 25
-#: Each table's page number in the link, so the two page on their own.
-PAGE_KEYS = {"open": "open_page", "closed": "done_page"}
-#: Where each table starts on the page (the page links jump there).
-ANCHORS = {"open": "in-progress", "closed": "done"}
-
-
-def _last_page(total: int) -> int:
-    return max(1, -(-total // PAGE_ROWS))
-
-
-def page_number(f: Mapping[str, str], which: str, total: int) -> int:
-    """The page of table `which` ("open" | "closed") the link asks for,
-    kept between 1 and its last page (a word or a number past the end gives
-    the nearest page, never an error)."""
-    try:
-        n = int(f.get(PAGE_KEYS[which]) or 1)
-    except (TypeError, ValueError):
-        n = 1
-    return min(max(n, 1), _last_page(total))
-
-
-def _pager(f: Mapping[str, str], which: str, total: int, n: int) -> str:
-    """Prev, the page numbers (the first, the last and two either side of
-    this one), Next. Each link keeps the filters and the other table's page."""
-    last = _last_page(total)
-    if last == 1:
-        return ""
-    key = PAGE_KEYS[which]
-    keep = {k: v for k, v in f.items() if k != key and k != "msg" and v}
-
-    def href(i: int) -> str:
-        return "/?" + urlencode({**keep, key: i}) + "#" + ANCHORS[which]
-
-    def link(i: int, text: str) -> str:
-        return f'<a class="pg" href="{e(href(i))}">{e(text)}</a>'
-    off = '<span class="pg off">{}</span>'
-    out = [link(n - 1, "‹ Prev") if n > 1 else off.format("‹ Prev")]
-    shown = sorted({1, last} | {i for i in range(n - 2, n + 3) if 1 <= i <= last})
-    prev = 0
-    for i in shown:
-        if i - prev > 1:
-            out.append('<span class="pg gap">…</span>')
-        out.append(f'<span class="pg cur" aria-current="page">{i}</span>' if i == n
-                   else link(i, str(i)))
-        prev = i
-    out.append(link(n + 1, "Next ›") if n < last else off.format("Next ›"))
-    lo, hi = (n - 1) * PAGE_ROWS + 1, min(n * PAGE_ROWS, total)
-    return (f'<nav class="pages" aria-label="pages"><span class="muted">Showing {lo}–{hi} '
-            f'of {total}</span>{"".join(out)}</nav>')
-
-
-def _all_findings(ctx: Ctx, rows: Mapping[str, Any], shown: Mapping[str, list],
-                  f: Mapping[str, str], pools: Sequence[Mapping[str, Any]],
-                  pool_goals: Mapping[str, Mapping[str, int]],
-                  by_case: Mapping[str, Mapping[str, Any]]) -> str:
-    """The lower half of the Findings page, inside its fold: the counts,
-    the filters (they live in the link) and the two tables, a page at a
-    time. The ask form is outside the fold (findings_page)."""
-    c = rows["counts"]
-    every = rows["open"] + rows["closed"]
-    show = f.get("show") if f.get("show") in SHOW_WORDS else "all"
-    radios = "".join(
-        f'<label><input type="radio" name="show" value="{v}" class="autosubmit"'
-        f'{" checked" if show == v else ""}> {SHOW_WORDS[v]}</label>'
-        for v in ("open", "closed", "all"))
-    pool_ids = sorted({r["pool_id"] for r in every} | {p["id"] for p in pools})
-    nss = sorted({r["namespace"] for r in every if r["namespace"]})
-    stages = sorted({r["stage"] for r in every if r["stage"]})
-    closed_as = sorted({r["closed_as"] for r in every if r["closed_as"]})
-    mine = " checked" if f.get("mine") else ""
-    head = f"""
-<h2 id="all" class="all-head">All findings</h2>
-<div class="counts">
-  <span><b>{c['open']}</b> in progress</span>
-  <span class="you"><b>{c['waiting']}</b> waiting on you</span>
-  <span><b>{c['closed']}</b> done</span>
-  <span><b>{c['closed_week']}</b> done in the last 7 days</span>
-  <span><a href="/inbox"><b>{c['inbox_open']}</b> inbox item(s) not handled</a></span>
-</div>
-<form class="filters" method="get" action="/">
-  <span class="radios">Show: {radios}</span>
-  <label>Pool {_select("pool", f.get("pool", ""), pool_ids)}</label>
-  <label>Namespace {_select("ns", f.get("ns", ""), nss)}</label>
-  <label>Stage {_select("stage", f.get("stage", ""), stages)}</label>
-  <label>Ended as {_select("closed_as", f.get("closed_as", ""), closed_as)}</label>
-  <label><input type="checkbox" name="mine" value="1" class="autosubmit"{mine}> Only waiting on me</label>
-  <label>Search <input type="search" name="q" value="{e(f.get("q", ""))}"></label>
-  <button type="submit">Filter</button>
-  <a href="/">Clear</a>
-</form>"""
-    parts = [head]
-    if show in ("open", "all"):
-        n = page_number(f, "open", len(shown["open"]))
-        parts.append(_open_table(shown["open"], n, by_case) + _pager(f, "open", len(shown["open"]), n))
-    if show in ("closed", "all"):
-        n = page_number(f, "closed", len(shown["closed"]))
-        parts.append(_closed_table(shown["closed"], n) + _pager(f, "closed", len(shown["closed"]), n))
-    parts.append('<p class="muted small">⚑ = waiting on you (a blind spot or an inbox item '
-                 'that is not handled yet).</p>')
-    return "\n".join(parts)
 
 
 def id_text(r: Mapping[str, Any]) -> str:
@@ -269,52 +143,6 @@ def with_measured(name: Any, r: Mapping[str, Any]) -> str:
     """A title: the plain name, then the measured part from saved data
     ("...: 72.00 s at first"), when there is one (issue #148)."""
     return f"{name}: {r['measured']}" if r.get("measured") else str(name)
-
-
-def _case_cell(r: Mapping[str, Any]) -> str:
-    return (f'<a href="{case_link(r["case_id"])}">{e(with_measured(r["title"], r))}</a>'
-            f'<br>{id_html(r)}')
-
-
-def _page_of(rows: Sequence[Mapping[str, Any]], n: int) -> Sequence[Mapping[str, Any]]:
-    return rows[(n - 1) * PAGE_ROWS:n * PAGE_ROWS]
-
-
-def _open_table(rows: Sequence[Mapping[str, Any]], n: int,
-                by_case: Mapping[str, Mapping[str, Any]]) -> str:
-    if not rows:
-        return ('<h3 id="in-progress">In progress</h3>'
-                '<p class="muted">No finding in progress matches.</p>')
-    flag = ' <span class="flag" title="waiting on you">⚑</span>'
-
-    def where(r: Mapping[str, Any]) -> str:
-        f = by_case.get(r["case_id"])
-        return where_it_is(f) if f else e(r["stage"])
-    body = "".join(
-        f'<tr class="{"mine" if r["waiting_on_me"] else ""}"><td>{_case_cell(r)}</td>'
-        f'<td>{_pools(r)}</td><td>{e(r["namespace"])}</td>'
-        f'<td>{where(r)}{flag if r["waiting_on_me"] else ""}</td><td>{_goal(r)}</td>'
-        f'<td class="num">{r["signals"]}</td><td>{e(r["last_seen"] or "-")}</td></tr>'
-        for r in _page_of(rows, n))
-    return (f'<h3 id="in-progress">In progress <span class="muted">({len(rows)})</span></h3>'
-            '<table class="cases"><thead><tr><th>Finding</th><th>Pool</th><th>Namespace</th>'
-            '<th>Where it is</th><th>Goal</th><th>Flags</th><th>Last seen</th>'
-            f'</tr></thead><tbody>{body}</tbody></table>')
-
-
-def _closed_table(rows: Sequence[Mapping[str, Any]], n: int = 1) -> str:
-    if not rows:
-        return '<h3 id="done">Done</h3><p class="muted">No done finding matches.</p>'
-    body = "".join(
-        f'<tr><td>{_case_cell(r)}</td><td>{_pools(r)}</td><td>{e(r["namespace"])}</td>'
-        f'<td>{e(CLOSE_WORDS.get(r["closed_as"], r["closed_as"]))}</td>'
-        f'<td>{e((r["closed_at"] or "")[:16].replace("T", " "))}</td>'
-        f'<td>{e(r["closed_by"])}</td><td>{_goal(r)}</td><td class="num">{r["signals"]}</td>'
-        '</tr>' for r in _page_of(rows, n))
-    return (f'<h3 id="done">Done <span class="muted">({len(rows)})</span></h3>'
-            '<table class="cases"><thead><tr><th>Finding</th><th>Pool</th><th>Namespace</th>'
-            '<th>Ended as</th><th>When</th><th>By</th><th>Goal</th><th>Flags</th>'
-            f'</tr></thead><tbody>{body}</tbody></table>')
 
 
 def _ask_form(ctx: Ctx, pools: Sequence[Mapping[str, Any]],
@@ -349,7 +177,11 @@ def _section(title: str, body: str, *, open_: bool = False, sid: str = "") -> st
     return f'<details class="section"{i}{o}><summary>{title}</summary><div class="inner">{body}</div></details>'
 
 
-def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> str:
+def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None,
+              side: Optional[Mapping[str, Any]] = None) -> str:
+    """A finding's page. With `side` (data.side_view), the list it was
+    opened from stays on the left, its place marked, with Previous and
+    Next above (issue #148); its answers come back to this page and list."""
     c = v["case"]
     cid = c["case_id"]
     status = c["status"]
@@ -387,7 +219,8 @@ def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> s
         parts.append(finding_map_section(ctx, v["finding"],
                                          items={i["item_id"]: i for i in v["items"]
                                                 if i["state"] == "open"},
-                                         digest=v["digest"]))
+                                         digest=v["digest"],
+                                         back=f'finding:{side["key"]}' if side else "finding"))
     parts.append(f"""
 <div class="card head">
   <div class="title-row"><{h}>{e(c.get("title"))}</{h}><span class="state {e(status)}">{e(STATUS_WORDS.get(status, status).upper())}</span></div>
@@ -420,7 +253,8 @@ def case_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = None) -> s
     parts.append(_section("Ledger (plan, rung, gains, verdict, cost)", _ledger(v["ledger"]),
                           sid="ledger"))
     parts.append(_section("Links (merged, split, related findings)", _links(c), sid="links"))
-    return page(ctx, cid, "\n".join(parts), active="cases")
+    body = "\n".join(parts)
+    return page(ctx, cid, _with_side(side, cid, body) if side else body, active="findings")
 
 
 def _flag_lines(rows: Sequence[Mapping[str, Any]]) -> str:
@@ -609,27 +443,39 @@ def _item_body(i: Mapping[str, Any], *, token: Optional[str] = None,
         elif not i.get("answerable"):
             body.append('<p class="muted">This kind is answered with the command the question '
                         'names, in chat.</p>')
-        if i["is_go"]:
-            body.append('<details><summary>Or answer in chat or the answer file</summary>'
-                        f'<p>In chat, reply with the short code. Or write <code>'
-                        f'{e(i["answer_file"])}</code> from your own editor.</p></details>')
-        elif i["ready_answer"]:
-            body.append(
-                '<details><summary>Or answer in the answer file</summary>'
+        body.append(_other_ways(i))
+    else:
+        body.append(_answer_done(i))
+    return "".join(body)
+
+
+def _other_ways(i: Mapping[str, Any]) -> str:
+    """An open item's other ways to answer: in chat, or in the answer file."""
+    if i["is_go"]:
+        return ('<details><summary>Or answer in chat or the answer file</summary>'
+                f'<p>In chat, reply with the short code. Or write <code>'
+                f'{e(i["answer_file"])}</code> from your own editor.</p></details>')
+    if i["ready_answer"]:
+        return ('<details><summary>Or answer in the answer file</summary>'
                 f'<p>Write <code>{e(i["answer_file"])}</code> from your own editor, then run '
                 '<code>ascender inbox apply</code>. A ready-made answer:</p>'
                 f'<div class="copy-wrap"><pre class="text answer">{e(i["ready_answer"])}</pre>'
                 '<button type="button" class="copy">Copy</button></div></details>')
-    else:
-        if i.get("answer") is not None:
-            body.append(f'<p>The answer (<code>{e(i["answer_file"])}</code>):</p>'
-                        f'<pre class="text">{e(i["answer"])}</pre>')
-        if i.get("answer_error"):
-            body.append(f'<p class="stop">The answer file cannot be read: {e(i["answer_error"])}</p>')
-        h = i.get("handled")
-        if h:
-            body.append(f'<p>Handled {e((h.get("at") or "")[:16].replace("T", " "))} by '
-                        f'{e(h.get("by"))}: {e(h.get("result"))}</p>')
+    return ""
+
+
+def _answer_done(i: Mapping[str, Any]) -> str:
+    """An answered or handled item: the answer, and what came of it."""
+    body = []
+    if i.get("answer") is not None:
+        body.append(f'<p>The answer (<code>{e(i["answer_file"])}</code>):</p>'
+                    f'<pre class="text">{e(i["answer"])}</pre>')
+    if i.get("answer_error"):
+        body.append(f'<p class="stop">The answer file cannot be read: {e(i["answer_error"])}</p>')
+    h = i.get("handled")
+    if h:
+        body.append(f'<p>Handled {e((h.get("at") or "")[:16].replace("T", " "))} by '
+                    f'{e(h.get("by"))}: {e(h.get("result"))}</p>')
     return "".join(body)
 
 
@@ -833,19 +679,13 @@ def confirm_page(ctx: Ctx, *, title: str, summary: str, argv: Sequence[str],
 
 
 # --------------------------------------------------------------------------- #
-# 3. Inbox
+# 3. Dates
 # --------------------------------------------------------------------------- #
 
 
-#: The inbox list's filters (owner, 2026-12-02: list on the left, the item
-#: on the right). The values keep their names in the link (?show=).
 #: Who marks an item handled when Ascender picked its cluster change up by
 #: itself (ascender.cluster_pickup.BY; a test holds them equal).
 PICKUP_BY = "ascender cluster pick-up"
-INBOX_SHOW = (("open", "Needs you"), ("answered", "Answered"), ("handled", "Handled"),
-              ("all", "All"))
-#: An open item waiting this many days or more shows its age in amber.
-OLD_DAYS = 2
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -864,133 +704,6 @@ def _days_since(at: Any, today: str) -> Optional[int]:
         return (dt.date.fromisoformat(today) - dt.date.fromisoformat(_day(at))).days
     except ValueError:
         return None
-
-
-def _need_class(tag: str) -> str:
-    return "need-" + tag.lower().replace(" ", "-")
-
-
-def _what_for(i: Mapping[str, Any]) -> str:
-    """What an item is for, in a few words: its finding, else its pool."""
-    if i.get("finding_title"):
-        return str(i["finding_title"])
-    pool = i.get("pool_id")
-    if not pool or pool == "_cluster":
-        return "The whole cluster"
-    return f"Pool {pool}"
-
-
-def inbox_link(item_id: Optional[str] = None, show: str = "open") -> str:
-    q = {"show": show} if show != "open" else {}
-    if item_id:
-        q["item"] = item_id
-    return "/inbox" + ("?" + urlencode(q) if q else "")
-
-
-def _inbox_row(i: Mapping[str, Any], *, show: str, today: str, selected: bool) -> str:
-    p = i.get("plain") or {}
-    tag = str(p.get("tag") or "Answer")
-    when = _short_day(i.get("opened_at"))
-    age = _days_since(i.get("opened_at"), today) if i["state"] == "open" else None
-    if age is not None and age >= 1:
-        old = ' class="ibx-old"' if age >= OLD_DAYS else ""
-        when = (f'<span{old} title="opened {e(_day(i.get("opened_at")))}">'
-                f'{e(when)} · {age} day{"s" if age != 1 else ""}</span>')
-    else:
-        when = f'<span title="opened {e(_day(i.get("opened_at")))}">{e(when)}</span>'
-    state = "" if i["state"] in ("open", show) else f" {_tag(i['state'], i['state'])}"
-    sel = " sel" if selected else ""
-    cur = ' aria-current="true"' if selected else ""
-    return (f'<a class="ibx-row {e(i["state"])}{sel}"{cur} href="{e(inbox_link(i["item_id"], show))}">'
-            f'<span class="ibx-r1"><span class="need {_need_class(tag)}">{e(tag)}</span>{state}'
-            f'<span class="ibx-when small">{when}</span></span>'
-            f'<span class="ibx-r2">{e(p.get("few") or i["title"])}</span>'
-            f'<span class="ibx-r3 small"><span class="ibx-for" title="{e(_what_for(i))}">'
-            f'{e(_what_for(i))}</span><span class="ibx-changed"> · changed '
-            f'{e(_short_day(i.get("changed_at")))}</span></span></a>')
-
-
-def item_detail(i: Mapping[str, Any], *, token: Optional[str] = None) -> str:
-    """One item, in the inbox's right-hand side: what it is for, the
-    question in a few words, the dates, then the card's body (the plain
-    question, the full text and the answer form)."""
-    p = i.get("plain") or {}
-    if i.get("case_id"):
-        crumb = (f'Finding: <a href="{case_link(i["case_id"])}">'
-                 f'{e(i.get("finding_title") or i["case_id"])}</a>')
-    else:
-        crumb = e(_what_for(i))
-    if i.get("pool_id") and i["pool_id"] != "_cluster":
-        crumb += f' · pool {e(i["pool_id"])}'
-    tag = str(p.get("tag") or "Answer")
-    meta = [f'Opened {e(_short_day(i.get("opened_at")))}',
-            f'last changed {e(_short_day(i.get("changed_at")))}', e(i["item_id"])]
-    return (f'<div class="ibx-detail {e(i["state"])}">'
-            f'<div class="ibx-crumb small muted">{crumb}</div>'
-            f'<h2><span class="need {_need_class(tag)}">{e(tag)}</span> '
-            f'{e(p.get("few") or i["title"])}</h2>'
-            f'<div class="ibx-meta small muted">{_tag(i["state"], i["state"])} '
-            f'{" · ".join(meta)}</div>'
-            + _item_body(i, token=token, link_finding=True) + "</div>")
-
-
-def inbox_page(ctx: Ctx, items: Sequence[Mapping[str, Any]], *,
-               selected: Optional[str] = None, show: str = "open",
-               msg: Optional[str] = None, today: Optional[str] = None) -> str:
-    """The inbox: a short list on the left (what's needed, what it's for,
-    opened, last changed), the item picked on the right, with its answer
-    form (owner, 2026-12-02, option C)."""
-    import datetime as dt
-    today = today or dt.date.today().isoformat()
-    note = f'<div class="note safe">{e(msg)}</div>' if msg else ""
-    if not items:
-        return page(ctx, "Inbox", note + '<p class="muted">The inbox is empty.</p>',
-                    active="inbox")
-    show = show if show in dict(INBOX_SHOW) else "open"
-    counts = {k: sum(1 for i in items if k == "all" or i["state"] == k) for k, _ in INBOX_SHOW}
-    rows = [i for i in items if show == "all" or i["state"] == show]
-    if show in ("open", "answered"):
-        rows.sort(key=lambda i: str(i.get("opened_at") or ""), reverse=True)
-    else:
-        rows.sort(key=lambda i: str((i.get("handled") or {}).get("at")
-                                    or i.get("changed_at") or ""), reverse=True)
-    pick = next((i for i in items if i["item_id"] == selected), None)
-    if selected and pick is None:
-        note += '<div class="note warn">That item is not in the inbox any more.</div>'
-    pick = pick or (rows[0] if rows else None)
-    chips = "".join(
-        f'<a class="ibx-chip{" on" if k == show else ""}" href="{e(inbox_link(None, k))}">'
-        f'{e(w)} · {counts[k]}</a>'
-        for k, w in INBOX_SHOW if k in ("open", "all", show) or counts[k])
-    empty = {"open": "Nothing waits on you.", "answered": "No answer waits to be handled.",
-             "handled": "Nothing handled yet."}.get(show, "")
-    listing = "".join(_inbox_row(i, show=show, today=today,
-                                 selected=pick is not None and i["item_id"] == pick["item_id"])
-                      for i in rows) or f'<p class="muted ibx-empty">{e(empty)}</p>'
-    oldest = max((_days_since(i.get("opened_at"), today) or 0 for i in items
-                  if i["state"] == "open"), default=0)
-    picked = sum(1 for i in items if i["state"] == "handled"
-                 and (i.get("handled") or {}).get("by") == PICKUP_BY
-                 and (_days_since((i.get("handled") or {}).get("at"), today) or 0) <= 7)
-    head = (f'<div class="ibx-sum"><h1>{counts["open"]} need you</h1>'
-            + (f'<span class="muted">oldest waiting {oldest} day{"s" if oldest != 1 else ""}'
-               '</span>' if oldest else "")
-            + (f'<span class="muted">{counts["answered"]} answered, not handled yet</span>'
-               if counts["answered"] else "")
-            + (f'<a class="muted" href="{e(inbox_link(None, "handled"))}">Ascender handled '
-               f'{picked} cluster change{"s" if picked != 1 else ""} by itself this week, '
-               'without asking you (see Handled)</a>' if picked else "") + "</div>")
-    detail = (item_detail(pick, token=ctx.token) if pick is not None
-              else '<p class="muted">Pick an item on the left.</p>')
-    tip = '' if pick is None or pick["state"] != "open" else (
-           '<p class="muted small ibx-tip">Answer here: pick a choice, say who, and check it '
-           'before it is done. A go is one click, then Confirm: no code to type here. You can '
-           'still answer in chat or in the answer file; this page never writes in the answer '
-           'folder.</p>')
-    body = (note + head + '<div class="ibx">'
-            f'<nav class="ibx-list" aria-label="Inbox items"><div class="ibx-chips">{chips}</div>'
-            f'{listing}</nav><section class="ibx-pane">{detail}{tip}</section></div>')
-    return page(ctx, "Inbox", body, active="inbox")
 
 
 # --------------------------------------------------------------------------- #
@@ -1096,7 +809,8 @@ def _answer_button(ctx: Ctx, b: Mapping[str, Any], item: Optional[Mapping[str, A
         return (f'<div class="button-answer">{q}{_guess(ref)}<p class="muted small">'
                 f'{e(b["label"])}: this '
                 'kind is answered with the command the question names, in chat '
-                '(see the <a href="/inbox">inbox</a>).</p></div>')
+                f'(see <a href="{e(lists.item_page(item["item_id"]))}">its own page</a>).'
+                '</p></div>')
     return (f'<div class="button-answer">{q}' + _guess(ref)
             + answer_form(item, ctx.token, back=back, summary=b["label"], open_=False)
             + f'<p class="why muted small">{e(b["why"])}</p></div>')
@@ -1251,71 +965,12 @@ def _hold_title(f: Mapping[str, Any]) -> str:
     return f' title="{e(_cap(str(short)))}"' if short else ""
 
 
-def wait_link(w: Mapping[str, Any]) -> str:
-    """Where an ask is answered: its place on its finding's page (the go's
-    card and one-click form, or the short answer form, with Ascender's best
-    guess), else the inbox."""
-    if w.get("case_id"):
-        return f'{case_link(str(w["case_id"]))}#{wait_anchor(w["item_id"])}'
-    return "/inbox?" + urlencode({"item": w["item_id"]})
-
-
 def wait_anchor(iid: str) -> str:
     return "w-" + quote(str(iid), safe="")
 
 
 def _cap(text: str) -> str:
     return text[:1].upper() + text[1:]
-
-
-def _ask_line(w: Mapping[str, Any], what: Optional[str] = None) -> str:
-    go = '<span class="go-tag">GO</span> ' if w.get("need") == "go" else ""
-    return (f'<li>{go}<a href="{e(wait_link(w))}" title="{e(w["item_id"])}">'
-            f'{e(_cap(str(what or w["what"])))}</a></li>')
-
-
-def _waiting_rows(doc: Mapping[str, Any], last_seen: Mapping[str, Any]) -> list[str]:
-    """One row per finding with something waiting on you (gos first, then
-    the map's order), then the items that belong to no finding. A hand-off's
-    "say when it shipped" is not here: it is in the hand-offs list (issue
-    #110), so a finding with a hand-off and another ask shows each ask once,
-    in its own place. The drafted
-    facts with no finding are one row (findings guide design, "The weekly
-    batch comes as one card"), each fact still answered on its own."""
-    found = []
-    for f in list(doc["findings"]) + list(doc["done"]):
-        waits = [w for s in f["steps"] for w in s["waits"] if not is_handoff(w)]
-        if not waits:
-            continue
-        waits.sort(key=lambda w: w.get("need") != "go")
-        found.append((waits[0].get("need") != "go", f, waits))
-    found.sort(key=lambda x: x[0])
-    out = [f'<tr><td><a href="{case_link(f["case_id"])}" title="{e(f["title"])}">'
-           f'{e(finding_title(f))}</a>'
-           f'<br>{id_html(f)}</td>'
-           f'<td>{e(f.get("pool_id"))}</td>'
-           f'<td><ul class="asks">{"".join(_ask_line(w) for w in waits)}</ul></td>'
-           f'<td>{where_it_is(f)}</td><td>{e(last_seen.get(f["case_id"]) or "-")}</td></tr>'
-           for _, f, waits in found]
-    batch = [w for w in doc["other"] if w.get("batch") == guide.FACT_BATCH]
-    for w in doc["other"]:
-        if w.get("batch") == guide.FACT_BATCH:
-            if w is not batch[0]:
-                continue
-            asks = "".join(_ask_line(x, "approve or reject " + str(x.get("fact") or "a fact"))
-                           for x in batch)
-            out.append(
-                f'<tr><td>{e(_cap(guide.batch_what(len(batch))))}'
-                '<br><span class="muted small">not tied to a finding</span></td><td>-</td>'
-                f'<td><ul class="asks">{asks}</ul></td><td><span class="muted">-</span></td>'
-                f'<td>{e(w.get("day") or "-")}</td></tr>')
-            continue
-        out.append(
-            f'<tr><td>{e(w.get("title") or w["what"])}<br><span class="muted small">not tied '
-            f'to a finding</span></td><td>{e(w.get("pool_id") or "-")}</td>'
-            f'<td><ul class="asks">{_ask_line(w)}</ul></td>'
-            f'<td><span class="muted">-</span></td><td>{e(w.get("day") or "-")}</td></tr>')
-    return out
 
 
 def is_handoff(w: Mapping[str, Any]) -> bool:
@@ -1336,41 +991,6 @@ def handoff_waits(doc: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mappi
     """(finding, ask) for each hand-off that waits on you, in the map's order."""
     return [(f, w) for f in list(doc["findings"]) + list(doc["done"])
             for s in f["steps"] for w in s["waits"] if is_handoff(w)]
-
-
-def _decisions(doc: Mapping[str, Any]) -> tuple[int, int]:
-    """(gos, questions) that need you: the map's counts (`ascender map
-    --top`), less the hand-offs in the hand-offs list. A hand-off item
-    whose finding the map can't place (it is in "other") stays a question,
-    in the "Waiting on you" table, so it is counted and shown once."""
-    t = doc["top"]
-    ho = {w["item_id"] for _, w in handoff_waits(doc)}
-    return len(t["decisions"]), len([q for q in t["questions"] if q["item_id"] not in ho])
-
-
-def _summary(doc: Mapping[str, Any]) -> str:
-    """The headline is the answer: the gos and questions that need you, or
-    "No decisions waiting on you"; the hand-offs on the line below, not as
-    questions (issue #110). Then the newest data."""
-    d, q = _decisions(doc)
-    if d or q:
-        gos = f'<b>{d}</b> go{"" if d == 1 else "s"} to give' if d else "No go to give"
-        qs = (f'<b>{q}</b> question{"" if q == 1 else "s"} to answer' if q
-              else "no question to answer")
-        head = f"{gos}. {_cap(qs)}."
-    else:
-        head = "No decisions waiting on you."
-    out = (f'<p class="summary"><span class="you">{head}</span> '
-           f'<span class="muted">Latest data: {e(doc.get("latest_data") or "no tick yet")}.'
-           '</span></p>')
-    ho = handoff_waits(doc)
-    if ho:
-        n = len(ho)
-        passed = sum(1 for f, _ in ho if f.get("passed_on"))
-        out += (f'<p class="handoff-line">{n} hand-off{" is" if n == 1 else "s are"} ready '
-                'for the operators' + (f' ({passed} passed on)' if passed else '')
-                + f'. {HANDOFF_ASK}</p>')
-    return out
 
 
 #: What the hand-offs line asks of you.
@@ -1408,7 +1028,7 @@ def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any],
             if d else '<span class="muted small" title="the item could not be read; reload '
                       'the page">-</span>')
     return (f'<li class="ho"><div class="ho-left">{tick}<div class="ho-main">'
-            f'<a href="{e(wait_link(w))}" '
+            f'<a href="{e(lists.item_page(w["item_id"], "handoffs"))}" '
             f'title="{e(f["title"])} ({e(w["item_id"])})">{e(finding_title(f))}</a> '
             f'{id_html(f)}'
             f'<br><span class="muted small">{e(_seen(f))}</span></div></div>'
@@ -1443,8 +1063,7 @@ def _handoffs(ctx: Ctx, doc: Mapping[str, Any], digests: Mapping[str, str]) -> s
             f'<div class="pool-group"><div class="pool-head"><b>{e(pool)}</b>'
             f'<span class="muted">{n} finding{"" if n == 1 else "s"}</span></div>'
             f'<ul class="checklist">{"".join(rows[:POOL_ROWS])}</ul>{fold}</div>')
-    return (f'<h2 id="handoffs">Hand-offs <span class="muted">({len(ho)})</span></h2>'
-            f'<form method="post" action="{SHIP_ACTION}" class="ship-form">'
+    return (f'<form method="post" action="{SHIP_ACTION}" class="ship-form" id="handoffs">'
             f'{_hidden(ctx.token, step="preview")}'
             f'<div class="handoffs">{"".join(groups)}</div>'
             '<div class="ship-bar"><span class="ticked muted" aria-live="polite"></span>'
@@ -1455,60 +1074,16 @@ def _handoffs(ctx: Ctx, doc: Mapping[str, Any], digests: Mapping[str, str]) -> s
             f'{worst_first.times(worst_first.RED_AT)} over goal or more.</p>')
 
 
-#: The query keys that open "All findings" by themselves: a filter or a
-#: page number in the link.
-ALL_KEYS = ("show", "pool", "ns", "stage", "closed_as", "mine", "q", *PAGE_KEYS.values())
-
-
-def findings_page(ctx: Ctx, view: Mapping[str, Any], f: Mapping[str, str], *,
-                  msg: Optional[str] = None) -> str:
-    """The first page, "Findings" (owner 2026-12-02: "Your findings" and
-    "All findings" made one page; issue #110: the headline is the answer).
-    A headline with the decisions that wait on you, and the hand-offs on the
-    line below; the "Waiting on you" table of gos and questions, one row per
-    finding, each ask a link to where it is answered; the hand-offs, one
-    checklist grouped by pool, worst first, to mark the ones that shipped;
-    the ask form; then every finding, with filters, a page at a time, in a
-    fold that opens by itself when the link holds a filter or a page number.
-    A finding's other buttons are on its own page."""
-    doc, rows = view["map"], view["rows"]
-    by_case = {x["case_id"]: x for x in list(doc["findings"]) + list(doc["done"])}
-    last_seen = {r["case_id"]: r["last_seen"] for r in rows["open"] + rows["closed"]}
-    parts = [f'<div class="note safe">{e(msg)}</div>' if msg else "",
-             '<h1>Findings</h1>', _summary(doc)]
-    for p in doc.get("problems") or []:
-        parts.append(f'<div class="note warn">Problem: {e(p)}</div>')
-    waiting = _waiting_rows(doc, last_seen)
-    if waiting:
-        parts.append(
-            f'<h2 id="waiting">Waiting on you <span class="muted">({len(waiting)})</span></h2>'
-            '<table class="cases waiting"><thead><tr><th>Finding</th><th>Pool</th>'
-            '<th>What you need to do</th><th>Where it is</th><th>Last seen</th></tr></thead>'
-            f'<tbody>{"".join(waiting)}</tbody></table>'
-            '<p class="muted small">Click an ask to answer it. Click a finding to read it and '
-            'act on it.</p>')
-    parts.append(_handoffs(ctx, doc, view.get("handoff_digests") or {}))
-    answered = len(doc.get("other_answered") or []) + sum(
-        len(x.get("answered") or []) for x in by_case.values())
-    if answered:
-        parts.append(f'<p class="muted small">{answered} more: {e(guide.ANSWERED_TEXT)}.</p>')
-    if not rows["open"] and not rows["closed"] and not waiting:
-        parts.append('<p class="muted">No findings yet. The daily tick turns flags into '
-                     'findings; they show here.</p>')
-    parts.append(_ask_form(ctx, view["pools"], view["pool_goals"]))
-    opened = " open" if any(f.get(k) for k in ALL_KEYS) else ""
-    parts.append(f'<details class="all-fold"{opened}><summary class="all-sum">All findings, '
-                 'in progress and done</summary>'
-                 + _all_findings(ctx, rows, view["shown"], f, view["pools"],
-                                 view["pool_goals"], by_case)
-                 + '<p class="muted small">Where it is: a box per step, '
-                 '<span class="steps"><i class="done"></i></span>done '
-                 '<span class="steps"><i class="now"></i></span>now '
-                 '<span class="steps"><i class="todo"></i></span>to do '
-                 '<span class="steps"><i class="maybe"></i></span>maybe '
-                 '<span class="steps"><i class="skipped"></i></span>skipped. '
-                 "Hover a box to see its step's name.</p></details>")
-    return page(ctx, "Findings", "\n".join(x for x in parts if x), active="findings")
+def _handoff_line(doc: Mapping[str, Any]) -> str:
+    """How many hand-offs are ready, and how many you passed on already."""
+    ho = handoff_waits(doc)
+    if not ho:
+        return ""
+    n = len(ho)
+    passed = sum(1 for f, _ in ho if f.get("passed_on"))
+    return (f'<p class="handoff-line">{n} hand-off{" is" if n == 1 else "s are"} ready '
+            'for the operators' + (f' ({passed} passed on)' if passed else '')
+            + f'. {HANDOFF_ASK}</p>')
 
 
 def _step_text(s: Mapping[str, Any]) -> str:
@@ -1573,11 +1148,12 @@ def _fold(title: str, body: str, sid: str, *, n: Optional[int] = None) -> str:
 
 
 def _next_step(ctx: Ctx, f: Mapping[str, Any], items: Mapping[str, Mapping[str, Any]],
-               digest: Optional[str]) -> str:
-    """Right under the four lines: what waits on you here (a go's card and
-    its one-click form, a question's short form; for a hand-off, its
-    write-up too), each where links to #w-<item> land; then how it ended,
-    what comes next and the finding's other buttons."""
+               digest: Optional[str], *, back: str = "finding") -> str:
+    """First on a finding's page (issue #148: the question first): what
+    waits on you here (a go's card and its one-click form, a question's
+    short form; for a hand-off, its write-up too), each where links to
+    #w-<item> land; then how it ended, what comes next and the finding's
+    other buttons. `back`: where an answer sends you after (actions.BACK)."""
     cid = f["case_id"]
     refs = _waits_by_id(f)
     by_item = {b["item_id"]: b for b in f.get("buttons") or [] if b.get("item_id")
@@ -1588,13 +1164,12 @@ def _next_step(ctx: Ctx, f: Mapping[str, Any], items: Mapping[str, Mapping[str, 
         b = by_item.get(w["item_id"])
         if b is None:
             body = (f'<p class="muted small">{e(w["what"])} <span class="cid">'
-                    f'{e(w["item_id"])}</span>: answer it in the <a href="/inbox">inbox</a>.'
-                    '</p>')
+                    f'{e(w["item_id"])}</span>: answer it on <a href="'
+                    f'{e(lists.item_page(w["item_id"]))}">its own page</a>.</p>')
         elif b["do"] == "go":
-            body = _go_block(ctx, b, refs.get(w["item_id"]), items.get(w["item_id"]),
-                             "finding")
+            body = _go_block(ctx, b, refs.get(w["item_id"]), items.get(w["item_id"]), back)
         else:
-            body = _answer_button(ctx, b, items.get(w["item_id"]), "finding", w)
+            body = _answer_button(ctx, b, items.get(w["item_id"]), back, w)
         rel = str(f.get("write_up") or "")
         if is_handoff(w) and rel.startswith(f"cases/{cid}/"):
             body = (f'<p><a href="{case_link(cid)}/file?'
@@ -1617,25 +1192,17 @@ def _next_step(ctx: Ctx, f: Mapping[str, Any], items: Mapping[str, Mapping[str, 
             + "".join(asks) + _answered(f) + ended + _requested(f)
             + f'<p class="next"><b>Next:</b> {e(f["next"])}</p>'
             + f'<p class="muted small"><b>Now:</b> {e(f["state_text"])}</p>'
-            + _buttons_html(ctx, f, items=items, digest=digest, back="finding",
+            + _buttons_html(ctx, f, items=items, digest=digest, back=back,
                             which=("change-plan", "not-worth-it", "do-now", *guide.UNDO))
             + "</div>")
 
 
-def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
-                        items: Mapping[str, Mapping[str, Any]], digest: Optional[str]) -> str:
-    """A finding's map, for the top of its page (findings guide design,
-    owner 2026-11-25, "Finding page" and "One finding"; issue #110). Four
-    short lines first: what happened, why, what to do, how sure (from
-    Ascender's notes, shown as written). Then the next step: what waits on
-    you (a go's card and its one-click form, or the short answer form; a
-    hand-off's write-up), what comes next and the finding's other buttons.
-    Then everything else in folds: what was ruled out, what is not known,
-    the full answer, what was found, the notes, worth, leads, the goal and
-    the path, with the finding ID. Nothing is removed."""
+def _finding_folds(f: Mapping[str, Any]) -> str:
+    """Everything else about a finding, in folds (issue #110): what was
+    ruled out, what is not known, the full answer, what was found, the
+    notes, worth, leads, the goal and the path, with the finding ID."""
     cid = f["case_id"]
     p = f.get("plain") or {}
-    facts = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in _lead_rows(p))
     folds = []
     ruled, unknown = list(p.get("ruled_out") or []), list(p.get("not_known") or [])
     if ruled:
@@ -1663,7 +1230,8 @@ def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
     folds.append(_fold("Worth", f'<p>{e(f.get("worth") or "not known yet")}</p>', "worth"))
     if f.get("leads"):
         folds.append(_fold("Leads", f'<p>{e(leads_mod.summary_words(f["leads"]))} '
-                                    '<a href="#leads">(the list)</a></p>', "lead-summary"))
+                                    f'<a href="{case_link(cid)}#leads">(the list)</a></p>',
+                           "lead-summary"))
     g = f.get("goal")
     if g:
         pr = f' (priority {e(g["priority"])})' if g.get("priority") is not None else ""
@@ -1688,6 +1256,40 @@ def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
         + (f'<p class="muted small">{e(rounds)}</p>' if rounds else '')
         + '<table class="path"><thead><tr><th></th><th>Step</th><th>What</th><th>By</th></tr>'
         f'</thead><tbody>{"".join(steps)}</tbody></table>', "path"))
+    return '<div class="folds">' + "".join(folds) + "</div>"
+
+
+def lead_table(f: Mapping[str, Any]) -> str:
+    """The four short lines (issue #110): what happened, why, what to do,
+    how sure; then what it affects."""
+    facts = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>"
+                    for k, v in _lead_rows(f.get("plain") or {}))
+    return f'<table class="ledger facts lead"><tbody>{facts}</tbody></table>'
+
+
+def full_id(f: Mapping[str, Any]) -> str:
+    """The finding's full ID, as text you can select, with a Copy button
+    (the button needs the page's script; the ID does not; issue #148)."""
+    sid = f'<span class="sid">{e(f["short_id"])}</span> ' if f.get("short_id") else ""
+    return (f'<div class="full-id small"><span class="muted">Full ID</span> {sid}'
+            f'<div class="copy-wrap"><pre class="text cid">{e(f["case_id"])}</pre>'
+            '<button type="button" class="copy">Copy</button></div></div>')
+
+
+def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
+                        items: Mapping[str, Mapping[str, Any]], digest: Optional[str],
+                        back: str = "finding") -> str:
+    """A finding's map, for the top of its page (findings guide design,
+    owner 2026-11-25, "Finding page" and "One finding"; issues #110 and
+    #148). The question first: what waits on you (a go's card and its
+    one-click form, or the short answer form, each with Ascender's
+    suggestion and why it asks you; a hand-off's write-up), what comes next
+    and the finding's other buttons. Then the four short lines: what
+    happened, why, what to do, how sure (from Ascender's notes, shown as
+    written), and the full ID with a Copy button. Then everything else in
+    folds: what was ruled out, what is not known, the full answer, what was
+    found, the notes, worth, leads, the goal and the path. Nothing is
+    removed."""
     title = finding_title(f)
     short = (f.get("plain") or {}).get("title")
     full = (f'<p class="muted full-title">{e(f["title"])}</p>'
@@ -1696,9 +1298,381 @@ def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
             f'<div class="title-row"><h1>{e(title)}</h1>'
             f'<span class="fstate {e(f["state"])}">{e(STATE_TAG.get(f["state"], f["state"]))}'
             f'</span></div>{full}'
-            f'<table class="ledger facts lead"><tbody>{facts}</tbody></table>'
-            + _next_step(ctx, f, items, digest)
-            + '<div class="folds">' + "".join(folds) + "</div></div>")
+            + _next_step(ctx, f, items, digest, back=back)
+            + lead_table(f) + full_id(f) + _finding_folds(f) + "</div>")
+
+
+# --------------------------------------------------------------------------- #
+# 5. To do and Findings: one list at a time (issue #148, part 3)
+# --------------------------------------------------------------------------- #
+#
+# Owner rules this changes on purpose (issue #148): "Your findings and All
+# findings are one page" (2026-12-02) and "The inbox has its own page"
+# (2026-12-02). Now "To do" (`/`) holds only what needs you, and "Findings"
+# (`/findings`) every finding by state, with the handled items; `/inbox`
+# sends you to To do. Both pages show the list names and counts on the left
+# and only the chosen list on the right. Lists, the side list, Previous and
+# Next are plain links: they work with no script. A list is named in the
+# link by its key (ascender.ui.lists.KEYS), nothing else.
+
+#: What To do says when nothing needs you.
+NOTHING_TO_DO = "Nothing needs you now."
+#: What a list says when it has emptied since you opened it.
+LIST_EMPTY = "Nothing is left in “{name}”."
+
+
+def _sid(f: Mapping[str, Any]) -> str:
+    """The short ID, or the long ID until the tick numbers the finding."""
+    if f.get("short_id"):
+        return f'<span class="sid">{e(f["short_id"])}</span>'
+    return f'<span class="cid">{e(f["case_id"])}</span>'
+
+
+def _finding_words(f: Mapping[str, Any]) -> str:
+    """The short ID, the title (the short one; the full one on hover) and
+    the pool."""
+    pool = f' <span class="muted">· {e(f.get("pool_id"))}</span>' if f.get("pool_id") else ""
+    title = finding_title(f)
+    hover = f' title="{e(f["title"])}"' if f.get("title") and f["title"] not in title else ""
+    return f'{_sid(f)} <span class="r-title"{hover}>{e(title)}</span>{pool}'
+
+
+def _no_finding(pool: Any) -> str:
+    where = ("the whole cluster" if not pool or pool == "_cluster" else f"pool {pool}")
+    return f'<span class="muted">Not tied to a finding · {e(where)}</span>'
+
+
+def _question(ref: Mapping[str, Any]) -> str:
+    """An open item's question, in a few words (the map's "what")."""
+    what = _cap(str(ref.get("what") or ref.get("title") or ref["item_id"]))
+    if ref.get("batch") == guide.FACT_BATCH and ref.get("fact"):
+        what += f" ({ref['fact']})"
+    return what
+
+
+def _row(row: Mapping[str, Any], key: Optional[str], *, here: bool = False,
+         steps: bool = False, rid: str = "") -> str:
+    """One row of a list: the question and the finding (To do), the finding
+    (Findings), or the item and what came of it (Handled); a short note on
+    the right. `here` marks your place; `steps` adds where the finding is
+    on its path."""
+    f = row.get("finding")
+    if row["type"] == "finding":
+        top = _finding_words(f)
+        sub = (where_it_is(f) if steps else
+               f'<span class="muted">{e(STATE_TAG.get(f["state"], f["state"]))}</span>')
+    elif row.get("item") is not None:
+        i = row["item"]
+        top = e((i.get("plain") or {}).get("few") or i["title"])
+        sub = _finding_words(f) if f else _no_finding(i.get("pool_id"))
+    elif row.get("batch"):
+        top = e(_cap(guide.batch_what(len(row["batch"]))))
+        sub = (_no_finding(None) + '<br><span class="muted">'
+               + e(", ".join(str(w.get("fact") or w["item_id"]) for w in row["batch"]))
+               + "</span>")
+    else:
+        ref = row["ref"]
+        go = '<span class="go-tag">GO</span> ' if ref.get("need") == "go" else ""
+        top = go + e(_question(ref))
+        sub = _finding_words(f) if f else _no_finding(ref.get("pool_id"))
+    note = row.get("note")
+    if note is None and row.get("item") is not None:
+        h = row["item"].get("handled") or {}
+        note = (f"Handled {_short_day(h.get('at'))}" + (f" by {h['by']}" if h.get("by") else "")
+                if h else None)
+    side = f'<span class="r-note small">{e(note)}</span>' if note else ""
+    here = here or (bool(rid) and any(w["item_id"] == rid for w in row.get("batch") or ()))
+    cur = ' aria-current="true"' if here else ""
+    return (f'<li class="row{" here" if here else ""}"><a href="{e(lists.row_link(row, key))}"'
+            f'{cur}><span class="r-main"><span class="r-q">{top}</span>'
+            f'<span class="r-f small">{sub}</span></span>{side}</a></li>')
+
+
+def _rows(rows: Sequence[Mapping[str, Any]], key: Optional[str], *, here: str = "",
+          steps: bool = False, cls: str = "rows") -> str:
+    return (f'<ol class="{cls}">'
+            + "".join(_row(r, key, here=r["id"] == here, steps=steps, rid=here)
+                      for r in rows)
+            + "</ol>")
+
+
+def _side_lists(groups: Sequence[tuple[str, Sequence[str]]],
+                ls: Mapping[str, Sequence[Any]], current: Optional[str]) -> str:
+    """The list names and their counts, by group. An empty list is not
+    shown (the chosen one is, so you see it emptied); a group with none
+    shown is left out. The groups are never merged."""
+    out = []
+    for name, keys in groups:
+        shown = [k for k in keys if ls.get(k) or k == current]
+        if not shown:
+            continue
+        li = "".join(
+            f'<li><a href="{e(lists.list_link(k))}"'
+            + (' class="on" aria-current="page"' if k == current else "")
+            + f'>{e(lists.NAMES[k])}<span class="count">{len(ls.get(k) or [])}</span></a></li>'
+            for k in shown)
+        out.append(f'<div class="side-group"><h2 class="side-head">{e(name)}</h2>'
+                   f'<ul class="side-lists">{li}</ul></div>')
+    return f'<nav class="side" aria-label="Lists">{"".join(out)}</nav>'
+
+
+def recorded_line(i: Optional[Mapping[str, Any]]) -> str:
+    """The line after Confirm (issue #148): what was recorded, on which
+    item and finding, and what came of it."""
+    if not i:
+        return ""
+    choice = next((ln.split(":", 1)[1].strip() for ln in str(i.get("answer") or "").splitlines()
+                   if ln.startswith("choice:")), None)
+    what = (i.get("plain") or {}).get("few") or i.get("title") or i["item_id"]
+    fid = i.get("finding_short_id") or i.get("case_id")
+    result = (i.get("handled") or {}).get("result")
+    text = ("Recorded: " + (f"“{choice}” on " if choice else "your answer on ") + f"“{what}”"
+            + (f" ({fid})" if fid else "") + "."
+            + (f" {_cap(str(result).rstrip('.'))}." if result else ""))
+    return f'<div class="note safe recorded">{e(text)}</div>'
+
+
+def _top_notes(msg: Optional[str], done: Optional[Mapping[str, Any]]) -> str:
+    return (f'<div class="note safe">{e(msg)}</div>' if msg else "") + recorded_line(done)
+
+
+def todo_page(ctx: Ctx, view: Mapping[str, Any], key: Optional[str] = None, *,
+              msg: Optional[str] = None, done: Optional[Mapping[str, Any]] = None,
+              today: Optional[str] = None) -> str:
+    """To do (`/`; issue #148): only what needs you. On the left, the list
+    names with their counts, grouped under "Questions" and "Quick ones";
+    on the right, only the chosen list (else the first that has a row).
+    A row is the question and the finding; its note is only a cost, or
+    that something is held up. No grand total. The hand-offs keep their
+    checklist (issue #110)."""
+    import datetime as dt
+    today = today or dt.date.today().isoformat()
+    doc, ls = view["map"], view["lists"]
+    parts = [_top_notes(msg, done), '<h1>To do</h1>',
+             f'<p class="muted small">Latest data: {e(doc.get("latest_data") or "no tick yet")}.'
+             ' Every finding, also those that need nothing from you, is under '
+             '<a href="/findings">Findings</a>.</p>',
+             _pickup_line((view.get("handled") or {}).values(), today, link=True)]
+    for p in doc.get("problems") or []:
+        parts.append(f'<div class="note warn">Problem: {e(p)}</div>')
+    chosen = key if key in lists.TODO_KEYS else None
+    if chosen and not ls[chosen]:
+        parts.append(f'<div class="note safe">{e(LIST_EMPTY.format(name=lists.NAMES[chosen]))}'
+                     '</div>')
+    chosen = chosen if chosen and ls[chosen] else lists.first_shown(ls, lists.TODO_KEYS)
+    if chosen is None:
+        parts.append(f'<p class="nothing">{e(NOTHING_TO_DO)}</p>')
+        return page(ctx, "To do", "\n".join(x for x in parts if x), active="todo")
+    rows = ls[chosen]
+    if chosen == "handoffs":
+        off = [r for r in rows if r["finding"] is None]
+        pane = (_handoff_line(doc) + _handoffs(ctx, doc, view.get("handoff_digests") or {})
+                + (_rows(off, chosen) if off else ""))
+    else:
+        pane = _rows(rows, chosen)
+    parts.append(
+        '<div class="lists">' + _side_lists(lists.TODO_GROUPS, ls, chosen)
+        + f'<section class="list-pane" aria-labelledby="list-head"><h2 id="list-head">'
+        f'{e(lists.NAMES[chosen])} <span class="count">{len(rows)}</span></h2>{pane}'
+        '</section></div>')
+    return page(ctx, "To do", "\n".join(x for x in parts if x), active="todo")
+
+
+def _pickup_line(handled: Iterable[Optional[Mapping[str, Any]]], today: str, *,
+                 link: bool = False) -> str:
+    """How many cluster changes Ascender picked up by itself this week
+    (from each item's handled record), with a link to the Handled list."""
+    n = sum(1 for h in handled if h and h.get("by") == PICKUP_BY
+            and (_days_since(h.get("at"), today) or 0) <= 7)
+    if not n:
+        return ""
+    text = (f"Ascender handled {n} cluster change{'s' if n != 1 else ''} by itself this "
+            "week, without asking you")
+    if link:
+        return (f'<p class="muted small"><a href="{e(lists.list_link(lists.HANDLED))}">'
+                f'{e(text)} (see Handled)</a></p>')
+    return f'<p class="muted small">{e(text)}.</p>'
+
+
+def findings_page(ctx: Ctx, view: Mapping[str, Any], key: Optional[str] = None, *,
+                  msg: Optional[str] = None, today: Optional[str] = None) -> str:
+    """Findings (`/findings`; issue #148): every finding, by state (the 11
+    of guide.STATES), grouped "Needs you" and "Nothing for you to do"; and
+    the handled items, the history /inbox showed. Only the chosen list on
+    the right. Then the form to ask a question."""
+    import datetime as dt
+    today = today or dt.date.today().isoformat()
+    doc, ls = view["map"], view["lists"]
+    parts = [_top_notes(msg, None), '<h1>Findings</h1>']
+    for p in doc.get("problems") or []:
+        parts.append(f'<div class="note warn">Problem: {e(p)}</div>')
+    chosen = key if key in lists.FINDING_KEYS else None
+    if chosen and not ls[chosen]:
+        parts.append(f'<div class="note safe">{e(LIST_EMPTY.format(name=lists.NAMES[chosen]))}'
+                     '</div>')
+    chosen = chosen if chosen and ls[chosen] else lists.first_shown(ls, lists.FINDING_KEYS)
+    if chosen is None:
+        parts.append('<p class="nothing">No findings yet. The daily tick turns flags into '
+                     'findings; they show here.</p>')
+    else:
+        rows = ls[chosen]
+        extra = (_pickup_line((i.get("handled") for i in view.get("items") or []), today)
+                 if chosen == lists.HANDLED else "")
+        parts.append(
+            '<div class="lists">' + _side_lists(lists.FINDING_GROUPS, ls, chosen)
+            + f'<section class="list-pane" aria-labelledby="list-head"><h2 id="list-head">'
+            f'{e(lists.NAMES[chosen])} <span class="count">{len(rows)}</span></h2>{extra}'
+            + _rows(rows, chosen, steps=chosen != lists.HANDLED) + '</section></div>')
+        if chosen != lists.HANDLED:
+            parts.append('<p class="muted small">Where it is: a box per step, '
+                         '<span class="steps"><i class="done"></i></span>done '
+                         '<span class="steps"><i class="now"></i></span>now '
+                         '<span class="steps"><i class="todo"></i></span>to do '
+                         '<span class="steps"><i class="maybe"></i></span>maybe '
+                         '<span class="steps"><i class="skipped"></i></span>skipped.</p>')
+    parts.append(_ask_form(ctx, view["pools"], view["pool_goals"]))
+    return page(ctx, "Findings", "\n".join(x for x in parts if x), active="findings")
+
+
+def _move_bar(side: Mapping[str, Any], rid: str) -> str:
+    """Back to the list, Previous, "3 of 8", Next: plain links."""
+    key, rows = side["key"], side["rows"]
+    i, prev, nxt = lists.place(rows, rid)
+    if i is None:
+        where = '<span class="muted">Not in this list any more</span>'
+        nxt = rows[0] if rows else None
+    else:
+        where = f'<span class="pos">{i + 1} of {len(rows)}</span>'
+    off = '<span class="pg off">{}</span>'
+    p = (f'<a class="pg" rel="prev" href="{e(lists.row_link(prev, key))}">‹ Previous</a>'
+         if prev else off.format("‹ Previous"))
+    n = (f'<a class="pg" rel="next" href="{e(lists.row_link(nxt, key))}">Next ›</a>'
+         if nxt else off.format("Next ›"))
+    return (f'<nav class="move" aria-label="Move through the list"><a class="to-list" '
+            f'href="{e(lists.list_link(key))}">{e(lists.NAMES[key])}</a>{p}{where}{n}</nav>')
+
+
+def _with_side(side: Optional[Mapping[str, Any]], rid: str, body: str) -> str:
+    """A finding's or an item's page with the list it came from on the left,
+    your place marked."""
+    if not side:
+        return body
+    key = side["key"]
+    left = (f'<nav class="side side-rows" aria-label="{e(lists.NAMES[key])}">'
+            f'<h2 class="side-head"><a href="{e(lists.list_link(key))}">'
+            f'{e(lists.NAMES[key])}</a> <span class="count">{len(side["rows"])}</span></h2>'
+            + _rows(side["rows"], key, here=rid, cls="rows compact") + "</nav>")
+    return (_move_bar(side, rid) + f'<div class="lists with-page">{left}'
+            f'<section class="list-pane">{body}</section></div>')
+
+
+def _back_for(side: Optional[Mapping[str, Any]], ref: Optional[Mapping[str, Any]]) -> str:
+    """An item page's answer goes back to the To do list it came from, else
+    to the item's own list (actions.BACK)."""
+    key = (side or {}).get("key")
+    if key in lists.TODO_KEYS:
+        return str(key)
+    own = (ref or {}).get("list")
+    return str(own) if own in lists.TODO_KEYS else "inbox"
+
+
+def item_page(ctx: Ctx, v: Mapping[str, Any], *, side: Optional[Mapping[str, Any]] = None,
+              msg: Optional[str] = None, done: Optional[Mapping[str, Any]] = None) -> str:
+    """One item's page (issue #148): the question first, with Ascender's
+    suggestion and the choices; then the finding's parts: what happened,
+    why, why it asks you, the full ID with a Copy button, and the folds. An
+    item with no finding gets the same page without the finding's parts.
+    The list it came from stays on the left, with Previous and Next."""
+    i, ref, f = v["item"], v.get("ref"), v.get("finding")
+    iid = i["item_id"]
+    p = i.get("plain") or (ref or {}).get("plain") or {}
+    cid = i.get("case_id") if f else None
+    back = _back_for(side, ref)
+    if f:
+        crumb = (f'For <a href="{e(lists.finding_page(f["case_id"]))}">'
+                 f'{e(finding_title(f))}</a> {id_html(f)} · {_pools_text(f)}')
+    else:
+        crumb = _no_finding(i.get("pool_id"))
+    out = [_top_notes(msg, done),
+           f'<div class="card item-page {e(i["state"])}"><p class="crumb small">{crumb}</p>'
+           f'<h1>{e(p.get("few") or (_question(ref) if ref else i["title"]))}</h1>'
+           f'<p class="muted small">{_tag(i["state"], i["state"])} {_tag(i["kind"])} '
+           f'opened {e(_short_day(i.get("opened_at")))} · {e(iid)}</p>',
+           plain_item(p, finding=cid)]
+    if i["state"] == "open":
+        card = (ref or {}).get("card")
+        b = next((x for x in (f or {}).get("buttons") or [] if x.get("item_id") == iid), None)
+        if card:
+            out.append(go_card(card))
+        elif (ref or {}).get("best_guess"):
+            out.append(_guess(ref))
+        elif p.get("suggest"):
+            out.append(f'<p class="guess small"><span class="rec">{e(p["suggest"])}</span></p>')
+        r = (ref or {}).get("routine")
+        if r and r.get("why"):
+            out.append(f'<p class="routine muted small">{e(r["why"])}</p>')
+        if i.get("is_go"):
+            out.append('<p class="muted small">A go is one click, then Confirm: no code to '
+                       'type here.</p>')
+        if card and b is not None and b["do"] == "go":
+            out.append(_go_form(ctx, b, i, back))
+            if i.get("answerable") and len(i.get("choice_words") or []) > 1:
+                out.append(answer_form(i, ctx.token, back=back, summary="Or another answer",
+                                       open_=False))
+        elif i.get("answerable"):
+            out.append(answer_form(i, ctx.token, back=back, summary="Your answer"))
+        else:
+            out.append('<p class="muted">This kind is answered with the command the question '
+                       'names, in chat.</p>')
+    else:
+        out.append(_answer_done(i))
+    out.append("</div>")
+    if f:
+        out.append(f'<div class="card finding-parts"><h2>The finding: '
+                   f'<a href="{e(lists.finding_page(f["case_id"]))}">{e(finding_title(f))}'
+                   f'</a></h2>' + lead_table(f) + full_id(f) + _finding_folds(f) + "</div>")
+    out.append(_batch_note(side, iid))
+    out.append(_full_text(i) + (_other_ways(i) if i["state"] == "open" else ""))
+    body = "".join(x for x in out if x)
+    return page(ctx, p.get("few") or i["title"], _with_side(side, iid, body),
+                active="todo" if (side or {}).get("key") != lists.HANDLED else "findings")
+
+
+def _batch_note(side: Optional[Mapping[str, Any]], iid: str) -> str:
+    """For a fact that waits with others as one card: each of them, each
+    answered on its own page."""
+    if not side:
+        return ""
+    row = next((r for r in side["rows"] if any(w["item_id"] == iid
+                                               for w in r.get("batch") or ())), None)
+    if row is None:
+        return ""
+    li = "".join(
+        f'<li>{e(w.get("fact") or w["item_id"])}' + (" (this one)" if w["item_id"] == iid else
+        f' <a href="{e(lists.item_page(w["item_id"], side["key"]))}">open it</a>') + "</li>"
+        for w in row["batch"])
+    return (f'<div class="card"><p>{e(_cap(guide.batch_what(len(row["batch"]))))}: they wait '
+            f'together; answer each on its own page.</p><ul>{li}</ul></div>')
+
+
+def find_page(ctx: Ctx, q: str, res: Mapping[str, Any]) -> str:
+    """The search box's answer when no one finding is named: the findings
+    whose name, short ID, full ID or pool hold every word."""
+    head = (f'<h1>Find</h1><form class="find big" method="get" action="/find" role="search">'
+            f'<label>Find a finding <input type="search" name="q" value="{e(q)}"></label> '
+            '<button type="submit">Find</button></form>')
+    if res.get("none"):
+        body = f'<p class="muted">{e(_cap(str(res["none"])))}.</p>'
+    elif not res.get("rows"):
+        body = (f'<p class="muted">No finding matches “{e(q)}”.</p>' if q else
+                '<p class="muted">Type a name, a short ID such as F-33, or a full ID.</p>')
+    else:
+        rows = [{"type": "finding", "id": f["case_id"], "ref": None, "item": None,
+                 "finding": f, "note": None} for f in res["rows"]]
+        body = (_rows(rows, None, steps=True)
+                + (f'<p class="muted small">And {res["more"]} more: add a word.</p>'
+                   if res.get("more") else ""))
+    return page(ctx, "Find", head + body, active="findings")
 
 
 # --------------------------------------------------------------------------- #
@@ -2824,7 +2798,7 @@ def standing_rule_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = N
                  'hours=H,dollars=D</code> (or <code>--clear-cost-limit</code>) and '
                  '<code>--set-loop-limits steps=N,captures=N</code>.</p>')
     for d in v["drafts"]:
-        link = (f' <a href="{e(inbox_link(d["item"]))}">Open its card in the inbox</a>.'
+        link = (f' <a href="{e(lists.item_page(d["item"]))}">Open its card</a>.'
                 if d.get("item") else "")
         lines = "".join(f"<li>{e(x)}</li>" for x in d["lines"])
         parts.append(f'<div class="note"><p><b>Waits on your go:</b> cluster change '
@@ -2933,7 +2907,7 @@ def _waiting(v: Mapping[str, Any], kind: str) -> str:
     for d in v.get("drafts") or []:
         if d["kind"] != kind:
             continue
-        link = (f' <a href="{e(inbox_link(d["item"]))}">Open its card in the inbox</a>.'
+        link = (f' <a href="{e(lists.item_page(d["item"]))}">Open its card</a>.'
                 if d.get("item") else "")
         lines = "".join(f"<li>{e(x)}</li>" for x in d["lines"])
         out.append(f'<div class="note"><p><b>Waits on your go:</b> <code>{e(d["name"])}</code> '
