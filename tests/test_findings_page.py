@@ -229,7 +229,7 @@ def test_an_empty_workspace_says_so(tmp_path):
     finally:
         r.stop()
     assert st == 200 and "No findings yet." in page
-    assert "No go to give. No question to answer." in page
+    assert "No decisions waiting on you." in page
     assert '<h2 id="waiting">' not in page
 
 
