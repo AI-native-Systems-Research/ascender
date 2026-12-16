@@ -72,6 +72,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import statistics
@@ -140,7 +141,8 @@ class GuideError(ValueError):
 #    "running_since": "HH:MM" | None   (state running: the newest run's start, UTC),
 #    "found": {"text", "days": [..], "flags": n, "grouped": bool},
 #    "goal": {"goal_id", "priority", "target", "result" (met | missed | not known | None:
-#             not checked), "value_text", "why", "what", "day"} | None,
+#             not checked), "value" (the number, in the target's unit) | None,
+#             "value_text", "why", "what", "day"} | None,
 #    "worth": "<text>" | None,
 #    "notes": {"text", "date", "file", "cut": bool} | None,
 #    "plain": {"short", "affects"}   the notes' "In short:" and "What it affects:"
@@ -153,6 +155,8 @@ class GuideError(ValueError):
 #    "answered": [ItemRef]   your answer is in; Ascender acts on it next run,
 #    "ended": {"as" (closed.as, or "work-item" at stage action, "shipped" at
 #              follow-up), "at", "text", "left_for_you": "<text>" | None} | None,
+#    "passed_on": bool   a hand-off the owner passed to the operators (the
+#                 case's action.approved), not shipped yet,
 #    "next": "<one line: what happens next, or what you do>",
 #    "requested": [{"request_id", "step", "asked_at"}]   open "Do this now" requests
 #                 from the page (guide/requests/, ascender.guide_requests), oldest first,
@@ -867,7 +871,7 @@ def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mappin
             pr = row.get("priority")
         goal = {"goal_id": str(gid), "priority": pr, "target": row.get("target"),
                 "result": row.get("result") if row else None,
-                "value_text": row.get("value_text"), "why": row.get("why"),
+                "value": _number(row.get("value")), "value_text": row.get("value_text"), "why": row.get("why"),
                 "what": row.get("what"), "day": day if row else None}
     parts = []
     if case.get("opened_from") == "question":
@@ -1203,7 +1207,25 @@ def _finding(ws: Path, case: Mapping[str, Any], events: Sequence[Mapping[str, An
                                  if isinstance(r, Mapping)]),
             "steps": steps, "answered": [], "ended": _ended(case) if done else None,
             "next": None, "running_since": None, "requested": [], "buttons": [],
-            "hold": None, "leads": leads_mod.summary(ws, case["case_id"])}
+            "hold": None, "leads": leads_mod.summary(ws, case["case_id"]),
+            "passed_on": _passed_on(case)}
+
+
+def _passed_on(case: Mapping[str, Any]) -> bool:
+    """A hand-off the owner passed on (the "approved" answer) and that has
+    not shipped: what the page shows as "Passed on"."""
+    a = case.get("action")
+    if not isinstance(a, Mapping) or a.get("route") != "handoff":
+        return False
+    return bool(a.get("approved")) and not (a.get("shipped") or {}).get("day") \
+        and case.get("status") != "closed"
+
+
+def _number(x: Any) -> Optional[float]:
+    """A goal row's value when it is a real, finite number; else None."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        return None
+    return float(x)
 
 
 def _place(f: dict[str, Any], case: Mapping[str, Any], ref: dict[str, Any]) -> None:

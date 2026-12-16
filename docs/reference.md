@@ -86,11 +86,21 @@ Open: http://127.0.0.1:53817/?t=...
 Ctrl-C to stop.
 ```
 
-- **"Findings"** (`/`): one line on what waits on you, then a "Waiting on
-  you" table, one row per finding, each ask a link to where you answer it.
-  Below it, every finding, in progress and done, with filters, 25 rows a
-  page. Each finding has its own page with its full map and its buttons
-  at the top. The inbox is at `/inbox`.
+- **"Findings"** (`/`): the headline says how many gos and questions
+  wait on you, or "No decisions waiting on you". Hand-offs are counted on
+  the line below it, not as questions. Then a "Waiting on you" table of
+  the gos and questions, gos first, one row per finding, each ask a link
+  to where you answer it. Then the hand-offs, one list grouped by pool.
+  The pool with the worst finding comes first, and inside a pool the
+  worst comes first. The order uses saved data only: how far over its
+  goal a finding is, then goal priority, then days seen, then the newest
+  day, then the finding ID. A miss of 5× or more is red. A hand-off you
+  passed on says "Passed on". Each pool shows three rows; the rest are in
+  a fold that says how many it holds. Below that, the form to ask a
+  question, then "All findings", in progress and done, with filters, 25
+  rows a page, in a fold. It opens by itself when the link holds a filter
+  or a page number. Each finding has its own page with its full map and
+  its buttons at the top. The inbox is at `/inbox`.
 - **"Goals and rules"** (`/rules`): each pool's goals, with their error
   budget, then a card each for the SLO check, the traffic shape alert,
   the tier check, the stall check and the router check: that they run,

@@ -18,7 +18,7 @@ from html import escape
 from typing import Any, Iterable, Mapping, Optional, Sequence
 from urllib.parse import quote, urlencode
 
-from ascender import guide, plain
+from ascender import guide, plain, worst_first
 from ascender.cases import edit, leads as leads_mod
 from ascender.ui import md
 
@@ -147,6 +147,8 @@ def _hidden(token: str, **fields: Any) -> str:
 
 #: Rows per page in each table under "All findings" (owner 2026-12-02). The
 #: "Waiting on you" table is never cut: nothing that waits on you is hidden.
+#: The hand-offs list folds rows past POOL_ROWS a pool, always counted and
+#: always in the page (issue #110).
 PAGE_ROWS = 25
 #: Each table's page number in the link, so the two page on their own.
 PAGE_KEYS = {"open": "open_page", "closed": "done_page"}
@@ -203,8 +205,9 @@ def _all_findings(ctx: Ctx, rows: Mapping[str, Any], shown: Mapping[str, list],
                   f: Mapping[str, str], pools: Sequence[Mapping[str, Any]],
                   pool_goals: Mapping[str, Mapping[str, int]],
                   by_case: Mapping[str, Mapping[str, Any]]) -> str:
-    """The lower half of the Findings page: the counts, the filters (they
-    live in the link), the ask form, and the two tables, a page at a time."""
+    """The lower half of the Findings page, inside its fold: the counts,
+    the filters (they live in the link) and the two tables, a page at a
+    time. The ask form is outside the fold (findings_page)."""
     c = rows["counts"]
     every = rows["open"] + rows["closed"]
     show = f.get("show") if f.get("show") in SHOW_WORDS else "all"
@@ -237,7 +240,7 @@ def _all_findings(ctx: Ctx, rows: Mapping[str, Any], shown: Mapping[str, list],
   <button type="submit">Filter</button>
   <a href="/">Clear</a>
 </form>"""
-    parts = [head, _ask_form(ctx, pools, pool_goals)]
+    parts = [head]
     if show in ("open", "all"):
         n = page_number(f, "open", len(shown["open"]))
         parts.append(_open_table(shown["open"], n, by_case) + _pager(f, "open", len(shown["open"]), n))
@@ -1251,12 +1254,15 @@ def _ask_line(w: Mapping[str, Any], what: Optional[str] = None) -> str:
 
 def _waiting_rows(doc: Mapping[str, Any], last_seen: Mapping[str, Any]) -> list[str]:
     """One row per finding with something waiting on you (gos first, then
-    the map's order), then the items that belong to no finding. The drafted
+    the map's order), then the items that belong to no finding. A hand-off's
+    "say when it shipped" is not here: it is in the hand-offs list (issue
+    #110), so a finding with a hand-off and another ask shows each ask once,
+    in its own place. The drafted
     facts with no finding are one row (findings guide design, "The weekly
     batch comes as one card"), each fact still answered on its own."""
     found = []
     for f in list(doc["findings"]) + list(doc["done"]):
-        waits = [w for s in f["steps"] for w in s["waits"]]
+        waits = [w for s in f["steps"] for w in s["waits"] if not is_handoff(w)]
         if not waits:
             continue
         waits.sort(key=lambda w: w.get("need") != "go")
@@ -1289,26 +1295,134 @@ def _waiting_rows(doc: Mapping[str, Any], last_seen: Mapping[str, Any]) -> list[
     return out
 
 
-def _summary(doc: Mapping[str, Any]) -> str:
-    """The one line at the top: the gos and questions that wait on you, and
-    the newest data. The same counts as `ascender map --top`."""
+def is_handoff(w: Mapping[str, Any]) -> bool:
+    """A hand-off's "say when it shipped": bookkeeping, not a decision."""
+    return w.get("kind") == HANDOFF_KIND
+
+
+#: The inbox kind of a hand-off's "say when it shipped" (guide.INPUT_WHAT).
+HANDOFF_KIND = "handoff"
+#: Rows shown in each pool of the hand-offs list; the rest are in a fold that
+#: says how many it holds. Always counted, always in the page (issue #110:
+#: this changes the owner's "nothing that waits on you is hidden" for
+#: hand-offs only; they are bookkeeping, not decisions).
+POOL_ROWS = 3
+
+
+def handoff_waits(doc: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """(finding, ask) for each hand-off that waits on you, in the map's order."""
+    return [(f, w) for f in list(doc["findings"]) + list(doc["done"])
+            for s in f["steps"] for w in s["waits"] if is_handoff(w)]
+
+
+def _decisions(doc: Mapping[str, Any]) -> tuple[int, int]:
+    """(gos, questions) that need you: the map's counts (`ascender map
+    --top`), less the hand-offs in the hand-offs list. A hand-off item
+    whose finding the map can't place (it is in "other") stays a question,
+    in the "Waiting on you" table, so it is counted and shown once."""
     t = doc["top"]
-    d, q = len(t["decisions"]), len(t["questions"])
-    gos = f'<b>{d}</b> go{"" if d == 1 else "s"} to give' if d else "No go to give"
-    qs = (f'<b>{q}</b> question{"" if q == 1 else "s"} to answer' if q
-          else "no question to answer")
-    return (f'<p class="summary"><span class="you">{gos}. {_cap(qs)}.</span> '
-            f'<span class="muted">Latest data: {e(doc.get("latest_data") or "no tick yet")}.'
-            '</span></p>')
+    ho = {w["item_id"] for _, w in handoff_waits(doc)}
+    return len(t["decisions"]), len([q for q in t["questions"] if q["item_id"] not in ho])
+
+
+def _summary(doc: Mapping[str, Any]) -> str:
+    """The headline is the answer: the gos and questions that need you, or
+    "No decisions waiting on you"; the hand-offs on the line below, not as
+    questions (issue #110). Then the newest data."""
+    d, q = _decisions(doc)
+    if d or q:
+        gos = f'<b>{d}</b> go{"" if d == 1 else "s"} to give' if d else "No go to give"
+        qs = (f'<b>{q}</b> question{"" if q == 1 else "s"} to answer' if q
+              else "no question to answer")
+        head = f"{gos}. {_cap(qs)}."
+    else:
+        head = "No decisions waiting on you."
+    out = (f'<p class="summary"><span class="you">{head}</span> '
+           f'<span class="muted">Latest data: {e(doc.get("latest_data") or "no tick yet")}.'
+           '</span></p>')
+    ho = handoff_waits(doc)
+    if ho:
+        n = len(ho)
+        passed = sum(1 for f, _ in ho if f.get("passed_on"))
+        out += (f'<p class="handoff-line">{n} hand-off{" is" if n == 1 else "s are"} ready '
+                'for the operators' + (f' ({passed} passed on)' if passed else '')
+                + f'. {HANDOFF_ASK}</p>')
+    return out
+
+
+#: What the hand-offs line asks of you.
+HANDOFF_ASK = "Open one to say it shipped."
+
+
+def _seen(f: Mapping[str, Any]) -> str:
+    """"Seen 4 days, last on 2026-11-25", from the days the map saved."""
+    days = sorted({str(d) for d in (f.get("found") or {}).get("days") or [] if d})
+    if not days:
+        return "No day recorded"
+    n = len(days)
+    if n == 1:
+        return f"Seen 1 day, on {days[0]}"
+    return f"Seen {n} days, last on {days[-1]}"
+
+
+def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any]) -> str:
+    words, red = worst_first.label(f)
+    passed = (' <span class="tag passed" title="you passed it to the operators; it has not '
+              'shipped yet">Passed on</span>') if f.get("passed_on") else ""
+    return (f'<li class="ho"><div class="ho-main"><a href="{e(wait_link(w))}" '
+            f'title="{e(w["item_id"])}">{e(f["title"])}</a> '
+            f'<span class="cid">{e(f["case_id"])}</span>'
+            f'<br><span class="muted small">{e(_seen(f))}</span></div>'
+            f'<div class="ho-side"><span class="miss{" red" if red else ""}">{e(words)}</span>'
+            f'{passed}</div></li>')
+
+
+def _handoffs(doc: Mapping[str, Any]) -> str:
+    """The hand-offs, one list grouped by pool: the pool with the worst
+    finding first, worst first inside a pool (ascender.worst_first, from
+    saved data only), POOL_ROWS a pool and the rest in a fold that says how
+    many it holds. A plain <details>: it works with no script."""
+    ho = handoff_waits(doc)
+    if not ho:
+        return ""
+    asks: dict[str, list] = {}
+    for f, w in ho:
+        asks.setdefault(f["case_id"], []).append(w)
+    found = {f["case_id"]: f for f, _ in ho}
+    groups = []
+    for pool, fs in worst_first.by_pool(found.values()):
+        rows = [_handoff_row(f, w) for f in fs for w in asks[f["case_id"]]]
+        more = rows[POOL_ROWS:]
+        fold = (f'<details class="more"><summary>Show {len(more)} more</summary>'
+                f'<ul class="checklist">{"".join(more)}</ul></details>') if more else ""
+        n = len(fs)
+        groups.append(
+            f'<div class="pool-group"><div class="pool-head"><b>{e(pool)}</b>'
+            f'<span class="muted">{n} finding{"" if n == 1 else "s"}</span></div>'
+            f'<ul class="checklist">{"".join(rows[:POOL_ROWS])}</ul>{fold}</div>')
+    return (f'<h2 id="handoffs">Hand-offs <span class="muted">({len(ho)})</span></h2>'
+            f'<div class="handoffs">{"".join(groups)}</div>'
+            '<p class="muted small">Worst first: goals missed by the most, then goal '
+            'priority, then days seen. Red: '
+            f'{worst_first.times(worst_first.RED_AT)} over goal or more.</p>')
+
+
+#: The query keys that open "All findings" by themselves: a filter or a
+#: page number in the link.
+ALL_KEYS = ("show", "pool", "ns", "stage", "closed_as", "mine", "q", *PAGE_KEYS.values())
 
 
 def findings_page(ctx: Ctx, view: Mapping[str, Any], f: Mapping[str, str], *,
                   msg: Optional[str] = None) -> str:
     """The first page, "Findings" (owner 2026-12-02: "Your findings" and
-    "All findings" made one page). A line with what waits on you; the
-    "Waiting on you" table, one row per finding, each ask a link to where it
-    is answered; then every finding, with filters, a page at a time. A
-    finding's buttons are on its own page."""
+    "All findings" made one page; issue #110: the headline is the answer).
+    A headline with the decisions that wait on you, and the hand-offs on the
+    line below; the "Waiting on you" table of gos and questions, one row per
+    finding, each ask a link to where it is answered; the hand-offs, one
+    list grouped by pool, worst first; the ask form; then every finding, with
+    filters, a page at a time, in a fold that opens by itself when the link
+    holds a filter or a page number. A finding's buttons are on its own
+    page."""
     doc, rows = view["map"], view["rows"]
     by_case = {x["case_id"]: x for x in list(doc["findings"]) + list(doc["done"])}
     last_seen = {r["case_id"]: r["last_seen"] for r in rows["open"] + rows["closed"]}
@@ -1325,6 +1439,7 @@ def findings_page(ctx: Ctx, view: Mapping[str, Any], f: Mapping[str, str], *,
             f'<tbody>{"".join(waiting)}</tbody></table>'
             '<p class="muted small">Click an ask to answer it. Click a finding to read it and '
             'act on it.</p>')
+    parts.append(_handoffs(doc))
     answered = len(doc.get("other_answered") or []) + sum(
         len(x.get("answered") or []) for x in by_case.values())
     if answered:
@@ -1332,15 +1447,19 @@ def findings_page(ctx: Ctx, view: Mapping[str, Any], f: Mapping[str, str], *,
     if not rows["open"] and not rows["closed"] and not waiting:
         parts.append('<p class="muted">No findings yet. The daily tick turns flags into '
                      'findings; they show here.</p>')
-    parts.append(_all_findings(ctx, rows, view["shown"], f, view["pools"], view["pool_goals"],
-                               by_case))
-    parts.append('<p class="muted small">Where it is: a box per step, '
+    parts.append(_ask_form(ctx, view["pools"], view["pool_goals"]))
+    opened = " open" if any(f.get(k) for k in ALL_KEYS) else ""
+    parts.append(f'<details class="all-fold"{opened}><summary class="all-sum">All findings, '
+                 'in progress and done</summary>'
+                 + _all_findings(ctx, rows, view["shown"], f, view["pools"],
+                                 view["pool_goals"], by_case)
+                 + '<p class="muted small">Where it is: a box per step, '
                  '<span class="steps"><i class="done"></i></span>done '
                  '<span class="steps"><i class="now"></i></span>now '
                  '<span class="steps"><i class="todo"></i></span>to do '
                  '<span class="steps"><i class="maybe"></i></span>maybe '
                  '<span class="steps"><i class="skipped"></i></span>skipped. '
-                 "Hover a box to see its step's name.</p>")
+                 "Hover a box to see its step's name.</p></details>")
     return page(ctx, "Findings", "\n".join(x for x in parts if x), active="findings")
 
 
