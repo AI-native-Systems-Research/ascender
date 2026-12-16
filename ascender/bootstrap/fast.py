@@ -655,12 +655,15 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     day = today.isoformat()
 
     # 2. The token: the owner's own step, outside the chat.
+    #    The same stat-only check as the preview and the logins check, so an
+    #    empty file or one others can read stops here too, not just a missing one.
     tf = Path(str(ev["detail"]["token_file"])).expanduser()
-    if not tf.is_file():
+    lines = token_lines(str(tf), str(ev["detail"]["server"]))
+    if lines:
         raise FastError("\n".join(
-            [f"the Prometheus token file {tf} is not there yet. The read yes holds until it "
-             "runs out, so nothing is lost by waiting."]
-            + token_lines(str(tf), str(ev["detail"]["server"]))[1:]))
+            [f"the Prometheus token file is not ready: "
+             f"{lines[0].removeprefix('The token file is not ready: ')} The read yes holds "
+             "until it runs out, so nothing is lost by waiting."] + lines[1:]))
 
     # 3. The probe: how far back Prometheus keeps data (reused within the day).
     probed = None

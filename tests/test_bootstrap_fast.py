@@ -477,6 +477,24 @@ def test_the_yes_says_the_draft_needs_the_token(owner):
     _token_help_in(o, out)
 
 
+def test_the_draft_stops_on_a_token_others_can_read(owner):
+    """The draft's gate is the preview's check: not only a missing file."""
+    o = owner
+    _yes1(o)
+    o.make_token()
+    o.token_file().chmod(0o644)
+    rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all")
+    assert rc == 1 and out.startswith("STOPPED:"), out
+    assert f"others can read the token file {o.token_file()}" in out
+    _token_help_in(o, out)
+    assert o.sent()[1] == 0                   # Prometheus was never asked
+    assert not fast.bundle_path(o.ws).exists()
+    o.token_file().write_text("")             # an empty one stops too
+    o.token_file().chmod(0o600)
+    rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all")
+    assert rc == 1 and f"the token file {o.token_file()} is empty" in out, out
+
+
 def test_yes1_records_the_event_makes_the_folder_and_finds_the_pools(owner):
     o = owner
     code = _yes1(o)
