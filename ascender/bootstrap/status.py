@@ -416,6 +416,30 @@ def _cluster_doc(ws: Path) -> dict[str, Any]:
     return doc if isinstance(doc, dict) else {}
 
 
+def token_file_problem(token_file: Any) -> Optional[str]:
+    """What is wrong with the Prometheus token file, or None when it is
+    there, not empty, yours and private. It looks at the file's size, owner
+    and mode only: it never opens it."""
+    p = Path(os.path.expanduser(str(token_file)))
+    try:
+        st = os.stat(p)
+    except FileNotFoundError:
+        return f"the token file {p} is not there yet"
+    except OSError as exc:
+        return f"the token file {p} cannot be looked at ({exc.strerror})"
+    if not stat.S_ISREG(st.st_mode):
+        return f"the token file {p} is not a file"
+    if st.st_size == 0:
+        return f"the token file {p} is empty"
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return f"the token file {p} belongs to another user"
+    if not st.st_mode & stat.S_IRUSR:
+        return f"you cannot read the token file {p} yourself: run `chmod 600 {_q(p)}`"
+    if st.st_mode & 0o077:
+        return f"others can read the token file {p}: run `chmod 600 {_q(p)}`"
+    return None
+
+
 def check_logins(ctx: Context) -> Check:
     import yaml
     from ascender import cluster_discover
@@ -431,26 +455,9 @@ def check_logins(ctx: Context) -> Check:
     if not tf:
         problems.append("cluster.yaml names no prometheus token_file")
     else:
-        p = Path(os.path.expanduser(tf))
-        try:
-            st = os.stat(p)
-        except FileNotFoundError:
-            problems.append(f"the token file {p} is not there yet")
-        except OSError as exc:
-            problems.append(f"the token file {p} cannot be looked at ({exc.strerror})")
-        else:
-            if not stat.S_ISREG(st.st_mode):
-                problems.append(f"the token file {p} is not a file")
-            elif st.st_size == 0:
-                problems.append(f"the token file {p} is empty")
-            elif hasattr(os, "getuid") and st.st_uid != os.getuid():
-                problems.append(f"the token file {p} belongs to another user")
-            elif not st.st_mode & stat.S_IRUSR:
-                problems.append(f"you cannot read the token file {p} yourself: run "
-                                f"`chmod 600 {_q(p)}`")
-            elif st.st_mode & 0o077:
-                problems.append(f"others can read the token file {p}: run "
-                                f"`chmod 600 {_q(p)}`")
+        why = token_file_problem(tf)
+        if why:
+            problems.append(why)
     # The kubeconfig: the context cluster.yaml names, and its server.
     has_kube = isinstance(doc.get("kubernetes"), Mapping)
     if has_kube:

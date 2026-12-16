@@ -191,6 +191,8 @@ def test_no_workspace_stops_it(made):
 
 @pytest.mark.parametrize("args,word", [
     (["--workspace"], "--workspace needs a folder"),
+    (["--token-file"], "--token-file needs a path"),
+    (["--server"], "--server needs the cluster's API URL"),
     (["--nope"], "unknown argument: --nope"),
 ])
 def test_a_bad_argument_stops_it(made, args, word):
@@ -298,6 +300,118 @@ def test_a_trace_never_prints_the_token(made, how):
         assert TOKEN not in proc.stdout and TOKEN not in proc.stderr
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert made.token.read_text() == TOKEN + "\n"
+
+
+# --------------------------------------------------------------------------- #
+# Before cluster.yaml: --token-file and --server (issue #138)
+# --------------------------------------------------------------------------- #
+
+
+def _flags(made, server: str = SERVER) -> list[str]:
+    return ["--token-file", str(made.token), "--server", server]
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+def test_with_no_cluster_yaml_the_flags_are_enough(made, workspace):
+    (made.ws / "cluster.yaml").unlink()
+    proc = made.run(*_flags(made), workspace=workspace)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert made.token.read_text() == TOKEN + "\n" and _mode(made.token) == 0o600
+    assert made.leftovers() == []
+    out = proc.stdout
+    assert "OK: the token file is there and only you can read it" in out
+    assert "no write credential is set" in out
+    assert "the kubeconfig is checked later" in out
+    assert "Ascender reads Prometheus at" not in out    # no URL is known yet
+    assert "cluster-monitoring-view" in out             # the read-only advice
+    assert made.calls() == ["whoami --show-server", "whoami -t"]
+    assert not (made.ws / "cluster.yaml").exists()      # nothing else is written
+
+
+def test_flags_with_a_tilde_and_a_trailing_slash(made):
+    (made.ws / "cluster.yaml").unlink()
+    proc = made.run("--token-file=~/secret/prom-token", f"--server={SERVER}/",
+                    workspace=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert made.token.read_text() == TOKEN + "\n"
+
+
+@pytest.mark.parametrize("give", ["--token-file", "--server"])
+def test_one_flag_alone_is_not_enough_without_cluster_yaml(made, give):
+    (made.ws / "cluster.yaml").unlink()
+    one = _flags(made)[:2] if give == "--token-file" else _flags(made)[2:]
+    proc = made.run(*one)
+    _stopped(made, proc, "has no cluster.yaml yet, so give --token-file <path>")
+    assert made.calls() == []
+    proc = made.run(*one, workspace=False)
+    _stopped(made, proc, "or --token-file <path> and --server <url>")
+
+
+def test_flags_and_another_clusters_login_stop_it(made):
+    (made.ws / "cluster.yaml").unlink()
+    proc = made.run(*_flags(made), workspace=False, FAKE_OC_SERVER=OTHER)
+    _stopped(made, proc, f"oc is logged in to {OTHER}, but --server names {SERVER}")
+
+
+@pytest.mark.parametrize("server,word", [
+    ("api.demo.example.test:6443", "--server must be the cluster API URL"),
+])
+def test_a_server_that_is_not_a_url_stops_it(made, server, word):
+    (made.ws / "cluster.yaml").unlink()
+    proc = made.run(*_flags(made, server=server), workspace=False)
+    _stopped(made, proc, word)
+    assert made.calls() == []
+
+
+def test_a_relative_token_file_flag_stops_it(made):
+    (made.ws / "cluster.yaml").unlink()
+    proc = made.run("--token-file", "relative/prom-token", "--server", SERVER,
+                    workspace=False)
+    _stopped(made, proc, "--token-file must be a full path")
+
+
+def test_flags_that_agree_with_cluster_yaml_are_fine(made):
+    proc = made.run(*_flags(made, server=SERVER + "/"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "OK: the token file is there and only you can read it" in proc.stdout
+    assert "kubectl knows the context" in proc.stdout   # the full logins check ran
+
+
+@pytest.mark.parametrize("flag,value,word", [
+    ("--token-file", "/elsewhere/prom-token", "(prometheus.token_file)"),
+    ("--server", OTHER, "(kubernetes.server)"),
+])
+def test_a_flag_that_disagrees_with_cluster_yaml_stops_it(made, flag, value, word):
+    proc = made.run(flag, value)
+    _stopped(made, proc, f"{flag} names {value}, but cluster.yaml names")
+    assert word in proc.stderr
+    assert made.calls() == []
+
+
+def test_a_flag_fills_what_cluster_yaml_lacks(made):
+    doc = yaml.safe_load((made.ws / "cluster.yaml").read_text())
+    del doc["kubernetes"]
+    (made.ws / "cluster.yaml").write_text(yaml.safe_dump(doc))
+    proc = made.run("--server", SERVER)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert made.token.read_text() == TOKEN + "\n"
+    # The token is saved where --token-file says, but the logins check still
+    # wants cluster.yaml to name it: the daily run reads it from there.
+    made.cluster_yaml(token_file="")
+    made.token.unlink()
+    proc = made.run("--token-file", str(made.token))
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+    assert made.token.read_text() == TOKEN + "\n"
+    assert "FAILED: cluster.yaml names no prometheus token_file" in proc.stdout
+
+
+def test_with_no_cluster_yaml_a_write_credential_fails_the_check(made):
+    (made.ws / "cluster.yaml").unlink()
+    proc = made.run(*_flags(made), workspace=False, KUBE_TOKEN="")
+    assert proc.returncode == 4, proc.stdout + proc.stderr
+    assert made.token.read_text() == TOKEN + "\n" and _mode(made.token) == 0o600
+    assert "FAILED: a write credential is set in this shell: KUBE_TOKEN" in proc.stdout
+    assert "then run this again" in proc.stderr
 
 
 # --------------------------------------------------------------------------- #
