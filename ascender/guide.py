@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from ascender import inbox, ledger, plain
-from ascender.cases import leads as leads_mod, store
+from ascender.cases import leads as leads_mod, measured, numbers, store
 from detectors.core import files, timing
 
 NOT_KNOWN = "not known"
@@ -134,6 +134,8 @@ class GuideError(ValueError):
 #
 # Finding:
 #   {"case_id", "title", "pool_id", "also_pools", "status" (open | closed),
+#    "short_id": "F-33" | None   (None until the tick numbers an older finding),
+#    "measured": "<the measured part of the title, frozen: "... at first">" | None,
 #    "stage", "waiting" (the case's own field),
 #    "group": "go" | "input" | "rest" | "done",
 #    "state": one of STATES, "state_text": "<one plain line>",
@@ -1202,6 +1204,8 @@ def _finding(ws: Path, case: Mapping[str, Any], events: Sequence[Mapping[str, An
     found, goal = _found(ws, case, goals_by_pool, latest_day, problems)
     steps = _steps(case, events, done=done, latest_day=latest_day)
     return {"case_id": case["case_id"], "title": case.get("title") or case["case_id"],
+            "short_id": numbers.short_id(case),
+            "measured": measured.words(measured.for_case(ws, case)),
             "pool_id": case.get("pool_id"), "also_pools": list(case.get("also_pools") or []),
             "status": case.get("status"), "stage": case.get("stage"),
             "waiting": case.get("waiting"), "group": "done" if done else "rest",
@@ -1547,7 +1551,8 @@ def _go_card(f: Mapping[str, Any], case: Mapping[str, Any], ref: Mapping[str, An
                         else "the plan gives no cost estimate")
     return {"item_id": ref["item_id"], "kind": kind, "ask": GO_ASK.get(kind, "give your go?"),
             "label": GO_LABEL.get(kind, "Give the go"),
-            "finding": {"case_id": f["case_id"], "title": f["title"], "pool_id": f["pool_id"]},
+            "finding": {"case_id": f["case_id"], "title": f["title"], "pool_id": f["pool_id"],
+                        "short_id": f.get("short_id"), "measured": f.get("measured")},
             "found": (f.get("found") or {}).get("text") or "nothing recorded",
             "worth": f.get("worth") or "not known yet",
             "plan": _plan_lines(case),
@@ -2092,14 +2097,21 @@ def card_lines(card: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def id_words(f: Mapping[str, Any]) -> str:
+    """"F-33, <long ID>", or the long ID alone before it has a number."""
+    return f"{f['short_id']}, {f['case_id']}" if f.get("short_id") else str(f["case_id"])
+
+
 def _finding_lines(f: Mapping[str, Any], *, cards: bool = False) -> list[str]:
     """One finding as text. With `cards` (the one-finding view, `ascender
     map --case ID`), each open go's card is shown under its wait line."""
     pools = ", ".join([str(f["pool_id"])] + [str(p) for p in f.get("also_pools") or []])
-    out = [f"{f['title']}, on pool {pools} (finding {f['case_id']})"]
+    out = [f"{f['title']}, on pool {pools} (finding {id_words(f)})"]
     p = f.get("plain") or {}
     if p.get("title"):
         out.append(f"  Short title: {p['title']}")
+    if f.get("measured"):
+        out.append(f"  Measured: {f['measured']}")
     out.append(f"  In short: {p.get('short') or plain.NO_SHORT}")
     if p.get("affects"):
         out.append(f"  What it affects: {p['affects']}")
@@ -2186,7 +2198,7 @@ def render(doc: Mapping[str, Any]) -> list[str]:
         out += ["", "Done:"]
         for f in doc["done"]:
             e = f["ended"]
-            line = f"  {f['title']} (finding {f['case_id']}): {e['text']}" \
+            line = f"  {f['title']} (finding {id_words(f)}): {e['text']}" \
                 + (f", {str(e['at'])[:10]}" if e.get("at") else "") + "."
             if e.get("left_for_you"):
                 line += f" Left for you: {e['left_for_you']}."

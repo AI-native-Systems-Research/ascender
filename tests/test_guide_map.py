@@ -635,7 +635,8 @@ def test_closed_findings_newest_first(ws):
         "by Robin, in chat"
     assert find(doc, "oak-c")["ended"]["text"] == "merged into oak-b"
     t = text(doc)
-    assert "(finding oak-a): nothing to do, 2026-11-20." in t
+    # The short ID goes first, then the long one (issue #148).
+    assert f"(finding {find(doc, 'oak-a')['short_id']}, oak-a): nothing to do, 2026-11-20." in t
     for s in find(doc, "oak-a")["steps"]:
         assert s["state"] in ("done", "skipped")
     assert doc["top"]["answered"] == {"total": 4, "work_items": 1,
@@ -1145,7 +1146,7 @@ def test_cli_one_finding(ws, capsys):
     assert rc == 0 and doc["case"] == "oak-hand"
     assert doc["findings"] == [] and [f["case_id"] for f in doc["done"]] == ["oak-hand"]
     rc, out = run_cli(["map", "--workspace", str(ws.root), "--case", "oak-hand"], capsys)
-    assert "(finding oak-hand)" in out and "(finding oak-plan)" not in out
+    assert re.search(r"\(finding F-\d+, oak-hand\)", out) and "oak-plan)" not in out
     assert "Ended: work item ready: a hand-off for operators" in out
 
 

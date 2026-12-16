@@ -252,9 +252,28 @@ def _all_findings(ctx: Ctx, rows: Mapping[str, Any], shown: Mapping[str, list],
     return "\n".join(parts)
 
 
+def id_text(r: Mapping[str, Any]) -> str:
+    """A finding's IDs as text: "F-33 · <long ID>", or the long ID alone
+    until the tick numbers it (issue #148)."""
+    return f'{r["short_id"]} · {r["case_id"]}' if r.get("short_id") else str(r["case_id"])
+
+
+def id_html(r: Mapping[str, Any]) -> str:
+    """The same, for the page: the short ID in its own span, then the long
+    ID in `cid` as before."""
+    sid = f'<span class="sid">{e(r["short_id"])}</span> · ' if r.get("short_id") else ""
+    return f'{sid}<span class="cid">{e(r["case_id"])}</span>'
+
+
+def with_measured(name: Any, r: Mapping[str, Any]) -> str:
+    """A title: the plain name, then the measured part from saved data
+    ("...: 72.00 s at first"), when there is one (issue #148)."""
+    return f"{name}: {r['measured']}" if r.get("measured") else str(name)
+
+
 def _case_cell(r: Mapping[str, Any]) -> str:
-    return (f'<a href="{case_link(r["case_id"])}">{e(r["title"])}</a>'
-            f'<br><span class="cid">{e(r["case_id"])}</span>')
+    return (f'<a href="{case_link(r["case_id"])}">{e(with_measured(r["title"], r))}</a>'
+            f'<br>{id_html(r)}')
 
 
 def _page_of(rows: Sequence[Mapping[str, Any]], n: int) -> Sequence[Mapping[str, Any]]:
@@ -564,7 +583,9 @@ def answer_form(i: Mapping[str, Any], token: str, *, back: Optional[str] = None,
 
 def item_card(i: Mapping[str, Any], *, with_case: bool = True,
               token: Optional[str] = None) -> str:
-    case = (f' · finding <a href="{case_link(i["case_id"])}">{e(i["case_id"])}</a>'
+    fid = (f'{i["finding_short_id"]} · {i["case_id"]}' if i.get("finding_short_id")
+           else i.get("case_id"))
+    case = (f' · finding <a href="{case_link(i["case_id"])}">{e(fid)}</a>'
             if with_case and i.get("case_id") else "")
     head = (f'<div class="item-head">{_tag(i["state"], i["state"])} {_tag(i["kind"])} '
             f'<b>{e(i["title"])}</b> <span class="muted">{e(i["day"])} · {e(i["item_id"])}'
@@ -737,7 +758,7 @@ def _actions(ctx: Ctx, v: Mapping[str, Any]) -> str:
 <form method="post" action="{act}/close">{hid}
   <span class="radios">Close as: {close_opts}</span>{reason}{_who_field()}
   <button type="submit">Next: check it</button></form></details>""")
-        others = "".join(f'<option value="{e(o["case_id"])}">{e(o["case_id"])} ({e(o["pool_id"])}): '
+        others = "".join(f'<option value="{e(o["case_id"])}">{e(id_text(o))} ({e(o["pool_id"])}): '
                          f'{e(o["title"])}</option>' for o in v["open_others"])
         if others:
             forms.append(f"""<details class="action"><summary>Merge</summary>
@@ -1015,8 +1036,9 @@ def go_card(card: Mapping[str, Any]) -> str:
     the past runs, why it needs you, and Ascender's recommendation and why
     (design, "A go (costly)": one card per go)."""
     f = card["finding"]
-    rows = [("Finding", f'<a href="{case_link(f["case_id"])}">{e(f["title"])}</a> '
-                        f'<span class="cid">{e(f["case_id"])}</span>'
+    rows = [("Finding", f'<a href="{case_link(f["case_id"])}">'
+                        f'{e(with_measured(f["title"], f))}</a> '
+                        f'{id_html(f)}'
                         + (f' <span class="muted">pool {e(f["pool_id"])}</span>'
                            if f.get("pool_id") else "")),
             ("What was found", e(card["found"])), ("Worth", e(card["worth"]))]
@@ -1270,7 +1292,7 @@ def _waiting_rows(doc: Mapping[str, Any], last_seen: Mapping[str, Any]) -> list[
     found.sort(key=lambda x: x[0])
     out = [f'<tr><td><a href="{case_link(f["case_id"])}" title="{e(f["title"])}">'
            f'{e(finding_title(f))}</a>'
-           f'<br><span class="cid">{e(f["case_id"])}</span></td>'
+           f'<br>{id_html(f)}</td>'
            f'<td>{e(f.get("pool_id"))}</td>'
            f'<td><ul class="asks">{"".join(_ask_line(w) for w in waits)}</ul></td>'
            f'<td>{where_it_is(f)}</td><td>{e(last_seen.get(f["case_id"]) or "-")}</td></tr>'
@@ -1388,7 +1410,7 @@ def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any],
     return (f'<li class="ho"><div class="ho-left">{tick}<div class="ho-main">'
             f'<a href="{e(wait_link(w))}" '
             f'title="{e(f["title"])} ({e(w["item_id"])})">{e(finding_title(f))}</a> '
-            f'<span class="cid">{e(f["case_id"])}</span>'
+            f'{id_html(f)}'
             f'<br><span class="muted small">{e(_seen(f))}</span></div></div>'
             f'<div class="ho-side"><span class="miss{" red" if red else ""}">{e(words)}</span>'
             f'{passed}</div></li>')
@@ -1515,8 +1537,9 @@ def _answer_row(cid: str, a: Mapping[str, Any]) -> tuple[str, str]:
 
 def finding_title(f: Mapping[str, Any]) -> str:
     """A finding's title on the pages: its "Short title:" when Ascender's
-    notes give one, else the full title (issue #110)."""
-    return str((f.get("plain") or {}).get("title") or f["title"])
+    notes give one, else the full title (issue #110); then the measured
+    part, frozen at what was first measured (issue #148)."""
+    return with_measured((f.get("plain") or {}).get("title") or f["title"], f)
 
 
 def _lead_rows(p: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -1660,13 +1683,15 @@ def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
     rounds = guide.rounds_line(f)
     folds.append(_fold(
         "Path to an answer",
-        f'<p class="muted small">{_pools_text(f)} · finding <span class="cid">{e(cid)}</span>'
+        f'<p class="muted small">{_pools_text(f)} · finding {id_html(f)}'
         ' · the map, as <code>ascender map --case</code> shows it</p>'
         + (f'<p class="muted small">{e(rounds)}</p>' if rounds else '')
         + '<table class="path"><thead><tr><th></th><th>Step</th><th>What</th><th>By</th></tr>'
         f'</thead><tbody>{"".join(steps)}</tbody></table>', "path"))
     title = finding_title(f)
-    full = (f'<p class="muted full-title">{e(f["title"])}</p>' if title != f["title"] else "")
+    short = (f.get("plain") or {}).get("title")
+    full = (f'<p class="muted full-title">{e(f["title"])}</p>'
+            if short and short != f["title"] else "")
     return (f'<div class="card finding-map" id="map">'
             f'<div class="title-row"><h1>{e(title)}</h1>'
             f'<span class="fstate {e(f["state"])}">{e(STATE_TAG.get(f["state"], f["state"]))}'

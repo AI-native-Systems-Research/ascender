@@ -501,7 +501,8 @@ def test_every_go_kind_has_a_whole_card(ws):
         w = next(w for w in refs(f) if w["kind"] == kind)
         assert c["item_id"] == w["item_id"] and c["kind"] == kind
         assert c["ask"] == guide.GO_ASK[kind] and c["label"] == guide.GO_LABEL[kind]
-        assert c["finding"] == {"case_id": cid, "title": f["title"], "pool_id": "oak"}
+        assert c["finding"] == {"case_id": cid, "title": f["title"], "pool_id": "oak",
+                                "short_id": f["short_id"], "measured": f["measured"]}
         assert c["found"] == f["found"]["text"]
         assert c["worth"] == (f["worth"] or "not known yet")
         assert c["needs_you"] == guide.NEEDS_YOU[kind]
