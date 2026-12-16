@@ -150,6 +150,10 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
         record.probe_retention(workspace, pause_s=pause_s, server_labels=True)
     except SafetyError as exc:
         out(f"probe skipped: {exc}")
+    except ValueError as exc:
+        # The fast path's read gate refuses here while its yes is stale; the
+        # days above are recorded, so the run is not lost for it.
+        out(f"probe skipped: {exc}")
     return 1 if bad else 0
 
 

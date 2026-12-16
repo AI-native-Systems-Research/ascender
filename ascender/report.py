@@ -227,6 +227,13 @@ OTHER_EVENTS = (
     ("objective-confirmed", "the owner's yes set objective.yaml's status to confirmed, after "
      "`ascender objective check` passed: who, their words, and the file's sha256 before and "
      "after", "`ascender objective confirm --digest` (chat)"),
+    # Setup's fast path: two yeses instead of about ten (owner, 2026-12-15).
+    ("fast-reads", "the owner's yes to the fast path's read-only reads, listed in full: "
+     "the cluster, the workspace folder, the token file, the reads and how long the yes "
+     "lasts", "`ascender bootstrap fast start --digest` (chat)"),
+    ("fast-approved", "the owner's yes to the fast path's whole bundle: the code, their "
+     "words, and every part with its sha256, each written through today's writers",
+     "`ascender bootstrap fast approve --digest` (chat)"),
     # Findings that are stuck or wait for data (owner, 2026-12-04).
     ("step-stopped", "a finding's step was refused, or ran and changed nothing: the "
      "finding is held as stuck until something it depends on changes",

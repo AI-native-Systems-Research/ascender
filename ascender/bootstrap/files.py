@@ -2,7 +2,8 @@
 files, drafted, then written on the owner's yes.
 
     ascender bootstrap files draft --workspace W --by WHO [--clone NAME=PATH ...]
-          [--components NAME=A,B ...] [--env NAME ...] [--days N | --start DAY]
+          [--components NAME=A,B ...] [--env NAME ...] [--no-clones]
+          [--days N | --start DAY | --start first]
     ascender bootstrap files approve --workspace W --digest CODE --who NAME --quote "..."
 
 **recording.yaml.** The first day the daily run records (`start`), and the
@@ -16,7 +17,10 @@ before today (UTC), as the daily run counts them: 14 days back from
 2026-12-06.
 
 The start is never before the oldest day the newest probe says Prometheus
-fully holds (`ascender record probe`, snapshots/_probe/<day>/probe.json).
+fully holds (`ascender record probe`, snapshots/_probe/<day>/probe.json),
+except with `--start first` (the fast path's new-cluster start, owner,
+2026-12-15): recording then starts at the first finished day, so nothing
+waits on a full day of data before the owner's yes.
 Data ages out each day, so a probe made some days ago has its oldest day
 moved on by as many days. When Prometheus holds less than asked, the start
 is the oldest day held, and the draft says so. It also says which of the
@@ -24,8 +28,9 @@ first days have a 7-day look back that reaches past what is held: their
 7-day numbers miss some data, and the recorder may mark them partial. With
 no probe that found data, nothing is drafted.
 
-**repos.yaml.** One repo per `--clone NAME=PATH`. Each path must be the top
-folder of a git clone. When the clone's origin ends in another name, the
+**repos.yaml.** One repo per `--clone NAME=PATH` (or none yet, with
+`--no-clones`: `repos: []`, the fast path's default). Each path must be the
+top folder of a git clone. When the clone's origin ends in another name, the
 draft says so. The components a repo holds are the names Ascender looks it up by
 (ascender/cases/versions.py `repo_for`): a flag's component is a server
 role (prefill, decode, or both as decode+prefill), vllm, epp or gpu. A repo
@@ -112,6 +117,13 @@ def code_of(shas: Mapping[str, str]) -> str:
     return _sha(text.encode("utf-8"))
 
 
+def _bundle_ok(bundle: Mapping[str, Any], name: str, sha: str) -> None:
+    """The fast path's own yes covers this write; this part must still be
+    what the owner approved."""
+    from ascender.bootstrap import fastscope
+    fastscope.check_part(bundle, name, sha)
+
+
 def _today(today: Optional[date]) -> date:
     return today or datetime.now(timezone.utc).date()
 
@@ -167,6 +179,17 @@ def start_day(ws: Path, *, today: Optional[date] = None, days: Optional[int] = N
         raise FilesError("give --days or --start, not both")
     if days is not None and days < 1:
         raise FilesError("--days must be 1 or more")
+    if str(start or "").strip() == "first":
+        # The fast path's new-cluster start (owner, 2026-12-15): nothing waits
+        # for a full day before the owner's yes. Recording starts at the
+        # first finished day, which is today once it ends (00:00 UTC
+        # tomorrow); today's part-day stays in the so-far capture, apart.
+        notes = [f"recording starts at the first finished day, {today}: the first daily "
+                 f"run records it {utc_day_words(today)}. Nothing waits on a finished day "
+                 "before that."]
+        return {"start": today.isoformat(), "first": None, "last": last.isoformat(),
+                "days": 0, "oldest": None, "asked": today.isoformat(), "capped": False,
+                "partial_7d": [], "notes": notes}
     oldest, notes = oldest_held(ws, today)
     if oldest > last and notes:
         # oldest_held moved the probe's oldest day on by the probe's age: the
@@ -207,6 +230,13 @@ def start_day(ws: Path, *, today: Optional[date] = None, days: Optional[int] = N
     return {"start": first.isoformat(), "first": first.isoformat(), "last": last.isoformat(),
             "days": n, "oldest": oldest.isoformat(), "asked": asked.isoformat(),
             "capped": capped, "partial_7d": short, "notes": notes}
+
+
+def utc_day_words(day: date) -> str:
+    """When a day finishes, in plain words (a local import keeps this module
+    importable without the utc_days helpers)."""
+    from ascender import utc_days
+    return utc_days.after_day_words(day)
 
 
 def short_lookback(first: date, last: date, oldest: date) -> list[str]:
@@ -414,9 +444,11 @@ def _repo_line(r: Mapping[str, Any]) -> str:
 
 def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence[str] = (),
           envs: Sequence[str] = (), days: Optional[int] = None, start: Optional[str] = None,
-          today: Optional[date] = None, at: Optional[str] = None) -> dict[str, Any]:
+          today: Optional[date] = None, at: Optional[str] = None,
+          allow_empty: bool = False) -> dict[str, Any]:
     """Draft each of the three files that is not there yet, in
-    bootstrap/files-draft/. Writes nothing else."""
+    bootstrap/files-draft/. Writes nothing else. `allow_empty`: repos.yaml
+    with no clone yet (the fast path's default; owner, 2026-12-15)."""
     ws = Path(ws)
     if not str(by or "").strip():
         raise FilesError("say who drafts it (--by)")
@@ -452,10 +484,16 @@ def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence
         notes.extend(s["notes"])
         info["recording"] = s
     if "repos.yaml" in todo:
-        repos = repo_entries(clones, components)
+        repos = repo_entries(clones, components) if clones or not allow_empty else []
         texts["repos.yaml"] = render_repos(repos, day)
-        lines.append("repos.yaml: " + "; ".join(_repo_line(r) for r in repos) + ".")
+        lines.append("repos.yaml: " + (
+            "no clone yet (repos: []); a clone can be added by hand later." if not repos
+            else "; ".join(_repo_line(r) for r in repos) + "."))
         notes.extend(repo_notes(repos))
+        if not repos:
+            notes.append("repos.yaml names no clone yet, so the case steps that read server "
+                         "or router code will say so until one is added (edit repos.yaml by "
+                         "hand, or name a clone next time).")
         info["repos"] = repos
     if "collect.yaml" in todo:
         names = env_names(envs)
@@ -564,10 +602,14 @@ def _create(path: Path, data: bytes) -> bool:
         os.unlink(tmp)
 
 
-def approve(ws: Path, *, digest: str, who: str, quote: str, today: Optional[date] = None,
-            environ: Optional[Mapping[str, str]] = None,
-            at: Optional[str] = None) -> dict[str, Any]:
-    """Write each drafted file that is not there yet. Never replaces one."""
+def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str = "",
+            today: Optional[date] = None, environ: Optional[Mapping[str, str]] = None,
+            at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None,
+            draft_ws: Optional[Path] = None) -> dict[str, Any]:
+    """Write each drafted file that is not there yet. Never replaces one.
+    The fast path passes `bundle` (its own yes covers the write, and this
+    part's sha256 is checked against it) and `draft_ws` (the folder the
+    draft lives in, the fast path's stage)."""
     from ascender import cluster_change
     unattended.refuse_if_set("writing the setup files", environ)
     try:
@@ -575,16 +617,19 @@ def approve(ws: Path, *, digest: str, who: str, quote: str, today: Optional[date
     except cluster_change.ClusterChangeError as exc:
         raise FilesError(str(exc)) from None
     ws = Path(ws)
-    meta, datas = _read_draft(ws)
+    meta, datas = _read_draft(Path(draft_ws) if draft_ws else ws)
     sha = str(meta["sha256"])
     code = sha[:CODE_LEN]
-    want = str(digest or "").strip().lower()
-    if len(want) < CODE_LEN or not sha.startswith(want):
-        raise FilesError(f"the draft's short code is {code}, the answer names "
-                         f"{want or 'none'}; show the owner the newer draft")
-    if code not in str(quote or ""):
-        raise FilesError(f"the owner's words do not hold the draft's short code ({code}); a "
-                         "yes names it")
+    if bundle is not None:
+        _bundle_ok(bundle, "files", sha)
+    else:
+        want = str(digest or "").strip().lower()
+        if len(want) < CODE_LEN or not sha.startswith(want):
+            raise FilesError(f"the draft's short code is {code}, the answer names "
+                             f"{want or 'none'}; show the owner the newer draft")
+        if code not in str(quote or ""):
+            raise FilesError(f"the owner's words do not hold the draft's short code ({code}); "
+                             "a yes names it")
     try:
         cid = scope.load_cluster(ws / "cluster.yaml").cluster_id
     except scope.ScopeError as exc:
@@ -608,10 +653,11 @@ def approve(ws: Path, *, digest: str, who: str, quote: str, today: Optional[date
             todo.append(n)
     if "recording.yaml" in todo:               # only a start about to be written is checked
         start = _drafted_start(datas["recording.yaml"])
-        oldest, _ = oldest_held(ws, _today(today))
-        if start < oldest:
-            raise FilesError(f"the draft starts on {start}, but Prometheus now fully holds only "
-                             f"from {oldest}; nothing was written. Draft again")
+        if start <= _today(today) - timedelta(days=1):   # a finished day is still checked
+            oldest, _ = oldest_held(Path(draft_ws) if draft_ws else ws, _today(today))
+            if start < oldest:
+                raise FilesError(f"the draft starts on {start}, but Prometheus now fully holds "
+                                 f"only from {oldest}; nothing was written. Draft again")
     for n in todo:
         if _create(ws / n, datas[n]):
             written.append(n)
@@ -623,13 +669,15 @@ def approve(ws: Path, *, digest: str, who: str, quote: str, today: Optional[date
     at = at or ledger.now_text()
     # Each write is its own event: the same yes may write again once the
     # owner takes a file away.
+    detail = {"draft": f"{ROOT}/{DRAFT}", "sha256": sha, "short_code": code,
+              "quote": str(quote), "by": meta.get("by"), "written": written,
+              "left_alone": left, "files": {n: meta["files"][n] for n in written},
+              "lines": meta.get("lines") or [],
+              "notes": meta.get("notes") or []}
+    if bundle is not None:
+        detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=cid, pool_id=ledger.CLUSTER,
-                     key=["written", sha, written, at], at=at,
-                     detail={"draft": f"{ROOT}/{DRAFT}", "sha256": sha, "short_code": code,
-                             "quote": str(quote), "by": meta.get("by"), "written": written,
-                             "left_alone": left, "files": {n: meta["files"][n] for n in written},
-                             "lines": meta.get("lines") or [],
-                             "notes": meta.get("notes") or []})
+                     key=["written", sha, written, at], at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
     return {"state": "written", "written": written, "same": same, "left": left,
             "sha256": sha, "event": ev["event_id"]}
@@ -671,7 +719,7 @@ def run(args: Any) -> int:
         if args.files_command == "draft":
             res = draft(ws, by=args.by, clones=args.clone or [],
                         components=args.components or [], envs=args.env or [],
-                        days=args.days, start=args.start)
+                        days=args.days, start=args.start, allow_empty=args.no_clones)
             print(f"draft {res['folder']}/ (short code {res['code']}): "
                   f"{', '.join(res['files'])}")
             for line in res["lines"]:
@@ -722,6 +770,8 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--by", required=True, help="who drafts it")
     c.add_argument("--clone", action="append", metavar="NAME=PATH",
                    help="a code repo's local clone, such as vllm=~/git/vllm; repeat")
+    c.add_argument("--no-clones", action="store_true",
+                   help="draft repos.yaml with no clone yet (repos: []; add one by hand later)")
     c.add_argument("--components", action="append", metavar="NAME=A,B",
                    help="the components a repo holds, for a name Ascender does not know")
     c.add_argument("--env", action="append", metavar="NAME",
@@ -729,8 +779,9 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--days", type=int, default=None,
                    help=f"how many finished days back the recording starts (default "
                         f"{DEFAULT_DAYS}; never before the oldest day Prometheus holds)")
-    c.add_argument("--start", default=None, metavar="DAY",
-                   help="the first day to record, in place of --days")
+    c.add_argument("--start", default=None, metavar="DAY|first",
+                   help="the first day to record, in place of --days; `first` starts at the "
+                        "first finished day (a new cluster)")
     c.set_defaults(func=run)
     c = fsub.add_parser("approve", help="the owner's yes: write each drafted file not there "
                                         "yet (never replaces one)")

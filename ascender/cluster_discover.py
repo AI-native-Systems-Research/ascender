@@ -260,7 +260,9 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
     """The discovery reads; writes cluster-discover/found.json. With
     `namespaces`, InferencePools are listed only there; with
     `route_namespaces`, routes are read there instead of openshift-monitoring."""
+    from ascender.bootstrap import fastscope
     s = settings_for(context, environ, namespaces, route_namespaces)
+    fastscope.gate_read(ws, "the InferencePool find", server=s.server)
     pools: list[dict[str, Any]] = []
     for argv in _pool_argvs(s):
         doc, why = _read(argv, s, runner, environ)
@@ -759,6 +761,7 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
           at: Optional[str] = None) -> dict[str, Any]:
     ws = Path(ws)
     found = load_found(ws)
+    from ascender.bootstrap import fastscope
     if not str(by or "").strip():
         raise DiscoverError("say who drafts it (--by)")
     cid = str(cluster_id or "").strip()
@@ -775,6 +778,8 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
     prom_from = "given" if prometheus_url else found.get("prometheus_from")
     ca = ca_bundle_path(ca_bundle) if ca_bundle else None
     chosen = plan(found, picks, ids)
+    fastscope.gate_read(ws, "the draft's namespace reads", server=found.get("server"),
+                   namespaces=[e["namespace"] for e in chosen])
     replies, gaps = read_namespaces(found, chosen, runner=runner, environ=environ)
     pools, epps, notes = [], [], []
     for entry in chosen:
@@ -1052,6 +1057,11 @@ def ca(ws: Path, *, context: Optional[str] = None, out: Optional[str] = None,
        environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """Read the ingress CA, check it, write it to a file."""
     ws = Path(ws)
+    from ascender.bootstrap import fastscope
+    _ctx, srv = ca_context(ws, context, environ)
+    if srv is None:
+        srv = settings_for(context, environ).server
+    fastscope.gate_read(ws, "the ingress CA read", server=srv)
     target = ca_target(ws, out, cluster_id)
     context, server = ca_context(ws, context, environ)
     certs = pem_certificates(fetch_ca(context=context, runner=runner, environ=environ,
@@ -1068,10 +1078,13 @@ def ca(ws: Path, *, context: Optional[str] = None, out: Optional[str] = None,
 # --------------------------------------------------------------------------- #
 
 
-def approve(ws: Path, *, digest: str, who: str, quote: str,
+def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str = "",
             environ: Optional[Mapping[str, str]] = None,
-            at: Optional[str] = None) -> dict[str, Any]:
-    """Write the draft as the workspace's first cluster.yaml."""
+            at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None,
+            draft_ws: Optional[Path] = None) -> dict[str, Any]:
+    """Write the draft as the workspace's first cluster.yaml. The fast path
+    passes `bundle` (its own yes covers the write, and this part's sha256 is
+    checked against it) and `draft_ws` (the folder the draft lives in)."""
     from ascender import cluster_change
     unattended.refuse_if_set("writing cluster.yaml", environ)
     try:
@@ -1079,7 +1092,7 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
     except cluster_change.ClusterChangeError as exc:
         raise DiscoverError(str(exc)) from None
     ws = Path(ws)
-    d = folder(ws) / DRAFT
+    d = folder(Path(draft_ws) if draft_ws else ws) / DRAFT
     mp, cp = d / "draft.json", d / "cluster.yaml"
     if not mp.is_file() or not cp.is_file():
         raise DiscoverError(f"no draft in {ROOT}/{DRAFT}; run `ascender cluster discover draft`")
@@ -1096,24 +1109,30 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
     if _sha(data) != sha:
         raise DiscoverError(f"{ROOT}/{DRAFT}/cluster.yaml is not the file that was drafted; "
                             "nothing was written. Draft again")
-    want = str(digest or "").strip().lower()
-    if len(want) < CODE_LEN or not sha.startswith(want):
-        raise DiscoverError(f"the draft's short code is {sha[:CODE_LEN]}, the answer names "
-                            f"{want or 'none'}; show the owner the newer draft")
-    if sha[:CODE_LEN] not in str(quote or ""):
-        raise DiscoverError(f"the owner's words do not hold the draft's short code "
-                            f"({sha[:CODE_LEN]}); a yes names it")
+    if bundle is not None:
+        from ascender.bootstrap import fastscope
+        fastscope.check_part(bundle, "cluster.yaml", sha)
+    else:
+        want = str(digest or "").strip().lower()
+        if len(want) < CODE_LEN or not sha.startswith(want):
+            raise DiscoverError(f"the draft's short code is {sha[:CODE_LEN]}, the answer names "
+                                f"{want or 'none'}; show the owner the newer draft")
+        if sha[:CODE_LEN] not in str(quote or ""):
+            raise DiscoverError(f"the owner's words do not hold the draft's short code "
+                                f"({sha[:CODE_LEN]}); a yes names it")
     try:
         cid = scope.cluster_from_dict(yaml.safe_load(data.decode("utf-8")) or {},
                                       source=str(target)).cluster_id
     except (yaml.YAMLError, scope.ScopeError) as exc:
         raise DiscoverError(f"the draft no longer loads ({exc}); nothing was written") from None
     files.atomic_write_text(target, data.decode("utf-8"))
+    detail = {"draft": f"{ROOT}/{DRAFT}", "sha256": sha, "quote": str(quote),
+              "short_code": sha[:CODE_LEN], "by": meta.get("by"),
+              "lines": meta.get("lines") or [], "notes": meta.get("notes") or []}
+    if bundle is not None:
+        detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
     ev = ledger.make(CREATED, who=who, source="chat", cluster_id=cid, pool_id=ledger.CLUSTER,
-                     key=["created", sha], at=at,
-                     detail={"draft": f"{ROOT}/{DRAFT}", "sha256": sha, "quote": str(quote),
-                             "short_code": sha[:CODE_LEN], "by": meta.get("by"),
-                             "lines": meta.get("lines") or [], "notes": meta.get("notes") or []})
+                     key=["created", sha], at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
     return {"state": "written", "sha256": sha, "event": ev["event_id"]}
 
@@ -1138,6 +1157,7 @@ def _workspace(args: Any) -> Optional[Path]:
 
 
 def _run(args: Any) -> int:
+    from ascender.bootstrap.fastscope import FastError as _FastError
     ws = _workspace(args)
     if ws is None:
         return 2
@@ -1219,7 +1239,7 @@ def _run(args: Any) -> int:
         print(f"REFUSED: {exc}")
         return 2
     except (DiscoverError, kube.KubeSetupError, kube.NotAllowed, ledger.EventError,
-            scope.ScopeError) as exc:
+            scope.ScopeError, _FastError) as exc:
         print(f"STOPPED: {exc}")
         return 1
 

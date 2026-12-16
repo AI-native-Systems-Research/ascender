@@ -59,6 +59,15 @@ the cost values, and each yes. It writes your files only on your yes with a shor
 can stop at any step; running it again picks up where you left off. It
 stops before step 6.
 
+**In a hurry: the fast path.** The skill's first question is whether you
+want the interview above or a draft. The draft-and-approve fast path needs
+two yeses instead of about ten: one covers every read-only read (listed
+in full before you say it), one covers every file. Your pools' goals start
+from the usual starting points (change any of them in plain words, then or
+later), the cost values stay empty, and the rules run on today's data
+before the skill ends. Anything you skip can still be answered part by
+part afterwards. The interview path is always there beside it.
+
 The full steps, with every command, are in the starter pages:
 open `docs/starter/setup.html` in your browser. In short:
 
