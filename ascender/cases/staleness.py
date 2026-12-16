@@ -212,29 +212,10 @@ def _apply(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], rec: dict[st
 EVIDENCE_MAX = 12
 
 
-def _signal_days(ws: Path) -> list[str]:
-    d = Path(ws) / "signals"
-    return sorted(p.stem for p in d.glob("*.json") if p.stem[:1].isdigit()) if d.is_dir() else []
-
-
-def newest_look(ws: Path, case: Mapping[str, Any], rec: Mapping[str, Any]) -> dict[str, Any]:
-    """The finding's flags on the newest day that has a flags file, on or
-    after the newest day the pause names (ascender.changes.stale.symptoms)."""
-    days = list(rec.get("days") or [])
-    floor = max(days) if days else ""
-    later = [d for d in _signal_days(ws) if d >= floor]
-    day = later[-1] if later else (floor or None)
-    if not day:
-        return {"summary": "not known", "day": None, "signals": []}
-    return stale_mod.symptoms(ws, case, day)
-
-
-def _hits(rec: Mapping[str, Any]) -> list[dict[str, Any]]:
-    seen: dict[str, dict[str, Any]] = {}
-    for chk in rec.get("checks") or []:
-        for h in chk.get("changes") or []:
-            seen.setdefault(str(h.get("fingerprint")), dict(h))
-    return list(seen.values())
+#: The finding's flags on the newest day, and the changes a pause names
+#: (in ascender.changes.stale, so the map can read them without this module).
+newest_look = stale_mod.newest_look
+_hits = stale_mod.pause_hits
 
 
 def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
@@ -321,48 +302,8 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
     return out
 
 
-def _reading(choice: str, hits: Sequence[Mapping[str, Any]], look: Mapping[str, Any]
-             ) -> standing_rule.Reading:
-    """The keep-going step's conditions for this pause, whether the rule is
-    on or not (standing_rule.read_stale_keep_going). Never an approval."""
-    rows = list(look.get("signals") or [])
-    return standing_rule.read_stale_keep_going(
-        recommended=choice, hits=hits, seen=[r.get("seen") for r in rows],
-        day=look.get("day"), turned_off=[r.get("rule_off") for r in rows])
-
-
-def keep_going_reading(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    """For the guide (issue #148): Ascender's saved recommendation on this
-    paused finding, and the keep-going step's conditions as they are now,
-    read from the files (the pause record, the newest flags). Reads only.
-
-    {"recommendation": the saved one or None, "reading": Reading or None,
-    "changed": why the saved one no longer fits this pause, or None}.
-    None when the finding is not paused by a change. The reading is worked
-    out for the saved choice (keep-going's own conditions, its first being
-    that Ascender recommends keep-going), and is None with no saved one.
-    `changed`: a change touched the finding after Ascender looked, or the
-    saved one names another item than the pause's. A recommendation saved
-    before it kept the changes it saw can't be told: not known counts as
-    changed."""
-    rec = case.get("stale") or {}
-    if case.get("waiting") != store.PAUSED_STALE or not rec or rec.get("choice"):
-        return None
-    saved = rec.get("recommendation")
-    if not isinstance(saved, Mapping) or saved.get("choice") not in CHOICES:
-        return {"recommendation": None, "reading": None, "changed": None}
-    hits = _hits(rec)
-    changed = None
-    if saved.get("item_id") != rec.get("item_id"):
-        changed = (f"it was made for item {saved.get('item_id')}, not this pause's "
-                   f"({rec.get('item_id')})")
-    elif not isinstance(saved.get("changes"), list):
-        changed = "it does not say which changes it looked at, so whether one came since is " \
-                  "not known"
-    elif sorted(str(h.get("fingerprint")) for h in hits) != sorted(map(str, saved["changes"])):
-        changed = "a change touched the finding after Ascender looked"
-    return {"recommendation": dict(saved), "changed": changed,
-            "reading": _reading(str(saved["choice"]), hits, newest_look(ws, case, rec))}
+_reading = stale_mod.keep_going_from
+keep_going_reading = stale_mod.keep_going_reading
 
 
 def _item_with_why(ws: Path, case: Mapping[str, Any], rec: Mapping[str, Any],

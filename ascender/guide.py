@@ -209,7 +209,12 @@ class GuideError(ValueError):
 #    item's own heading), "day", "short_code" | None, "file": "inbox/<id>.md",
 #    "step": step | None, "affects": "<how it affects findings>" (items in "other"),
 #    "best_guess": {"text", "why", "date", "said"}   (input items on a finding: from
-#             Ascender's notes, best_guess(); text None when none is written),
+#             Ascender's notes, best_guess(); text None when none is written; for a
+#             paused finding, or a change re-check, Ascender's saved choice instead:
+#             stale_recommendation, recheck_recommendation),
+#    "list": a key of LISTS   (open items only: the to-do list it is under; issue #148),
+#    "routine": routine()'s answer   (open items only: whether it is routine, and if
+#             not, the condition that failed; it approves nothing),
 #    "batch": FACT_BATCH, "fact": "<the fact's path>"   (only a fact-approval item
 #             with no finding: the facts wait as one card),
 #    "card": GoCard | None,   an open go placed on a finding; None otherwise
@@ -1734,7 +1739,9 @@ def _page_parts(ws: Path, findings: Mapping[str, dict[str, Any]],
                     w["plain"] = dict(w["plain"], ask=said)
                 if w["need"] == "input":
                     rec = stale_recommendation(cases[f["case_id"]]) \
-                        if w.get("kind") == STALE_KIND else None
+                        if w.get("kind") == STALE_KIND else \
+                        recheck_recommendation(cases[f["case_id"]], w["item_id"]) \
+                        if w.get("kind") == "change-recheck" else None
                     w["best_guess"] = (dict(rec, said=rec["said"]) if rec
                                        and rec.get("item_id") in (None, w["item_id"])
                                        else best_guess(f.get("notes"), w["item_id"]))
@@ -1854,6 +1861,343 @@ def _flags_text(fl: Mapping[str, Any]) -> str:
     return text
 
 
+# --------------------------------------------------------------------------- #
+# The to-do lists, and which items are routine (issue #148, part 2). The map
+# gives each open item its list and whether it is routine; the pages show
+# them (part 3), and approving routine items together is part 4. Reads only.
+# --------------------------------------------------------------------------- #
+
+#: The to-do lists, in order (issue #148, "Which question goes where"): key,
+#: then the name the page shows. The first five are the questions; the last
+#: three are the quick ones.
+LISTS = {
+    "fix-here": "Fix on this machine",
+    "costly": "Costs money, or can't be undone",
+    "only-you": "Only you know this",
+    "either-way": "A finding could go either way",
+    "daily-checks": "How daily checks work",
+    "routine": "Routine approvals",
+    "handoffs": "Hand-offs",
+    "needs-chat": "Steps that need a chat",
+}
+#: Each inbox kind's list when it is not routine. Every kind in inbox.KINDS
+#: is here (a test holds that): a new kind fails that test until it is
+#: placed. A `staleness` or `fact-approval` that qualifies as routine goes
+#: under "routine" instead (ROUTINE_KINDS). The table names `plan-approval`
+#: only under "Routine approvals"; one that does not qualify (no plan saved
+#: for it, a Spotlights round, a plan you sent back) is asked on its own,
+#: beside the draft answers.
+KIND_LIST = {
+    "setup": "fix-here",
+    **{k: "costly" for k in ("launch-approval", "rung3-approval", "issue-approval",
+                             "cluster-change")},
+    **{k: "only-you" for k in ("blind-spot", "rung3-results", "traffic-stop", "epp-rollout",
+                               "goal-not-known", "hand-score", "code-review")},
+    **{k: "either-way" for k in ("staleness", "try-again", "change-recheck", "follow-up",
+                                 "draft-approval", "grouping-unsure", "which-case",
+                                 "merge-offer", "due", "plan-approval")},
+    **{k: "daily-checks" for k in ("metric-change", "rule-change", "rule-promotion",
+                                   "early-refit", "objective-change", "pool-change",
+                                   "rule-approval", "baselines-update", "fact-approval")},
+    "handoff": "handoffs",
+}
+#: The list of the findings whose next step needs a session with you (state
+#: needs-session): no item asks them.
+NEEDS_CHAT_STATE = "needs-session"
+#: The kinds that can be routine. Only a finding's own decision fact can be
+#: (standing_rule.check_decision_fact): the facts with no finding wait as one
+#: card, and that card is never routine.
+ROUTINE_KINDS = ("plan-approval", STALE_KIND, "fact-approval")
+#: Approvals that are never routine, whatever their checks say, and why.
+NEVER_ROUTINE = {
+    "draft-approval": "accepting a draft answer accepts Ascender's conclusion, so each is "
+                      "asked on its own",
+    "rule-approval": "a new rule changes when Ascender flags a day, so each is asked on its "
+                     "own (owner, 2026-12-16)",
+    "baselines-update": "new baselines change when Ascender flags a day, so each is asked on "
+                        "its own (owner, 2026-12-16)",
+    "launch-approval": "a run can cost money",
+    "rung3-approval": "a test on your test cluster needs your people and can't be undone",
+    "issue-approval": "filing an issue on GitHub can't be undone",
+    "cluster-change": "a change to cluster.yaml can widen what Ascender reads",
+}
+#: Why any other kind is never routine.
+NOT_AN_APPROVAL = ("it is not an approval Ascender suggests: it asks what only you can "
+                   "choose or say")
+#: What makes an item routine (issue #148, "Routine approvals"). All three
+#: must hold; "not known" counts as no.
+ROUTINE_CONDITIONS = (
+    "Ascender suggests it, and the suggestion is saved as a choice",
+    "Saying yes costs no money, closes no finding and does not widen what Ascender reads",
+    "Every check the standing rule makes for this step passes",
+)
+#: The standing rule's step for each kind that can be routine.
+ROUTINE_STEP = {"plan-approval": "plan", STALE_KIND: "stale-keep-going",
+                "fact-approval": "decision-fact"}
+#: The events of the owner sending a plan back (stages.SENT_BACK["plan"]; a
+#: test holds them equal): the rule never approves those very bytes.
+PLAN_SENT_BACK = ("plan-reworked", "plan-denied")
+#: A choice that ends the finding: saying yes to it is never routine.
+_CLOSES = ("close-resolved", "new-finding")
+_DRAFT_SHA = re.compile(r"Draft sha256: `([0-9a-f]{64})`")
+
+
+class _Routine:
+    """The three routine conditions of one item, asked in order: the first
+    that fails (no, or not known) ends it, and the rest are "not checked"."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.suggests: Optional[str] = None
+        self.checks: list[dict[str, Any]] = []
+        self.own_checks = True
+        self.lines: list[str] = []
+
+    def yes(self, detail: str = "") -> None:
+        self.rows.append({"n": len(self.rows) + 1, "label": ROUTINE_CONDITIONS[len(self.rows)],
+                          "result": "yes", "detail": detail})
+
+    def _out(self, ok: bool, failed: Optional[dict[str, Any]], why: str,
+             kind: str) -> dict[str, Any]:
+        rest = [{"n": i + 1, "label": ROUTINE_CONDITIONS[i], "result": "not checked",
+                 "detail": ""} for i in range(len(self.rows), len(ROUTINE_CONDITIONS))]
+        return {"routine": ok, "list": "routine" if ok else KIND_LIST.get(kind, "either-way"),
+                "suggests": self.suggests, "conditions": self.rows + rest, "failed": failed,
+                "checks": self.checks, "own_checks": self.own_checks, "why": why,
+                "why_lines": [why] + self.lines}
+
+    def stop(self, detail: str, kind: str, *, result: str = "no") -> dict[str, Any]:
+        row = {"n": len(self.rows) + 1, "label": ROUTINE_CONDITIONS[len(self.rows)],
+               "result": result, "detail": detail}
+        self.rows.append(row)
+        why = (f"Not routine: {row['label'][:1].lower()}{row['label'][1:]}: "
+               + ("can't be told" if result == NOT_KNOWN else "no") + f" ({detail}).")
+        return self._out(False, row, why, kind)
+
+    def done(self, why: str, kind: str) -> dict[str, Any]:
+        return self._out(True, None, why, kind)
+
+
+def never_routine(kind: str, why: str) -> dict[str, Any]:
+    """An item that can never be routine: its list, and why."""
+    failed = {"n": None, "label": "It is a kind of approval that can be routine",
+              "result": "no", "detail": why}
+    line = f"Not routine: {why}."
+    return {"routine": False, "list": KIND_LIST.get(kind, "either-way"), "suggests": None,
+            "conditions": [], "failed": failed, "checks": [], "own_checks": False,
+            "why": line, "why_lines": [line]}
+
+
+def _choices(it: Mapping[str, Any]) -> list[str]:
+    return [str(c.get("choice")) if isinstance(c, Mapping) else str(c)
+            for c in it.get("choices") or []]
+
+
+def _reading_into(r: _Routine, reading: Any, rule_why: str) -> Optional[dict[str, Any]]:
+    """Condition 3 from the standing rule's reading of the step (never an
+    approval): None when it passed (the caller goes on), else the stop."""
+    from ascender import standing_rule
+    r.checks = [c.to_dict() for c in reading.checks]
+    bad = reading.failed()
+    if bad is None:
+        return None
+    n = list(reading.checks).index(bad) + 1
+    r.lines = standing_rule.why_lines(reading.explain(rule_why=rule_why), markdown=False)
+    return {"result": bad.result, "detail": f"check {n}, {bad.label[:1].lower()}"
+            f"{bad.label[1:]}: {bad.detail or bad.result}"}
+
+
+def _plan_routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, Any]]
+                  ) -> dict[str, Any]:
+    kind, r = "plan-approval", _Routine()
+    plan = (case or {}).get("plan") or {}
+    if not case or plan.get("item_id") != it["item_id"] or not plan.get("sha256"):
+        return r.stop("no plan of Ascender's is saved for this question", kind)
+    root = store.case_dir(ws, case["case_id"]).resolve()
+    p = (Path(ws) / str(plan.get("file") or "")).resolve()
+    if root not in p.parents or not p.is_file():
+        return r.stop("the saved plan's file can't be read", kind, result=NOT_KNOWN)
+    if hashlib.sha256(p.read_bytes()).hexdigest() != plan["sha256"]:
+        return r.stop("the plan changed since Ascender saved it", kind)
+    r.suggests = inbox.GO
+    r.yes(f"the plan saved for this finding (sha256 {plan['sha256'][:12]}...)")
+    r.yes("approving a plan starts nothing; each run in it asks on its own")
+    # A plan has no conditions of its own (standing_rule.check_plan asks
+    # only whether the rule is on), so the page must not say it "passed
+    # every check". What the rule's plan step still refuses, it refuses here.
+    r.own_checks = False
+    from ascender.cases import exits
+    held = exits.owner_only(case, plan.get("fields") if isinstance(plan.get("fields"),
+                                                                  Mapping) else None)
+    if held:
+        return r.stop(held, kind)
+    sent = [e for e in store.LocalWorkQueue(ws).events(case["case_id"])
+            if e.get("kind") in PLAN_SENT_BACK
+            and e.get("source") in ledger.HUMAN_SOURCES
+            and (e.get("detail") or {}).get("sha256") == plan["sha256"]]
+    if sent:
+        return r.stop(f"you sent this very plan back ({sent[-1].get('event_id')})", kind)
+    r.yes("a plan has no checks of its own")
+    return r.done("Routine: Ascender drafted this plan, and approving it starts nothing (a "
+                  "plan has no checks of its own; each run in it asks on its own).", kind)
+
+
+def _stale_routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, Any]],
+                   rule_why: Callable[[str], str]) -> dict[str, Any]:
+    from ascender.changes import stale as stale_mod
+    kind, r = STALE_KIND, _Routine()
+    if not case:
+        return r.stop("it names no finding", kind)
+    if (case.get("stale") or {}).get("item_id") != it["item_id"]:
+        return r.stop("it is not the question of the finding's pause", kind)
+    kr = stale_mod.keep_going_reading(ws, case)
+    if kr is None or kr["recommendation"] is None:
+        return r.stop("Ascender has not suggested a choice yet", kind)
+    if kr["changed"]:
+        return r.stop(f"Ascender's suggestion no longer fits: {kr['changed']}", kind,
+                      result=NOT_KNOWN if "not known" in kr["changed"] else "no")
+    choice = str(kr["recommendation"]["choice"])
+    if choice not in _choices(it):
+        return r.stop(f"it suggests {choice}, which this question does not offer", kind)
+    r.suggests = choice
+    r.yes(f"it suggests {STALE_WORDS.get(choice, choice)}")
+    if choice in _CLOSES:
+        return r.stop(f"{STALE_WORDS[choice]} closes the finding", kind)
+    r.yes()
+    bad = _reading_into(r, kr["reading"], rule_why(ROUTINE_STEP[kind]))
+    if bad:
+        return r.stop(bad["detail"], kind, result=bad["result"])
+    r.yes(f"all {len(r.checks)} pass")
+    return r.done(f"Routine: Ascender suggests to {STALE_WORDS[choice]}, and every check the "
+                  "standing rule makes for that passes.", kind)
+
+
+def _fact_routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, Any]],
+                  rule_why: Callable[[str], str]) -> dict[str, Any]:
+    from ascender import knowledge, standing_rule
+    kind, r = "fact-approval", _Routine()
+    cid = str((case or {}).get("case_id") or "")
+    refs = [str(x) for x in it.get("refs") or []]
+    m = _DRAFT_SHA.search(_item_words(it))
+    if not cid or len(refs) != 1 or not m:
+        return r.stop("it does not name one drafted fact of a finding", kind,
+                      result=NOT_KNOWN)
+    rel, digest = refs[0], m.group(1)
+    root = (Path(ws) / knowledge.KNOWLEDGE).resolve()
+    p = Path(ws) / rel
+    if p.is_symlink() or not p.is_file() or root not in p.resolve().parents:
+        return r.stop(f"{rel} can't be read", kind, result=NOT_KNOWN)
+    data = p.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        return r.stop("the fact changed since Ascender drafted it", kind)
+    drafted = [e for e in ledger.read(ledger.workspace_events(ws))
+               if e.get("kind") == "fact-drafted" and e.get("source") == "agent"
+               and (e.get("detail") or {}).get("fact") == rel
+               and (e.get("detail") or {}).get("sha256") == digest
+               and (e.get("detail") or {}).get("case_id") == cid]
+    if not drafted:
+        return r.stop("Ascender's draft of it for this finding is not recorded", kind)
+    r.suggests = "approve"
+    r.yes(f"drafted for this finding (sha256 {digest[:12]}...)")
+    r.yes("approving a fact costs nothing, closes nothing and reads nothing new")
+    meta, _body, _problem = knowledge.split(data.decode("utf-8", errors="replace"))
+    reading = standing_rule.read_decision_fact(ws, rel=rel, meta=meta or {}, case_id=cid)
+    bad = _reading_into(r, reading, rule_why(ROUTINE_STEP[kind]))
+    if bad:
+        return r.stop(bad["detail"], kind, result=bad["result"])
+    r.yes(f"all {len(r.checks)} pass")
+    return r.done("Routine: it is the decision fact Ascender drafted from this finding's "
+                  "verdict, and every check the standing rule makes for that passes.", kind)
+
+
+def routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, Any]], *,
+            rule_why: Optional[Callable[[str], str]] = None) -> dict[str, Any]:
+    """Whether one open inbox item is routine, and its list (issue #148,
+    "Routine approvals"). Routine only when all three ROUTINE_CONDITIONS
+    hold; "not known" counts as no. Reads only, and approves nothing: with
+    the standing rule off, every item still waits for the owner's own yes.
+
+    `it`: the inbox item (inbox.items' row); `case`: its finding's case.json,
+    or None. `rule_why(step)`: why the standing rule does not approve that
+    step by itself (for the "Why this asks you" lines); by default asked of
+    standing_rule.covers.
+
+    {"routine": bool, "list": a key of LISTS, "suggests": the choice Ascender
+    suggests | None, "conditions": the three conditions [{n, label, result,
+    detail}], "failed": the condition that failed | None, "checks": the
+    standing rule's conditions for the step, as read now (Condition dicts;
+    [] for a plan), "own_checks": False when the step has no checks of its
+    own (a plan: never say it "passed every check"), "why": one plain line,
+    "why_lines": that line, then which of the rule's checks failed}."""
+    kind = str(it.get("kind") or "")
+    if rule_why is None:
+        def rule_why(step: str) -> str:
+            from ascender import standing_rule
+            g = standing_rule.covers(ws, step)
+            return "" if g.ok else g.why
+    if kind not in ROUTINE_KINDS:
+        return never_routine(kind, NEVER_ROUTINE.get(kind, NOT_AN_APPROVAL))
+    if kind == "fact-approval" and not it.get("case_id"):
+        return never_routine(kind, "a fact with no finding was drafted by the sweep or by "
+                                   "hand; those facts wait as one card, which is never routine")
+    try:
+        if kind == "plan-approval":
+            return _plan_routine(ws, it, case)
+        if kind == STALE_KIND:
+            return _stale_routine(ws, it, case, rule_why)
+        return _fact_routine(ws, it, case, rule_why)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return _Routine().stop(f"it could not be read ({exc})", kind, result=NOT_KNOWN)
+
+
+def _routine_all(ws: Path, placed: Sequence[tuple[dict[str, Any], Mapping[str, Any]]],
+                 cases: Mapping[str, Mapping[str, Any]], problems: list[str]) -> None:
+    """Give each open item (ItemRef, with its inbox row) its list and
+    whether it is routine: ItemRef "list" and "routine"."""
+    from ascender import standing_rule
+    why: dict[str, str] = {}
+
+    def rule_why(step: str) -> str:
+        if step not in why:
+            g = standing_rule.covers(ws, step)
+            why[step] = "" if g.ok else g.why
+        return why[step]
+    for ref, it in placed:
+        if ref.get("batch") == FACT_BATCH:
+            ref["routine"] = never_routine(ref["kind"], "the facts with no finding wait as "
+                                           "one card, which is never routine")
+        else:
+            ref["routine"] = routine(ws, it, cases.get(str(ref.get("case_id"))),
+                                     rule_why=rule_why)
+        ref["list"] = ref["routine"]["list"]
+        if ref["routine"]["failed"] and ref["routine"]["failed"]["result"] == NOT_KNOWN \
+                and "could not be read" in str(ref["routine"]["failed"]["detail"]):
+            problems.append(f"item {ref['item_id']}: whether it is routine "
+                            f"{ref['routine']['failed']['detail']}")
+
+
+#: A change re-check's suggestion, in plain words (change_answers.RECHECK_SUGGESTS).
+RECHECK_WORDS = {"keep-open": "leave it in progress and look again",
+                 "close-again": "close it again: the change does not touch it"}
+
+
+def recheck_recommendation(case: Mapping[str, Any], item_id: str
+                           ) -> Optional[dict[str, Any]]:
+    """Ascender's suggestion on a change re-check (`ascender case
+    recheck-recommend`), saved as a choice, for this very item; None when
+    there is none, or it was for another item. The shape of best_guess,
+    plus "choice" and "item_id"."""
+    rec = case.get("recheck_recommendation")
+    if not isinstance(rec, Mapping) or rec.get("choice") not in RECHECK_WORDS \
+            or rec.get("item_id") != item_id:
+        return None
+    text = RECHECK_WORDS[rec["choice"]]
+    why = _short(rec.get("because"), 600) or None
+    return {"text": text, "why": why, "date": str(rec.get("at") or "")[:10] or None,
+            "said": f"Ascender recommends: {text}" + (f", because {why}" if why else "") + ".",
+            "choice": rec["choice"], "item_id": item_id}
+
+
 def build_map(workspace: Path, *, case_id: Optional[str] = None) -> dict[str, Any]:
     """The whole map (the shape above), read fresh from the files. With
     `case_id`, that one finding only (findings or done holds it; "other" is
@@ -1882,6 +2226,7 @@ def build_map(workspace: Path, *, case_id: Optional[str] = None) -> dict[str, An
         problems.append(f"the inbox could not be read ({exc})")
         rows = []
     other, other_answered = [], []
+    placed: list[tuple[dict[str, Any], Mapping[str, Any]]] = []
     for it in rows:
         if it["state"] == "handled":
             continue
@@ -1896,12 +2241,15 @@ def build_map(workspace: Path, *, case_id: Optional[str] = None) -> dict[str, An
                 refs = [str(x) for x in it.get("refs") or []]
                 ref.update(batch=FACT_BATCH, fact=refs[0] if refs else None)
             other.append(ref)
+            placed.append((ref, it))
             continue
         _place(f, cases[f["case_id"]], ref)
+        placed.append((ref, it))
     for cid, f in findings.items():
         _finish(f, cases[cid], latest_day)
     _needs_session(ws, findings, cases, problems)
     _page_parts(ws, findings, cases, problems)
+    _routine_all(ws, placed, cases, problems)
     _other_plain(read_other_notes(ws), other)
     order = {g: i for i, g in enumerate(ORDER)}
     inprog = sorted((f for f in findings.values() if f["group"] != "done"),

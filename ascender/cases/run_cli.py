@@ -375,6 +375,15 @@ def _stale_recommend(ws, a):
     _print_state(res)
 
 
+def _recheck_recommend(ws, a):
+    from ascender.cases import change_answers
+    res = change_answers.recommend_recheck(ws, a.case_id, a.choice, because=a.because,
+                                           by=a.by, evidence=a.evidence or ())
+    print(f"{a.case_id}: suggested {a.choice} on {res['item_id']}; it waits for the owner's "
+          "answer")
+    _print_state(res)
+
+
 def _action(ws, a):
     from ascender.cases import action
     res = action.draft(ws, a.case_id, by=a.by, redraft=a.redraft, repo=a.repo)
@@ -732,6 +741,12 @@ def add_case_commands(sub: "argparse._SubParsersAction") -> None:
             "paused as stale, after looking; a keep-going the standing rule's check passes "
             "is applied")
     p.add_argument("--choice", required=True, choices=STALE_CHOICES)
+    p.add_argument("--because", required=True, help="what you looked at, and what it showed")
+    p.add_argument("--evidence", action="append", metavar="FILE",
+                   help="a workspace file that shows it (again for more)")
+    p = cmd("recheck-recommend", _recheck_recommend, "Ascender's suggestion on the change "
+            "re-check of a finding a change reopened, saved as a choice; it chooses nothing")
+    p.add_argument("--choice", required=True, choices=("keep-open", "close-again"))
     p.add_argument("--because", required=True, help="what you looked at, and what it showed")
     p.add_argument("--evidence", action="append", metavar="FILE",
                    help="a workspace file that shows it (again for more)")
