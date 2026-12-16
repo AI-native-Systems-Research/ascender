@@ -48,9 +48,12 @@ Two steps, each safe to run twice:
    source with the missing commit fetched by sha from its own origin (a
    GitHub fork's origin serves its upstream's commits), the first that then
    holds both. A source is cloned or asked only when a step reaches it.
-   When no clone can hold both, the material says where each was found. When that fails, or there is no clone
-   and no url, or a commit is not known at all, the material says what is
-   missing and an inbox item (kind `code-review`) asks the owner:
+   When no clone can hold both, the material says where each was found.
+
+   When a fetch or a clone fails, or there is no clone and no url, or no
+   clone can hold both commits, or a commit is not known at all, the
+   material says what is missing and an inbox item (kind `code-review`)
+   asks the owner:
    `fetched`, `supplied` (with `value:`), or `skip`. This step reads the
    owner's answers to its own items (it never writes one) and records each
    as an event, naming who, with its source: `inbox` for an answer file,
@@ -647,9 +650,9 @@ def resolve_side(ws: Path, *, unit: Mapping[str, Any], side: str, day: str, old_
                              f"(tried {srcs.text()}), and Ascender could not get it from "
                              f"their origins: {got['why']}")
             else:
-                notes.append(f"the image tag {tags[0]} is not a tag in the clone "
-                             f"{srcs.have[srcs.names()[0]]['clone']}, and Ascender could not get it from the "
-                             f"clone's origin: {got['why']}")
+                clone = srcs.have[srcs.names()[0]]["clone"]
+                notes.append(f"the image tag {tags[0]} is not a tag in the clone {clone}, and "
+                             f"Ascender could not get it from the clone's origin: {got['why']}")
     if notes and out["note"] is None:
         out["note"] = "; ".join(notes)
     return out
