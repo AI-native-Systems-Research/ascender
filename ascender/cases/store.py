@@ -25,11 +25,14 @@ then by when they opened. A case linked to no goal comes after the rest.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
+import threading
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from ascender import ledger
 from detectors.core import files
@@ -91,6 +94,46 @@ def cases_dir(workspace: Path) -> Path:
 
 def case_dir(workspace: Path, case_id: str) -> Path:
     return cases_dir(workspace) / case_id
+
+
+#: How deep this thread is in `locked`, per cases/ folder, so a save that
+#: gives a number (numbers.take) can take the lock it already holds.
+_held = threading.local()
+
+
+@contextlib.contextmanager
+def locked(workspace: Path) -> Iterator[None]:
+    """An exclusive lock on cases/ (issue #148): held while case.json is
+    read and written back by `save`, and while the short-ID counter is
+    read, raised and written. It is a flock on the folder, the way the rule
+    pack locks its history file, because each write swaps the file itself.
+    The same thread may take it again inside; other threads and processes
+    wait."""
+    import fcntl  # stdlib, POSIX only
+    d = cases_dir(workspace)
+    d.mkdir(parents=True, exist_ok=True)
+    key = str(d.resolve())
+    depth = getattr(_held, "depth", None)
+    if depth is None:
+        depth = _held.depth = {}
+    if depth.get(key):
+        depth[key] += 1
+        try:
+            yield
+        finally:
+            depth[key] -= 1
+        return
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        depth[key] = 1
+        try:
+            yield
+        finally:
+            depth[key] = 0
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def normalize_label(text: str) -> str:
@@ -300,18 +343,21 @@ class LocalWorkQueue:
         """Write case.json. The first save of a finding (it opens) gives it
         its number and its measured part (ONCE); a later save from a copy
         read before they were given keeps them. The caller's dict gets them
-        too."""
+        too. The read and the write are under the cases/ lock, so the tick
+        adding a number or a measured part to an older finding at the same
+        time is neither lost nor undoes this save."""
         p = case_dir(self.workspace, case["case_id"]) / CASE_FILE
-        old = p.read_text(encoding="utf-8") if p.is_file() else None
-        keep = self._once(case, old)
-        if keep:
-            if isinstance(case, dict):
-                case.update(keep)
-            case = dict(case, **keep)
-        text = json.dumps(case, indent=1, sort_keys=True) + "\n"
-        if old == text:
-            return p
-        return files.atomic_write_text(p, text)
+        with locked(self.workspace):
+            old = p.read_text(encoding="utf-8") if p.is_file() else None
+            keep = self._once(case, old)
+            if keep:
+                if isinstance(case, dict):
+                    case.update(keep)
+                case = dict(case, **keep)
+            text = json.dumps(case, indent=1, sort_keys=True) + "\n"
+            if old == text:
+                return p
+            return files.atomic_write_text(p, text)
 
     def _once(self, case: Mapping[str, Any], old: Optional[str]) -> dict[str, Any]:
         """The ONCE fields this save must add: new ones for a finding that
@@ -319,15 +365,17 @@ class LocalWorkQueue:
         keep: dict[str, Any] = {}
         if old is None:
             from ascender.cases import measured, numbers
+            # The measured part first: a read that fails must not use up a
+            # number.
+            if case.get("first_measured") is None:
+                try:
+                    keep["first_measured"] = measured.first(self.workspace, case)
+                except measured.READ_ERRORS:
+                    pass                                   # the tick reads it again
             if case.get("number") is None:
                 n, _why = numbers.take(self.workspace)    # the tick says why, if None
                 if n is not None:
                     keep["number"] = n
-            if case.get("first_measured") is None:
-                try:
-                    keep["first_measured"] = measured.first(self.workspace, case)
-                except (OSError, ValueError):
-                    pass                                   # the tick reads it again
             return keep
         try:
             stored = json.loads(old)

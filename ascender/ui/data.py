@@ -980,17 +980,20 @@ def _day_flags(ws: Path, day: Optional[str], problems: list[str]) -> list[Mappin
         return []
 
 
-def _findings_for(cases: list[tuple[Mapping[str, Any], set]], flags: list[Mapping[str, Any]]
-                  ) -> list[dict[str, Any]]:
-    """The findings these flags are on (in progress first), each once.
+def _findings_for(ws: Path, cases: list[tuple[Mapping[str, Any], set]],
+                  flags: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The findings these flags are on (in progress first), each once, with
+    the short ID and the measured part of the title (issue #148).
     `cases`: every finding with its fingerprints."""
     out: dict[str, dict[str, Any]] = {}
     fps = {f.get("fingerprint") for f in flags if f.get("fingerprint")}
     for c, have in cases:
-        if have & fps:
-            cid = str(c["case_id"])
-            out.setdefault(cid, {"id": cid, "title": c.get("title") or cid,
-                                 "open": c.get("status") == "open"})
+        cid = str(c["case_id"])
+        if have & fps and cid not in out:
+            out[cid] = {"id": cid, "case_id": cid, "title": c.get("title") or cid,
+                        "open": c.get("status") == "open",
+                        "short_id": numbers.short_id(c),
+                        "measured": measured.words(measured.for_case(ws, c))}
     return sorted(out.values(), key=lambda x: (not x["open"], x["id"]))
 
 
@@ -1018,7 +1021,7 @@ def _slo_status(ws: Path, pid: str, g: Mapping[str, Any], q: Any, flags: list,
             elif t.get("used") is None:
                 out["not_known"] += 1
     mine = [f for f in flags if f.get("source") == "slo" and f.get("pool_id") == pid]
-    out["findings"] = _findings_for(q, mine)
+    out["findings"] = _findings_for(ws, q, mine)
     return out
 
 
@@ -1052,7 +1055,7 @@ def _shape_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[st
                           for f in shape_mod.fires(doc) if f["pool"] == pid]
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "shape" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         out["evidence"] = _shape_evidence(ws, pid, day, doc, out["changes"], problems)
         break
     return out
@@ -1142,7 +1145,7 @@ def _tier_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str
             out["tiers"].append({"tier": t, "state": state})
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "tiers" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         break
     return out
 
@@ -1237,7 +1240,7 @@ def _router_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[s
         out["lanes"] = _router_lanes(day, pool)
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "routers" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         break
     return out
 
@@ -1286,7 +1289,7 @@ def _stall_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[st
                           if rows.get("running") else None)})
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "stalls" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         break
     return out
 

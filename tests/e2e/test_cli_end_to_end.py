@@ -75,12 +75,14 @@ class Ascender:
 
 
 def _ids(cases_out: str) -> dict[str, str]:
-    """pool -> finding ID, from `ascender cases`."""
+    """pool -> finding ID, from `ascender cases`. A line starts with the
+    short ID (F-1, issue #148), then the long ID."""
     out = {}
     for line in cases_out.splitlines():
         if line.strip() and "[" in line:
-            fid, pool = line.split()[0], line.split("[", 1)[1].split("]", 1)[0]
-            out[pool] = fid
+            words = line.split()
+            fid = words[1] if words[0].startswith("F-") else words[0]
+            out[line.split("[", 1)[1].split("]", 1)[0]] = fid
     return out
 
 

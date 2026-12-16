@@ -402,9 +402,22 @@ def test_the_page_shows_the_short_id_and_the_measured_title_and_escapes_them(ws)
     # The list's filter finds it by its short ID.
     shown = data.filter_rows(data.case_rows(ws), {"q": "f-1"})
     assert [r["case_id"] for r in shown["open"]] == [c["case_id"]]
-    # The inbox names it by its short ID too.
-    assert all(i.get("finding_short_id") == "F-1" for i in data.inbox_view(ws)
-               if i.get("case_id") == c["case_id"])
+    # The inbox names it by its short ID too, and its title has the
+    # measured part, escaped.
+    from ascender import inbox
+    inbox.write_item(ws, day="2026-11-14", kind="blind-spot", key="made-up", title="Which?",
+                     body="A made-up question.", choices=[{"choice": "yes", "means": "yes"}],
+                     cluster_id="madeup", pool_id="oak", case_id=c["case_id"],
+                     created_by="test", at=AT)
+    items = [i for i in data.inbox_view(ws) if i.get("case_id") == c["case_id"]]
+    assert items, "the made-up workspace must have an item for the finding"
+    [item] = items
+    assert item["finding_short_id"] == "F-1"
+    assert item["finding_title"] == "<b>Many errors</b>: <i>x</i> 3 <&> at first"
+    card = pages.item_card(item)
+    assert f'>F-1 · {c["case_id"]}</a>' in card
+    box = pages.inbox_page(_ctx(ws), data.inbox_view(ws), selected=item["item_id"])
+    assert "&lt;i&gt;x&lt;/i&gt; 3 &lt;&amp;&gt; at first" in box and "<i>x</i>" not in box
 
 
 def test_the_page_writes_nothing_and_shows_the_long_id_until_numbered(ws):
@@ -429,3 +442,181 @@ def test_the_map_and_the_case_list_name_the_short_id(ws, capsys):
     assert cli.main(["cases", "--workspace", str(ws)]) == 0
     line = capsys.readouterr().out.strip()
     assert line.startswith(f"F-1  {c['case_id']}  [oak]") and " at first, goal " in line
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes: wrong shapes, links, order, the lock, frozen values, go tools
+# --------------------------------------------------------------------------- #
+
+#: Saved files of the wrong shape, as the map's own test has them
+#: (test_guide_map.test_a_file_the_map_cannot_read_is_a_problem_not_a_crash),
+#: and a few more for the parts only the title reads.
+BAD_SHAPES = [
+    ("snapshots/2026-11-14/verdict/goals.json", "[1]"),
+    ("snapshots/2026-11-14/verdict/goals.json", '{"pools": [1]}'),
+    ("snapshots/2026-11-14/verdict/goals.json", '{"pools": {"oak": ["x"]}}'),
+    ("snapshots/2026-11-14/verdict/goals.json", '{"pools": {"oak": {"goals": 3}}}'),
+    ("snapshots/2026-11-14/verdict/goals.json",
+     '{"pools": {"oak": {"goals": [{"id": "g", "sets": ["x"]}]}}}'),
+    ("snapshots/2026-11-14/verdict/goals.json",
+     '{"pools": {"oak": {"goals": [{"id": "g", "sets": {"peak": {"result": "missed", '
+     '"per_window": {"a": 1}}}}]}}}'),
+    ("snapshots/2026-11-14/verdict/goals.json",
+     '{"pools": {"oak": {"goals": [{"id": "g", "sets": {"peak": {"result": "missed", '
+     '"per_window": [5]}}}]}}}'),
+    ("signals/2026-11-14.json", '{"signals": 5}'),
+    ("signals/2026-11-14.json", "[1]"),
+]
+
+
+@pytest.mark.parametrize("name, body", BAD_SHAPES)
+def test_a_file_of_the_wrong_shape_is_no_record_not_a_crash(ws, name, body):
+    p = ws / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body)
+    flag = _flag("sig-s", ["2026-11-14"], source="busy", goal="g", set="peak")
+    old = _case(ws, "oak-20261114-shape", opened_at=AT, goal={"goal_id": "g"},
+                signals=[flag])
+    # The page, the map and `ascender cases` read it as no record.
+    assert measured.for_case(ws, old) == {"from": "pool-day", "pool_id": "oak",
+                                          "day": "2026-11-14"}
+    # The tick saves that, and goes on.
+    assert measured.fill_old(ws) == [
+        "Titles: saved the first measured value of 1 older finding."]
+    # A finding that opens on such a day opens, with its number.
+    new = store.new_case(**dict(_args("oak-20261114-new"), goal={"goal_id": "g"}))
+    new["signals"] = [flag]
+    _q(ws).save(new)
+    assert _read(ws, "oak-20261114-new")["first_measured"]["from"] == "pool-day"
+    assert new["number"] == 2 and _counter(ws) == 3
+
+
+@pytest.mark.parametrize("case_part", [
+    {"baseline": [1]}, {"goal": "g"}, {"signals": {"a": 1}},
+    {"signals": [{"fingerprint": "s", "key": [1], "days": 5, "first_seen": "2026-11-14"}]},
+])
+def test_a_finding_of_the_wrong_shape_is_read_too(ws, case_part):
+    c = _case(ws, "oak-20261114-odd", opened_at=AT, **case_part)
+    assert measured.for_case(ws, c)["from"] == "pool-day"
+    assert measured.fill_old(ws) == [
+        "Titles: saved the first measured value of 1 older finding."]
+
+
+def test_a_goals_file_that_is_a_link_is_not_read(ws, tmp_path):
+    outside = tmp_path / "elsewhere.json"
+    outside.write_text(json.dumps({"pools": {"oak": {"goals": [
+        {"id": "g", "target": "< 1 s", "value": 9.0, "value_text": "9.00 s"}]}}}))
+    p = ws / "snapshots" / "2026-11-14" / "verdict" / "goals.json"
+    p.parent.mkdir(parents=True)
+    p.symlink_to(outside)
+    c = _case(ws, "oak-20261114-link", opened_at=AT, goal={"goal_id": "g"})
+    assert measured.first(ws, c)["from"] == "pool-day"
+    p.unlink()
+    p.write_text(outside.read_text())
+    assert measured.first(ws, c)["value_text"] == "9.00 s"
+
+
+def test_a_finding_that_opens_comes_after_older_ones_still_unnumbered(ws):
+    """The counter was bad, so two findings opened with no number; the owner
+    put it right. A finding that opens before the next tick comes after
+    them, in the order they opened."""
+    _case(ws, "oak-20261114-x", opened_at="2026-11-14T09:00:00Z", number=5)
+    numbers.counter_path(ws).write_text('{"next": 6}')
+    _case(ws, "oak-20261114-a", opened_at="2026-11-14T10:00:00Z")
+    _case(ws, "oak-20261114-b", opened_at="2026-11-14T11:00:00Z")
+    c = store.new_case(**_args("oak-20261120-c"))
+    _q(ws).save(c)
+    assert [_read(ws, i)["number"] for i in
+            ("oak-20261114-a", "oak-20261114-b", "oak-20261120-c")] == [6, 7, 8]
+    assert _counter(ws) == 9
+
+
+def test_the_lock_is_shared_by_saves_and_the_tick_and_taken_again_inside(ws):
+    """store.save, numbers and fill_old use one lock on cases/: while another
+    thread holds it, a save waits; inside it, the same thread may take it
+    again (a save that gives a number)."""
+    c = store.new_case(**_args("oak-20261114-l"))
+    with store.locked(ws):
+        with store.locked(ws):                       # taken again: no wait
+            _q(ws).save(c)
+        assert c["number"] == 1
+        done = threading.Event()
+
+        def save_later():
+            _q(ws).save(dict(_q(ws).get("oak-20261114-l"), title="Later"))
+            done.set()
+
+        t = threading.Thread(target=save_later)
+        t.start()
+        assert not done.wait(0.3)                     # it waits for the lock
+    t.join(5)
+    assert done.is_set() and _read(ws, "oak-20261114-l")["title"] == "Later"
+
+
+def test_a_save_from_a_copy_read_before_fill_old_keeps_both(ws):
+    _case(ws, "oak-20261114-race", opened_at=AT)
+    stale = _q(ws).get("oak-20261114-race")           # read before the tick
+    numbers.number_old(ws)
+    measured.fill_old(ws)
+    stale["status"] = "closed"
+    _q(ws).save(stale)
+    got = _read(ws, "oak-20261114-race")
+    assert got["status"] == "closed" and got["number"] == 1
+    assert got["first_measured"]["from"] == "pool-day"
+
+
+def test_the_measured_part_stays_as_it_was_at_first(ws, capsys):
+    from ascender.ui import data, pages
+    fk.write_day(ws, "2026-11-14", errors=BAD)
+    _tick(ws, "2026-11-14")
+    [c] = _q(ws).all()
+    first = c["first_measured"]
+    words = measured.words(first)
+    # A later day with a different value: the saved part does not move.
+    fk.write_day(ws, "2026-11-15", errors={**BAD, "oak": (10000.0, 500.0)})
+    _tick(ws, "2026-11-15")
+    later = json.loads((ws / "snapshots" / "2026-11-15" / "verdict" / "goals.json")
+                       .read_text())["pools"]["oak"]["goals"]
+    [row] = [g for g in later if g["id"] == "errors"]
+    assert row["value_text"] != first["value_text"]       # the newest value differs
+    [again] = _q(ws).all()
+    assert again["first_measured"] == first
+    assert measured.for_case(ws, again) == first
+    page = pages.findings_page(_ctx(ws), data.findings_view(ws, {}), {})
+    import html
+    assert html.escape(words) in page and row["value_text"] + " at first" not in page
+    assert cli.main(["cases", "--workspace", str(ws)]) == 0
+    assert words in capsys.readouterr().out
+
+
+def test_record_go_tools_take_the_short_id_and_record_the_long_one(ws, monkeypatch):
+    from unittest import mock
+    from ascender.investigation import finalize_answer as FA, sim2real_handoff as H
+    from ascender.investigation.runtime import goes
+    _case(ws, "oak-20261114-go", opened_at=AT, number=33)
+    study = ws / "runs" / "study"
+    (study / "draft").mkdir(parents=True)
+    (study / "draft" / "answer.json").write_text("{}")
+    (study / "sim2real").mkdir()
+    (study / H.HANDOFF_JSON).write_text("{}")
+    used = []
+
+    def use(_study, _facts, *, case_id, **_kw):
+        used.append(case_id)
+        return {"go_id": "g", "who": "Avery", "source": "chat", "short_code": "c",
+                "case_id": case_id}
+
+    with mock.patch.object(goes, "check", return_value={}), \
+            mock.patch.object(goes, "use", side_effect=use):
+        FA.record_go(study, item=None, quote="go", who="Avery", case="F-33",
+                     runs=ws / "runs")
+        H.record_go(study, item=None, quote="go", who="Avery", case="f-33", runs=ws / "runs")
+        FA.record_go(study, item=None, quote="go", who="Avery", case="oak-20261114-go",
+                     runs=ws / "runs")
+        with pytest.raises(FA.Refused, match="no finding F-34"):
+            FA.record_go(study, item=None, quote="go", who="Avery", case="F-34",
+                         runs=ws / "runs")
+        with pytest.raises(H.Refused, match="no finding F-34"):
+            H.record_go(study, item=None, quote="go", who="Avery", case="F-34",
+                        runs=ws / "runs")
+    assert used == ["oak-20261114-go"] * 3

@@ -93,6 +93,12 @@ def record_go(study: Path, *, item: Path | None, quote: str | None, who: str | N
     draft = study / SS.DRAFT
     if not draft.is_file():
         raise Refused(f"no draft at {draft}")
+    from ascender.cases import numbers, store
+    if numbers.is_short(case):                 # F-33: the go is for its long ID (#148)
+        try:
+            case = numbers.resolve_for_runs(runs_root(runs), case)
+        except store.CaseError as e:
+            raise Refused(f"--case: {e}") from e
     try:
         facts = goes.check(REVIEW_KIND, draft, item=item, quote=quote, who=who,
                            source=source, name=name, env=env)
@@ -156,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--record-go", action="store_true",
                     help="check the owner's go for the draft (G3) and record it as used "
                          "for --case; give --item, or --quote and --who")
-    ap.add_argument("--case", help="with --record-go: the finding the go is used for (its ID)")
+    ap.add_argument("--case", help="with --record-go: the finding the go is used for "
+                                    "(its ID, or its short ID: F-33)")
     ap.add_argument("--go", help="finalize on this recorded go only (its go_id)")
     ap.add_argument("--item", type=Path, help="with --record-go: the inbox item go-card wrote")
     ap.add_argument("--quote", help="with --record-go: the owner's chat reply, verbatim")

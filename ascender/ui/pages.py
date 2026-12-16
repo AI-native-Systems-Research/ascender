@@ -2244,7 +2244,9 @@ def _figure(value: Any, label: str, kind: str = "") -> str:
 def _finding_links(fs: Sequence[Mapping[str, Any]]) -> str:
     if not fs:
         return ""
-    items = "".join(f'<li><a href="{e(case_link(f["id"]))}">{e(f["title"])}</a>'
+    items = "".join(f'<li><a href="{e(case_link(f["id"]))}">{e(with_measured(f["title"], f))}</a>'
+                    + (f' <span class="muted small">{id_html(f)}</span>'
+                       if f.get("case_id") else "")
                     + ("" if f["open"] else ' <span class="tag o-none">done</span>') + "</li>"
                     for f in fs)
     return f'<ul class="wfind"><li class="muted small">Finding{"s" if len(fs) > 1 else ""}</li>{items}</ul>'

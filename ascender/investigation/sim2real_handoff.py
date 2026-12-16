@@ -355,6 +355,11 @@ def record_go(study: Path, *, item: Path | None, quote: str | None,
         except _config.ConfigError as e:
             raise Refused(f"whether this go was used for another finding can't be told: "
                           f"{e}") from e
+    from ascender.cases import numbers, store
+    try:                                       # F-33: the go is for its long ID (#148)
+        case = numbers.resolve_for_runs(runs, case)
+    except store.CaseError as e:
+        raise Refused(f"--case: {e}") from e
     try:
         facts = goes.check(REVIEW_KIND, p, item=item, quote=quote, who=who, source=source,
                            env=env)
@@ -375,8 +380,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--study", required=True, type=Path)
         if name == "record-go":
             p.add_argument("--case", required=True,
-                           help="the finding the go is used for, by its ID (an inbox item "
-                                "must name it)")
+                           help="the finding the go is used for, by its ID or short ID "
+                                "(F-33); an inbox item must name it")
             p.add_argument("--item", type=Path, help="the inbox item go-card wrote")
             p.add_argument("--quote", help="the owner's chat reply, verbatim")
             p.add_argument("--who", help="with --quote: the owner's name")

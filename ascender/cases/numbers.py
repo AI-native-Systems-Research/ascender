@@ -3,14 +3,15 @@
 Each finding gets a number once, when it opens: `number` in its case.json.
 The number comes from a counter file, `cases/next-number.json`, that holds
 the next number. It is read, raised by one and written back under a lock
-(an exclusive flock on the cases/ folder, the way the rule pack locks its
-history file), so two findings that open at the same time never get the
-same number. A number never comes from the highest number on disk, so it is
+(store.locked: an exclusive flock on the cases/ folder, the way the rule
+pack locks its history file), so two findings that open at the same time
+never get the same number. Saving a case.json takes the same lock, so a
+number added by the tick is never lost to a save at the same time. A number never comes from the highest number on disk, so it is
 never reused, even when a finding's folder goes.
 
 Findings opened before numbers existed are numbered once, by `opened_at`
-then `case_id`, by the tick (number_old); the counter then starts after the
-last one. Numbering adds `number` to case.json and changes nothing else.
+then `case_id`, by the tick (number_old), or by the next finding that opens
+if that comes first (take); the counter then starts after the last one. Numbering adds `number` to case.json and changes nothing else.
 The page never writes a file: until a finding has a number, it shows the
 long ID.
 
@@ -20,12 +21,11 @@ ID, for every command that takes a finding's ID and for the page's search.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Mapping, Optional
 
 from ascender.cases import store
 from detectors.core import files
@@ -62,22 +62,10 @@ def is_short(text: Any) -> bool:
     return isinstance(text, str) and SHORT.match(text) is not None
 
 
-@contextlib.contextmanager
-def _locked(workspace: Path) -> Iterator[None]:
-    """An exclusive lock on cases/ while the counter is read and written.
-    The lock is on the folder, because each write swaps the file itself."""
-    import fcntl  # stdlib, POSIX only
-    d = store.cases_dir(workspace)
-    d.mkdir(parents=True, exist_ok=True)
-    fd = os.open(d, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+def _locked(workspace: Path):
+    """The cases/ lock (store.locked): the counter is read, raised and
+    written under it, and so is each case.json that gets a number."""
+    return store.locked(workspace)
 
 
 def _read_counter(workspace: Path) -> tuple[Optional[int], Optional[str]]:
@@ -172,14 +160,15 @@ def _number_todo(todo: list[tuple[str, str, Path]], nxt: int) -> tuple[int, list
 def take(workspace: Path) -> tuple[Optional[int], Optional[str]]:
     """The number for a finding that opens now: (number, None), or (None,
     why) when none can be given (the finding opens without one, and the
-    tick says why). With no counter yet, the findings already there are
-    numbered first, so the numbers keep the order findings opened in."""
+    tick says why). Findings already there with no number (opened before
+    numbers, or while the counter was bad) are numbered first, so the
+    numbers keep the order findings opened in."""
     with _locked(workspace):
         used, todo, bad = _scan(workspace)
         nxt, why = _start(workspace, used, bad)
         if nxt is None:
             return None, why
-        if not counter_path(workspace).is_file() and todo:
+        if todo:
             nxt, _given = _number_todo(todo, nxt)
         _write_counter(workspace, nxt + 1)
         return nxt, None
@@ -225,6 +214,16 @@ def resolve(workspace: Path, text: str) -> str:
         raise store.CaseError(f"{len(ids)} findings have the number {PREFIX}{n} "
                               f"({', '.join(sorted(ids))}); use the long ID")
     return ids[0]
+
+
+def resolve_for_runs(runs: Path, text: str) -> str:
+    """resolve, for the investigation tools that take `--case` and know the
+    workspace by its runs/ folder (finalize_answer and sim2real_handoff
+    `record-go`): a go is then recorded for the long ID, never for "F-33".
+    Raises store.CaseError as resolve does."""
+    if not is_short(text):
+        return text
+    return resolve(Path(runs).parent, text)
 
 
 def resolve_args(args: Any) -> Optional[str]:
