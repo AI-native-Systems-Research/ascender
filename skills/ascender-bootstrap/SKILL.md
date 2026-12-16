@@ -157,6 +157,9 @@ Then the smoke check, two short commands in `<repo>`:
   package, or a write credential or model setting in this shell). Tell the
   owner.
 
+Offer the full test suite (`.venv/bin/python -m pytest -q`, about 28
+minutes). Run it only if the owner asks.
+
 ### skills
 
 A link (a symlink) in an agent's skills folder to `<repo>/skills/<name>`
@@ -181,6 +184,9 @@ lets the owner call the skill by name: `/ascender-tick` in Claude Code,
    fine: "follow `<repo>/skills/<name>/SKILL.md`" still works.
 5. If the owner says no to the links, don't ask again this session: go on
    to the steps in `ready`. Setup stays not done until the links are there.
+
+After a `git pull` that adds or removes a skill, status shows this step
+as `next` again. Do it again.
 
 ### workspace
 

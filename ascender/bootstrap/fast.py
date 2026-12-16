@@ -9,7 +9,7 @@ draft-and-approve (owner, 2026-12-15).
                                   [--all] [--drop P ...] [--split P ...]
                                   [--rule-off P:X ...] [--set KEY=VALUE --pool P]
                                   [--clone NAME=PATH ...] [--leave goals|cost]
-                                  [--redo PART] [--recapture]
+                                  [--recapture]
     ascender bootstrap fast approve --workspace W --digest CODE --who NAME --quote "..."
 
 The interview path (skills/ascender-bootstrap/SKILL.md) asks about ten
@@ -178,25 +178,37 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                         "today's flow (skills/ascender-bootstrap/SKILL.md), or `ascender "
                         "cluster change`")
     real.mkdir(parents=True, exist_ok=True)
-    # The kind is a literal so the report's event-name scan can tell it
-    # (fastscope.READS is the same string, for readers).
-    ev = ledger.make("fast-reads", who=who, source="chat", cluster_id=p["cluster_id"],
-                     pool_id=ledger.CLUSTER, at=at or ledger.now_text(),
-                     detail={"workspace": str(real), "host": host, "context": p["context"],
-                             "server": p["server"], "cluster_id": p["cluster_id"],
-                             "token_file": p["token_file"], "reads": p["reads"],
-                             "short_code": p["code"], "sha256": p["sha256"],
-                             "quote": str(quote),
-                             "expires_at": (_parse_at(at or ledger.now_text())
-                                            + timedelta(hours=HOURS)).strftime(
-                                 "%Y-%m-%dT%H:%M:%SZ")})
-    ledger.append(ledger.workspace_events(real), [ev])
+    prior = reads_event(real)
+    if prior is not None and (prior.get("detail") or {}).get("sha256") == p["sha256"] \
+            and not _ran_out(prior, _parse_at(at) if at else None):
+        # The same yes, still in force (a find that failed, run again): no
+        # second event, so the yes keeps its first time limit.
+        ev = prior
+    else:
+        # The kind is a literal so the report's event-name scan can tell it
+        # (fastscope.READS is the same string, for readers).
+        ev = ledger.make("fast-reads", who=who, source="chat", cluster_id=p["cluster_id"],
+                         pool_id=ledger.CLUSTER, at=at or ledger.now_text(),
+                         detail={"workspace": str(real), "host": host, "context": p["context"],
+                                 "server": p["server"], "cluster_id": p["cluster_id"],
+                                 "token_file": p["token_file"], "reads": p["reads"],
+                                 "short_code": p["code"], "sha256": p["sha256"],
+                                 "quote": str(quote),
+                                 "expires_at": (_parse_at(at or ledger.now_text())
+                                                + timedelta(hours=HOURS)).strftime(
+                                     "%Y-%m-%dT%H:%M:%SZ")})
+        ledger.append(ledger.workspace_events(real), [ev])
     # The find: the one read yes 1 always makes, into the stage.
     from ascender.cluster_discover import find
     kwargs: dict[str, Any] = {}
     if runner is not None:
         kwargs["runner"] = runner
-    found = find(stage(real), context=p["context"], environ=environ, **kwargs)
+    try:
+        found = find(stage(real), context=p["context"], environ=environ, **kwargs)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise FastError(f"{exc}. The read yes is recorded (event {ev['event_id']}); fix "
+                        "that, then run the same `ascender bootstrap fast start` command "
+                        "again: it runs the find under the same yes") from None
     return {"state": "started", "found": found, "words": found_words(found), **p,
             "event": ev["event_id"]}
 
@@ -217,7 +229,47 @@ def _answers(ws: Path) -> dict[str, Any]:
             from None
     if not isinstance(doc, dict):
         raise FastError(f"{ROOT}/{STAGE}/{ANSWERS} must be a mapping; fix it by hand")
+    bad = _shape_problem(doc)
+    if bad:
+        raise FastError(f"{ROOT}/{STAGE}/{ANSWERS}: {bad}; fix it by hand")
     return doc
+
+
+#: The answers file's keys that hold a list of words.
+_WORD_LISTS = ("picks", "clones", "leave", "drop", "splits", "rule_offs")
+
+
+def _words(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _shape_problem(doc: Mapping[str, Any]) -> str:
+    """What is the wrong shape in the answers file, or "". An empty value
+    is fine everywhere: the readers take it as none."""
+    for k in _WORD_LISTS:
+        if doc.get(k) and not _words(doc[k]):
+            return f"{k} must be a list of words"
+    cs = doc.get("cost_sets")
+    if cs and not (isinstance(cs, Mapping)
+                   and all(not v or isinstance(v, Mapping) for v in cs.values())):
+        return "cost_sets must be a mapping of pool to a mapping of KEY: VALUE"
+    goals = doc.get("goals")
+    if not goals:
+        return ""
+    if not isinstance(goals, Mapping) or not all(
+            not v or isinstance(v, Mapping) for v in goals.values()):
+        return "goals must be a mapping of pool to a mapping (targets/drop/add/priorities)"
+    for pid, over in goals.items():
+        over = over or {}
+        if over.get("targets") and not isinstance(over["targets"], Mapping):
+            return f"goals.{pid}.targets must be a mapping of goal ID to its target"
+        for k in ("drop", "priorities"):
+            if over.get(k) and not _words(over[k]):
+                return f"goals.{pid}.{k} must be a list of words"
+        add = over.get("add")
+        if add and not (isinstance(add, list) and all(isinstance(g, Mapping) for g in add)):
+            return f"goals.{pid}.add must be a list of goals, each a mapping"
+    return ""
 
 
 def _save_answers(ws: Path, doc: Mapping[str, Any]) -> None:
@@ -495,13 +547,7 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
                         "cluster change`")
     st = stage(ws)
     st.mkdir(parents=True, exist_ok=True)
-    answers = _answers(ws)
-    goals_over = answers.get("goals")
-    if goals_over is not None:
-        if not isinstance(goals_over, Mapping) or not all(
-                isinstance(v, Mapping) for v in goals_over.values()):
-            raise FastError(f"{ROOT}/{STAGE}/{ANSWERS}: goals must be a mapping of pool to a "
-                            "mapping (targets/drop/add/priorities); fix it by hand")
+    answers = _answers(ws)        # stops on a wrong shape in any key
     bad = [x for x in leave if x not in LEAVEABLE]
     if bad:
         raise FastError(f"--leave names {', '.join(bad)}; the parts that can be left out are "
@@ -1248,7 +1294,8 @@ def _run_start(args: Any) -> int:
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")
         return 2
-    except FastError as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
+        # FastError is a ValueError; so is the kubeconfig read's own error
         print(f"STOPPED: {exc}")
         return 1
 
@@ -1367,9 +1414,6 @@ def add_parser(sub: Any) -> None:
                    help="a code repo's local clone for repos.yaml; repeat (default: none)")
     c.add_argument("--leave", action="append", metavar="PART",
                    help=f"leave a part to the interview after yes 2: {', '.join(LEAVEABLE)}")
-    c.add_argument("--redo", action="append", metavar="PART",
-                   help="redraft this part from the stage's answers (any draft run "
-                        "redrafts everything cheap; this names why)")
     c.add_argument("--recapture", action="store_true",
                    help="capture today's data so far again, in place of reusing the day's "
                         "capture")

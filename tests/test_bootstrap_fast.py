@@ -444,6 +444,43 @@ def test_yes1_records_the_event_makes_the_folder_and_finds_the_pools(owner):
     assert found["prometheus_url"] == f"https://{PROM_HOST}"
 
 
+class LoggedOutOnce(FakeKubectl):
+    """The first InferencePool find answers as an expired login does."""
+
+    def __init__(self):
+        super().__init__()
+        self.logged_out = True
+
+    def __call__(self, argv, env, timeout):
+        if self.logged_out and argv[3] == "get":
+            self.logged_out = False
+            self.calls.append(list(argv))
+            return kube.Result(tuple(argv), 1, "", "error: You must be logged in to the "
+                               "server (Unauthorized)", None)
+        return super().__call__(argv, env, timeout)
+
+
+def test_yes1_with_a_failed_find_stops_cleanly_and_runs_again_on_the_same_yes(
+        tmp_path, monkeypatch, capsys):
+    o = _owner(tmp_path, monkeypatch, capsys, kubectl=LoggedOutOnce())
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    code = code_in(out)
+    argv = ("bootstrap", "fast", "start", "--host", "claude-code", "--digest", code,
+            "--who", OWNER, "--quote", f"Yes, read it all: {code}")
+    rc, out = o.run(*argv)
+    assert rc == 1 and out.startswith("STOPPED:"), out
+    assert "Traceback" not in out and "the read yes is recorded" in out.lower(), out
+    assert "run the same `ascender bootstrap fast start` command again" in out
+    [ev] = [e for e in ledger.read(ledger.workspace_events(o.ws)) if e["kind"] == fast.READS]
+    # The owner logs in again; the same command runs the find under the
+    # same yes, with no second event (the yes keeps its first time limit).
+    rc, out = o.run(*argv)
+    assert rc == 0, out
+    assert [e["event_id"] for e in ledger.read(ledger.workspace_events(o.ws))
+            if e["kind"] == fast.READS] == [ev["event_id"]]
+    assert (fast.stage(o.ws) / "cluster-discover" / "found.json").is_file()
+
+
 def test_yes1_refuses_a_workspace_that_already_has_cluster_yaml(owner):
     o = owner
     _yes1(o)
@@ -992,11 +1029,26 @@ def test_answers_of_the_wrong_shape_stop_cleanly(owner):
     o = owner
     _yes1(o)
     o.make_token()
-    _draft(o)
+    code = _draft(o)["code"]
     answers = fast.stage(o.ws) / "answers.yaml"
-    answers.write_text("goals:\n  app: just drop the errors goal\n")
-    rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all")
-    assert rc == 1 and out.startswith("STOPPED:") and "fix it by hand" in out, out
+    for text, where in (("goals:\n  app: just drop the errors goal\n", "goals must"),
+                        ("goals:\n  app:\n    targets: [1, 2]\n", "goals.app.targets"),
+                        ("goals:\n  app:\n    add: [5]\n", "goals.app.add"),
+                        ("goals:\n  app:\n    drop: {a: 1}\n", "goals.app.drop"),
+                        ("goals:\n  app:\n    priorities: 3\n", "goals.app.priorities"),
+                        ("cost_sets: [1, 2]\n", "cost_sets must"),
+                        ("cost_sets:\n  app: 7\n", "cost_sets must"),
+                        ("rule_offs: [[1]]\n", "rule_offs must"),
+                        ("picks: one/pool\n", "picks must")):
+        answers.write_text(text)
+        rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all")
+        assert rc == 1 and out.startswith("STOPPED:") and "fix it by hand" in out, out
+        assert where in out, out
+    # yes 2 reads the same file: it stops the same way, and writes nothing
+    rc, out = o.run(*_approve_argv(o, code), "--pause", "0")
+    assert rc == 1 and out.startswith("STOPPED:") and "cost_sets must" not in out \
+        and "picks must" in out, out
+    assert not (o.ws / "cluster.yaml").exists()
 
 
 def test_leave_goals_keeps_the_interview_for_it(owner):
