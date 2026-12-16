@@ -860,6 +860,12 @@ def probe_retention(workspace: Path | str, *, client: Optional[PromClient] = Non
     `server_labels`: also check each pool's server_label (one question per
     namespace); `ascender record probe` does."""
     workspace = Path(os.path.expanduser(str(workspace)))
+    from ascender.bootstrap import fastscope
+    try:
+        host = _prom_host(workspace)
+    except Exception:  # noqa: BLE001 - the probe's own error says it better
+        host = None
+    fastscope.gate_read(workspace, "the Prometheus probe", host=host)
     capture_date = capture_date or datetime.now(timezone.utc).date()
     targets = probe_target_days(capture_date) if targets is None else list(targets)
     folder = workspace / "snapshots" / "_probe" / capture_date.isoformat()
@@ -1091,7 +1097,11 @@ def _cmd_probe(args: argparse.Namespace) -> int:
               + (f", and {k} server-label check(s), one per namespace whose pools have a "
                  "server_label" if k else "") + ".")
         return _refuse(n, ws)
-    probe_retention(ws, pause_s=args.pause, server_labels=True)
+    try:
+        probe_retention(ws, pause_s=args.pause, server_labels=True)
+    except ValueError as exc:      # the fast path's read scope refuses here too
+        print(f"STOPPED: {exc}")
+        return 2
     return 0
 
 

@@ -517,11 +517,14 @@ def approve(ws: Path, *, pool: str, folder: str, digest: str, who: str, quote: s
 def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
           item: Optional[str] = None, at: Optional[str] = None,
           environ: Optional[Mapping[str, str]] = None,
-          digest: Optional[str] = None, quote: Optional[str] = None) -> dict[str, Any]:
+          digest: Optional[str] = None, quote: Optional[str] = None,
+          bundle: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Put the draft in `folder` (rules/drafts/onboard-<pool>-<day>) into
     rules/fitted.yaml for `pool`, keeping the owner's own choices. With
     `digest`, it writes only when that is the short code of what it would
-    write (`preview`), and `quote` holds it."""
+    write (`preview`), and `quote` holds it. The fast path passes `bundle`
+    (its own yes covers the write, and the draft's sha256 is checked against
+    it)."""
     unattended.refuse_if_set("changing rules/fitted.yaml", environ)
     if source not in ledger.HUMAN_SOURCES:
         raise AdoptError(f"only the owner approves a refit (source {source!r} is not one of "
@@ -537,7 +540,11 @@ def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
         return {"changed": False, "plan": p, "lines": lines, "backup": None, "event": None,
                 "folder": folder}
     sha = code_sha(pool, folder, had, data, drafted, p)
-    if digest is not None:
+    if bundle is not None:
+        from ascender.bootstrap import fastscope
+        draft_file = (ws / folder_in(ws, folder) / "fitted.yaml")
+        fastscope.check_part(bundle, f"fit:{pool}", _sha(draft_file.read_bytes()))
+    elif digest is not None:
         want = str(digest or "").strip().lower()
         if len(want) < CODE_LEN or not sha.startswith(want):
             raise AdoptError(f"the short code of what would be written is {sha[:CODE_LEN]}, "
@@ -564,6 +571,8 @@ def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
               "backup": str(backup.relative_to(ws)) if had else None}
     if digest is not None:
         detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote))
+    if bundle is not None:
+        detail.update(source=f"fast path {str(bundle.get('code'))[:CODE_LEN]}")
     ev = ledger.make(ADOPTED, who=who, source=source, cluster_id=cid, pool_id=pool, at=at,
                      detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])

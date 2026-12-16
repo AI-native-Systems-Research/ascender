@@ -566,28 +566,40 @@ class _Counting:
         return getattr(self.inner, name)
 
 
-def capture(ws: Path, *, digest: str, who: str, quote: str, client: Any = None,
-            now: Optional[datetime] = None, environ: Optional[Mapping[str, str]] = None,
+def capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str = "",
+            client: Any = None, now: Optional[datetime] = None,
+            environ: Optional[Mapping[str, str]] = None,
             build: Optional[Callable[[date, Path], list[Question]]] = None,
             run_verdict: bool = True, run_detect: Optional[Callable[..., Any]] = None,
-            pause_s: float = 0.5, out: Callable[[str], None] = print) -> dict[str, Any]:
+            pause_s: float = 0.5, out: Callable[[str], None] = print,
+            covered_by: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Record today so far into the scratch workspace, on the owner's yes.
     `build(day, scratch)` gives the question list (tests); by default the
-    detectors' dry runs build it, as for a day of record."""
+    detectors' dry runs build it, as for a day of record. The bootstrap fast
+    path passes `covered_by` (its read yes, which covers this capture in
+    place of the so-far code)."""
     unattended.refuse_if_set("reading today's data so far from Prometheus", environ)
     who = str(who or "").strip()
     if not who or who.lower() in ledger.NOT_A_PERSON or who.startswith("<"):
         raise SoFarError("say who gives the go (the person's name)")
     ws = Path(ws).resolve()
     p = plan(ws, now=now)
-    want = str(digest or "").strip().lower()
-    if len(want) < CODE_LEN or not p["sha256"].startswith(want):
-        raise SoFarError(f"the short code for this capture is {p['code']}, the answer names "
-                         f"{want or 'none'}; nothing was read. Show the owner what it reads "
-                         "first (`ascender record so-far` without --digest)")
-    if p["code"] not in str(quote or ""):
-        raise SoFarError(f"the owner's words do not hold the short code ({p['code']}); a yes "
-                         "names it")
+    cluster = scope.load_cluster(ws / "cluster.yaml")
+    from ascender.bootstrap import fastscope
+    fastscope.gate_read(ws, "reading today's data so far",
+                   host=p["host"], namespaces=[pool.namespace for pool in cluster.pools],
+                   covered_by=covered_by, now=now, environ=environ)
+    if covered_by is None:
+        want = str(digest or "").strip().lower()
+        if len(want) < CODE_LEN or not p["sha256"].startswith(want):
+            raise SoFarError(f"the short code for this capture is {p['code']}, the answer names "
+                             f"{want or 'none'}; nothing was read. Show the owner what it reads "
+                             "first (`ascender record so-far` without --digest)")
+        if p["code"] not in str(quote or ""):
+            raise SoFarError(f"the owner's words do not hold the short code ({p['code']}); a "
+                             "yes names it")
+    else:
+        quote = f"covered by the fast-path read yes ({covered_by.get('detail', {}).get('short_code')})"
     sw = prepare(ws)
     day, moment = p["day"], p["moment"]
     d = date.fromisoformat(day)
@@ -677,6 +689,7 @@ def verdicts(ws: Path, pool: str) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 
 def _cmd(args: argparse.Namespace) -> int:
+    from ascender.bootstrap.fastscope import FastError
     from ascender.recorder import cli as rcli
     if not rcli.resolve_workspace(args):
         return 2
@@ -708,7 +721,7 @@ def _cmd(args: argparse.Namespace) -> int:
                   "with the code)")
             return 2
         got = capture(ws, digest=args.digest, who=args.who, quote=args.quote)
-    except (SoFarError, unattended.Refused, scope.ScopeError, OSError, SafetyError,
+    except (SoFarError, FastError, unattended.Refused, scope.ScopeError, OSError, SafetyError,
             rawdata.StopExport) as exc:
         print(f"STOPPED: {exc}")
         if args.digest is not None:

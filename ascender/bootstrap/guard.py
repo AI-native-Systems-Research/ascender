@@ -629,11 +629,14 @@ def _cluster_id(ws: Path) -> str:
         return ""                              # the guard comes before cluster.yaml
 
 
-def write(ws: Path, host: str, *, digest: str, who: str, quote: str,
+def write(ws: Path, host: str, *, digest: Optional[str] = None, who: str = "", quote: str = "",
           environ: Optional[Mapping[str, str]] = None,
-          at: Optional[str] = None) -> dict[str, Any]:
+          at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None
+          ) -> dict[str, Any]:
     """The owner's yes: add the missing rules to the host's file. Only adds.
-    Refused unattended and for anyone but a person."""
+    Refused unattended and for anyone but a person. The fast path passes
+    `bundle` (its own yes covers the write, and this part's sha256 is
+    checked against it)."""
     from ascender import ledger
     from detectors.core import files as fileio
     who = _yes("writing the guard rules", who, environ)
@@ -644,9 +647,14 @@ def write(ws: Path, host: str, *, digest: str, who: str, quote: str,
     res = plan(ws, host)
     if res["after"] is None:
         return {"state": "already", **res}
-    code = _code_ok(res["sha256"], digest, quote,
-                    f"Show the owner the rules as they are now (`ascender bootstrap guard "
-                    f"--host {host}`)")
+    if bundle is not None:
+        from ascender.bootstrap import fastscope
+        fastscope.check_part(bundle, "guard", str(res["sha256"]))
+        code = str(res["sha256"])[:CODE_LEN]
+    else:
+        code = _code_ok(res["sha256"], digest, quote,
+                        f"Show the owner the rules as they are now (`ascender bootstrap guard "
+                        f"--host {host}`)")
     path = guard_file(ws, host)
     assert path is not None
     fileio.atomic_write_bytes(path, res["after"])
@@ -655,14 +663,16 @@ def write(ws: Path, host: str, *, digest: str, who: str, quote: str,
         raise GuardError(f"{res['file']} was written, but these rules are still not seen in "
                          f"it: {', '.join(after['add'])}")
     at = at or ledger.now_text()
+    detail = {"host": host, "file": res["file"], "short_code": code,
+              "quote": str(quote), "added": res["add"],
+              "sha256_before": _sha(res["before"])
+              if res["before"] is not None else None,
+              "sha256_after": _sha(res["after"]),
+              "left_to_owner": res["owner"]}
+    if bundle is not None:
+        detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=_cluster_id(ws),
-                     pool_id=ledger.CLUSTER, at=at,
-                     detail={"host": host, "file": res["file"], "short_code": code,
-                             "quote": str(quote), "added": res["add"],
-                             "sha256_before": _sha(res["before"])
-                             if res["before"] is not None else None,
-                             "sha256_after": _sha(res["after"]),
-                             "left_to_owner": res["owner"]})
+                     pool_id=ledger.CLUSTER, at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
     return {"state": "written", "event": ev["event_id"], **res}
 

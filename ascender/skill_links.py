@@ -680,13 +680,25 @@ def _replace_link(target: Path, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def write(repo: Optional[Path] = None, home: Optional[Path] = None, *, digest: str,
-          who: str, quote: str, dirs: Sequence[str] = (), workspace: Optional[Path] = None,
+def _todo_paths(p: Mapping[str, Any]) -> list[str]:
+    """The paths of the links a plan would still make or fix (frozen in the
+    fast path's bundle, so a part-written run resumes with the same code)."""
+    return [str(e.get("path")) for fp in p.get("folders") or []
+            for e in fp.get("entries") or []
+            if e.get("kind") in TODO and not e.get("by_hand")]
+
+
+def write(repo: Optional[Path] = None, home: Optional[Path] = None, *,
+          digest: Optional[str] = None, who: str = "", quote: str = "",
+          dirs: Sequence[str] = (), workspace: Optional[Path] = None,
           event_workspace: Optional[Path] = None, environ: Optional[Mapping[str, str]] = None,
-          at: Optional[str] = None, mode: str = "link") -> dict[str, Any]:
+          at: Optional[str] = None, mode: str = "link",
+          bundle: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The owner's yes: do the plan. Refused unattended and for anyone but a
     person; writes nothing when the code does not fit the plan as it is now.
-    `event_workspace`: where to record the event (only with --workspace)."""
+    `event_workspace`: where to record the event (only with --workspace).
+    The fast path passes `bundle` (its own yes covers the write, and this
+    part's sha256 is checked against it)."""
     from ascender import ledger
     from ascender.bootstrap import guard
     what = "linking the skills" if mode == "link" else "unlinking the skills"
@@ -699,11 +711,25 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *, digest: s
     p = plan(repo, home, dirs=dirs, workspace=workspace, environ=environ, mode=mode)
     if not p["todo"]:
         return {"state": "already", **p}
-    again = f"Show the owner the plan as it is now (`ascender skills {mode}`)"
-    try:
-        code = guard._code_ok(p["sha256"], digest, quote, again)
-    except guard.GuardError as exc:
-        raise SkillLinkError(str(exc)) from None
+    if bundle is not None:
+        from ascender.bootstrap import fastscope
+        try:
+            part = fastscope.part_of(bundle, "skills")
+            if str(p["sha256"]) != part.get("sha256") and not set(
+                    _todo_paths(p)) <= set(part.get("todo") or ()):
+                # Some links may already be made by a run that stopped part
+                # way: progress, not a change, when what is left is a subset
+                # of what the owner approved.
+                fastscope.check_part(bundle, "skills", str(p["sha256"]))
+            code = str(p["sha256"])[:guard.CODE_LEN]
+        except fastscope.FastError as exc:
+            raise SkillLinkError(str(exc)) from None
+    else:
+        again = f"Show the owner the plan as it is now (`ascender skills {mode}`)"
+        try:
+            code = guard._code_ok(p["sha256"], digest, quote, again)
+        except guard.GuardError as exc:
+            raise SkillLinkError(str(exc)) from None
     stamp = _stamp(at)
     made, moved, removed, fixed = [], [], [], []
     for fp in p["folders"]:
@@ -756,14 +782,16 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *, digest: s
     event = None
     if event_workspace is not None:
         ws = Path(event_workspace)
+        detail = {"short_code": code, "quote": str(quote),
+                  "clone": p["repo_shown"], "made": made, "fixed": fixed,
+                  "moved_aside": moved, "removed": removed,
+                  "remembered": remembered,
+                  "folders": [fp["folder"] for fp in p["folders"]]}
+        if bundle is not None:
+            detail["source"] = f"fast path {str(bundle.get('code'))[:guard.CODE_LEN]}"
         ev = ledger.make(LINKED if mode == "link" else UNLINKED, who=who, source="chat",
                          cluster_id=guard._cluster_id(ws), pool_id=ledger.CLUSTER,
-                         at=at or ledger.now_text(),
-                         detail={"short_code": code, "quote": str(quote),
-                                 "clone": p["repo_shown"], "made": made, "fixed": fixed,
-                                 "moved_aside": moved, "removed": removed,
-                                 "remembered": remembered,
-                                 "folders": [fp["folder"] for fp in p["folders"]]})
+                         at=at or ledger.now_text(), detail=detail)
         ledger.append(ledger.workspace_events(ws), [ev])
         event = ev["event_id"]
     return {"state": "written", "made": made, "fixed": fixed, "moved_aside": moved,

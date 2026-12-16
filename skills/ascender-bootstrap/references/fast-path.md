@@ -1,0 +1,110 @@
+# The fast path: draft-and-approve setup
+
+For an owner who wants to start watching now and fix things later (owner,
+2026-12-15). Two yeses instead of about ten: one up front covers every
+read-only read, listed in full; one at the end covers every file. The
+interview path (the parent `SKILL.md`) is unchanged and sits beside this.
+
+Every rule of the parent skill holds here too: attended only, never run
+kubectl or oc yourself, never open or print the token, never write an
+owner file by hand, take a yes only from the owner in this chat, never
+type the code for them, never run the tick, never commit or push.
+
+## What the owner gives
+
+- Their name (as `--who` on every yes) and the agent host
+  (`--host claude-code|codex|other`).
+- Which pools to watch — only when the find sees several (all of them is a
+  fine answer).
+- The Prometheus token (as in the interview path: they run
+  `<repo>/scripts/refresh-prom-token.sh` from their own terminal).
+
+Everything else takes a default, named in the summary: the starter goals
+with their targets unchanged, no clones, cost values empty, the usual
+guard and skill links, recording from the first finished day on a new
+cluster.
+
+## The flow
+
+1. **Install, if needed.** If `<repo>/.venv` is missing, do `tools` and
+   `install` as the parent skill says. Nothing can run before that.
+2. **Yes 1, the reads.** Run
+   `ascender bootstrap fast start --workspace <folder> --host <host>`.
+   It reads the kubeconfig file only and sends nothing. Read the preview
+   back to the owner: the cluster, the workspace folder, the token file,
+   every read it may make, and how long the yes lasts (until yes 2 is
+   done, or 24 hours). The owner may name another folder, cluster ID or
+   token file in their reply; show the preview again then, and a new code.
+   On their yes (their reply holds the code), run the same command with
+   `--digest <code> --who <owner-name> --quote "<their words>"`. It makes
+   the folder and lists the InferencePools.
+3. **Pick.** One pool: say which, and go on. Several: ask which to watch
+   before reading any namespace. "All of them" is fine.
+4. **Token.** If the token file is missing, tell the owner to run
+   `<repo>/scripts/refresh-prom-token.sh --workspace <repo-relative stage
+   folder as the draft says>` from their own terminal, and wait. Never run
+   it yourself. The read yes holds until it runs out.
+5. **Draft.** Run
+   `ascender bootstrap fast draft --workspace <folder> --by <your-name>
+   --pick <ns/name> [--all]`. It probes Prometheus, captures today's data
+   so far into the stage, drafts every part (the stage folder
+   `bootstrap/fast/stage/` — a small workspace of its own: nothing is in
+   use yet), and prints a summary with one short code: the bundle code.
+   Read the summary to the owner: the pools (any prefill/decode pair
+   joined as one pool), the fit (which rules are on, off or blind, and any
+   metric stuck at zero), the goals (and any goal the pool already misses
+   today — the target does not move), what was left at a default, the
+   guard and the skill links.
+6. **Tweak, in plain words.** The owner may change anything before saying
+   yes. Redraft with the matching option and show the new code:
+
+   | The owner says | You run (added to `fast draft`) |
+   | --- | --- |
+   | "Make the TTFT goal 3 s" / "drop the errors goal" | edit `bootstrap/fast/stage/answers.yaml` (`goals:` under the pool: `targets:`/`drop:`/`add:`), then draft again |
+   | "Latency matters most, then cost" | same, `priorities:` in the answers file |
+   | "GPUs cost $2.50 an hour" | `--set cost.usd_per_gpu_hour=2.5 --pool <P>` |
+   | "Turn off rule X for pool P" | `--rule-off P:X` (level changes wait for the ascender-rule-change skill) |
+   | "Don't watch pool P" | `--drop P` |
+   | "Split that prefill/decode pair" | `--split P` |
+   | "My vLLM clone is at …" | `--clone vllm=<path>` |
+   | "Ask me about goals instead" | `--leave goals` (cost works the same way) |
+
+7. **Yes 2, every file.** Run
+   `ascender bootstrap fast approve --workspace <folder> --digest <code>
+   --who <owner-name> --quote "<their words>"`. It writes each part
+   through today's writers (the guard, the skill links, cluster.yaml, the
+   three files, each pool's fit, the baselines files, objective.yaml
+   confirmed, the cost models), captures today's data again so the rules
+   run, and prints what they found. A part that fails stops the write;
+   what was written stays, and the same code resumes.
+8. **After.** Say what the rules found on today's data so far, per pool;
+   what waits (the first finished day if there is none yet, the first
+   daily run, the refit offers at the first full day and day 7); what was
+   left at a default; and that phase F of
+   `<repo>/docs/starter/setup.html` (the schedule and the standing rule)
+   is the owner's. Until the daily run is scheduled, Ascender records
+   nothing more by itself.
+
+## What status says
+
+While a draft waits, `ascender bootstrap status` shows the fast path in
+progress with its code, so a new session can pick it up: show the draft
+again with `fast draft` (no options), and ask for the yes. After yes 2,
+`status` counts setup as done; `probe`, `snapshot` and `pools` show "left
+to the first daily run". A part left out with `--leave` stays a normal
+step: the interview path then asks about it as usual.
+
+## Edges
+
+- A pool with no data in the last 24 hours (scaled to zero) cannot be
+  fitted: it leaves the bundle and stays onboarding. Say so.
+- A workspace that already has a cluster.yaml: the fast path refuses. Use
+  the interview path, or `ascender cluster change`.
+- Yes 1 ran out before yes 2: the drafts stay, yes 2 still writes the
+  files, but the second capture needs a new yes (`ascender record
+  so-far`).
+- The owner says no at yes 2: nothing is written. The stage folder stays
+  for tweaks, or the owner picks the interview.
+- On host `other`, the guard stays a step for the owner: after yes 2 they
+  set the rules up and say so (`ascender bootstrap guard --host other
+  --owner-set-up ...`), as today.

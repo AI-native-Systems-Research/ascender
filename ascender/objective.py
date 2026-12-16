@@ -131,6 +131,15 @@ def _in_ns(series: Any, metric: str, namespace: str) -> bool:
     return False
 
 
+def ttft_seen_in_series(series: Any, namespace: str) -> Optional[bool]:
+    """True/False/None for one snapshot's own raw series (a so-far capture
+    too): True when it holds EPP_TTFT for the namespace, False when the EPP
+    served requests there and it holds none, None when that is not known."""
+    if _in_ns(series, f"{EPP_TTFT}_bucket", namespace):
+        return True
+    return False if _in_ns(series, "llm_d_epp_request_total", namespace) else None
+
+
 def epp_ttft_seen(workspace: Path, pool: Any) -> Optional[bool]:
     """Does the router send EPP_TTFT for this pool's namespace? From the
     newest complete stored days (up to SEEN_DAYS): True when any of them
@@ -156,9 +165,10 @@ def epp_ttft_seen(workspace: Path, pool: Any) -> Optional[bool]:
             continue
         read += 1
         series = Series(d)
-        if _in_ns(series, f"{EPP_TTFT}_bucket", pool.namespace):
+        seen = ttft_seen_in_series(series, pool.namespace)
+        if seen is True:
             return True
-        served = served or _in_ns(series, "llm_d_epp_request_total", pool.namespace)
+        served = served or seen is False
     return False if served else None
 
 
@@ -359,10 +369,11 @@ def fill(pools: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
 
 def draft(workspace: Path, answers: Mapping[str, Any], *, now: Optional[str] = None,
-          said: Optional[list[str]] = None) -> Path:
+          said: Optional[list[str]] = None, source: str = "interview") -> Path:
     """Write objective.yaml as a draft, with what the owner left out filled
     in (`fill`; its lines go in `said`, when given). Refuses bad answers and
-    a confirmed file."""
+    a confirmed file. `source` names where the answers came from (the
+    interview, or the fast path's starter goals)."""
     workspace = Path(workspace)
     cluster = scope.load_cluster(workspace / "cluster.yaml")
     old = load(workspace)
@@ -370,7 +381,7 @@ def draft(workspace: Path, answers: Mapping[str, Any], *, now: Optional[str] = N
         raise ObjectiveError(f"{workspace / FILE} is confirmed; only the owner changes it")
     pools, filled = fill(dict(answers.get("pools") or {}))
     doc = {"status": "draft", "drafted_at": now or timing.format_rfc3339(timing.utc_now()),
-           "source": "interview", "pools": pools}
+           "source": str(source), "pools": pools}
     errs = checked(doc, cluster)
     if errs:
         raise ObjectiveError("the answers are not complete yet:\n  - " + "\n  - ".join(errs))
@@ -532,13 +543,17 @@ def confirm_preview(workspace: Path) -> dict[str, Any]:
     return {k: r[k] for k in ("sha256", "code", "status", "lines")}
 
 
-def confirm(workspace: Path, *, digest: str, who: str, quote: str,
+def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quote: str = "",
             environ: Optional[Mapping[str, str]] = None,
-            at: Optional[str] = None) -> dict[str, Any]:
+            at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None,
+            draft_text: Optional[str] = None) -> dict[str, Any]:
     """The owner's yes in chat: set objective.yaml's status to confirmed,
     when `digest` is the file's short code and the owner's words hold it.
     Refused unattended and for anyone but a person. A second time does
-    nothing."""
+    nothing. The fast path passes `bundle` (its own yes covers the confirm,
+    and the drafted text's sha256 is checked against it) and `draft_text`
+    (the drafted objective.yaml, written in as a draft first when the
+    workspace has none yet)."""
     from ascender import cluster_change, ledger, unattended
     what = "confirming objective.yaml"
     unattended.refuse_if_set(what, environ)
@@ -547,27 +562,35 @@ def confirm(workspace: Path, *, digest: str, who: str, quote: str,
     except cluster_change.ClusterChangeError as exc:
         raise ObjectiveError(str(exc)) from None
     workspace = Path(workspace)
+    if draft_text is not None and not (workspace / FILE).exists():
+        files.atomic_write_text(workspace / FILE, str(draft_text))
     r = _ready(workspace)
     if r["status"] == "confirmed":
         return {"state": "already", "sha256": r["sha256"], "lines": r["lines"]}
     sha, code = r["sha256"], r["code"]
-    want = str(digest or "").strip().lower()
-    if len(want) < CODE_LEN or not sha.startswith(want):
-        raise ObjectiveError(f"{FILE}'s short code is {code}, the answer names {want or 'none'}; "
-                             "nothing was written. Show the owner the goals as they are now "
-                             "(`ascender objective confirm` without --digest)")
-    if code not in str(quote or ""):
-        raise ObjectiveError(f"the owner's words do not hold the short code ({code}); a yes "
-                             "names it. Nothing was written")
+    if bundle is not None:
+        from ascender.bootstrap import fastscope
+        fastscope.check_part(bundle, "goals", sha)
+    else:
+        want = str(digest or "").strip().lower()
+        if len(want) < CODE_LEN or not sha.startswith(want):
+            raise ObjectiveError(f"{FILE}'s short code is {code}, the answer names {want or 'none'}; "
+                                 "nothing was written. Show the owner the goals as they are now "
+                                 "(`ascender objective confirm` without --digest)")
+        if code not in str(quote or ""):
+            raise ObjectiveError(f"the owner's words do not hold the short code ({code}); a yes "
+                                 "names it. Nothing was written")
     new = confirmed_text(r["text"], r["doc"])
     files.atomic_write_text(workspace / FILE, new)
     after = _sha(new.encode("utf-8"))
+    detail = {"file": FILE, "sha256": sha, "confirmed_sha256": after,
+              "short_code": code, "quote": str(quote),
+              "pools": sorted(r["doc"].get("pools") or {}),
+              "lines": r["lines"]}
+    if bundle is not None:
+        detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
     ev = ledger.make(CONFIRMED, who=who, source="chat", cluster_id=r["cluster"].cluster_id,
-                     pool_id=ledger.CLUSTER, at=at,
-                     detail={"file": FILE, "sha256": sha, "confirmed_sha256": after,
-                             "short_code": code, "quote": str(quote),
-                             "pools": sorted(r["doc"].get("pools") or {}),
-                             "lines": r["lines"]})
+                     pool_id=ledger.CLUSTER, at=at, detail=detail)
     ledger.append(ledger.workspace_events(workspace), [ev])
     return {"state": "confirmed", "sha256": sha, "confirmed_sha256": after,
             "event": ev["event_id"], "lines": r["lines"]}

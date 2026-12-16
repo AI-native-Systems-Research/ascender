@@ -27,17 +27,24 @@ checks the result. It never does the owner's part for them.
    inbox yet. Later sessions should start in the workspace.
 
 `<repo>` is the Ascender clone this skill sits in. To find it, run
-`cd -P <this skill's folder>/../.. && pwd`, which follows links
-and goes up two folders. It must hold a `pyproject.toml` with
-`name = "ascender"`. If you can't tell which folder this file was read
-from, try `~/git/ascender`. If neither holds that file, this skill is a
-copy, not a link into a clone: stop, and tell the owner to run
-`ascender skills link` from their clone. Each `ascender` command below
-means `<repo>/.venv/bin/ascender`, run from `<repo>`.
-The bootstrap commands (`ascender bootstrap status`, `files`,
-`guard`, `baselines` and `cost`) never look for the workspace by themselves, so give
-`--workspace <folder>` every time (or set `ASCENDER_WORKSPACE`), even when
-the folder is under `~/ascender-workspaces`.
+`cd -P <this skill's folder>/../.. && pwd`, which follows links and goes up
+two folders. It must hold a `pyproject.toml` with `name = "ascender"`. If
+you can't tell which folder this file was read from, try `~/git/ascender`.
+If neither holds that file, this skill is a copy, not a link into a clone:
+stop, and tell the owner to run `ascender skills link` from their clone.
+Each `ascender` command below means `<repo>/.venv/bin/ascender`, run from
+`<repo>`. The bootstrap commands never look for the workspace by
+themselves, so give `--workspace <folder>` every time (or set
+`ASCENDER_WORKSPACE`), even under `~/ascender-workspaces`.
+
+## The fast path or the interview
+
+Before the loop, ask once: "Do you want me to ask you about your goals and
+cost values, or just draft them with the usual starting points and show
+you?" The interview is this file, unchanged. The fast path (two yeses: one
+for every read, one for every file) is `references/fast-path.md` in this
+folder: read it and follow it. Any part can still go to the interview
+later (`--leave`).
 
 ## The loop
 
@@ -45,9 +52,9 @@ the folder is under `~/ascender-workspaces`.
    can run. Do `tools`, then `install`, then go to 1 (`skills` is next).
 1. Run `ascender bootstrap status --workspace <folder> --json`. If setup
    was started in an earlier session, ask the owner for that folder and
-   pass it; don't make a new one. Only when this is a fresh start and the
-   owner has not named a folder yet, leave `--workspace` out. Once you know
-   the agent host, add `--host claude-code|codex|other`.
+   pass it; don't make a new one. Only on a fresh start with no folder
+   named yet, leave `--workspace` out. Once you know the agent host, add
+   `--host claude-code|codex|other`.
 2. Tell the owner, in plain words, what is done and what is next. Each step
    has a `state`:
    - `done`;
@@ -69,10 +76,9 @@ the folder is under `~/ascender-workspaces`.
    order, and do each one you can. Then go back to 1.
 5. Stop only when status says every step is done (`done` is true, exit code
    0; exit 1 means not done yet), or when no step in `ready` is left that
-   you can do (each one waits on the owner outside this chat, and the rest
-   are `not yet`). Then tell the owner what is done, what waits on them, and
+   you can do. Then tell the owner what is done, what waits on them, and
    what waits on time and until when (status's `waits`, with its
-   `until_words`). Say that running this skill again picks up from there.
+   `until_words`). Running this skill again picks up from there.
 
 When a step waits only on the owner's yes to a draft (status says a draft
 waits, with its short code), that is not a stop: show the draft again, and
@@ -80,8 +86,8 @@ ask for their yes now.
 
 Say it early. As soon as status shows a step that waits on time (on a new
 cluster: the probe found no finished day yet), tell the owner at once, in
-status's own words: "These steps can be done now: …. These wait until <time>:
-…." (status's `summary` lines). Then do the steps that can be done now.
+status's own words (its `summary` lines). Then do the steps that can be
+done now.
 
 Days are UTC. Never say "tomorrow" alone: give the clock time from
 `until_words`, as in "after 00:00 UTC (19:00 EST), plus a few minutes for
@@ -90,8 +96,8 @@ the last data to land".
 ## The steps
 
 The names are status's `step` names, in status's order. The guard comes
-right after the workspace folder, before cluster.yaml, so it is in place
-before any command writes into the workspace.
+right after the workspace folder, so it is in place before any command
+writes into the workspace.
 
 | Step | What you do | What waits on the owner |
 | --- | --- | --- |
@@ -114,9 +120,8 @@ before any command writes into the workspace.
 Then the end (below).
 
 A pool is watched (its detectors run) only when its fit, its baselines
-file and its cost model are all there. Until then it is onboarding: its
-data is recorded, but no detector runs and no finding starts. So setup is
-done only when every pool has all three.
+file and its cost model are all there; until then it is onboarding. So
+setup is done only when every pool has all three.
 
 ### tools
 
@@ -152,15 +157,11 @@ Then the smoke check, two short commands in `<repo>`:
   package, or a write credential or model setting in this shell). Tell the
   owner.
 
-Offer the full test suite (`.venv/bin/python -m pytest -q`, about 28
-minutes). Run it only if the owner asks.
-
 ### skills
 
-A link (a symlink: a small file that points at a folder somewhere else)
-in an agent's skills folder to `<repo>/skills/<name>` lets the owner call
-the skill by name: `/ascender-tick` in Claude Code, `$ascender-tick` in
-Codex. A link, not a copy, so a `git pull` updates skills and Ascender.
+A link (a symlink) in an agent's skills folder to `<repo>/skills/<name>`
+lets the owner call the skill by name: `/ascender-tick` in Claude Code,
+`$ascender-tick` in Codex. A link, not a copy, so a `git pull` updates it.
 
 1. Run `ascender skills link`. It writes nothing. Tell the owner the plan
    in plain words: the folders (`~/.agents/skills` always, `~/.claude/skills`
@@ -170,10 +171,10 @@ Codex. A link, not a copy, so a `git pull` updates skills and Ascender.
    `ascender skills link --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
    If npx keeps a copy: the owner runs `npx skills remove <name> -g`, then preview again.
 3. If you are Claude Code, Codex, Gemini CLI, GitHub Copilot or OpenCode,
-   that is all. Else, if you know the folder where you read the user's
-   skills, and it is not `~/.agents/skills` or `~/.claude/skills`, run
-   `ascender skills link --dir <folder>`. It checks the folder, then shows
-   the plan and a short code. On the owner's yes:
+   that is all. Else, if you know the folder you read the user's skills
+   from, and it is not `~/.agents/skills` or `~/.claude/skills`, run
+   `ascender skills link --dir <folder>`. It checks it, then shows the
+   plan and a short code. On the owner's yes:
    `ascender skills link --dir <folder> --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 4. If you don't know your folder, or the command refuses it, ask the owner
    where their agent reads skills, or whether to skip this. Skipping is
@@ -181,18 +182,15 @@ Codex. A link, not a copy, so a `git pull` updates skills and Ascender.
 5. If the owner says no to the links, don't ask again this session: go on
    to the steps in `ready`. Setup stays not done until the links are there.
 
-After a `git pull` that adds or removes a skill, status shows this step
-as `next` again. Do it again.
-
 ### workspace
 
 If setup was started in an earlier session, the folder is already there:
 ask the owner for it, and don't make a new one.
 
 Else ask the owner where the workspace folder goes. It is private and never
-pushed: it will hold the cluster's data. Some commands (not the
-bootstrap ones) look under `~/ascender-workspaces` by themselves once a
-folder there holds a cluster.yaml, so a folder there is handy, but the
+pushed: it will hold the cluster's data. Some commands (not the bootstrap
+ones) look under `~/ascender-workspaces` once a folder there holds a
+cluster.yaml, so a folder there is handy, but the
 path is the owner's choice. Make it (`mkdir -p <folder>`). From now
 on, pass `--workspace <folder>` every time.
 
@@ -456,7 +454,7 @@ by hand. Status notes the values a cost model still leaves empty.
 When status says every step is done, tell the owner: setup is done, phases
 A to E. Ascender sets up nothing more by itself. The next step is the first
 tick: `<repo>/skills/ascender-tick/SKILL.md`. Phase F of
-`<repo>/docs/starter/setup.html` (the schedule, and the standing rule) is the
+`<repo>/docs/starter/setup.html` (the schedule, the standing rule) is the
 owner's to read. Do not run the tick, and do not set up a schedule.
 
 ## Reading the result

@@ -206,22 +206,26 @@ def _cluster_id(ws: Path, pool_id: str) -> str:
     return cluster.cluster_id
 
 
-def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
+def plan(ws: Path, pool_id: str, sets: Sequence[str] = (),
+         drafts_ws: Optional[Path] = None) -> dict[str, Any]:
     """What `write` would do. `state`: `there` (the pool has its cost model
-    already) or `todo` (with the text to write)."""
+    already) or `todo` (with the text to write). `drafts_ws`: the folder the
+    drafts live in, when it is not the workspace itself (the fast path's
+    stage)."""
     ws = Path(ws)
     cluster_id = _cluster_id(ws, pool_id)
     target = ws / facts.COST_MODELS_DIR / f"{pool_id}.yaml"
     rel = str(target.relative_to(ws))
     if target.exists() or target.is_symlink():
         return {"state": "there", "cluster_id": cluster_id, "file": rel}
-    found = drafts(ws, pool_id)
+    found = drafts(Path(drafts_ws) if drafts_ws else ws, pool_id)
     if not found:
         raise CostError(f"no cost draft for pool {pool_id} yet; run `ascender rules "
                         f"cost-draft --pool {pool_id}` first")
     src = DRAFTS / found[-1] / DRAFT_FILE
+    read_from = (Path(drafts_ws) if drafts_ws else ws) / src
     try:
-        doc = hconfig.load_yaml_text((ws / src).read_text(encoding="utf-8"))
+        doc = hconfig.load_yaml_text(read_from.read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
         raise CostError(f"{src} does not load as YAML; run `ascender rules cost-draft --pool "
                         f"{pool_id}` again") from None
@@ -253,11 +257,14 @@ def plan(ws: Path, pool_id: str, sets: Sequence[str] = ()) -> dict[str, Any]:
             "sha256": sha, "code": sha[:CODE_LEN]}
 
 
-def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: str, who: str,
-          quote: str, environ: Optional[Mapping[str, str]] = None,
-          at: Optional[str] = None) -> dict[str, Any]:
+def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[str] = None,
+          who: str = "", quote: str = "", environ: Optional[Mapping[str, str]] = None,
+          at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None,
+          drafts_ws: Optional[Path] = None) -> dict[str, Any]:
     """The owner's yes: write cost-models/<pool>.yaml, only when it is not
-    there yet."""
+    there yet. The fast path passes `bundle` (its own yes covers the write,
+    and this part's sha256 is checked against it) and `drafts_ws` (the
+    folder the draft lives in)."""
     from ascender import cluster_change
     unattended.refuse_if_set("writing a cost model", environ)
     try:
@@ -265,27 +272,33 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: str, who:
     except cluster_change.ClusterChangeError as exc:
         raise CostError(str(exc)) from None
     ws = Path(ws)
-    p = plan(ws, pool_id, sets)
+    p = plan(ws, pool_id, sets, drafts_ws=drafts_ws)
     if p["state"] == "there":
         return {"state": "already", "plan": p}
     if p["settings_wrong"]:
         raise CostError(required_text(p["settings_wrong"]) + "; nothing was written")
-    want = str(digest or "").strip().lower()
-    if len(want) < CODE_LEN or not p["sha256"].startswith(want):
-        raise CostError(f"the short code of what would be written is {p['code']}, the answer "
-                        f"names {want or 'none'}; nothing was written. Show the owner the file "
-                        "now (`ascender bootstrap cost`, with the same --set values)")
-    if p["code"] not in str(quote or ""):
-        raise CostError(f"the owner's words do not hold the short code ({p['code']}); a yes "
-                        "names it")
+    if bundle is not None:
+        from ascender.bootstrap import fastscope
+        fastscope.check_part(bundle, f"cost:{pool_id}", str(p["sha256"]))
+    else:
+        want = str(digest or "").strip().lower()
+        if len(want) < CODE_LEN or not p["sha256"].startswith(want):
+            raise CostError(f"the short code of what would be written is {p['code']}, the answer "
+                            f"names {want or 'none'}; nothing was written. Show the owner the file "
+                            "now (`ascender bootstrap cost`, with the same --set values)")
+        if p["code"] not in str(quote or ""):
+            raise CostError(f"the owner's words do not hold the short code ({p['code']}); a yes "
+                            "names it")
     if not bfiles._create(ws / p["file"], p["text"].encode("utf-8")):
         return {"state": "already", "plan": p}
     at = at or ledger.now_text()
+    detail = {"sha256": p["sha256"], "short_code": p["code"],
+              "quote": str(quote), "file": p["file"], "draft": p["draft"],
+              "set": p["set"], "still_empty": p["empty"]}
+    if bundle is not None:
+        detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=p["cluster_id"],
-                     pool_id=pool_id, at=at,
-                     detail={"sha256": p["sha256"], "short_code": p["code"],
-                             "quote": str(quote), "file": p["file"], "draft": p["draft"],
-                             "set": p["set"], "still_empty": p["empty"]})
+                     pool_id=pool_id, at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
     return {"state": "written", "plan": p, "event": ev["event_id"]}
 

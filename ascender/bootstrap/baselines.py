@@ -94,10 +94,13 @@ def plan(ws: Path) -> dict[str, Any]:
             "sha256": sha, "code": sha[:CODE_LEN]}
 
 
-def write(ws: Path, *, digest: str, who: str, quote: str,
+def write(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str = "",
           environ: Optional[Mapping[str, str]] = None,
-          at: Optional[str] = None) -> dict[str, Any]:
-    """The owner's yes: write each pool's "none yet" file not there yet."""
+          at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None
+          ) -> dict[str, Any]:
+    """The owner's yes: write each pool's "none yet" file not there yet.
+    The fast path passes `bundle` (its own yes covers the write, and this
+    part's sha256 is checked against it)."""
     from ascender import cluster_change
     unattended.refuse_if_set("writing the baselines files", environ)
     try:
@@ -108,14 +111,27 @@ def write(ws: Path, *, digest: str, who: str, quote: str,
     p = plan(ws)
     if not p["todo"]:
         return {"state": "already", "written": [], "plan": p}
-    want = str(digest or "").strip().lower()
-    if len(want) < CODE_LEN or not p["sha256"].startswith(want):
-        raise BaselinesError(f"the short code of what would be written is {p['code']}, the "
-                             f"answer names {want or 'none'}; nothing was written. Show the "
-                             "owner the files now (`ascender bootstrap baselines`)")
-    if p["code"] not in str(quote or ""):
-        raise BaselinesError(f"the owner's words do not hold the short code ({p['code']}); "
-                             "a yes names it")
+    if bundle is not None:
+        from ascender.bootstrap import fastscope
+        part = fastscope.part_of(bundle, "baselines")
+        files = dict(part.get("files") or {})
+        for pid, text in p["todo"].items():
+            # A run that stopped part way leaves the rest still to write:
+            # progress, not a change, when each remaining file is the
+            # approved one.
+            if files.get(pid) != _sha(text.encode("utf-8")):
+                raise BaselinesError("the baselines part changed since the owner's yes; "
+                                     "nothing was written. Draft again, and show the owner "
+                                     "the new code")
+    else:
+        want = str(digest or "").strip().lower()
+        if len(want) < CODE_LEN or not p["sha256"].startswith(want):
+            raise BaselinesError(f"the short code of what would be written is {p['code']}, the "
+                                 f"answer names {want or 'none'}; nothing was written. Show the "
+                                 "owner the files now (`ascender bootstrap baselines`)")
+        if p["code"] not in str(quote or ""):
+            raise BaselinesError(f"the owner's words do not hold the short code ({p['code']}); "
+                                 "a yes names it")
     written, left = [], []
     for pid, text in p["todo"].items():
         (written if bfiles._create(facts.baselines_path(ws, pid), text.encode("utf-8"))
@@ -123,12 +139,17 @@ def write(ws: Path, *, digest: str, who: str, quote: str,
     if not written:
         return {"state": "already", "written": [], "plan": p}
     at = at or ledger.now_text()
+    detail = {"sha256": p["sha256"], "short_code": p["code"],
+              "quote": str(quote), "written": written, "left_alone": left,
+              "files": {pid: str(facts.baselines_path(ws, pid).relative_to(ws))
+                        for pid in written}}
+    if bundle is not None:
+        detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+        detail["bundle_sha256"] = next(
+            (x.get("sha256") for x in bundle.get("parts") or []
+             if x.get("name") == "baselines"), None)
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=p["cluster_id"],
-                     pool_id=ledger.CLUSTER, at=at,
-                     detail={"sha256": p["sha256"], "short_code": p["code"],
-                             "quote": str(quote), "written": written, "left_alone": left,
-                             "files": {pid: str(facts.baselines_path(ws, pid).relative_to(ws))
-                                       for pid in written}})
+                     pool_id=ledger.CLUSTER, at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
     return {"state": "written", "written": written, "left": left, "plan": p,
             "event": ev["event_id"]}

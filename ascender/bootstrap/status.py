@@ -728,8 +728,9 @@ def check_files(ctx: Context) -> Check:
         bad.append("repos.yaml")
     else:
         if not repos:
-            bad.append("repos.yaml")
-            problems.append("repos.yaml names no repo")
+            # The fast path's default (owner, 2026-12-15): no clone yet, a
+            # note instead of a problem.
+            no_clone = True
         for r in repos:
             if r["clone"] and not checkouts.is_clone(r["clone"]):
                 no_clone = True
@@ -756,6 +757,10 @@ def check_files(ctx: Context) -> Check:
                      how="; ".join(how))
     names = ", ".join(r["name"] for r in repos or [])
     n = len(kept or ())
+    if not repos:
+        return Check(True, f"recording starts {start}; no clone yet (the fast path's "
+                           "default; add one by hand in repos.yaml); collect.yaml keeps "
+                           + (f"{n} env value(s)" if n else "no env value"))
     return Check(True, f"recording starts {start}; repos: {names}; collect.yaml keeps "
                        + (f"{n} env value(s)" if n else "no env value"))
 
@@ -1191,8 +1196,16 @@ def _rows(ctx: Context) -> list[dict[str, Any]]:
     by: dict[str, dict[str, Any]] = {}
     met: dict[str, bool] = {}           # done, and every need met
     first = None
+    fast_done = _fast_approved(ctx)
     for s in steps.STEPS:
         c = _run_check(s.name, ctx)
+        if fast_done and s.name in ("probe", "snapshot", "pools") and not c.done:
+            # The fast path (owner, 2026-12-15): its probe ran inside the
+            # stage, and the daily run records the finished days under A6,
+            # so these are left to it, not to setup.
+            c = Check(True, "left to the first daily run: the fast path probed and drafted "
+                            "inside its stage, and the daily run records each finished day "
+                            "(decision A6), so nothing waits on you here")
         ctx.results[s.name] = c
         blocked: list[str] = []
         until: Optional[datetime] = None
@@ -1253,6 +1266,23 @@ def _so_far(ctx: Context) -> bool:
         return False
 
 
+def _fast(ctx: Context) -> Optional[dict[str, Any]]:
+    """The fast path's state and code (`ascender bootstrap fast`), or None."""
+    if ctx.ws is None:
+        return None
+    from ascender.bootstrap import fastscope
+    try:
+        return fastscope.state(ctx.ws)
+    except (OSError, ValueError):
+        return None
+
+
+def _fast_approved(ctx: Context) -> bool:
+    """The fast path's bundle was approved (yes 2)."""
+    f = _fast(ctx)
+    return bool(f) and f.get("state") == "approved"
+
+
 def _and(items: Any) -> str:
     xs = list(items)
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
@@ -1279,7 +1309,8 @@ def status(workspace: Optional[Path], *, environ: Optional[Mapping[str, str]] = 
     doc = {"schema": SCHEMA, "workspace": str(ctx.workspace) if ctx.workspace else None,
            "steps": rows, "next": ready[0] if ready else None,
            "ready": [r["step"] for r in ready], "waits": waits, "done": done,
-           "after": steps.AFTER if done else None}
+           "after": steps.AFTER if done else None,
+           "fast_path": _fast(ctx)}
     doc["summary"] = summary(doc)
     return doc
 
@@ -1294,6 +1325,7 @@ def summary(doc: Mapping[str, Any]) -> list[str]:
     ready = [rows[n]["label"] for n in doc.get("ready") or []]
     out.append(f"These steps can be done now: {', '.join(ready)}." if ready
                else "No step can be done now.")
+    out += _fast_words(doc.get("fast_path"))
     timed = {w["step"] for w in doc.get("waits") or []}
     for w in doc.get("waits") or []:
         after = [r["label"] for r in doc["steps"]
@@ -1308,6 +1340,13 @@ def summary(doc: Mapping[str, Any]) -> list[str]:
         rest.setdefault(key, []).append(r["label"])
     out += [f"These wait on {k}: {', '.join(v)}." for k, v in rest.items()]
     return out
+
+
+def _fast_words(fast_state: Optional[Mapping[str, Any]]) -> list[str]:
+    """What status says about the fast path, in plain words (owner,
+    2026-12-15)."""
+    from ascender.bootstrap import fastscope
+    return fastscope.status_words(fast_state)
 
 
 def words(doc: Mapping[str, Any]) -> list[str]:
@@ -1325,6 +1364,7 @@ def words(doc: Mapping[str, Any]) -> list[str]:
         for n in r["notes"]:
             out.append(f"  {'':<{wl}}  {'':<{sl}}  (note: {n})")
     out.append("")
+    out += _fast_words(doc.get("fast_path"))
     nxt = doc.get("next")
     if doc.get("done"):
         out.append("Setup is done, phases A to E. Ascender sets up nothing more by itself.")
