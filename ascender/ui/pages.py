@@ -1387,7 +1387,7 @@ def _handoff_row(f: Mapping[str, Any], w: Mapping[str, Any],
                       'the page">-</span>')
     return (f'<li class="ho"><div class="ho-left">{tick}<div class="ho-main">'
             f'<a href="{e(wait_link(w))}" '
-            f'title="{e(f["title"])}">{e(finding_title(f))}</a> '
+            f'title="{e(f["title"])} ({e(w["item_id"])})">{e(finding_title(f))}</a> '
             f'<span class="cid">{e(f["case_id"])}</span>'
             f'<br><span class="muted small">{e(_seen(f))}</span></div></div>'
             f'<div class="ho-side"><span class="miss{" red" if red else ""}">{e(words)}</span>'

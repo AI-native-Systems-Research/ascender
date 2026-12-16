@@ -114,8 +114,9 @@ Ctrl-C to stop.
   hand-off, its write-up and its answer form. Everything else is in
   folds: what was ruled out, what is not known, the full answer, what
   was found, the notes, worth, leads, the goal and the path. When the
-  notes give a "Short title:", both pages show it in place of the full
-  title. The inbox is at `/inbox`.
+  notes give a "Short title:", the finding's page, the "Waiting on you"
+  table and the hand-offs list show it in place of the full title (the
+  full title stays on the finding's page and as hover text). The inbox is at `/inbox`.
 - **"Goals and rules"** (`/rules`): each pool's goals, with their error
   budget, then a card each for the SLO check, the traffic shape alert,
   the tier check, the stall check and the router check: that they run,

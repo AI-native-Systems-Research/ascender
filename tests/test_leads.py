@@ -764,7 +764,7 @@ def test_the_page_shows_the_list_and_why_each_lead_moved(ws):
             "ruled out; it cites checks/1-compare.json, because the router spreads work as "
             "before.") in h2["lines"]
     html = pages.case_page(pages.Ctx(str(ws.root), gf.CLUSTER_ID, "t", "f", "now"), v)
-    assert 'id="leads"' in html and "<th>Leads</th>" in html
+    assert 'id="leads"' in html and '<details class="fold" id="lead-summary"><summary>Leads' in html
     assert "How the list changed" in html and "moved up from 3 to 1" in html
     assert "Lead 2: the router&#x27;s spread" in html
     # the map: the count and the top lead

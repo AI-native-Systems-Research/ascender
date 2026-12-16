@@ -16,7 +16,7 @@ import guide_fakes as gf
 from ascender import guide, plain, unattended
 from ascender.ui import pages
 from test_case_ui import Running
-from test_findings_handoffs import handoff_case
+from test_findings_handoffs import goal_row, handoff_case, write_goals
 
 LEAD = ("In short: Requests fail <b>five</b> times more than the goal allows.\n"
         "What it affects: about 1 in 100 requests on oak.\n"
@@ -99,7 +99,23 @@ def test_the_short_title_is_on_both_pages_and_the_full_title_stays(ws):
     full = "A long made-up finding title that says a lot"
     assert f"<h1>{short}</h1>" in m and f'<p class="muted full-title">{full}</p>' in m
     row = first.split('<span class="cid">oak-new</span>', 1)[0].rsplit('<li class="ho">', 1)[1]
-    assert f">{short}</a>" in row and f'title="{full}"' in row
+    assert f">{short}</a>" in row and f'title="{full} (' in row
+    iid = guide.build_map(ws.root, case_id="oak-new")["done"][0]["steps"][-1]["waits"][0]["item_id"]
+    assert f'title="{full} ({iid})"' in row      # the hover still gives the item ID
+
+
+def test_the_waiting_table_shows_the_short_title_and_escapes_both(tmp_path):
+    w = gf.Workspace(tmp_path / "ws")
+    w.tick(gf.DAY)
+    handoff_case(w, "oak-q", title="A <b>long</b> made-up title")
+    w.notes("oak-q", "In short: x.\nShort title: Short <i>one</i>\n")
+    w.item("staleness", case_id="oak-q", key=["staleness", "oak-q"])
+    m, first = get(w, "oak-q")
+    table = first.split('<h2 id="waiting">', 1)[1].split("</table>", 1)[0]
+    assert ">Short &lt;i&gt;one&lt;/i&gt;</a>" in table
+    assert 'title="A &lt;b&gt;long&lt;/b&gt; made-up title"' in table
+    assert '<p class="muted full-title">A &lt;b&gt;long&lt;/b&gt; made-up title</p>' in m
+    assert "<b>long</b>" not in m + first and "<i>one</i>" not in m + first
 
 
 def test_with_no_short_title_the_full_title_shows_on_both_pages(ws):
@@ -160,3 +176,43 @@ def test_a_write_up_outside_the_findings_folder_gets_no_link(ws):
     m, _ = get(ws, "oak-old")      # its write-up is at cases/x/..., not its own folder
     assert "Open the write-up" not in m
     assert guide.build_map(ws.root, case_id="oak-old")["done"][0]["write_up"] is None
+
+
+def test_not_known_lines_are_escaped_and_each_is_listed(ws):
+    ws.notes("oak-new", "In short: x.\nNot known: why <b>it</b> broke.\n"
+                        "Not known: when it started.\n")
+    folds = get(ws, "oak-new")[0].split('<div class="folds">', 1)[1]
+    part = folds.split('id="not-known">', 1)[1].split("</details>", 1)[0]
+    assert '<span class="muted">(2)</span>' in part
+    assert "why &lt;b&gt;it&lt;/b&gt; broke." in part and "when it started." in part
+    assert "<b>it</b>" not in folds
+
+
+def test_the_goal_fold_holds_the_goal(tmp_path):
+    w = gf.Workspace(tmp_path / "ws")
+    w.tick(gf.DAY)
+    write_goals(w, gf.DAY, {"oak": [goal_row("error-rate", "<0.01", 0.05, priority=2)]})
+    handoff_case(w, "oak-g", goal="error-rate")
+    folds = get(w, "oak-g")[0].split('<div class="folds">', 1)[1]
+    part = folds.split('<details class="fold" id="goal"><summary>Goal', 1)[1]
+    assert "<b>error-rate</b> (priority 2), target &lt;0.01" in part.split("</details>", 1)[0]
+
+
+def test_heading_lines_with_nothing_after_them_stay_in_the_notes():
+    text = ("**What to do:**\n- restart pod a\n- check b\n"
+            "Why it happened: first.\nWhy it happened: a second one.\n")
+    p = plain.notes_plain({"text": text})
+    assert p["todo"] is None and p["why"] == "first."
+    assert plain.notes_details(text) == ("**What to do:**\n- restart pod a\n- check b\n"
+                                         "Why it happened: a second one.")
+
+
+def test_the_text_map_keeps_the_new_lines(ws):
+    f = guide.build_map(ws.root, case_id="oak-new")["done"][0]
+    text = "\n".join(guide._finding_lines(f))
+    for line in ("Short title: Requests <i>fail</i> too often",
+                 "Why it happened: One router sends work to a pod that is down.",
+                 "What to do: Take the pod out", "How sure: The cause is certain",
+                 "Ruled out: The network.", "Not known: Why the pod went down.",
+                 "More detail here"):
+        assert line in text

@@ -27,8 +27,9 @@ everything else:
 
 - **In short** and **What it affects**: always.
 - **Short title**: always, once you can say it in under 8 plain words. The
-  page shows it in place of the finding's full title, on the Findings page
-  and as the heading of the finding's page.
+  page shows it in place of the finding's full title, in the Findings
+  page's "Waiting on you" table and hand-offs list, and as the heading of
+  the finding's page.
 - **Why it happened**, **What to do** and **How sure**: once the finding has
   an answer (a draft or final one), or earlier if you already know. Write
   only what the study or the data shows. "What to do" says whether the fix

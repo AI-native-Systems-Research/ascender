@@ -204,8 +204,11 @@ whether the rule is on, what it covers, and the cost limit):
        In short: <one or two plain sentences: what is going on, and does it matter>
        What it affects: <what in the cluster, or who, and how much>
 
-   Then a blank line and the details: what it costs (or is worth), how sure
-   we are, and what is still unknown. For a "can't tell", say what would
+   Then, as `plain-words.md` says, `Short title:`, and once you know them
+   `Why it happened:`, `What to do:`, `How sure:`, and a `Ruled out:` or
+   `Not known:` line for each such thing. They lead the finding's page;
+   leave one out rather than make it up. Then a blank line and the
+   details: what it costs (or is worth). For a "can't tell", say what would
    answer it. No rule, decision or flag IDs, no commit hashes, round
    numbers, and explain any technical word (the file's word list helps).
    Never write a state, a step or a "waits on you" in the notes: the map

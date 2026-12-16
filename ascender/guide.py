@@ -2098,9 +2098,19 @@ def _finding_lines(f: Mapping[str, Any], *, cards: bool = False) -> list[str]:
     pools = ", ".join([str(f["pool_id"])] + [str(p) for p in f.get("also_pools") or []])
     out = [f"{f['title']}, on pool {pools} (finding {f['case_id']})"]
     p = f.get("plain") or {}
+    if p.get("title"):
+        out.append(f"  Short title: {p['title']}")
     out.append(f"  In short: {p.get('short') or plain.NO_SHORT}")
     if p.get("affects"):
         out.append(f"  What it affects: {p['affects']}")
+    # The lines that lead the finding's page (issue #110): shown here too,
+    # since the notes below leave them out.
+    for key, label in (("why", "Why it happened"), ("todo", "What to do"),
+                       ("sure", "How sure")):
+        if p.get(key):
+            out.append(f"  {label}: {p[key]}")
+    for key, label in (("ruled_out", "Ruled out"), ("not_known", "Not known")):
+        out += [f"  {label}: {x}" for x in p.get(key) or []]
     out.append(f"  What was found: {f['found']['text'] or 'nothing recorded'}")
     a = f.get("answer")
     if a and cards:

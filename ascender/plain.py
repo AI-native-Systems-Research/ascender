@@ -472,11 +472,28 @@ def item_few(notes: Optional[Mapping[str, Any]], item_id: str) -> Optional[str]:
     return None
 
 
+#: The plain lines read once (the first one written wins); the rest may
+#: repeat, so every one of them is shown on its own.
+_ONCE = (_SHORT, _AFFECTS, _TITLE, _WHY, _TODO, _SURE)
+
+
+def _shown(line: str, rx: re.Pattern) -> bool:
+    m = rx.match(line)
+    return bool(m and m.group(m.lastindex).strip(" *"))
+
+
 def notes_details(text: Any) -> str:
-    """The notes without their plain lines (they are shown on their own,
-    first), with the blank lines that leaves tidied."""
-    keep = [l for l in str(text or "").splitlines()
-            if not any(rx.match(l) for rx in PLAIN_LINES)]
+    """The notes without the plain lines that are shown on their own,
+    first, with the blank lines that leaves tidied. A line kept nowhere else
+    stays: a heading with nothing after it ("**What to do:**" over a list),
+    and a second line of a kind read once."""
+    keep, seen = [], set()
+    for line in str(text or "").splitlines():
+        rx = next((r for r in PLAIN_LINES if _shown(line, r)), None)
+        if rx is None or (rx in _ONCE and rx in seen):
+            keep.append(line)
+            continue
+        seen.add(rx)
     out = "\n".join(keep).strip("\n")
     return re.sub(r"\n{3,}", "\n\n", out)
 
