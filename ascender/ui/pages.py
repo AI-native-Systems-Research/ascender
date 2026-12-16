@@ -1297,9 +1297,23 @@ def finding_map_section(ctx: Ctx, f: Mapping[str, Any], *,
     return (f'<div class="card finding-map" id="map">'
             f'<div class="title-row"><h1>{e(title)}</h1>'
             f'<span class="fstate {e(f["state"])}">{e(STATE_TAG.get(f["state"], f["state"]))}'
-            f'</span></div>{full}'
+            f'</span></div>{full}{_id_line(f)}'
             + _next_step(ctx, f, items, digest, back=back)
             + lead_table(f) + full_id(f) + _finding_folds(f) + "</div>")
+
+
+def _id_line(f: Mapping[str, Any]) -> str:
+    """The line under a finding's title (issue #148, "IDs and titles"):
+    "F-33 · oak · first seen Dec 10 · Paused by a change"."""
+    parts = [_sid(f)]
+    if f.get("pool_id"):
+        parts.append(e(f["pool_id"]))
+    days = sorted(str(d) for d in ((f.get("found") or {}).get("days") or []))
+    if days:
+        parts.append("first seen " + e(_short_day(days[0])))
+    if f.get("state"):
+        parts.append(e(lists.NAMES.get(f["state"], f["state"])))
+    return f'<p class="muted id-line">{" · ".join(parts)}</p>'
 
 
 # --------------------------------------------------------------------------- #

@@ -111,7 +111,10 @@ def _item_note(w: Mapping[str, Any], f: Optional[Mapping[str, Any]]) -> Optional
     """To do's note: only a cost, or that something is held up."""
     card = w.get("card") or {}
     cost = card.get("cost") or {}
-    if cost.get("estimate"):
+    # A routine item costs nothing to say yes to (a plan's estimate is for
+    # its runs, each asked on its own), so its row shows no cost.
+    routine = bool((w.get("routine") or {}).get("routine"))
+    if cost.get("estimate") and not routine:
         return str(cost["estimate"])
     if w.get("kind") == "rung3-approval" and cost.get("text"):
         return _cap(str(cost["text"]))

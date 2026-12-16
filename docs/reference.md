@@ -110,7 +110,11 @@ Ctrl-C to stop.
   the question and its finding (short ID and title); the note on the
   right is only a cost, or that the finding is held up. "Steps that need
   a chat" lists the findings whose next step needs a session with you.
-  The facts with no finding wait together as one row.
+  The facts with no finding wait together as one row. A test plan that
+  is not routine (it changed, you sent one back, or its finding can't
+  take a plan go now) is asked on its own under "A finding could go
+  either way". A paused finding, or one on your test cluster, that waits
+  on you with no item asking it is under "Steps that need a chat".
 - **Hand-offs** (on To do): one list grouped by pool. The pool with the
   worst finding comes first, and inside a pool the worst comes first.
   The order uses saved data only: how far over its goal a finding is,
@@ -132,12 +136,15 @@ Ctrl-C to stop.
   says how it ended). A finding whose hand-off waits is under "Waiting for
   your input", noted "hand-off ready". A running finding that also waits
   on your go or your input is under that list, noted "running; also waits
-  on you". A paused finding, or one on your test cluster, whose answer
-  you gave is under "Moving on", noted "your answer is in". "Handled" lists every answered and handled item, newest
-  first. Below the lists is the form to ask a question.
+  on you". A done finding that still waits on you (an issue to file, for
+  example) is under the list it waits in. A paused finding, or one on
+  your test cluster, whose answer you gave is under "Moving on", noted
+  "your answer is in". "Handled" lists every answered and handled item,
+  newest first. Below the lists is the form to ask a question.
 - **An item's page** and **a finding's page**: the list you came from
   stays on the left, your place marked, with Previous, Next and "3 of 8"
-  above. The question comes first, with Ascender's suggestion and the
+  above. A finding's page shows one line under its title: short ID, pool,
+  the day it was first seen and its state. The question comes first, with Ascender's suggestion and the
   choices. Then the finding: four short lines from Ascender's notes (what
   happened, why, what to do, how sure; a line Ascender has not written
   says so), and the full ID with a Copy button. Everything else is in

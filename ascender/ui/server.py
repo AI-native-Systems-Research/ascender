@@ -350,9 +350,12 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def _old_link(q: Mapping[str, str]) -> Optional[str]:
         """Old links to `/` with the All findings filters (before issue
-        #148) go to Findings; "show=closed" to its Done list."""
+        #148) go to Findings; "show=closed" to its Done list; a search
+        (q=) to the search page, keeping what was searched for."""
         if not any(k in q for k in OLD_FILTERS):
             return None
+        if (q.get("q") or "").strip():
+            return "/find?" + urlencode({"q": q["q"]})
         key = "done" if q.get("show") == "closed" or q.get("closed_as") else None
         return "/findings" + ("?" + urlencode({"list": key}) if key else "")
 

@@ -592,7 +592,9 @@ def test_titles_are_escaped_on_both_pages(ui):
     ("/cases?show=closed&pool=oak", "/findings?list=done"),
     ("/cases?pool=oak", "/findings"),
     ("/?show=closed", "/findings?list=done"),
-    ("/?pool=oak&stage=plan&q=x&open_page=2", "/findings"),
+    ("/?pool=oak&stage=plan&open_page=2", "/findings"),
+    ("/?pool=oak&stage=plan&q=x&open_page=2", "/find?q=x"),
+    ("/?q=slow+start", "/find?q=slow+start"),
     ("/?mine=1", "/findings"),
 ])
 def test_old_links_go_to_the_new_pages(ui, old, new):
@@ -771,3 +773,41 @@ def test_the_page_comes_before_the_side_list_and_counts_are_spoken_apart(ui, mad
     assert '<span class="sr">, </span><span class="count">' in side
     # The "something changed" line is in the top bar, so it shows below it.
     assert page.index('id="changed-bar"') < page.index("</header>")
+
+
+def test_a_routine_plan_shows_no_cost_note(tmp_path, monkeypatch):
+    """A routine plan costs nothing to say yes to (its runs each ask on
+    their own), so its row on "Routine approvals" shows no cost, even when
+    the plan has an estimate. The same plan, not routine, shows it."""
+    import hashlib
+    monkeypatch.delenv(unattended.ENV, raising=False)
+    ws = gf.Workspace(tmp_path / "ws")
+    ws.case("oak-1", stage="plan-review")
+    p = store.case_dir(ws.root, "oak-1") / "study" / "plan.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("# A made-up plan\n", encoding="utf-8")
+    iid = ws.go_item("plan-approval", case_id="oak-1")
+    ws.update("oak-1", plan={"file": str(p.relative_to(ws.root)),
+                             "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                             "item_id": iid, "approved": None,
+                             "fields": {"methods": ["code-reading"], "cost_estimate": COST}})
+    [row] = lists.todo_lists(guide.build_map(ws.root))["routine"]
+    assert row["id"] == iid and row["note"] is None
+    assert COST not in pages._row(row, "routine")
+    ref = dict(row["ref"], routine=dict(row["ref"]["routine"], routine=False))
+    assert lists._item_note(ref, row["finding"]) == COST
+
+
+def test_a_finding_page_has_the_id_line_under_its_title(ui, made):
+    """Under the title: short ID, pool, the day first seen and the state,
+    all escaped."""
+    _, _, page = ui.get(lists.finding_page("oak-go", "waits-go"))
+    [line] = re.findall(r'<p class="muted id-line">(.*?)</p>', page)
+    assert line.startswith('<span class="sid">F-1</span> · oak · first seen ')
+    assert line.endswith(" · " + lists.NAMES["waits-go"])
+    head = page.split('<p class="muted id-line">', 1)[0]
+    assert "<h1>" in head and pages.e(TITLE) in page and TITLE not in page
+    f = {"case_id": "x", "short_id": MARKUP, "pool_id": MARKUP, "state": MARKUP,
+         "found": {"days": [MARKUP]}}
+    drawn = pages._id_line(f)
+    assert "<b>" not in drawn and pages.e(MARKUP) in drawn
