@@ -2,6 +2,8 @@
 made-up configmaps."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ascender import flow_control as fc
@@ -225,3 +227,50 @@ def test_the_command_shows_each_pool(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "oak on 2026-11-14: flow control: on" in out and "domain value" in out
     assert cli.main(["flow-control", "show", "--workspace", str(ws), "--day", "2026-01-01"]) == 1
+
+
+def _show(ws, *more):
+    from ascender import cli
+    return cli.main(["flow-control", "show", "--workspace", str(ws), "--day", tf.DAY, *more])
+
+
+def test_the_command_with_no_workspace_stops_with_2(monkeypatch, capsys):
+    from ascender import cli
+    from detectors.core import facts
+
+    def nowhere(*_a, **_k):
+        raise facts.FactsError("no workspace found")
+    monkeypatch.setattr(facts, "find_workspace", nowhere)
+    assert cli.main(["flow-control", "show", "--day", tf.DAY]) == 2
+    assert "no workspace found" in capsys.readouterr().err
+
+
+def test_the_command_stops_on_a_pool_not_in_cluster_yaml(tmp_path, capsys):
+    ws, _ = _ws(tmp_path, {tf.EPP: tf.epp_config()}, [tf.EPP])
+    assert _show(ws, "--pool", "elm") == 1
+    assert "STOPPED: no pool elm in cluster.yaml" in capsys.readouterr().out
+
+
+def test_the_command_prints_json_per_pool(tmp_path, capsys):
+    ws, _ = _ws(tmp_path, {tf.EPP: tf.epp_config(holdback=HOLD_VALUE)}, [tf.EPP])
+    assert _show(ws, "--pool", tf.POOL, "--json") == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert list(doc) == [tf.POOL]
+    assert doc[tf.POOL]["on"] == "on" and doc[tf.POOL]["holdback_epps"] == [tf.EPP]
+
+
+def test_the_command_says_an_epp_whose_config_is_not_yaml_is_not_known(tmp_path, capsys):
+    ws, _ = _ws(tmp_path, {tf.EPP: "plugins: [unclosed"}, [tf.EPP])
+    assert _show(ws) == 0
+    assert f"  {tf.EPP}: not known (the EPP config is not YAML" in capsys.readouterr().out
+
+
+def test_the_command_shows_an_epp_off_one_with_no_holdback_and_the_notes(tmp_path, capsys):
+    configs = {"oak-epp-prefill": tf.epp_config(), "oak-epp-decode": tf.epp_config(on=False)}
+    ws, _ = _ws(tmp_path, configs, ["oak-epp-prefill", "oak-epp-decode"])
+    assert _show(ws) == 0
+    out = capsys.readouterr().out
+    assert "  oak-epp-decode: off (" in out
+    assert "  oak-epp-prefill: on; bands 80, 0; others get a default band; TTL 900 s" in out
+    assert "    no holdback (no usageLimitPolicyPluginRef" in out
+    assert "  note: " in out

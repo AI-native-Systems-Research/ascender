@@ -1,0 +1,18 @@
+# ACMM waivers, read by Hive's ACMM evaluation.
+# A waiver marks the criterion row as met elsewhere. It does not advance
+# a level.
+waivers:
+  - id: acmm:ai-fix-workflow
+    satisfied_by: hive
+    reason: >
+      Hive works the issues labelled ai-fix-requested in this repo and
+      opens the pull requests for them. An in-repo ai-fix workflow would be
+      a second handler for the same label, and a second trust boundary: a
+      token that can push, fed with issue text.
+  - id: acmm:copilot-review-apply
+    satisfied_by: hive
+    reason: >
+      Hive reviews pull requests in this repo, and its review-fix loop
+      updates the pull requests Hive wrote after it asks for changes. An
+      in-repo review-apply workflow would feed reviewer text to a model
+      holding a token that can push.

@@ -1,0 +1,12 @@
+# Labels a pull request by the files it changes (actions/labeler v5 format).
+# Each top-level key is a label that already exists in this repo.
+# This file does nothing on GitHub until a labeling workflow runs it.
+
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs/**
+          - references/**
+          - README.md
+          - CONTRIBUTING.md
+          - AGENTS.md
