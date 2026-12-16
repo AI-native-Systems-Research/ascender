@@ -150,7 +150,7 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                 if (lab.get("namespace") or "") == ns and lab.get("pod")
                 and (not pool.inference_pools or lab.get("name") in pool.inference_pools)}
         epp_pods = len(pods) if pods else None
-    gpu = _gpu_facts(snap, ns) if ns in discover.pool_days(ws, ns, upto=day) else None
+    gpu = _gpu_facts(snap, ns) if day in discover.pool_days(ws, ns, upto=day) else None
 
     fleet: dict[str, Any] = {}
     if gpu and len(gpu["models"]) == 1:
