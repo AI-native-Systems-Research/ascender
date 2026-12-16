@@ -105,7 +105,7 @@ def no_rule_approvals(root) -> None:
     assert not [e for e in every if e.get("source") == "standing-rule"], every
 
 
-class Served:
+class Served(Running):
     """A server with the given study tools (a go reaches the runtime's test
     engine, so it costs nothing), stopped only through its own handle."""
 
@@ -114,22 +114,6 @@ class Served:
                                    tools=tools)
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
-        self._r = Running.__new__(Running)
-        self._r.srv = self.srv
-
-    def stop(self) -> None:
-        self.srv.shutdown()
-        self.srv.server_close()
-        self.thread.join(5)
-
-    def get(self, path, **kw):
-        return self._r.get(path, **kw)
-
-    def post(self, path, body, **kw):
-        return self._r.post(path, body, **kw)
-
-    def act(self, path, fields):
-        return self._r.act(path, fields)
 
 
 # --------------------------------------------------------------------------- #
@@ -501,3 +485,238 @@ def test_a_failure_on_the_first_one_is_the_error_as_it_is(ui, ws, monkeypatch):
 def test_after_confirm_the_list_says_what_was_done(ui, ws):
     st, _, page = ui.get(lists.list_link("routine") + "&msg=routine-approved")
     assert st == 200 and pages.e(actions.DONE["routine-approved"]) in page
+
+
+# --------------------------------------------------------------------------- #
+# End to end: two real plans and a finding's own decision fact, with the
+# investigation runtime's test engine (no cost). The standing rule is off.
+# --------------------------------------------------------------------------- #
+
+from phase4_fakes import world  # noqa: E402,F401  (fixture)
+from test_phase4_cases import planned as real_plan  # noqa: E402
+from test_routine_148 import FCID, _decision  # noqa: E402
+
+
+@pytest.fixture
+def real(world):
+    w = world
+    w.add_case("p1-20261121-y", title="Made-up second finding")
+    plans = [real_plan(w)["item_id"], real_plan(w, "p1-20261121-y")["item_id"]]
+    fact = _decision(w.ws)
+    srv = Served(w.ws, tools=w.tools(), environ=w.env)
+    yield w, srv, plans, fact
+    srv.stop()
+
+
+def test_with_the_rule_off_routine_items_take_one_button_and_one_confirm(real, monkeypatch):
+    w, ui, plans, fact = real
+    ids = routine_ids(w.ws)
+    assert sorted(ids) == sorted(plans + [fact["item"]])
+    # Opening the list and the check step approve nothing by themselves.
+    ui.get(lists.list_link("routine"))
+    st, _, page = post(ui, form(w.ws, *ids))
+    assert st == 200, page
+    assert all(inbox.status(w.ws, inbox.find_item(w.ws, i)) == "open" for i in ids)
+    assert not [e for e in events(w.ws) if e["kind"] == "inbox-answered"]
+    seen = []
+    real_answer = apply_mod.answer
+
+    def spy(ws_, iid, **kw):
+        seen.append((iid, kw.get("quote")))
+        return real_answer(ws_, iid, **kw)
+    monkeypatch.setattr(apply_mod, "answer", spy)
+    st, head, page = ui.post(pages.ROUTINE_ACTION, confirm_fields(page))
+    assert st == 303, page
+    assert head["Location"] == lists.list_link("routine") + "&msg=routine-approved"
+    # Each is recorded on its own, under the owner's name, from the page.
+    answered = [e for e in events(w.ws) if e["kind"] == "inbox-answered"]
+    assert sorted(e["detail"]["item_id"] for e in answered) == sorted(ids)
+    assert all((e["who"], e["source"]) == (WHO, "ui") for e in answered)
+    assert len({e["detail"]["answer_digest"] for e in answered}) == 3
+    assert all(inbox.status(w.ws, inbox.find_item(w.ws, i)) == "handled" for i in ids)
+    # Each plan's go used that plan's own short code, once.
+    codes = {i: inbox.find_item(w.ws, i)["short_code"] for i in plans}
+    assert len(set(codes.values())) == 2
+    for iid, quote in seen:
+        if iid in plans:
+            assert quote == actions.PAGE_GO_QUOTE.format(code=codes[iid])
+        else:
+            assert quote is None
+    q = store.LocalWorkQueue(w.ws)
+    for cid in (w.case_id, "p1-20261121-y"):
+        ap = q.get(cid)["plan"]["approved"]
+        assert ap["source"] == "ui" and ap["who"] == WHO
+        used = [e for e in q.events(cid) if e["kind"] == "go-used"]
+        assert len(used) == 1 and used[0]["source"] == "ui"
+    # The fact is approved as the owner's own, not under the standing rule.
+    text = (w.ws / fact["path"]).read_text(encoding="utf-8")
+    assert "state: draft" not in text
+    [ok] = [e for e in events(w.ws) if e["kind"] == "fact-approved"]
+    assert (ok["who"], ok["source"]) == (WHO, "ui")
+    no_rule_approvals(w.ws)
+    assert routine_ids(w.ws) == []
+    _, _, page = ui.get(lists.list_link("routine") + "&msg=routine-approved")
+    assert pages.e(actions.DONE["routine-approved"]) in page
+
+
+def test_unticked_items_are_left_waiting(real):
+    w, ui, plans, fact = real
+    st, _, page = ui.act(pages.ROUTINE_ACTION, form(w.ws, plans[1]))
+    assert st == 303, page
+    assert inbox.status(w.ws, inbox.find_item(w.ws, plans[1])) == "handled"
+    for iid in (plans[0], fact["item"]):
+        assert inbox.status(w.ws, inbox.find_item(w.ws, iid)) == "open"
+    assert sorted(routine_ids(w.ws)) == sorted([plans[0], fact["item"]])
+
+
+def test_a_fact_whose_verdict_changed_meanwhile_is_refused(real):
+    from test_routine_148 import _verdict
+    w, ui, plans, fact = real
+    st, _, page = post(ui, form(w.ws, plans[0], fact["item"]))
+    assert st == 200, page
+    sent = confirm_fields(page)
+    _verdict(w.ws, reason="a made-up other reason")
+    before = gf.tree(w.ws)
+    st, _, page = ui.post(pages.ROUTINE_ACTION, sent)
+    assert st == 400 and pages.e(f"{fact['item']}: not routine: ") in page
+    assert "Nothing was recorded." in page
+    assert gf.tree(w.ws) == before
+
+
+# --------------------------------------------------------------------------- #
+# A paused finding: Ascender suggests going on, and every check passes
+# --------------------------------------------------------------------------- #
+
+from test_phase5_stale import D2, ws as stale_ws  # noqa: E402,F401  (fixture)
+from test_stale_recommend import CID, FP, _paused, _recommend  # noqa: E402
+
+
+@pytest.fixture
+def paused(stale_ws):
+    _paused(stale_ws)
+    assert _recommend(stale_ws)["state"] == "recommended"
+    iid = store.LocalWorkQueue(stale_ws).get(CID)["stale"]["item_id"]
+    r = Running(stale_ws)
+    yield stale_ws, r, iid
+    r.stop()
+
+
+def test_a_paused_finding_goes_on_as_your_own_answer(paused):
+    root, ui, iid = paused
+    assert routine_ids(root) == [iid]
+    assert tick(root, iid).endswith(":keep-going")
+    st, _, page = post(ui, form(root, iid))
+    assert st == 200 and "Approve 1 routine item?" in page
+    assert pages.e(f"ascender inbox answer {iid} --choice keep-going --who Avery") in page
+    st, _, page = ui.post(pages.ROUTINE_ACTION, confirm_fields(page))
+    assert st == 303, page
+    c = store.LocalWorkQueue(root).get(CID)
+    assert c["waiting"] is None and c["stale"] is None
+    h = c["stale_history"][-1]["choice"]
+    assert (h["choice"], h["who"], h["source"]) == ("keep-going", WHO, "ui")
+    [ev] = [e for e in events(root) if e["kind"] == "inbox-answered"]
+    assert (ev["who"], ev["source"], ev["detail"]["choice"]) == (WHO, "ui", "keep-going")
+    no_rule_approvals(root)
+
+
+def _recommend_again(root, iid, choice, *, keep_item):
+    """Ascender looks again and suggests another choice. That rewrites the
+    item too (its "Why this asks you"); with `keep_item`, the item's old
+    bytes are put back, so only the saved suggestion differs."""
+    p = inbox.inbox_dir(root) / f"{iid}.md"
+    old = p.read_bytes()
+    _recommend(root, choice=choice, because="looked again")
+    if keep_item:
+        p.write_bytes(old)
+
+
+def test_a_suggestion_changed_after_the_page_was_drawn_is_refused_as_a_change(paused):
+    root, ui, iid = paused
+    body = form(root, iid)
+    _recommend_again(root, iid, "re-baseline", keep_item=False)
+    before = gf.tree(root)
+    st, _, page = post(ui, body)
+    assert st == 409 and "1 routine item changed since you opened the page" in page
+    assert gf.tree(root) == before
+
+
+def test_a_suggestion_changed_after_the_page_was_drawn_is_refused(paused):
+    root, ui, iid = paused
+    body = form(root, iid)
+    _recommend_again(root, iid, "re-baseline", keep_item=True)
+    before = gf.tree(root)
+    for step in ("preview", "do"):
+        st, _, page = post(ui, body, step)
+        assert st == 400, page
+        assert pages.e(f"{iid}: Ascender's suggestion changed: it suggests re-baseline, "
+                       "not keep-going") in page
+    assert gf.tree(root) == before
+
+
+def test_a_suggestion_changed_between_check_and_confirm_is_refused(paused):
+    root, ui, iid = paused
+    st, _, page = post(ui, form(root, iid))
+    assert st == 200
+    _recommend_again(root, iid, "close-resolved", keep_item=True)
+    before = gf.tree(root)
+    st, _, page = ui.post(pages.ROUTINE_ACTION, confirm_fields(page))
+    assert st == 400 and "it suggests close-resolved, not keep-going" in page
+    assert gf.tree(root) == before
+
+
+def test_a_lost_suggestion_is_refused(paused):
+    root, ui, iid = paused
+    st, _, page = post(ui, form(root, iid))
+    assert st == 200
+    q = store.LocalWorkQueue(root)
+    c = q.get(CID)
+    c["stale"]["recommendation"] = None
+    q.save(c)
+    before = gf.tree(root)
+    st, _, page = ui.post(pages.ROUTINE_ACTION, confirm_fields(page))
+    assert st == 400 and "has not suggested a choice yet" in page
+    assert gf.tree(root) == before
+
+
+def test_a_flag_gone_meanwhile_is_no_longer_routine(paused):
+    root, ui, iid = paused
+    st, _, page = post(ui, form(root, iid))
+    assert st == 200
+    sig = root / "signals" / f"{D2}.json"
+    doc = json.loads(sig.read_text())
+    doc["signals"] = [s for s in doc["signals"] if s["fingerprint"] != FP]
+    sig.write_text(json.dumps(doc))
+    before = gf.tree(root)
+    st, _, page = ui.post(pages.ROUTINE_ACTION, confirm_fields(page))
+    assert st == 400 and pages.e(f"{iid}: not routine: ") in page and "check 3" in page
+    assert gf.tree(root) == before
+    assert store.LocalWorkQueue(root).get(CID)["waiting"] == store.PAUSED_STALE
+
+
+# --------------------------------------------------------------------------- #
+# The card of facts with no finding is never routine
+# --------------------------------------------------------------------------- #
+
+from test_routine_148 import fws, _fact_case  # noqa: E402,F401  (fixture)
+
+
+def test_a_fact_with_no_finding_smuggled_in_is_refused(fws):
+    _fact_case(fws)
+    res = knowledge.draft(fws, slug="made-up-fact", folder="cluster",
+                          title="A made-up fact", type_="observation", body="It holds.",
+                          source="the weekly sweep", author="sweep-agent", by="sweep-agent",
+                          tags=["epp"])
+    mine = _decision(fws)
+    iid = res["item"]
+    r = Running(fws)
+    try:
+        body = {"item": [tick(fws, mine["item"]), tick(fws, iid, "approve")], "who": WHO}
+        before = gf.tree(fws)
+        for step in ("preview", "do"):
+            st, _, page = post(r, body, step)
+            assert st == 400 and "Nothing was recorded." in page, page
+            assert pages.e(f"{iid}: not routine: a fact with no finding") in page
+        assert gf.tree(fws) == before
+    finally:
+        r.stop()
+    assert "state: draft" in (fws / res["path"]).read_text(encoding="utf-8")

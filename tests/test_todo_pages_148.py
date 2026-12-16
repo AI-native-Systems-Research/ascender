@@ -123,8 +123,10 @@ def pane(page: str) -> str:
 
 
 def row_links(part: str) -> list[str]:
+    """The rows' links (a routine row has its tick before the link)."""
     return [html.unescape(h) for h in
-            re.findall(r'<li class="row[^"]*"><a href="([^"]+)"', part)]
+            re.findall(r'<li class="row[^"]*">(?:<input [^>]*>|<span class="tick-off[^>]*>'
+                       r'-</span>)?<a href="([^"]+)"', part)]
 
 
 def shown_rows(ui, key: str) -> list[str]:
@@ -306,7 +308,8 @@ def test_notes_and_held_up_lines_are_escaped(ui):
 def test_a_routine_item_is_under_routine_approvals_with_its_own_page(tmp_path, monkeypatch):
     """With the rule off, a paused finding whose keep-going passes every
     check is routine: it still waits for you, under "Routine approvals",
-    and opens on its own page (Approve all is part 4)."""
+    and opens on its own page; it is also ticked for "Approve all"
+    (tests/test_routine_approve_148.py)."""
     from test_stale_recommend import CID, _paused, _recommend
     import phase3_fakes as fk
     ws = fk.write_workspace(tmp_path / "ws")
