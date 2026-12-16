@@ -1391,8 +1391,11 @@ def _run_start(args: Any) -> int:
             print(f"short code: {res['code']}")
             print(f"nothing is read until the owner says yes with the code {res['code']}; "
                   "then:")
+            # The same find flags, or the code would not match.
+            find = ("--from-deployments " if res.get("pools_from") == "deployments" else "") \
+                + "".join(f"--namespace {shlex.quote(n)} " for n in res.get("namespaces") or [])
             print(f"  ascender bootstrap fast start --workspace {shlex.quote(res['workspace'])} "
-                  f"--host {res['host']} --digest {res['code']} --who <name> "
+                  f"--host {res['host']} {find}--digest {res['code']} --who <name> "
                   "--quote \"<their words>\"")
             return 0
         print(f"the read yes is recorded (event {res['event']}); the workspace folder is "

@@ -1193,6 +1193,8 @@ def _yes1_deployments(o: Owner, *nss: str) -> str:
     # not: no InferencePool read, only the four types per named namespace.
     assert "no InferencePool is read" in out and "Namespaces it will look in" in out
     assert "every InferencePool, in every namespace" not in out
+    # The command to run on the yes keeps the find's flags, so its code matches.
+    assert "--from-deployments " + "".join(f"--namespace {ns} " for ns in nss) + "--digest" in out
     for r in ("deployments, statefulsets, leaderworkersets and services", "routes in "
               "openshift-monitoring", "one Prometheus probe", "today's data so far"):
         assert r in out, r
@@ -1298,6 +1300,7 @@ def test_the_inferencepool_find_in_named_namespaces(owner):
     assert "InferencePools are listed only there" in out
     assert "every InferencePool, in every namespace" not in out
     assert "no InferencePool is read" not in out
+    assert f"--namespace {NS2} --digest" in out
     code = code_in(out)
     rc, plain = o.run("bootstrap", "fast", "start", "--host", "claude-code")
     assert code_in(plain) != code
