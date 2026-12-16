@@ -784,6 +784,10 @@ def test_a_pool_with_no_data_leaves_the_bundle(owner):
     assert bundle["no_data"] == ["solo"]
     assert "no data in the last 24 hours" in got["out"]
     assert "solo" in got["out"]
+    # A rule-off for that pool is kept, and the owner is told it is not applied.
+    off = _draft(o, "--rule-off", "solo:some-rule")
+    assert "its rule-offs (solo:some-rule) are not applied" in off["out"], off["out"]
+    assert "solo:some-rule" in (fast.stage(o.ws) / "answers.yaml").read_text()
 
 
 def test_the_vllm_ttft_goal_when_the_router_sends_no_epp_ttft(owner):

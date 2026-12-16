@@ -640,7 +640,7 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     disc = _discover_draft(ws, answers, ev, by, runner, environ, at)
     cluster = disc["cluster"]
     # A rule-off for a pool the draft does not have would be saved and never
-    # applied: stop on it here, before any read is sent.
+    # applied: stop on it here, before the probe and the capture.
     stray = [x for x in answers.get("rule_offs") or []
              if x.partition(":")[0].strip() not in cluster.pool_ids()]
     if stray:
@@ -949,6 +949,11 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
         out.append(f"  pool {pid} has no data in the last 24 hours (scaled to zero?), so it "
                    "cannot be fitted: it leaves the bundle and stays onboarding; its fit and "
                    "cost steps stay as today's")
+        offs = [x for x in answers.get("rule_offs") or [] if x.partition(":")[0].strip() == pid]
+        if offs:
+            out.append(f"    its rule-offs ({', '.join(offs)}) are not applied: there is no fit "
+                       "to turn them off in. They stay in the answers file, and a later draft "
+                       "that can fit the pool applies them")
     out.append("")
     out.append("The goals: the starter goals, with their targets unchanged. They are "
                "starting points, not targets from your data; change any of them now, or "
