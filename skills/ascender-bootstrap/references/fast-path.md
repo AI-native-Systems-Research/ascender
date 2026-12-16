@@ -17,7 +17,8 @@ type the code for them, never run the tick, never commit or push.
 - Which pools to watch — only when the find sees several (all of them is a
   fine answer).
 - The Prometheus token (as in the interview path: they run
-  `<repo>/scripts/refresh-prom-token.sh` from their own terminal).
+  `<repo>/scripts/refresh-prom-token.sh` from their own terminal, or put a
+  read-only token in the file by hand; step 4).
 
 Everything else takes a default, named in the summary: the starter goals
 with their targets unchanged, no clones, cost values empty, the usual
@@ -40,10 +41,16 @@ cluster.
    the folder and lists the InferencePools.
 3. **Pick.** One pool: say which, and go on. Several: ask which to watch
    before reading any namespace. "All of them" is fine.
-4. **Token.** If the token file is missing, tell the owner to run
-   `<repo>/scripts/refresh-prom-token.sh --workspace <repo-relative stage
-   folder as the draft says>` from their own terminal, and wait. Never run
-   it yourself. The read yes holds until it runs out.
+4. **Token.** When the token file is not ready, the preview, the yes and
+   the draft each say so and print how to make it, with the real paths
+   filled in: `oc login <server>`, then
+   `<repo>/scripts/refresh-prom-token.sh --token-file <path> --server <url>`
+   (no cluster.yaml needed). Show the owner those lines as printed, and
+   the other way: a read-only service-account token (for example with
+   `cluster-monitoring-view`) put in the file by hand, then `chmod 600`.
+   That one is safer than their `oc` login token. They do it from their
+   own terminal, and you wait. Never run it yourself. The read yes holds
+   until it runs out.
 5. **Draft.** Run
    `ascender bootstrap fast draft --workspace <folder> --by <your-name>
    --pick <ns/name> [--all]`. It probes Prometheus, captures today's data

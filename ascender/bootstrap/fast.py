@@ -28,8 +28,10 @@ things later. Two yeses only:
   without importing this command module).
 - **Yes 2 (`approve`)** covers every file. Until then nothing is in use:
   every draft lives in the stage folder, `bootstrap/fast/stage/`, a small
-  workspace of its own (its own cluster.yaml, so the probe, the so-far
-  capture and the token script run against it). `bundle.json` holds each
+  workspace of its own (its own cluster.yaml, so the probe and the so-far
+  capture run against it). The owner's token script needs no cluster.yaml:
+  `start` and `draft` print it with `--token-file` and `--server` filled in
+  (issue #137). `bundle.json` holds each
   part's own sha256 and the bundle code: the first 12 characters of one
   sha256 over it all, so any change to any part changes the code.
 
@@ -101,6 +103,32 @@ def _cluster_id_of(server: str) -> str:
     return (urlsplit(str(server)).hostname or "").lower() or "cluster"
 
 
+def token_lines(token_file: str, server: str) -> list[str]:
+    """What is wrong with the Prometheus token file and how the owner makes
+    it, with the real paths filled in so it can be copied as it is; empty
+    when the file is ready. Like the logins check, it looks at the file's
+    size, owner and mode only: it never opens it (issue #137)."""
+    from ascender.bootstrap.status import token_file_problem
+    from ascender.recorder.daily import TOKEN_SCRIPT
+    why = token_file_problem(token_file)
+    if why is None:
+        return []
+    tf = Path(str(token_file)).expanduser()
+    q = shlex.quote
+    lines = [f"The token file is not ready: {why}.",
+             "How to make it (only you do this, from your own terminal, never in an agent "
+             "chat):"]
+    if not tf.parent.is_dir():
+        lines.append(f"  mkdir -p {q(str(tf.parent))} && chmod 700 {q(str(tf.parent))}")
+    lines += [f"  oc login {q(str(server))}",
+              f"  {q(str(TOKEN_SCRIPT))} --token-file {q(str(tf))} --server {q(str(server))}",
+              "That saves your own oc login token. It works, but it can do anything your "
+              "account can do. A read-only service-account token (for example with "
+              "cluster-monitoring-view) is safer: put that one in the file by hand instead, "
+              f"then run `chmod 600 {q(str(tf))}`."]
+    return lines
+
+
 def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
              cluster_id: Optional[str] = None, token_file: Optional[str] = None,
              environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
@@ -161,7 +189,7 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
     if digest is None:
         if who or quote:
             raise FastError("--who and --quote go with --digest (the owner's yes)")
-        return {"state": "preview", **p}
+        return {"state": "preview", **p, "token": token_lines(p["token_file"], p["server"])}
     try:
         who = cluster_change._person(who, "the fast path's read yes")
     except cluster_change.ClusterChangeError as exc:
@@ -210,7 +238,7 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                         "that, then run the same `ascender bootstrap fast start` command "
                         "again: it runs the find under the same yes") from None
     return {"state": "started", "found": found, "words": found_words(found), **p,
-            "event": ev["event_id"]}
+            "event": ev["event_id"], "token": token_lines(p["token_file"], p["server"])}
 
 
 # --------------------------------------------------------------------------- #
@@ -448,8 +476,8 @@ def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
                         "written") from None
     d = stage(ws) / "cluster-discover" / "draft"
     fileio.atomic_write_text(d / "cluster.yaml", text)
-    # The stage's own working copy, at its root, so the probe, the so-far
-    # capture and the owner's token script run against it.
+    # The stage's own working copy, at its root, so the probe and the so-far
+    # capture run against it.
     fileio.atomic_write_text(stage(ws) / "cluster.yaml", text)
     meta = {"schema": cd.SCHEMA_DRAFT, "at": at or ledger.now_text(), "by": str(by).strip(),
             "sha256": _sha_text(text), "cluster_id": ev["detail"]["cluster_id"],
@@ -627,12 +655,15 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     day = today.isoformat()
 
     # 2. The token: the owner's own step, outside the chat.
+    #    The same stat-only check as the preview and the logins check, so an
+    #    empty file or one others can read stops here too, not just a missing one.
     tf = Path(str(ev["detail"]["token_file"])).expanduser()
-    if not tf.is_file():
-        raise FastError(f"the Prometheus token file {tf} is not there yet. The owner runs, "
-                        f"from their own terminal: <repo>/scripts/refresh-prom-token.sh "
-                        f"--workspace {shlex.quote(str(st))}. The read yes holds until it "
-                        "runs out, so nothing is lost by waiting")
+    lines = token_lines(str(tf), str(ev["detail"]["server"]))
+    if lines:
+        raise FastError("\n".join(
+            [f"the Prometheus token file is not ready: "
+             f"{lines[0].removeprefix('The token file is not ready: ')} The read yes holds "
+             "until it runs out, so nothing is lost by waiting."] + lines[1:]))
 
     # 3. The probe: how far back Prometheus keeps data (reused within the day).
     probed = None
@@ -1300,7 +1331,10 @@ def _run_start(args: Any) -> int:
             print(f"Workspace folder it will make: {res['workspace']}"
                   + (" (the default; name another with --workspace)" if res["workspace"] ==
                      res["default_workspace"] else ""))
-            print(f"Prometheus token file it will name: {res['token_file']}")
+            print(f"Prometheus token file it will name: {res['token_file']}"
+                  + ("" if res["token"] else " (there, and only you can read it)"))
+            for line in res["token"]:
+                print(f"  {line}")
             print("It may read, and nothing else:")
             for r in res["reads"]:
                 print(f"  - {r}")
@@ -1317,6 +1351,10 @@ def _run_start(args: Any) -> int:
               f"{res['workspace']}")
         for line in res["words"]:
             print(line)
+        if res["token"]:
+            print("The draft reads Prometheus, so it needs the token file first.")
+            for line in res["token"]:
+                print(f"  {line}")
         print("next: the pools are listed above; say which to watch (or all of them), then "
               "`ascender bootstrap fast draft --pick namespace/name ...`")
         return 0
