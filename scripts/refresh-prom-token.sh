@@ -132,7 +132,7 @@ for v in (tf_given, server_given):
 server_given = server_given.rstrip("/")
 if server_given and not server_given.startswith(("https://", "http://")):
     stop(f"--server must be the cluster API URL that `oc whoami --show-server` prints "
-         f"(it starts with https://), not {server_given}.")
+         f"(it starts with https:// or http://), not {server_given}.")
 path = Path(ws) / "cluster.yaml" if ws else None
 has_yaml = path is not None and path.is_file()
 tf = url = server = ""
