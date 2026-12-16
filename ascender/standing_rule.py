@@ -506,14 +506,20 @@ def _reading_parts(doc: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     if doc.get("passed") or failed is None:
         return None
     step = str(doc.get("step") or "")
+    do = STEP_DO.get(step, "do this step")
     rule_why = " ".join(str(doc.get("rule_why") or "").split()).rstrip(".")
-    head = ((_cap(rule_why) + ". ") if rule_why else "") + (
-        f"Even with the rule on for this step, Ascender would "
-        f"{STEP_DO.get(step, 'do this step')} by itself (step `{step}`) only when all of "
-        "these hold:")
     n, res, means = failed
-    tail = (f"Check {n} failed, so it would ask you even with the rule on." if res == NO else
-            f"Check {n} can't be told, so it would ask you even with the rule on.")
+    told = "failed" if res == NO else "can't be told"
+    if rule_why:
+        # The rule does not cover the step (off, say): say what it would do.
+        head = (f"{_cap(rule_why)}. Even with the rule on for this step, Ascender would "
+                f"{do} by itself (step `{step}`) only when all of these hold:")
+        tail = f"Check {n} {told}, so it would ask you even with the rule on."
+    else:
+        # The rule covers the step: say it as the rule's own refusal does.
+        head = (f"Your standing rule lets Ascender {do} by itself (step `{step}`) only when "
+                "all of these hold:")
+        tail = f"Check {n} {told}, so it asks you."
     if means:
         tail += f" {_cap(means)}."
     return {"head": head, "rows": out, "tail": tail}

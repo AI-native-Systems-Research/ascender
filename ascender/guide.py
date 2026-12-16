@@ -1931,6 +1931,11 @@ ROUTINE_CONDITIONS = (
     "Saying yes costs no money, closes no finding and does not widen what Ascender reads",
     "Every check the standing rule makes for this step passes",
 )
+#: A plan's third condition: the rule has no checks of its own for a plan,
+#: so it is shown as this, never as "yes" (issue #148: the page must not say
+#: a plan "passed every check").
+NO_CHECKS = "none to make"
+PLAN_NO_CHECKS = "The standing rule has no checks of its own for a plan"
 #: The standing rule's step for each kind that can be routine.
 ROUTINE_STEP = {"plan-approval": "plan", STALE_KIND: "stale-keep-going",
                 "fact-approval": "decision-fact"}
@@ -1973,6 +1978,13 @@ class _Routine:
         why = (f"Not routine: {row['label'][:1].lower()}{row['label'][1:]}: "
                + ("can't be told" if result == NOT_KNOWN else "no") + f" ({detail}).")
         return self._out(False, row, why, kind)
+
+    def none(self, label: str, detail: str = "") -> None:
+        """A condition that holds because there is nothing to check (a
+        plan's checks): shown with its own label and result NO_CHECKS, never
+        as "yes", so no page says it passed every check."""
+        self.rows.append({"n": len(self.rows) + 1, "label": label, "result": NO_CHECKS,
+                          "detail": detail})
 
     def done(self, why: str, kind: str) -> dict[str, Any]:
         return self._out(True, None, why, kind)
@@ -2026,7 +2038,13 @@ def _plan_routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, A
     # only whether the rule is on), so the page must not say it "passed
     # every check". What the rule's plan step still refuses, it refuses here.
     r.own_checks = False
-    from ascender.cases import exits
+    from ascender.cases import exits, stages
+    try:
+        # The owner's go and the rule's plan step both refuse a finding that
+        # is done, paused by a change, waiting at rung 3 or past plan review.
+        stages._need(case, "plan-review")
+    except stages.StageError as exc:
+        return r.stop(f"the finding can't take a plan go now: {exc}", kind)
     held = exits.owner_only(case, plan.get("fields") if isinstance(plan.get("fields"),
                                                                   Mapping) else None)
     if held:
@@ -2037,7 +2055,7 @@ def _plan_routine(ws: Path, it: Mapping[str, Any], case: Optional[Mapping[str, A
             and (e.get("detail") or {}).get("sha256") == plan["sha256"]]
     if sent:
         return r.stop(f"you sent this very plan back ({sent[-1].get('event_id')})", kind)
-    r.yes("a plan has no checks of its own")
+    r.none(PLAN_NO_CHECKS, "each run in it asks on its own")
     return r.done("Routine: Ascender drafted this plan, and approving it starts nothing (a "
                   "plan has no checks of its own; each run in it asks on its own).", kind)
 

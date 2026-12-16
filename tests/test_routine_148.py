@@ -296,6 +296,29 @@ def test_with_the_rule_on_the_keep_going_is_ascenders_as_before(ws):
     assert stale_mod.keep_going_reading(ws, _case(ws, CID)) is None   # not paused now
 
 
+def test_with_the_rule_on_a_failed_check_is_not_said_as_if_the_rule_were_off(ws):
+    _paused(ws, seen=False)
+    _rule_on(ws)
+    _recommend(ws)                             # the rule's check says no: it asks you
+    r = _stale_ref(ws)["routine"]
+    assert not r["routine"] and r["failed"]["n"] == 3
+    text = " ".join(r["why_lines"])
+    assert "even with the rule on" not in text.lower() and " would " not in text
+    assert "Your standing rule lets Ascender go on with a paused finding" in text
+    assert r["why_lines"][-1].startswith("Check 3 failed, so it asks you.")
+
+
+def test_a_reading_with_no_rule_reason_is_said_as_the_rules_own_refusal():
+    r = sr.read_stale_keep_going(recommended="keep-going", hits=COMP, seen=[True, False],
+                                 day=D2)
+    lines = sr.why_lines(r.explain(), markdown=False)
+    assert lines[0].startswith("Why this asks you. Your standing rule lets Ascender")
+    assert lines[-1].startswith("Check 3 failed, so it asks you.")
+    nk = sr.read_stale_keep_going(recommended="keep-going", hits=COMP, seen=[None], day=D2)
+    assert sr.why_lines(nk.explain(rule_why="the standing rule is off"))[-1].startswith(
+        "Check 3 can't be told, so it would ask you even with the rule on.")
+
+
 # --------------------------------------------------------------------------- #
 # A finding's own decision fact
 # --------------------------------------------------------------------------- #

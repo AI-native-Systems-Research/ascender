@@ -57,8 +57,30 @@ def test_a_plan_ascender_drafted_is_routine_and_claims_no_checks(ws):
     assert r["own_checks"] is False and r["checks"] == []
     assert "no checks of its own" in r["why"]
     assert "passed every check" not in r["why"] and "every check" not in r["why"]
+    # No condition row says yes to the rule's checks: a plan has none.
+    assert [c["result"] for c in r["conditions"]] == ["yes", "yes", guide.NO_CHECKS]
+    assert r["conditions"][2]["label"] == guide.PLAN_NO_CHECKS
+    assert not any(c["result"] == "yes" and "check" in c["label"].lower()
+                   for c in r["conditions"])
     # Nothing approved: the item still waits.
     assert inbox.status(ws.root, {"item_id": iid}) == "open"
+
+
+@pytest.mark.parametrize("fields, words", [
+    ({"waiting": store.PAUSED_STALE, "stale": {"item_id": "x", "days": [gf.DAY]}},
+     "is paused"),
+    ({"stage": "run"}, "is at run, not plan-review"),
+    ({"status": "closed"}, "is done"),
+])
+def test_a_plan_on_a_finding_that_cant_take_a_plan_go_now_is_not_routine(ws, fields, words):
+    iid, _p = _planned(ws)
+    ws.update("oak-1", **fields)
+    case = store.LocalWorkQueue(ws.root).get("oak-1")
+    r = guide.routine(ws.root, inbox.find_item(ws.root, iid), case)
+    assert not r["routine"] and r["failed"]["n"] == 3 and words in r["failed"]["detail"]
+    # The owner's go would be refused too, for the same reason.
+    with pytest.raises(stages.StageError, match=words):
+        stages._need(case, "plan-review")
 
 
 def test_a_plan_that_changed_since_it_was_saved_is_not_routine(ws):
