@@ -902,7 +902,7 @@ def test_find_from_deployments_notes_what_it_could_not_derive(ws, tmp_path):
                                    environ=_kubeconfig(tmp_path))
     assert [p["name"] for p in out["pools"]] == ["one-pool", "two-pool"]
     assert all(p["selector"] == {} for p in out["pools"])
-    assert sum("no one label tells its servers apart" in n for n in out["notes"]) == 2
+    assert sum("another pool here claims the same servers" in n for n in out["notes"]) == 2
     assert sum("no service was found" in n for n in out["notes"]) == 2
     # The words carry the notes, so the owner sees what was derived.
     assert any("note:" in line for line in cd.found_words(out))
@@ -917,3 +917,84 @@ def test_find_from_deployments_skips_a_namespace_it_cannot_read(ws, tmp_path):
     assert [p["name"] for p in out["pools"]] == ["delta-g1", "delta-g1-decode"]
     assert any("locked-serving: nothing could be read" in n and "skipped" in n
                for n in out["notes"])
+
+
+@pytest.mark.parametrize("plain,named", [("main", "zz-prefill"), ("zz", "aa-prefill")])
+def test_a_role_from_a_name_is_noted_for_that_pool_only(ws, tmp_path, plain, named):
+    # A pool that serves both roles next to one whose role comes only from
+    # its name: the "check it" note goes to that one pool, whichever of the
+    # two sorts last.
+    items = {
+        "deployments.apps": {"items": [
+            epp_deploy(f"{plain}-epp", None, plain), epp_deploy(f"{named}-epp", None, named),
+            vllm_deploy("p-server", {"llm-d.ai/role": "prefill", "app": "p"}, 1,
+                        ["--model", "made-up/m"]),
+            vllm_deploy("d-server", {"llm-d.ai/role": "decode", "app": "d"}, 1,
+                        ["--model", "made-up/m"])]},
+        "statefulsets.apps": {"items": []},
+        "services": {"items": []}}
+    out = cd.find_from_deployments(ws, namespaces=["mixed-serving"],
+                                   runner=FakeKubectl({"mixed-serving": items}, routes=ROUTES),
+                                   environ=_kubeconfig(tmp_path))
+    role_notes = [n for n in out["notes"] if "was taken from a name" in n]
+    assert role_notes == [f"mixed-serving/{named}: its role (prefill) was taken from a name, "
+                          "not from the EPPs' component labels; check it"]
+
+
+def test_plain_pools_are_told_apart_by_name(ws, tmp_path):
+    # Two pools that serve both roles in one namespace: each server goes to
+    # the pool it names, by its workload name or by a label value.
+    items = {
+        "deployments.apps": {"items": [
+            epp_deploy("one-epp", None, "one-pool"), epp_deploy("two-epp", None, "two-pool"),
+            vllm_deploy("one-pool-vllm", {"llm-d.ai/inferenceServing": "true",
+                                          "llm-d.ai/model": "m1"}, 1, ["--model", "made-up/one"]),
+            vllm_deploy("serving-b", {"llm-d.ai/inferenceServing": "true",
+                                      "llm-d.ai/model": "two-pool"}, 1,
+                        ["--model", "made-up/two"])]},
+        "statefulsets.apps": {"items": []},
+        "services": {"items": []}}
+    out = cd.find_from_deployments(ws, namespaces=["mixed-serving"],
+                                   runner=FakeKubectl({"mixed-serving": items}, routes=ROUTES),
+                                   environ=_kubeconfig(tmp_path))
+    by = {p["name"]: p for p in out["pools"]}
+    assert by["one-pool"]["selector"] == {"llm-d.ai/model": "m1"}
+    assert by["two-pool"]["selector"] == {"llm-d.ai/model": "two-pool"}
+    assert sum("told apart from the other pools' by a name" in n for n in out["notes"]) == 2
+    assert not any("claims the same servers" in n for n in out["notes"])
+
+
+def test_the_longest_pool_name_a_server_names_wins(ws, tmp_path):
+    items = {
+        "deployments.apps": {"items": [
+            epp_deploy("a-epp", None, "alpha"), epp_deploy("ab-epp", None, "alpha-big"),
+            vllm_deploy("alpha-vllm", {"app": "small"}, 1, ["--model", "made-up/a"]),
+            vllm_deploy("alpha-big-vllm", {"app": "big"}, 1, ["--model", "made-up/b"])]},
+        "statefulsets.apps": {"items": []},
+        "services": {"items": []}}
+    out = cd.find_from_deployments(ws, namespaces=["mixed-serving"],
+                                   runner=FakeKubectl({"mixed-serving": items}, routes=ROUTES),
+                                   environ=_kubeconfig(tmp_path))
+    by = {p["name"]: p for p in out["pools"]}
+    assert by["alpha"]["selector"] == {"app": "small"}
+    assert by["alpha-big"]["selector"] == {"app": "big"}
+
+
+def test_a_service_in_front_of_two_pools_epps_is_neither_pools(ws, tmp_path):
+    # A service whose selector takes both pools' EPPs is not either pool's
+    # EPP service; each pool keeps the one in front of its own EPPs only.
+    items = {
+        "deployments.apps": {"items": [
+            epp_deploy("one-epp", "router", "one-pool"),
+            epp_deploy("two-epp", "router", "two-pool")]},
+        "statefulsets.apps": {"items": []},
+        "services": {"items": [
+            service("all-routers", {"app.kubernetes.io/name": "router"}),
+            service("one-epp", {"app": "one-epp"})]}}
+    out = cd.find_from_deployments(ws, namespaces=["mixed-serving"],
+                                   runner=FakeKubectl({"mixed-serving": items}, routes=ROUTES),
+                                   environ=_kubeconfig(tmp_path))
+    by = {p["name"]: p for p in out["pools"]}
+    assert by["one-pool"]["epp_service"] == "one-epp"
+    assert by["two-pool"]["epp_service"] is None
+    assert any(n.startswith("mixed-serving/two-pool: no service was found") for n in out["notes"])

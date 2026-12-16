@@ -25,22 +25,38 @@ with their targets unchanged, no clones, cost values empty, the usual
 guard and skill links, recording from the first finished day on a new
 cluster.
 
+## When the account can read only some namespaces
+
+If the account may list InferencePools only in some namespaces, add
+`--namespace NS` to `ascender bootstrap fast start` (repeat it for each).
+The find then lists InferencePools only there. The preview names those
+namespaces, and the yes covers them only.
+
 ## When the account cannot read InferencePools
 
 Some accounts may read deployments, statefulsets, leaderworkersets and
-services in their namespaces, but no InferencePool at all — the plain find
+services in their namespaces, but no InferencePool at all. The plain find
 then answers Forbidden, and yes 1 cannot run. For them the fast path has a
 second find: `ascender bootstrap fast start --from-deployments --namespace
-NS ...` (repeat `--namespace` for each). No InferencePool is read; the
+NS ...` (repeat `--namespace` for each). No InferencePool is read. The
 pools come from the EPP deployments' `--pool-name` arguments in the named
-namespaces. Each pool's pod selector is derived — the one label that
-separates its servers (by the role its EPPs name) from the rest of the
-namespace — and its EPP service is the service in front of its EPPs. The
-reads yes 1 covers change with it (its preview says so, so it has its own
-short code), and the found list and its notes say what was derived and
-what a name gave away. Read the notes to the owner with the pool list:
-a pool with no derived selector gets no server count or model in the
-draft, and the owner should check any role that came from a name.
+namespaces:
+
+- A pool's servers are those with the role its EPPs name. When two pools
+  could take the same servers, each server goes to the pool it names (its
+  workload name starts with the pool name, or a label holds it).
+- Its pod selector is the one label that separates its servers from the
+  rest of the namespace.
+- Its EPP service is the service in front of its own EPPs and nothing
+  else.
+
+The reads yes 1 covers change with it (its preview says so, so it has its
+own short code). The yes covers that find only, in those namespaces: a
+find by hand of the other kind, or in another namespace, is refused. The
+found list and its notes say what was derived and what a name gave away.
+Read the notes to the owner with the pool list. A pool with no derived
+selector gets no server count or model in the draft. The owner should
+check any role, or any split of servers, that came from a name.
 
 ## The flow
 

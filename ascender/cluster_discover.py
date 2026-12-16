@@ -26,9 +26,10 @@ With `--from-deployments --namespace NS ...` no InferencePool is read
 (owner, 2026-12-16: for an account with no InferencePool read). The pools
 come from the EPP deployments' `--pool-name` arguments in the named
 namespaces; each pool's servers are the role its EPPs name (their
-component label, else the word prefill or decode in a name), its pod
-selector the one label that separates its servers from the rest of the
-namespace, and its EPP service the service in front of its EPPs. The reads
+component label, else the word prefill or decode in a name), split by
+name when two pools could take the same servers; its pod selector is the
+one label that separates its servers from the rest of the namespace, and
+its EPP service the service in front of its own EPPs. The reads
 are the draft step's four types per named namespace, plus the routes.
 found.json then carries `pools_from: "deployments"` and the notes say what
 was derived and what a name gave away.
@@ -273,7 +274,8 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
     `route_namespaces`, routes are read there instead of openshift-monitoring."""
     from ascender.bootstrap import fastscope
     s = settings_for(context, environ, namespaces, route_namespaces)
-    fastscope.gate_read(ws, "the InferencePool find", server=s.server)
+    fastscope.gate_read(ws, "the InferencePool find", server=s.server, find="inferencepools",
+                        find_namespaces=s.namespaces)
     pools: list[dict[str, Any]] = []
     for argv in _pool_argvs(s):
         doc, why = _read(argv, s, runner, environ)
@@ -426,15 +428,38 @@ def _selector_for(servers: Sequence[Mapping[str, Any]],
     return {}
 
 
+def _pool_role(pn: str, ds: Sequence[Mapping[str, Any]]) -> Optional[str]:
+    """The role a pool's EPPs name: their component label, else the word
+    prefill or decode in the pool's or an EPP's name, else None (a pool
+    that serves both)."""
+    roles = {_epp_component_role(d) for d in ds} - {None}
+    if len(roles) == 1:
+        return next(iter(roles))
+    for word in ("prefill", "decode"):
+        if word in pn or any(word in str(_meta(d).get("name") or "") for d in ds):
+            return word
+    return None
+
+
+def _names_pool(pn: str, workload: str, tpl: Mapping[str, Any]) -> bool:
+    """Does this server name pool `pn`: its workload name is the pool name
+    or starts with it (then a dash), or one of its labels has the pool name
+    as its value?"""
+    if workload == pn or workload.startswith(pn + "-"):
+        return True
+    return any(v == pn for v in _labels(tpl).values())
+
+
 def _pools_from_deployments(namespaces: Sequence[str],
                             replies: Mapping[str, Mapping[str, Any]]
                             ) -> tuple[list[dict[str, Any]], list[str]]:
     """(pool entries, notes) from each namespace's workloads and services:
-    one pool per --pool-name the EPP deployments give. Its servers are the
-    role the EPPs name (by their component label, else the word prefill or
-    decode in the pool's or an EPP's name); its selector comes from the
-    servers' labels; its EPP service is the service in front of its EPPs
-    and nothing else."""
+    one pool per --pool-name the EPP deployments give. A server goes to the
+    pools whose role it has (`_pool_role`; a pool with no role takes either);
+    when that leaves more than one, to the one it names (`_names_pool`; the
+    longest pool name wins). Its selector comes from the servers' labels;
+    its EPP service is the service in front of its own EPPs and nothing
+    else."""
     out: list[dict[str, Any]] = []
     notes: list[str] = []
     for ns in namespaces:
@@ -451,28 +476,33 @@ def _pools_from_deployments(namespaces: Sequence[str],
             notes.append(f"{ns}: no EPP deployment here (none has a --pool-name argument), "
                          "so no pool")
             continue
-        servers = [t for t in templates if _is_server_template(t)]
+        servers = [(str(_meta(w).get("name") or ""), t) for kind, w in workloads
+                   for t, _n in _templates(w, kind) if _is_server_template(t)]
         non_servers = [t for t in templates if not _is_server_template(t)]
-
-        def pool_role(pn: str, ds: Sequence[Mapping[str, Any]]) -> Optional[str]:
-            roles = {_epp_component_role(d) for d in ds} - {None}
-            if len(roles) == 1:
-                return next(iter(roles))
-            for word in ("prefill", "decode"):
-                if word in pn or any(word in str(_meta(d).get("name") or "") for d in ds):
-                    return word
-            return None
-
-        mine_by_pool: dict[str, list[Mapping[str, Any]]] = {}
-        for pn in sorted(by_pool):
-            role = pool_role(pn, by_pool[pn])
-            mine_by_pool[pn] = [t for t in servers if role is None or _tpl_role(t) == role]
+        role_of = {pn: _pool_role(pn, ds) for pn, ds in by_pool.items()}
+        mine_by_pool: dict[str, list[Mapping[str, Any]]] = {pn: [] for pn in by_pool}
+        by_name: set[str] = set()
+        for wname, t in servers:
+            claim = [pn for pn in sorted(by_pool)
+                     if role_of[pn] is None or role_of[pn] == _tpl_role(t)]
+            if len(claim) > 1:
+                linked = [pn for pn in claim if _names_pool(pn, wname, t)]
+                if linked:
+                    best = max(len(pn) for pn in linked)
+                    claim = [pn for pn in linked if len(pn) == best]
+                    by_name.update(claim)
+            for pn in claim:
+                mine_by_pool[pn].append(t)
         for pn in sorted(by_pool):
             ds = by_pool[pn]
+            role = role_of[pn]
             mine = mine_by_pool[pn]
             # What another pool in this namespace also claims: the selector
-            # has to tell the pools apart, so those labels are taken.
+            # has to tell the pools apart, so those labels are taken. A
+            # server two pools both claim stays in `others`, so neither gets
+            # a selector that also takes the other's servers.
             others = [t for qn, ts in mine_by_pool.items() if qn != pn for t in ts]
+            shared = any(t is m for t in others for m in mine)
             entry = {"namespace": ns, "name": pn, "api_version": "",
                      "selector": _selector_for(mine, others, non_servers),
                      "epp_service": None, "port": None}
@@ -480,14 +510,21 @@ def _pools_from_deployments(namespaces: Sequence[str],
                 notes.append(f"{ns}/{pn}: no server workload was found for it, so no pod "
                              "selector, server count or model")
             elif not entry["selector"]:
-                notes.append(f"{ns}/{pn}: no one label tells its servers apart from the rest "
-                             "of the namespace, so no pod selector could be derived; its "
+                why = ("another pool here claims the same servers (no role or name tells "
+                       "them apart)" if shared else "no one label tells its servers apart "
+                       "from the rest of the namespace")
+                notes.append(f"{ns}/{pn}: {why}, so no pod selector could be derived; its "
                              "server count and model will be left out")
             if role and not any(_epp_component_role(d) for d in ds):
                 notes.append(f"{ns}/{pn}: its role ({role}) was taken from a name, not from "
                              "the EPPs' component labels; check it")
-            # The EPP service: the one whose selector matches the EPPs' pods
-            # and nothing else in the namespace.
+            if pn in by_name:
+                notes.append(f"{ns}/{pn}: its servers were told apart from the other pools' "
+                             "by a name (a workload name or a label value that is the pool "
+                             "name); check them")
+            # The EPP service: the one whose selector matches this pool's
+            # EPPs' pods and nothing else (not another pool's EPPs either).
+            own = {str(_meta(d).get("name")) for d in ds}
             cands: list[tuple[int, str]] = []
             for svc in infer.items(reps.get("services")):
                 ssel = {str(k): str(v) for k, v in
@@ -498,9 +535,7 @@ def _pools_from_deployments(namespaces: Sequence[str],
                     continue
                 behind = {str(_meta(w).get("name")) for kind, w in workloads
                           if any(_matches(_labels(t), ssel) for t, _n in _templates(w, kind))}
-                epp_names = {str(_meta(w).get("name")) for kind, w in workloads
-                             if infer.pool_name_arg(w) is not None}
-                if behind - epp_names:
+                if behind - own:
                     continue
                 cands.append((len(ssel), str(_meta(svc).get("name"))))
             if cands:
@@ -531,7 +566,8 @@ def find_from_deployments(ws: Path, *, context: Optional[str] = None,
         raise DiscoverError("name at least one namespace (--namespace NS): the pools come "
                             "from the EPP deployments there")
     s = settings_for(context, environ, namespaces, route_namespaces)
-    fastscope.gate_read(ws, "the deployments find", server=s.server)
+    fastscope.gate_read(ws, "the deployments find", server=s.server, find="deployments",
+                        find_namespaces=s.namespaces)
     replies: dict[str, dict[str, Any]] = {}
     skipped: list[str] = []
     gaps: list[str] = []

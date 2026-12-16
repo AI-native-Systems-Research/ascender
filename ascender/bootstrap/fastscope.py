@@ -147,6 +147,7 @@ def _scope_namespaces(ws: Path) -> set[str]:
 def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
               server: Optional[str] = None,
               namespaces: Sequence[str] = (), covered_by: Optional[Mapping[str, Any]] = None,
+              find: Optional[str] = None, find_namespaces: Sequence[str] = (),
               now: Optional[datetime] = None,
               environ: Optional[Mapping[str, str]] = None) -> None:
     """Refuse a read the fast path's read yes does not cover. Only gates
@@ -156,7 +157,10 @@ def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
     interview path), reads are gated by their own yeses, as today.
     `covered_by`: the yes that covers this read (the fast path itself), in
     place of the newest one. `server`: the Kubernetes server a kubectl read
-    would go to, checked against the one the yes named."""
+    would go to, checked against the one the yes named. `find`: which find
+    this is (`inferencepools` or `deployments`), with the namespaces it
+    reads (`find_namespaces`, empty for every one); both are checked
+    against the yes (`_gate_find`)."""
     ev = covered_by if covered_by is not None else reads_event(ws)
     if ev is None:
         return
@@ -183,6 +187,8 @@ def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
             raise FastError(f"{what} would read {host}, but the fast path's yes covers "
                             f"{want} only (the Prometheus the find found). Show the owner the "
                             "reads again for a new yes, or draft with the right cluster")
+    if find is not None:
+        _gate_find(ev, what, find, find_namespaces)
     if namespaces:
         allowed = _scope_namespaces(ws)
         bad = sorted({str(n) for n in namespaces} - allowed)
@@ -190,6 +196,38 @@ def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
             raise FastError(f"{what} would read namespace(s) {', '.join(bad)}, which the fast "
                             "path's yes does not cover (only the namespaces of the pools the "
                             "owner picks, and those the find saw)")
+
+
+#: The two finds, in the owner's words.
+FIND_WORDS = {"inferencepools": "the InferencePool find",
+              "deployments": "the find from the EPP deployments"}
+
+
+def _gate_find(ev: Mapping[str, Any], what: str, kind: str,
+               namespaces: Sequence[str]) -> None:
+    """A find is covered only when it is the find the yes named (the
+    InferencePool find, or the one from the EPP deployments) and reads
+    only the namespaces the yes named. A yes that named no namespace
+    covers every one."""
+    detail = ev.get("detail") or {}
+    want = str(detail.get("pools_from") or "inferencepools")
+    if kind != want:
+        raise FastError(f"{what} is not covered: the fast path's yes covers "
+                        f"{FIND_WORDS.get(want, want)} only. Show the owner the reads again "
+                        "(`ascender bootstrap fast start`) for a new yes")
+    allowed = {str(n) for n in detail.get("namespaces") or []}
+    if not allowed:
+        return
+    asked = {str(n) for n in namespaces}
+    if not asked:
+        raise FastError(f"{what} would read every namespace, but the fast path's yes covers "
+                        f"{', '.join(sorted(allowed))} only. Name those with --namespace, or "
+                        "show the owner the reads again for a new yes")
+    bad = sorted(asked - allowed)
+    if bad:
+        raise FastError(f"{what} would read namespace(s) {', '.join(bad)}, which the fast "
+                        f"path's yes does not cover (it covers {', '.join(sorted(allowed))} "
+                        "only). Show the owner the reads again for a new yes")
 
 
 def part_of(bundle: Mapping[str, Any], name: str) -> Mapping[str, Any]:
