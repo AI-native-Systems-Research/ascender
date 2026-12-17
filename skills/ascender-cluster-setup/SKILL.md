@@ -36,17 +36,28 @@ change` instead.
    It prints two reads: every InferencePool in every namespace, and the
    routes in `openshift-monitoring` (to find Prometheus). Say in plain
    words that the first one looks at all namespaces, but only at
-   InferencePool objects.
+   InferencePool objects. Under "only if the InferencePool read answers
+   Forbidden" it also prints the reads it makes if the account may not
+   list InferencePools: the list of the namespaces the account can reach
+   (names only). With `--namespace NS` (repeat it for each), it reads
+   InferencePools only there, and the fallback reads are the
+   deployments, statefulsets, leaderworkersets and services in those
+   namespaces. Read these to the owner too: the yes covers them.
 3. With the owner's yes, send them:
    `ascender cluster discover find --workspace <folder> --confirm`
-   If the find answers Forbidden because the account may not read
-   InferencePools, it can find the pools from the EPP deployments in the
-   namespaces the owner names instead. Show those reads first, then send
-   them with the owner's yes:
-   `ascender cluster discover find --workspace <folder> --from-deployments --namespace NS`
-   and the same with `--confirm` (repeat `--namespace` for each). No
-   InferencePool is read. Read the notes it prints to the owner: they say
-   what was worked out from names and labels.
+   (with the same `--namespace` options, if any). If the InferencePool
+   read answers Forbidden, the find works it out by itself:
+   - **With `--namespace`:** it finds the pools from the EPP deployments
+     in those namespaces instead, under the same yes. It prints one line
+     that says so, right after the context. Tell the owner that line.
+     Read them the notes it prints too: they say what was worked out from
+     names and labels.
+   - **With no `--namespace`:** it stops and lists the namespaces the
+     account can reach. Ask the owner which ones hold the pools. Then go
+     back to step 2 with `--namespace NS` for each, and show the reads
+     again for a new yes.
+   `--from-deployments --namespace NS` still skips the InferencePool read
+   on purpose, for an owner who knows the account has none.
 4. Read the list back in plain words: each pool's number, namespace and
    name, and which EPP service it names. Say where the Prometheus URL came
    from, or that it was not found.
@@ -140,8 +151,11 @@ Else say what comes next in setup, in plain words:
 If find says the cluster has no InferencePool type, Ascender has nothing to
 watch there. Tell the owner, and stop.
 
-If a read says `Forbidden`, the owner's login may not see that namespace.
-Ask them which namespaces their login can read, and pick only those.
+If the InferencePool read says `Forbidden`, the find falls back by itself
+(step 3). If a later read says `Forbidden`, the owner's login may not see
+that namespace. Ask them which namespaces their login can read, and pick
+only those. If the fallback can read nothing either, it stops and says
+so: ask the owner which namespaces their login can read.
 
 ## A certificate error
 

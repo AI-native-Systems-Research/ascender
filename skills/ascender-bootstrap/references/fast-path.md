@@ -25,25 +25,32 @@ with their targets unchanged, no clones, cost values empty, the usual
 guard and skill links, recording from the first finished day on a new
 cluster.
 
-## When the account can read only some namespaces
+## When the account may not list InferencePools
 
-If the account may list InferencePools only in some namespaces, add
-`--namespace NS` to the start command (repeat it for each):
-`ascender bootstrap fast start --workspace <folder> --host <host>
---namespace NS`.
-The find then lists InferencePools only there. The preview names those
-namespaces, and the yes covers them only.
+Some accounts may not list InferencePools across every namespace, or at
+all. Yes 1 covers that case, and its preview lists the reads under "only
+if the InferencePool read answers Forbidden". Read them to the owner with
+the rest. Only Forbidden falls back; any other error stops as before.
 
-## When the account cannot read InferencePools
+- **With `--namespace NS`** (repeat it for each):
+  `ascender bootstrap fast start --workspace <folder> --host <host>
+  --namespace NS`. The find lists InferencePools only there. If that read
+  answers Forbidden in any of them, the find falls back by itself, under
+  the same yes: the pools come from the EPP deployments in all the named
+  namespaces, never from both. It prints one line that says so, right
+  after the context. Tell the owner that line.
+- **With no namespace:** if the read across every namespace answers
+  Forbidden, the find lists the namespaces the account can reach (names
+  only) and stops. Ask the owner which ones hold the pools, then show the
+  reads again with `--namespace NS` for each. That is a new yes, and it
+  also covers the find from the EPP deployments there.
+- **`--from-deployments --namespace NS`** skips the InferencePool read on
+  purpose, for an owner who knows the account has none. Its preview says
+  "no InferencePool is read", and it has its own short code.
 
-Some accounts may read deployments, statefulsets, leaderworkersets and
-services in their namespaces, but no InferencePool at all. The plain find
-then answers Forbidden, and yes 1 cannot run. For them the fast path has a
-second find: `ascender bootstrap fast start --workspace <folder> --host
-<host> --from-deployments --namespace NS` (repeat `--namespace` for each).
-No InferencePool is read. The pools come from the EPP deployments'
-`--pool-name` arguments in the named namespaces:
+How the find from the EPP deployments works:
 
+- The pools come from the EPP deployments' `--pool-name` arguments.
 - A pool's servers are those with the role its EPPs name. When two pools
   could take the same servers, each server goes to the pool it names (its
   workload name starts with the pool name, or a label holds it).
@@ -52,13 +59,13 @@ No InferencePool is read. The pools come from the EPP deployments'
 - Its EPP service is the service in front of its own EPPs and nothing
   else.
 
-The reads yes 1 covers change with it (its preview says so, so it has its
-own short code). The yes covers that find only, in those namespaces: a
-find by hand of the other kind, or in another namespace, is refused. The
-found list and its notes say what was derived and what a name gave away.
-Read the notes to the owner with the pool list. A pool with no derived
-selector gets no server count or model in the draft. The owner should
-check any role, or any split of servers, that came from a name.
+The yes covers only the find it names, in those namespaces: a find by
+hand of the other kind, or in another namespace, is refused. The fallback
+runs only inside the find, right after a Forbidden answer. The found list
+and its notes say what was derived and what a name gave away. Read the
+notes to the owner with the pool list. A pool with no derived selector
+gets no server count or model in the draft. The owner should check any
+role, or any split of servers, that came from a name.
 
 ## The flow
 
@@ -73,8 +80,9 @@ check any role, or any split of servers, that came from a name.
    token file in their reply; show the preview again then, and a new code.
    On their yes (their reply holds the code), run the same command with
    `--digest <code> --who <owner-name> --quote "<their words>"`. It makes
-   the folder and lists the pools: the InferencePools, or, with
-   `--from-deployments`, the pools the EPP deployments name, with notes.
+   the folder and lists the pools: the InferencePools, or the pools the
+   EPP deployments name, with notes (with `--from-deployments`, or after
+   a Forbidden InferencePool read; see above).
 3. **Pick.** One pool: say which, and go on. Several: ask which to watch
    before reading any namespace. "All of them" is fine.
 4. **Token.** When the token file is not ready, the preview, the yes and

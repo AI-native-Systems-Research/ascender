@@ -54,6 +54,20 @@ signs the cluster's routes (OpenShift), so the Thanos route can be
 trusted. Only its `ca-bundle.crt` is kept. After the owner picks pools,
 `get` in the picked namespaces follows the usual rules. Discovery never
 reads logs.
+
+**The namespace listing** (owner, 2026-12-17). When the account may not
+list InferencePools across every namespace (Forbidden) and the owner named
+none, discovery lists the namespaces the account can reach, so the owner
+can say which ones hold the pools:
+
+    kubectl --context CTX get projects.project.openshift.io
+            --output json --request-timeout 30s
+    kubectl --context CTX get namespaces --output json --request-timeout 30s
+
+The first is OpenShift's own list: only the namespaces the user may use.
+The second is sent only when that type does not exist. Both carry names
+only, and both are allowed only with discovery settings that name no
+namespace. Nothing else is read across every namespace.
 """
 from __future__ import annotations
 
@@ -123,6 +137,9 @@ PROM_ROUTE_TYPE = "routes.route.openshift.io"
 INGRESS_CA_NAMESPACE = "openshift-config-managed"
 INGRESS_CA_TYPE = "configmaps"
 INGRESS_CA_NAME = "default-ingress-cert"
+#: Discovery only, with no namespace named: the lists of the namespaces the
+#: account can reach (OpenShift projects first, else namespaces).
+NAMESPACE_LIST_TYPES = ("projects.project.openshift.io", "namespaces")
 
 
 @dataclass(frozen=True)
@@ -130,7 +147,7 @@ class KubeSettings:
     context: str
     server: str
     namespaces: tuple[str, ...]
-    #: True only from `discovery_settings`: the three discovery reads are
+    #: True only from `discovery_settings`: the discovery reads are
     #: allowed, and logs are not.
     discovery: bool = False
     #: Discovery only: the namespaces whose routes may be read (Prometheus).
@@ -295,10 +312,22 @@ def ingress_ca_argv(settings: KubeSettings) -> list[str]:
     return argv
 
 
+def namespace_list_argv(settings: KubeSettings, rtype: str) -> list[str]:
+    """Discovery, with no namespace named: the namespaces the account can
+    reach (`rtype` is one of NAMESPACE_LIST_TYPES)."""
+    argv = [KUBECTL, "--context", settings.context, "get", rtype, "--output", "json",
+            "--request-timeout", REQUEST_TIMEOUT]
+    check_argv(argv, settings)
+    return argv
+
 def _discovery_shape(a: list[str], settings: KubeSettings) -> bool:
-    """True for one of the three discovery reads, with discovery settings."""
+    """True for one of the discovery reads, with discovery settings."""
     if not settings.discovery:
         return False
+    if not settings.namespaces and any(
+            a == [KUBECTL, "--context", settings.context, "get", t, "--output", "json",
+                  "--request-timeout", REQUEST_TIMEOUT] for t in NAMESPACE_LIST_TYPES):
+        return True
     if a == [KUBECTL, "--context", settings.context, "get", DISCOVER_ALL_NAMESPACES_TYPE,
              "--all-namespaces", "--output", "json", "--request-timeout", REQUEST_TIMEOUT]:
         return True
@@ -313,7 +342,7 @@ def _discovery_shape(a: list[str], settings: KubeSettings) -> bool:
 
 def check_argv(argv: Sequence[str], settings: KubeSettings) -> None:
     """Raise NotAllowed unless argv is exactly one of the three shapes (or,
-    with discovery settings, one of the three discovery reads)."""
+    with discovery settings, one of the discovery reads)."""
     a = list(argv)
     if not all(isinstance(x, str) for x in a):
         raise NotAllowed("every argument must be text")
@@ -439,6 +468,8 @@ def run_kubectl(argv: Sequence[str], settings: KubeSettings, *,
 # --------------------------------------------------------------------------- #
 
 LOGIN_EXPIRED = "login expired or missing"
+#: The account may not make this read (RBAC). Discovery falls back on it.
+FORBIDDEN = "Forbidden"
 
 
 def why_failed(r: Result) -> Optional[str]:
@@ -452,7 +483,7 @@ def why_failed(r: Result) -> Optional[str]:
     err = r.stderr.strip()
     low = err.lower()
     if "forbidden" in low:
-        return "Forbidden"
+        return FORBIDDEN
     if "unauthorized" in low or "must be logged in" in low or "provide credentials" in low:
         return LOGIN_EXPIRED
     if "doesn't have a resource type" in low or "the server could not find the requested" in low:

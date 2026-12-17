@@ -1202,10 +1202,17 @@ def test_leave_goals_keeps_the_interview_for_it(owner):
 
 class NoInferencePools(FakeKubectl):
     """An account with no InferencePool read at all: every inferencepools
-    read is Forbidden. The deployments find must not send one."""
+    read is Forbidden. The deployments find must not send one. Its
+    OpenShift projects (the namespaces it can reach) are the two serving
+    namespaces and one more."""
 
     def __call__(self, argv, env, timeout):
+        if argv[3] == "get" and argv[4] in kube.NAMESPACE_LIST_TYPES:
+            self.calls.append(list(argv))
+            return self._ok(argv, {"items": [{"metadata": {"name": n}}
+                                             for n in (NS1, "other-team", NS2)]})
         if "inferencepools" in argv:
+            self.calls.append(list(argv))
             return kube.Result(tuple(argv), 1, "", "Error from server (Forbidden): "
                                "inferencepools.inference.networking.k8s.io is forbidden",
                                None)
@@ -1261,14 +1268,28 @@ def _yes1_deployments(o: Owner, *nss: str) -> str:
 def test_the_deployments_find_when_no_inferencepool_read(owner):
     o = _owner(owner.tmp, owner.mp, owner.capsys, fresh=True, kubectl=NoInferencePools())
     _yes1_deployments(o, NS1, NS2)
-    # The plain mode cannot run on this account: with its own yes, the find
-    # is Forbidden, and the recorded yes is kept for the rerun.
+    # The plain mode with no namespace: the find across every namespace is
+    # Forbidden, so it lists the namespaces the account can reach and stops.
+    # Running the same command again would fail the same way, so it says to
+    # name the namespaces instead.
     rc, plain = o.run("bootstrap", "fast", "start", "--host", "claude-code")
+    assert "only if the InferencePool read answers Forbidden: the list of the namespaces " \
+           "your account can reach" in plain
     code = code_in(plain)
+    sent = len(o.kubectl.calls)
     rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--digest", code,
                     "--who", OWNER, "--quote", f"Yes, read it all: {code}")
     assert rc == 1 and out.startswith("STOPPED:") and "Forbidden" in out, out
-    assert "the same `ascender bootstrap fast start` command again" in out
+    assert "the same `ascender bootstrap fast start` command again" not in out
+    assert "the read yes is recorded" in out
+    assert f"The namespaces it can reach: other-team, {NS1}, {NS2}." in out
+    assert "--namespace NS" in out and "covers the find from the EPP deployments" in out
+    # The InferencePool read, then the project list; no deployments anywhere.
+    new = o.kubectl.calls[sent:]
+    assert [c[4] for c in new] == ["inferencepools", "projects.project.openshift.io"]
+    [ev] = [e for e in ledger.read(ledger.workspace_events(o.ws))
+            if e["kind"] == fast.READS and e["detail"]["short_code"] == code]
+    assert ev["detail"]["fallback"] == "list-namespaces"
 
 
 def test_the_deployments_find_flows_to_yes2(owner):
@@ -1349,3 +1370,93 @@ def test_the_inferencepool_find_in_named_namespaces(owner):
     rc, out = o.run("cluster", "discover", "find", "--workspace", str(st), "--confirm",
                     ws=False)
     assert rc == 1 and "would read every namespace" in out, out
+
+
+# --------------------------------------------------------------------------- #
+# The fallback: the InferencePool read answers Forbidden
+# --------------------------------------------------------------------------- #
+
+
+def test_a_yes_with_namespaces_covers_the_fallback(owner):
+    o = _owner(owner.tmp, owner.mp, owner.capsys, fresh=True, kubectl=NoInferencePools())
+    nss = ("--namespace", NS1, "--namespace", NS2)
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", *nss)
+    assert rc == 0 and o.sent() == (0, 0), out
+    # The preview lists the fallback with the InferencePool read.
+    assert ("only if the InferencePool read answers Forbidden: the deployments, statefulsets, "
+            "leaderworkersets and services in those namespaces") in out
+    assert "no InferencePool is read" not in out
+    code = code_in(out)
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", *nss,
+                    "--digest", code, "--who", OWNER, "--quote", f"Yes, read it all: {code}")
+    assert rc == 0, out
+    assert (f"Your account may not list InferencePools, so Ascender found the pools from the "
+            f"EPP deployments in {NS1}, {NS2} instead.") in out
+    found = json.loads((fast.stage(o.ws) / "cluster-discover" / "found.json").read_text())
+    assert found["pools_from"] == "deployments"
+    assert found["fell_back"]["forbidden_in"] == [NS1, NS2]
+    assert sorted(p["name"] for p in found["pools"]) == ["app-decode", "app-prefill",
+                                                         "solo-pool"]
+    [ev] = [e for e in ledger.read(ledger.workspace_events(o.ws)) if e["kind"] == fast.READS]
+    assert ev["detail"]["fallback"] == "deployments"
+    assert ev["detail"]["pools_from"] == "inferencepools"
+    # The fallback cannot be run by hand under this yes: only the find
+    # itself runs it, right after a Forbidden answer.
+    st = fast.stage(o.ws)
+    sent = o.sent()
+    rc, out = o.run("cluster", "discover", "find", "--workspace", str(st), "--confirm",
+                    "--from-deployments", "--namespace", NS1, ws=False)
+    assert rc == 1 and "covers the InferencePool find only" in out, out
+    assert o.sent() == sent
+    # And it flows to yes 2 like any other find.
+    o.make_token()
+    got = _draft(o)
+    rc, out = o.run(*_approve_argv(o, got["code"]), "--pause", "0")
+    assert rc == 0, out
+    doc = yaml.safe_load((o.ws / "cluster.yaml").read_text())
+    assert sorted(p["id"] for p in doc["pools"]) == ["app", "solo"]
+    assert o.status()["done"] is True
+
+
+def _old_yes(namespaces: list[str]) -> dict[str, Any]:
+    """A read yes recorded before the fallback existed: it names none."""
+    return {"kind": fast.READS, "at": ledger.now_text(),
+            "detail": {"server": SERVER, "pools_from": "inferencepools",
+                       "namespaces": namespaces}}
+
+
+@pytest.mark.parametrize("nss", [[NS1], []])
+def test_an_old_yes_does_not_cover_the_fallback(owner, nss):
+    from ascender.bootstrap import fastscope
+    o = _owner(owner.tmp, owner.mp, owner.capsys, fresh=True, kubectl=NoInferencePools())
+    st = fast.stage(o.ws)
+    st.mkdir(parents=True)
+    o.mp.setattr(fastscope, "reads_event", lambda ws: _old_yes(nss))
+    rc, out = o.run("cluster", "discover", "find", "--workspace", str(st), "--confirm",
+                    *(x for ns in nss for x in ("--namespace", ns)), ws=False)
+    assert rc == 1 and out.startswith("STOPPED:"), out
+    assert "covers the InferencePool find only, not" in out and "reads again" in out
+    # The InferencePool read was sent, and nothing after it.
+    assert [c for c in o.kubectl.calls if "inferencepools" not in c] == []
+    assert len(o.kubectl.calls) == 1
+
+
+def test_the_fallback_gate_needs_the_forbidden_answer_and_the_named_fallback():
+    from ascender.bootstrap import fastscope
+    ev = {"at": ledger.now_text(),
+          "detail": {"pools_from": "inferencepools", "namespaces": [NS1],
+                     "fallback": "deployments"}}
+    fastscope.gate_read(Path("/nowhere"), "x", covered_by=ev, find="deployments",
+                        find_namespaces=[NS1], find_fallback=True)
+    with pytest.raises(fast.FastError, match="covers the InferencePool find only"):
+        fastscope.gate_read(Path("/nowhere"), "x", covered_by=ev, find="deployments",
+                            find_namespaces=[NS1])
+    with pytest.raises(fast.FastError, match="does not cover"):
+        fastscope.gate_read(Path("/nowhere"), "x", covered_by=ev, find="deployments",
+                            find_namespaces=[NS1, "other-team"], find_fallback=True)
+    with pytest.raises(fast.FastError, match="not the list of the namespaces"):
+        fastscope.gate_read(Path("/nowhere"), "x", covered_by=ev, find="list-namespaces",
+                            find_fallback=True)
+    ev["detail"].update(namespaces=[], fallback="list-namespaces")
+    fastscope.gate_read(Path("/nowhere"), "x", covered_by=ev, find="list-namespaces",
+                        find_fallback=True)
