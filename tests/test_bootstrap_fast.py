@@ -1004,6 +1004,13 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
             assert e["detail"].get("source") == f"fast path {code}", e["kind"]
     [ap] = [e for e in evs if e["kind"] == "fast-approved"]
     assert ap["who"] == OWNER and ap["detail"]["code"] == code
+    # The standing rule is a separate yes (owner, 2026-12-17): yes 2 says
+    # where it stands and how to turn it on, and turns nothing on.
+    assert not [e for e in evs if e["kind"].startswith("standing-rule")]
+    assert "the standing rule: the standing rule is off" in out, out
+    assert "`ascender standing-rule set on --workspace" in out
+    assert "--without cluster-change" in out
+    assert "phase F of docs/starter/setup.html (the schedule) is yours" in out
 
     # The second capture ran on the real workspace, and the rules ran on it.
     assert "the rules ran on it" in out or "rules could not be run" in out, out

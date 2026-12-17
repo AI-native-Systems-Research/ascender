@@ -1454,6 +1454,26 @@ def _run_draft(args: Any) -> int:
         return 1
 
 
+def _rule_words(ws: Path) -> list[str]:
+    """Where the standing rule stands after yes 2, and how to turn it on: a
+    separate yes of its own (owner, 2026-12-17), never part of the bundle."""
+    from ascender import standing_rule
+    try:
+        st = standing_rule.state(ws)
+    except standing_rule.RuleError as exc:
+        st = {"on": False, "why": f"whether the standing rule is on can't be told ({exc})"}
+    if st["on"]:
+        return [f"the standing rule: {st['why']}.",
+                f"To change it: `ascender standing-rule show --workspace "
+                f"{shlex.quote(str(ws))}`, then `set off` or `set on --without STEP`, or the "
+                "page's Standing rule tab."]
+    return [f"the standing rule: {st['why']}.",
+            "To turn it on: `ascender standing-rule set on --workspace "
+            f"{shlex.quote(str(ws))}` (shows what turns on and a short code; add "
+            "`--without cluster-change` if a pool is often scaled to 0), or the page's "
+            "Standing rule tab."]
+
+
 def _run_approve(args: Any) -> int:
     ws = _workspace(args)
     if ws is None:
@@ -1470,9 +1490,10 @@ def _run_approve(args: Any) -> int:
         if res["left"]:
             print(f"left to the interview: {', '.join(res['left'])} (the skill asks about "
                   "them as today)")
-        print("next: phase F of docs/starter/setup.html (the schedule and the standing "
-              "rule) is yours. Until the daily run is scheduled, Ascender records nothing "
-              "more by itself.")
+        for line in _rule_words(ws):
+            print(line)
+        print("next: phase F of docs/starter/setup.html (the schedule) is yours. Until the "
+              "daily run is scheduled, Ascender records nothing more by itself.")
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")
