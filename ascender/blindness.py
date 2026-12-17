@@ -132,23 +132,34 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
         t = float(r["traffic"])
         total += t
         pools = list(r["pools"]) if "pools" in r else ([r["pool"]] if r.get("pool") else [])
-        if not pools:
-            names = list(r.get("inference_pools") or [])
-            if names:
-                what = (f"InferencePool{'s' if len(names) > 1 else ''} {', '.join(names)} "
-                        f"{'are' if len(names) > 1 else 'is'} in no pool")
+        names = list(r.get("inference_pools") or [])
+        # On a pods-form day a router's `pools` lists only its placed pools.
+        # A router that also reports an InferencePool in no pool is not
+        # judged: its requests cannot be split by InferencePool (the legacy
+        # form's "ambiguous" EPP).
+        unplaced = names if not pools else (
+            [n for n in names if (r.get("namespace"), n) in ips
+             and not ips[(r.get("namespace"), n)].get("pool")] if pods_form else [])
+        if not pools or unplaced:
+            if unplaced:
+                what = (f"InferencePool{'s' if len(unplaced) > 1 else ''} {', '.join(unplaced)} "
+                        f"{'are' if len(unplaced) > 1 else 'is'} in no pool")
+                if pools:
+                    what += (f" (it also routes for pool {', '.join(pools)}; its requests "
+                             "cannot be split by InferencePool)")
             else:
                 what = "it reports no InferencePool, so it is in no pool"
             found: Optional[tuple[str, Optional[str], str]] = (
                 "in_no_pool", None, f"{_router(r)} in namespace {r.get('namespace')}: {what}")
             if pods_form:
                 # Rule d: a pool runs on this InferencePool provisionally.
+                # Said only when every such pool's checks ran that day.
                 cands: set[str] = set()
-                for n in names:
+                for n in unplaced:
                     ip = ips.get((r.get("namespace"), n)) or {}
                     if ip.get("rule") == "d":
                         cands |= set(ip.get("candidates") or [])
-                if cands:
+                if cands and all(verdict(pid) is None for pid in cands):
                     key = tuple(sorted(cands))
                     provisional[key] = provisional.get(key, 0.0) + t
         else:

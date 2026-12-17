@@ -120,6 +120,35 @@ def test_a_provisional_pool_has_its_own_line():
     assert "  - Of these, 100 (10.0%) ran provisionally on pool oak (watch only)." in text(b)
 
 
+def test_a_router_with_a_placed_and_an_unplaced_inference_pool_is_not_judged():
+    c = scope.cluster_from_dict({"cluster_id": "madeup",
+                                 "pools": [{"id": "oak", "namespace": "oak-serving"}]})
+    b = compute(c, checks(
+        [row("oak-serving", "oak-epp", 100.0, "oak", ["oak-old", "oak-new"], pools=["oak"])],
+        form="pods",
+        inference_pools=[{"namespace": "oak-serving", "name": "oak-old", "pool": "oak",
+                          "rule": "a"},
+                         {"namespace": "oak-serving", "name": "oak-new", "pool": None,
+                          "rule": "d", "candidates": ["oak"]}]))
+    assert b["status"] == "ok" and b["share"] == 1.0
+    assert [(g["kind"], g["pool"]) for g in b["by_reason"]] == [("in_no_pool", None)]
+    assert ("router oak-epp in namespace oak-serving: InferencePool oak-new is in no pool "
+            "(it also routes for pool oak") in b["by_reason"][0]["why"]
+    assert b["provisional"] == [{"pools": ["oak"], "requests": 100.0, "share": 1.0}]
+
+
+def test_no_provisional_line_when_the_pool_s_checks_did_not_run():
+    c = cluster()
+    ch = checks(
+        [row("oak-serving", "new-router", 50.0, None, ["new-ip"], pools=[])],
+        form="pods",
+        inference_pools=[{"namespace": "oak-serving", "name": "new-ip", "pool": None,
+                          "rule": "d", "candidates": ["oak"]}])
+    b = compute(c, ch, pools_out(c, oak={"onboarding": {"why": "no fit yet"}, "detectors": {}}))
+    assert b["share"] == 1.0 and b["provisional"] == []
+    assert "provisionally" not in text(b)
+
+
 def test_no_traffic_at_all_is_no_requests():
     b = compute(cluster(), checks([row("oak-serving", "oak-epp", 0.0, "oak")]))
     assert b["status"] == "no_requests"

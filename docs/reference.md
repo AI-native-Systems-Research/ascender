@@ -711,7 +711,7 @@ namespace, like the other extra questions:
 `group by (namespace, pod, app_kubernetes_io_name, name,
 model_server_endpoint) (last_over_time(llm_d_epp_per_endpoint_queue_size[1d]))`.
 In a workspace that has a `recording.yaml` already, adding the key is your
-step (`ascender bootstrap files draft` puts it in a new one). A day before
+step (`ascender bootstrap files draft --by NAME` puts it in a new one). A day before
 the key never asks it. A stored day on or after it becomes due again, and
 the daily run asks it this question: a new read on a past day (A6). So set
 the key to the next day to be recorded. Without the key, nothing changes. The daily check
