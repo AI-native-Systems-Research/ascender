@@ -211,8 +211,8 @@ whether the rule is on, what it covers, and the cost limit):
    `Not known:` line for each such thing. They lead the finding's page;
    leave one out rather than make it up. Then a blank line and the
    details: what it costs (or is worth). For a "can't tell", say what would
-   answer it. No rule, decision or flag IDs, no commit hashes, round
-   numbers, and explain any technical word (the file's word list helps).
+   answer it. No IDs or hashes, round numbers, and the correct term,
+   explained the first time (never "reply server" for a decode server).
    Never write a state, a step or a "waits on you" in the notes: the map
    says that, from the records. The notes are written again each time the
    finding moves on.

@@ -28,7 +28,7 @@ LEAD = ("In short: Requests fail <b>five</b> times more than the goal allows.\n"
         "- **Ruled out:** A bad <script>alert(1)</script> release.\n"
         "Not known: Why the pod went down.\n"
         "\nMore detail here, for the curious.\n")
-OLD = ("In short: One pod is slow.\nWhat it affects: reply speed.\n\n"
+OLD = ("In short: One pod is slow.\nWhat it affects: time per output token.\n\n"
        "The details, as older notes had them.\n")
 
 
