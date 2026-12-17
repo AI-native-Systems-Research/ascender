@@ -8,6 +8,11 @@ gives points back to that choice:
     ascender standing-rule off --who <name>
     ascender standing-rule show [--json]       is it on, since when, by whom, the
                                                list and the cost limit (reads only)
+    ascender standing-rule set on|off [--only STEP] [--without STEP]
+                                               the agent's route (below): a preview
+                                               and a short code; writes nothing
+    ascender standing-rule set on|off ... --write --digest CODE --who NAME
+          --by AGENT --quote "the owner's reply"
 
 It is off by default. With it off, every go is exactly as it was before
 the rule existed: every check below answers "no", and the callers ask the
@@ -76,6 +81,20 @@ Since 2026-12-14 the event also keeps the whole list as it was then
 (`detail.offered`), so `show` can tell a step the owner left out from one
 added to the list later ("needs turning on again").
 
+**The agent's route** (`set`, owner 2026-12-17): during setup the owner may
+ask their agent to turn the rule on (or off) for them. The bare `on` and
+`off` stay the owner's own terminal form, and the guard keeps agents from
+running them. `set` without --write shows what turns on, what is left out,
+what always asks, the cost limit, any pool at 0 servers, and a short code
+(the first 12 characters of a sha256 over all of that, the rule's newest
+on or off event and the cluster). It writes nothing. `--write` runs only
+with that code, the owner's name (--who), the agent's (--by) and the
+owner's reply word for word (--quote), holding the code. A change to the
+rule since the preview makes the code stale. The event is the same one
+`on` or `off` writes, from source chat, with `detail.route` "agent" and
+the agent, the quote and the code. Refused unattended, like `on` and
+`off`; the scheduled sessions' folder also blocks `set` (guard.py).
+
 **The cost limit** is the owner's, in cluster.yaml:
 
     guide:
@@ -132,9 +151,11 @@ more. YAML and the estimate reader are imported only when a check needs them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -560,8 +581,13 @@ def _events(ws: Path) -> list[dict[str, Any]]:
 
 
 def _person(who: Any) -> Optional[str]:
-    w = str(who or "").strip()
-    if not w or w.lower() in ledger.NOT_A_PERSON:
+    """The name, or None when it is not a person's: empty, Ascender's own
+    names (ledger.NOT_A_PERSON, "standing-rule"), a placeholder such as
+    `<owner-name>`, or text with a line break."""
+    raw = str(who or "")
+    w = raw.strip()
+    if not w or w.lower() in ledger.NOT_A_PERSON or w.lower() == SOURCE \
+            or w.startswith("<") or "\n" in raw or "\r" in raw:
         return None
     return w
 
@@ -619,14 +645,16 @@ def _source(source: str) -> str:
 
 def turn_on(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
             at: Optional[str] = None, only: Optional[Sequence[str]] = None,
-            source: str = "chat") -> dict[str, Any]:
+            source: str = "chat", via: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The owner turns the rule on: one event with their name, the date and
     the list. Refused in an unattended session. Already on with the same
     list: nothing is written ({"state": "already"}). With `only`, the rule
     covers just those steps of the list; the others ask as before. `source`
-    is where the owner chose: "chat" (the command) or "ui" (the page)."""
+    is where the owner chose: "chat" (the command) or "ui" (the page).
+    `via`: the agent's route (set_with_yes), kept in the event's detail."""
     unattended.refuse_if_set("turning the standing rule on", environ)
     source = _source(source)
+    via = _via(via)
     name = _person(who)
     if name is None:
         raise RuleError("say who turns the standing rule on (--who <your name>); "
@@ -649,19 +677,22 @@ def turn_on(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
                              "offered": list(STEPS),
                              "still_asks": list(STILL_ASKS), "day": at[:10],
                              "was": (now["last"] or {}).get("event_id"),
-                             "decided": DECIDED})
+                             "decided": DECIDED, **via})
     _append_once(ws, ev, "on")
     return {"state": "on", "event": ev}
 
 
 def turn_off(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
-             at: Optional[str] = None, source: str = "chat") -> dict[str, Any]:
+             at: Optional[str] = None, source: str = "chat",
+             via: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The owner turns the rule off: from then on every step asks, as before
     the rule. Refused unattended too: it is the owner's choice, recorded with
     their name, and nobody is there to name. Approvals already given stay
-    recorded (the map shows them; the owner can undo each one)."""
+    recorded (the map shows them; the owner can undo each one). `via`: the
+    agent's route (set_with_yes), kept in the event's detail."""
     unattended.refuse_if_set("turning the standing rule off", environ)
     source = _source(source)
+    via = _via(via)
     name = _person(who)
     if name is None:
         raise RuleError("say who turns the standing rule off (--who <your name>); "
@@ -674,7 +705,7 @@ def turn_off(ws: Path, *, who: str, environ: Optional[Mapping[str, str]] = None,
     ev = ledger.make("standing-rule-off", who=name, source=source, cluster_id=_cluster_id(ws),
                      pool_id=ledger.CLUSTER, at=at,
                      detail={"day": at[:10], "was": (now["last"] or {}).get("event_id"),
-                             "decided": DECIDED})
+                             "decided": DECIDED, **via})
     _append_once(ws, ev, "off")
     return {"state": "off", "event": ev}
 
@@ -688,6 +719,182 @@ def _append_once(ws: Path, ev: Mapping[str, Any], what: str) -> None:
     if not ledger.append(ledger.workspace_events(ws), [ev]):
         raise RuleError(f"the standing rule was not turned {what}: an event with the same ID "
                         f"({ev['event_id']}) is already recorded; try again")
+
+
+# --------------------------------------------------------------------------- #
+# The agent's route: `set`, on the owner's reply with its short code
+# --------------------------------------------------------------------------- #
+
+
+#: The route an event names when the agent turned the rule on or off for the
+#: owner (`set --write`), and what that event's detail keeps of it.
+AGENT_ROUTE = "agent"
+VIA_KEYS = ("route", "by", "quote", "short_code", "sha256")
+CODE_LEN = 12
+ACTIONS = ("on", "off")
+#: The cost-limit line of the preview when no limit is set.
+NO_LIMIT_LINE = "with no cost limit, every simulator run still asks you"
+
+
+def _via(via: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """The agent's route for the event's detail, checked: {} for the owner's
+    own command or the page."""
+    if not via:
+        return {}
+    extra = sorted(set(via) - set(VIA_KEYS))
+    if extra or via.get("route") != AGENT_ROUTE or not all(via.get(k) for k in VIA_KEYS):
+        raise RuleError("the agent's route needs route, by, quote, short_code and sha256, "
+                        "and nothing else")
+    return {k: via[k] for k in VIA_KEYS}
+
+
+def _set_steps(action: str, only: Optional[Sequence[str]],
+               without: Optional[Sequence[str]]) -> list[str]:
+    """The steps `set on` turns on: all of the list, only some, or all but
+    some. `set off` takes neither."""
+    if action not in ACTIONS:
+        raise RuleError(f"say on or off, not {action!r}")
+    only, without = list(only or []), list(without or [])
+    if action == "off":
+        if only or without:
+            raise RuleError("--only and --without are for turning it on; off turns every step "
+                            "off")
+        return []
+    if only and without:
+        raise RuleError("give --only or --without, not both")
+    bad = [x for x in only + without if x not in LIST]
+    if bad:
+        raise RuleError(f"not on the standing rule's list: {', '.join(bad)} (the list: "
+                        f"{', '.join(STEPS)})")
+    if only:
+        return [x for x in STEPS if x in set(only)]
+    steps = [x for x in STEPS if x not in set(without)]
+    if not steps:
+        raise RuleError("--without leaves no step to turn on; to keep every step asking, "
+                        "leave the rule off")
+    return steps
+
+
+def _pools_at_zero(ws: Path) -> list[str]:
+    """The pools cluster.yaml expects to have no servers (expected_servers 0)."""
+    doc = _cluster_doc(ws)
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    out = []
+    for p in pools if isinstance(pools, list) else []:
+        n = p.get("expected_servers") if isinstance(p, Mapping) else None
+        if _number(n) and n == 0:
+            out.append(str(p.get("id")))
+    return out
+
+
+def plan_set(ws: Path, action: str, *, only: Optional[Sequence[str]] = None,
+             without: Optional[Sequence[str]] = None,
+             environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """What `set on|off` would do, and its short code. Reads only. Refused
+    unattended, and with no cluster.yaml yet (the rule is turned on after
+    it). Already like that: {"state": "already"}, with no code. Else
+    {"state": "preview", "lines", "code", "sha256", ...}. The code is over
+    the action, the steps and their words, what always asks, the rule's
+    newest on or off event, the cluster, the cost-limit line and the pools
+    at 0 (when cluster-change is covered), so a change to any of them makes
+    an older code stale."""
+    unattended.refuse_if_set(f"turning the standing rule {action}", environ)
+    steps = _set_steps(action, only, without)
+    ws = Path(ws)
+    if not (ws / "cluster.yaml").is_file():
+        raise RuleError(f"{ws} has no cluster.yaml yet: the standing rule is turned on or off "
+                        "once cluster.yaml is written")
+    cid = _cluster_id(ws)
+    now = state(ws)
+    last = now["last"] or {}
+    if action == "on" and now["on"] and list(now["event"]["detail"]["steps"]) == steps:
+        return {"state": "already", "action": action, "event": now["event"]}
+    if action == "off" and not now["on"] and (not last or last.get("kind") == OFF):
+        return {"state": "already", "action": action, "event": now["last"]}
+    cost, zero = "", []
+    if action == "on":
+        if LAUNCH in steps:
+            lim = cost_limit(ws)
+            cost = (f"a simulator run under your cost limit ({limit_text(lim)}) starts with "
+                    "no go; a bigger one asks you") if lim.get("set") else (
+                NO_LIMIT_LINE + (f" ({lim['problem']})" if lim.get("problem") else ""))
+        if CLUSTER_CHANGE in steps:
+            zero = _pools_at_zero(ws)
+    payload = {"action": action, "steps": steps, "list": {k: LIST[k] for k in steps},
+               "still_asks": list(STILL_ASKS), "version": str(last.get("event_id") or ""),
+               "cluster_id": cid, "cost": cost, "pools_at_zero": zero}
+    sha = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+    code = sha[:CODE_LEN]
+    left = [k for k in STEPS if k not in steps]
+    lines = [f"Now: {now['why']}."]
+    if action == "on":
+        lines.append("Turning it on lets Ascender approve by itself:")
+        lines += [f"  - {k}: {LIST[k]}" for k in steps]
+        if left:
+            lines.append("Left out (these still ask you):")
+            lines += [f"  - {k}: {LIST[k]}" for k in left]
+        lines.append("Always asks you, whatever the rule says:")
+        lines += [f"  - {x}" for x in STILL_ASKS]
+        if cost:
+            lines.append(f"Cost limit: {cost}.")
+        if zero:
+            lines.append(f"Pools at 0 servers in cluster.yaml: {', '.join(zero)}. With "
+                         "cluster-change on, a pool with no server 3 days in a row is taken "
+                         "out of cluster.yaml. If a pool is often scaled to 0, add "
+                         "--without cluster-change.")
+    else:
+        lines.append("Turning it off makes every step ask you again, as before the rule. "
+                     "Approvals it already gave stay recorded.")
+    lines.append("You can change it any time: `ascender standing-rule show`, `on --who` or "
+                 "`off --who` in your own terminal, or the Standing rule tab of `ascender ui`.")
+    lines.append(f"short code: {code}")
+    return {"state": "preview", "action": action, "steps": steps, "left": left,
+            "still_asks": list(STILL_ASKS), "cost_line": cost, "pools_at_zero": zero,
+            "version": payload["version"], "cluster_id": cid, "sha256": sha, "code": code,
+            "lines": lines}
+
+
+def set_with_yes(ws: Path, action: str, *, digest: str, who: str, by: str, quote: str,
+                 only: Optional[Sequence[str]] = None,
+                 without: Optional[Sequence[str]] = None,
+                 environ: Optional[Mapping[str, str]] = None,
+                 at: Optional[str] = None) -> dict[str, Any]:
+    """The agent turns the rule on or off for the owner, on the owner's own
+    reply: `digest` is the preview's code (12+ characters of its sha256,
+    worked out again now, so a rule changed since makes it stale), `who` the
+    owner, `by` the agent, `quote` the owner's reply word for word, holding
+    the code. Every check runs before the write. Refused unattended. The
+    event is turn_on's or turn_off's, from source chat, with the route."""
+    from ascender import cluster_change
+    what = f"turning the standing rule {action} through the agent"
+    unattended.refuse_if_set(what, environ)
+    try:
+        name = cluster_change._person(who, what)
+    except cluster_change.ClusterChangeError as exc:
+        raise RuleError(str(exc)) from None
+    # `by` names the agent, not a person: "agent" is fine, a placeholder or
+    # an empty name is not.
+    agent = str(by or "").strip()
+    if not agent or agent.startswith("<") or "\n" in agent:
+        raise RuleError(f"{what}: say which agent sends it (--by, the agent's name)")
+    plan = plan_set(ws, action, only=only, without=without, environ=environ)
+    if plan["state"] == "already":
+        return {"state": "already", "event": plan["event"]}
+    want = str(digest or "").strip().lower()
+    if len(want) < CODE_LEN or not plan["sha256"].startswith(want):
+        raise RuleError(f"the code {want or 'none'} does not fit: the rule, cluster.yaml or "
+                        f"the steps changed since the preview (its code is now {plan['code']}); "
+                        "show the owner the preview again")
+    if plan["code"] not in str(quote or ""):
+        raise RuleError(f"the owner's words do not hold the short code ({plan['code']}); a "
+                        "yes names it")
+    via = {"route": AGENT_ROUTE, "by": agent, "quote": str(quote),
+           "short_code": plan["code"], "sha256": plan["sha256"]}
+    if action == "on":
+        steps = plan["steps"]
+        return turn_on(ws, who=name, environ=environ, at=at,
+                       only=None if steps == list(STEPS) else steps, via=via)
+    return turn_off(ws, who=name, environ=environ, at=at, via=via)
 
 
 def covers(ws: Path, step: str) -> Grant:
@@ -1394,9 +1601,14 @@ def show(ws: Path) -> dict[str, Any]:
     loop = loop_limits(ws)
     ev = s["event"] or {}
     last = s["last"] or {}
+    det = last.get("detail") if isinstance(last.get("detail"), Mapping) else {}
+    agent = det.get("route") == AGENT_ROUTE
     return {"on": s["on"], "why": s["why"], "event": ev.get("event_id"),
             "turned_on_by": ev.get("who"), "turned_on_at": ev.get("at"),
             "turned_on_source": ev.get("source"), "last_event": last.get("event_id"),
+            "last_kind": last.get("kind"), "last_who": last.get("who"),
+            "route": AGENT_ROUTE if agent else None,
+            "route_by": det.get("by") if agent else None,
             "steps": {k: LIST[k] for k in (s["steps"] if s["on"] else STEPS)},
             "list": step_marks(s),
             "still_asks": list(STILL_ASKS), "cost_limit": lim,
@@ -1406,6 +1618,10 @@ def show(ws: Path) -> dict[str, Any]:
 
 def _lines(doc: Mapping[str, Any]) -> list[str]:
     out = [doc["why"][0].upper() + doc["why"][1:] + "."]
+    if doc.get("route") == AGENT_ROUTE:
+        how = "on" if doc.get("last_kind") == ON else "off"
+        out.append(f"It was turned {how} through the agent (by {doc.get('route_by')}), on "
+                   f"{doc.get('last_who')}'s yes with its short code.")
     out.append("Under it, Ascender approves by itself:" if doc["on"] else
                "When it is on, Ascender approves by itself:")
     out += [f"  - {t}" for t in doc["steps"].values()]
@@ -1435,6 +1651,8 @@ def _cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
                 for line in _lines(doc):
                     out(line)
             return 0
+        if args.rule_command == "set":
+            return _cmd_set(args, ws, out)
         if args.rule_command == "on":
             res = turn_on(ws, who=args.who, only=getattr(args, "only", None))
         else:
@@ -1461,6 +1679,56 @@ def _cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
     return 0
 
 
+#: The parts of the owner's yes, for `set --write`.
+YES_PARTS = ("digest", "who", "by", "quote")
+
+
+def _cmd_set(args: argparse.Namespace, ws: Path, out: Callable[[str], None]) -> int:
+    """`set on|off`: the preview, or with --write the owner's yes. RuleError
+    and Refused go to _cmd's handlers."""
+    given = [k for k in YES_PARTS if getattr(args, k, None)]
+    if not args.write:
+        if given:
+            out(f"STOPPED: --{', --'.join(given)}: the parts of the owner's yes go only with "
+                "--write; without it, `set` only shows the preview")
+            return 2
+        plan = plan_set(ws, args.action, only=args.only, without=args.without)
+        if plan["state"] == "already":
+            ev = plan.get("event") or {}
+            out(f"The standing rule is already {args.action}"
+                + (f" (event {ev.get('event_id')})." if ev else ".") + " Nothing to do.")
+            return 0
+        for line in plan["lines"]:
+            out(line)
+        flags = "".join(f" --only {k}" for k in args.only or []) \
+            + "".join(f" --without {k}" for k in args.without or [])
+        out(f"Nothing is written until the owner replies with the code {plan['code']}; then:")
+        out(f"  ascender standing-rule set {args.action}{flags} --workspace "
+            f"{shlex.quote(str(ws))} --write --digest {plan['code']} --who <owner-name> "
+            "--by <agent> --quote \"<the owner's reply, word for word>\"")
+        return 0
+    missing = [k for k in YES_PARTS if not getattr(args, k, None)]
+    if missing:
+        out(f"STOPPED: --write needs --{', --'.join(missing)} (the code, the owner's name, "
+            "the agent's name and the owner's reply holding the code)")
+        return 2
+    res = set_with_yes(ws, args.action, digest=args.digest, who=args.who, by=args.by,
+                       quote=args.quote, only=args.only, without=args.without)
+    ev = res.get("event") or {}
+    if res["state"] == "already":
+        out(f"The standing rule is already {args.action}"
+            + (f" (event {ev.get('event_id')})." if ev else ".") + " Nothing was written.")
+        return 0
+    out(f"The standing rule is {res['state']}: event {ev['event_id']}, on {ev['who']}'s yes, "
+        f"through the agent ({args.by}). Every approval under it names this event "
+        "(`ascender approvals`)." if res["state"] == "on" else
+        f"The standing rule is off: event {ev['event_id']}, on {ev['who']}'s yes, through the "
+        f"agent ({args.by}). Every go asks you again.")
+    out("To change it later: `ascender standing-rule show`, `on --who` or `off --who` in your "
+        "own terminal, or the Standing rule tab of `ascender ui`.")
+    return 0
+
+
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("standing-rule", help="turn on or off the steps Ascender may approve "
                                              "itself (the owner's choice, attended only)")
@@ -1475,6 +1743,24 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                            help="cover only this step of the list (again for more): "
                                 + ", ".join(STEPS))
         s.set_defaults(func=_cmd)
+    s = sub.add_parser("set", help="the agent's route: show what turns on or off and a short "
+                                   "code; --write on the owner's reply with that code "
+                                   "(refused unattended)")
+    s.add_argument("action", choices=ACTIONS, help="on or off")
+    s.add_argument("--only", action="append", choices=STEPS, metavar="STEP",
+                   help="turn on only this step of the list (again for more): "
+                        + ", ".join(STEPS))
+    s.add_argument("--without", action="append", choices=STEPS, metavar="STEP",
+                   help="turn on every step but this one (again for more); not with --only")
+    s.add_argument("--workspace", default=None)
+    s.add_argument("--write", action="store_true",
+                   help="the owner's yes: needs --digest, --who, --by and --quote")
+    s.add_argument("--digest", default=None, help="the preview's short code")
+    s.add_argument("--who", default=None, help="the owner's name")
+    s.add_argument("--by", default=None, help="the agent's name")
+    s.add_argument("--quote", default=None,
+                   help="the owner's reply, word for word, holding the code")
+    s.set_defaults(func=_cmd)
     s = sub.add_parser("show", help="is it on, the list, the cost limit, the loop limits "
                                     "(reads only)")
     s.add_argument("--workspace", default=None)

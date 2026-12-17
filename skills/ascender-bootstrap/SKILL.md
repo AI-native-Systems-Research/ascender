@@ -44,7 +44,8 @@ cost values, or just draft them with the usual starting points and show
 you?" The interview is this file, unchanged. The fast path (two yeses: one
 for every read, one for every file) is `references/fast-path.md` in this
 folder: read it and follow it. Any part can still go to the interview
-later (`--leave`).
+later (`--leave`). On a fresh start, also ask about the standing rule now,
+either way: follow `references/standing-rule.md`.
 
 ## The loop
 
@@ -202,8 +203,8 @@ on, pass `--workspace <folder>` every time.
 ### guard
 
 The guard rules keep every agent session in the workspace out of what only the
-owner does: writing answers, the page's requests, turning the standing rule on
-or off, and the risky commands. Ascender writes them, on the owner's yes.
+owner does: writing answers, the page's requests, the bare `standing-rule on`
+and `off`, and the risky commands. Ascender writes them, on the owner's yes.
 
 1. Say which agent host this is, if you know; else ask the owner. Then:
    `ascender bootstrap guard --workspace <folder> --host claude-code|codex|other`
@@ -224,7 +225,9 @@ or off, and the risky commands. Ascender writes them, on the owner's yes.
 
 Follow `<repo>/skills/ascender-cluster-setup/SKILL.md`, from its first step. Do not
 copy its steps here. When it has written cluster.yaml, come back to this
-loop: status picks up from there (the logins come next).
+loop: status picks up from there (the logins come next). If the owner
+wanted the standing rule on, turn it on now, as
+`references/standing-rule.md` says (a preview, then their yes with its code).
 
 ### logins
 
@@ -458,9 +461,10 @@ by hand. Status notes the values a cost model still leaves empty.
 
 When status says every step is done, tell the owner: setup is done, phases
 A to E. Ascender sets up nothing more by itself. The next step is the first
-tick: `<repo>/skills/ascender-tick/SKILL.md`. Phase F of
-`<repo>/docs/starter/setup.html` (the schedule, the standing rule) is the
-owner's to read. Do not run the tick, and do not set up a schedule.
+tick: `<repo>/skills/ascender-tick/SKILL.md`. Say where the standing rule
+stands (`ascender standing-rule show --workspace <folder>`). Phase F of
+`<repo>/docs/starter/setup.html` (the schedule) is the owner's to read. Do
+not run the tick, and do not set up a schedule.
 
 ## Reading the result
 
@@ -488,3 +492,5 @@ owner's to read. Do not run the tick, and do not set up a schedule.
   type the code for the owner. `--who` is always the owner's own name,
   never yours.
 - Never run the tick. Don't commit or push anything.
+- Turn the standing rule on or off only with `ascender standing-rule set`,
+  on the owner's yes with its code. Never the bare `on` or `off`.

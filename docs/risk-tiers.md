@@ -98,7 +98,9 @@ owner's own yes. The full list is in "What only you do" in
 - filing an issue on GitHub;
 - a change to `cluster.yaml` (an agent may draft one; it waits for the
   owner's go);
-- turning the standing rule on or off, and setting the cost limit.
+- deciding on the standing rule (an agent may switch it only on the
+  owner's reply with its short code, never in a scheduled run), and
+  setting the cost limit.
 
 ## PRs from agents
 

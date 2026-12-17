@@ -96,6 +96,9 @@ SKIP = {
     "ascender case plan": "names where an approval under the rule happens",
     "ascender rules propose": "names where an approval under the rule happens",
     "ascender cluster change": "names the cluster.yaml change family (the owner's go)",
+    "ascender standing-rule set": "names the agent's route for the standing rule (the "
+                                  "owner's yes with its code)",
+    "ascender standing-rule on": "names the owner's own terminal form the agent never runs",
 }
 
 #: Placeholder words and what to put in their place.
@@ -663,6 +666,43 @@ def test_the_bootstrap_skill_hands_off_and_ends_at_the_tick():
     assert "`<repo>/skills/ascender-tick/SKILL.md`" in end and "Do not run the tick" in end
     # The cluster setup skill sends the agent back to this one.
     assert "`ascender-bootstrap`" in _flat(CLUSTER_SETUP)
+
+
+def test_the_bootstrap_skill_asks_about_the_standing_rule_up_front():
+    """Owner, 2026-12-17: ask up front, with a short guide; the agent turns
+    it on or off only with `standing-rule set`, on the owner's yes with its
+    code, once cluster.yaml is written; never the bare on or off."""
+    [ref] = [p for p in BOOTSTRAP_REFS if p.name == "standing-rule.md"]
+    body = _flat(ref)
+    for words in ("One choice to make now: the standing rule.",
+                  "Off (the default)", "simulator runs keep asking you until you set a "
+                  "cost limit", "leave out the `cluster-change` step",
+                  "On, on without cluster-change, or off for now?",
+                  "`ascender standing-rule show`", "the Standing rule tab",
+                  "`ascender standing-rule set on --workspace <folder>`",
+                  "Don't ask again this session",
+                  "Never run the bare `ascender standing-rule on` or `off`"):
+        assert words in body, words
+    spans = set(_spans(ref))
+    yes = [s for s in spans if s.startswith("ascender standing-rule set") and "--write" in s]
+    assert yes, "no --write"
+    for s in yes:
+        for part in ("--digest <code>", "--who <owner-name>", "--by <agent>", "--quote"):
+            assert part in s, (s, part)
+    text = _flat(BOOTSTRAP)
+    fast = text[text.index("## The fast path or the interview"):text.index("## The loop")]
+    assert "`references/standing-rule.md`" in fast and "standing rule" in fast
+    cy = text[text.index("### cluster-yaml"):text.index("### logins")]
+    assert "`references/standing-rule.md`" in cy
+    end = text[text.index("## The end"):text.index("## Reading the result")]
+    assert "`ascender standing-rule show --workspace <folder>`" in end
+    assert "(the schedule, the standing rule)" not in text
+    rules = text[text.index("## Rules"):]
+    assert "only with `ascender standing-rule set`" in rules
+    [fp] = [p for p in BOOTSTRAP_REFS if p.name == "fast-path.md"]
+    fbody = _flat(fp)
+    assert "a third yes" in fbody and "not part of the bundle" in fbody
+    assert "(the schedule and the standing rule)" not in fbody
 
 
 def test_the_bootstrap_skill_needs_no_host_only_wiring_and_passes_the_spec():

@@ -84,6 +84,7 @@ SKIP = {
     "ascender bootstrap guard": "names the guard command; its whole form is given too",
     "ascender bootstrap files approve": "names the command; its whole form is given too",
     "ascender rules adopt": "names the command; its whole form is given too",
+    "ascender standing-rule set": "names the agent's route; its whole form is given too",
 }
 
 #: Placeholder words and what to put in their place, with why.

@@ -307,7 +307,9 @@ function standing() {
   return [
     block("The standing rule", s.why, on ? "ascender standing-rule off" : "ascender standing-rule on",
       h("p", {}, h("cds-tag", { type: on ? "green" : "gray" }, on ? "On" : "Off"),
-        on && s.turned_on_by ? ` by ${s.turned_on_by}, ${String(s.turned_on_at || "").slice(0, 10)}` : ""),
+        on && s.turned_on_by ? ` by ${s.turned_on_by}, ${String(s.turned_on_at || "").slice(0, 10)}` : "",
+        // The agent's route (`standing-rule set`): say which agent, on whose yes.
+        s.route === "agent" ? `, through the agent (${s.route_by}), on your yes with its short code` : ""),
       h("table", { class: "grid" }, h("thead", {}, h("tr", {}, ["Step", "Covered", "Why"].map((x) => h("th", {}, x)))),
         h("tbody", {}, (s.list || []).map((r) => h("tr", {}, h("td", {}, cap(r.words)),
           h("td", {}, r.mark), h("td", { class: "small" }, r.why || ""))))),

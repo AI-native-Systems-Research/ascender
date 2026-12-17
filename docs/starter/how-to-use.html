@@ -159,7 +159,7 @@
             <tr><td><code>ascender case act ID --choice rejected --note N --who NAME</code></td><td>"Reject the work item": undo a work item Ascender drafted, before it is filed. The finding ends as rejected.</td></tr>
             <tr><td><code>ascender case reopen ID --reason R --who NAME</code></td><td>"Reopen it": a finding that ended goes back in progress.</td></tr>
             <tr><td><code>ascender knowledge reject PATH --digest D --note N --who NAME</code></td><td>"Reject the decision fact": undo a decision fact Ascender approved under the standing rule.</td></tr>
-            <tr><td><code>ascender standing-rule on --who NAME</code></td><td>Turn the standing rule on. <code>off</code> turns it off.</td></tr>
+            <tr><td><code>ascender standing-rule on --who NAME</code></td><td>Turn the standing rule on. <code>off</code> turns it off. Your agent uses <code>standing-rule set on</code> instead: it shows a short code, and turns the rule on only on your reply with that code.</td></tr>
             <tr><td><code>ascender knowledge approve</code> · <code>rules approve</code></td><td>Let a draft fact reach agents, or a draft rule run.</td></tr>
           </table>
         </div>
@@ -236,7 +236,7 @@ on 2026-11-21?</pre></div>
         <li>the decision fact drafted at each verdict (it only restates the verdict);</li>
         <li>a rule drafted by the sweep, once its replay ran on every stored day with none left out.</li>
       </ul>
-      <p>Turn it on once, yourself, in a session with you there. It is refused in an unattended session.</p>
+      <p>Turn it on once, in a session with you there: yourself, or your agent on your reply with its short code (the setup skill asks you up front). It is refused in an unattended session.</p>
       <div class="term"><div class="bar"><i></i><i></i><i></i><span>your own terminal</span></div><pre><span class="p">$ </span>.venv/bin/ascender standing-rule show               <span class="c"># is it on, what it covers, your cost limit</span>
 <span class="p">$ </span>.venv/bin/ascender standing-rule on --who NAME
 <span class="p">$ </span>.venv/bin/ascender standing-rule off --who NAME</pre></div>
@@ -290,7 +290,7 @@ on 2026-11-21?</pre></div>
         <tr><td>Pin or veto a lead (<code>case leads --pin</code> or <code>--veto</code>; a pin in your answer's note is acted on like any answer)</td><td>✅ with your <code>--who</code></td><td>❌ refused</td></tr>
         <tr><td>Give a go; a rung 3 go</td><td>✅ yours only</td><td>❌ never</td></tr>
         <tr><td>Merge, split, close, reopen, ask</td><td>✅ with your <code>--who</code></td><td>❌ refused</td></tr>
-        <tr><td>Turn the standing rule on or off</td><td>✅ you, yourself</td><td>❌ refused</td></tr>
+        <tr><td>Turn the standing rule on or off</td><td>✅ you, or your agent on your reply with its short code</td><td>❌ refused</td></tr>
         <tr><td>File a GitHub issue</td><td>✅ after your go</td><td>❌ never</td></tr>
       </table>
       <div class="note tip"><p>At the start of every attended session the guide and <code>ascender-case</code> skills open with "N decisions wait on you" and show <code>ascender approvals</code>, so anything started while you were away is in front of you. If you don't recognise one, stop and say so.</p></div>
