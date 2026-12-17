@@ -431,6 +431,23 @@ def test_an_item_with_no_finding_gets_the_page_without_the_finding_parts(ui, mad
     assert pages.e(ITEM_TITLE) in body and "<img" not in body
 
 
+def test_an_item_whose_header_names_a_bad_case_id_shows_no_other_finding(tmp_path):
+    ws = gf.Workspace(tmp_path / "ws")
+    ws.tick(gf.DAY, signals=3)
+    ws.case("oak-a", stage="open")
+    ws.case("oak-z", stage="open")
+    iid = ws.item("blind-spot", case_id="oak z!", key=["bad", "oak-z"])
+    v = data.item_view(ws.root, iid)
+    assert v["finding"] is None and v["digest"] is None
+    r = Running(ws.root)
+    try:
+        st, _, page = r.get(lists.item_page(iid, "only-you"))
+    finally:
+        r.stop()
+    assert st == 200 and 'class="card finding-parts"' not in main(page)
+    assert "oak-a" not in main(page)
+
+
 def test_an_unknown_item_or_list_is_refused_or_ignored(ui):
     assert ui.get("/item/2026-11-25-nope-00000000")[0] == 404
     assert ui.get("/item/..%2Fcluster.yaml")[0] == 404

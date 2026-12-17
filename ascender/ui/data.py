@@ -553,8 +553,10 @@ def item_view(workspace: Path, iid: str) -> dict[str, Any]:
         doc = guide.build_map(workspace)
     ref, finding = _find_ref(doc, iid)
     if finding is None and cid:
+        # Only the item's own finding: a header with a bad case ID gets
+        # the whole map, and none of its findings is this item's.
         both = list(doc["findings"]) + list(doc["done"])
-        finding = both[0] if both else None
+        finding = next((f for f in both if f["case_id"] == str(cid)), None)
     digest = None
     if finding is not None:
         try:
