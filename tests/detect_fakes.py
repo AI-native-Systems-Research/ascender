@@ -232,11 +232,43 @@ def multi_bodies() -> dict[str, dict[str, Any]]:
             "servers_by_label": servers_body(s)}
 
 
+def endpoints_reply(rows, *, moment: str = MOMENT, ok: bool = True) -> Reply:
+    """A saved reply to the endpoint-list question (core.traffic.ENDPOINTS_QUERY).
+    `rows`: (namespace, InferencePool, EPP pod or None, EPP app or None,
+    endpoint name). With ok=False, a failed reply."""
+    out = []
+    for ns, ip, pod, app, ep in rows:
+        m = {"namespace": ns, "name": ip, "model_server_endpoint": ep}
+        if pod:
+            m["pod"] = pod
+        if app:
+            m["app_kubernetes_io_name"] = app
+        out.append((m, 1))
+    q = traffic.endpoints_question(moment)
+    if not ok:
+        return Reply(question=q, captured_at=moment, ok=False, http_status=503,
+                     error="made-up failure")
+    return Reply(question=q, captured_at=moment, ok=True, http_status=200, body=vector(out),
+                 elapsed_s=0.1)
+
+
+def multi_endpoint_rows():
+    """Endpoint lists for MULTI: alpha's active EPP lists pod names, beta's
+    rank-suffixed pod names, gamma's IP:port. alpha's spare lists none."""
+    return ([("shared-serving", "alpha-prod", None, "alpha-epp-v2", f"alpha-decode-6fd477d685-{x}")
+             for x in ("4njlx", "5mkzq", "7prtv", "9wxbc")]
+            + [("shared-serving", "beta-prod", None, "beta-epp-v7", f"beta-decode-{i}-rank-{r}")
+               for i in (0, 1) for r in (0, 1)]
+            + [("gamma-serving", "gamma-pool", None, "gamma-epp-v1", f"192.0.2.{n}:8000")
+               for n in (10, 11, 12)])
+
+
 def write_snapshot(folder: Path, *, cluster_id: str, moment: str,
-                   bodies: Mapping[str, Mapping[str, Any]]) -> Path:
+                   bodies: Mapping[str, Mapping[str, Any]],
+                   extra_replies: Optional[list[Reply]] = None) -> Path:
     """A snapshot folder: replies/replies.jsonl (core format) and manifest.json.
     `bodies` maps core.traffic.QUESTION_LABELS keys to reply bodies; keys left
-    out are not recorded."""
+    out are not recorded. `extra_replies` are saved too (other questions)."""
     labels = traffic.QUESTION_LABELS
     by_label = {labels[k]: v for k, v in bodies.items()}
     replies = [Reply(question=Question(tool="", label="_buildinfo", query="", kind="instant"),
@@ -246,6 +278,7 @@ def write_snapshot(folder: Path, *, cluster_id: str, moment: str,
         if q.label in by_label:
             replies.append(Reply(question=q, captured_at=moment, ok=True, http_status=200,
                                  body=by_label[q.label], elapsed_s=0.1))
+    replies += list(extra_replies or [])
     write_replies(folder / "replies" / "replies.jsonl", replies)
     files.atomic_write_json(folder / "manifest.json",
                             {"cluster_id": cluster_id, "moment": moment, "snap_id": folder.name,

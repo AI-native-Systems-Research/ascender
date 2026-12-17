@@ -45,6 +45,18 @@ def test_days_due_lists_unfinished_days_oldest_first(ws):
     assert daily.days_due(ws, today=date(2026, 11, 20)) == [date(2026, 11, 18), date(2026, 11, 19)]
 
 
+def test_a_day_stored_before_endpoint_lists_from_stays_complete(ws):
+    """Issue 177 step 1: setting `endpoint_lists_from` never makes a stored
+    day before it due again (that would be a new read on a past day, A6);
+    a day on or after it is due until the endpoint lists are recorded."""
+    _complete_day(ws, "2026-11-17")
+    _complete_day(ws, "2026-11-18")
+    (ws / "recording.yaml").write_text("start: 2026-11-17\nendpoint_lists_from: 2026-11-18\n")
+    assert daily.day_complete(ws, date(2026, 11, 17))
+    assert not daily.day_complete(ws, date(2026, 11, 18))
+    assert daily.days_due(ws, today=date(2026, 11, 19)) == [date(2026, 11, 18)]
+
+
 def test_today_is_never_due(ws):
     assert daily.days_due(ws, today=date(2026, 11, 17)) == []
 

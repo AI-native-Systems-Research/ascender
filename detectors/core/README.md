@@ -526,6 +526,20 @@ POD_TRAFFIC_QUERY = ("sum by (namespace, pod, app_kubernetes_io_name, target_mod
 tool_questions(form="legacy") -> TOOL_QUESTIONS, with POD_TRAFFIC_QUERY under "traffic" for "pods"
 question_label(key, form="legacy") -> the recorder's label of one question in a form
 all_traffic_texts() -> both forms' texts (what a detector never lists under a tool)
+ENDPOINTS_QUERY = ("group by (namespace, pod, app_kubernetes_io_name, name, model_server_endpoint) "
+                   "(last_over_time(llm_d_epp_per_endpoint_queue_size[1d]))")
+    # each EPP's endpoint list (issue 177 step 1, watch only); label epp_endpoints.per_endpoint_queue_size,
+    # asked by the recorder from recording.yaml's endpoint_lists_from on
+endpoints_question(moment) -> Question                 # tool "extra", pool "_cluster", instant
+endpoint_shape(name) -> "pod" | "pod_rank" | "ip_port" | "other"
+    # ip_port: IPv4 or IPv6, with or without a port; pod_rank: <pod>-rank-<n>;
+    # pod: a Kubernetes object name (a StatefulSet's decode-0 too); other: anything else
+parse_endpoint_lists(rows) -> [{"namespace", "inference_pool", "epp_pod", "epp_app", "endpoints"}]
+endpoint_report(reply, cluster_block) -> {"schema": "epp-endpoints/1", "status", "why", "lists",
+                                          "epps", "unmatched"}
+    # each EPP the traffic check saw, matched by its router pod (pods form) or app label
+    # (legacy), else by InferencePool; "listed" with the name shapes, or "no_list".
+    # A reply not there or failed names no EPP ("not recorded this day", never "no list").
 ```
 
 These are the recorder's exact texts, so every recorded day answers them. They

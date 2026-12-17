@@ -12,6 +12,8 @@ One run does this, in order:
    - Which servers belong to which pool (core.traffic.infer_servers, C2). A
      server in no pool or in two is reported. An inferred label is marked
      "inferred, not confirmed".
+   - Each EPP's endpoint list (core.traffic.endpoint_report, watch only),
+     from a recorded day only: a live run sends no such question.
 3. For each declared pool, one at a time (to pace load on a shared
    Prometheus): start each detector in its OWN process, as
    `python -I ascender/detector_boot.py <entry point> run ...` with an
@@ -26,8 +28,9 @@ One run does this, in order:
    prometheus block; PROM_URL only when that has no url), so every answer
    comes from one server. The headroom tool keeps settings in memory, so two
    pools never share a process. One pool's failure never stops another's.
-4. Write the run summary (temp file, then rename; running twice gives the
-   same file) and update tool-state/_cluster/traffic-discovery.json for the
+4. Work out the share of requests not fully judged (ascender.blindness,
+   watch only). Write the run summary (temp file, then rename; running
+   twice gives the same file) and update tool-state/_cluster/traffic-discovery.json for the
    next run.
 
 Before anything starts, the run is refused when cluster.yaml cannot be
@@ -67,6 +70,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
+from ascender import blindness
 from detectors.core import files, scope, timing, traffic
 from detectors.core.replies import CLUSTER, ReplyNotRecorded, SnapshotClient
 from detectors.core.safety import ConfigError, SafetyError
@@ -495,6 +499,20 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
                 src = traffic.Unavailable(f"not asked: {type(exc).__name__}: {exc}")
         sources[key] = src
         questions[q.label] = traffic.read_rows(src)[1]
+    # Each EPP's endpoint list (issue 177 step 1, watch only): read from a
+    # recorded day only, so a live run sends no new question. It is not in
+    # `questions`: a day recorded before the question was asked gets no
+    # new problem from it.
+    endpoints_src: Any
+    if snapshot is None:
+        endpoints_src = traffic.Unavailable(traffic.ENDPOINTS_LIVE)
+    elif client is None or not prometheus["ok"]:
+        endpoints_src = traffic.Unavailable(f"not asked: {prometheus['detail']}")
+    else:
+        try:
+            endpoints_src = client.ask(traffic.endpoints_question(rm.iso))
+        except ReplyNotRecorded as exc:
+            endpoints_src = exc
     if client is not None and snapshot is None:
         client.close()
 
@@ -505,7 +523,8 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
     servers = traffic.infer_servers(cluster, by_label=sources["servers_by_label"],
                                     traffic_result=result)
     out = {"cluster_id": cluster.cluster_id, "pool_id": CLUSTER, "prometheus": prometheus,
-           "questions": questions, "traffic": result, "servers": servers}
+           "questions": questions, "traffic": result, "servers": servers,
+           "endpoints": traffic.endpoint_report(endpoints_src, result["cluster"])}
     if carry_note:
         out["traffic_carry"] = carry_note
     return out
@@ -783,6 +802,20 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
                 f"{rec['traffic_status']})")
         pools_out[pid] = entry
 
+    # The share of the day's requests whose pool was not fully judged
+    # (issue 177 step 1, watch only): no case, no problem, no exit code.
+    left_out: Any = {}
+    if snapshot is not None:
+        from ascender.recorder import lists as rlists
+        try:
+            left_out = rlists.pools_left_out(snapshot)
+        except (OSError, ValueError) as exc:
+            left_out = f"the day's list of left-out pools could not be read: {exc}"
+    blind = blindness.compute(cluster, checks, pools_out,
+                              full_run=(chosen == list(cluster.pool_ids())
+                                        and tool_list == list(TOOLS)),
+                              left_out=left_out)
+
     written_discovery: list[str] = []
     traffic_ok = checks["traffic"]["cluster"]["inputs"]["traffic"] == "ok" and \
         checks["traffic"]["cluster"]["inputs"]["epp_pools"] == "ok"
@@ -821,6 +854,7 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
         "traffic_discovery": {"status": discovery_note, "written": written_discovery},
         "cluster_checks": checks,
         "pools": pools_out,
+        "blindness": blind,
         "changes": changes,
         "problems": _dedupe(problems),
     }
@@ -1025,6 +1059,8 @@ def _cli(args: argparse.Namespace) -> int:
         print(f"to confirm: {c['message']}")
     for p in summary["problems"]:
         print(f"problem: {p['message']}")
+    for line in blindness.lines(summary):
+        print(f"watch only: {line.lstrip(' -')}")
     ran_ok = all(d["outcome"] in GOOD_OUTCOMES
                  for entry in summary["pools"].values() for d in entry["detectors"].values())
     return 0 if ran_ok else 1

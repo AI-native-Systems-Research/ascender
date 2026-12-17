@@ -757,6 +757,44 @@ provisionally: that pool-day's flags are watch-only, and the day raises
 one item, a possible new pool. See "The pods form" in
 `detectors/core/README.md`.
 
+**Endpoint lists (watch only).** From the day `endpoint_lists_from` in
+`recording.yaml` names, the daily run also asks each EPP's endpoint list:
+the servers it routes to, per InferencePool. It is one question over every
+namespace, like the other extra questions:
+`group by (namespace, pod, app_kubernetes_io_name, name,
+model_server_endpoint) (last_over_time(llm_d_epp_per_endpoint_queue_size[1d]))`.
+In a workspace that has a `recording.yaml` already, adding the key is your
+step (`ascender bootstrap files draft --by NAME` puts it in a new one). A day before
+the key never asks it. A stored day on or after it becomes due again, and
+the daily run asks it this question: a new read on a past day (A6). So set
+the key to the next day to be recorded. Without the key, nothing changes. The daily check
+(`ascender detect`, and the daily view) then says, for each EPP, whether its
+endpoint names look like pod names, pod names with a rank suffix (data
+parallel), IP addresses, or something else, or that the EPP gave no
+endpoint list. This is how you check, on your own cluster, that the names
+map to pods. A day recorded without the question says "not recorded this
+day", never "no endpoint list"; a live run says "not read in a live run".
+Nothing else uses the lists yet (issue 177, step 1).
+
+The same section gives the share of requests not fully judged: of the
+requests the EPPs counted that day (summed per router; a request that two
+routers both count, such as prefill and decode, is counted twice), the
+share whose pool was not fully judged. A request counts as judged only when
+its pool's checks ran (not onboarding, not left out of the day's list,
+every detector gave an output) with its vLLM, GPU and router selectors
+(`$VLLM_SELECTOR`, `$DCGM_SELECTOR`, `$EPP_SELECTOR`) available, worked
+out as the recorder
+scopes the pool (`pool_scope` from cluster.yaml and the day's traffic
+check, with no server names). So a pool in a namespace with several pools
+counts its GPU selector as unavailable, and a pool whose router the
+traffic check could not tell apart counts its router selector as
+unavailable (the rule pack stops its EPP rules). Requests to an InferencePool in no
+pool are not judged either. Each reason has its own line, and a pool that
+runs provisionally (rule d) has a line of its own. Missing data is never
+0: when a traffic input was not read, a router has no request count, or
+only some pools or detectors ran, the line says it cannot be worked out.
+The number is watch only: it opens no finding and adds no problem.
+
 **What a day left out.** A day's question list is built once, from
 `cluster.yaml` as it was that day. When `cluster.yaml` was wrong then (a
 namespace counted as holding several pools, so a pool's GPU questions
@@ -1029,7 +1067,10 @@ offline:
    own editor. No code and no agent writes in that folder.
 5. **The daily view** (`views/<day>.md`): what waits on you at the top,
    then each pool side by side, grouped by namespace, with the traffic
-   split between pools as context only.
+   split between pools as context only. A day checked since issue 177
+   step 1 also has a watch-only section: the share of requests not fully
+   judged, and each EPP's endpoint list (see "Endpoint lists (watch
+   only)").
 
 The agent then groups the waiting flags into findings, as the grouping
 playbook says (`references/grouping.md`): `ascender group draft`, edit,
