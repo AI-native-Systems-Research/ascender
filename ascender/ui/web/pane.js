@@ -174,10 +174,27 @@ function plainItem(p) {
   if (!p) return "";
   return h("div", { class: "plain" },
     p.ask ? h("p", { class: "ask" }, p.ask) : "",
+    changesOfItem(p),
     p.affects ? h("p", { class: "small muted" }, `What it affects: ${p.affects}`) : "",
     (p.choices || []).length ? h("ul", { class: "small choices" }, p.choices.map((c) =>
       h("li", {}, h("strong", {}, c.choice), c.plain ? `: ${c.plain}` : ""))) : "",
-    leadsOfItem(p.leads));
+    leadsOfItem(p.leads),
+    whyAsks(p.why_parts));
+}
+
+// What changed, for a finding a change paused (issue #184): the same list
+// as the inbox item, and how many more came on later days.
+function changesOfItem(p) {
+  if (!(p.changes || []).length) return "";
+  const more = p.changes_more;
+  const days = (more && more.days) || [];
+  return h("div", { class: "small" },
+    h("p", {}, h("strong", {}, p.changes_day ? `What changed on ${p.changes_day}:` : "What changed:")),
+    h("ul", {}, p.changes.map((x) => h("li", {}, x))),
+    more && more.count ? h("p", { class: "muted" },
+      `More changes since: ${more.count}, on ${days.join(", ")}. ` +
+      (days.length === 1 ? `See changes/${days[0]}.json.` : "See changes/<day>.json for each day."))
+      : "");
 }
 
 // What Ascender already checked, and its leads, for a question about a
