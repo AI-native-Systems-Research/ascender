@@ -153,7 +153,7 @@ def test_everything_else_is_kept_and_nothing_is_removed(ws):
 def test_an_older_finding_reads_as_before(ws):
     v, _ = get(ws, "oak-old")
     p = v["finding"]["plain"]
-    assert p["short"] == "One pod is slow." and p["affects"] == "reply speed."
+    assert p["short"] == "One pod is slow." and p["affects"] == "time per output token."
     assert (p["why"], p["todo"], p["sure"]) == (None, None, None)
     assert p["ruled_out"] == [] and p["not_known"] == []
     assert "The details, as older notes had them." in v["notes"]["details"]
