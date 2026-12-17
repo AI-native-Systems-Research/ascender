@@ -281,6 +281,29 @@ class OpenFailures(GuardCase):
                 S.open_store(self.tmp / "no-wal.db")
         self.assertTrue(conn.closed)  # no connection is left behind
 
+    def test_a_failing_pragma_closes_the_connection_and_raises(self):
+        class Conn:
+            row_factory = None
+            closed = False
+
+            def execute(self, sql, *a):
+                raise sqlite3.DatabaseError("file is not a database")
+
+            def close(self):
+                self.closed = True
+
+        conn = Conn()
+        with mock.patch.object(S.sqlite3, "connect", return_value=conn):
+            with self.assertRaisesRegex(S.StoreError, "file is not a database"):
+                S.open_store(self.tmp / "bad.db")
+        self.assertTrue(conn.closed)  # no connection is left behind
+
+    def test_a_file_that_is_not_a_database_is_refused(self):
+        bad = self.tmp / "junk.db"
+        bad.write_bytes(b"this is not a SQLite database at all" * 64)
+        with self.assertRaisesRegex(S.StoreError, "not a database"):
+            S.open_store(bad, create=False)
+
     def test_unopenable_path_raises_store_error(self):
         # A directory is not a database: sqlite itself fails to connect.
         d = self.tmp / "not-a-db"
