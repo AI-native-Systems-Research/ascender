@@ -576,12 +576,42 @@ def item_plain_for(ws: Path, it: Mapping[str, Any], words: Optional[str] = None
         out["ask"] = said
     out["leads"] = item_leads(ws, it)
     kind = str(it.get("kind") or "")
+    if kind == STALE_KIND and cid and _SAFE_NAME.match(str(cid)) and cid not in (".", ".."):
+        out.update(stale_card(ws, str(cid), iid, why=True))
     what = GO_WHAT.get(kind, "give your go") if kind in GO_KINDS \
         else INPUT_WHAT.get(kind, "answer a question")
     out["few"] = plain.item_few(notes, iid) or what[:1].upper() + what[1:]
     out["tag"] = plain.NEED_TAG.get(kind, "Answer")
     if rec.get("text"):
         out["suggest"] = rec["said"]
+    return out
+
+
+def stale_card(ws: Path, case_id: str, item_id: str, *, why: bool = False,
+               case: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """What a pause's card adds to its plain words (issue #184): the
+    changes that touched the finding, as the inbox item lists them
+    ("changes", seen on "changes_day"), how many came on later days
+    ("changes_more"), and with `why`, the standing rule's answer kept with
+    Ascender's recommendation ("why_asks"; the page draws it from
+    "why_parts"). The finding page leaves `why` off: it shows that answer
+    beside the recommendation already. {} when the finding has no pause
+    for this item, or can't be read."""
+    if case is None:
+        try:
+            case = store.LocalWorkQueue(ws).get(case_id)
+        except (OSError, ValueError):
+            return {}
+    from ascender.changes import stale as stale_mod
+    facts = stale_mod.card_facts(case, item_id)
+    if not facts:
+        return {}
+    out: dict[str, Any] = {"changes": facts["changes"], "changes_day": facts["day"],
+                           "changes_more": facts["more"]}
+    if why:
+        rec = stale_recommendation(case)
+        out["why_asks"] = (rec["why_asks"] if rec and rec.get("item_id") in (None, item_id)
+                           else None)
     return out
 
 
@@ -1737,6 +1767,9 @@ def _page_parts(ws: Path, findings: Mapping[str, dict[str, Any]],
                 said = plain.item_note(f.get("notes"), w["item_id"])
                 if said and w.get("plain"):
                     w["plain"] = dict(w["plain"], ask=said)
+                if w.get("kind") == STALE_KIND and w.get("plain"):
+                    w["plain"] = dict(w["plain"], **stale_card(
+                        ws, f["case_id"], w["item_id"], case=cases[f["case_id"]]))
                 if w["need"] == "input":
                     rec = stale_recommendation(cases[f["case_id"]]) \
                         if w.get("kind") == STALE_KIND else \

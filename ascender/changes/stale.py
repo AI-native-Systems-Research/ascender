@@ -419,6 +419,52 @@ def _seen_word(x: Optional[bool]) -> str:
     return {True: "still seen", False: "not seen", None: "not known"}[x]
 
 
+def change_lines(check: Mapping[str, Any], *, markdown: bool = True) -> list[str]:
+    """Each change that touched the finding, with why: the inbox item's
+    list (markdown, with the change's fingerprint) or the page card's
+    (plain, issue #184). One source, so the two say the same thing."""
+    out = []
+    for c in check.get("changes") or []:
+        if not isinstance(c, Mapping) or not c.get("fingerprint"):
+            continue
+        if markdown:
+            out.append(f"{c.get('title')} (`{c['fingerprint']}`): {c.get('why')}")
+        else:
+            out.append(f"{c.get('title') or c['fingerprint']}: {c.get('why')}")
+    return out
+
+
+def card_facts(case: Mapping[str, Any], item_id: Any) -> Optional[dict[str, Any]]:
+    """What the page's card for a pause's inbox item shows of the changes
+    (issue #184): {"day", "changes": [line], "more": {"count", "days"} |
+    None}. "day" and "changes" are the first check's, the one the inbox
+    item lists; "more" counts the changes on later days while it stayed
+    paused. None when the finding's pause is not this item's (an older
+    item, or one already answered and paused again)."""
+    rec = case.get("stale")
+    if not isinstance(rec, Mapping) or not item_id or rec.get("item_id") != item_id:
+        return None
+    checks = [c for c in rec.get("checks") or [] if isinstance(c, Mapping)]
+    if not checks:
+        return None
+    first = checks[0]
+    day = str(first.get("day") or (rec.get("days") or [""])[0] or "") or None
+    seen = {str(c.get("fingerprint")) for c in first.get("changes") or []
+            if isinstance(c, Mapping)}
+    later: dict[str, set[str]] = {}
+    for c in checks[1:]:
+        d = str(c.get("day") or "")
+        if not d or d == day:
+            continue
+        fps = {str(h.get("fingerprint")) for h in c.get("changes") or []
+               if isinstance(h, Mapping) and h.get("fingerprint")} - seen
+        if fps:
+            later.setdefault(d, set()).update(fps)
+    count = sum(len(v) for v in later.values())
+    return {"day": day, "changes": change_lines(first, markdown=False),
+            "more": {"count": count, "days": sorted(later)} if count else None}
+
+
 def item(check: Mapping[str, Any], day: str, why: Sequence[str] = ()) -> dict[str, Any]:
     """The pause's inbox item. `why`: the "Why this asks you" block
     (standing_rule.why_lines), added once Ascender recommended and the
@@ -428,8 +474,7 @@ def item(check: Mapping[str, Any], day: str, why: Sequence[str] = ()) -> dict[st
     lines = [f"This finding is in progress, at stage **{check.get('stage')}**. "
              f"Its evidence is frozen on {check.get('baseline_day') or 'an unknown day'}.",
              "", f"On {day} these changes were seen, and they touch it:", ""]
-    lines += [f"- {c.get('title')} (`{c['fingerprint']}`): {c['why']}"
-              for c in check.get("changes") or []]
+    lines += [f"- {x}" for x in change_lines(check)]
     lines += ["", f"Are the original symptoms still there on {day}? **{sy.get('summary')}**.",
               ""]
     lines += [f"- {r.get('title') or r['fingerprint']}: {_seen_word(r.get('seen'))}"
