@@ -1,11 +1,12 @@
-"""From the page's HTML to the record (findings guide design, owner
+"""From the window's JSON to the record (findings guide design, owner
 2026-11-25; build step 4, the lead's joining test).
 
-Each test reads a page the server drew, takes the form a person would
-press (the fields exactly as the page wrote them), posts it, reads the
-Confirm page the same way, posts that, and checks what was recorded. So
-the page's forms (ascender.ui.pages) and what the actions read
-(ascender.ui.actions, its FORM CONTRACT) are held together.
+Each test reads the view the window reads (/api/finding, /api/item,
+/api/inbox), builds the body the window's button sends from it, the way
+ascender/ui/web/pane.js does (the item's digest from the finding's items,
+the case digest, `back`, `what`), posts it, posts the Confirm's own fields,
+and checks what was recorded. So what the window sends and what the
+actions read (ascender.ui.actions, its FORM CONTRACT) are held together.
 
 The server runs in a thread and is stopped by the handle the test kept
 (test_findings_actions.Page). Gos use the `world` fixture: the runtime's
@@ -14,16 +15,13 @@ launched.
 """
 from __future__ import annotations
 
-import html
-import re
-
 import pytest
 
 from ascender import cli, guide, guide_requests, inbox, moving_on as M, unattended
 from ascender.cases import action as action_mod, stages, store
 from ascender.investigation.runtime import goes
 from ascender.seams import approvals as approvals_mod
-from ascender.ui import actions, data, lists, pages
+from ascender.ui import actions, data, lists
 
 from phase4_fakes import world  # noqa: F401  (fixture)
 from test_findings_actions import Page, _case_events
@@ -34,8 +32,6 @@ from test_phase6_actions import gh  # noqa: F401  (fixture: a stand-in GitHub CL
 
 WHO = "Avery"
 NOTE = "test both pools, and keep the run under 30 min"
-_FORM = re.compile(r'<form method="post" action="([^"]+)"([^>]*)>(.*?)</form>', re.S)
-_HIDDEN = re.compile(r'<input type="hidden" name="([^"]+)" value="([^"]*)">')
 
 
 @pytest.fixture(autouse=True)
@@ -57,63 +53,36 @@ def page_of():
         p.stop()
 
 
-def _forms(page: str, cls: str | None = None) -> list[tuple[str, str, dict[str, list[str]]]]:
-    """(action, inner HTML, hidden fields) of each POST form on the page
-    (with `cls`, only forms of that class)."""
-    out = []
-    for action, attrs, inner in _FORM.findall(page):
-        if cls is not None and f'class="{cls}"' not in attrs:
-            continue
-        sent: dict[str, list[str]] = {}
-        for k, v in _HIDDEN.findall(inner):
-            sent.setdefault(k, []).append(html.unescape(v))
-        out.append((html.unescape(action), inner, sent))
-    return out
-
-
-def _form(page: str, action: str, cls: str | None = None
-          ) -> tuple[str, dict[str, list[str]]]:
-    """The one form posting to `action` (of class `cls`), with its hidden
-    fields."""
-    found = [(i, s) for a, i, s in _forms(page, cls) if a == action]
-    assert len(found) == 1, (action, [a for a, _, _ in _forms(page, cls)])
-    return found[0]
-
-
-def _get(pg: Page, path: str) -> str:
-    st, _, page = pg.req("GET", path)
-    assert st == 200, page
-    return page
-
-
 def _answers(ws) -> list[str]:
     d = inbox.answers_dir(ws)
     return sorted(p.name for p in d.iterdir()) if d.exists() else []
 
 
-def _press(pg: Page, page: str, action: str, typed: dict[str, str],
-           cls: str | None = None) -> tuple[str, str]:
-    """Press the form posting to `action` (of class `cls`): its hidden
-    fields as drawn, plus what a person types. Returns the Confirm page and
-    its form's action."""
-    inner, sent = _form(page, action, cls)
-    assert sent["step"] == ["preview"] and sent["token"] == [pg.srv.token]
-    for name in typed:          # only fields the page really asks for
-        assert f'name="{name}"' in inner, (name, inner)
-    st, _, conf = pg.post(action, {**sent, **{k: [v] for k, v in typed.items()}})
-    assert st == 200, conf
-    return conf, action
+def _button(view: dict, do: str, item_id: str | None = None) -> dict | None:
+    return next((b for b in view["finding"]["buttons"] if b["do"] == do
+                 and (item_id is None or b.get("item_id") == item_id)), None)
 
 
-def _confirm(pg: Page, conf: str) -> tuple[int, dict, str, tuple[str, dict]]:
-    """Post the Confirm page's own form, as drawn."""
-    (action, _inner, sent), = [f for f in _forms(conf) if f[2].get("step") == ["do"]]
-    st, h, page = pg.post(action, sent)
-    return st, h, page, (action, sent)
+def _go_body(view: dict, iid: str, back: str = "finding") -> dict:
+    """What the pane's go button sends (answerGo): the item from the
+    finding's own items, its digest, choice go, the name, back. No code."""
+    item = view["items"][iid]
+    assert item["state"] == "open" and item["is_go"], item
+    return {"digest": item["digest"], "choice": "go", "who": WHO, "back": back}
+
+
+def _finding_body(view: dict, do: str, **typed) -> dict:
+    """What the pane's finding button sends (findingButton): the case
+    digest, plus `what` for "Do this now", or what the person types."""
+    b = _button(view, do)
+    assert b is not None, [x["do"] for x in view["finding"]["buttons"]]
+    if do == "do-now":
+        return {"digest": view["digest"], "what": b.get("step") or ""}
+    return dict({"digest": view["digest"]}, **typed)
 
 
 def test_a_launch_go_from_the_finding_page_to_the_record(world, page_of):
-    """A go: the finding page's one-click form (no code), its Confirm with
+    """A go: the finding pane's one-click button (no code), its Confirm with
     the go card, then the record: source ui, used once, nothing in
     inbox/answers/ from the page."""
     w = world
@@ -124,64 +93,56 @@ def test_a_launch_go_from_the_finding_page_to_the_record(world, page_of):
     answers = _answers(w.ws)
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
 
-    page = _get(pg, pages.case_link(w.case_id))
-    # The map comes first on the finding page, above today's sections.
-    assert page.index('class="card finding-map"') < page.index('class="card head"')
-    action = pages.item_link(iid) + "/answer"
-    inner, sent = _form(page, action, "go-form")
-    assert 'name="code"' not in inner                         # one click: no code
-    assert sent["choice"] == ["go"] and sent["back"] == ["finding"]
-    conf, _ = _press(pg, page, action, {"who": WHO}, "go-form")
-    assert 'class="go-card"' in conf                          # the card above Confirm
-    assert html.escape(prep["prep_id"]) in conf               # the chat command
-    st, h, _page, again = _confirm(pg, conf)
-    assert st == 303 and h["Location"] == pages.case_link(w.case_id) + "?msg=gone"
+    view = pg.finding(w.case_id)
+    assert iid in [x["item_id"] for s in view["finding"]["steps"] for x in s["waits"]]
+    c = pg.confirm(f"/inbox/{iid}/answer", _go_body(view, iid))
+    assert c["card"] is not None and c["card"]["item_id"] == iid    # the go card
+    assert prep["prep_id"] in c["command"]                           # the chat command
+    assert "code" not in c["fields"]
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "gone", res
+    assert res["done"]["open"] == {"type": "finding", "id": w.case_id}
 
     rows = appr.launch_approvals(w.study())
     assert [(r.get("source"), r.get("who")) for r in rows] == [("ui", WHO)]
-    st, _, page = pg.post(*again)                             # the same Confirm again
-    assert st == 400
+    assert pg.do(c)[0] == 400                                         # the same Confirm again
     assert len(appr.launch_approvals(w.study())) == 1
-    assert _answers(w.ws) == answers                          # the page wrote none
+    assert _answers(w.ws) == answers                                  # the page wrote none
 
 
 def test_a_plan_go_from_the_first_page_to_the_record(world, page_of):
-    """The same from the first page, "To do" (issue #148): its row opens
-    the go's own page, with the list on the left; the go given there is
-    recorded once, and the next open item in that list opens (or the list,
-    when none is left)."""
+    """The same from Needs you (issue #148): its card opens the go's
+    finding; the go given there is recorded once, and the Done opens the
+    next open item in that list (or the list, when none is left)."""
     w = world
     iid = planned(w)["item_id"]
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
     key = next(r["list"] for f in guide.build_map(w.ws)["findings"] for s in f["steps"]
                for r in s["waits"] if r["item_id"] == iid)
-    first = _get(pg, lists.list_link(key))
-    link = lists.item_page(iid, key)
-    assert f'href="{html.escape(link)}"' in first and 'class="go-form"' not in first
-    page = _get(pg, link)
-    action = pages.item_link(iid) + "/answer"
-    inner, sent = _form(page, action, "go-form")
-    assert 'name="code"' not in inner and sent["back"] == [key]
-    conf, _ = _press(pg, page, action, {"who": WHO}, "go-form")
-    assert 'class="go-card"' in conf
-    st, h, _page, again = _confirm(pg, conf)
+    card = next(c for c in pg.cards("needs") if c.get("item_id") == iid)
+    assert card["list"] == key and card["case_id"] == w.case_id
+    view = pg.finding(card["case_id"])
+    c = pg.confirm(f"/inbox/{iid}/answer", _go_body(view, iid, back=key))
+    assert c["card"] is not None
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "gone", res
     left = [r["id"] for r in lists.todo_lists(guide.build_map(w.ws))[key]]
-    assert st == 303 and h["Location"] == (
-        lists.item_page(left[0], key, done=iid) if left
-        else lists.list_link(key) + "&done=" + iid) + "&msg=gone"
+    want = {"type": "item", "id": left[0], "list": key} if left else \
+        {"type": "list", "list": key}
+    assert res["done"]["open"] == want
     assert _case(w)["plan"]["approved"]["source"] == "ui"
     used = _case_events(w.ws, w.case_id, "go-used")
     assert [e["source"] for e in used] == ["ui"]
-    assert pg.post(*again)[0] == 400
+    assert pg.do(c)[0] == 400
     assert len(_case_events(w.ws, w.case_id, "go-used")) == 1
     assert _answers(w.ws) == []
 
 
 def test_change_the_plan_at_the_run_go_then_do_this_now(world, page_of, capsys):
-    """Change the plan at the run's go, from the finding page: the launch
+    """Change the plan at the run's go, from the finding pane: the launch
     card is superseded, the finding is back at its plan, and `ascender
     move-on` names the owner's note. Then the finding moves on by itself,
-    so the page offers "Do this now": pressing it queues the step, the map
+    so the pane offers "Do this now": pressing it queues the step, the map
     shows it asked and offers it no more."""
     w = world
     approved_plan(w)
@@ -192,16 +153,16 @@ def test_change_the_plan_at_the_run_go_then_do_this_now(world, page_of, capsys):
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
     cid = w.case_id
 
-    page = _get(pg, pages.case_link(cid))
-    action = pages.finding_link(cid) + "/change-plan"
-    conf, _ = _press(pg, page, action, {"note": NOTE, "who": WHO})
-    assert "case review" in html.unescape(conf)                # the chat command
-    st, h, _page, _again = _confirm(pg, conf)
-    assert st == 303, _page
-    assert h["Location"] == pages.case_link(cid) + "?msg=plan-back"
+    view = pg.finding(cid)
+    c = pg.confirm(f"/finding/{cid}/change-plan",
+                   _finding_body(view, "change-plan", note=NOTE, who=WHO))
+    assert "case review" in c["command"]                              # the chat command
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "plan-back", res
+    assert res["done"]["open"] == {"type": "finding", "id": cid}
 
-    c = _case(w)
-    assert c["stage"] == "plan" and c["plan"]["approved"] is None
+    case = _case(w)
+    assert case["stage"] == "plan" and case["plan"]["approved"] is None
     assert inbox.handled(w.ws)[iid]["result"] == f"superseded: {WHO} sent the plan back"
     (ev,) = [e for e in store.LocalWorkQueue(w.ws).events(cid) if e["kind"] == "plan-reworked"]
     assert ev["source"] == "ui" and ev["detail"]["note"] == NOTE
@@ -212,27 +173,27 @@ def test_change_the_plan_at_the_run_go_then_do_this_now(world, page_of, capsys):
     assert NOTE in capsys.readouterr().out
 
     # Back at its plan, the finding moves on by itself: "Do this now".
-    page = _get(pg, pages.case_link(cid))
-    action = pages.finding_link(cid) + "/do-now"
-    inner, sent = _form(page, action)
-    assert 'name="who"' not in inner                          # a request names no one
-    conf, _ = _press(pg, page, action, {})
-    st, h, _page, _again = _confirm(pg, conf)
-    assert st == 303 and h["Location"] == pages.case_link(cid) + "?msg=queued"
+    view = pg.finding(cid)
+    body = _finding_body(view, "do-now")
+    assert "who" not in body                                          # a request names no one
+    c = pg.confirm(f"/finding/{cid}/do-now", body)
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "queued", res
     f = guide.build_map(w.ws, case_id=cid)["findings"][0]
-    assert [r["step"] for r in f["requested"]] == sent["what"]
+    assert [r["step"] for r in f["requested"]] == [body["what"]]
     assert not [b for b in f["buttons"] if b["do"] == "do-now"]
-    page = _get(pg, pages.case_link(cid))
-    assert pages.finding_link(cid) + "/do-now" not in [a for a, _, _ in _forms(page)]
-    assert "Asked for the next run" in page
-    assert _answers(w.ws) == answers                          # the page wrote none
+    view = pg.finding(cid)
+    assert _button(view, "do-now") is None
+    assert [r["step"] for r in view["finding"]["requested"]] == [body["what"]]
+    assert _answers(w.ws) == answers                                  # the page wrote none
 
 
-def test_every_form_on_the_pages_sends_what_the_actions_read(world, page_of):
-    """The FORM CONTRACT (ascender/ui/actions.py): a go or answer form sends
-    the item digest and back (one of actions.BACK); a finding's form
-    sends the case digest; "Do this now" sends `what`; no form has a code
-    field."""
+def test_every_button_in_the_views_sends_what_the_actions_read(world, page_of):
+    """The FORM CONTRACT (ascender/ui/actions.py): the views give each go
+    or answer its item digest (the one actions read) and each finding
+    button the case digest; "Do this now" names a step the actions take;
+    every button names an action the server takes; no view asks for a
+    code."""
     w = world
     approved_plan(w)
     prep = w.prepared()
@@ -240,66 +201,64 @@ def test_every_form_on_the_pages_sends_what_the_actions_read(world, page_of):
                       appr=approvals_mod.local(w.ws, w.tools()))
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
     seen = set()
-    items = [lists.item_page(i["item_id"]) for i in data.inbox_view(w.ws)
-             if i["state"] == "open"]
-    assert items
-    for path in ("/", "/findings", pages.case_link(w.case_id), *items):
-        for action, inner, sent in _forms(_get(pg, path)):
-            assert 'name="code"' not in inner, (path, action)
-            if action.endswith("/answer"):
-                iid = action.split("/")[2]
-                assert sent["digest"] == [data.item_digest(w.ws, iid)]
-                assert sent.get("back", ["inbox"])[0] in actions.BACK
-                seen.add("answer")
-            elif action.startswith("/finding/"):
-                name = action.rsplit("/", 1)[1]
-                assert name in actions.FINDING_ACTIONS
-                assert sent["digest"] == [data.case_digest(w.ws, w.case_id)]
-                if name == "do-now":
-                    assert sent["what"][0] in guide_requests.REQUEST_STEPS
-                seen.add(name)
+    view = pg.finding(w.case_id)
+    assert view["digest"] == data.case_digest(w.ws, w.case_id)
+    for iid, item in view["items"].items():
+        if item["state"] == "open":
+            assert item["digest"] == data.item_digest(w.ws, iid)
+            seen.add("answer")
+    for b in view["finding"]["buttons"]:
+        if b.get("item_id"):
+            assert b["item_id"] in view["items"]
+            continue
+        assert b["do"] in actions.FINDING_ACTIONS, b
+        if b["do"] == "do-now":
+            assert b["step"] in guide_requests.REQUEST_STEPS
+        seen.add(b["do"])
+    opened = [i for i in data.inbox_view(w.ws) if i["state"] == "open"]
+    assert opened
+    for i in opened:
+        v = pg.item(i["item_id"])
+        assert v["item"]["digest"] == data.item_digest(w.ws, i["item_id"])
+        back = (v["ref"] or {}).get("list") or "inbox"
+        assert back in actions.BACK
+    for c in pg.cards("needs"):
+        assert "code" not in c and "short_code" not in c
     assert {"answer", "change-plan", "not-worth-it"} <= seen
 
 
-@pytest.mark.parametrize("back, where", [
-    ("finding", "case"), ("finding:waits-go", "case:waits-go"), ("either-way", "item"),
-    ("home", "/"), ("inbox", "/"), ("elsewhere", "/")])
-def test_a_refused_answer_goes_back_to_the_page_it_came_from(world, page_of, back, where):
-    """A go posted from the finding page, an item's page or To do that is
-    refused (here: no name) links Back to that page. "home" and "inbox"
-    stay in BACK for a form drawn before issue #148; both are To do now. A
-    `back` that is not one of BACK goes to To do."""
+@pytest.mark.parametrize("back", ["finding", "finding:waits-go", "either-way", "home",
+                                  "inbox", "elsewhere"])
+def test_a_refused_answer_writes_nothing_from_any_page(world, page_of, back):
+    """A go posted from the finding pane, an item's pane or Needs you that
+    is refused (here: no name) does nothing; the window stays where it was.
+    "home" and "inbox" stay in BACK for a client from before issue #148;
+    a `back` that is not one of BACK is refused too."""
     w = world
     iid = planned(w)["item_id"]
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
-    st, _, page = pg.preview(pages.item_link(iid) + "/answer", {
+    st, res = pg.preview(f"/inbox/{iid}/answer", {
         "digest": data.item_digest(w.ws, iid), "choice": "go", "back": back})
-    assert st == 400, page
-    link = {"case": pages.case_link(w.case_id),
-            "case:waits-go": lists.finding_page(w.case_id, "waits-go"),
-            "item": lists.item_page(iid, "either-way")}.get(where, where)
-    assert f'<a href="{html.escape(link)}">Back</a>' in page
+    assert st == 400 and res["kind"] == "not-done", res
+    assert inbox.status(w.ws, w.item(iid)) == "open"
     assert _answers(w.ws) == []
 
 
 # --------------------------------------------------------------------------- #
-# Rung 3 and filing through the page (step 4 review): one click, then
+# Rung 3 and filing through the window (step 4 review): one click, then
 # Confirm with the go card, and still what they need today. Rung 3 needs
 # someone present (owner decision 2026-11-24); filing is refused unattended
 # and is filed once. Both are apply.answer's and groundwork's own checks.
 # --------------------------------------------------------------------------- #
 
 
-def _go_from_the_finding_page(pg: Page, cid: str, iid: str) -> tuple[str, str]:
-    """The finding page's one-click go form for `iid` pressed with a name:
-    the Confirm page (with the go card) and the finding page it came from."""
-    page = _get(pg, pages.case_link(cid))
-    action = pages.item_link(iid) + "/answer"
-    inner, sent = _form(page, action, "go-form")
-    assert 'name="code"' not in inner and sent["choice"] == ["go"]
-    conf, _ = _press(pg, page, action, {"who": WHO}, "go-form")
-    assert 'class="go-card"' in conf                          # the card above Confirm
-    return conf, page
+def _go_from_the_finding_page(pg: Page, cid: str, iid: str) -> dict:
+    """The finding pane's one-click go for `iid`, with a name: its Confirm
+    (with the go card)."""
+    view = pg.finding(cid)
+    c = pg.confirm(f"/inbox/{iid}/answer", _go_body(view, iid))
+    assert c["card"] is not None and "code" not in c["fields"]     # the card above Confirm
+    return c
 
 
 def test_a_rung3_go_from_the_finding_page_is_recorded_as_ui_and_used_once(world, page_of):
@@ -309,16 +268,17 @@ def test_a_rung3_go_from_the_finding_page_is_recorded_as_ui_and_used_once(world,
     assert w.item(iid)["kind"] == "rung3-approval"
     answers = _answers(w.ws)              # the setup's own inbox answers
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
-    conf, _ = _go_from_the_finding_page(pg, w.case_id, iid)
-    st, h, _page, again = _confirm(pg, conf)
-    assert st == 303 and h["Location"] == pages.case_link(w.case_id) + "?msg=gone", _page
+    c = _go_from_the_finding_page(pg, w.case_id, iid)
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "gone", res
+    assert res["done"]["open"] == {"type": "finding", "id": w.case_id}
     a = _case(w)["rung3"]["approved"]
     assert (a["who"], a["source"]) == (WHO, "ui")
     (row,) = [g for g in goes.list_used(w.study()) if g["kind"] == "rung3"]
     # A live go (chat or page) names what the owner gave, not an answer file.
     assert (row["who"], row["source"], row["item_id"]) == (WHO, "ui", None)
     assert iid in inbox.handled(w.ws)                         # the go item is spent
-    assert pg.post(*again)[0] == 400                          # the same Confirm again
+    assert pg.do(c)[0] == 400                                 # the same Confirm again
     assert len([g for g in goes.list_used(w.study()) if g["kind"] == "rung3"]) == 1
     assert _answers(w.ws) == answers                          # the page wrote none
 
@@ -330,17 +290,16 @@ def test_a_rung3_go_from_the_page_is_refused_unattended_and_stays_unused(world, 
     _plan, res = R3.handed_off(w)
     iid = res["item_id"]
     attended = page_of(w.ws, environ=w.env, tools=w.tools())
-    conf, _ = _go_from_the_finding_page(attended, w.case_id, iid)
-    (action, _inner, sent), = [f for f in _forms(conf) if f[2].get("step") == ["do"]]
+    c = _go_from_the_finding_page(attended, w.case_id, iid)
     away = page_of(w.ws, environ=w.environ(True), tools=w.tools(True))
     before = R3._files(w.ws)
-    st, _, page = away.post(action, sent)
-    assert st in (400, 403), page
+    st, res = away.do(c)
+    assert st in (400, 403), res
     assert R3._files(w.ws) == before
     assert _case(w)["rung3"]["approved"] is None
     assert not [g for g in goes.list_used(w.study()) if g["kind"] == "rung3"]
-    st, h, page = attended.post(action, sent)
-    assert st == 303, page
+    st, res = attended.do(c)
+    assert st == 200 and "done" in res, res
     assert _case(w)["rung3"]["approved"]["source"] == "ui"
 
 
@@ -352,21 +311,21 @@ def test_file_it_from_the_finding_page_files_once_with_source_ui(world, gh, page
     assert w.item(iid)["kind"] == "issue-approval"
     answers = _answers(w.ws)              # the setup's own inbox answers
     pg = page_of(w.ws, environ=env, tools=w.tools())
-    conf, _ = _go_from_the_finding_page(pg, w.case_id, iid)
+    c = _go_from_the_finding_page(pg, w.case_id, iid)
     assert gh.calls() == []                                   # the preview files nothing
-    st, h, _page, again = _confirm(pg, conf)
-    assert st == 303 and h["Location"] == pages.case_link(w.case_id) + "?msg=gone", _page
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "gone", res
     assert len(gh.issues()) == 1
-    c = _case(w)
-    assert c["status"] == "closed" and c["closed"]["as"] == "filed"
-    assert c["action"]["filed"]["who"] == WHO
+    case = _case(w)
+    assert case["status"] == "closed" and case["closed"]["as"] == "filed"
+    assert case["action"]["filed"]["who"] == WHO
     (ev,) = _case_events(w.ws, w.case_id, "filed")
     assert (ev["who"], ev["source"]) == (WHO, "ui")
     issue_gos = [e for e in _case_events(w.ws, w.case_id, "go-used")
                  if e["detail"]["kind"] == "issue"]
     assert [e["source"] for e in issue_gos] == ["ui"]
     n = len(gh.calls())
-    assert pg.post(*again)[0] == 400                          # the same Confirm again
+    assert pg.do(c)[0] == 400                                 # the same Confirm again
     assert len(gh.calls()) == n and len(gh.issues()) == 1
     assert _answers(w.ws) == answers                          # the page wrote none
 
@@ -378,14 +337,13 @@ def test_file_it_from_the_page_is_refused_unattended(world, gh, page_of):
     P6.to_verdict(w, "project-bug")
     iid = action_mod.draft(w.ws, w.case_id, by="test agent", tools=w.tools())["item_id"]
     attended = page_of(w.ws, environ=gh.env(w), tools=w.tools())
-    conf, _ = _go_from_the_finding_page(attended, w.case_id, iid)
-    (action, _inner, sent), = [f for f in _forms(conf) if f[2].get("step") == ["do"]]
+    c = _go_from_the_finding_page(attended, w.case_id, iid)
     away = page_of(w.ws, environ=gh.env(w, unattended_=True), tools=w.tools(True))
     before = R3._files(w.ws)
-    st, _, page = away.post(action, sent)
-    assert st in (400, 403), page
+    st, res = away.do(c)
+    assert st in (400, 403), res
     assert gh.calls() == [] and R3._files(w.ws) == before
     assert _case(w)["action"]["filed"] is None
-    st, h, page = attended.post(action, sent)
-    assert st == 303, page
+    st, res = attended.do(c)
+    assert st == 200 and "done" in res, res
     assert len(gh.issues()) == 1

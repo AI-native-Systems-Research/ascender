@@ -260,6 +260,13 @@ Caveats, from that host's documentation:
 - `Bash(*ascender ui*)` keeps a scheduled session from starting its own copy
   of the page and learning its token. `ascender ui` also refuses by
   itself when the unattended flag is set.
+- The page's helper bot runs the owner's own agent command
+  (`guide.helper_command` in `cluster.yaml`, set only on the owner's go)
+  once per question, with `ASCENDER_UNATTENDED=1`. So every command that
+  records the owner's choice refuses there, and it only reads
+  (`skills/ascender-helper/SKILL.md`). It runs in `guide.helper_folder`,
+  with that folder's guards: point it at the scheduled run's folder, so
+  this same list holds for it.
 - These rules apply to every session that reads the file. If the owner
   files issues from an attended session in the same folder, keep the `gh`
   and `ascender case file` rules in the scheduled sessions' settings only.

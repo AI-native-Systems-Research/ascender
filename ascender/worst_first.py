@@ -12,7 +12,7 @@ seen, its ID), never by an agent. Inside a pool, the order is:
 The owner chose the size of the miss before goal priority (2026-12-15), and
 red only for a miss of RED_AT times or more, so red stays rare.
 
-Pure functions, no page code: ascender.ui.pages draws what these say.
+Pure functions, no page code: the page (ascender.ui.api) shows what these say.
 """
 from __future__ import annotations
 

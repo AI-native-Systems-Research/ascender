@@ -1,0 +1,147 @@
+"""The helper bot's settings in cluster.yaml (guide.helper_command and
+guide.helper_folder), drafted through `ascender cluster change draft`
+(--set-helper-command, --set-helper-folder, --clear-helper-command) and
+from the Configuration view's Helper bot form.
+
+Made-up workspaces in temp folders only."""
+from __future__ import annotations
+
+import json
+
+import pytest
+import yaml
+
+from ascender import cli, cluster_change as cc, ledger, unattended
+from ascender.ui import actions, helper
+
+WHO = "Avery"
+
+CLUSTER = """\
+# Made-up cluster facts. The owner's comments stay.
+cluster_id: c1
+prometheus:
+  url: https://prom.example
+  token_file: /made/up/token
+pools:
+  - id: main
+    namespace: main-serving
+    inference_pool: main-prod
+
+guide:
+  notify_command: [echo, hi]   # keep me
+"""
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+    w = tmp_path / "ws"
+    w.mkdir()
+    (w / "cluster.yaml").write_text(CLUSTER)
+    return w
+
+
+def _draft(ws, **kw):
+    return cc.draft(ws, why="a made-up reason", by=WHO, ops=cc.parse_ops(**kw))
+
+
+def _approve(ws, res):
+    return cc.decide(ws, res["name"], "approve", digest=res["sha256"], who=WHO, source="chat",
+                     quote=f"go {res['code']}")
+
+
+def _guide(ws):
+    return yaml.safe_load((ws / "cluster.yaml").read_text()).get("guide") or {}
+
+
+def test_the_keys_match_what_the_helper_reads():
+    assert cc.HELPER_KEY == helper.COMMAND_KEY
+    assert cc.HELPER_FOLDER_KEY == helper.FOLDER_KEY
+    assert cc.GUIDE == helper.SECTION
+    for op in ("set_helper_command", "set_helper_folder", "clear_helper_command"):
+        assert op in cc.OPS and op in cc.OWNER_ONLY_OPS
+
+
+def test_set_then_clear_the_helper(ws, tmp_path):
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    res = _draft(ws, set_helper_command='["claude", "-p"]', set_helper_folder=str(folder))
+    assert "helper" in res["name"]
+    assert any("the helper bot: the local page runs [claude, -p]" in x
+               for x in res["explain"]["widens"])
+    assert any("guide.helper_folder" in x for x in res["explain"]["lines"])
+    _approve(ws, res)
+    g = _guide(ws)
+    assert g["helper_command"] == ["claude", "-p"]
+    assert g["helper_folder"] == str(folder)
+    assert g["notify_command"] == ["echo", "hi"]
+    assert "# keep me" in (ws / "cluster.yaml").read_text()
+    s = helper.settings(ws)
+    assert s["command"] == ["claude", "-p"] and s["folder"] == str(folder)
+    assert s["problem"] is None
+
+    res = _draft(ws, clear_helper_command=True)
+    assert any("Takes the helper bot's command out" in x for x in res["explain"]["lines"])
+    _approve(ws, res)
+    g = _guide(ws)
+    assert "helper_command" not in g and "helper_folder" not in g
+    assert g["notify_command"] == ["echo", "hi"]
+    assert helper.settings(ws)["command"] is None
+
+
+def test_clearing_when_nothing_is_set_is_refused(ws):
+    with pytest.raises(cc.ClusterChangeError, match="no helper command to clear"):
+        _draft(ws, clear_helper_command=True)
+
+
+@pytest.mark.parametrize("kw, words", [
+    ({"set_helper_command": '["kubectl", "get"]'}, "kubectl"),
+    ({"set_helper_command": '["/bin/sh", "-c", "x"]'}, "shell"),
+    ({"set_helper_command": "claude -p"}, "JSON list"),
+    ({"set_helper_folder": "relative/folder"}, "full path"),
+    ({"set_helper_folder": "/made/up/not/there"}, "not a folder"),
+    ({"set_helper_folder": " "}, "needs the folder"),
+    ({"set_helper_command": '["claude"]', "clear_helper_command": True}, "give it alone"),
+])
+def test_bad_helper_values_are_refused_before_anything_is_drafted(kw, words):
+    with pytest.raises(cc.ClusterChangeError, match=words):
+        cc.parse_ops(**kw)
+
+
+def test_the_standing_rule_never_applies_a_helper_edit(ws):
+    res = cc.draft(ws, why="w", by=WHO, ops=cc.parse_ops(set_helper_command='["claude", "-p"]'),
+                   ask=False)
+    grant = type("G", (), {"ok": True, "record": lambda self: {"who": "ascender",
+                                                                "source": "standing-rule"}})()
+    with pytest.raises(cc.ClusterChangeError, match="only the owner's go"):
+        cc.apply_under_rule(ws, res["name"], grant=grant)
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+
+
+def test_the_command_line_drafts_the_helper(ws, tmp_path, capsys):
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    rc = cli.main(["cluster", "change", "draft", "--why", "w", "--by", WHO,
+                   "--set-helper-command", '["codex", "exec"]', "--set-helper-folder",
+                   str(folder), "--workspace", str(ws)])
+    assert rc == 0
+    assert "cluster change" in capsys.readouterr().out
+    drafted = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == cc.DRAFTED]
+    assert drafted
+    assert (ws / "cluster.yaml").read_text() == CLUSTER        # only a draft
+
+
+def test_the_form_fields_become_the_same_edits(tmp_path):
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    kw, flags, keep = actions._cluster_edits({"helper_command": ["claude\n-p\n"],
+                                              "helper_folder": [str(folder)]})
+    assert kw == {"set_helper_command": ["claude", "-p"], "set_helper_folder": str(folder)}
+    assert flags == ["--set-helper-command", json.dumps(["claude", "-p"]),
+                     "--set-helper-folder", str(folder)]
+    assert keep["helper_command"] == ["claude", "-p"]
+    kw, flags, _ = actions._cluster_edits({"clear_helper": ["1"]})
+    assert kw == {"clear_helper_command": True} and flags == ["--clear-helper-command"]
+    with pytest.raises(actions.ActionError, match="not both"):
+        actions._cluster_edits({"helper_command": ["claude"], "clear_helper": ["1"]})

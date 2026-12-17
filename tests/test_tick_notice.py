@@ -14,7 +14,7 @@ import guide_fakes as gf
 import phase3_fakes as fk
 from ascender import inbox, moving_on, notices, notify, report, tick, unattended, view
 from ascender.cases import edit, store
-from ascender.ui import data, pages
+from ascender.ui import api
 from words_check import old_words
 
 AT = "2026-11-23T10:00:00Z"
@@ -261,15 +261,25 @@ def test_no_old_words_in_the_report_or_the_moving_on_list(w):
     assert old_words("\n".join(moving_on.lines(moving_on.next_steps(w.root)))) == []
 
 
-_TAG = re.compile(r"<[^>]+>")
+#: Keys whose values are names a program reads, not words a person reads
+#: (IDs, paths, kinds, the timeline's raw detail, drawn charts).
+_NAMES = {"id", "case_id", "item_id", "short_id", "kind", "list", "key", "type", "do", "path",
+          "file", "rel", "detail", "svg", "strip_svg", "digest", "command", "argv", "state",
+          "source", "check", "group", "need", "batch", "fact", "pool", "pool_id", "goal_id",
+          "choice", "slug", "repo", "event", "at", "day", "name"}
 
 
-def _text(html_page: str) -> str:
-    """The page's words: the frame's top bar (it shows the temp folder's
-    path) and the tags taken out."""
-    import html
-    body = html_page.split("</header>", 1)[1]
-    return html.unescape(_TAG.sub(" ", body))
+def _words(v, key=None):
+    """Every text value a person reads in the window's JSON."""
+    if isinstance(v, dict):
+        for k, x in v.items():
+            if k not in _NAMES:
+                yield from _words(x, k)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _words(x, key)
+    elif isinstance(v, str) and key not in _NAMES:
+        yield v
 
 
 def test_no_old_words_on_the_page(w):
@@ -277,17 +287,10 @@ def test_no_old_words_on_the_page(w):
     ws = w.root
     w.case("oak-plan", title=TITLE, stage="plan-review")
     w.go_item("plan-approval", case_id="oak-plan")
-    ctx = pages.Ctx(workspace="WS", cluster_id=gf.CLUSTER_ID, token="t" * 8,
-                    fingerprint="f", loaded_at="00:00:00")
-    from ascender.ui import lists as lists_mod
-    lists = [pages.findings_page(ctx, data.findings_view(ws), k)
-             for k in lists_mod.FINDING_KEYS] + [
-             pages.todo_page(ctx, data.todo_view(ws), k) for k in lists_mod.TODO_KEYS]
-    found = [pages.case_page(ctx, data.case_view(ws, c["case_id"]))
-             for c in store.LocalWorkQueue(ws).all()]
-    assert "Nothing for you to do" in _text(lists[0]) and "To do" in _text(lists[-1])
-    # The timeline shows each event's detail as JSON, whose keys keep their
-    # names (case_id, signals): those are not words a person reads.
-    keys = ['"case_id"', '"signals"', '"case"', '"cases"']
-    for page in [*lists, *found]:
-        assert old_words(_text(page), allow=keys) == []
+    folders = {f: api.inbox_view(ws, f) for f in api.FOLDERS}
+    found = [api.finding_view(ws, c["case_id"]) for c in store.LocalWorkQueue(ws).all()]
+    assert found and any(g["cards"] for g in folders["all"]["groups"])
+    assert [f["name"] for f in folders["needs"]["folders"]][0] == "Needs you"
+    for view_ in [*folders.values(), *found]:
+        text = "\n".join(_words(view_))
+        assert old_words(text) == [], old_words(text)

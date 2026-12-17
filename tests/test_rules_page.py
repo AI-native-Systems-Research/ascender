@@ -1,12 +1,12 @@
-"""The rules page (`ascender ui`, /rules): every rule and how each pool has
-it set up, read only, on a made-up workspace.
+"""Goals and rules in the page's Configuration view (`ascender ui`, GET
+/api/config): every rule and how each pool has it set up, read only, on a
+made-up workspace. The view's data is ascender.ui.data.rules_view; the
+server adds each evidence record's chart (ascender.ui.api.config_view).
 
 Each test that starts a server stops only that server (never anything by
 name)."""
 from __future__ import annotations
 
-import http.client
-import threading
 from pathlib import Path
 
 import pytest
@@ -14,8 +14,9 @@ import yaml
 
 import made_up_cluster as mu
 from ascender import unattended
-from ascender.ui import data, server
+from ascender.ui import api, data
 from detectors.core import facts
+from ui_fakes import Running
 
 APPROVED_ID = "made-up-approved-preemptions-doubled"
 APPROVED = [{
@@ -137,40 +138,23 @@ def test_a_watch_only_rule_is_marked(ws):
     assert r["watch_only"] == {"alpha": "seen every day"}
 
 
-def _get(srv, path):
-    c = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=10)
-    c.request("GET", path, headers={"Host": f"127.0.0.1:{srv.port}",
-                                    "Cookie": f"{srv.cookie}={srv.token}"})
-    r = c.getresponse()
-    out = r.status, r.read().decode("utf-8")
-    c.close()
-    return out
-
-
-def test_the_page_shows_every_rule_and_escapes(ws):
-    srv = server.UIServer(ws, environ={})
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
+def test_the_view_shows_every_rule_and_keeps_words_as_data(ws):
+    r = Running(ws)
     try:
-        st, page = _get(srv, "/rules")
-        assert st == 200
-        assert 'href="/rules">Goals and rules</a>' in page  # the top bar, marked active
-        assert "<th>alpha</th><th>beta</th><th>gamma</th>" in page
-        for rid in ("prom-reachable", "pool-saturation-present", "dcgm-available"):
-            assert f'<span class="cid">{rid}</span>' in page
-        st, page = _get(srv, "/rules?pool=alpha")
-        assert st == 200
-        assert "warn above 0.6<br>critical above 0.85" in page
-        assert "&lt;b&gt;made up&lt;/b&gt;" in page and "<b>made up</b>" not in page
-        assert "no alert levels: it only reports a number" in page
-        st, page = _get(srv, "/rules?pool=gamma")
-        assert "gamma is not set up" in page
-        st, page = _get(srv, "/rules?pool=%3Cscript%3E")       # unknown: all pools
-        assert st == 200 and "<script>" not in page.split("</head>")[1]
+        st, v = r.get("/api/config")
     finally:
-        srv.shutdown()
-        srv.server_close()
-        t.join(5)
+        r.stop()
+    assert st == 200
+    rules = v["rules"]
+    assert rules["pools"] == ["alpha", "beta", "gamma"]
+    ids = {x["id"] for g in rules["groups"] for x in g["rules"]}
+    assert {"prom-reachable", "pool-saturation-present", "dcgm-available"} <= ids
+    sat = _rule(rules, "pool-saturation-present")["fits"]["alpha"]
+    assert sat["levels"] == ["warn above 0.6", "critical above 0.85"]
+    # a rule's own words are data: the window shows them as text, never as HTML
+    assert sat["why"] == "<b>made up</b>"
+    assert _rule(rules, "epp-ready-endpoints")["fits"]["alpha"]["levels"] == []
+    assert "not fitted" in rules["pool_info"]["gamma"]["problem"]
 
 
 # --------------------------------------------------------------------------- #
@@ -178,8 +162,6 @@ def test_the_page_shows_every_rule_and_escapes(ws):
 # --------------------------------------------------------------------------- #
 
 import json  # noqa: E402
-
-from ascender.ui import pages  # noqa: E402
 
 
 def _verdict(rid, verdict, value, fmt, thresholds=None, **kw):
@@ -287,49 +269,34 @@ def test_an_unreadable_day_is_named_and_the_page_still_shows(day_ws):
 
 
 def test_the_bar_has_its_zones_a_dot_and_normal():
-    svg = pages._bar(0.9, {"warn_above": 0.6, "crit_above": 0.85}, dot="o-crit",
+    from ascender.ui import charts
+    svg = charts.bar(0.9, {"warn_above": 0.6, "crit_above": 0.85}, dot="o-crit",
                      label="x", normal=0.3, unit="ratio")
     assert svg.count('class="z-ok"') == svg.count('class="z-warn"') == 1
     assert svg.count('class="z-crit"') == 1 and 'class="normal"' in svg
     assert 'class="dot o-crit"' in svg and "style" not in svg      # the CSP forbids inline style
-    # a ratio that stays in 0..1 is drawn on 0..1: 0.9 sits at 90% of the width
-    w = pages.BAR_W - 2 * pages.BAR_PAD
-    assert f'cx="{pages.BAR_PAD + 0.9 * w:.1f}"' in svg
-    # below levels: critical on the left
-    low = pages._bar(80.0, {"warn_below": 90.0, "crit_below": 50.0}, dot="o-warn", label="x")
+    low = charts.bar(80.0, {"warn_below": 90.0, "crit_below": 50.0}, dot="o-warn", label="x")
     assert low.index("z-crit") < low.index("z-warn") < low.index("z-ok")
-    # no levels, no number, or OK only at one point ("warn above 0"): no bar
-    assert pages._bar(3.0, {}, dot="o-ok", label="x") == ""
-    assert pages._bar(None, {"warn_above": 1.0}, dot="o-ok", label="x") == ""
-    assert pages._bar(0.0, {"warn_above": 0.0, "crit_above": 10.0}, dot="o-ok", label="x") == ""
-    assert pages._bar(20.0, {"warn_above": 20.0, "warn_below": 20.0}, dot="o-ok", label="x") == ""
+    assert charts.bar(3.0, {}, dot="o-ok", label="x") == ""
+    assert charts.bar(None, {"warn_above": 1.0}, dot="o-ok", label="x") == ""
 
 
-def test_the_pool_page_shows_goals_then_rules_problems_first(day_ws):
-    v = data.rules_view(day_ws)
-    ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
-    page = pages.rules_page(ctx, v, "alpha")
-    body = page.split("</header>")[1]
-    assert body.index("<h2>Goals") < body.index("<h2>Rules")
-    assert "2026-10-30 is stored, but its rules have not run yet" in body
-    assert "still a draft" in body and "6.2 s" in body and "missed" in body
-    assert "150%</span> used" in body and "2 of 24 hours missed" in body
-    assert "not known: 2 of 7 days missing" in body
-    # latency (alpha's first kind) comes before reliability; telemetry after both
-    h3 = [b.split("<")[0].strip() for b in body.split('<h3 class="group">')[1:]]
-    assert h3[:2] == ["Latency", "Reliability"] and h3.index("Can the numbers be trusted") > 1
-    # inside a group, a critical rule comes before an OK one
-    group = next(g for g in v["groups"] if g["kind"] == _rule(v, "pool-saturation-present")["kind"])
-    ids = [r["id"] for r in sorted(group["rules"], key=lambda r: pages._rank(r, ["alpha"]))]
-    assert ids[0] == "pool-saturation-present"
-    assert '<span class="res o-crit"' in body and '<svg class="bar"' in body
-    assert "(+200%)" in body                                         # drift from normal
-    assert "(it read 0.990)" in body                                 # off now, older number
-    # a rule's own words are escaped, wherever they show
-    assert "&lt;i&gt;no series&lt;/i&gt;" in body and "<i>no series</i>" not in body
-    # the all-pools view: a column per pool, the number in each
-    allp = pages.rules_page(ctx, v, "").split("</header>")[1]
-    assert "<th>Pool</th>" in allp and '<span class="res o-crit"' in allp
+def test_the_pool_view_has_the_goals_and_the_rules_with_their_day(day_ws):
+    v = api.config_view(day_ws)["rules"]
+    assert v["newest_day"] == "2026-10-30" and v["pool_info"]["alpha"]["day"] == "2026-10-29"
+    assert v["goals_status"] == "draft"
+    errors, ttft, _ = v["goals"]["alpha"]["rows"]
+    assert ttft["value_text"] == "6.2 s" and ttft["result"] == "missed"
+    assert errors["budget"]["tiers"][0]["used"] == 1.5
+    assert errors["budget"]["tiers"][1]["why"] == "2 of 7 days missing"
+    # latency (alpha's first kind) comes before reliability
+    assert v["pool_info"]["alpha"]["kinds"][:2] == ["latency", "reliability"]
+    sat = _rule(v, "pool-saturation-present")["fits"]["alpha"]
+    assert sat["outcome"] == "crit" and sat["day"]["drift_pct"] == 200.0
+    off = _rule(v, "prefix-gap-a-picking-loss")["fits"]["alpha"]
+    assert off["outcome"] == "not judged" and off["day"]["value_fmt"] == "0.990"
+    err = _rule(v, "prefix-gap-b-filtering-loss")["fits"]["alpha"]
+    assert err["day"]["error"] == "<i>no series</i>"               # data: shown as text
 
 
 def _busy_day(ws):
@@ -375,25 +342,23 @@ def test_the_goals_table_has_a_busy_cell_and_each_pool_a_busy_strip(day_ws):
     [w] = strip["pressure"]
     assert w["from"] == pytest.approx((14 * 3600 + 1200) / 86400)
     assert v["goals"]["beta"]["busy"] is None
-    ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
-    body = pages.rules_page(ctx, v, "alpha").split("</header>")[1]
-    assert "<th>Busy periods</th>" in body
-    assert "<b>Busy:</b> <span class=\"tag o-crit\">missed</span> 6.8 s · 42 min" in body
-    assert "worst 14:20-14:55 UTC" in body and "none today" in body
-    assert "not known</span> <span class=\"muted small\">(fewer than 100 requests)" in body
-    assert "not checked on busy periods" in body                    # the newer goal
-    assert '<svg class="busy-strip"' in body and 'class="busy-p"' in body
-    assert "busy: 14:20-14:55; busiest hour: 14:00-15:00 UTC" in body
-    assert "style=" not in body.split('<svg class="busy-strip"')[1].split("</svg>")[0]
+    assert ttft["busy"][1] == dict(ttft["busy"][1], result="not known",
+                                   why="fewer than 100 requests")
 
 
-def test_no_busy_json_draws_no_strip_and_old_days_still_show(day_ws):
+def test_each_pool_has_its_busy_strip_drawn(day_ws):
+    _busy_day(day_ws)
+    busy = api.config_view(day_ws)["rules"]["goals"]["alpha"]["busy"]
+    svg = busy["strip_svg"]
+    assert '<svg class="busy-strip"' in svg and 'class="busy-p"' in svg
+    assert "busy: 14:20-14:55; busiest hour: 14:00-15:00 UTC" in svg
+    assert "style=" not in svg
+
+
+def test_no_busy_json_gives_no_strip_and_no_busy_cells(day_ws):
     v = data.rules_view(day_ws)
     assert v["goals"]["alpha"]["busy"] is None
-    ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
-    body = pages.rules_page(ctx, v, "alpha").split("</header>")[1]
-    assert "<th>Busy periods</th>" in body and "busy-strip" not in body
-    assert body.count("not checked on busy periods") == 3
+    assert [r["busy"] for r in v["goals"]["alpha"]["rows"]] == [None, None, None]
 
 
 def _busy_set(ws, unit, value, target=None):
@@ -421,11 +386,10 @@ def test_a_busy_goal_flag_draws_its_evidence_line(day_ws):
     [pt] = rec["lines"][0]["points"]
     assert pt["value"] == 6.8 and pt["state"] == "missed"
     assert rec["caption"].startswith("missed during busy periods (6.8 s over 42 min")
-    html = pages._busy_lines([rec])
-    assert '<svg class="ev"' in html and 'class="ev-miss"' in html
-    assert 'class="ev-target"' in html and 'class="ev-busy"' in html
-    assert "Busy periods (the goal" in pages._section("Busy periods (the goal on each busy "
-                                                     "window)", html)
+    from ascender.ui import charts
+    svg = charts.evidence_line(rec, width=300, height=56)
+    assert '<svg class="ev"' in svg and 'class="ev-miss"' in svg
+    assert 'class="ev-target"' in svg and 'class="ev-busy"' in svg
     # a goal in ms is drawn in seconds, its target too (never dropped for its unit)
     _busy_set(day_ws, "ms", 6800.0, target="< 5000 ms")
     [rec] = data.busy_lines(day_ws, case)
@@ -433,18 +397,20 @@ def test_a_busy_goal_flag_draws_its_evidence_line(day_ws):
     assert rec["lines"][0]["points"][0]["value"] == 6.8
 
 
-def test_the_judged_with_note_shows_only_when_the_levels_changed(day_ws):
+def test_the_day_says_its_levels_when_they_changed_since(day_ws):
+    """The window notes "that day it was judged with" when the day's
+    thresholds differ from the rule's levels now."""
     doc = _fit(day_ws)
     doc["pools"]["alpha"]["rules"]["pool-saturation-present"]["levels"] = {
         "warn_above": 0.7, "crit_above": 0.85, "baseline_drift_warn_pct": 20}
     _write_fit(day_ws, doc)
     v = data.rules_view(day_ws)
-    cells = {rid: _rule(v, rid)["fits"]["alpha"] for rid in
-             ("pool-saturation-present", "prefix-reuse-availability")}
-    assert "warn above 0.6, critical above 0.85" in pages._levels_cell(
-        cells["pool-saturation-present"])
+    sat = _rule(v, "pool-saturation-present")["fits"]["alpha"]
+    assert sat["day"]["thresholds"] != sat["edges"]
+    assert "warn above 0.6, critical above 0.85" in ", ".join(sat["day"]["judged_with"])
     # same numeric levels (only words like "should be 0" added): no note
-    assert "judged with" not in pages._levels_cell(cells["prefix-reuse-availability"])
+    same = _rule(v, "prefix-reuse-availability")["fits"]["alpha"]
+    assert same["day"]["thresholds"] == same["edges"]
 
 
 # ---- the SLO check and the traffic shape: a line each -------------------- #
@@ -501,36 +467,13 @@ def test_the_page_says_the_slo_check_and_the_shape_alert_run(day_ws):
                                      "short_id": "F-1",
                                      "measured": "pool alpha, first seen 2026-10-29"}]
     assert w["shape"]["changes"] == [{"what": "tier mix", "dimension": "tier_mix", "part": "0"}]
-    ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
-    body = pages.rules_page(ctx, v, "alpha").split("</header>")[1]
-    assert body.index("<h2>Goals") < body.index("<h2>Also watched every day") < body.index("<h2>Rules")
-    slo, shape = body.split('<section class="wcard')[1:3]
-    # the SLO card: red, with an icon and words in its pill, never colour alone
-    assert slo.startswith(' o-crit"') and "SLO check" in slo
-    assert '<span class="pill o-crit"><span class="pill-icon" aria-hidden="true">✕</span>1 over budget' in slo
-    assert '<div class="fig-v o-warn">2</div><div class="fig-l">hours missed' in slo
-    assert '<div class="fig-v o-crit">1</div><div class="fig-l">budgets spent' in slo
-    assert '<div class="fig-v">1</div><div class="fig-l">goals tracked' in slo
-    assert "<b>errors, tier 0</b> <span class=\"res o-crit\">150%</span> of the budget used" in slo
-    assert '<svg class="bar"' in slo and "2 hours missed" in slo and "1 budget is not known" in slo
-    assert 'href="/case/alpha-20261029-made-up"' in slo and ">done</span>" in slo
-    assert "&lt;b&gt;Made-up&lt;/b&gt;" in slo                     # a title is escaped
-    assert ("&lt;b&gt;Made-up&lt;/b&gt; finding: pool alpha, first seen 2026-10-29</a>"
-            in slo and '<span class="sid">F-1</span> · ' in slo)
-    assert "Checked 2026-10-29 · hour by hour · 7-day budget · per tier: errors" in slo
-    assert "watch only" in slo and "turned_on: [slo]" in slo       # not turned on yet
-    # the shape card: amber, its changed chip marked, the missing days counted
-    assert shape.startswith(' o-warn"') and "1 changed" in shape
-    assert '<div class="fig-v o-warn">5 of 7</div><div class="fig-l">days compared' in shape
-    assert '<span class="chip changed" title="changed">! tier mix (0)</span>' in shape
-    assert '<span class="chip" title="tracked, no change">request rate</span>' in shape
-    assert "No bands set yet" in shape and "turned_on: [shape]" in shape
+    assert w["shape"]["missing_days"] == 2 and w["shape"]["bands"] == 0 and w["shape"]["on"] is False
+    # the view carries the same, the finding's title as data
+    cv = api.config_view(day_ws)["rules"]["watching"]
+    assert cv["alpha"]["slo"]["findings"][0]["title"] == "<b>Made-up</b> finding"
     # beta: no goals, no shape day
-    allp = pages.rules_page(ctx, v, "").split("</header>")[1]
-    assert '<h3 class="wpool">beta</h3>' in allp
-    beta = allp.split('<h3 class="wpool">beta</h3>')[1].split('<h3 class="wpool">')[0]
-    assert "No goals in objective.yaml" in beta and "Not checked on any stored day yet" in beta
-    assert beta.count("not checked</span>") == 5      # SLO, shape, tiers, stalls, routers
+    b = cv["beta"]
+    assert b["slo"]["goals"] == 0 and b["shape"]["day"] is None and b["tiers"]["day"] is None
 
 
 def test_turned_on_checks_say_they_open_findings(day_ws):
@@ -538,19 +481,15 @@ def test_turned_on_checks_say_they_open_findings(day_ws):
     (day_ws / "rules" / "watch-only.yaml").write_text(
         "turned_on: [slo, shape, tiers, stalls, routers]\n")
     _shape_doc(day_ws, "2026-10-29", "alpha", bands={"tier_mix": 0.1, "cached_share": 0.05})
-    body = pages._watching_panel(data.rules_view(day_ws), "alpha")
-    assert body.count("opens findings") == 5 and "turned_on" not in body
-    shape = body.split('<section class="wcard')[2]
-    assert shape.startswith(' o-ok"') and "No change" in shape
-    assert '<div class="fig-v">2</div><div class="fig-l">bands set' in shape
-    assert "No bands set yet" not in shape
+    w = data.rules_view(day_ws)["watching"]["alpha"]
+    assert all(w[k]["on"] for k in ("slo", "shape", "tiers", "stalls", "routers"))
+    assert w["shape"]["changes"] == [] and w["shape"]["bands"] == 2
 
 
 def test_a_shape_day_that_could_not_be_read_says_why(day_ws):
     _shape_doc(day_ws, "2026-10-29", "alpha", why="the traffic check stopped this pool")
-    body = pages._watching_panel(data.rules_view(day_ws), "alpha")
-    assert "cannot be read</span>" in body
-    assert "2026-10-29: the traffic check stopped this pool" in body
+    shape = data.rules_view(day_ws)["watching"]["alpha"]["shape"]
+    assert shape["day"] == "2026-10-29" and shape["why"] == "the traffic check stopped this pool"
 
 
 # ---- the tier check: a card ----------------------------------------------- #
@@ -593,44 +532,25 @@ def test_the_tier_card_shows_each_tiers_state_and_its_flags(day_ws):
     assert [(x["tier"], x["state"]) for x in t["tiers"]] == [
         ("60", "squeezed"), ("40", "ok"), ("0", "not judged")]
     assert t["findings"][0]["id"] == "alpha-20261029-made-up"
-    card = pages._watching_panel(v, "alpha").split('<section class="wcard')[3]
-    assert card.startswith(' o-warn"') and "Priority tiers" in card and "1 flagged" in card
-    assert '<span class="chip changed" title="squeezed">! tier 60: squeezed</span>' in card
-    assert '<span class="chip" title="held up">tier 40: held up</span>' in card
-    assert '<span class="chip muted" title="not judged: the lowest tier' in card
-    assert ">tier 0: not judged</span>" in card
-    assert "tier 60 was squeezed at saturation 0.9375 and up" in card
-    assert "worst at 02:04:30 to 02:05:30 UTC" in card
-    assert "levels at 0.5, 0.875, 0.9375" in card and "flow control: on" in card
-    assert "watch only" in card and "turned_on: [tiers]" in card
-    assert 'href="/case/alpha-20261029-made-up"' in card
+    [flag] = t["flags"]
+    assert flag["tier"] == "60" and "tier 60 was squeezed at saturation 0.9375 and up" in flag["text"]
+    assert t["edges"] == [0.5, 0.875, 0.9375] and t["flow_control"].startswith("flow control: on")
+    assert t["on"] is False                                        # watch only
 
 
 def test_a_calm_tier_day_says_the_tiers_held_up(day_ws):
     (day_ws / "rules").mkdir(exist_ok=True)
     (day_ws / "rules" / "watch-only.yaml").write_text("turned_on: [tiers]\n")
     _tiers_doc(day_ws, "2026-10-29", "alpha")
-    card = pages._watching_panel(data.rules_view(day_ws), "alpha").split(
-        '<section class="wcard')[3]
-    assert card.startswith(' o-ok"') and "Tiers held up" in card and "opens findings" in card
+    t = data.rules_view(day_ws)["watching"]["alpha"]["tiers"]
+    assert t["on"] and t["flags"] == [] and t["why"] is None
+    assert [x["state"] for x in t["tiers"]] == ["ok", "ok", "not judged"]
 
 
 def test_a_tier_day_that_is_not_known_says_why(day_ws):
     _tiers_doc(day_ws, "2026-10-29", "alpha", why="no saturation data: no series")
-    card = pages._watching_panel(data.rules_view(day_ws), "alpha").split(
-        '<section class="wcard')[3]
-    assert "not known</span>" in card and "2026-10-29: no saturation data: no series" in card
-
-
-def test_an_early_baseline_is_marked_beside_its_drift():
-    cell = {"outcome": "problem", "day": {
-        "baseline": 0.3, "unit": "ratio", "value": 0.9, "drift_pct": 200.0,
-        "drift_exceeded": True, "baseline_date": "2026-10-29",
-        "baseline_early": "from 2 day(s)"}}
-    html = pages._normal_cell(cell)
-    assert ">early<" in html and "from 2 day(s)" in html
-    cell["day"]["baseline_early"] = None
-    assert "early" not in pages._normal_cell(cell)
+    t = data.rules_view(day_ws)["watching"]["alpha"]["tiers"]
+    assert t["day"] == "2026-10-29" and t["why"] == "no saturation data: no series"
 
 
 # ---- the evidence lines (ascender/evidence.py) ---------------------------- #
@@ -692,30 +612,25 @@ def test_each_card_and_goal_row_has_its_evidence_line(day_ws):
     assert [(x["label"], x["show"]) for x in shape_ev] == [
         ("request rate, hour by hour", True), ("request rate, day by day", True),
         ("busiest hour's rate", True), ("typical answer size (0)", False)]
-    ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
-    page = pages.rules_page(ctx, v, "alpha")
-    body = page.split("</header>")[1]
-    goals = body.split("<h2>Goals")[1].split("<h2>Also watched")[0]
-    slo_card, shape_card, tier_card = body.split('<section class="wcard')[1:4]
-    assert '<svg class="ev"' in goals
-    assert '<svg class="ev"' in shape_card and '<svg class="ev"' in tier_card
-    assert '<details class="evmore"><summary class="small">All numbers (1)' in shape_card
-    assert "squeeze level" not in slo_card                  # the SLO card stays short
-    # the CSP: no inline style anywhere on the page
-    assert "style=" not in page
+    rules = api.config_view(day_ws)["rules"]
+    goal_ev = rules["goals"]["alpha"]["rows"][0]["evidence"]["2"]
+    svg = goal_ev["svg"]
+    assert '<svg class="ev"' in svg and "style=" not in svg  # the CSP
     # file text is escaped in the aria-label and the hover titles
-    assert 'lat&lt;i&gt;&quot;x' in goals and 'lat<i>"x' not in goals
-    assert "a &lt;gap&gt; in the data" in goals and "<gap>" not in goals
+    assert 'lat&lt;i&gt;&quot;x' in svg and 'lat<i>"x' not in svg
+    assert "a &lt;gap&gt; in the data" in svg and "<gap>" not in svg
     # the SLO line: a gap at 03:00 breaks it (two pieces), the wild window is capped
-    svg = goals.split('<svg class="ev"')[1].split("</svg>")[0]
     assert svg.count('<polyline class="ev-line"') == 2
     assert svg.count('class="ev-up"') == 1 and svg.count('class="ev-miss"') == 2
     assert svg.count('class="ev-hit"') == 24 and 'class="ev-target"' in svg
     assert 'class="ev-busy"' in svg                          # the tier check's busy moment
-    # the tier chart: a line per tier, named by text
-    assert ">tier 60</text>" in tier_card and ">tier 40</text>" in tier_card
-    assert 'class="ev-base"' in tier_card and 'class="ev-target"' in tier_card
-    assert "How to read the bars" in body and "ascender evidence --day D --pool P" in body
+    # the shape and tier records have their charts too
+    w = rules["watching"]["alpha"]
+    assert all('<svg class="ev"' in x["record"]["svg"]
+               for x in w["shape"]["evidence"] if x["record"])
+    tier_svg = w["tiers"]["evidence"][0]["svg"]
+    assert ">tier 60</text>" in tier_svg and ">tier 40</text>" in tier_svg
+    assert 'class="ev-base"' in tier_svg and 'class="ev-target"' in tier_svg
 
 
 def test_the_lines_shade_the_busy_periods_from_busy_json(day_ws):
@@ -738,11 +653,10 @@ def test_the_lines_shade_the_busy_periods_from_busy_json(day_ws):
 
 def test_an_old_tier_day_says_how_to_add_its_line(day_ws):
     _tiers_doc(day_ws, "2026-10-29", "alpha")
-    card = pages._watching_panel(data.rules_view(day_ws), "alpha").split(
-        '<section class="wcard')[3]
-    assert "it was checked before lines were saved" in card
-    assert "ascender tiers check --day 2026-10-29 --redo adds it" in card
-    assert 'class="ev-busy"' in card                         # the busy moment still shows
+    t = api.config_view(day_ws)["rules"]["watching"]["alpha"]["tiers"]
+    [rec] = t["evidence"]
+    assert not rec.get("lines")                              # saved before lines were
+    assert 'class="ev-busy"' in rec["svg"]                   # the busy moment still shows
 
 
 def test_a_broken_tier_file_names_one_problem_and_the_page_still_shows(day_ws):
@@ -753,8 +667,8 @@ def test_a_broken_tier_file_names_one_problem_and_the_page_still_shows(day_ws):
     assert sum("The tier check of 2026-10-29 cannot be read" in p for p in v["problems"]) == 1
     row = v["goals"]["alpha"]["rows"][0]
     assert row["evidence"]["2"]["busy_note"] == "busy periods not known: no tier check that day"
-    ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
-    assert '<svg class="ev"' in pages.rules_page(ctx, v, "alpha")
+    svg = api.config_view(day_ws)["rules"]["goals"]["alpha"]["rows"][0]["evidence"]["2"]["svg"]
+    assert '<svg class="ev"' in svg
 
 
 def test_the_pool_page_shows_the_routers_and_their_shares(day_ws):
@@ -767,7 +681,28 @@ def test_the_pool_page_shows_the_routers_and_their_shares(day_ws):
     v = data.rules_view(day_ws)
     assert v["pool_info"]["alpha"]["routers"] == (
         "Routers (active-active): alpha-epp-1 52%, alpha-epp-2 48% (2026-10-29)")
-    ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
-    body = pages.rules_page(ctx, v, "alpha").split("</header>")[1]
-    assert "Routers (active-active): alpha-epp-1 52%, alpha-epp-2 48%" in body
-    assert "mixed" not in body.split("Routers (active-active)")[1].split("</p>")[0]
+    assert "mixed" not in v["pool_info"]["alpha"]["routers"]
+
+
+def test_the_view_draws_each_rule_cell_and_goal_row(day_ws):
+    v = api.config_view(day_ws)["rules"]
+    sat = _rule(v, "pool-saturation-present")["fits"]["alpha"]
+    assert sat["value_text"] and sat["bar_svg"].startswith('<svg class="bar"')
+    assert 'class="dot o-crit"' in sat["bar_svg"] and "style=" not in sat["bar_svg"]
+    off = _rule(v, "prefix-gap-a-picking-loss")["fits"]["alpha"]
+    assert "bar_svg" not in off                                  # not judged: no bar
+    errors, ttft, _ = v["goals"]["alpha"]["rows"]
+    assert ttft["bar_svg"].startswith('<svg class="bar"') and "6.2 s" in ttft["bar_svg"]
+    assert all(isinstance(r["busy_words"], list) for r in v["goals"]["alpha"]["rows"])
+
+
+def test_the_busy_words_say_each_set():
+    assert api.busy_words([
+        {"set": "pressure", "result": "missed", "value_text": "6.8 s", "minutes": 42,
+         "worst": "14:30"},
+        {"set": "peak", "result": "met", "value_text": "4 s", "minutes": 60},
+        {"set": "peak", "result": "none"},
+        {"set": "pressure", "result": "not known", "why": "fewer than 100 requests"}]) == [
+        "Busy: missed 6.8 s · 42 min, worst 14:30", "Busiest hour: met 4 s",
+        "Busiest hour: none today", "Busy: not known (fewer than 100 requests)"]
+    assert api.busy_words(None) == []

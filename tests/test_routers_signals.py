@@ -9,7 +9,7 @@ import pytest
 
 import router_fakes as rf
 from ascender import routers, signals, view
-from ascender.ui import data, pages
+from ascender.ui import api, data
 from detectors.core import scope
 
 A1, B1, B2 = "epp-a/epp-a-1", "epp-b/epp-b-1", "epp-b/epp-b-7"
@@ -91,33 +91,34 @@ def test_the_page_card_shows_takeovers_standby_and_watch_only(ws):
     st = data._router_status(ws, rf.POOL, [rf.DAY], [], [], False)
     assert st["day"] == rf.DAY and st["summary"]["rough"] == 1
     assert st["standby"] == [A1]
+    assert st["on"] is False                                   # watch only
+    assert [t["verdict"] for t in st["takeovers"]] == ["rough"]
+    assert A1 in st["takeovers"][0]["text"]
     lanes = st["lanes"]
     assert lanes["check"] == "routers" and [ln["name"] for ln in lanes["lines"]] == [A1, B1]
     assert len(lanes["marks"]) == 1
-    html = pages._router_card(st)
-    assert "Routers" in html and "1 rough" in html and "watch only" in html
-    assert "turned_on: [routers]" in html and "epp-a/epp-a-1" in html
 
 
 def test_the_page_card_with_no_check_yet(ws):
     st = data._router_status(ws, rf.POOL, [rf.DAY], [], [], False)
     assert st["day"] is None
-    assert "not checked" in pages._router_card(st)
 
 
 def test_the_watching_panel_has_a_router_card(ws):
     _gap_day(ws)
     w = data._watching(ws, [rf.DAY], [rf.POOL], {}, set(), [])
     assert w[rf.POOL]["routers"]["day"] == rf.DAY
-    html = pages._watching_panel({"watching": w, "pools": [rf.POOL]}, rf.POOL)
-    assert html.count('<section class="wcard') == 5 and "ascender routers show" in html
+    assert len(w[rf.POOL]) == 5
     # the lanes: one line per router at its own height, a tick at the takeover
     lanes = w[rf.POOL]["routers"]["lanes"]
     assert len(lanes["lines"]) == 2 and len(lanes["marks"]) == 1
     assert len({p["value"] for ln in lanes["lines"] for p in ln["points"]}) == 2
-    card = html.split('<section class="wcard')[5]
-    assert '<svg class="ev"' in card and 'class="ev-mark"' in card
-    assert card.count('class="ev-name"') == 2 and 'class="ev-line"' in card
+    # The Configuration view's JSON carries the card, its lanes drawn.
+    shown = api.config_view(ws, {})["rules"]["watching"][rf.POOL]["routers"]
+    assert shown["day"] == rf.DAY and shown["standby"] == [A1]
+    svg = shown["lanes"]["svg"]
+    assert '<svg class="ev"' in svg and 'class="ev-mark"' in svg
+    assert svg.count('class="ev-name"') == 2 and 'class="ev-line"' in svg
 
 
 def test_cli_check_and_show(ws, capsys):

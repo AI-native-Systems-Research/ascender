@@ -5,20 +5,19 @@ the standing rule's limits (--set-cost-limit, --clear-cost-limit,
 --set-loop-limits).
 
 Made-up workspaces in temp folders only. Each page test starts its own
-server on a free port, in a thread, and stops only that server."""
+server on a free port, in a thread, and stops only that server, through its
+own handle (tests/ui_fakes.py)."""
 from __future__ import annotations
 
-import http.client
-import re
-import threading
+import json
 from pathlib import Path
-from urllib.parse import urlencode
 
 import pytest
 import yaml
 
 from ascender import cli, cluster_change as cc, inbox, ledger, standing_rule as SR, unattended
-from ascender.ui import actions, data, server
+from ascender.ui import actions, data
+from ui_fakes import Running
 
 WHO = "Avery"
 
@@ -234,64 +233,9 @@ def test_the_cli_flags(ws, capsys):
 
 
 # --------------------------------------------------------------------------- #
-# The pages
+# The Configuration view: the standing rule (GET /api/config, the rule-*
+# actions)
 # --------------------------------------------------------------------------- #
-
-
-def _unescape(v: str) -> str:
-    import html
-    return html.unescape(v)
-
-
-class Running:
-    def __init__(self, ws: Path, environ=None) -> None:
-        self.srv = server.UIServer(ws, environ=environ if environ is not None else {})
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.thread.start()
-
-    def stop(self) -> None:
-        self.srv.shutdown()
-        self.srv.server_close()
-        self.thread.join(5)
-
-    def req(self, method, path, *, body=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
-        h = {"Host": f"127.0.0.1:{self.srv.port}",
-             "Cookie": f"{self.srv.cookie}={self.srv.token}"}
-        if body is not None:
-            h["Content-Type"] = "application/x-www-form-urlencoded"
-            h["Origin"] = self.srv.origin
-        c.request(method, path, body=urlencode(body, doseq=True).encode() if body else None,
-                  headers=h)
-        r = c.getresponse()
-        out = r.status, dict(r.getheaders()), r.read().decode("utf-8")
-        c.close()
-        return out
-
-    def get(self, path):
-        return self.req("GET", path)
-
-    def post(self, path, body):
-        return self.req("POST", path, body=body)
-
-    def form(self, page: str, action: str) -> dict[str, list[str]]:
-        """The hidden fields of the page's form that posts to `action`."""
-        m = re.search(rf'<form method="post" action="{re.escape(action)}">(.*?)</form>', page,
-                      re.S)
-        assert m, f"no form for {action}"
-        out: dict[str, list[str]] = {}
-        for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
-                               m.group(1)):
-            out.setdefault(k, []).append(_unescape(v))
-        return out
-
-    def act(self, path, fields):
-        """Preview, then Confirm with the confirm page's own fields."""
-        st, _, page = self.post(path, dict(fields, token=self.srv.token, step="preview"))
-        assert st == 200, page
-        sent = self.form(page, path)
-        assert sent["step"] == ["do"]
-        return self.post(path, sent)
 
 
 @pytest.fixture
@@ -301,103 +245,103 @@ def ui(ws):
     r.stop()
 
 
-def _page_fields(ui, action):
-    """The form's hidden fields and its ticked boxes, as the browser sends them."""
-    st, _, page = ui.get("/standing-rule")
-    assert st == 200
-    f = ui.form(page, action)
-    body = re.search(rf'<form method="post" action="{re.escape(action)}">(.*?)</form>', page,
-                     re.S).group(1)
-    for k, v in re.findall(r'<input type="checkbox" name="([^"]+)" value="([^"]*)" checked>',
-                           body):
-        f.setdefault(k, []).append(_unescape(v))
-    return {k: v for k, v in f.items() if k not in ("token", "step")}
+def _rule(ui):
+    return ui.config()["standing_rule"]
 
 
-def test_both_tabs_are_in_the_nav_and_read_only_pages_load(ui):
-    for path in ("/standing-rule", "/config"):
-        st, _, page = ui.get(path)
-        assert st == 200
-        assert 'href="/standing-rule"' in page and 'href="/config"' in page
+def _fields(ui):
+    """What the window sends with each rule action: the rule's version and
+    cluster.yaml's digest as the view gave them, and every step ticked."""
+    s = _rule(ui)
+    return {"version": s["version"], "base": s["cluster_sha"], "only": list(s["steps_all"])}
 
 
-def test_the_standing_rule_tab_shows_what_show_says(ui, ws):
+def test_the_view_has_the_standing_rule_and_the_config(ui):
+    v = ui.config()
+    assert {"config", "rules", "standing_rule", "cluster"} <= set(v)
+    s = v["standing_rule"]
+    assert s["steps_all"] == list(SR.STEPS) and s["version"] is not None and s["cluster_sha"]
+
+
+def test_the_standing_rule_part_says_what_show_says(ui, ws):
     _with_guide(ws)
     SR.turn_on(ws, who=WHO, environ={}, only=[SR.PLAN, SR.DRAFT])
-    st, _, page = ui.get("/standing-rule")
-    text = _unescape(page)
-    assert "The rule is" in text and WHO in text
-    ev = SR.state(ws)["event"]["event_id"]
-    assert ev in text
-    for step in SR.STEPS:
-        assert f"<code>{step}</code>" in text and SR.LIST[step] in text
-    assert text.count(">covered<") == 2 and ">not covered<" in text
-    for x in SR.STILL_ASKS:
-        assert x in text
-    assert "1 h / $5" in text and "the defaults" in text
+    s = _rule(ui)
+    assert s["on"] is True and s["turned_on_by"] == WHO
+    assert s["event"] == SR.state(ws)["event"]["event_id"]
+    assert [r["step"] for r in s["list"]] == list(SR.STEPS)
+    assert {r["step"]: r["words"] for r in s["list"]} == {k: SR.LIST[k] for k in SR.STEPS}
+    marks = [r["mark"] for r in s["list"]]
+    assert marks.count(SR.COVERED) == 2 and SR.NOT_COVERED in marks
+    assert s["still_asks"] == list(SR.STILL_ASKS)
+    assert s["cost_limit_text"] == "1 h / $5" and "the defaults" in s["loop_limits_text"]
 
 
 def test_turn_it_on_from_the_page(ui, ws):
-    st, h, _ = ui.act("/standing-rule/on", dict(_page_fields(ui, "/standing-rule/on"),
-                                                 who=WHO))
-    assert st == 303 and h["Location"].startswith("/standing-rule?msg=rule-on")
+    st, res = ui.act("/standing-rule/on", dict(_fields(ui), who=WHO))
+    assert st == 200 and res["done"]["key"] == "rule-on"
+    assert res["done"]["open"] == {"type": "view", "view": "config"}
     [ev] = _events(ws, SR.ON)
     assert ev["source"] == "ui" and ev["who"] == WHO
     assert ev["detail"]["steps"] == list(SR.STEPS)
 
 
 def test_turn_it_on_for_ticked_steps_only(ui, ws):
-    fields = dict(_page_fields(ui, "/standing-rule/on"), who=WHO)
-    fields["only"] = [SR.CAPTURE, SR.PLAN]
-    st, _, page = ui.post("/standing-rule/on", dict(fields, token=ui.srv.token, step="preview"))
+    fields = dict(_fields(ui), who=WHO, only=[SR.CAPTURE, SR.PLAN])
+    c = ui.confirm("/standing-rule/on", fields)
+    assert "--only plan --only capture" in c["command"]   # the same command, in list order
+    st, _ = ui.do(c)
     assert st == 200
-    assert "--only plan --only capture" in _unescape(page)  # the same command, in list order
-    sent = ui.form(page, "/standing-rule/on")
-    assert ui.post("/standing-rule/on", sent)[0] == 303
     assert SR.state(ws)["steps"] == [SR.PLAN, SR.CAPTURE]
     assert _events(ws, SR.ON)[0]["source"] == "ui"
 
 
 def test_no_ticked_step_is_refused(ui, ws):
-    fields = dict(_page_fields(ui, "/standing-rule/on"), who=WHO, token=ui.srv.token,
-                  step="preview")
+    fields = dict(_fields(ui), who=WHO)
     fields.pop("only")
-    st, _, page = ui.post("/standing-rule/on", fields)
-    assert st == 400 and "tick at least one" in page
+    st, res = ui.preview("/standing-rule/on", fields)
+    assert st == 400 and "tick at least one" in res["error"]
     assert _events(ws) == []
 
 
 def test_turn_it_off_from_the_page(ui, ws):
     SR.turn_on(ws, who=WHO, environ={})
-    st, h, _ = ui.act("/standing-rule/off", dict(_page_fields(ui, "/standing-rule/off"),
-                                                  who=WHO))
-    assert st == 303 and "rule-off" in h["Location"]
+    st, res = ui.act("/standing-rule/off", dict(_fields(ui), who=WHO))
+    assert st == 200 and res["done"]["key"] == "rule-off"
     off = _events(ws, SR.OFF)[-1]
     assert off["source"] == "ui" and SR.state(ws)["on"] is False
 
 
 def test_an_agent_name_is_refused(ui, ws):
-    fields = dict(_page_fields(ui, "/standing-rule/on"), who="ascender",
-                  token=ui.srv.token, step="preview")
-    assert ui.post("/standing-rule/on", fields)[0] == 400
+    st, _ = ui.preview("/standing-rule/on", dict(_fields(ui), who="ascender"))
+    assert st == 400
     assert _events(ws) == []
 
 
 def test_a_rule_changed_since_the_page_loaded_is_not_acted_on(ui, ws):
-    fields = dict(_page_fields(ui, "/standing-rule/on"), who=WHO)
+    fields = dict(_fields(ui), who=WHO)
     SR.turn_on(ws, who="Sam", environ={}, only=[SR.PLAN])        # from chat, meanwhile
-    st, _, page = ui.post("/standing-rule/on", dict(fields, token=ui.srv.token, step="do"))
-    assert st == 409 and "changed" in page
+    st, res = ui.post(ui.action_path("rule-on"), dict(fields, step="do"))
+    assert st == 409 and res["kind"] == "stale" and "changed" in res["error"]
+    assert len(_events(ws, SR.ON)) == 1
+
+
+def test_a_rule_action_with_no_version_is_not_acted_on(ui, ws):
+    SR.turn_on(ws, who=WHO, environ={})
+    fields = dict(_fields(ui), who=WHO)
+    fields.pop("version")
+    st, res = ui.preview("/standing-rule/on", fields)
+    assert st == 409 and res["kind"] == "stale"
     assert len(_events(ws, SR.ON)) == 1
 
 
 def test_unattended_refuses_on_off_and_limits(ws):
     r = Running(ws, environ={unattended.ENV: "1"})
     try:
-        for path in ("/standing-rule/on", "/standing-rule/off", "/standing-rule/limits"):
-            st, _, page = r.post(path, {"token": r.srv.token, "who": WHO, "only": SR.PLAN,
-                                        "step": "do", "cost_hours": "1"})
-            assert st == 403, (path, page)
+        for name in ("rule-on", "rule-off", "rule-limits"):
+            st, res = r.post(r.action_path(name), {"who": WHO, "only": [SR.PLAN],
+                                                   "step": "do", "cost_hours": "1"})
+            assert st == 403 and res["kind"] == "unattended", (name, res)
     finally:
         r.stop()
     assert _events(ws) == []
@@ -406,37 +350,33 @@ def test_unattended_refuses_on_off_and_limits(ws):
 def test_new_limits_are_a_draft_and_the_go_on_its_card_applies_them(ui, ws):
     _with_guide(ws)
     before = (ws / "cluster.yaml").read_bytes()
-    fields = dict(_page_fields(ui, "/standing-rule/limits"), who=WHO, cost_hours="2",
-                  cost_dollars="9", loop_steps="5")
-    st, h, _ = ui.act("/standing-rule/limits", fields)
-    assert st == 303 and "limits-drafted" in h["Location"]
+    fields = dict(_fields(ui), who=WHO, cost_hours="2", cost_dollars="9", loop_steps="5")
+    st, res = ui.act("/standing-rule/limits", fields)
+    assert st == 200 and res["done"]["key"] == "limits-drafted"
     assert (ws / "cluster.yaml").read_bytes() == before      # nothing changed yet
     [drafted] = _events(ws, cc.DRAFTED)
     assert drafted["source"] == "ui" and drafted["who"] == WHO
     [item] = [i for i in inbox.items(ws) if i.get("kind") == cc.ITEM_KIND]
-
-    st, _, page = ui.get("/standing-rule")
-    assert "Waits on your go" in page and item["item_id"] in page
+    [waits] = _rule(ui)["drafts"]
+    assert waits["item"] == item["item_id"]
 
     # The owner's go, one click on the page then Confirm (the inbox card).
-    st, h, page = ui.act(f"/inbox/{item['item_id']}/answer",
-                         {"choice": "go", "who": WHO, "back": "inbox",
-                          "digest": data.item_digest(ws, item["item_id"])})
-    assert st == 303, page
+    st, res = ui.act(f"/inbox/{item['item_id']}/answer",
+                     {"choice": "go", "who": WHO, "back": "inbox",
+                      "digest": data.item_digest(ws, item["item_id"])})
+    assert st == 200, res
     assert SR.cost_limit(ws)["hours"] == 2.0 and SR.cost_limit(ws)["dollars"] == 9.0
     assert SR.loop_limits(ws)["steps"] == 5
     [changed] = _events(ws, cc.CHANGED)
     assert changed["source"] == "ui" and changed["who"] == WHO
-    assert "Waits on your go" not in ui.get("/standing-rule")[2]
+    assert _rule(ui)["drafts"] == []
 
 
 def test_clear_the_cost_limit_from_the_page(ui, ws):
     _with_guide(ws)
-    fields = dict(_page_fields(ui, "/standing-rule/limits"), who=WHO, clear_cost="1")
-    st, _, page = ui.post("/standing-rule/limits", dict(fields, token=ui.srv.token,
-                                                         step="preview"))
-    assert st == 200 and "--clear-cost-limit" in page
-    assert ui.post("/standing-rule/limits", ui.form(page, "/standing-rule/limits"))[0] == 303
+    c = ui.confirm("/standing-rule/limits", dict(_fields(ui), who=WHO, clear_cost="1"))
+    assert "--clear-cost-limit" in c["argv"]
+    assert ui.do(c)[0] == 200
     [d] = [r for r in cc.status(ws)]
     assert cc.load(ws, d["name"])["ops"] == [{"op": "clear_cost_limit"}]
 
@@ -449,44 +389,41 @@ def test_clear_the_cost_limit_from_the_page(ui, ws):
 ])
 def test_bad_limits_are_refused_before_anything_is_drafted(ui, ws, extra, words):
     _with_guide(ws)
-    fields = dict(_page_fields(ui, "/standing-rule/limits"), who=WHO, token=ui.srv.token,
-                  step="preview", **extra)
-    st, _, page = ui.post("/standing-rule/limits", fields)
-    assert st == 400 and words in _unescape(page)
+    st, res = ui.preview("/standing-rule/limits", dict(_fields(ui), who=WHO, **extra))
+    assert st == 400 and words in res["error"]
     assert not (ws / cc.ROOT).exists()
 
 
 def test_the_same_limits_are_no_change(ui, ws):
     _with_guide(ws)
-    fields = dict(_page_fields(ui, "/standing-rule/limits"), who=WHO, cost_hours="1",
-                  cost_dollars="5", token=ui.srv.token, step="preview")
-    st, _, page = ui.post("/standing-rule/limits", fields)
-    assert st == 400 and "no change" in page
+    st, res = ui.preview("/standing-rule/limits", dict(_fields(ui), who=WHO, cost_hours="1",
+                                                       cost_dollars="5"))
+    assert st == 400 and "no change" in res["error"]
 
 
 def test_limits_refused_when_cluster_yaml_changed_since(ui, ws):
-    fields = dict(_page_fields(ui, "/standing-rule/limits"), who=WHO, cost_hours="2")
+    fields = dict(_fields(ui), who=WHO, cost_hours="2")
     _with_guide(ws)
-    st, _, page = ui.post("/standing-rule/limits", dict(fields, token=ui.srv.token,
-                                                         step="preview"))
-    assert st == 409 and "cluster.yaml changed" in page
+    st, res = ui.preview("/standing-rule/limits", fields)
+    assert st == 409 and "cluster.yaml changed" in res["error"]
 
 
 def test_an_unreadable_events_file_is_named_and_the_rest_shows(ui, ws):
     _with_guide(ws)
     ledger.workspace_events(ws).parent.mkdir(parents=True, exist_ok=True)
     ledger.workspace_events(ws).write_text("{not json\n")
-    st, _, page = ui.get("/standing-rule")
-    text = _unescape(page)
-    assert st == 200 and "events.jsonl" in text and "not known" in text
-    assert "1 h / $5" in text and SR.STILL_ASKS[0] in text
-    assert 'action="/standing-rule/on"' not in page
+    s = _rule(ui)
+    assert any("events.jsonl" in p for p in s["problems"])
+    assert s["on"] is None and "can't be told" in s["why"]
+    assert {r["mark"] for r in s["list"]} == {"not known"}
+    assert s["cost_limit_text"] == "1 h / $5" and s["still_asks"][0] == SR.STILL_ASKS[0]
+    assert s["version"] is None                     # nothing to turn on or off from
 
 
 def test_an_unreadable_limit_is_named(ui, ws):
     (ws / "cluster.yaml").write_text(CLUSTER + "guide:\n  free_run_limit: {hour: 1}\n")
-    text = _unescape(ui.get("/standing-rule")[2])
-    assert "The cost limit can't be read" in text and "hour" in text
+    problems = _rule(ui)["problems"]
+    assert any("The cost limit can't be read" in p and "hour" in p for p in problems)
 
 
 # --------------------------------------------------------------------------- #
@@ -518,7 +455,7 @@ def _baselines(ws):
                                   "baseline_days": 3}}})])
 
 
-def test_the_config_tab_shows_each_part_and_the_command_that_changes_it(ws, tmp_path):
+def test_the_config_view_shows_each_part(ws, tmp_path):
     _with_guide(ws)
     _fitted(ws)
     _baselines(ws)
@@ -528,34 +465,36 @@ def test_the_config_tab_shows_each_part_and_the_command_that_changes_it(ws, tmp_
     token.write_text("made-up-secret-value")
     r = Running(ws, environ={"PROM_TOKEN_FILE": str(token), "KUBECONFIG": "/made/up/kube"})
     try:
-        st, _, page = r.get("/config")
+        st, v = r.get("/api/config")
     finally:
         r.stop()
-    text = _unescape(page)
     assert st == 200
-    for words in ("https://prom.example", "main-serving", "llm_d_ai_guide=main-prod",
-                  "some/model", "main-prod", "main-epp", "1 h / $5", "echo, hi",
-                  "1 on, 1 off, 1 blind", "CL-1", "mine.yaml",
-                  "1 learned by Ascender, 1 set by a person", "1 of 2 early",
-                  "ascender cluster change", "ascender rules change",
-                  "ascender rules propose", "ascender rules baselines-adopt"):
+    text = json.dumps(v)
+    for words in ("https://prom.example", "main-serving", "llm_d_ai_guide", "some/model",
+                  "main-prod", "main-epp", "1 h / $5", "CL-1", "mine.yaml"):
         assert words in text, words
-    assert 'href="/rules?pool=main"' in page
-    assert str(token) in text and "made-up-secret-value" not in text
-    assert "/made/up/kube" in text
+    cfg = v["config"]
+    assert cfg["fitted"]["main"]["counts"] == {"on": 1, "off": 1, "blind": 1}
+    bl = cfg["baselines"]["main"]
+    assert (bl["rules"], bl["learned"], bl["by_hand"], bl["early"]) == (2, 1, 1, 1)
+    # The environment by name; of the values, only the token file's path.
+    env = {e["name"]: e for e in cfg["env"]}
+    assert env["PROM_TOKEN_FILE"]["value"] == str(token)
+    assert env["KUBECONFIG"]["set"] is True and env["KUBECONFIG"]["value"] is None
+    assert "made-up-secret-value" not in text and "/made/up/kube" not in text
     # A pool with no fitting and no baselines is named, and the rest still shows.
-    assert "other" in text and "baselines file" in text
+    assert any("other" in p and "baselines file" in p for p in cfg["problems"])
 
 
-def test_the_config_tab_names_an_unreadable_cluster_yaml_and_shows_the_rest(ws):
+def test_the_config_view_names_an_unreadable_cluster_yaml_and_shows_the_rest(ws):
     r = Running(ws)
     try:
         (ws / "cluster.yaml").write_text("pools: [\n")
-        st, _, page = r.get("/config")
+        cfg = r.config()["config"]
     finally:
         r.stop()
-    text = _unescape(page)
-    assert st == 200 and "cluster.yaml can't be read" in text and "Environment" in text
+    assert any("cluster.yaml can't be read" in p for p in cfg["problems"])
+    assert {e["name"] for e in cfg["env"]} >= {"ASCENDER_WORKSPACE", "PROM_TOKEN_FILE"}
 
 
 def test_the_config_view_reads_only(ws):
@@ -572,14 +511,16 @@ def test_every_rule_action_has_a_words_entry():
     assert set(actions.RULE_ACTIONS) == {"rule-on", "rule-off", "rule-limits"}
 
 
-def test_the_tab_draws_a_rule_the_agent_turned_on(ui, ws):
-    """The agent's route (`standing-rule set`): the tab still draws, and says
-    who turned it on and through which agent."""
+def test_the_view_has_a_rule_the_agent_turned_on(ui, ws):
+    """The agent's route (`standing-rule set`): the view says who turned it on
+    and through which agent, and the window draws those words."""
     plan = SR.plan_set(ws, "on", only=[SR.PLAN], environ={})
     res = SR.set_with_yes(ws, "on", only=[SR.PLAN], digest=plan["code"], who=WHO,
                           by="Helper Agent", quote=f"yes {plan['code']}", environ={})
-    st, _, page = ui.get("/standing-rule")
-    text = _unescape(page)
-    assert st == 200 and res["event"]["event_id"] in text and WHO in text
-    assert "through the agent (Helper Agent), on your yes with its short code" in text
-    assert text.count(">covered<") == 1
+    s = _rule(ui)
+    assert s["on"] is True and s["event"] == res["event"]["event_id"]
+    assert s["turned_on_by"] == WHO
+    assert s["route"] == SR.AGENT_ROUTE and s["route_by"] == "Helper Agent"
+    assert [r["step"] for r in s["list"] if r["mark"] == "covered"] == [SR.PLAN]
+    js = (Path(SR.__file__).parent / "ui" / "web" / "config.js").read_text()
+    assert "through the agent (${s.route_by}), on your yes with its short code" in js

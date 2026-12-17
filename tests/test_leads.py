@@ -26,7 +26,7 @@ import guide_fakes as gf
 from ascender import cli, guide, inbox, moving_on as M, preflight, report, survey, \
     unattended
 from ascender.cases import apply as apply_mod, holds, leads, stages, store
-from ascender.ui import data as ui_data, pages
+from ascender.ui import api, data as ui_data
 from phase4_fakes import world  # noqa: F401  (fixture)
 from scheduled_fakes import LEADS, Session, turn_on
 from test_phase4_cases import approved_plan, planned
@@ -763,10 +763,16 @@ def test_the_page_shows_the_list_and_why_each_lead_moved(ws):
     assert ("Lead 2 (the router's spread) moved down from 2 to 3; it went from open to "
             "ruled out; it cites checks/1-compare.json, because the router spreads work as "
             "before.") in h2["lines"]
-    html = pages.case_page(pages.Ctx(str(ws.root), gf.CLUSTER_ID, "t", "f", "now"), v)
-    assert 'id="leads"' in html and '<details class="fold" id="lead-summary"><summary>Leads' in html
-    assert "How the list changed" in html and "moved up from 3 to 1" in html
-    assert "Lead 2: the router&#x27;s spread" in html
+    # the reading pane's JSON: the same leads view, and the checklist in
+    # the list's order
+    fv = api.finding_view(ws.root, CID)
+    assert fv["leads"]["summary"] == lv["summary"]
+    assert any("moved up from 3 to 1" in x for x in fv["leads"]["history"][1]["lines"])
+    lines = [x["line"] for x in fv["checklist"]]
+    assert [x[:12] for x in lines] == ["1. Lead 3: t", "2. Lead 1: t", "3. Lead 2: t"]
+    assert lines[2].startswith("3. Lead 2: the router's spread.")
+    assert "Now: ruled out, because the router spreads work as before." in lines[2]
+    assert [x["state"] for x in fv["checklist"]] == ["open", "open", "ruled-out"]
     # the map: the count and the top lead
     text = "\n".join(guide.render(guide.build_map(ws.root)))
     assert "Leads: 3 leads (2 open, 1 ruled out); next: lead 3, the load and its mix" in text
@@ -813,11 +819,10 @@ def test_the_question_shows_the_leads_everywhere(world, monkeypatch):
     text = "\n".join(guide.render(guide.build_map(w.ws)))
     line = next(l for l in text.splitlines() if iid in l and "YOUR INPUT" in l)
     assert "Ascender has 3 leads (0 open)" in line
-    # the page: every lead, in the plain block
-    it = inbox.find_item(w.ws, iid)
-    html = pages.plain_item(guide.item_plain_for(w.ws, it))
-    assert "<b>Ascender's leads</b>" in html and "What Ascender already checked" in html
-    assert html.count("<li>") == 4
+    # the page: every lead, in the item's plain words (api.item_view)
+    pl = api.item_view(w.ws, iid)["item"]["plain"]["leads"]
+    assert len(pl["leads"]) == 3 and len(pl["checked"]) == 1
+    assert pl["summary"]
 
 
 def test_the_codes_own_question_says_it_has_no_leads(world, monkeypatch):

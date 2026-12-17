@@ -462,7 +462,8 @@ def _all_text() -> str:
     "ascender standing-rule off --who", "ascender standing-rule show", "free_run_limit",
     "notify_command", "ascender move-on notify", "ascender move-on", "guide/run-costs.jsonl",
     "guide/notified.jsonl", "guide/requests/", "Not worth it", "Change the plan",
-    "Do this now", '"Findings" page', "waiting on you", "decisions wait on you",
+    "Do this now", '"Needs you"', "Ask about this finding", "helper_command",
+    "Configuration", "waiting on you", "decisions wait on you",
     "rung 3", "GitHub", "File it", "short code", "standing-rule",
 ])
 def test_the_docs_name_each_part_of_the_guide(phrase):

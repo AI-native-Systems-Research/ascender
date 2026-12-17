@@ -16,7 +16,7 @@ import phase5_fakes as f5
 from ascender import inbox, study_tools, unattended
 from ascender.cases import (action, apply as apply_mod, edit, ended_cards, followup, stages,
                             staleness, store, versions)
-from ascender.ui import actions, data, pages
+from ascender.ui import actions, api, data, links
 from phase4_fakes import world  # noqa: F401  (fixture)
 from test_phase5_stale import D2, FakeGw, _answer, _at_verdict, _case, _events
 
@@ -322,7 +322,8 @@ def test_the_page_closes_a_dead_card_and_sends_the_owner_to_the_new_finding(ws):
                                       "(replaced by pine-b); work on pine-b instead.")
     done = actions.run(ws, "answer", iid, dict(form, step=["do"]), {}, tools=FakeGw())
     assert isinstance(done, actions.Done)
-    assert (done.redirect, done.msg) == (pages.case_link("pine-b"), "finding-done")
+    assert (done.redirect, done.msg) == (links.case_link("pine-b"), "finding-done")
+    assert api.where(done.redirect) == {"type": "finding", "id": "pine-b"}
     assert done.msg in actions.DONE
     assert _state(ws, iid) == "handled"
 

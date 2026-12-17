@@ -1,5 +1,6 @@
-"""The local case page (`ascender ui`), on a made-up
-workspace.
+"""The local page (`ascender ui`) on a made-up workspace: a finding's view,
+the server's checks, and the actions writing what the CLI writes, through
+the page's JSON (ascender/ui/server.py, api.py).
 
 Each test starts its own server on a free port, in a thread, and stops only
 that server (never anything by name)."""
@@ -10,7 +11,6 @@ import json
 import os
 import re
 import shutil
-import threading
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -20,7 +20,8 @@ import phase3_fakes as fk
 from ascender import cli, inbox, knowledge, ledger, tick, unattended
 from ascender.cases import edit, stages, store
 from ascender.rules import drafts
-from ascender.ui import actions, data, pages as pages_mod, server
+from ascender.ui import data, server
+from ui_fakes import Running
 from detectors.core import facts
 
 AT = "2026-11-23T10:00:00Z"
@@ -47,59 +48,6 @@ def ws(tmp_path, monkeypatch):
     return w
 
 
-class Running:
-    def __init__(self, ws: Path, environ=None) -> None:
-        self.srv = server.UIServer(ws, environ=environ if environ is not None else {})
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.thread.start()
-
-    def stop(self) -> None:
-        self.srv.shutdown()
-        self.srv.server_close()
-        self.thread.join(5)
-
-    def req(self, method, path, *, body=None, cookie=True, origin=True, headers=None,
-            host=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
-        h = {"Host": host or f"127.0.0.1:{self.srv.port}"}
-        if cookie:
-            h["Cookie"] = f"{self.srv.cookie}={self.srv.token}"
-        if body is not None:
-            h["Content-Type"] = "application/x-www-form-urlencoded"
-            if origin:
-                h["Origin"] = self.srv.origin
-        h.update(headers or {})
-        data_ = urlencode(body, doseq=True).encode() if body is not None else None
-        c.request(method, path, body=data_, headers=h)
-        r = c.getresponse()
-        out = r.status, dict(r.getheaders()), r.read().decode("utf-8")
-        c.close()
-        return out
-
-    def get(self, path, **kw):
-        return self.req("GET", path, **kw)
-
-    def post(self, path, body, **kw):
-        return self.req("POST", path, body=body, **kw)
-
-    def act(self, path, fields):
-        """The two steps: preview, then the confirm page's own fields."""
-        st, _, page = self.post(path, dict(fields, token=self.srv.token, step="preview"))
-        assert st == 200, page
-        form = re.search(r'<form method="post" action="([^"]+)">(.*?)</form>', page, re.S)
-        sent: dict[str, list[str]] = {}
-        for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
-                               form.group(2)):
-            sent.setdefault(k, []).append(_unescape(v))
-        assert sent["step"] == ["do"]
-        return self.post(form.group(1), sent)
-
-
-def _unescape(v: str) -> str:
-    import html
-    return html.unescape(v)
-
-
 @pytest.fixture
 def ui(ws):
     r = Running(ws)
@@ -112,37 +60,27 @@ def _digest(ws, cid):
 
 
 # --------------------------------------------------------------------------- #
-# Step 1: the read-only pages
+# Step 1: what the page reads
 # --------------------------------------------------------------------------- #
 
 
-def test_findings_lists_every_finding_and_the_frame_names_the_workspace(ui, ws):
-    # Every finding is on Findings, under its state (issue #148; tests/
-    # test_todo_pages_148.py). /cases sends you there.
-    from ascender import guide
-    from ascender.ui import lists
-    doc = guide.build_map(ws)
-    shown = ""
-    for key in lists.STATE_KEYS:
-        st, _, page = ui.get(lists.list_link(key))
-        assert st == 200
-        shown += page.split('<section class="list-pane"', 1)[1] if lists.finding_lists(
-            doc)[key] else ""
-    for c in store.LocalWorkQueue(ws).all():
-        assert pages_mod.e(lists.finding_page(c["case_id"])) in shown
-    assert "cluster:" in page and str(ws) in page
+def test_every_finding_is_in_all_and_the_session_names_the_cluster(ui, ws):
+    # Every finding is under All, under its state (issue #148).
+    shown = [c["id"] for c in ui.cards("all") if c["type"] == "finding"]
+    assert sorted(shown) == sorted(c["case_id"] for c in store.LocalWorkQueue(ws).all())
+    st, s = ui.get("/api/session")
+    assert st == 200 and s["cluster_id"] == data.cluster_info(ws)["cluster_id"]
 
 
 def test_a_closed_finding_is_under_done_with_how_it_ended(ui, ws):
     edit.close(ws, ELM, as_="nothing-to-do", reason="fine as is", who="the owner",
                source="chat", at=AT)
-    _, _, page = ui.get("/findings?list=done")
-    part = page.split('<section class="list-pane"', 1)[1]
-    assert f"/case/{ELM}?list=done" in part and f"/case/{OAK}" not in part
-    assert "Nothing to do" in part
+    done = [c for c in ui.cards("done") if c["type"] == "finding"]
+    assert [c["id"] for c in done] == [ELM]
+    assert "nothing to do" in done[0]["ask"].lower()
 
 
-def test_the_case_page_has_every_section_and_escapes(ui, ws):
+def test_the_finding_view_has_every_part_and_sends_text_as_data(ui, ws):
     q = store.LocalWorkQueue(ws)
     c = q.get(OAK)
     c["title"] = "<script>alert(1)</script>"
@@ -157,29 +95,32 @@ def test_the_case_page_has_every_section_and_escapes(ui, ws):
     c = q.get(OAK)
     c["studies"] = [{"slug": OAK, "path": f"cases/{OAK}/studies/{OAK}", "repo": "r"}]
     q.save(c)
-    st, _, page = ui.get(f"/case/{OAK}")
-    assert st == 200
-    assert "<script>alert" not in page and "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+    v = ui.finding(OAK)
+    # The title is data: the window sets it as text, so it is sent as it is.
+    assert v["finding"]["title"] == "<script>alert(1)</script>"
     n_items = len([i for i in inbox.walk(ws) if i.get("case_id") == OAK])
-    for words in (f"Waiting on you ({n_items})", "Flags (1)", "Timeline (", "grouping.md",
-                  "Study files", "Ledger", "Links", "not yet"):
-        assert words in page, words
-    assert "choice: supplied    # one of: supplied, skip" in page
+    assert len(v["items"]) == n_items
     mine = next(i for i in inbox.items(ws) if i["kind"] == "blind-spot")
-    assert str(inbox.answer_path(ws, mine["item_id"])) in page
-    assert f"/case/{OAK}/file?p=studies%2F{OAK}%2Fplan.md" in page
-    st, _, text = ui.get(f"/case/{OAK}/file?p=studies/{OAK}/plan.md")
-    assert st == 200 and "<h3>The plan</h3>" in text       # laid out, not raw
-    assert '<details class="raw"><summary>Show the raw text</summary>' in text
-    assert "# The plan" in text.split('<details class="raw">')[1]
-    # The grid: one column per day, a letter in each cell seen.
-    assert '<th title="2026-11-14">14</th><th title="2026-11-15">15</th>' in page
+    item = v["items"][mine["item_id"]]
+    assert "choice: supplied    # one of: supplied, skip" in item["words"]
+    assert item["answer_file"] == str(inbox.answer_path(ws, mine["item_id"]))
+    assert item["digest"] == data.item_digest(ws, mine["item_id"])
+    assert v["digest"] == data.case_digest(ws, OAK)
+    assert len(v["grid"]["rows"]) == 1 and v["events"]
+    # The grid: one column per day.
+    assert v["grid"]["days"] == ["2026-11-14", "2026-11-15"]
+    # The study file is a receipt, opened read only and laid out.
+    assert {"label": "plan.md", "path": f"studies/{OAK}/plan.md", "kind": "study"} \
+        in v["receipts"]
+    st, f = ui.get(f"/api/file/{OAK}?" + urlencode({"p": f"studies/{OAK}/plan.md"}))
+    assert st == 200 and f["text"] == "# The plan\n"
+    assert f["html"] == "<h3>The plan</h3>"          # laid out from its Markdown
 
 
 def test_a_finding_shows_the_line_of_its_slo_flag_and_none_for_a_rule(ui, ws):
-    """The Flags section draws the evidence line (ascender/evidence.py) of
-    each flag from the SLO, shape or tier check, picked by its key, on its
-    newest day; a rule pack flag has none."""
+    """The evidence charts draw the line (ascender/evidence.py) of each flag
+    from the SLO, shape or tier check, picked by its key, on its newest day;
+    a rule pack flag has none."""
     day = "2026-11-16"
     wins = [{"start": f"{h:02d}:00", "requests": 400, "share": 0.01, "result": "met"}
             for h in range(24)]
@@ -214,47 +155,43 @@ def test_a_finding_shows_the_line_of_its_slo_flag_and_none_for_a_rule(ui, ws):
     assert slo_row["record"]["key"] == {"goal": "errors", "tier": "60"}
     assert slo_row["record"]["caption"].startswith("worst 07:00 UTC: 20.0% over")
     assert shape_row["record"] is None and "no line for it on 2026-11-16" in shape_row["why"]
-    st, _, page = ui.get(f"/case/{cid}")
-    assert st == 200
-    flags = page.split('id="signals"')[1].split('id="timeline"')[0]
-    assert "What the checks saw" in flags
-    assert flags.count('<svg class="ev"') == 1 and "made-up slo flag" in flags
-    assert "rule_pack</span> <b>" not in flags            # the rule's flag has no line
-    assert "style=" not in page
+    got = ui.finding(cid)["evidence"]
+    assert [r["source"] for r in got] == ["slo", "shape"]      # the rule's flag has none
+    svg = got[0]["record"]["svg"]
+    assert svg.count('<svg class="ev"') == 1 and "worst 07:00 UTC: 20.0% over" in svg
+    assert "style=" not in svg
+    assert got[1]["record"] is None
     # a finding with only a rule pack flag (or none from these checks) shows none
-    v = data.case_view(ws, OAK)
-    assert v["evidence"] == []
-    st, _, page = ui.get(f"/case/{OAK}")
-    assert "What the checks saw" not in page and '<svg class="ev"' not in page
+    assert ui.finding(OAK)["evidence"] == []
 
 
-def test_a_closed_case_shows_a_banner(ui, ws):
+def test_a_closed_finding_says_how_it_ended_and_offers_only_reopen(ui, ws):
     edit.close(ws, ELM, as_="cant-tell", reason="no data", who="the owner", source="chat",
                at=AT)
-    _, _, page = ui.get(f"/case/{ELM}")
-    assert "Done: ended as <b>can&#x27;t tell from here</b>" in page and "no data" in page
-    assert "/reopen" in page and "/close" not in page
+    v = ui.finding(ELM)
+    assert v["status"] == "closed"
+    assert v["finding"]["ended"]["text"] == "can't tell from here"
+    assert [b["do"] for b in v["finding"]["buttons"]] == ["reopen-finding"]
 
 
-def test_the_item_page_offers_a_go_form_that_needs_no_code(ui, ws):
+def test_a_go_item_is_a_go_with_its_other_choices(ui, ws):
     """A go on the page is one click, then Confirm: no code to type
-    (findings guide design, owner 2026-11-25). Chat still needs it."""
+    (findings guide design, owner 2026-11-25). The item says it is a go, and
+    gives rework and deny besides."""
     inbox.write_item(ws, day="2026-11-15", kind="plan-approval", key=["p"], title="Go?",
                      body="A plan.", choices=[{"choice": "go", "means": "run"}],
                      cluster_id="c", pool_id="oak", case_id=OAK)
     iid = next(p.stem for p in inbox.inbox_dir(ws).glob("*plan-approval*.md"))
-    st, _, page = ui.get(f"/item/{iid}")
-    main = page.split("</header>")[1]
-    assert st == 200 and "/answer" in main and 'name="code"' not in main
-    assert 'value="rework"' in main and 'value="deny"' in main
-    assert "one click, then Confirm" in main and "reply with the short code" in main
-    _, _, page = ui.get(f"/case/{OAK}")
-    assert 'name="code"' not in page.split("</header>")[1]
+    it = ui.item(iid)["item"]
+    assert it["is_go"] is True and it["state"] == "open"
+    assert [c["choice"] for c in it["choice_words"]] == ["go", "rework", "deny"]
+    assert it["digest"] == data.item_digest(ws, iid)
 
 
-def test_an_unknown_case_is_a_404(ui):
-    assert ui.get("/case/no-such-case")[0] == 404
-    assert ui.get("/case/..")[0] == 404
+def test_an_unknown_finding_is_a_404(ui):
+    for cid in ("no-such-case", ".."):
+        st, res = ui.get(f"/api/finding/{cid}")
+        assert st == 404 and res["kind"] == "not-found"
 
 
 # --------------------------------------------------------------------------- #
@@ -308,9 +245,10 @@ def test_the_fingerprint_does_not_follow_a_link_at_guide_or_its_requests(ws, tmp
     assert data.fingerprint(ws) == a
 
 
-def test_the_changed_answer_is_the_fingerprint(ui, ws):
-    st, _, body = ui.get("/_changed")
-    assert st == 200 and json.loads(body) == {"fingerprint": data.fingerprint(ws)}
+def test_the_changed_answer_is_the_fingerprints(ui, ws):
+    st, res = ui.get("/api/changed")
+    assert st == 200 and res == {"fingerprint": data.fingerprint(ws),
+                                 "config": data.config_fingerprint(ws)}
 
 
 # --------------------------------------------------------------------------- #
@@ -318,21 +256,30 @@ def test_the_changed_answer_is_the_fingerprint(ui, ws):
 # --------------------------------------------------------------------------- #
 
 
+def _raw(ui, method, path, headers, body=None):
+    """A request with exactly these headers (a wrong cookie or token)."""
+    c = http.client.HTTPConnection("127.0.0.1", ui.srv.port, timeout=10)
+    h = {"Host": f"127.0.0.1:{ui.srv.port}", **headers}
+    c.request(method, path, body=body, headers=h)
+    r = c.getresponse()
+    out = r.status, r.read()
+    c.close()
+    return out[0]
+
+
 def test_it_listens_on_this_machine_only(ui):
     assert ui.srv.server_address[0] == "127.0.0.1"
 
 
 def test_no_token_or_a_wrong_token_is_refused(ui):
-    assert ui.get("/", cookie=False)[0] == 403
-    assert ui.get("/case/" + OAK, cookie=False)[0] == 403
-    assert ui.get("/_changed", cookie=False)[0] == 403
-    assert ui.get("/static/ui.js", cookie=False)[0] == 403
+    for path in ("/", f"/api/finding/{OAK}", "/api/changed", "/web/app.js", "/api/session"):
+        assert ui.get(path, cookie=False)[0] == 403, path
+        assert _raw(ui, "GET", path, {"Cookie": f"{ui.srv.cookie}=wrong"}) == 403, path
     assert ui.get("/?t=wrong", cookie=False)[0] == 403
-    assert ui.get("/", cookie=False, headers={"Cookie": f"{ui.srv.cookie}=wrong"})[0] == 403
 
 
 def test_the_link_sets_the_cookie_and_drops_the_token_from_the_address(ui):
-    st, h, _ = ui.get(f"/?t={ui.srv.token}&show=all", cookie=False)
+    st, h, _ = ui.req("GET", f"/?t={ui.srv.token}&show=all", cookie=False)
     assert st == 303 and h["Location"] == "/?show=all"
     assert h["Set-Cookie"].startswith(f"{ui.srv.cookie}={ui.srv.token};")
     assert "HttpOnly" in h["Set-Cookie"] and "SameSite=Strict" in h["Set-Cookie"]
@@ -340,31 +287,37 @@ def test_the_link_sets_the_cookie_and_drops_the_token_from_the_address(ui):
 
 def test_a_wrong_host_is_refused(ui):
     assert ui.get("/", host="evil.example:80")[0] == 403
+    assert ui.get("/api/inbox", host=f"127.0.0.1:{ui.srv.port + 1}")[0] == 403
 
 
 def test_pages_forbid_outside_scripts_and_framing(ui):
-    _, h, _ = ui.get("/")
+    _, h, _ = ui.req("GET", "/")
     assert "script-src 'self'" in h["Content-Security-Policy"]
     assert "frame-ancestors 'none'" in h["Content-Security-Policy"]
-    assert h["Referrer-Policy"] == "same-origin"  # no-referrer makes browsers send Origin: null on form POSTs
+    assert h["Referrer-Policy"] == "same-origin"
 
 
-def _close_form(ui, ws):
-    return {"token": ui.srv.token, "step": "do", "digest": _digest(ws, OAK),
-            "as": "nothing-to-do", "reason": "fine", "who": "the owner"}
+def _close_form(ws):
+    return {"step": "do", "digest": _digest(ws, OAK), "as": "nothing-to-do", "reason": "fine",
+            "who": "the owner"}
 
 
-def test_an_action_needs_post_origin_and_the_form_token(ui, ws):
+CLOSE = Running.action_path("close", OAK)
+
+
+def test_an_action_needs_post_origin_cookie_token_and_json(ui, ws):
     before = (store.case_dir(ws, OAK) / store.CASE_FILE).read_bytes()
-    assert ui.get(f"/case/{OAK}/close")[0] == 405
-    assert ui.get("/ask")[0] == 405
-    assert ui.post(f"/case/{OAK}/close", _close_form(ui, ws), origin=False)[0] == 403
-    assert ui.post(f"/case/{OAK}/close", _close_form(ui, ws),
-                   headers={"Origin": "http://evil.example"})[0] == 403
-    assert ui.post(f"/case/{OAK}/close", _close_form(ui, ws), cookie=False)[0] == 403
-    assert ui.post(f"/case/{OAK}/close", dict(_close_form(ui, ws), token="wrong"))[0] == 403
-    assert ui.post(f"/case/{OAK}/close", {k: v for k, v in _close_form(ui, ws).items()
-                                          if k != "token"})[0] == 403
+    assert ui.get(CLOSE)[0] == 405
+    assert ui.get(Running.action_path("ask"))[0] == 405
+    assert ui.post(CLOSE, _close_form(ws), origin=False)[0] == 403
+    assert ui.post(CLOSE, _close_form(ws), origin_value="http://evil.example")[0] == 403
+    assert ui.post(CLOSE, _close_form(ws), cookie=False)[0] == 403
+    assert ui.post(CLOSE, _close_form(ws), token=False)[0] == 403
+    body = json.dumps(_close_form(ws)).encode()
+    assert _raw(ui, "POST", CLOSE, {"Cookie": f"{ui.srv.cookie}={ui.srv.token}",
+                                    "Origin": ui.srv.origin, "Content-Type": "application/json",
+                                    server.TOKEN_HEADER: "wrong"}, body) == 403
+    assert ui.req("POST", CLOSE, raw=body, ctype="application/x-www-form-urlencoded")[0] == 415
     assert (store.case_dir(ws, OAK) / store.CASE_FILE).read_bytes() == before
 
 
@@ -375,9 +328,9 @@ def test_a_file_outside_the_case_folder_is_not_opened(ui, ws):
     (store.case_dir(ws, OAK) / "dirlink").symlink_to(store.case_dir(ws, ELM))
     for p in ("../../secret.txt", f"../{ELM}/case.json", "link.txt", "dirlink/case.json",
               str(other), "/etc/passwd", ""):
-        st, _, page = ui.get(f"/case/{OAK}/file?" + urlencode({"p": p}))
+        st, res = ui.get(f"/api/file/{OAK}?" + urlencode({"p": p}))
         assert st == 404, p
-        assert "no" != page
+        assert "text" not in res
 
 
 # --------------------------------------------------------------------------- #
@@ -431,11 +384,12 @@ def _same_as_cli(ws, tmp_path, monkeypatch, cli_argv, do_ui, ids):
 
 def test_close_writes_what_the_cli_writes(ui, ws, tmp_path, monkeypatch):
     def go():
-        st, h, page = ui.act(f"/case/{OAK}/close", {"digest": _digest(ws, OAK),
-                                                    "as": "nothing-to-do",
-                                                    "reason": "fine as is",
-                                                    "who": "the owner"})
-        assert st == 303 and h["Location"] == f"/case/{OAK}?msg=closed", page
+        st, res = ui.act(f"/case/{OAK}/close", {"digest": _digest(ws, OAK),
+                                                "as": "nothing-to-do",
+                                                "reason": "fine as is", "who": "the owner"})
+        assert st == 200, res
+        assert res["done"]["key"] == "closed"
+        assert res["done"]["open"] == {"type": "finding", "id": OAK}
     _same_as_cli(ws, tmp_path, monkeypatch,
                  ["case", "close", OAK, "--as", "nothing-to-do", "--reason", "fine as is",
                   "--who", "the owner"], go, lambda q: [OAK])
@@ -447,10 +401,9 @@ def test_reopen_writes_what_the_cli_writes(ui, ws, tmp_path, monkeypatch):
                at="2026-11-22T00:00:00Z")
 
     def go():
-        st, _, page = ui.act(f"/case/{OAK}/reopen", {"digest": _digest(ws, OAK),
-                                                     "reason": "it is back",
-                                                     "who": "the owner"})
-        assert st == 303, page
+        st, res = ui.act(f"/case/{OAK}/reopen", {"digest": _digest(ws, OAK),
+                                                 "reason": "it is back", "who": "the owner"})
+        assert st == 200 and "done" in res, res
     _same_as_cli(ws, tmp_path, monkeypatch,
                  ["case", "reopen", OAK, "--reason", "it is back", "--who", "the owner"], go,
                  lambda q: [OAK])
@@ -458,11 +411,11 @@ def test_reopen_writes_what_the_cli_writes(ui, ws, tmp_path, monkeypatch):
 
 def test_merge_writes_what_the_cli_writes(ui, ws, tmp_path, monkeypatch):
     def go():
-        st, h, page = ui.act(f"/case/{OAK}/merge", {"digest": _digest(ws, OAK), "other": ELM,
-                                                    "keep": "this", "duplicate": "1",
-                                                    "reason": "one cause",
-                                                    "who": "the owner"})
-        assert st == 303 and h["Location"].startswith(f"/case/{OAK}"), page
+        st, res = ui.act(f"/case/{OAK}/merge", {"digest": _digest(ws, OAK), "other": ELM,
+                                                "keep": "this", "duplicate": "1",
+                                                "reason": "one cause", "who": "the owner"})
+        assert st == 200, res
+        assert res["done"]["open"] == {"type": "finding", "id": OAK}
     _same_as_cli(ws, tmp_path, monkeypatch,
                  ["case", "merge", OAK, ELM, "--duplicate", "--reason", "one cause", "--who",
                   "the owner"], go, lambda q: [OAK, ELM])
@@ -475,12 +428,14 @@ def test_split_writes_what_the_cli_writes(ui, ws, tmp_path, monkeypatch):
               if s["pool_id"] == "elm")
 
     def go():
-        st, h, page = ui.act(f"/case/{OAK}/split", {"digest": _digest(ws, OAK),
-                                                    "signals": [fp], "title": "Elm errors",
-                                                    "cause_label": "elm-errors",
-                                                    "reason": "two causes",
-                                                    "who": "the owner"})
-        assert st == 303 and h["Location"] != f"/case/{OAK}?msg=split", page
+        st, res = ui.act(f"/case/{OAK}/split", {"digest": _digest(ws, OAK),
+                                                "signals": [fp], "title": "Elm errors",
+                                                "cause_label": "elm-errors",
+                                                "reason": "two causes", "who": "the owner"})
+        assert st == 200, res
+        # It opens the new finding, not the old one.
+        opened = res["done"]["open"]
+        assert opened["type"] == "finding" and opened["id"] not in (OAK, ELM)
     _same_as_cli(ws, tmp_path, monkeypatch,
                  ["case", "split", OAK, "--signals", fp, "--cause-label", "elm-errors",
                   "--title", "Elm errors", "--reason", "two causes", "--who", "the owner"],
@@ -489,24 +444,23 @@ def test_split_writes_what_the_cli_writes(ui, ws, tmp_path, monkeypatch):
 
 def test_ask_writes_what_the_cli_writes(ui, ws, tmp_path, monkeypatch):
     def go():
-        st, h, page = ui.act("/ask", {"question": "why is oak slow at noon each day",
-                                      "pool": "oak", "goal": "", "cause_label": "",
-                                      "who": "the owner"})
-        assert st == 303 and "msg=asked" in h["Location"], page
+        st, res = ui.act("/ask", {"question": "why is oak slow at noon each day",
+                                  "pool": "oak", "goal": "", "cause_label": "",
+                                  "who": "the owner"})
+        assert st == 200 and res["done"]["key"] == "asked", res
     _same_as_cli(ws, tmp_path, monkeypatch,
                  ["ask", "why is oak slow at noon each day", "--pool", "oak", "--who",
                   "the owner"], go, lambda q: [c["case_id"] for c in q.all()])
 
 
-def test_the_confirm_page_names_the_cli_command(ui, ws):
-    st, _, page = ui.post(f"/case/{OAK}/close", {"token": ui.srv.token, "step": "preview",
-                                                 "digest": _digest(ws, OAK),
-                                                 "as": "cant-tell", "reason": "no data here",
-                                                 "who": "Sam"})
-    assert st == 200
-    assert f"Close finding {OAK} as can&#x27;t tell from here, by Sam, because: no data here" in page
-    assert f"ascender case close {OAK} --as cant-tell --who Sam --reason &#x27;no data here&#x27;" \
-        in page
+def test_the_confirm_names_the_cli_command(ui, ws):
+    c = ui.confirm(f"/case/{OAK}/close", {"digest": _digest(ws, OAK), "as": "cant-tell",
+                                          "reason": "no data here", "who": "Sam"})
+    assert f"Close finding {OAK} as can't tell from here, by Sam, because: no data here" \
+        in c["summary"]
+    assert f"ascender case close {OAK} --as cant-tell --who Sam --reason 'no data here'" \
+        in c["command"]
+    assert c["action"] == {"name": "close", "id": OAK} and c["fields"]["step"] == "do"
     assert store.LocalWorkQueue(ws).get(OAK)["status"] == "open"
 
 
@@ -516,36 +470,37 @@ def test_the_confirm_page_names_the_cli_command(ui, ws):
 
 
 def test_a_case_changed_since_the_page_loaded_is_not_acted_on(ui, ws):
-    form = _close_form(ui, ws)
+    form = _close_form(ws)
     q = store.LocalWorkQueue(ws)
     c = q.get(OAK)
     c["title"] = "changed by a tick"
     q.save(c)
-    st, _, page = ui.post(f"/case/{OAK}/close", form)
-    assert st == 409 and "changed since you opened it" in page
+    st, res = ui.post(CLOSE, form)
+    assert st == 409 and res["kind"] == "stale"
+    assert "changed since you opened it" in res["error"]
     assert q.get(OAK)["status"] == "open"
 
 
 def test_an_agent_name_is_refused(ui, ws):
-    st, _, page = ui.post(f"/case/{OAK}/close", dict(_close_form(ui, ws), who="agent"))
-    assert st == 400 and "name the person" in page
+    st, res = ui.post(CLOSE, dict(_close_form(ws), who="agent"))
+    assert st == 400 and "name the person" in res["error"]
     assert store.LocalWorkQueue(ws).get(OAK)["status"] == "open"
 
 
 def test_the_codes_own_refusal_is_shown(ui, ws):
     edit.merge(ws, OAK, ELM, who="the owner", source="chat", reason="r", at=AT)
-    st, _, page = ui.post(f"/case/{ELM}/reopen", {"token": ui.srv.token, "step": "do",
-                                                  "digest": _digest(ws, ELM), "reason": "x",
-                                                  "who": "the owner"})
-    assert st == 400 and f"was merged into {OAK}" in page
+    st, res = ui.post(Running.action_path("reopen", ELM),
+                      {"step": "do", "digest": _digest(ws, ELM), "reason": "x",
+                       "who": "the owner"})
+    assert st == 400 and f"was merged into {OAK}" in res["error"]
 
 
 def test_unattended_refuses_each_action(ws):
     r = Running(ws, environ={unattended.ENV: "1"})
     try:
         before = (store.case_dir(ws, OAK) / store.CASE_FILE).read_bytes()
-        st, _, page = r.post(f"/case/{OAK}/close", _close_form(r, ws))
-        assert st == 403 and "unattended" in page
+        st, res = r.post(CLOSE, _close_form(ws))
+        assert st == 403 and res["kind"] == "unattended" and "unattended" in res["error"]
         assert (store.case_dir(ws, OAK) / store.CASE_FILE).read_bytes() == before
     finally:
         r.stop()
@@ -624,7 +579,7 @@ def test_the_ui_code_never_names_the_answers_folder():
     root = Path(server.__file__).resolve().parent
     assert root.parent.name == "ascender"
     for f in root.rglob("*"):
-        if f.is_file() and f.suffix in (".py", ".js", ".css"):
+        if f.is_file() and f.suffix in (".py", ".js", ".css", ".html"):
             assert "inbox/answers" not in f.read_text(encoding="utf-8"), f
 
 

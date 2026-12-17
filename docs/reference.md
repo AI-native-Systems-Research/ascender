@@ -91,7 +91,7 @@ newest first.
 
 ## The page (`ascender ui`)
 
-A small web page on your own machine.
+One window on your own machine, in your browser.
 
 ```
 $ ascender ui
@@ -100,151 +100,147 @@ Open: http://127.0.0.1:53817/?t=...
 Ctrl-C to stop.
 ```
 
-- **"To do"** (`/`): only what needs you. On the left, the list names
-  and how many each holds, in two groups. "Questions": Fix on this
-  machine; Costs money, or can't be undone; Only you know this; A finding
-  could go either way; How daily checks work. "Quick ones": Routine
-  approvals; Hand-offs; Steps that need a chat. A list with nothing in it
-  is not shown, and there is no grand total. On the right, only the list
-  you picked (at first, the first one that holds something). Each row is
-  the question and its finding (short ID and title); the note on the
-  right is only a cost, or that the finding is held up. "Steps that need
-  a chat" lists the findings whose next step needs a session with you.
-  The facts with no finding wait together as one row. A test plan that
-  is not routine (it changed, you sent one back, or its finding can't
-  take a plan go now) is asked on its own under "A finding could go
-  either way". A paused finding, or one on your test cluster, that waits
-  on you with no item asking it is under "Steps that need a chat".
-- **Hand-offs** (on To do): one list grouped by pool. The pool with the
-  worst finding comes first, and inside a pool the worst comes first.
-  The order uses saved data only: how far over its goal a finding is,
-  then goal priority, then days seen, then the newest day, then the
-  finding ID. A miss of 5× or more is red. A hand-off you passed on says
-  "Passed on". Each pool shows three rows; the rest are in a fold that
-  says how many it holds. Tick the hand-offs that shipped, give the day
-  and your name, and press "Mark as shipped": a check page lists each
-  finding and its `ascender inbox answer` command, then one Confirm
-  records each one as a single answer would (`source: ui`; the follow-up
-  is due about a week later). If an item changed since the page was
-  drawn, is no longer an open hand-off, or its finding is done, nothing
-  is recorded. If one fails part way, the page says which were recorded
-  and which were not. There is no undo.
-- **Routine approvals** (on To do): the yeses that need no thought of
+It is laid out like a mail program: the folders on the left, the cards
+of one folder in the middle, and the reading pane on the right. On a
+narrow screen the folders go on top and the pane opens in place of the
+list. The window uses IBM's Carbon design, in a light or a dark theme
+(the moon button, top right).
+
+- **The folders.** Each shows how many cards it holds.
+  - **"Needs you"**: only what waits on you, in groups: Fix on this
+    machine; Costs money, or can't be undone; Only you know this; A
+    finding could go either way; How daily checks work; Routine
+    approvals; Steps that need a chat. An empty group is not shown, and
+    there is no grand total. The facts with no finding wait together as
+    one card. A test plan that is not routine (it changed, you sent one
+    back, or its finding can't take a plan go now) is asked on its own
+    under "A finding could go either way". A paused finding, or one on
+    your test cluster, that waits on you with no item asking it is
+    under "Steps that need a chat".
+  - **"In progress"**: the findings Ascender moves on by itself:
+    running, moving on, waiting for data, stuck, parked.
+  - **"Hand-offs"**: the hand-offs ready to ship (see below).
+  - **"Done"**: the findings that ended (each says how), then
+    "Handled": every answered and handled item, newest first.
+  - **"All"**: every finding, in one group per state, and the items on
+    no finding.
+- **A card** shows its kind (Go, Question, Setup, Hand-off, Config
+  change, Routine, Needs a chat), how far over its goal the finding is
+  (a miss of 5× or more is red), the title, what it asks, the short ID,
+  the pool and its age. A card you have not opened yet is in bold (kept
+  in this browser only). Above the list: "New question", a search box
+  (it matches a title, a short ID such as `F-33`, an ID or a pool) and
+  the pool to show. ↑ and ↓ move along the list; Enter opens the card.
+- **Titles**: when the notes give a "Short title:", the cards and the
+  pane show it in place of the full title (the full title stays under
+  it in the pane). Every title ends with what was first measured ("... at
+  first"), and the short ID (`F-33`) shows next to the long ID.
+- **The reading pane.** A card with a finding opens that finding; an
+  item with no finding opens on its own. The pane shows, in order: the
+  title, with the finding's state and its go buttons; the full ID with a
+  Copy button; the **Summary** (what happened, why, what to do, how sure,
+  what it affects; a line Ascender has not written says so); the
+  **Evidence receipts** (the notes, the leads, the plan, the answer, the
+  write-up: each opens the file, read only, Markdown laid out); the
+  **Investigation checklist** (the leads: open, ruled out or found);
+  the **Recommended resolution** (the go card or the verdict and its
+  work item); and **Your next step**, with the question's form and the
+  finding's buttons. The rest is in folds: the evidence charts, what was
+  ruled out, what is not known, what was found, Ascender's notes, worth,
+  the path to an answer and the events. At the foot is **"Ask about this
+  finding"** (see the helper bot, below).
+- **Hand-offs**: one list, grouped by pool. The pool with the worst
+  finding comes first, and inside a pool the worst comes first. The
+  order uses saved data only: how far over its goal a finding is, then
+  goal priority, then days seen, then the newest day, then the finding
+  ID. A hand-off you passed on says "Passed on". Tick the hand-offs that
+  shipped and press "Mark as shipped". Give the day and your name: the
+  check step lists each finding and its `ascender inbox answer` command,
+  then one Confirm records each one as a single answer would (`source:
+  ui`; the follow-up is due about a week later). If an item changed since
+  you opened the list, is no longer an open hand-off, or its finding is
+  done, nothing is recorded. If one fails part way, the window says
+  which were recorded and which were not. There is no undo.
+- **Routine approvals** (in Needs you): the yeses that need no thought of
   yours. A test plan Ascender drafted and saved, unchanged and not sent
   back, is routine because approving it starts nothing (the standing rule
   has no checks of its own for a plan). A paused finding Ascender says can
   go on as it was, and a finding's own decision fact, are routine only
-  when every check the standing rule would make passes. Every row is
+  when every check the standing rule would make passes. Every card is
   ticked, with what Ascender suggests. Untick any you want to answer on
-  its own page, give your name, and press "Approve all": a check page
-  lists each item and its `ascender inbox answer` command, then one
-  Confirm records each one on its own, as your own answer (`source:
-  ui`). A plan's go uses that plan's own short code. If
-  an item changed, its suggestion changed, or it is no longer routine,
-  nothing is recorded and the page says which and why. If one fails part
-  way, the page says which were recorded and which were not. None is
-  approved under the standing rule, and with the rule off nothing is
-  approved by itself.
-- **"Findings"** (`/findings`): every finding, in one list per state.
-  "Needs you": waiting for your go, waiting for your input, paused by a
-  change, on your test cluster, needs a chat with you. "Nothing for you
-  to do": running, moving on, waiting for data, stuck, parked, done (each
-  says how it ended). A finding whose hand-off waits is under "Waiting for
-  your input", noted "hand-off ready". A running finding that also waits
-  on your go or your input is under that list, noted "running; also waits
-  on you". A done finding that still waits on you (an issue to file, for
-  example) is under the list it waits in. A paused finding, or one on
-  your test cluster, whose answer you gave is under "Moving on", noted
-  "your answer is in". "Handled" lists every answered and handled item,
-  newest first. Below the lists is the form to ask a question.
-- **An item's page** and **a finding's page**: the list you came from
-  stays on the left, your place marked, with Previous, Next and "3 of 8"
-  above. A finding's page shows one line under its title: short ID, pool,
-  the day it was first seen and its state. The question comes first, with Ascender's suggestion and the
-  choices. Then the finding: four short lines from Ascender's notes (what
-  happened, why, what to do, how sure; a line Ascender has not written
-  says so), and the full ID with a Copy button. Everything else is in
-  folds: what was ruled out, what is not known, the full answer, what was
-  found, the notes, worth, leads, the goal and the path. An item with no
-  finding has the same page without the finding's parts. After you
-  confirm an answer, the next item still waiting in that list opens, with a line
-  that says what was recorded; when none is left, the list opens. On a
-  finding's page, the finding stays open while another of its questions
-  still waits in that list; else the next finding opens. An item's page
-  opened with no list (an old link) shows the item's own To do list.
-- **Titles**: when the notes give a "Short title:", the rows and the
-  finding's page show it in place of the full title (the full title stays
-  on the finding's page and as hover text). Every title ends with what
-  was first measured ("... at first"), and the short ID (`F-33`) shows
-  next to the long ID.
-- **Find**: the box at the top of every page finds a finding by its
-  name, its short ID (`F-33`) or its full ID. It only reads.
-- **Old links** still work: `/inbox` opens To do, `/inbox?item=ID` the
-  item's page, and `/cases` and the old "All findings" filters open
-  Findings (with "closed", its Done list).
-- **"Goals and rules"** (`/rules`): each pool's goals, with their error
-  budget, then a card each for the SLO check, the traffic shape alert,
-  the tier check, the stall check and the router check: that they run,
-  what the newest day they checked found (for the tier check: each tier
-  held up, flagged or not judged, and each flag in words; for the stall
-  check: the count of stalls, restarts and single signs, one line per
-  event with a faint strip of requests running and tokens made; for the
-  router check: each takeover in one line, and the routers waiting to
-  take over), and a link to any finding their flags are on.
-  Each goal's tier row and each card also shows a small, faint line of
-  what the check judged, window by window, like a receipt: the share over
-  target per hour against the allowed share (dashed), the traffic numbers
-  across the day and the 7 days before against their normal (dotted) and
-  band, and each tier's slowdown against its calm level, with busy times
-  shaded behind (the day's busy periods from `verdict/busy.json`; on a day
-  checked before it existed, the tier check's busy moments). A window that could not be judged is a break in the
-  line, never a zero; hover it for its numbers. A finding's page shows
-  the same line for each flag from these checks. `ascender evidence
-  --day D --pool P [--check slo|shape|tiers] [--json]` prints the same
-  lines as a table (read only). The detail stays in `ascender goals --day
-  D`, `ascender shape check --day D`, `ascender tiers check --day D`,
-  `ascender stalls show --day D` and `ascender routers show`.
-  Each goal also has a "Busy periods" cell (the goal on the day's busy
-  windows alone), and each pool a thin 24-hour strip of its busy windows
-  (`ascender busy check --day D`).
-- **"Standing rule"** (`/standing-rule`): what `ascender standing-rule
-  show` says. Is the rule on, who turned it on, when, and the event. Each
-  step of the list, marked covered, not covered, or "needs turning on
-  again" (a step added to the list after you turned it on). What always
-  asks you. The cost limit and the loop limits. You can turn the rule on
-  (every step, or the ones you tick) or off: one click, then Confirm with
-  your name, recorded with `source: ui`. You can also draft new limits:
-  that is a `cluster.yaml` change, and your go on its card in the inbox
-  puts it in.
-- **"Config"** (`/config`): `cluster.yaml` (Prometheus, Kubernetes, the
-  pools, the EPPs, `guide:`), each pool's rules in `rules/fitted.yaml`
-  (counts, with a link to "Goals and rules"), the cluster rules in
-  `rules/approved/`, each pool's baselines (how many Ascender learned, how
-  old, how many early), and which environment variables are set. The
-  token file shows as its path only. Each part names the command that
-  changes it, and has a form that calls that same command (the page
-  writes no config file itself):
+  its own, give your name, and press "Approve all": the check step lists
+  each item and its `ascender inbox answer` command, then one Confirm
+  records each one on its own, as your own answer (`source: ui`). A
+  plan's go uses that plan's own short code. If an item changed, its
+  suggestion changed, or it is no longer routine, nothing is recorded and
+  the window says which and why. If one fails part way, the window says
+  which were recorded and which were not. None is approved under the
+  standing rule, and with the rule off nothing is approved by itself.
+- **The evidence charts**: each flag from the SLO check, the traffic
+  shape alert or the tier check has a small, faint line of what the check
+  judged, window by window, like a receipt: the share over target per
+  hour against the allowed share (dashed), the traffic numbers across the
+  day and the 7 days before against their normal (dotted) and band, and
+  each tier's slowdown against its calm level, with busy times shaded
+  behind (the day's busy periods from `verdict/busy.json`; on a day
+  checked before it existed, the tier check's busy moments). A window
+  that could not be judged is a break in the line, never a zero; hover it
+  for its numbers. A stall shows a faint strip of requests running and
+  tokens made. `ascender evidence --day D --pool P [--check
+  slo|shape|tiers] [--json]` prints the same lines as a table (read
+  only). The detail stays in `ascender goals --day D`, `ascender shape
+  check --day D`, `ascender tiers check --day D`, `ascender stalls show
+  --day D` and `ascender routers show`.
+- **Configuration** (the gear button, top right) has one tab each:
+  - **Cluster**: what Ascender reads from (`cluster.yaml`: Prometheus,
+    Kubernetes, the pools, the EPPs), and any file it could not read.
+  - **Pools: goals and rules**: each pool's goals, with their target,
+    value and result on the newest day and the line of what the check
+    judged, window by window; how many of its rules are on, off or blind;
+    and each rule, with its state and what it found, pool by pool.
+  - **Rule fits**: each pool's rules in `rules/fitted.yaml`: on or off,
+    and their alert levels.
+  - **Baselines**: each pool's baselines (how many Ascender learned, how
+    old, how many early).
+  - **Standing rule and limits**: what `ascender standing-rule show`
+    says. Is the rule on, who turned it on, when, and the event. Each
+    step of the list, marked covered, not covered, or "needs turning on
+    again" (a step added to the list after you turned it on). What always
+    asks you. The cost limit and the loop limits. You can turn the rule
+    on (every step, or the ones you tick) or off: one click, then Confirm
+    with your name, recorded with `source: ui`. You can also draft new
+    limits: that is a `cluster.yaml` change, and your go on its card in
+    Needs you puts it in.
+  - **Helper bot**: the helper's command and folder (see below).
+  - **Environment**: which environment variables are set. Values are not
+    shown; the token file shows as its path only.
+
+  Each part names the command that changes it, and its Edit button calls
+  that same command (the window writes no config file itself):
   - `cluster.yaml`: change a pool (server label, router mode,
     InferencePools, or retire it), add a pool, add or change an EPP,
     change where Ascender reads from (the Prometheus URL and CA bundle,
-    the Kubernetes context and server), or change the notify command.
-    Each is an `ascender cluster change draft` with `source: ui`; nothing
-    changes until your go on its `cluster-change` card, which opens on its
-    own page and says what it widens.
+    the Kubernetes context and server), the notify command, or the helper
+    bot's command. Each is an `ascender
+    cluster change draft` with `source: ui`; nothing changes until your
+    go on its `cluster-change` card in Needs you, which says what it
+    widens.
   - A rule's fit for one pool: off, on, or new alert levels. It is the
     same draft as `ascender rules change draft --pool P --rule R --off
-    --why TEXT --by NAME`, with `source: ui`, tried on every stored day; its `rule-change` card shows what it would have done on them, and
+    --why TEXT --by NAME`, with `source: ui`, tried on every stored day;
+    its `rule-change` card shows what it would have done on them, and
     your approve there puts it in.
   - A pool's drafted baselines: `ascender rules baselines-adopt --pool P`.
     The check step shows what would change and its short code; Confirm is
     your yes (one click, no code to type), with `source: ui`.
   - Each needs your name, and each is refused in an unattended session.
-  The cost and loop limits are changed on the "Standing rule" tab.
 - **A go is one click, then Confirm.** No code to type: only you can open
-  the page (your machine, its secret link). The go is used once and
-  recorded with `source: ui`. Before you confirm, the page shows the go's
-  card: the finding, what it's worth, the plan, the cost, and what
-  Ascender recommends (from its notes, when it wrote one).
+  the window (your machine, its secret link). The go is used once and
+  recorded with `source: ui`. Before you confirm, the window shows the
+  go's card: the finding, what it's worth, the plan, the cost, and what
+  Ascender recommends (from its notes, when it wrote one). It also shows
+  the command that does the same from a terminal, with a Copy button.
+  The first time, it asks your name; it is kept in this browser only.
 - **"Not worth it"** ends the finding as "nothing to do", with your
   reason. It is not offered while a test runs.
 - **"Change the plan"** takes a note. Ascender redrafts the plan on the
@@ -252,11 +248,41 @@ Ctrl-C to stop.
 - **"Do this now"** queues the finding's next step for the next scheduled
   run (in `guide/requests/`). It grants nothing: it only puts that finding
   first.
-- A question has a short form: pick a choice, say who, add a value or a
-  note if it asks for one.
+- A question has a short form: pick a choice, add a value or a note if it
+  asks for one.
 - You can still close, reopen, merge or split a finding, or ask a new
-  question. Each choice shows the command that does the same, then waits
-  for Confirm, and its events say `source: ui`.
+  question ("New question"). Each choice shows the command that does the
+  same, then waits for Confirm, and its events say `source: ui`.
+
+### The helper bot
+
+A read-only chat with your own agent, in the window. It has two ways in:
+the round button at the bottom right (a general chat, such as "What is
+the standing rule?"), and "Ask about this finding" at the foot of the
+pane, with two or three quick questions drawn from the finding's open
+leads and its next step. Each finding has its own thread; the button's
+panel shows the same thread when that finding is open.
+
+- **Set it up** in Configuration, Helper bot, or with `ascender cluster
+  change draft --why TEXT --by NAME --set-helper-command '["claude", "-p",
+  "--permission-mode", "dontAsk"]'` (or `["codex", "exec", "--sandbox",
+  "read-only"]`), with `--set-helper-folder PATH` for its folder.
+  `--clear-helper-command` takes both out.
+  These write `guide.helper_command` and `guide.helper_folder` in
+  `cluster.yaml`, only on your go on the `cluster-change` card. The
+  standing rule never applies them. The command is a list, checked as the
+  notify command is: no shell, no wrapper, never `kubectl`, `gh` or
+  `ascender` as the program. The folder is where the agent runs, with
+  that folder's own guards: the scheduled run's folder can be used again.
+- **How it runs**: once per question, with the question, the open card's
+  map entry and the conversation so far as its last argument. It follows
+  `skills/ascender-helper/SKILL.md`. It runs with `ASCENDER_UNATTENDED=1`,
+  so every command that records your choice refuses: the helper can
+  explain, and only the buttons in the pane act. One reply runs at a
+  time; a reply is stopped after 3 minutes, or when you press Stop.
+- The conversation is kept only in the running window's memory. It is
+  never written to disk, and it is gone when you stop `ascender ui`.
+- With no command set, the helper says how to set one.
 
 How it runs:
 
@@ -264,12 +290,19 @@ How it runs:
   (`--workspace`, then `$ASCENDER_WORKSPACE`, then the current folder if
   it holds a `cluster.yaml`). `--port N` picks the port; `--no-open` does
   not open the browser.
-- Every page reads the files again, and reloads by itself when a file
-  changes (not while you are typing in a form).
+- Every view reads the files again. The window checks every few seconds
+  whether a file changed, and redraws when one did. While you type in a
+  form or a Confirm is open, it shows a line instead, so nothing you typed
+  is lost. If a finding or an item changed since you opened it, Confirm
+  records nothing and the window shows the new version.
 - It listens on 127.0.0.1 only. Each start makes a new secret token, shown
-  once in the link; a request without it is refused. It refuses to start
-  in an unattended session, and the host block list names it. The page
-  never writes in `inbox/answers/`.
+  once in the link; a request without it is refused. Every choice also
+  sends the token in a header, and its Host and Origin must name this
+  window, so another web page cannot send one. The window's own files
+  are a fixed list, served with a strict content policy (scripts, styles
+  and fonts from the window itself only); nothing is loaded from the
+  internet. It refuses to start in an unattended session, and the host
+  block list names it. The window never writes in `inbox/answers/`.
 
 ## In chat: the `ascender-guide` skill
 
@@ -334,7 +367,7 @@ titles only, never numbers from the cluster.
   Nothing leaves your machine unless your command sends it.
 - Set it by hand, or with your go on a draft: `ascender cluster change
   draft --why TEXT --by NAME --set-notify-command '["notify-send",
-  "Ascender"]'` (or `--clear-notify-command`), or the "Config" tab's form.
+  "Ascender"]'` (or `--clear-notify-command`), or the Configuration view's Edit form.
   A draft checks the command the same way, so it never writes one that is
   then refused. The standing rule never puts a new command in.
 - `ascender move-on notify --dry-run` says what would run, and runs
@@ -393,7 +426,7 @@ scheduled session, and the scheduled sessions' folder blocks it too.
 the rule is recorded with source `standing-rule` and names that event;
 `ascender approvals` lists them beside your own gos. Each is used once.
 `ascender standing-rule show` says whether it is on, since when, the list
-and your cost limit. The page's "Standing rule" tab shows the same, and
+and your cost limit. The page's "Standing rule and limits" tab shows the same, and
 turns the rule on or off with `source: ui`.
 
 ### Why this asks you
@@ -505,7 +538,7 @@ ascender cluster change draft --why TEXT --by NAME --set-loop-limits steps=N,cap
 ```
 
 A cost limit you give replaces the whole limit (give one part or both).
-The page's "Standing rule" tab drafts the same change.
+The page's "Standing rule and limits" tab drafts the same change.
 
 ## The cheap loop's limits
 
@@ -561,10 +594,12 @@ Whatever the standing rule says, these still wait for you:
   your go on that card. Besides the pool and EPP edits, it takes
   `--set-prometheus-url URL`, `--set-kube-context NAME` and
   `--set-kube-server URL` (the `kubernetes:` block needs both), and
-  `--set-notify-command` / `--clear-notify-command`. These widen what
+  `--set-notify-command` / `--clear-notify-command`, and the helper bot's
+  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`.
+  These widen what
   Ascender reads or runs, so only your go puts them in, never the standing
   rule. With no `--name`, a second change of the same kind on the same day
-  gets the next free name (`<name>-2`). The "Config" tab drafts every one. You may still edit the file by hand; the next run
+  gets the next free name (`<name>-2`). The page's Configuration view drafts every one. You may still edit the file by hand; the next run
   reads it. A pool with several routers (prefill and decode, each with its
   own InferencePool) lists them all: `inference_pool: [a, b]`. A pool whose
   routers share one InferencePool's traffic on purpose says

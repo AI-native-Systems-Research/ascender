@@ -208,14 +208,13 @@ def test_an_undo_not_offered_is_refused_and_writes_nothing(ws):
     assert gf.tree(ws.root) == before
 
 
-def test_the_page_shows_the_undo_forms_with_their_commands(ws):
-    """Each done finding's page carries each undo form the map gives,
-    posting to /finding/<id>/<undo>, with its command (the first page has no
-    buttons since 2026-12-02). The server is this test's own, stopped by its
-    handle (Running.stop)."""
-    import html as html_mod
-    from test_case_ui import Running
-    from ascender.ui import pages
+def test_the_page_shows_the_undo_buttons_with_their_commands(ws):
+    """Each done finding's reading pane carries each undo button the map
+    gives, each an action the server takes (/finding/<id>/<undo>), with its
+    command. The server is this test's own, stopped by its handle
+    (Running.stop)."""
+    from ui_fakes import Running
+    from ascender.ui import api
     ws.case("oak-1", stage="action", verdict=gf.verdict("deployment-config"),
             action=gf.action("handoff"))
     ws.case("oak-2", stage="closed", status="closed", verdict=gf.verdict("nothing-to-do"),
@@ -223,16 +222,15 @@ def test_the_page_shows_the_undo_forms_with_their_commands(ws):
     doc = guide.build_map(ws.root)
     r = Running(ws.root)
     try:
-        _, _, home = r.get("/")
-        _, _, page1 = r.get(pages.case_link("oak-1"))
-        done = {f["case_id"]: r.get(pages.case_link(f["case_id"]))[2] for f in doc["done"]}
+        page1 = r.finding("oak-1")
+        done = {f["case_id"]: r.finding(f["case_id"]) for f in doc["done"]}
     finally:
         r.stop()
-    assert "/finding/" not in home
+    assert doc["done"]
     for f in doc["done"]:
+        shown = {b["do"]: b for b in done[f["case_id"]]["finding"]["buttons"]}
         for b in f["buttons"]:
-            act = f'action="{pages.finding_link(f["case_id"])}/{b["do"]}"'
-            assert act in done[f["case_id"]], (f["case_id"], b["do"])
-            assert pages.e(b["label"]) in done[f["case_id"]]
-    assert 'action="/finding/oak-1/reject-work-item"' in page1
-    assert html_mod.escape(button(one(ws), "reject-work-item")["command"]) in page1
+            assert shown[b["do"]]["label"] == b["label"], (f["case_id"], b["do"])
+            assert api.route(f"/finding/{f['case_id']}/{b['do']}") == (b["do"], f["case_id"])
+    b = next(b for b in page1["finding"]["buttons"] if b["do"] == "reject-work-item")
+    assert b["command"] == button(one(ws), "reject-work-item")["command"]
