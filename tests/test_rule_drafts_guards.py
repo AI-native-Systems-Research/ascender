@@ -312,7 +312,23 @@ def test_an_approval_from_an_agent_is_not_counted(ws):
         pool_id=ledger.CLUSTER, key=["forged", NAME],
         detail={"name": NAME, "sha256": d["sha256"]})])
     assert drafts._approved(ws, NAME) is None
+    assert drafts.status(ws)[0]["state"] == "draft"    # the owner is not shown it either
     assert _draft(ws)["sha256"] == d["sha256"]          # rewriting it is not refused
+
+
+def test_status_shows_only_what_counts_from_the_owner_on(ws):
+    d = _draft(ws)
+    cid = scope.load_cluster(ws / "cluster.yaml").cluster_id
+
+    def add(kind, source, who):
+        ledger.append(ledger.workspace_events(ws), [ledger.make(
+            kind, who=who, source=source, cluster_id=cid, pool_id=ledger.CLUSTER,
+            key=[kind, source, NAME], detail={"name": NAME, "sha256": d["sha256"]})])
+
+    add("rule-rejected", "chat", "Avery")
+    assert drafts.status(ws)[0]["state"] == "rejected"
+    add("rule-approved", "agent", "agent-x")             # not the owner's: left out
+    assert drafts.status(ws)[0]["state"] == "rejected"
 
 
 # --------------------------------------------------------------------------- #
