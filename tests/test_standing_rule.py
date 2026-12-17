@@ -385,3 +385,233 @@ def test_command_on_refused_unattended(ws, capsys, monkeypatch):
                      str(ws)]) == 2
     assert "REFUSED" in capsys.readouterr().out
     assert SR.state(ws)["on"] is False
+
+
+# --------------------------------------------------------------------------- #
+# The agent's route: `set`, on the owner's reply with its short code
+# --------------------------------------------------------------------------- #
+
+
+AGENT = "Helper Agent"
+
+
+def _events_bytes(ws: Path):
+    p = ledger.workspace_events(ws)
+    return p.read_bytes() if p.exists() else None
+
+
+def _yes(ws: Path, action: str = "on", **kw) -> dict:
+    plan = SR.plan_set(ws, action, only=kw.pop("only", None),
+                       without=kw.pop("without", None), environ=ATTENDED)
+    code = plan["code"]
+    args = dict(digest=code, who="Avery", by=AGENT, quote=f"yes {code}", environ=ATTENDED)
+    args.update(kw)
+    return SR.set_with_yes(ws, action, only=plan["steps"] if action == "on" and
+                           plan["steps"] != list(SR.STEPS) else None, **args)
+
+
+def _pool_at_zero(ws: Path, pool: str = "pine") -> None:
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text())
+    for p in doc["pools"]:
+        if p["id"] == pool:
+            p["expected_servers"] = 0
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def test_set_preview_writes_nothing_and_gives_a_12_character_code(ws):
+    before = _events_bytes(ws)
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    assert plan["state"] == "preview" and len(plan["code"]) == 12
+    assert plan["sha256"].startswith(plan["code"]) and plan["steps"] == list(SR.STEPS)
+    text = "\n".join(plan["lines"])
+    for x in SR.STILL_ASKS:
+        assert x in text
+    assert SR.NO_LIMIT_LINE in text and plan["code"] in text
+    assert _events_bytes(ws) == before and SR.state(ws)["on"] is False
+    # The same preview twice gives the same code.
+    assert SR.plan_set(ws, "on", environ=ATTENDED)["code"] == plan["code"]
+
+
+def test_set_on_with_the_owners_yes_records_the_route(ws):
+    res = _yes(ws, at="2026-12-17T10:00:00Z")
+    assert res["state"] == "on"
+    ev = res["event"]
+    assert ev["source"] == "chat" and ev["who"] == "Avery"
+    det = ev["detail"]
+    assert det["route"] == SR.AGENT_ROUTE and det["by"] == AGENT
+    assert det["short_code"] in det["quote"] and det["sha256"].startswith(det["short_code"])
+    assert det["steps"] == list(SR.STEPS)
+    st = SR.state(ws)
+    assert st["on"] and st["event"]["event_id"] == ev["event_id"]
+    doc = SR.show(ws)
+    assert doc["route"] == SR.AGENT_ROUTE and doc["route_by"] == AGENT
+    assert any("through the agent (by Helper Agent)" in x and "Avery's yes" in x
+               for x in SR._lines(doc))
+
+
+def test_set_a_quote_without_the_code_is_refused(ws):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    with pytest.raises(SR.RuleError, match="short code"):
+        SR.set_with_yes(ws, "on", digest=plan["code"], who="Avery", by=AGENT,
+                        quote="yes, turn it on", environ=ATTENDED)
+    assert _events_bytes(ws) is None and SR.state(ws)["on"] is False
+
+
+@pytest.mark.parametrize("digest", ["", "abc", "0" * 12, "0" * 64])
+def test_set_a_wrong_or_short_code_is_refused(ws, digest):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    if digest == "abc":
+        digest = plan["code"][:6]
+    with pytest.raises(SR.RuleError, match="does not fit"):
+        SR.set_with_yes(ws, "on", digest=digest, who="Avery", by=AGENT,
+                        quote=f"yes {plan['code']}", environ=ATTENDED)
+    assert SR.state(ws)["on"] is False
+
+
+def test_set_refused_unattended_for_preview_and_write(ws):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    with pytest.raises(unattended.Refused):
+        SR.plan_set(ws, "on", environ=UNATTENDED)
+    with pytest.raises(unattended.Refused):
+        SR.set_with_yes(ws, "on", digest=plan["code"], who="Avery", by=AGENT,
+                        quote=f"yes {plan['code']}", environ=UNATTENDED)
+    assert _events_bytes(ws) is None
+
+
+@pytest.mark.parametrize("who", ["", "  ", "agent", "tick", "ascender", "standing-rule",
+                                 "<owner-name>", "Avery\nOther"])
+def test_set_needs_the_owners_own_name(ws, who):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    with pytest.raises(SR.RuleError):
+        SR.set_with_yes(ws, "on", digest=plan["code"], who=who, by=AGENT,
+                        quote=f"yes {plan['code']}", environ=ATTENDED)
+    assert SR.state(ws)["on"] is False
+
+
+@pytest.mark.parametrize("by", ["", "<agent>", "agent"])
+def test_set_needs_the_agents_name(ws, by):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    with pytest.raises(SR.RuleError):
+        SR.set_with_yes(ws, "on", digest=plan["code"], who="Avery", by=by,
+                        quote=f"yes {plan['code']}", environ=ATTENDED)
+    assert SR.state(ws)["on"] is False
+
+
+def test_set_a_change_to_the_rule_since_the_preview_makes_the_code_stale(ws):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    SR.turn_on(ws, who="Avery", environ=ATTENDED, only=[SR.PLAN])
+    SR.turn_off(ws, who="Avery", environ=ATTENDED)
+    with pytest.raises(SR.RuleError, match="does not fit"):
+        SR.set_with_yes(ws, "on", digest=plan["code"], who="Avery", by=AGENT,
+                        quote=f"yes {plan['code']}", environ=ATTENDED)
+    assert SR.state(ws)["on"] is False
+    assert SR.plan_set(ws, "on", environ=ATTENDED)["code"] != plan["code"]
+
+
+def test_set_on_without_cluster_change(ws):
+    res = _yes(ws, without=[SR.CLUSTER_CHANGE])
+    steps = res["event"]["detail"]["steps"]
+    assert SR.CLUSTER_CHANGE not in steps and steps == [s for s in SR.STEPS
+                                                         if s != SR.CLUSTER_CHANGE]
+    assert not SR.covers(ws, SR.CLUSTER_CHANGE).ok and SR.covers(ws, SR.PLAN).ok
+
+
+def test_set_only_with_without_and_off_with_only_are_refused(ws):
+    with pytest.raises(SR.RuleError, match="not both"):
+        SR.plan_set(ws, "on", only=[SR.PLAN], without=[SR.DRAFT], environ=ATTENDED)
+    with pytest.raises(SR.RuleError, match="off"):
+        SR.plan_set(ws, "off", only=[SR.PLAN], environ=ATTENDED)
+    with pytest.raises(SR.RuleError, match="off"):
+        SR.plan_set(ws, "off", without=[SR.PLAN], environ=ATTENDED)
+
+
+def test_set_off_records_the_route_and_already_off_has_no_code(ws):
+    assert SR.plan_set(ws, "off", environ=ATTENDED)["state"] == "already"
+    _on(ws)
+    res = _yes(ws, "off")
+    assert res["state"] == "off" and SR.state(ws)["on"] is False
+    det = res["event"]["detail"]
+    assert det["route"] == SR.AGENT_ROUTE and det["by"] == AGENT
+    already = SR.plan_set(ws, "off", environ=ATTENDED)
+    assert already["state"] == "already" and "code" not in already
+
+
+def test_set_on_when_already_on_with_the_same_steps_has_no_code(ws):
+    _on(ws)
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    assert plan["state"] == "already" and "code" not in plan
+
+
+def test_set_names_pools_at_zero_only_when_cluster_change_is_covered(ws):
+    _pool_at_zero(ws)
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    assert plan["pools_at_zero"] == ["pine"]
+    assert any("pine" in x and "--without cluster-change" in x for x in plan["lines"])
+    left = SR.plan_set(ws, "on", without=[SR.CLUSTER_CHANGE], environ=ATTENDED)
+    assert left["pools_at_zero"] == [] and not any("pine" in x for x in left["lines"])
+    assert left["code"] != plan["code"]
+
+
+def test_set_with_a_cost_limit_says_it(ws):
+    _limit(ws, {"hours": 1, "dollars": 5})
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    assert plan["cost_line"].startswith("a simulator run under your cost limit (1 h / $5)")
+    assert SR.NO_LIMIT_LINE not in "\n".join(plan["lines"])
+
+
+def test_set_stops_with_no_cluster_yaml(tmp_path):
+    w = tmp_path / "bare"
+    w.mkdir()
+    with pytest.raises(SR.RuleError, match="once cluster.yaml is written"):
+        SR.plan_set(w, "on", environ=ATTENDED)
+
+
+@pytest.mark.parametrize("who", ["standing-rule", "<owner-name>", "Avery\nOther"])
+def test_plain_on_refuses_these_names_too(ws, who):
+    with pytest.raises(SR.RuleError):
+        SR.turn_on(ws, who=who, environ=ATTENDED)
+    assert SR.state(ws)["on"] is False
+
+
+def test_command_set_preview_then_write(ws, capsys, monkeypatch):
+    monkeypatch.delenv(unattended.ENV, raising=False)
+    assert cli.main(["standing-rule", "set", "on", "--without", "cluster-change",
+                     "--workspace", str(ws)]) == 0
+    out = capsys.readouterr().out
+    code = out.split("short code: ")[1].split()[0]
+    assert len(code) == 12 and "--without cluster-change" in out
+    assert _events_bytes(ws) is None
+    assert cli.main(["standing-rule", "set", "on", "--without", "cluster-change",
+                     "--workspace", str(ws), "--write", "--digest", code, "--who", "Avery",
+                     "--by", AGENT, "--quote", f"yes {code}"]) == 0
+    assert "through the agent" in capsys.readouterr().out
+    ev = SR.state(ws)["event"]
+    assert ev["detail"]["route"] == SR.AGENT_ROUTE and SR.CLUSTER_CHANGE not in ev["detail"][
+        "steps"]
+
+
+@pytest.mark.parametrize("drop", ["--digest", "--who", "--by", "--quote"])
+def test_command_set_write_needs_every_part_of_the_yes(ws, capsys, monkeypatch, drop):
+    monkeypatch.delenv(unattended.ENV, raising=False)
+    code = SR.plan_set(ws, "on", environ=ATTENDED)["code"]
+    parts = {"--digest": code, "--who": "Avery", "--by": AGENT, "--quote": f"yes {code}"}
+    argv = ["standing-rule", "set", "on", "--workspace", str(ws), "--write"]
+    for k, v in parts.items():
+        if k != drop:
+            argv += [k, v]
+    assert cli.main(argv) == 2
+    assert "STOPPED" in capsys.readouterr().out and _events_bytes(ws) is None
+
+
+def test_command_set_yes_parts_without_write_are_refused(ws, capsys, monkeypatch):
+    monkeypatch.delenv(unattended.ENV, raising=False)
+    code = SR.plan_set(ws, "on", environ=ATTENDED)["code"]
+    assert cli.main(["standing-rule", "set", "on", "--workspace", str(ws), "--digest", code,
+                     "--who", "Avery", "--by", AGENT, "--quote", f"yes {code}"]) == 2
+    assert "STOPPED" in capsys.readouterr().out and _events_bytes(ws) is None
+
+
+def test_command_set_refused_unattended(ws, capsys, monkeypatch):
+    monkeypatch.setenv(unattended.ENV, "1")
+    assert cli.main(["standing-rule", "set", "on", "--workspace", str(ws)]) == 2
+    assert "REFUSED" in capsys.readouterr().out

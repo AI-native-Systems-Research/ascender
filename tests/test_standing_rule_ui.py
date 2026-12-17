@@ -570,3 +570,16 @@ def test_every_rule_action_has_a_words_entry():
     for k in ("rule-on", "rule-off", "rule-same", "limits-drafted"):
         assert k in actions.DONE
     assert set(actions.RULE_ACTIONS) == {"rule-on", "rule-off", "rule-limits"}
+
+
+def test_the_tab_draws_a_rule_the_agent_turned_on(ui, ws):
+    """The agent's route (`standing-rule set`): the tab still draws, and says
+    who turned it on and through which agent."""
+    plan = SR.plan_set(ws, "on", only=[SR.PLAN], environ={})
+    res = SR.set_with_yes(ws, "on", only=[SR.PLAN], digest=plan["code"], who=WHO,
+                          by="Helper Agent", quote=f"yes {plan['code']}", environ={})
+    st, _, page = ui.get("/standing-rule")
+    text = _unescape(page)
+    assert st == 200 and res["event"]["event_id"] in text and WHO in text
+    assert "through the agent (Helper Agent), on your yes with its short code" in text
+    assert text.count(">covered<") == 1

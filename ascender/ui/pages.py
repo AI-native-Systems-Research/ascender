@@ -2843,6 +2843,9 @@ def standing_rule_page(ctx: Ctx, v: Mapping[str, Any], *, msg: Optional[str] = N
     who = ""
     where = SOURCE_PLACE.get(str(v.get("turned_on_source"))) if v["on"] else None
     if where:
+        if v.get("route") == "agent":
+            where += (f", through the agent ({v.get('route_by')}), on your yes with its short "
+                      "code")
         who = f'<p class="muted small">Turned on {e(where)}.</p>'
     parts.append(f'<div class="card"><h2>The rule is {state}</h2>'
                  f'<p>{e(_cap(v["why"]))}.</p>{who}</div>')
