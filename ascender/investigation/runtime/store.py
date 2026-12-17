@@ -1111,14 +1111,19 @@ def _inv(r) -> dict | None:
 
 def _connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), isolation_level=None, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 30000")
-    conn.execute("PRAGMA foreign_keys = ON")
-    mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-    if str(mode).lower() != "wal":
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 30000")
+        conn.execute("PRAGMA foreign_keys = ON")
+        mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+        if str(mode).lower() != "wal":
+            raise StoreError(f"{path}: could not enable WAL mode (got {mode})")
+        conn.execute("PRAGMA synchronous = FULL")
+    except BaseException:
+        # A PRAGMA that fails (a file that is not a database) or a refusal
+        # must not leave the connection open: open_store never gets it back.
         conn.close()
-        raise StoreError(f"{path}: could not enable WAL mode (got {mode})")
-    conn.execute("PRAGMA synchronous = FULL")
+        raise
     return conn
 
 

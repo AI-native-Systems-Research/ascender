@@ -80,6 +80,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(st.get_invocation("inv-old")["state"], "running")
         st.close()
         st = S.open_store(self.db)                        # safe to open again
+        self.addCleanup(st.close)
         self.assertEqual(len([e for e in st.list_events()
                               if e["event"] == "schema:upgraded"]), 3)
 

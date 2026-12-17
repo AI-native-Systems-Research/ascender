@@ -742,9 +742,11 @@ def answer(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any],
 
 
 def status(ws: Path) -> list[dict[str, Any]]:
-    """Every rule draft and where it stands. An approval under the standing
-    rule shows as "approved by Ascender under the standing rule", and only
-    when it stood (by_rule); one that did not stand is left out."""
+    """Every rule draft and where it stands. Only an approval or rejection
+    that counts (`_counts`, as for `_approved` and `decide`) is shown: the
+    owner's, or the standing rule's when it stood. An approval under the
+    standing rule shows as "approved by Ascender under the standing rule";
+    any other source is left out."""
     out = []
     root = Path(ws) / DRAFTS
     evs = _events(ws)
@@ -755,7 +757,7 @@ def status(ws: Path) -> list[dict[str, Any]]:
         now = sha(d)
         mine = [e for e in evs if (e.get("detail") or {}).get("name") == name
                 and e.get("kind") in ("rule-approved", "rule-rejected")
-                and (e.get("source") != standing_rule.SOURCE or by_rule(ws, e))]
+                and _counts(ws, e)]
         state = "draft"
         if mine:
             last = mine[-1]
