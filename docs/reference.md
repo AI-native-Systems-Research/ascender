@@ -362,14 +362,32 @@ A step added to the list later is not covered until you turn the rule on
 again. It is off by default. With it off, every go is exactly as before: each
 plan, draft answer and launch waits for you.
 
-Turn it on once, yourself, in a session with you there (it is refused in
-an unattended session):
+Turn it on once, in a session with you there (it is refused in an
+unattended session). Do it yourself, from your own terminal:
 
 ```
 ascender standing-rule on --who NAME
 ascender standing-rule off --who NAME
 ascender standing-rule show
 ```
+
+Or let your agent do it (the setup skill asks you up front). The agent
+never runs the bare `on` or `off`; the guard blocks them. It runs `set`,
+which shows what turns on, what always asks, the cost limit and any pool
+at 0 servers, with a short code, and writes nothing. Then, on your reply
+holding that code:
+
+```
+ascender standing-rule set on --workspace W
+ascender standing-rule set on --workspace W --write --digest CODE --who NAME --by agent --quote "yes CODE"
+```
+
+`--without STEP` leaves a step out (`--without cluster-change` if a pool
+is often scaled to 0); `--only STEP` turns on just that step. `set off`
+turns it off the same way. A change to the rule since the preview makes
+the code stale. The event is the one `on` or `off` writes, and also keeps
+your reply, its code and the agent's name. `set` is refused in a
+scheduled session, and the scheduled sessions' folder blocks it too.
 
 `on` writes an event with your name and the date. Every approval under
 the rule is recorded with source `standing-rule` and names that event;
