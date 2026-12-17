@@ -865,7 +865,7 @@ longer asks about it:
   overlap. When one is a provisional pool, adding its InferencePool to
   the other pool settles it (its possible-new-pool card's `declare` with
   `value:` that pool, or `ascender cluster change draft
-  --add-inference-pool POOL=IP`); the card says so.
+  --why TEXT --by NAME --add-inference-pool POOL=IP`); the card says so.
 
 On a day scoped by label, the cards stay, but each offers only choices
 that can be acted on. A `fix` shows the form its value needs in the

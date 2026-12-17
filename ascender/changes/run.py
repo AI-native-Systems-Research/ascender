@@ -269,7 +269,7 @@ _POOL_CHOICES = {
     "server-in-two-pools/provisional": [
         ("wait", "add the new InferencePool to the pool it belongs to (its possible-new-pool "
                  "card's `declare` with `value:` that pool, or `ascender cluster change "
-                 "draft --add-inference-pool POOL=IP`), or fix the pod selectors in the cluster. This card closes by itself "
+                 "draft --why TEXT --by NAME --add-inference-pool POOL=IP`), or fix the pod selectors in the cluster. This card closes by itself "
                  "on the first day the server is in one pool's list")],
     "servers-undeclared-ns": [
         ("declare", "watch it: add its pool to cluster.yaml (this widens the daily reads, so it "
