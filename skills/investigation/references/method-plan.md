@@ -99,7 +99,7 @@ Fill `plan.md` (scaffolded from `assets/plan.md.tmpl`):
 
 | Section | What goes in it |
 |---|---|
-| In plain words | Four lines for the owner, in everyday words: what we want to find out, what it affects (in the cluster, or for whom), what it costs, and what Ascender suggests. No method names, metric names, IDs or hashes; explain any technical word you must use. The go card shows these lines first. Rules and examples: the `ascender-tick` skill's `plain-words.md` |
+| In plain words | Four lines for the owner, in everyday words: what we want to find out, what it affects (in the cluster, or for whom), what it costs, and what Ascender suggests. No method names, raw metric names, IDs or hashes. Use the correct term for each thing ("decode server", "TTFT"), explained the first time, never a made-up one. The go card shows these lines first. Rules and examples: the `ascender-tick` skill's `plain-words.md` |
 | Methods chosen | Any of `code-reading`, `telemetry-snapshot`, `spotlights-static`, `spotlights-telemetry`, `nous-blis`, `sim2real-prep`, `sim2real-handoff`, and only ones doctor reports available |
 | Why each, why not the others | One line per method, including the rejected and unavailable ones (quote doctor's reason) |
 | Likely order | e.g. telemetry → spotlights-static on the module the metrics point at → nous-blis tests a fix. Provisional: each step after the first is decided in the step log |

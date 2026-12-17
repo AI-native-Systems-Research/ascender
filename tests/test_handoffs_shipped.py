@@ -1,4 +1,4 @@
-"""Marking several hand-offs as shipped from the Findings page (issue #110):
+"""Marking several hand-offs as shipped from the page's Hand-offs (issue #110):
 tick them, give one day and one name, check, then one Confirm. Each is the
 same answer as one at a time (apply.answer, choice "shipped", source ui).
 Everything is checked before anything is written; a failure part way says
@@ -8,11 +8,8 @@ Each test starts its own server, in a thread, and stops only that server,
 through the handle it kept (Running.stop), never anything by name."""
 from __future__ import annotations
 
-import html
 import json
-import re
 from datetime import date, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -20,8 +17,8 @@ import guide_fakes as gf
 from ascender import inbox, ledger, unattended
 from ascender.cases import action as action_mod, store
 from ascender.seams import actions as seams_actions
-from ascender.ui import actions, data, pages
-from test_case_ui import Running
+from ascender.ui import actions, api, data, links
+from ui_fakes import Running
 from test_findings_handoffs import TITLE, handoff_case, made
 
 DAY = "2026-11-28"
@@ -53,7 +50,7 @@ def handoff_ids(ws) -> dict[str, str]:
 
 def tick(ws, *cids) -> list[str]:
     ids = handoff_ids(ws)
-    return [pages.ship_value(ids[c], data.item_digest(ws.root, ids[c])) for c in cids]
+    return [links.ship_value(ids[c], data.item_digest(ws.root, ids[c])) for c in cids]
 
 
 def form(ws, *cids, day=DAY, who="Avery"):
@@ -65,8 +62,16 @@ def form(ws, *cids, day=DAY, who="Avery"):
     return out
 
 
+SHIP = Running.action_path(actions.HANDOFFS_SHIPPED)
+
+
 def post(ui, body, step="preview"):
-    return ui.post(pages.SHIP_ACTION, dict(body, token=ui.srv.token, step=step))
+    """(status, JSON) of one step, as the window sends it."""
+    return ui.post(SHIP, dict(body, step=step))
+
+
+def error(res) -> str:
+    return res["error"]
 
 
 # --------------------------------------------------------------------------- #
@@ -74,36 +79,22 @@ def post(ui, body, step="preview"):
 # --------------------------------------------------------------------------- #
 
 
-def test_the_page_and_the_server_name_the_same_path():
-    assert pages.SHIP_ACTION == actions.HANDOFFS_PATH == "/handoffs/shipped"
+def test_the_page_and_the_server_name_the_same_action():
+    assert links.SHIP_ACTION == actions.HANDOFFS_PATH == "/handoffs/shipped"
+    assert api.route(links.SHIP_ACTION) == (actions.HANDOFFS_SHIPPED, None)
 
 
-def test_each_hand_off_has_a_tick_with_its_item_and_digest(ui, ws):
-    _, _, page = ui.get("/?list=handoffs")
-    form_html = page.split(f'<form method="post" action="{pages.SHIP_ACTION}"', 1)[1]
-    form_html = form_html.split("</form>", 1)[0]
-    values = [html.unescape(v) for v in
-              re.findall(r'<input type="checkbox" class="ship-tick" name="item" value="([^"]+)"',
-                         form_html)]
-    want = tick(ws, *handoff_ids(ws))
-    assert sorted(values) == sorted(want) and len(values) == 6
-    assert '<input type="date" name="day" required>' in form_html
-    assert 'name="who" class="who" required' in form_html
-    assert '<input type="hidden" name="step" value="preview">' in form_html
-    assert "Tick any that have shipped." in page
-
-
-def test_the_hand_offs_list_has_the_ship_form_only(ui):
-    _, _, page = ui.get("/?list=handoffs")
-    body = page.split("</header>", 1)[1]
-    assert re.findall(r'<form method="post" action="([^"]+)"', body) == [pages.SHIP_ACTION]
+def test_each_hand_off_card_has_its_item_and_digest_for_a_tick(ui, ws):
+    cards = ui.cards("handoffs")
+    got = [links.ship_value(c["item_id"], c["digest"]) for c in cards]
+    assert sorted(got) == sorted(tick(ws, *handoff_ids(ws))) and len(got) == 6
 
 
 def test_a_get_is_refused_and_a_post_needs_the_token(ui, ws):
-    st, _, _ = ui.get(pages.SHIP_ACTION)
+    st, _ = ui.get(SHIP)
     assert st == 405
     before = gf.tree(ws.root)
-    st, _, _ = ui.post(pages.SHIP_ACTION, dict(form(ws, "oak-err"), step="do"))
+    st, _ = ui.post(SHIP, dict(form(ws, "oak-err"), step="do"), token=False)
     assert st == 403
     assert gf.tree(ws.root) == before
 
@@ -115,28 +106,28 @@ def test_a_get_is_refused_and_a_post_needs_the_token(ui, ws):
 
 def test_the_check_step_lists_each_finding_and_its_command_and_writes_nothing(ui, ws):
     before = gf.tree(ws.root)
-    st, _, page = post(ui, form(ws, "oak-err", "oak-tpot"))
-    assert st == 200, page
-    assert "Mark 2 hand-offs as shipped?" in page
+    st, res = post(ui, form(ws, "oak-err", "oak-tpot"))
+    assert st == 200, res
+    c = res["confirm"]
+    assert c["title"] == "Mark 2 hand-offs as shipped?"
+    text = "\n".join(c["details"])
     ids = handoff_ids(ws)
     for cid in ("oak-err", "oak-tpot"):
-        assert pages.e(ids[cid]) in page
-        assert pages.e(f"ascender inbox answer {ids[cid]} --choice shipped --value {DAY} "
-                       "--who Avery") in page
-    assert "Made-up finding oak-err" in page and pages.e(TITLE) in page
-    assert "<script>" not in page.split("</header>", 1)[1]
+        assert ids[cid] in text
+        assert (f"ascender inbox answer {ids[cid]} --choice shipped --value {DAY} "
+                "--who Avery") in text
+    assert "Made-up finding oak-err" in text and TITLE in text      # data, as it is
     # Confirm sends every tick again, with the day and the name.
-    hidden = re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', page)
-    assert sorted(html.unescape(v) for k, v in hidden if k == "item") == \
-        sorted(tick(ws, "oak-err", "oak-tpot"))
-    assert ("day", DAY) in hidden and ("who", "Avery") in hidden and ("step", "do") in hidden
+    assert sorted(c["fields"]["item"]) == sorted(tick(ws, "oak-err", "oak-tpot"))
+    assert (c["fields"]["day"], c["fields"]["who"], c["fields"]["step"]) == (DAY, "Avery", "do")
+    assert c["action"] == {"name": actions.HANDOFFS_SHIPPED, "id": None}
     assert gf.tree(ws.root) == before
 
 
 def test_one_tick_says_this_hand_off(ui, ws):
-    st, _, page = post(ui, form(ws, "elm-slow"))
-    assert st == 200 and "Mark 1 hand-off as shipped?" in page
-    assert "This hand-off shipped on 2026-11-28, by Avery." in page
+    st, res = post(ui, form(ws, "elm-slow"))
+    assert st == 200 and res["confirm"]["title"] == "Mark 1 hand-off as shipped?"
+    assert "This hand-off shipped on 2026-11-28, by Avery." in res["confirm"]["summary"]
 
 
 # --------------------------------------------------------------------------- #
@@ -146,8 +137,10 @@ def test_one_tick_says_this_hand_off(ui, ws):
 
 def test_confirm_records_each_as_one_answer_would(ui, ws):
     ids = handoff_ids(ws)
-    st, head, _ = ui.act(pages.SHIP_ACTION, form(ws, "oak-err", "oak-router", "elm-slow"))
-    assert st == 303 and head["Location"] == "/?list=handoffs&msg=shipped"
+    st, res = ui.act(links.SHIP_ACTION, form(ws, "oak-err", "oak-router", "elm-slow"))
+    assert st == 200, res
+    assert res["done"]["key"] == "shipped" and res["done"]["msg"] == actions.DONE["shipped"]
+    assert res["done"]["open"] == {"type": "list", "list": "handoffs"}
     q = store.LocalWorkQueue(ws.root)
     due = (date.fromisoformat(DAY) + timedelta(days=action_mod.FOLLOW_UP_DAYS)).isoformat()
     handled = inbox.handled(ws.root)
@@ -168,9 +161,7 @@ def test_confirm_records_each_as_one_answer_would(ui, ws):
                and e["detail"]["choice"] == "shipped" for e in answered)
     # The others are untouched.
     assert q.get("oak-ttft")["stage"] == "action"
-    _, _, page = ui.get("/?list=handoffs&msg=shipped")
-    assert pages.e(actions.DONE["shipped"]) in page
-    assert "3 hand-offs are ready for the operators" in page      # 6 less the 3 shipped
+    assert len(ui.cards("handoffs")) == 3          # 6 less the 3 shipped
 
 
 @pytest.mark.parametrize("bad,words", [
@@ -187,8 +178,8 @@ def test_a_bad_form_is_refused_and_writes_nothing(ui, ws, bad, words):
     body = dict(form(ws, "oak-err", "oak-ttft"), **bad)
     body = {k: v for k, v in body.items() if v is not None}
     for step in ("preview", "do"):
-        st, _, page = post(ui, body, step)
-        assert st == 400 and pages.e(words) in page, page
+        st, res = post(ui, body, step)
+        assert st == 400 and words in error(res), res
     assert gf.tree(ws.root) == before
 
 
@@ -198,23 +189,18 @@ def test_a_changed_item_refuses_the_whole_request(ui, ws):
     p.write_text(p.read_text(encoding="utf-8") + "\nchanged\n", encoding="utf-8")
     before = gf.tree(ws.root)
     for step in ("preview", "do"):
-        st, _, page = post(ui, body, step)
-        assert st == 409 and "nothing was recorded" in page and "This changed" in page
+        st, res = post(ui, body, step)
+        assert st == 409 and res["kind"] == "stale" and "nothing was recorded" in error(res)
     assert gf.tree(ws.root) == before
 
 
 def test_an_item_changed_between_check_and_confirm_is_refused(ui, ws):
-    st, _, page = post(ui, form(ws, "oak-err", "oak-ttft"))
-    assert st == 200
-    sent: dict[str, list[str]] = {}
-    for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
-                           page.split('class="confirm-btn"', 1)[0].rsplit("<form", 1)[1]):
-        sent.setdefault(k, []).append(html.unescape(v))
+    c = ui.confirm(links.SHIP_ACTION, form(ws, "oak-err", "oak-ttft"))
     p = inbox.inbox_dir(ws.root) / f"{handoff_ids(ws)['oak-err']}.md"
     p.write_text(p.read_text(encoding="utf-8") + "\nchanged\n", encoding="utf-8")
     before = gf.tree(ws.root)
-    st, _, page = ui.post(pages.SHIP_ACTION, sent)
-    assert st == 409
+    st, res = ui.do(c)
+    assert st == 409 and res["kind"] == "stale"
     assert gf.tree(ws.root) == before
 
 
@@ -223,10 +209,10 @@ def test_an_item_that_is_not_an_open_hand_off_is_refused(ui, ws):
     sid = str(stale["item_id"])
     before = gf.tree(ws.root)
     body = form(ws, "oak-err")
-    body["item"] = body["item"] + [pages.ship_value(sid, data.item_digest(ws.root, sid))]
-    st, _, page = post(ui, body)
-    assert st == 400 and pages.e(f"{sid}: not a hand-off") in page
-    assert "Nothing was recorded." in page
+    body["item"] = body["item"] + [links.ship_value(sid, data.item_digest(ws.root, sid))]
+    st, res = post(ui, body)
+    assert st == 400 and f"{sid}: not a hand-off" in error(res)
+    assert "Nothing was recorded." in error(res)
     assert gf.tree(ws.root) == before
 
 
@@ -238,18 +224,18 @@ def test_an_answered_item_or_a_shipped_finding_is_refused(ui, ws):
     case["action"]["shipped"] = {"day": "2026-11-26", "who": "Avery"}
     ws.save(case)
     before = gf.tree(ws.root)
-    st, _, page = post(ui, body)
+    st, res = post(ui, body)
     assert st == 400
-    assert pages.e(f"{ids['oak-err']}: already answered") in page
-    assert pages.e(f"{ids['oak-ttft']}: its finding oak-ttft is done") in page
+    assert f"{ids['oak-err']}: already answered" in error(res)
+    assert f"{ids['oak-ttft']}: its finding oak-ttft is done" in error(res)
     assert gf.tree(ws.root) == before
 
 
 def test_a_tick_sent_twice_is_refused(ui, ws):
     body = form(ws, "oak-err")
     body["item"] = body["item"] * 2
-    st, _, page = post(ui, body)
-    assert st == 400 and "ticked twice" in page
+    st, res = post(ui, body)
+    assert st == 400 and "ticked twice" in error(res)
 
 
 def test_the_unattended_flag_refuses_it_and_writes_nothing(ws):
@@ -257,9 +243,8 @@ def test_the_unattended_flag_refuses_it_and_writes_nothing(ws):
     r = Running(ws.root, environ={unattended.ENV: "1"})
     try:
         for step in ("preview", "do"):
-            st, _, page = r.post(pages.SHIP_ACTION,
-                                 dict(form(ws, "oak-err"), token=r.srv.token, step=step))
-            assert st == 403 and "unattended" in page
+            st, res = post(r, form(ws, "oak-err"), step)
+            assert st == 403 and res["kind"] == "unattended" and "unattended" in error(res)
     finally:
         r.stop()
     assert gf.tree(ws.root) == before
@@ -277,9 +262,10 @@ def test_a_failure_part_way_says_what_was_recorded_and_what_was_not(ui, ws, monk
             raise store.CaseError("the disk is full (made up)")
         return real(w, iid, **kw)
     monkeypatch.setattr(apply_mod, "answer", flaky)
-    st, _, page = ui.act(pages.SHIP_ACTION, form(ws, "oak-err", "oak-tpot", "elm-slow"))
-    assert st == 400, page
-    text = html.unescape(page)
+    c = ui.confirm(links.SHIP_ACTION, form(ws, "oak-err", "oak-tpot", "elm-slow"))
+    st, res = ui.do(c)
+    assert st == 400, res
+    text = error(res)
     assert "Stopped part way." in text
     assert f"Recorded as shipped on {DAY}: Made-up finding oak-err ({ids['oak-err']})" in text
     assert f"Not recorded: {TITLE} ({ids['oak-tpot']}), because the disk is full (made up)" \
@@ -298,8 +284,9 @@ def test_a_failure_on_the_first_one_is_the_error_as_it_is(ui, ws, monkeypatch):
         raise store.CaseError("made-up failure")
     monkeypatch.setattr(apply_mod, "answer", fails)
     before = gf.tree(ws.root)
-    st, _, page = ui.act(pages.SHIP_ACTION, form(ws, "oak-err", "elm-slow"))
-    assert st == 400 and "made-up failure" in page and "Stopped part way" not in page
+    c = ui.confirm(links.SHIP_ACTION, form(ws, "oak-err", "elm-slow"))
+    st, res = ui.do(c)
+    assert st == 400 and "made-up failure" in error(res) and "Stopped part way" not in error(res)
     assert gf.tree(ws.root) == before
 
 
@@ -308,10 +295,10 @@ def test_a_hand_off_not_passed_on_can_be_marked_shipped_too(tmp_path):
     handoff_case(ws, "oak-new")
     r = Running(ws.root)
     try:
-        st, _, _ = r.act(pages.SHIP_ACTION, form(ws, "oak-new"))
+        st, res = r.act(links.SHIP_ACTION, form(ws, "oak-new"))
     finally:
         r.stop()
-    assert st == 303
+    assert st == 200 and res["done"]["key"] == "shipped"
     assert store.LocalWorkQueue(ws.root).get("oak-new")["stage"] == "follow-up"
 
 
@@ -323,8 +310,8 @@ def test_a_finding_that_is_done_or_moved_on_is_refused(ui, ws, change):
     ws.update("oak-err", **change)
     before = gf.tree(ws.root)
     for step in ("preview", "do"):
-        st, _, page = post(ui, body, step)
-        assert st == 400 and "its finding oak-err is done" in page, page
+        st, res = post(ui, body, step)
+        assert st == 400 and "its finding oak-err is done" in error(res), res
     assert gf.tree(ws.root) == before
 
 
@@ -332,8 +319,8 @@ def test_a_finding_whose_work_item_is_not_a_hand_off_is_refused(ui, ws):
     body = form(ws, "oak-tpot", "oak-err")
     ws.update("oak-err", action=gf.action("issue"))
     before = gf.tree(ws.root)
-    st, _, page = post(ui, body, "do")
-    assert st == 400 and "its finding oak-err is done" in page
+    st, res = post(ui, body, "do")
+    assert st == 400 and "its finding oak-err is done" in error(res)
     assert gf.tree(ws.root) == before
 
 
@@ -345,8 +332,8 @@ def test_a_paused_finding_is_refused_before_anything_is_written(ui, ws, waiting)
     ws.update("elm-slow", waiting=waiting)
     before = gf.tree(ws.root)
     for step in ("preview", "do"):
-        st, _, page = post(ui, body, step)
-        assert st == 400 and "Nothing was recorded." in page, page
+        st, res = post(ui, body, step)
+        assert st == 400 and "Nothing was recorded." in error(res), res
     assert gf.tree(ws.root) == before
 
 
@@ -357,12 +344,12 @@ def test_two_items_of_one_finding_are_refused(ui, ws):
         choices=seams_actions.SHIPPED_CHOICES, cluster_id=gf.CLUSTER_ID, pool_id="oak",
         case_id="oak-err", at=f"{gf.DAY}T07:00:00Z")
     sid = second.stem
-    body = {"item": [pages.ship_value(i, data.item_digest(ws.root, i))
+    body = {"item": [links.ship_value(i, data.item_digest(ws.root, i))
                      for i in (handoff_ids_all(ws)["oak-err"])], "day": DAY, "who": "Avery"}
     assert sid in " ".join(body["item"]) and len(body["item"]) == 2
     before = gf.tree(ws.root)
-    st, _, page = post(ui, body, "do")
-    assert st == 400 and "its finding oak-err is ticked twice" in page
+    st, res = post(ui, body, "do")
+    assert st == 400 and "its finding oak-err is ticked twice" in error(res)
     assert gf.tree(ws.root) == before
 
 
@@ -380,37 +367,44 @@ def test_an_item_that_cant_take_shipped_or_has_no_finding_is_refused(ui, ws):
         ws.root, day=gf.DAY, kind="handoff", key=["lost"], title="Lost", body="Made up.",
         choices=seams_actions.HANDOFF_CHOICES, cluster_id=gf.CLUSTER_ID, pool_id="oak",
         case_id="oak-gone", at=f"{gf.DAY}T06:00:00Z")
-    body = {"item": [pages.ship_value(i, data.item_digest(ws.root, i))
+    body = {"item": [links.ship_value(i, data.item_digest(ws.root, i))
                      for i in (odd, lost.stem)] + ["2026-11-25-handoff-nothere:ab"],
             "day": DAY, "who": "Avery"}
     before = gf.tree(ws.root)
-    st, _, page = post(ui, body)
+    st, res = post(ui, body)
     assert st == 400
-    assert pages.e(f"{odd}: it can't take \"shipped\"") in page
-    assert pages.e(f"{lost.stem}: it belongs to no finding") in page
-    assert "2026-11-25-handoff-nothere: no such inbox item" in page
+    assert f"{odd}: it can't take \"shipped\"" in error(res)
+    assert f"{lost.stem}: it belongs to no finding" in error(res)
+    assert "2026-11-25-handoff-nothere: no such inbox item" in error(res)
     assert gf.tree(ws.root) == before
 
 
 def test_too_many_ticks_are_refused(ui, ws):
+    """The server refuses more values than MAX_TICKS before the action
+    reads them (api.to_form); the action's own limit holds too."""
     body = {"item": [f"made-up-{i}:ab" for i in range(actions.MAX_TICKS + 1)], "day": DAY,
             "who": "Avery"}
-    st, _, page = post(ui, body)
-    assert st == 400 and f"at most {actions.MAX_TICKS} hand-offs at once" in page
+    before = gf.tree(ws.root)
+    st, res = post(ui, body)
+    assert st == 400 and "too many values for item" in error(res)
+    assert gf.tree(ws.root) == before
+    with pytest.raises(actions.ActionError, match=f"at most {actions.MAX_TICKS} hand-offs"):
+        actions._ticks({"item": body["item"]})
 
 
 @pytest.mark.parametrize("who", ["<your name>", "Avery\nLee"])
 def test_a_name_apply_would_refuse_is_refused_first(ui, ws, who):
     before = gf.tree(ws.root)
-    st, _, page = post(ui, form(ws, "oak-err", who=who), "do")
-    assert st == 400 and "the person" in page
+    st, res = post(ui, form(ws, "oak-err", who=who), "do")
+    assert st == 400 and "the person" in error(res)
     assert gf.tree(ws.root) == before
 
 
-def test_a_two_word_name_is_quoted_in_the_commands_and_escaped(ui, ws):
-    st, _, page = post(ui, form(ws, "oak-err", who="Avery <Lee>"))
+def test_a_two_word_name_is_quoted_in_the_commands(ui, ws):
+    st, res = post(ui, form(ws, "oak-err", who="Avery <Lee>"))
     assert st == 200
-    assert pages.e("--who 'Avery <Lee>'") in page and "Avery <Lee>" not in page
+    c = res["confirm"]
+    assert "--who 'Avery <Lee>'" in "\n".join(c["details"]) and "'Avery <Lee>'" in c["command"]
 
 
 def test_a_half_written_answer_is_reported_as_it_is(ui, ws, monkeypatch):
@@ -427,17 +421,11 @@ def test_a_half_written_answer_is_reported_as_it_is(ui, ws, monkeypatch):
             raise OSError("the disk is full (made up)")
         return real(path, evs, *a, **kw)
     monkeypatch.setattr(ledger_mod, "append", fails_on_tpot)
-    st, _, page = ui.act(pages.SHIP_ACTION, form(ws, "oak-tpot", "elm-slow"))
-    text = html.unescape(page)
-    assert st == 400, page
+    c = ui.confirm(links.SHIP_ACTION, form(ws, "oak-tpot", "elm-slow"))
+    st, res = ui.do(c)
+    text = error(res)
+    assert st == 400, res
     assert f"Recorded as shipped on {DAY}: none." in text
     assert (f"{TITLE} ({ids['oak-tpot']}): its finding is marked shipped, but its inbox "
             "item was not closed, because the disk is full (made up)") in text
     assert f"Not tried: Made-up finding elm-slow ({ids['elm-slow']})" in text
-
-
-def test_the_page_script_keeps_ticks_and_counts_them():
-    """No JS tests here: hold the two lines that keep ticks from a reload."""
-    text = (Path(pages.__file__).parent / "static" / "ui.js").read_text(encoding="utf-8")
-    assert 'document.querySelector("input.ship-tick:checked")' in text
-    assert 'n + " ticked"' in text

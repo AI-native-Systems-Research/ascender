@@ -27,9 +27,9 @@ everything else:
 
 - **In short** and **What it affects**: always.
 - **Short title**: always, once you can say it in under 8 plain words. The
-  page shows it in place of the finding's full title, in the rows of the
-  "To do" and "Findings" pages, and as the heading of the finding's
-  page. Keep it a plain name, with no numbers: the page adds
+  page shows it in place of the finding's full title, on the cards of
+  every folder, and as the heading of the finding in the reading
+  pane. Keep it a plain name, with no numbers: the page adds
   the numbers itself (the short ID, like F-33, and what was first
   measured, from saved data), so the line should not repeat them.
 - **Why it happened**, **What to do** and **How sure**: once the finding has
@@ -75,9 +75,13 @@ and, when you have one,
    `A17`), signal IDs (`sig-...`), item IDs (except in the line headers
    above), commit hashes and image tags. If one truly matters, say what it
    is: "the router version that served Nov 29" rather than `300c8a75`.
-4. **Explain any technical word the first time**, in a few words, or use the
-   plain word instead (see the list below).
-5. **Round numbers, and say what they mean.** "about 1 in 100 prompt words",
+4. **Use the correct term, and explain it the first time.** Plain English
+   does not mean a made-up word: write "decode server", never "reply
+   server". The first time a term comes up, add a few plain words, such as
+   "decode server (a server that generates the output, one token at a
+   time)". After that, use the term alone, and keep using the same one.
+   Never invent a stand-in for a real term (see the first list below).
+5. **Round numbers, and say what they mean.** "about 1 in 100 prompt tokens",
    not "0.57%"; "almost none", not "6e-06". No scientific notation. Give at
    most two or three numbers in "In short".
 6. **Say what it affects in terms the owner cares about:** how long users
@@ -88,30 +92,50 @@ and, when you have one,
 8. **Never write a state or a step** ("waits on your go", "stage open"): the
    map says that, from the records.
 
-## Plain words for common terms
+## Correct terms, and how to explain them
+
+These are real terms from llm-d, vLLM and Kubernetes. Always use the term
+itself. The first time, add the short explanation in brackets.
+
+| Term | Explain it as |
+| --- | --- |
+| router (EPP) | the router (the part that picks which server gets each request) |
+| scorer, filter | a step the router uses to rank servers / to rule some out |
+| InferencePool, pool | a pool (a group of model servers that serve one model) |
+| pod, model server | a model server (one running copy of the model) |
+| prefill | prefill (processing the prompt, before the first output token) |
+| decode | decode (generating the output, one token at a time) |
+| prefill pod / decode pod | prefill server / decode server (a server that does only prefill / only decode) |
+| token, input tokens, output tokens | tokens (the pieces of text a model reads and writes; a word is often one or two tokens) |
+| KV cache | KV cache (the server's GPU memory of text it has already processed) |
+| prefix cache, cache hit / miss | prefix cache (reusing the KV cache when prompts start the same way); a hit means the start of the prompt was already there |
+| TTFT | TTFT, time to first token (how long until the first output token) |
+| TPOT, ITL | TPOT, time per output token (the time between output tokens); ITL is the same idea |
+| end-to-end (e2e) latency | end-to-end latency (the total time for a request) |
+| p95 | p95 (95 in 100 requests are this fast or faster) |
+| metrics | metrics (the measurements Ascender saves each day) |
+| outlier | an outlier (far from the others) |
+| commit | version (the git commit), only when the version matters |
+
+Never swap these for invented words. Wrong: "reply server", "prompt-reading
+server", "reply speed", "prompt words", "a copy of the model server" for a
+pod. Leave out method names such as "robust z" instead.
+
+## Plain words for Ascender's own terms
+
+These are Ascender's internal names. The owner does not need them, so say
+the plain words instead.
 
 | Instead of | Write |
 | --- | --- |
-| EPP, router, scorer, filter | the router (the part that picks which server gets a request) |
-| pod, replica | a copy of the model server (or just "server") |
-| prefill | reading the prompt |
-| decode | writing the reply |
-| prefill pod / decode pod | a server that reads prompts / a server that writes replies |
-| KV cache, prefix cache | the server's memory of prompt text it has already read |
-| cache hit / miss | the prompt was already in memory / had to be read again |
-| TTFT | time until the reply starts |
-| TPOT, ITL | time between words of the reply (reply speed) |
-| e2e latency | total time for a request |
-| p95 | the slowest 1 in 20 requests |
 | flag, signal | a warning sign Ascender saw |
-| baseline (day) | the day the finding's data was saved |
+| a finding's baseline (day) | the day the finding's data was saved |
+| a pool's baselines | what a typical day looks like for the pool |
 | stale | out of date |
 | re-baseline | start again with the newest data |
 | new-finding (stale choice) | end this finding and start a new one on the newest data |
 | rung 1 / 2 / 3 | reading saved data and code / a simulator test / a test on your test cluster |
-| commit, SHA | software version |
-| outlier, robust z | far from the others |
-| telemetry, metrics, series | the measurements Ascender saves each day |
+| telemetry, series | the measurements Ascender saves each day |
 | checkout, clone | a copy of the code on this machine |
 | draft answer, answer.json | Ascender's write-up |
 | fact (knowledge) | something Ascender learned and wants to keep |
@@ -127,11 +151,11 @@ Before (jargon):
 
 After (plain):
 
-> In short: The warning said about 5 prompt-reading servers sit idle. They
-> don't: the work is spread fairly evenly. The check that raised it measures
-> the wrong thing.
-> What it affects: Nothing is wasted today. Removing 5 servers to save money
-> would overload the rest at busy times.
+> In short: The warning said about 5 prefill servers (the servers that
+> process prompts) sit idle. They don't: the prefill work is spread fairly
+> evenly. The check that raised it measures the wrong thing.
+> What it affects: Nothing is wasted today. Removing 5 prefill servers to
+> save money would overload the rest at busy times.
 > Ascender recommends: approve the write-up, because every number in it
 > checks out and it stops anyone from removing servers by mistake.
 

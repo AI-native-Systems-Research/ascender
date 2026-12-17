@@ -23,7 +23,7 @@ import phase5_fakes as f5
 from ascender import guide, inbox, ledger, moving_on, standing_rule as sr, unattended
 from ascender.cases import staleness, store
 from ascender.changes import run, stale
-from ascender.ui import pages
+from ascender.ui import api
 from test_phase5_stale import AT, D1, D2, FakeGw
 
 YES, NO, NK, NC = sr.YES, sr.NO, sr.NOT_KNOWN, sr.NOT_CHECKED
@@ -384,12 +384,14 @@ def test_the_example_on_the_inbox_item_the_page_and_the_guide(ws):
     mo = "\n".join(moving_on.lines(moving_on.next_steps(ws)))
     assert "1. Ascender looked and recommends keep going: yes" in mo
 
-    # The page
-    w = next(w for s in f["steps"] for w in s["waits"] if w["item_id"] == iid)
-    html = pages._guess(w)
-    assert "Why this asks you." in html
-    assert ('<li>Every one of its warning signs still shows on the newest day: '
-            '<strong class="res-no">no</strong>: half are not showing</li>') in html
+    # The page: the reading pane's JSON has the block in parts
+    pf = api.finding_view(ws, "oak-wide-open")["finding"]
+    w = next(w for s in pf["steps"] for w in s["waits"] if w["item_id"] == iid)
+    parts = w["best_guess"]["why_parts"]
+    assert sr.WHY_HEAD == "Why this asks you."
+    assert {"label": "Every one of its warning signs still shows on the newest day",
+            "result": "no", "detail": "half are not showing"} in \
+        [{k: r[k] for k in ("label", "result", "detail")} for r in parts["rows"]]
 
 
 def test_an_old_recommendation_shows_its_one_line_as_it_is(ws):
@@ -400,7 +402,8 @@ def test_an_old_recommendation_shows_its_one_line_as_it_is(ws):
     q.save(c)
     rec = guide.stale_recommendation(c)
     assert rec["why_lines"] == [] and "It asks you because some of its flags" in rec["said"]
-    assert pages.why_asks(None) == ""
+    assert sr.why_parts(None) is None
+    assert "why_parts" not in api._svg_records({"why_asks": None})
 
 
 def test_close_resolved_says_the_rule_never_covers_it(ws):
@@ -436,6 +439,7 @@ def test_a_go_card_shows_what_its_step_kept(ws):
     got = guide._why_asks(case, {"kind": "draft-approval", "item_id": "item-1"})
     assert got["why_lines"] and got["why_lines"][0].startswith("Why this asks you. The "
                                                                "standing rule was turned on")
-    assert "Why this asks you." in pages.why_asks(got["why_asks"])
+    parts = sr.why_parts(got["why_asks"])
+    assert parts and got["why_lines"][0] == f"{sr.WHY_HEAD} {parts['head']}"
     card = {"finding": {"title": "t"}, "needs_you": "n", **got}
     assert any("Why this asks you." in x for x in guide.card_lines(card))

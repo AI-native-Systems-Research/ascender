@@ -1,14 +1,12 @@
-"""Inbox items on the page (issue #148, which changes on purpose the owner's
-"The inbox has its own page", 2026-12-02): each open item is a row on To
-do, under its list, saying what is asked and what it is for; a click opens
-its own page, with the question first and its answer form."""
+"""Inbox items in the page (issue #148, which changes on purpose the owner's
+"The inbox has its own page", 2026-12-02): each open item is a card in
+Needs you, under its list, saying what is asked and what it is for; a click
+opens it in the pane, with the question first and its answer."""
 from __future__ import annotations
-
-import re
 
 from ascender import guide, inbox, plain
 from ascender.cases import store
-from ascender.ui import data, lists, pages
+from ascender.ui import data
 
 from test_case_ui import OAK, Running, ui, ws  # noqa: F401  (pytest fixtures)
 
@@ -29,31 +27,35 @@ def _two_items(ws):
     return old.stem, new.stem
 
 
-def _pane(page):
-    return page.split('<section class="list-pane"', 1)[1]
+def _card(ui, iid):
+    """(the list it is under, the card) in Needs you."""
+    for g in ui.inbox("needs")["groups"]:
+        for c in g["cards"]:
+            if c.get("item_id") == iid:
+                return g["key"], c
+    raise AssertionError(f"{iid} is not in Needs you")
 
 
-def test_each_open_item_is_a_row_under_its_list_saying_what_and_for_what(ui, ws):
+def test_each_open_item_is_a_card_under_its_list_saying_what_and_for_what(ui, ws):
     old, new = _two_items(ws)
-    _, _, page = ui.get(lists.list_link("only-you"))
-    part = _pane(page)
-    assert pages.e(lists.item_page(old, "only-you")) in part
-    assert "Give a fact Ascender can&#x27;t find" in part
-    assert pages.e(store.LocalWorkQueue(ws).get(OAK)["title"]) in part
-    _, _, page = ui.get(lists.list_link("daily-checks"))
-    part = _pane(page)
-    assert pages.e(lists.item_page(new, "daily-checks")) in part
-    assert "Approve a fact" in part and "Not tied to a finding · the whole cluster" in part
+    key, c = _card(ui, old)
+    assert key == "only-you" and c["list"] == "only-you"
+    assert c["ask"] == "Give a fact Ascender can't find"
+    assert c["case_id"] == OAK and c["title"].startswith(
+        store.LocalWorkQueue(ws).get(OAK)["title"])
+    key, c = _card(ui, new)
+    assert key == "daily-checks" and c["title"] == "Approve a fact"
+    # Not tied to a finding: the whole cluster.
+    assert c["case_id"] is None and c["pool"] == "_cluster"
 
 
 def test_a_click_opens_the_item_and_an_unknown_one_says_so(ui, ws):
     old, new = _two_items(ws)
-    _, _, page = ui.get(lists.item_page(old, "only-you"))
-    assert f'action="/inbox/{old}/answer"' in page and f"/inbox/{new}/answer" not in page
-    assert ui.get("/item/2026-11-25-no-such-item-00000000")[0] == 404
-    st, h, _ = ui.get("/inbox?item=no-such-item")
-    assert st == 303 and h["Location"] == "/item/no-such-item"
-    assert ui.get(h["Location"])[0] == 404
+    v = ui.item(old)
+    assert v["item"]["item_id"] == old and v["item"]["digest"] == data.item_digest(ws, old)
+    assert v["digest"] == data.case_digest(ws, OAK)       # its finding's
+    st, res = ui.get("/api/item/2026-11-25-no-such-item-00000000")
+    assert st == 404 and res["kind"] == "not-found"
 
 
 def test_the_notes_few_words_name_the_row_and_stay_out_of_the_details(ws):
@@ -79,34 +81,29 @@ def test_last_changed_is_the_latest_of_the_item_and_its_finding(ws):
     assert by[new]["changed_at"] == by[new]["opened_at"] == "2026-12-01T09:00:00Z"
 
 
-def test_an_item_page_says_when_it_was_opened(ui, ws):
+def test_an_item_says_when_it_was_opened(ui, ws):
     old, new = _two_items(ws)
-    _, _, page = ui.get(lists.item_page(old))
-    assert "opened Nov 28" in page
-    _, _, page = ui.get(lists.item_page(new))
-    assert "opened Dec 1" in page
+    assert ui.item(old)["item"]["opened_at"] == "2026-11-28T09:00:00Z"
+    assert ui.item(new)["item"]["opened_at"] == "2026-12-01T09:00:00Z"
 
 
-def test_what_it_affects_links_to_the_finding(ui, ws):
+def test_an_item_names_its_finding_and_one_on_no_finding_has_none(ui, ws):
     old, new = _two_items(ws)
-    _, _, page = ui.get(lists.item_page(old))
-    pane = page.split("</header>")[1]
-    affects = re.search(r"<b>What it affects:</b> (.*?)</p>", pane).group(1)
-    assert affects.startswith(f'<a href="{pages.case_link(OAK)}">')
-    # An item on no finding has nothing to link to.
-    _, _, page = ui.get(lists.item_page(new))
-    pane = page.split("</header>")[1]
-    m = re.search(r"<b>What it affects:</b> (.*?)</p>", pane)
-    assert m is None or "<a " not in m.group(1)
+    v = ui.item(old)
+    assert v["finding"]["case_id"] == OAK and v["finding_title"]
+    assert v["ref"]["plain"]["affects"]
+    v = ui.item(new)
+    assert v["finding"] is None and v["finding_title"] is None
 
 
 def test_the_full_text_is_laid_out_from_its_markdown(ui, ws):
     old, _ = _two_items(ws)
-    _, _, page = ui.get(lists.item_page(old))
-    full = page.split(f"<summary>The full text ({old})</summary>")[1]
-    assert full.startswith('<div class="md"><h3>') and "<h4>Choices</h4>" in full
+    it = ui.item(old)["item"]
+    full = it["words_html"]
+    assert full.startswith("<h3>") and "<h4>Choices</h4>" in full
     assert "<ul><li><code>supply</code>: here is the value</li>" in full
     assert '<pre class="md-code">item: ' in full
+    assert it["words"].startswith("# ")              # the raw text is there too
 
 
 def test_the_markdown_escapes_everything_and_links_only_web_addresses():

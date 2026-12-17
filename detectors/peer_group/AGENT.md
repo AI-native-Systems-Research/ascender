@@ -172,9 +172,10 @@ This is the part most likely to be reported wrongly. Read it twice.
 
 ## Tone
 
-Plain English. Short sentences. Lead with the answer. Say "we cannot tell" when the
-data does not support a claim — that sentence is more valuable than a guess. No
-hedging filler, no buzzwords.
+Plain English. Short sentences. Use the correct term ("decode server",
+"TTFT"), explained the first time, never a made-up one. Lead with the answer.
+Say "we cannot tell" when the data does not support a claim — that sentence is
+more valuable than a guess. No hedging filler, no buzzwords.
 
 ## When asked for something this package cannot do
 

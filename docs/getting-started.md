@@ -600,12 +600,16 @@ the plan, reject a work item, or reopen a finding.
   ~/git/ascender/.venv/bin/ascender ui --workspace ~/ascender-workspaces/my-cluster
   ```
 
-  The first page, "To do", shows only what needs you, one list at a time;
-  the "Findings" page lists every finding by where it is. Open an item or
-  a finding and the list stays beside it, with Previous and Next. A go is
-  one click, then Confirm. The "Routine approvals" list takes one button,
-  "Approve all" (untick any first), then one Confirm; each is recorded
-  as your own answer.
+  It is one window: folders on the left, cards in the middle, the
+  finding you opened on the right. The "Needs you" folder holds only what
+  needs you; "In progress", "Hand-offs", "Done" and "All" hold the rest.
+  The list stays beside the finding you opened. A go is one click, then
+  Confirm. The "Routine approvals" group takes one button, "Approve all"
+  (untick any first), then one Confirm; each is recorded as your own
+  answer. The Configuration view (the gear button) shows what Ascender
+  reads, and drafts a change to it. The helper bot (the round button,
+  and "Ask about this finding") is a read-only chat with your own agent,
+  once you set its command (docs/reference.md, "The helper bot").
 - **In chat:** ask your agent "walk me through my findings" (the
   `ascender-guide` skill). A go in chat needs your reply with the item's
   short code.

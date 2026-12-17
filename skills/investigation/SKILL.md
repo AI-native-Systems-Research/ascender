@@ -177,8 +177,9 @@ Write `plan.md`, a **provisional method outline**: methods chosen, why each
 and why not the others, a likely order, cost and time, claim kinds, pushback.
 It starts with `## In plain words`: four lines for the owner, in everyday
 words (what we want to find out, what it affects, what it costs, what you
-suggest), with no method names, metric names, IDs or hashes. The go card
-shows them first.
+suggest), with no method names, raw metric names, IDs or hashes. Use the
+correct term ("decode server", "TTFT"), explained the first time, never
+a made-up one. The go card shows them first.
 Then `## What we know`: facts only, each with its file. For an Ascender
 finding, `ascender move-on` names the `floor` step before this one. Run
 `ascender case floor ID` yourself (it needs no go). Then the study holds
@@ -310,7 +311,7 @@ one to the owner as a choice or a question.
 yourself, you may run `ascender case check ID --tool T` (run from
 `<repo>`), with T one of:
 
-- `load-and-mix`: did load, prompt length, reply length, new (uncached)
+- `load-and-mix`: did load, prompt length, output length, new (uncached)
   prompt text, or one sender's or tier's share change?
 - `router`: did work spread less evenly over the servers?
 - `measurement`: did what is counted change (the routers in use, the

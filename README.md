@@ -85,13 +85,16 @@ test cluster" in [docs/getting-started.md](docs/getting-started.md).
   ~/git/ascender/.venv/bin/ascender ui --workspace ~/ascender-workspaces/my-cluster
   ```
 
-  It opens a page in your browser, on this machine only. If no browser
-  opens, use the link it prints. The link holds a key that is new each
-  time the page starts, so the page works only from that link. The
-  first page, "To do", shows only what waits on you, one list at a
-  time; the "Findings" page shows every finding and how far it has got.
-  Click a row to see the question first, then the finding, and answer
-  it. A go is one click, then Confirm. Press Ctrl+C in the terminal to stop the page.
+  It opens one window in your browser, on this machine only. If no
+  browser opens, use the link it prints. The link holds a key that is
+  new each time the page starts, so the page works only from that link.
+  It works like a mail program: folders on the left ("Needs you" holds
+  only what waits on you; "In progress", "Hand-offs", "Done" and "All"
+  hold the rest), cards in the middle, and the finding you opened on
+  the right, with what was found, the evidence, what Ascender checked
+  and what it asks of you. A go is one click, then Confirm. A helper bot
+  can explain a finding, if you set one up. Press Ctrl+C in the terminal
+  to stop the page.
 - **In chat.** Ask your agent to "walk me through my findings". It goes
   through each one that needs you, explains it, and records your answer.
 - **In a terminal.** `ascender map --workspace ~/ascender-workspaces/my-cluster`,

@@ -496,33 +496,70 @@ def test_a_bad_stalls_yaml_stops_only_the_stall_check(ws):
 
 
 def test_the_stall_card_shows_each_event_with_its_strip(ws):
-    from ascender.ui import data, pages
+    """The Configuration view's JSON (ascender.ui.api.config_view) carries
+    each pool's stall check: its day, counts and events, each event's strip
+    drawn as SVG (charts.stall_strip), and the words the owner reads."""
+    from ascender.ui import api
     from words_check import old_words
     pause = sf.between("08:00:00", "08:03:00")
     sf.write_day(ws, [hung(), sf.Server("oak-decode-2", gen=lambda t: 0.0 if pause(t) else 100.0)]
                  + peers(1, start=3))
     sm.run(ws, DAY)
-    v = data.rules_view(ws)
-    s = v["watching"][sf.POOL]["stalls"]
+    v = api.config_view(ws)["rules"]
+    w = v["watching"][sf.POOL]
+    s = w["stalls"]
     assert s["day"] == DAY and s["counts"] == {"stall": 1, "restart": 0, "single sign": 1}
     assert [x["kind"] for x in s["events"]] == ["stall", "single sign"]
-    card = pages._stall_card(s)
-    assert card.startswith('<section class="wcard o-crit"') and ">Stalls<" in card
-    assert "1 flagged" in card and "oak-decode-1 stalled 03:10 to 03:19 UTC" in card
-    assert card.count('<svg class="strip"') == 2 and 'class="gap"' in card
-    assert 'class="run"' in card and 'class="tok"' in card and "style=" not in card
-    assert "watch only" in card and "turned_on: [stalls]" in card
-    panel = pages._watching_panel(v, sf.POOL)
-    assert panel.count('<section class="wcard') == 5
-    assert old_words(card) == []
+    assert sum(1 for x in s["events"] if x.get("flag")) == 1
+    assert "oak-decode-1 stalled 03:10 to 03:19 UTC" in s["events"][0]["text"]
+    strips = [x["strip_svg"] for x in s["events"]]
+    assert len(strips) == 2 and all(x.startswith('<svg class="strip"') for x in strips)
+    assert 'class="gap"' in strips[0]
+    assert all('class="run"' in x and 'class="tok"' in x and "style=" not in x for x in strips)
+    assert s["on"] is False                # watch only: not in turned_on
+    assert {"slo", "shape", "tiers", "stalls", "routers"} <= set(w)
+    assert old_words(" ".join([s.get("words") or ""] + [x["text"] for x in s["events"]])) == []
+
+
+def test_the_watched_checks_come_as_cards_with_their_words(ws):
+    """"Also watched every day" (api.watch_cards): one card per check, with
+    its status words, figures, lines and strips drawn as SVG."""
+    from ascender.ui import api
+    pause = sf.between("08:00:00", "08:03:00")
+    sf.write_day(ws, [hung(), sf.Server("oak-decode-2", gen=lambda t: 0.0 if pause(t) else 100.0)]
+                 + peers(1, start=3))
+    sm.run(ws, DAY)
+    rules = api.config_view(ws)["rules"]
+    cards = {c["key"]: c for c in rules["watch_cards"][sf.POOL]}
+    assert list(cards) == ["slo", "shape", "tiers", "stalls", "routers"]
+    st = cards["stalls"]
+    assert (st["title"], st["kind"], st["status"]) == ("Stalls", "crit", "1 flagged")
+    assert [f["n"] for f in st["figures"]] == [1, 0, 1]
+    assert "oak-decode-1 stalled 03:10 to 03:19 UTC" in st["lines"][0]["text"]
+    assert st["lines"][1]["kind"] == "none"                     # a single sign
+    assert all(x["svg"].startswith('<svg class="strip"') for x in st["lines"])
+    assert st["on"] is False and st["foot"] == f"Checked {DAY} · 30 s steps"
+    assert "ascender stalls show" in rules["watch_help"]
+    for c in cards.values():
+        assert c["kind"] in ("ok", "warn", "crit", "none") and c["status"]
+
+
+def test_a_check_with_no_day_says_not_checked():
+    from ascender.ui import api
+    cards = api.watch_cards({"slo": {"listed": True, "goals": 0}, "shape": {},
+                             "routers": {"day": DAY, "why": "no router metrics"}})
+    assert [(c["key"], c["kind"], c["status"]) for c in cards] == [
+        ("slo", "none", "not checked"), ("shape", "none", "not checked"),
+        ("routers", "none", "not known")]
+    assert cards[2]["words"] == f"{DAY}: no router metrics"
 
 
 def test_a_pool_not_known_shows_why_on_its_card(ws):
-    from ascender.ui import data, pages
+    from ascender.ui import api
     sf.write_day(ws, [])
     sm.run(ws, DAY)
-    card = pages._stall_card(data.rules_view(ws)["watching"][sf.POOL]["stalls"])
-    assert "not known</span>" in card and "no servers that day" in card
+    s = api.config_view(ws)["rules"]["watching"][sf.POOL]["stalls"]
+    assert s["day"] == DAY and "no servers that day" in s["why"]
 
 
 def test_the_words_a_person_reads_say_flag_and_finding(ws):

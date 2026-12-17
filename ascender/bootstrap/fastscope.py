@@ -148,7 +148,7 @@ def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
               server: Optional[str] = None,
               namespaces: Sequence[str] = (), covered_by: Optional[Mapping[str, Any]] = None,
               find: Optional[str] = None, find_namespaces: Sequence[str] = (),
-              now: Optional[datetime] = None,
+              find_fallback: bool = False, now: Optional[datetime] = None,
               environ: Optional[Mapping[str, str]] = None) -> None:
     """Refuse a read the fast path's read yes does not cover. Only gates
     when a fast path is in progress for this workspace tree: with no
@@ -160,7 +160,10 @@ def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
     would go to, checked against the one the yes named. `find`: which find
     this is (`inferencepools` or `deployments`), with the namespaces it
     reads (`find_namespaces`, empty for every one); both are checked
-    against the yes (`_gate_find`)."""
+    against the yes (`_gate_find`). `find_fallback`: this find (`deployments`,
+    or `list-namespaces`) runs only because the InferencePool find, in
+    the same call, answered Forbidden; only `cluster_discover.find` sets
+    it."""
     ev = covered_by if covered_by is not None else reads_event(ws)
     if ev is None:
         return
@@ -188,7 +191,7 @@ def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
                             f"{want} only (the Prometheus the find found). Show the owner the "
                             "reads again for a new yes, or draft with the right cluster")
     if find is not None:
-        _gate_find(ev, what, find, find_namespaces)
+        _gate_find(ev, what, find, find_namespaces, fallback=find_fallback)
     if namespaces:
         allowed = _scope_namespaces(ws)
         bad = sorted({str(n) for n in namespaces} - allowed)
@@ -198,20 +201,35 @@ def gate_read(ws: Path, what: str, *, host: Optional[str] = None,
                             "owner picks, and those the find saw)")
 
 
-#: The two finds, in the owner's words.
+#: The two finds, and the namespace list, in the owner's words.
 FIND_WORDS = {"inferencepools": "the InferencePool find",
-              "deployments": "the find from the EPP deployments"}
+              "deployments": "the find from the EPP deployments",
+              "list-namespaces": "the list of the namespaces the account can reach"}
 
 
 def _gate_find(ev: Mapping[str, Any], what: str, kind: str,
-               namespaces: Sequence[str]) -> None:
+               namespaces: Sequence[str], fallback: bool = False) -> None:
     """A find is covered only when it is the find the yes named (the
     InferencePool find, or the one from the EPP deployments) and reads
     only the namespaces the yes named. A yes that named no namespace
-    covers every one."""
+    covers every one.
+
+    The fallback: under a yes for the InferencePool find, the find from
+    the EPP deployments (or, with no namespace named, the namespace list)
+    is covered only when `fallback` is set (the InferencePool find, in
+    this same call, answered Forbidden) and the yes named that fallback
+    (`detail.fallback`). A yes from before the fallback existed names
+    none, so it is refused: the owner sees the reads again."""
     detail = ev.get("detail") or {}
     want = str(detail.get("pools_from") or "inferencepools")
-    if kind != want:
+    if fallback and want == "inferencepools" and kind in ("deployments", "list-namespaces"):
+        if detail.get("fallback") != kind:
+            raise FastError(f"{what} is not covered: the fast path's yes covers the "
+                            "InferencePool find only, not "
+                            f"{FIND_WORDS[kind]} when that read answers Forbidden. Show the "
+                            "owner the reads again (`ascender bootstrap fast start`) for a "
+                            "new yes")
+    elif kind != want:
         raise FastError(f"{what} is not covered: the fast path's yes covers "
                         f"{FIND_WORDS.get(want, want)} only. Show the owner the reads again "
                         "(`ascender bootstrap fast start`) for a new yes")

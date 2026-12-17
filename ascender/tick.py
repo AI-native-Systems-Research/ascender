@@ -61,6 +61,10 @@ In order:
    The tick never acts on one, and nothing times out: it waits for the
    owner.
 
+How long it took: the tick says how long the snapshot step, each day and
+the whole tick took, and each day's line in signals/ticks.jsonl keeps
+`timings` (seconds per part, and the snapshot step of the run).
+
 Running it twice for the same day opens nothing new. The tick never
 approves, launches, files, captures or reconciles anything; a test checks
 its code cannot reach them. It reads `ASCENDER_UNATTENDED` only to say so.
@@ -70,8 +74,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from ascender import busy as busymod
 from ascender import shape as shapemod
@@ -86,6 +91,46 @@ from ascender.seams import signals_in, work_queue
 from detectors.core import files, scope
 
 TICKS = "ticks.jsonl"
+
+#: The clock the timings read (tests swap it). Only the time between two reads is used.
+_clock = time.monotonic
+
+
+def took_text(seconds: float) -> str:
+    """A time in plain words: "under 1 s", "41 s", "3 min", "1 h 05 min"."""
+    s = int(round(seconds))
+    if s < 1:
+        return "under 1 s"
+    if s < 60:
+        return f"{s} s"
+    m = int(round(seconds / 60))
+    if m < 60:
+        return f"{m} min"
+    return f"{m // 60} h {m % 60:02d} min"
+
+
+class _Timer:
+    """How long each part of one day took, part after part (seconds)."""
+
+    def __init__(self) -> None:
+        self.start = self.last = _clock()
+        self.parts: dict[str, float] = {}
+
+    def lap(self, part: str) -> None:
+        now = _clock()
+        self.parts[part] = round(self.parts.get(part, 0.0) + now - self.last, 3)
+        self.last = now
+
+    def doc(self) -> dict[str, Any]:
+        return {"total": round(self.last - self.start, 3), "parts": dict(self.parts)}
+
+
+def timing_line(doc: Mapping[str, Any]) -> str:
+    """'took 41 min: goal check 1 min, ...', the slowest part first
+    ('took 3 s' when no part was timed)."""
+    parts = sorted(doc["parts"].items(), key=lambda kv: -kv[1])
+    return f"took {took_text(doc['total'])}" + (
+        ": " + ", ".join(f"{k} {took_text(v)}" for k, v in parts) if parts else "")
 
 
 def _n(count: int, one: str) -> str:
@@ -277,8 +322,11 @@ def _change_check(ws: Path, cluster: scope.Cluster, snap_id: str, res: dict[str,
 
 
 def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: str = "agent",
-                at: Optional[str] = None, out: Callable[[str], None] = print) -> dict[str, Any]:
-    """One snapshot through the loop. Safe to run twice."""
+                at: Optional[str] = None, out: Callable[[str], None] = print,
+                run_timings: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """One snapshot through the loop. Safe to run twice. Its line in
+    ticks.jsonl keeps how long each part took (`timings`), and
+    `run_timings` (the snapshot step of the tick that went through it)."""
     ws = Path(ws)
     res: dict[str, Any] = {"snapshot_id": snap_id, "read_from": "verdict", "problems": []}
     out(f"{snap_id}:")
@@ -291,6 +339,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["problems"].append(why)
         res["not_ticked"] = True
         return res
+    timer = _Timer()
     bdoc = None
     try:
         bdoc, _ran = busymod.run(ws, snap_id, cluster=cluster)
@@ -304,6 +353,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
             out(f"  busy {line}")
     except (busymod.BusyError, OSError, ValueError) as exc:
         out(f"  busy rules: not checked ({exc})")
+    timer.lap("busy periods")
     try:
         gdoc, ran = goalmod.run(ws, snap_id, cluster=cluster)
         for line in goalmod.lines(gdoc):
@@ -311,6 +361,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except goalmod.GoalError as exc:
         res["problems"].append(f"goal check: {exc}")
         out(f"  goal check: STOPPED: {exc}")
+    timer.lap("goal check")
     try:
         hdoc, _ran = shapemod.run(ws, snap_id, cluster=cluster)
         for line in shapemod.lines(hdoc):
@@ -318,6 +369,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except (shapemod.ShapeError, OSError, ValueError) as exc:
         res["problems"].append(f"shape check: {exc}")
         out(f"  shape check: STOPPED: {exc}")
+    timer.lap("shape check")
     try:
         tdoc, _ran = tiersmod.run(ws, snap_id, cluster=cluster)
         for line in tiersmod.lines(tdoc):
@@ -325,6 +377,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except (tiersmod.TierError, OSError, ValueError) as exc:
         res["problems"].append(f"tier check: {exc}")
         out(f"  tier check: STOPPED: {exc}")
+    timer.lap("tier check")
     try:
         rdoc, _ran = routersmod.run(ws, snap_id, cluster=cluster)
         for line in routersmod.lines(rdoc):
@@ -332,6 +385,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except (routersmod.RouterError, OSError, ValueError) as exc:
         res["problems"].append(f"router check: {exc}")
         out(f"  router check: STOPPED: {exc}")
+    timer.lap("router check")
     try:
         sdoc_, _ran = stallsmod.run(ws, snap_id, cluster=cluster)
         for line in stallsmod.lines(sdoc_):
@@ -339,12 +393,15 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except (stallsmod.StallError, OSError, ValueError) as exc:
         res["problems"].append(f"stall check: {exc}")
         out(f"  stall check: STOPPED: {exc}")
+    timer.lap("stall check")
     sdoc = signals_in.local(ws).signals_for(snap_id)
     tri = group.triage(ws, sdoc, at=at)
+    timer.lap("flags and triage")
     res["signals"] = len(sdoc["signals"])
     res.update({k: len(v) for k, v in tri.items() if k != "inbox"})
     items = list(tri["inbox"])
     items += _change_check(ws, cluster, snap_id, res, at, out)
+    timer.lap("change check")
     items += _traffic_items(ws, cluster, snap_id, at)
     ended = _end_settled_traffic_stops(ws, snap_id, at)
     if ended:
@@ -358,6 +415,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
             "day closed, not needed: the traffic check placed its InferencePools")
     items += _due_items(ws, snap_id, at)
     items += _follow_ups(ws, snap_id, res, at, out)
+    timer.lap("follow-ups and inbox items")
     for pid, p in sdoc["pools"].items():
         for nj in p.get("not_judged") or []:
             res["problems"].append(f"{pid}: not judged: {nj}")
@@ -365,13 +423,19 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         applied = group.apply(ws, group.draft(ws), at=at)
         res["opened"] = len(applied["opened"])
         items += applied["merge_offers"] + applied["unsure"]
+        timer.lap("grouping")
     res["inbox"] = len(items)
     view.write(ws, snap_id, view.build(ws, snap_id, cluster=cluster))
+    timer.lap("daily view")
     out(f"  {_n(res['signals'], 'flag')}; {res['attached']} joined findings in progress, "
         f"{res['repeats']} repeated findings already done, {res['waiting']} waiting for "
         f"grouping, {res['watch_only']} only for watching"
         + (f", {_n(res['opened'], 'finding')} started" if "opened" in res else "")
         + f"; {_n(len(items), 'inbox item')} for this day.")
+    res["timings"] = timer.doc()
+    if run_timings:
+        res["timings"]["run"] = dict(run_timings)
+    out(f"  This day {timing_line(res['timings'])}.")
     _record_tick(ws, dict(res, ticked_at=at or ledger.now_text()))
     return res
 
@@ -441,6 +505,8 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
          group_mode: str, at: Optional[str], snapshot_run: Optional[Callable[..., int]],
          out: Callable[[str], None]) -> int:
     cluster = scope.load_cluster(ws / "cluster.yaml")
+    started = _clock()
+    run_timings: dict[str, Any] = {}
     if unattended.is_set():
         out(f"Unattended ({unattended.ENV} is set): cheap steps only; no human choice is made.")
     bad = 0
@@ -460,6 +526,8 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
             out("Re-run with --confirm to do it.")
             return 2
         rc = snap(ws, confirm=True, no_kube=no_kube, out=out)
+        run_timings["snapshot_step"] = round(_clock() - started, 3)
+        out(f"Snapshot step took {took_text(run_timings['snapshot_step'])}.")
         bad += 1 if rc else 0
         days = days_to_tick(ws)
     for line in costkey.rename_in_workspace(ws):
@@ -470,11 +538,25 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
         out(line)
     if not days:
         out("Tick: no new day to go through.")
+    if days:
+        run_timings["days_in_run"] = len(days)
+    loop_start = _clock()
     for d in days:
-        res = process_day(ws, d, cluster=cluster, group_mode=group_mode, at=at, out=out)
+        res = process_day(ws, d, cluster=cluster, group_mode=group_mode, at=at, out=out,
+                          run_timings=run_timings)
         bad += 1 if res["problems"] else 0
         for p in res["problems"]:
             out(f"  problem: {p}")
+    end = _clock()
+    total, loop_s = end - started, end - loop_start
+    snap_s = run_timings.get("snapshot_step")
+    # The rest: the one-off fixes to old files before the days (cost key,
+    # finding numbers), which no day's parts count.
+    rest = total - loop_s - (snap_s or 0.0)
+    bits = ([f"snapshot step {took_text(snap_s)}"] if snap_s is not None else []) \
+        + [f"{_n(len(days), 'day')} through the loop {took_text(loop_s)}"] \
+        + ([f"the rest {took_text(rest)}"] if rest >= 1 else [])
+    out(f"Tick took {took_text(total)}: {', '.join(bits)}.")
     waiting = group.read_pending(ws)
     if waiting:
         out(f"{_n(len(waiting), 'flag')} {'waits' if len(waiting) == 1 else 'wait'} for grouping. "

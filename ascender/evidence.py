@@ -1,8 +1,8 @@
 """Evidence lines: what each check judged, window by window, as a receipt.
 
 Read only. It turns the saved check files (`snapshots/<day>/verdict/*.json`)
-into "evidence" records that the page draws (ascender/ui/pages.py
-`_evidence_line`) and `ascender evidence` prints. It never reads the raw
+into "evidence" records that the page draws (ascender/ui/charts.py
+`evidence_line`) and `ascender evidence` prints. It never reads the raw
 series, so it adds no Prometheus query and no recording.
 
 One record (a plain dict):

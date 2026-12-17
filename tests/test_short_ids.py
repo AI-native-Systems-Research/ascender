@@ -372,44 +372,36 @@ def test_fill_old_says_which_finding_it_could_not_read(ws):
 # --------------------------------------------------------------------------- #
 
 
-def _ctx(ws):
-    from ascender.ui import pages
-    return pages.Ctx(workspace=str(ws), cluster_id="madeup", token="t", fingerprint="f",
-                     loaded_at="10:00:00")
-
-
 def _files(ws):
     return {str(p.relative_to(ws)): p.read_bytes() for p in ws.rglob("*") if p.is_file()}
 
 
-def _all_lists(ws):
-    """Every list of the Findings page, one after the other."""
-    from ascender.ui import data, lists, pages
-    view = data.findings_view(ws)
-    return "".join(pages.findings_page(_ctx(ws), view, k) for k in lists.FINDING_KEYS)
+def _all_cards(ws):
+    """Every card of the All folder (every finding, by state)."""
+    from ascender.ui import api
+    return [c for g in api.inbox_view(ws, "all")["groups"] for c in g["cards"]]
 
 
-def test_the_page_shows_the_short_id_and_the_measured_title_and_escapes_them(ws):
-    from ascender.ui import data, pages
+def test_the_page_shows_the_short_id_and_the_measured_title(ws):
+    """The window sets text, never HTML, so the words come as they are
+    (tests/test_ui_web_files.py holds the window to that)."""
+    from ascender.ui import api, data
     fk.write_day(ws, "2026-11-14", errors=BAD)
     _tick(ws, "2026-11-14")
     [c] = _q(ws).all()
     c["title"] = "<b>Many errors</b>"
     c["first_measured"] = {"from": "flag", "what": "<i>x</i>", "value_text": "3 <&>"}
     _q(ws).save(c)
-    page = _all_lists(ws)
-    assert f'<span class="sid">F-1</span>' in page
-    assert ("&lt;b&gt;Many errors&lt;/b&gt;: &lt;i&gt;x&lt;/i&gt; 3 &lt;&amp;&gt; at first"
-            in page)
-    assert "<b>Many errors</b>" not in page and "<i>x</i>" not in page
-    one = pages.case_page(_ctx(ws), data.case_view(ws, c["case_id"]))
-    assert f'<span class="sid">F-1</span> · <span class="cid">{c["case_id"]}</span>' in one
-    assert "<i>x</i>" not in one
-    assert "&lt;i&gt;x&lt;/i&gt; 3 &lt;&amp;&gt; at first</h1>" in one
+    want = "<b>Many errors</b>: <i>x</i> 3 <&> at first"
+    [card] = [x for x in _all_cards(ws) if x["case_id"] == c["case_id"]]
+    assert card["short_id"] == "F-1" and card["title"] == want
+    one = api.finding_view(ws, c["case_id"])
+    assert one["finding"]["short_id"] == "F-1" and one["case_id"] == c["case_id"]
+    assert one["title"] == want
     # The search box finds it by its short ID (issue #148).
     assert data.find(ws, "f-1") == {"case_id": c["case_id"]}
     # The inbox names it by its short ID too, and its title has the
-    # measured part, escaped.
+    # measured part.
     from ascender import inbox
     inbox.write_item(ws, day="2026-11-14", kind="blind-spot", key="made-up", title="Which?",
                      body="A made-up question.", choices=[{"choice": "yes", "means": "yes"}],
@@ -419,23 +411,26 @@ def test_the_page_shows_the_short_id_and_the_measured_title_and_escapes_them(ws)
     assert items, "the made-up workspace must have an item for the finding"
     [item] = items
     assert item["finding_short_id"] == "F-1"
-    assert item["finding_title"] == "<b>Many errors</b>: <i>x</i> 3 <&> at first"
-    card = pages.item_card(item)
-    assert f'>F-1 · {c["case_id"]}</a>' in card
-    box = pages.item_page(_ctx(ws), data.item_view(ws, item["item_id"]))
-    assert "&lt;i&gt;x&lt;/i&gt; 3 &lt;&amp;&gt; at first" in box and "<i>x</i>" not in box
-    assert f'<span class="sid">F-1</span> · <span class="cid">{c["case_id"]}</span>' in box
+    assert item["finding_title"] == want
+    needs = [x for g in api.inbox_view(ws, "needs")["groups"] for x in g["cards"]
+             if x.get("item_id") == item["item_id"]]
+    assert needs and needs[0]["short_id"] == "F-1" and needs[0]["case_id"] == c["case_id"]
+    assert needs[0]["title"] == want
+    box = api.item_view(ws, item["item_id"])
+    assert box["finding_title"] == want
+    assert box["finding"]["short_id"] == "F-1" and box["finding"]["case_id"] == c["case_id"]
 
 
 def test_the_page_writes_nothing_and_shows_the_long_id_until_numbered(ws):
-    from ascender.ui import data, pages
+    from ascender.ui import api
     _case(ws, "oak-20261114-old", opened_at=AT)
     before = _files(ws)
-    page = _all_lists(ws)
-    one = pages.case_page(_ctx(ws), data.case_view(ws, "oak-20261114-old"))
+    cards = _all_cards(ws)
+    one = api.finding_view(ws, "oak-20261114-old")
     assert _files(ws) == before
-    assert '<span class="cid">oak-20261114-old</span>' in page and 'class="sid"' not in page
-    assert "Made-up oak-20261114-old: pool oak, first seen 2026-11-14" in one
+    [card] = [x for x in cards if x["case_id"] == "oak-20261114-old"]
+    assert card["short_id"] is None
+    assert one["title"] == "Made-up oak-20261114-old: pool oak, first seen 2026-11-14"
 
 
 def test_the_map_and_the_case_list_name_the_short_id(ws, capsys):
@@ -606,7 +601,6 @@ def test_a_save_from_a_copy_read_before_fill_old_keeps_both(ws):
 
 
 def test_the_measured_part_stays_as_it_was_at_first(ws, capsys):
-    from ascender.ui import data, pages
     fk.write_day(ws, "2026-11-14", errors=BAD)
     _tick(ws, "2026-11-14")
     [c] = _q(ws).all()
@@ -622,9 +616,8 @@ def test_the_measured_part_stays_as_it_was_at_first(ws, capsys):
     [again] = _q(ws).all()
     assert again["first_measured"] == first
     assert measured.for_case(ws, again) == first
-    page = _all_lists(ws)
-    import html
-    assert html.escape(words) in page and row["value_text"] + " at first" not in page
+    titles = " ".join(x["title"] for x in _all_cards(ws))
+    assert words in titles and row["value_text"] + " at first" not in titles
     assert cli.main(["cases", "--workspace", str(ws)]) == 0
     assert words in capsys.readouterr().out
 

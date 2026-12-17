@@ -67,7 +67,7 @@ the owner asks to be walked through their findings.
    Start from `plain` and the finding's "In short" (`ascender map --case
    ID`), not from the item's words. Use plain words, as the `ascender-tick`
    skill's `plain-words.md` says: no internal IDs or hashes, round numbers,
-   any technical word explained. Don't push a choice. If the owner asks
+   the correct term, explained the first time. Don't push a choice. If the owner asks
    what you think, say so and say why, then let them choose.
 4. Ask for the choice. If the choice needs a value (a supplied fact, a day
    as YYYY-MM-DD, a results folder), ask for it. Offer a short note.

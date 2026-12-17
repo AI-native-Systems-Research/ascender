@@ -1,6 +1,6 @@
 """What the case pages show, read fresh from the workspace on every call.
 
-No HTML here (ascender.ui.pages turns this into pages) and no writes. Cases
+No HTML here (ascender.ui.api turns this into JSON) and no writes. Cases
 are read with the same reader as `ascender cases` (store.LocalWorkQueue),
 inbox items with ascender.inbox, goal priorities with store.goal_priorities,
 so there is one way to read a case.
@@ -36,6 +36,10 @@ MAX_VIEW_BYTES = 512 * 1024
 #: The folders whose file names, sizes and times make the page's change
 #: fingerprint (`fingerprint`).
 FINGERPRINT_DIRS = ("cases", "inbox", "guide/requests")
+#: The files and folders whose names, sizes and times make the Configuration
+#: view's fingerprint (`config_fingerprint`): what it shows, and the
+#: workspace's events, where the standing rule is turned on and off.
+CONFIG_FINGERPRINT = ("cluster.yaml", "objective.yaml", "rules", "baselines", "events.jsonl")
 
 
 class NotFound(LookupError):
@@ -61,6 +65,34 @@ def fingerprint(workspace: Path) -> str:
             # guide_requests never follows a link there, so neither does this.
             h.update(f"{top}\0link\n".encode())
             continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames.sort()
+            for name in filenames:
+                p = Path(dirpath) / name
+                try:
+                    st = os.lstat(p)
+                except FileNotFoundError:
+                    continue
+                rows.append(f"{p.relative_to(ws)}\0{st.st_size}\0{st.st_mtime_ns}")
+        for r in sorted(rows):
+            h.update(r.encode("utf-8", errors="replace") + b"\n")
+    return h.hexdigest()[:16]
+
+
+def config_fingerprint(workspace: Path) -> str:
+    """The names, sizes and times of the files the Configuration view shows
+    (CONFIG_FINGERPRINT). No file is opened, and no link is followed."""
+    h = hashlib.sha256()
+    ws = Path(workspace)
+    for top in CONFIG_FINGERPRINT:
+        root = ws / top
+        rows = []
+        if os.path.islink(root):
+            h.update(f"{top}\0link\n".encode())
+            continue
+        if root.is_file():
+            st = os.lstat(root)
+            rows.append(f"{top}\0{st.st_size}\0{st.st_mtime_ns}")
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames.sort()
             for name in filenames:
@@ -1197,7 +1229,7 @@ def _tier_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str
 def _router_lanes(day: str, pool: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """One lane per router across the day, drawn where it served, with a
     mark at each takeover: an evidence record (ascender/evidence.py) that
-    pages._evidence_line draws. Each router has its own height, so the
+    charts.evidence_line draws. Each router has its own height, so the
     lanes do not lie on top of each other; a serving run is cut into
     15-minute pieces so it draws as a bar, not one dot."""
     from ascender import evidence, routers as routers_mod, windows as wr
