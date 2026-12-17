@@ -985,7 +985,8 @@ pool_block(result, pool_id) -> dict       # a pool's or provisional pool's block
 ```python
 DEFAULT_SERVER_LABEL = "llm_d_ai_guide"
 infer_servers(cluster, *, by_label=None, server_pods=None, epp_servers=None,
-              traffic_result=None, label_name="llm_d_ai_guide") -> dict
+              traffic_result=None, label_name="llm_d_ai_guide",
+              seen_pods=None, endpoints=None) -> dict
 server_label_for(result, pool_id) -> ServerLabel | None    # for pool_scope(server_label=...)
 servers_for(result, pool_id) -> list[str] | None           # for pool_scope(servers=...)
 ```
@@ -1015,6 +1016,19 @@ servers_for(result, pool_id) -> list[str] | None           # for pool_scope(serv
   still go to `servers_counted_by_label`). The result also has
   `provisional_pools` (their members) and `inputs.endpoint_lists` when the
   check had them.
+- On a day scoped by the lists (step 3) the result also has
+  `unrouted.namespaces`, per namespace with a declared pool. `seen_pods`:
+  `{namespace: [pod, ...]}`, the vLLM pods the day's stored series name.
+  `endpoints`: the `endpoint_report` result. A namespace where every EPP
+  gave a usable list reports its servers in no list as
+  `{"state": "unrouted", "pods": [...]}` (from the pod rows and
+  `seen_pods`), not as `unassigned`; with no pod names at all it says
+  `{"state": "names_not_known", "why"}`. A namespace where an EPP gave no
+  usable list reports the servers it cannot place as
+  `{"state": "not_placed", "servers", "label_name", "label_values",
+  "epps": [{"epp", "why"}], "pods"?}`. A pod in the lists of EPPs of two
+  pools is an `in_two_pools` row with `"from": "endpoint_lists"`. The
+  GPU-hours are added after, from stored files (`ascender/unrouted.py`).
 
 ```json
 {"schema": "servers/1", "label_name": "llm_d_ai_guide",
@@ -1026,7 +1040,8 @@ servers_for(result, pool_id) -> list[str] | None           # for pool_scope(serv
            "servers": [pod, ...] | null,        // null unless pod-level input was given
            "notes": ["42 servers counted; cluster.yaml expects 40", ...]}},
  "unassigned": [{"namespace", "label_value", "servers", "pod", "message"}],
- "in_two_pools": [{"namespace", "label_value", "servers", "pod", "pools", "message"}],
+ "in_two_pools": [{"namespace", "label_value", "servers", "pod", "pools", "message", "from"?}],
+ "unrouted": {"namespaces": {"<ns>": {"state": "unrouted | names_not_known | not_placed", ...}}},
  "findings": ["<message>", ...]}
 ```
 

@@ -20,12 +20,14 @@ and goes through each open one:
   is already the pool's active one in cluster.yaml, say). An
   `unmapped-epp` or `possible-new-pool` item whose InferencePools a later
   day's traffic check placed (rule a, b, c or carried) is closed by the
-  tick before it gets here (ascender/changes/placed.py).
+  tick before it gets here (ascender/changes/placed.py, expiry.py).
 - **A pool with no servers**: retired only once it had none 3 stored days
   in a row (owner, 2026-12-03). Before that the item is handled as
   "watching"; each run looks again (`_quiet_pools`) and retires it on the
-  third day. Not while servers in its namespace belong to no pool: their
-  label may just have changed, and that asks.
+  third day. Not while servers in its namespace belong to no pool (or are
+  in no endpoint list): their label may just have changed, and that asks.
+  With the rule on or off, the tick closes the item by itself once the
+  pool has servers again (ascender/changes/expiry.py).
 - **It can't tell** (servers two pools claim, an EPP that reports two
   declared pools, several pools a new router could belong to): the item
   stays open for the owner, who answers it on the page, in the inbox or in
@@ -40,7 +42,13 @@ What "can tell" means, for each kind:
                          prefill, decode, p, d dropped from the end), it is
                          another router of that pool; with no such pool, a
                          new pool named after it; with several, it asks.
-                         Its EPPs are added as active from that day.
+                         Its EPPs are added as active from that day. It
+                         also asks when rules b and c found several pools
+                         it could replace (issue 177 Rule 3). One the newest
+                         stored day watches as a provisional pool needs
+                         nothing: naming it is the owner's cluster.yaml
+                         change (on a day scoped by the endpoint lists it
+                         makes no card at all).
     unmapped-epp         an EPP that reports InferencePools of one declared
                          pool and some no pool declares: those are added to
                          that pool. Otherwise it asks.
@@ -66,8 +74,9 @@ What "can tell" means, for each kind:
     router-left          in an active-active pool: retired once it carried no
                          traffic 3 stored days in a row ("watching" before;
                          each run looks again, `_quiet_routers`).
-    server-in-no-pool,   always ask.
-    server-in-two-pools
+    server-in-no-pool,   always ask. On a day scoped by the endpoint lists
+    server-in-two-pools  a server in no list makes no item (a footnote in
+                         the day's view); a server in two pools' lists does.
 
 It does all this only while the owner's standing rule covers it (its
 `cluster-change` step: `ascender standing-rule on --who <name>` again
@@ -213,6 +222,18 @@ def decide(ws: Path, item: Mapping[str, Any], t: Optional[Mapping[str, Any]],
         kind, f"Ascender does not pick up a {kind} change by itself"))
 
 
+def _provisional_row(ws: Path, ns: str, ip: str) -> Optional[str]:
+    """The provisional pool the newest stored day watches the InferencePool
+    as, or None."""
+    days = _days(ws)
+    if not days:
+        return None
+    rows = ((((_summary(ws, days[-1]).get("cluster_checks") or {}).get("traffic") or {})
+             .get("cluster") or {}).get("inference_pools") or [])
+    row = next((r for r in rows if r.get("namespace") == ns and r.get("name") == ip), None)
+    return str(row["provisional_pool"]) if row and row.get("provisional_pool") else None
+
+
 def _new_pool(ws: Path, item: Mapping[str, Any], t: Mapping[str, Any],
               cluster: scope.Cluster) -> dict[str, Any]:
     ns, ip = str(t.get("namespace")), str(t.get("inference_pool"))
@@ -223,6 +244,13 @@ def _new_pool(ws: Path, item: Mapping[str, Any], t: Mapping[str, Any],
     same = sorted({p.id for p in here if any(stem(x) == stem(ip) for x in p.inference_pools)})
     if len(same) > 1:
         return _ask(f"InferencePool {ip} could be another router of pools {', '.join(same)}")
+    cands = [str(c) for c in t.get("provisional_for") or []]
+    if len(cands) > 1:
+        return _ask(f"rules b and c found several pools InferencePool {ip} could replace: "
+                    f"{', '.join(cands)}")
+    pp = _provisional_row(ws, ns, ip)
+    if pp and not same:
+        return _none(f"watched as provisional pool {pp}; naming it is your cluster.yaml change")
     value = same[0] if same else None
     ops, why = cluster_change.ops_for_pool_change(ws, item, "declare", value)
     why = why.replace("as the owner answered on", "picked up from")
@@ -423,7 +451,8 @@ def _days(ws: Path) -> list[str]:
 def quiet_streak(ws: Path, pid: str, cluster: scope.Cluster) -> tuple[int, Optional[str], bool]:
     """(stored days in a row, newest first, the pool had no server counted,
     the newest such day, whether servers in its namespace belong to no pool
-    on that day). Days whose server count was not read are skipped, never
+    on that day: a server-in-no-pool, or servers in no endpoint list, issue
+    177 step 3). Days whose server count was not read are skipped, never
     counted as quiet."""
     n, newest, loose = 0, None, False
     pool = cluster.pool(pid)
@@ -437,7 +466,8 @@ def quiet_streak(ws: Path, pid: str, cluster: scope.Cluster) -> tuple[int, Optio
         if newest is None:
             newest = day
             loose = any(x.get("kind") == "server-in-no-pool" and
-                        x.get("namespace") == pool.namespace for x in things.values())
+                        x.get("namespace") == pool.namespace for x in things.values()) \
+                or pool.namespace in (f.get("strays_in") or [])
         n += 1
         if n >= QUIET_DAYS:
             break

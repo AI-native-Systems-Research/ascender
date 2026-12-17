@@ -8,8 +8,13 @@ What counts, each keyed so the same thing on two days is the same thing:
                           a new pool in a watched namespace)
     unmapped-epp          an EPP carries traffic, but its pool can't be told
     epp-reports-other     a declared EPP reports another pool's InferencePool
-    server-in-no-pool     vLLM servers in a watched namespace that no pool claims
-    server-in-two-pools   vLLM servers two pools both claim
+    server-in-no-pool     vLLM servers in a watched namespace that no pool claims,
+                          on a day (or in a namespace) counted by label. On a
+                          day scoped by the endpoint lists a server in no list
+                          is a footnote (the servers check's `unrouted`), not
+                          a thing; its namespace is listed in `strays_in`
+    server-in-two-pools   vLLM servers two pools both claim (by label, or in
+                          two pools' endpoint lists: `from`)
     pool-no-servers       a declared pool with no vLLM server counted
     servers-undeclared-ns vLLM servers in a namespace no declared pool is in
                           (the day's cluster-wide server count reply). A
@@ -36,6 +41,14 @@ What counts, each keyed so the same thing on two days is the same thing:
 An active-active pool never makes epps-split or active-epp-changed.
 epps-split-watching and epps-together need the router timeline, which the
 change step adds (`with_routers`); `pool_facts` alone never makes them.
+
+A possible-new-pool on a day scoped by the endpoint lists is `quiet`
+(issue 177 step 3, Rule 3): it is listed and makes its change signal, but
+no inbox item, when traffic already says what it is: it is watched as a
+provisional pool, or it is the only InferencePool the one pool that lost
+its router runs on (`quiet_why`). Several candidate pools, several name
+stem matches, no usable endpoint list, or a label-based day: it asks. A
+thing quiet on the last day and not quiet now counts as new.
 
 A thing is a change signal on the first day it is seen, against the last
 day whose inputs were there. A day whose inputs are missing is "not known";
@@ -112,14 +125,30 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
         k = kind + ":" + "/".join(str(x) for x in key)
         things[k] = dict(extra, kind=kind, key=key, pool_id=pool, message=message)
 
+    lists_day = ((cl.get("endpoint_lists") or {}).get("status") == "ok"
+                 if isinstance(cl.get("endpoint_lists"), Mapping) else False)
     if traffic_ok:
+        named: dict[str, int] = {}
+        for f in cl.get("findings") or []:
+            if f.get("kind") == "possible_new_pool":
+                for c in f.get("provisional_for") or []:
+                    named[str(c)] = named.get(str(c), 0) + 1
         for f in cl.get("findings") or []:
             kind = _FINDING_KIND.get(str(f.get("kind")))
             if kind == "possible-new-pool":
+                cands = [str(c) for c in f.get("provisional_for") or []]
+                quiet = None
+                if lists_day and f.get("provisional_pool"):
+                    quiet = (f"watched as provisional pool {f['provisional_pool']} (not in "
+                             "cluster.yaml)")
+                elif lists_day and len(cands) == 1 and named.get(cands[0]) == 1:
+                    quiet = f"pool {cands[0]} runs on it"
                 add(kind, [f.get("namespace"), f.get("inference_pool")], "_cluster",
                     f.get("message"), namespace=f.get("namespace"),
                     inference_pool=f.get("inference_pool"), epps=f.get("epps"),
-                    traffic=f.get("traffic"))
+                    traffic=f.get("traffic"), rule=f.get("rule"), why=f.get("why"),
+                    provisional_pool=f.get("provisional_pool"), provisional_for=cands,
+                    **({"quiet": True, "quiet_why": quiet} if quiet else {}))
             elif kind == "unmapped-epp":
                 add(kind, [f.get("namespace"), f.get("epp")], "_cluster", f.get("message"),
                     namespace=f.get("namespace"), epp=f.get("epp"))
@@ -155,22 +184,35 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
                 add("epps-split", [pid, "+".join(b.get("epps") or [])], pid,
                     "; ".join(b.get("reasons") or []), epps=b.get("epps"),
                     shares=b.get("shares"), to_confirm=b.get("to_confirm"))
+    label_name = sv.get("label_name")
+    strays_in: list[str] = []
     if servers_ok:
         for u in sv.get("unassigned") or []:
             add("server-in-no-pool", [u.get("namespace"), u.get("pod") or u.get("label_value")],
                 "_cluster", u.get("message"), namespace=u.get("namespace"),
-                servers=u.get("servers"))
+                servers=u.get("servers"), pod=u.get("pod"), label_name=label_name,
+                label_value=u.get("label_value"))
         for u in sv.get("in_two_pools") or []:
             add("server-in-two-pools", [u.get("namespace"), u.get("pod") or u.get("label_value")],
                 "_cluster", u.get("message"), namespace=u.get("namespace"),
-                pools=u.get("pools"), servers=u.get("servers"))
+                pools=u.get("pools"), servers=u.get("servers"), pod=u.get("pod"),
+                label_name=label_name, label_value=u.get("label_value"),
+                **({"from": u["from"]} if u.get("from") else {}))
         for pid, p in (sv.get("pools") or {}).items():
             if p.get("servers_counted") == 0:
                 add("pool-no-servers", [pid], pid,
                     f"no vLLM server of pool {pid} was counted in {p.get('namespace')}"
                     + (f" (cluster.yaml expects {p['expected_servers']})"
                        if p.get("expected_servers") is not None else ""),
-                    namespace=p.get("namespace"))
+                    namespace=p.get("namespace"), label_name=label_name,
+                    expected_servers=p.get("expected_servers"))
+        # Servers in no endpoint list (issue 177 step 3): a footnote, not a
+        # thing; their namespaces are named so pick-up does not take a pool
+        # there as empty for good.
+        strays_in = sorted(str(ns) for ns, e in
+                           (((sv.get("unrouted") or {}).get("namespaces")) or {}).items()
+                           if (e.get("state") == "unrouted" and e.get("pods"))
+                           or e.get("state") == "not_placed")
     undeclared = undeclared_servers(folder, cluster) if cluster is not None else None
     undeclared_ok = undeclared is not None
     for ns, n in (undeclared or {}).items():
@@ -187,7 +229,8 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
               for e in cl.get("epps") or [] if e.get("pool") is None and e.get("traffic") is None]
     return {"status": COLLECTED if traffic_ok or servers_ok else NOT_COLLECTED,
             "why": "; ".join(why) or None, "traffic_ok": traffic_ok, "servers_ok": servers_ok,
-            "undeclared_ok": undeclared_ok, "things": things, "traffic_not_known": unsure}
+            "undeclared_ok": undeclared_ok, "things": things, "traffic_not_known": unsure,
+            "lists_day": lists_day, "strays_in": strays_in}
 
 
 def with_routers(facts: Mapping[str, Any], routers_today: Mapping[str, Mapping[str, Any]],
@@ -242,9 +285,12 @@ def new_things(was: Optional[Mapping[str, Any]], now: Mapping[str, Any]
     new, gone, unknown = [], [], []
     for k, t in sorted((now.get("things") or {}).items()):
         need = _needs(t["kind"])
+        before = (was or {}).get("things") or {}
         if was is None or not was.get(need):
             new.append(dict(t, first_seen=True))
-        elif k not in (was.get("things") or {}):
+        elif k not in before or (before[k].get("quiet") and not t.get("quiet")):
+            # A thing that was quiet (watched, not asked) and is not now is
+            # asked about from today.
             new.append(t)
     if was is not None:
         for k, t in sorted((was.get("things") or {}).items()):

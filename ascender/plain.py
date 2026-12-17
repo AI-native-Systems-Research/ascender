@@ -157,7 +157,8 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"declare": "Start watching it: add it to the settings file (name a pool "
                                "in the value to add it to that pool)",
                     "not-watched": "Leave it out: don't watch it",
-                    "fix": "The settings file is wrong: make the fix you name in the value",
+                    "fix": "The settings file is wrong: make the fix you name in the value "
+                           "(the card shows its form)",
                     "retire": "It is gone: take it out of the settings file",
                     "active-active": "These routers serve together on purpose: record that in "
                                      "the settings file",

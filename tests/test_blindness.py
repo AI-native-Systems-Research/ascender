@@ -243,3 +243,43 @@ def test_the_view_shows_the_watch_only_section(tmp_path):
 def test_an_older_days_view_has_no_watch_only_section(tmp_path):
     out = _view(tmp_path, {"pools": {}, "cluster_checks": {}})
     assert "Watch only" not in out
+
+
+# --------------------------------------------------------------------------- #
+# Issue 177 step 3: servers in no endpoint list are a footnote, not a card
+# --------------------------------------------------------------------------- #
+
+
+def _unrouted(**namespaces):
+    return {"unrouted": {"namespaces": namespaces, "gpu_hours": 48.0}}
+
+
+def test_servers_in_no_endpoint_list_are_named_with_their_waste():
+    got = blindness.unrouted_lines(_unrouted(
+        **{"ns1": {"state": "unrouted", "pods": ["srv-old-0"], "gpus": 2, "gpu_hours": 48.0}}))
+    assert got == [
+        "- 1 pod in no endpoint list we saw (namespace ns1): srv-old-0. No router Ascender "
+        "sees sends it requests, so it is in no pool. It held 2 GPUs for 48.0 GPU-hours, "
+        "counted as unrouted waste, not as any pool's.",
+        "- Unrouted waste, whole cluster: 48.0 GPU-hours (ns1). Not part of any pool's numbers."]
+
+
+def test_servers_not_placed_name_the_epp_and_are_not_waste():
+    got = blindness.unrouted_lines({"unrouted": {"namespaces": {"ns2": {
+        "state": "not_placed", "servers": 3, "label_name": "app", "label_values": ["web"],
+        "epps": [{"epp": "router-z", "why": "gave no endpoint list"}]}}, "gpu_hours": 0}})
+    assert got == ["- 3 servers not placed (namespace ns2, label app=web). EPP router-z gave "
+                   "no endpoint list. They are not counted as strays or as waste."]
+
+
+def test_pods_not_known_make_the_cluster_waste_not_known():
+    got = blindness.unrouted_lines({"unrouted": {"namespaces": {"ns3": {
+        "state": "names_not_known", "why": "no stored vLLM series for this day"}},
+        "gpu_hours": None, "gpu_why": "pods in ns3 not known"}})
+    assert got == ["- Pods in no endpoint list (namespace ns3): not known; no stored vLLM "
+                   "series for this day.",
+                   "- Unrouted waste, whole cluster: not known (pods in ns3 not known)."]
+
+
+def test_a_day_without_the_endpoint_lists_prints_no_footnote():
+    assert blindness.unrouted_lines({"pools": {}, "unassigned": []}) == []

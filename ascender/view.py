@@ -10,6 +10,9 @@ are shown as they stand then. It holds no clock time (times of day inside
 the data, such as a busy window's start, are fine: they are the same on
 every build).
 
+Each declared pool with no vLLM server counted that day is a headline
+just under "Waiting on you" ("Declared pool empty", issue 177 step 3).
+
 Its top part, "Waiting on you", is the tick's notice (ascender.notices):
 the decisions and questions that wait, with the findings' titles (findings
 guide design, owner 2026-11-25, "Telling you"). The scheduled run's last
@@ -49,7 +52,8 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
     pending = group.read_pending(ws)
     w = notices.waiting(ws)
     lines = [f"# Ascender: {snap_id}, cluster {cluster.cluster_id}", "", "## Waiting on you", ""]
-    lines += notices.lines(w) + [f"- Problem: {p}" for p in w["problems"]] + [""]
+    lines += notices.lines(w) + [f"- Problem: {p}" for p in w["problems"]]
+    lines += empty_pool_lines(summary, snap_id) + [""]
     lines += ["Each pool on its own. Numbers of two pools are never added up; the traffic "
              "split below is context only.", ""]
     for ns in cluster.namespaces():
@@ -149,6 +153,25 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
         lines += ["## To confirm", ""] + [f"- ({c.get('pool_id')}) {c.get('message')}"
                                           for c in changes] + [""]
     return "\n".join(lines)
+
+
+def empty_pool_lines(summary: Mapping[str, Any], snap_id: str) -> list[str]:
+    """The day's headline for each declared pool with no vLLM server
+    counted (issue 177 step 3), from the day's servers check. Nothing when
+    the server count was not read (not known is never empty)."""
+    sv = ((summary.get("cluster_checks") or {}).get("servers") or {})
+    if (sv.get("inputs") or {}).get("by_label") != "ok":
+        return []
+    out = []
+    for pid, p in sorted((sv.get("pools") or {}).items()):
+        if p.get("servers_counted") != 0:
+            continue
+        exp = p.get("expected_servers")
+        out.append(f"- **Declared pool empty:** pool {pid} (namespace {p.get('namespace')}) had "
+                   f"no vLLM server counted on {snap_id}"
+                   + (f"; cluster.yaml expects {exp}" if exp is not None else "")
+                   + ". Its inbox card closes by itself when servers come back.")
+    return out
 
 
 def _stall_lines(ws: Path, snap_id: str, pid: str) -> list[str]:

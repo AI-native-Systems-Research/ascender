@@ -151,10 +151,13 @@ def _version_signals(d: Mapping[str, Any], *, day: str, was: Optional[str], cid:
 
 def _item(*, kind: str, key: Any, title: str, body: str, choices: list[dict[str, str]],
           cluster_id: str, pool_id: str, case_id: Optional[str] = None,
-          refs: Iterable[str] = ()) -> dict[str, Any]:
-    return {"kind": kind, "key": key, "title": title, "body": body, "choices": choices,
-            "cluster_id": cluster_id, "pool_id": pool_id, "case_id": case_id,
-            "refs": list(refs)}
+          refs: Iterable[str] = (), value_hint: Optional[str] = None) -> dict[str, Any]:
+    out = {"kind": kind, "key": key, "title": title, "body": body, "choices": choices,
+           "cluster_id": cluster_id, "pool_id": pool_id, "case_id": case_id,
+           "refs": list(refs)}
+    if value_hint:
+        out["value_hint"] = value_hint
+    return out
 
 
 def _raise(ws: Path, day: str, item: Mapping[str, Any], at: Optional[str]) -> dict[str, Any]:
@@ -164,7 +167,8 @@ def _raise(ws: Path, day: str, item: Mapping[str, Any], at: Optional[str]) -> di
                                title=item["title"], body=item["body"], choices=item["choices"],
                                cluster_id=item["cluster_id"], pool_id=item["pool_id"],
                                case_id=item.get("case_id"), refs=item.get("refs") or (),
-                               created_by="ascender changes", at=at)
+                               created_by="ascender changes", at=at,
+                               value_hint=item.get("value_hint"))
     rec["status"] = "in inbox"
     rec["path"] = Path(path).relative_to(Path(ws)).as_posix()
     return rec
@@ -236,27 +240,39 @@ def _recheck_doc(r: Mapping[str, Any], day: str, title: str, lines: list[str]
 
 _POOL_CHOICES = {
     "possible-new-pool": [
-        ("declare", "watch it: add it as a pool in cluster.yaml (this widens the daily reads, "
-                    "so it is your go, A6)"),
+        ("declare", "watch it: add it to cluster.yaml. Give `value:` a declared pool's ID to add "
+                    "the InferencePool to that pool, or a new ID to name a new pool; with no "
+                    "value it is named after the InferencePool (a new namespace widens the "
+                    "daily reads, so it is your go, A6)"),
         ("not-watched", "leave it out; it is not asked about again unless it changes")],
     "unmapped-epp": [("fix", "say which pool it serves in cluster.yaml"),
                      ("not-watched", "leave it out")],
     "epp-reports-other": [("fix", "fix the EPP's pool or role, or the pool's inference_pool, "
                                   "in cluster.yaml"),
                           ("wait", "look again on the next tick")],
-    "server-in-no-pool": [("fix", "declare server_label for the pool these servers belong to"),
-                          ("declare", "they are a pool nobody declared: add it"),
+    # No `declare`: a server label says nothing about which pool, namespace
+    # and InferencePool to add (the body says how to draft a new pool).
+    "server-in-no-pool": [("fix", "they are one pool's servers: set its server label; give "
+                                  "`value: server_label <POOL>=<label>=<value>`"),
                           ("wait", "look again on the next tick")],
-    "server-in-two-pools": [("fix", "make the pools' server_label values different"),
+    "server-in-two-pools": [("fix", "make the pools' server labels differ: give "
+                                    "`value: server_label POOL=LABEL=VALUE` for one of them"),
                             ("wait", "look again on the next tick")],
+    # A server two pools' endpoint lists both name: the InferencePools' pod
+    # selectors overlap, which cluster.yaml cannot fix.
+    "server-in-two-pools/lists": [
+        ("wait", "the two InferencePools' pod selectors overlap; fix that in the cluster. This "
+                 "card closes by itself on the first day the server is in one pool's list")],
     "servers-undeclared-ns": [
         ("declare", "watch it: add its pool to cluster.yaml (this widens the daily reads, so it "
                     "is your go, A6)"),
         ("not-watched", "leave it out; it is asked about again only if it goes and comes back")],
     "pool-no-servers": [("retire", "the pool is gone: retire it (and its EPPs) in "
                                    "cluster.yaml"),
-                        ("fix", "its servers carry another label: fix server_label"),
-                        ("wait", "look again on the next tick")],
+                        ("fix", "its servers carry another label: give "
+                                "`value: server_label POOL=LABEL=VALUE`"),
+                        ("wait", "look again; this card closes by itself when servers come "
+                                 "back")],
     "epps-together": [("active-active", "these routers serve together on purpose: set the "
                                         "pool's epp_mode to active-active and make each of "
                                         "them active in cluster.yaml"),
@@ -321,21 +337,74 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
         return _item(kind="epp-rollout", key=[pid, epp], title=f"Pool {pid}: {what} on {day}",
                      body=body, cluster_id=cid, pool_id=pid, choices=choices,
                      refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"])
-    choices = [{"choice": c, "means": m} for c, m in _POOL_CHOICES[kind]]
+    table = (f"{kind}/lists" if kind == "server-in-two-pools"
+             and t.get("from") == "endpoint_lists" else kind)
+    choices = [{"choice": c, "means": m} for c, m in _POOL_CHOICES[table]]
     choices.append({"choice": "say", "means": "something else; write it in note"})
     extra = _ROUTER_WORDS.get(kind)
     extra = ("\n\n" + extra.format(pool=t["pool_id"], day=day)) if extra else ""
+    clears = _clears(t)
+    if clears:
+        extra += ("\n\nAscender looks at this again on each new day and closes this card by "
+                  f"itself, saying why, once {clears}.")
+    if kind == "server-in-no-pool":
+        extra += ("\nTo watch them as a pool of their own, draft it with "
+                  "`ascender cluster change draft --add-pool ID=NAMESPACE`.")
+    edits = [c for c, _m in _POOL_CHOICES[table] if c in EDIT_CHOICES]
+    tail = ("While your standing rule covers cluster changes, Ascender puts the ones it can "
+            "tell into cluster.yaml by itself (`ascender cluster pick-up`, run first after the "
+            "tick) and this item never waits on you. If it does, Ascender could not tell the "
+            "edit: " + ", ".join(f"`{c}`" for c in edits)
+            + " makes it at once, with a dated copy of the old file." if edits else
+            "Nothing in cluster.yaml can settle this, so Ascender never edits it for this card.")
     return _item(kind="pool-change", key=[t["kind"], *t["key"]],
                  title=f"{kind.replace('-', ' ')}: {' '.join(str(x) for x in t['key'])} ({day})",
-                 body=f"{t['message']}{first}{extra}\n\nWhile your standing rule covers cluster "
-                      "changes, Ascender puts the ones it can tell into cluster.yaml by itself "
-                      "(`ascender cluster pick-up`, run first after the tick) and this item "
-                      "never waits on you. If it does, Ascender could not tell the edit: "
-                      + ", ".join(f"`{c}`" for c, _m in _POOL_CHOICES[kind]
-                                  if c in EDIT_CHOICES)
-                      + " makes it at once, with a dated copy of the old file.",
+                 body=f"{t['message']}{first}{extra}\n\n{tail}",
                  choices=choices, cluster_id=cid, pool_id=t["pool_id"],
-                 refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"])
+                 refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"],
+                 value_hint=_value_hint(t, table))
+
+
+def _clears(t: Mapping[str, Any]) -> Optional[str]:
+    """When the card's question is gone (ascender/changes/expiry.py), in
+    words; None for a kind that does not close by itself."""
+    kind, ns = t["kind"], t.get("namespace")
+    if kind == "possible-new-pool":
+        return ("a later day's traffic check places its InferencePool in a pool, or watches it "
+                "as a provisional pool")
+    if kind == "unmapped-epp":
+        return "a later day's traffic check places its InferencePools in one pool"
+    if kind == "server-in-no-pool":
+        if t.get("pod"):
+            return f"server {t['pod']} in {ns} is in a pool or gone"
+        return f"no server in {ns} with that label is left out of a pool"
+    if kind == "server-in-two-pools":
+        return "the server is in one pool only" if t.get("pod") else \
+            f"no server in {ns} with that label matches two pools"
+    if kind == "pool-no-servers":
+        return (f"pool {t['pool_id']} has servers again, with your standing rule on or off "
+                "(retiring the pool is still yours, or the standing rule's)")
+    return None
+
+
+def _value_hint(t: Mapping[str, Any], table: str) -> Optional[str]:
+    """The answer template's commented `value:` line for the card's choice
+    that needs one, filled in from what was seen."""
+    label = t.get("label_name") or "<LABEL>"
+    if table == "possible-new-pool":
+        return ("<POOL>    # optional, for declare: remove the first # and put a pool's ID in "
+                "place of <POOL>")
+    if table == "server-in-no-pool":
+        value = t.get("label_value") or "<VALUE>"
+        return (f"server_label <POOL>={label}={value}    # for fix: remove the first # and put "
+                "the pool's ID in place of <POOL>")
+    if table == "server-in-two-pools":
+        return (f"server_label <POOL>={label}=<VALUE>    # for fix: remove the first # and put "
+                "one pool's ID and its own label value in place of <POOL> and <VALUE>")
+    if table == "pool-no-servers":
+        return (f"server_label {t['pool_id']}={label}=<VALUE>    # for fix: remove the first # "
+                "and put the servers' label value in place of <VALUE>")
+    return None
 
 
 def _metric_item(draft: Mapping[str, Any], day: str, cid: str, pools: list[str]
@@ -597,7 +666,8 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
     items += [stale.item(p, day) for p in doc["stale"] if not p.get("still_paused_from")]
     if doc["refit"] is not None:
         items.append(_metric_item(doc["refit"], day, cid, sorted(refit_pools)))
-    items += [_pool_item(t, day, cid) for t in new if t["kind"] not in poolmod.QUIET_KINDS]
+    items += [_pool_item(t, day, cid) for t in new
+              if t["kind"] not in poolmod.QUIET_KINDS and not t.get("quiet")]
     doc["inbox"] = [_raise(ws, day, it, at) for it in items]
 
     path = path_for(ws, day)

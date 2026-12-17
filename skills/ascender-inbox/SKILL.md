@@ -151,8 +151,18 @@ answer. A `declare` may name a declared pool as `--value`: the
 InferencePool is then added to that pool (another router of the same
 pool, such as a decode router), not declared as a new pool. A `fix` needs
 its edit as `--value`: `server_label POOL=LABEL=VALUE`, `inference_pool
-POOL=IP[,IP]` or `epp NAME=POOL:ROLE[:SINCE]`. The other choices are
-recorded and change nothing.
+POOL=IP[,IP]` or `epp NAME=POOL:ROLE[:SINCE]`. The card's answer
+template shows the form it needs as a commented `# value:` line. The
+other choices are recorded and change nothing.
+
+A server card (`server-in-no-pool`, `server-in-two-pools`,
+`pool-no-servers`) offers only choices that can be acted on. Servers in
+two pools' endpoint lists offer only `wait`: nothing in `cluster.yaml`
+can settle that. These cards, and a `possible-new-pool` card whose
+InferencePool is now watched as a provisional pool, close by themselves
+on a later day once what they asked about is gone; the handled note says
+why. A closed card needs no answer. Servers in no endpoint list are not
+asked about at all: the day's view names them in a footnote.
 
 On a `metric-change` item, `approve` (and `refit` on an `objective-change`
 item) writes each pool's refit draft into `rules/fitted.yaml`, keeping

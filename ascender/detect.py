@@ -82,7 +82,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from ascender import blindness, provisional
+from ascender import blindness, provisional, unrouted
 from detectors.core import files, scope, timing, traffic
 from detectors.core.replies import CLUSTER, ReplyNotRecorded, SnapshotClient
 from detectors.core.safety import ConfigError, SafetyError
@@ -535,11 +535,20 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
                                    [sources["epp_pools"], sources["epp_pools_fallback"]],
                                    previous=previous, form=form, carry=carry,
                                    endpoints=endpoints_src)
+    endpoints = traffic.endpoint_report(endpoints_src, result["cluster"])
+    # Servers in no endpoint list (issue 177 step 3): named from the day's
+    # stored vLLM series, and their GPU-hours from its stored GPU series.
+    # Nothing new is asked; a live run reads no endpoint list, so it has none.
+    seen = (unrouted.seen_pods(snapshot, cluster.namespaces())
+            if snapshot is not None else None)
     servers = traffic.infer_servers(cluster, by_label=sources["servers_by_label"],
-                                    traffic_result=result)
+                                    traffic_result=result, endpoints=endpoints,
+                                    seen_pods=seen)
+    if isinstance(servers.get("unrouted"), dict):
+        unrouted.add_gpu(servers["unrouted"], snapshot)
     out = {"cluster_id": cluster.cluster_id, "pool_id": CLUSTER, "prometheus": prometheus,
            "questions": questions, "traffic": result, "servers": servers,
-           "endpoints": traffic.endpoint_report(endpoints_src, result["cluster"])}
+           "endpoints": endpoints}
     if carry_note:
         out["traffic_carry"] = carry_note
     return out
