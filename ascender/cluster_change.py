@@ -17,6 +17,8 @@ reads the file as it is, as before.
           [--set-loop-limits steps=N,captures=N]
           [--set-prometheus-url URL] [--set-kube-context NAME] [--set-kube-server URL]
           [--set-notify-command '["prog", "arg"]' | --clear-notify-command]
+          [--set-helper-command '["prog", "arg"]' [--set-helper-folder PATH]
+           | --clear-helper-command]
           | --file PROPOSED.yaml
     ascender cluster change approve NAME --digest D --who W --quote "the owner's words"
     ascender cluster change reject  NAME --digest D --who W [--note N]
@@ -103,8 +105,11 @@ NAME` and `--set-kube-server URL` write `kubernetes.context` and
 `--set-notify-command '["prog", "arg"]'` writes `guide.notify_command`
 (an argv list, checked the way ascender.notify reads it, so a draft never
 writes a command that is then refused), and `--clear-notify-command`
-takes it out. Each widens what Ascender reads or runs, so the card says
-so. These are the owner's alone (OWNER_ONLY_OPS): the standing rule
+takes it out. `--set-helper-command '["prog", "arg"]'` writes
+`guide.helper_command`, the agent the local page's helper bot runs (checked
+the same way), `--set-helper-folder PATH` writes `guide.helper_folder`,
+the folder it runs in, and `--clear-helper-command` takes both out. Each
+widens what Ascender reads or runs, so the card says so. These are the owner's alone (OWNER_ONLY_OPS): the standing rule
 never applies them (apply_under_rule refuses, by the draft's ops and by
 what the files say, OWNER_ONLY_KEYS, so a `--file` draft is held too),
 and the go is always the `cluster-change` card. The local page's Config tab drafts every edit here.
@@ -144,13 +149,19 @@ _TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:")
 OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label",
        "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle", "set_cost_limit",
        "clear_cost_limit", "set_loop_limits", "set_prometheus_url", "set_kube_context",
-       "set_kube_server", "set_notify_command", "clear_notify_command")
+       "set_kube_server", "set_notify_command", "clear_notify_command",
+       "set_helper_command", "set_helper_folder", "clear_helper_command")
 #: Edits only the owner's go applies (step 8): another server to read, or a
 #: program to run on the owner's machine. The standing rule never does.
 OWNER_ONLY_OPS = ("set_prometheus_url", "set_kube_context", "set_kube_server",
-                  "set_notify_command", "clear_notify_command")
+                  "set_notify_command", "clear_notify_command",
+                  "set_helper_command", "set_helper_folder", "clear_helper_command")
 KUBE = "kubernetes"
 NOTIFY_KEY = "notify_command"
+#: The local page's helper bot (ascender.ui.helper.COMMAND_KEY, FOLDER_KEY;
+#: a test holds them equal).
+HELPER_KEY = "helper_command"
+HELPER_FOLDER_KEY = "helper_folder"
 _URL = re.compile(r"^https?://[^\s/?#]+[^\s]*$")
 #: Where the standing rule reads its limits (standing_rule.LIMIT_SECTION,
 #: LIMIT_KEY, LOOP_KEY; a test holds them equal).
@@ -162,7 +173,8 @@ LOOP_PARTS = ("steps", "captures")
 #: Where the owner-only edits land in cluster.yaml. The standing rule
 #: compares these between the file and the draft too, so a draft made from
 #: a whole file (`--file`, no ops) cannot carry one past it.
-OWNER_ONLY_KEYS = (("prometheus", "url"), (KUBE,), (GUIDE, NOTIFY_KEY))
+OWNER_ONLY_KEYS = (("prometheus", "url"), (KUBE,), (GUIDE, NOTIFY_KEY), (GUIDE, HELPER_KEY),
+                   (GUIDE, HELPER_FOLDER_KEY))
 #: What a new namespace adds to the daily run (A6, A7).
 PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
               "list) and its EPP build info")
@@ -307,12 +319,16 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
               set_kube_context: Optional[str] = None,
               set_kube_server: Optional[str] = None,
               set_notify_command: Any = None,
-              clear_notify_command: bool = False) -> list[dict[str, Any]]:
+              clear_notify_command: bool = False,
+              set_helper_command: Any = None,
+              set_helper_folder: Optional[str] = None,
+              clear_helper_command: bool = False) -> list[dict[str, Any]]:
     """The command line's edits as op dicts, in a fixed order (pools first,
     then their InferencePools and labels, then EPPs, then retirements, then
     the Prometheus server and CA file, then Kubernetes, then the standing
-    rule's limits, then the notify command). `set_notify_command`: a list,
-    or its JSON text (the command line's form)."""
+    rule's limits, then the notify command, then the helper bot).
+    `set_notify_command` and `set_helper_command`: a list, or its JSON text
+    (the command line's form)."""
     ops: list[dict[str, Any]] = []
 
     def two(text: str, flag: str, what: str) -> tuple[str, str]:
@@ -380,6 +396,16 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
                     "argv": notify_command_value(set_notify_command)})
     if clear_notify_command:
         ops.append({"op": "clear_notify_command"})
+    if clear_helper_command and (set_helper_command is not None or set_helper_folder is not None):
+        raise ClusterChangeError("--clear-helper-command takes the helper out: give it alone, "
+                                 "or give --set-helper-command and --set-helper-folder")
+    if set_helper_command is not None:
+        ops.append({"op": "set_helper_command",
+                    "argv": helper_command_value(set_helper_command)})
+    if set_helper_folder is not None:
+        ops.append({"op": "set_helper_folder", "path": helper_folder_value(set_helper_folder)})
+    if clear_helper_command:
+        ops.append({"op": "clear_helper_command"})
     return ops
 
 
@@ -438,6 +464,37 @@ def _parts(text: Any, flag: str, parts: Sequence[str]) -> dict[str, str]:
     if not out:
         raise ClusterChangeError(f"{flag} needs at least one part: {example}")
     return out
+
+
+def helper_command_value(value: Any) -> list[str]:
+    """The helper bot's command as an argv list: a list, or its JSON text.
+    Checked as ascender.ui.helper reads it (the notify command's rules)."""
+    from ascender import notify
+    argv = value
+    if isinstance(value, str):
+        try:
+            argv = json.loads(value)
+        except ValueError:
+            raise ClusterChangeError("--set-helper-command: give the command as a JSON list, "
+                                     "such as '[\"claude\", \"-p\"]' (no shell line)") from None
+    problem = notify.check_argv(argv, where=f"the helper command ({GUIDE}.{HELPER_KEY})")
+    if problem:
+        raise ClusterChangeError(problem)
+    return [str(a) for a in argv]
+
+
+def helper_folder_value(path: Any) -> str:
+    """The helper's folder: a full path (~ expanded) to a folder that is
+    there. The agent runs in it, with that folder's own guards."""
+    text = str(path or "").strip()
+    if not text:
+        raise ClusterChangeError("--set-helper-folder needs the folder's path")
+    p = Path(text).expanduser()
+    if not p.is_absolute():
+        raise ClusterChangeError(f"--set-helper-folder {text!r}: give the full path")
+    if not p.is_dir():
+        raise ClusterChangeError(f"--set-helper-folder {text!r}: not a folder")
+    return str(p)
 
 
 def cost_limit_value(text: Any) -> dict[str, Any]:
@@ -595,6 +652,19 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]], *, whole: bool = Tr
                 raise ClusterChangeError("there is no notify command to clear (cluster.yaml has "
                                          f"no {GUIDE}.{NOTIFY_KEY})")
             del g[NOTIFY_KEY]
+            if not g:
+                del out[GUIDE]
+        elif kind == "set_helper_command":
+            _guide_of(out, make=True)[HELPER_KEY] = helper_command_value(op["argv"])
+        elif kind == "set_helper_folder":
+            _guide_of(out, make=True)[HELPER_FOLDER_KEY] = helper_folder_value(op["path"])
+        elif kind == "clear_helper_command":
+            g = _guide_of(out, make=False)
+            if g is None or not (HELPER_KEY in g or HELPER_FOLDER_KEY in g):
+                raise ClusterChangeError("there is no helper command to clear (cluster.yaml has "
+                                         f"no {GUIDE}.{HELPER_KEY})")
+            g.pop(HELPER_KEY, None)
+            g.pop(HELPER_FOLDER_KEY, None)
             if not g:
                 del out[GUIDE]
         elif kind == "retire_pool":
@@ -893,6 +963,14 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
             t.set_top_key(GUIDE, NOTIFY_KEY, list(op["argv"]), make=True)
         elif kind == "clear_notify_command":
             t.drop_top_key(GUIDE, NOTIFY_KEY)
+        elif kind == "set_helper_command":
+            t.set_top_key(GUIDE, HELPER_KEY, list(op["argv"]), make=True)
+        elif kind == "set_helper_folder":
+            t.set_top_key(GUIDE, HELPER_FOLDER_KEY, op["path"], make=True)
+        elif kind == "clear_helper_command":
+            for key in (HELPER_KEY, HELPER_FOLDER_KEY):
+                if key in (doc.get(GUIDE) or {}):
+                    t.drop_top_key(GUIDE, key)
         doc = apply_to_doc(doc, [op], whole=False)
     new = t.text()
     try:
@@ -1078,7 +1156,23 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
         widens.append(f"the notify command: Ascender runs "
                       f"{_flow(_plain(ng.get('notify_command')))} once per decision that waits "
                       "on you")
-    for k in sorted((set(og) | set(ng)) - {"free_run_limit", "notify_command", "loop_limits"}):
+    if og.get(HELPER_KEY) != ng.get(HELPER_KEY) and ng.get(HELPER_KEY) is None:
+        lines.append(f"Takes the helper bot's command out (was "
+                     f"{_flow(_plain(og.get(HELPER_KEY)))}): the page's helper answers "
+                     "\"not set\".")
+    elif og.get(HELPER_KEY) != ng.get(HELPER_KEY):
+        was_h = og.get(HELPER_KEY)
+        lines.append(f"Helper bot command (guide.helper_command): "
+                     f"{_flow(_plain(was_h)) if was_h else 'none'} -> "
+                     f"{_flow(_plain(ng.get(HELPER_KEY)))}.")
+        widens.append(f"the helper bot: the local page runs {_flow(_plain(ng.get(HELPER_KEY)))} "
+                      "once per question you ask it, with ASCENDER_UNATTENDED=1")
+    if og.get(HELPER_FOLDER_KEY) != ng.get(HELPER_FOLDER_KEY):
+        lines.append(f"Helper bot folder (guide.helper_folder): "
+                     f"{og.get(HELPER_FOLDER_KEY) or 'none'} -> "
+                     f"{ng.get(HELPER_FOLDER_KEY) or 'none'}: the folder the agent runs in.")
+    for k in sorted((set(og) | set(ng)) - {"free_run_limit", "notify_command", "loop_limits",
+                                           HELPER_KEY, HELPER_FOLDER_KEY}):
         if og.get(k) != ng.get(k):
             lines.append(f"guide.{k} changes.")
     for k in sorted((set(old_doc) | set(new_doc)) - {"pools", "epps", "prometheus", "kubernetes",
@@ -1171,7 +1265,8 @@ def default_name(day: str, ops: Sequence[Mapping[str, Any]]) -> str:
              "clear_cost_limit": "cost-limit", "set_loop_limits": "loop-limits",
              "set_prometheus_url": "prometheus", "set_kube_context": "kubernetes",
              "set_kube_server": "kubernetes", "set_notify_command": "notify-command",
-             "clear_notify_command": "notify-command"}
+             "clear_notify_command": "notify-command", "set_helper_command": "helper",
+             "set_helper_folder": "helper", "clear_helper_command": "helper"}
     what = "-".join(str(o.get("pool") or o.get("name") or words.get(str(o.get("op")), ""))
                     for o in ops[:2]) or "file"
     name = re.sub(r"[^a-z0-9-]+", "-", f"{day}-{what}".lower()).strip("-")[:63].strip("-")
@@ -1923,7 +2018,10 @@ def _run(args: Any) -> int:
                             set_kube_context=args.set_kube_context,
                             set_kube_server=args.set_kube_server,
                             set_notify_command=args.set_notify_command,
-                            clear_notify_command=args.clear_notify_command)
+                            clear_notify_command=args.clear_notify_command,
+                            set_helper_command=args.set_helper_command,
+                            set_helper_folder=args.set_helper_folder,
+                            clear_helper_command=args.clear_helper_command)
             res = draft(ws, why=args.why, by=args.by, ops=ops,
                         file=Path(args.file) if args.file else None, name=args.name)
             print(f"cluster change {res['name']} ({res['folder']}, sha256 {res['sha256'][:12]})")
@@ -2007,6 +2105,14 @@ def add_parser(top: Any) -> None:
                            "\"Ascender\"]' (no shell)")
     note.add_argument("--clear-notify-command", action="store_true",
                       help="take the notify command out: nothing is run")
+    c.add_argument("--set-helper-command", default=None, metavar="JSON_LIST",
+                   help="set guide.helper_command, the agent the local page's helper bot "
+                        "runs once per question, as a JSON list: '[\"claude\", \"-p\"]' "
+                        "(no shell)")
+    c.add_argument("--set-helper-folder", default=None, metavar="PATH",
+                   help="set guide.helper_folder, the folder the helper's agent runs in")
+    c.add_argument("--clear-helper-command", action="store_true",
+                   help="take the helper bot's command and folder out")
     c = ws(csub.add_parser("approve",help="the owner's go on a draft (chat)"))
     c.add_argument("name")
     c.add_argument("--digest", required=True, help="the draft's sha256 (12+ characters)")

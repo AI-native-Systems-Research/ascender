@@ -1385,6 +1385,24 @@ def _cluster_edits(form: Mapping[str, Sequence[str]]) -> tuple[dict[str, Any], l
     if clear_notify:
         kw["clear_notify_command"] = True
         flags.append("--clear-notify-command")
+    # The helper bot's command, the same way (one part per line).
+    hparts = [x.strip() for v in form.get("helper_command") or [] for x in str(v).splitlines()
+              if x.strip()]
+    hfolder = take("helper_folder")
+    clear_helper = take("clear_helper") == "1"
+    if (hparts or hfolder) and clear_helper:
+        raise ActionError("give a new helper command or folder, or tick \"take it out\", "
+                          "not both")
+    if hparts:
+        keep["helper_command"] = hparts
+        kw["set_helper_command"] = hparts
+        flags += ["--set-helper-command", json.dumps(hparts)]
+    if hfolder:
+        kw["set_helper_folder"] = hfolder
+        flags += ["--set-helper-folder", hfolder]
+    if clear_helper:
+        kw["clear_helper_command"] = True
+        flags.append("--clear-helper-command")
     if not kw:
         raise ActionError("fill in at least one box: an empty box keeps what is there")
     return kw, flags, keep

@@ -177,6 +177,7 @@ class Turn:
         self.state = "running"      # running | done | stopped | timeout | failed
         self.error: Optional[str] = None
         self.proc: Optional[subprocess.Popen] = None
+        self.halting = False        # set while _halt stops the process
         self.cond = threading.Condition()
         self.size = 0
 
@@ -309,8 +310,10 @@ class Helper:
                     turn.cond.notify_all()
         except (OSError, ValueError):
             pass
+        finally:
+            proc.stdout.close()
         code = proc.wait()
-        if turn.state == "running":
+        if turn.state == "running" and not turn.halting:
             self._end(turn, "done" if code == 0 else "failed",
                       None if code == 0 else f"the helper command ended with code {code}")
 
@@ -323,8 +326,13 @@ class Helper:
             self._halt(turn, "timeout", f"stopped after {self.timeout:g} seconds")
 
     def _halt(self, turn: Turn, state: str, error: Optional[str]) -> None:
+        """Stop the process first, through its own handle, then end the
+        reply: when the page reads "stopped", the agent is gone."""
+        with turn.cond:
+            if turn.state != "running" or turn.halting:
+                return
+            turn.halting = True
         proc = turn.proc
-        self._end(turn, state, error)
         if proc is not None and proc.poll() is None:
             proc.terminate()
             try:
@@ -332,6 +340,7 @@ class Helper:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=3)
+        self._end(turn, state, error)
 
     def _end(self, turn: Turn, state: str, error: Optional[str]) -> None:
         with turn.cond:

@@ -1,0 +1,298 @@
+"""The helper bot (ascender/ui/helper.py) with a made-up agent: a small
+script that prints what it was given (its last argument, its folder and the
+ASCENDER_* variables), or one that sleeps until it is stopped.
+
+Every process a test starts is stopped through its own handle (Popen); a
+server is stopped through the handle it kept. Never anything by name or by
+process ID. Every workspace is made up, under tmp_path."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+import guide_fakes as gf
+from ascender import unattended
+from ascender.ui import app_server, helper
+from detectors.core import facts
+
+DAY = gf.DAY
+
+ECHO = """\
+import json, os, sys
+print(json.dumps({"prompt": sys.argv[-1], "cwd": os.getcwd(),
+                  "unattended": os.environ.get("ASCENDER_UNATTENDED"),
+                  "workspace": os.environ.get("ASCENDER_WORKSPACE")}))
+"""
+SLEEP = """\
+import sys, time
+print("thinking", flush=True)
+time.sleep(60)
+"""
+FAIL = """\
+import sys
+print("no luck")
+sys.exit(3)
+"""
+
+
+@pytest.fixture(autouse=True)
+def _attended(monkeypatch):
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _agent(tmp_path: Path, name: str, body: str) -> str:
+    p = tmp_path / "bin" / name
+    p.parent.mkdir(exist_ok=True)
+    p.write_text(f"#!{sys.executable}\n{body}")
+    p.chmod(0o755)
+    return str(p)
+
+
+def _set(ws: Path, argv, folder=None) -> None:
+    p = ws / "cluster.yaml"
+    doc = yaml.safe_load(p.read_text()) or {}
+    g = doc.setdefault("guide", {})
+    g["helper_command"] = argv
+    if folder is not None:
+        g["helper_folder"] = str(folder)
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+@pytest.fixture
+def gws(tmp_path):
+    w = gf.Workspace(tmp_path / "ws")
+    w.tick(DAY)
+    w.case("oak-1", title="Made-up errors on oak")
+    return w.root
+
+
+@pytest.fixture
+def helpers():
+    """Every Helper a test makes; any reply still running is stopped
+    through its own handle at the end."""
+    made: list[helper.Helper] = []
+
+    def make(ws, **kw):
+        h = helper.Helper(ws, environ={}, **kw)
+        made.append(h)
+        return h
+    yield make
+    for h in made:
+        h.stop_all()
+
+
+def _reply(h: helper.Helper, tid: str) -> tuple[str, dict]:
+    text, end = [], {}
+    for ev in h.stream(tid):
+        if ev.get("end"):
+            end = ev
+        else:
+            text.append(ev["text"])
+    return "".join(text), end
+
+
+def _files(ws: Path) -> dict[str, float]:
+    return {str(p.relative_to(ws)): p.stat().st_mtime for p in ws.rglob("*") if p.is_file()}
+
+
+# --------------------------------------------------------------------------- #
+
+
+def test_not_set_says_how_to_set_it(gws, helpers):
+    s = helper.settings(gws)
+    assert s["command"] is None and s["not_set"] == helper.NOT_SET
+    with pytest.raises(helper.HelperError, match="No helper command is set"):
+        helpers(gws).ask("what is this?")
+
+
+def test_a_refused_command_is_never_run(gws, helpers):
+    _set(gws, ["/bin/sh", "-c", "echo hi"])
+    assert "starts a shell" in helper.settings(gws)["problem"]
+    with pytest.raises(helper.HelperError, match="starts a shell"):
+        helpers(gws).ask("what is this?")
+
+
+def test_a_folder_that_is_not_there_is_named(gws, tmp_path):
+    _set(gws, ["claude"], folder=tmp_path / "not-there")
+    assert "is not a folder" in helper.settings(gws)["problem"]
+
+
+def test_the_agent_runs_unattended_in_its_folder_and_writes_nothing(gws, tmp_path, helpers):
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    _set(gws, [_agent(tmp_path, "fake-agent", ECHO)], folder=folder)
+    before = _files(gws)
+    h = helpers(gws)
+    got = h.ask("Why is oak slow?", case_id="oak-1")
+    assert got["key"] == "oak-1"
+    text, end = _reply(h, got["turn"])
+    assert end["state"] == "done", end
+    seen = json.loads(text)
+    assert seen["unattended"] == "1"
+    assert seen["workspace"] == str(gws)
+    assert Path(seen["cwd"]).resolve() == folder.resolve()
+    assert "skills/ascender-helper/SKILL.md" in seen["prompt"]
+    assert "The finding open in the page: oak-1" in seen["prompt"]
+    assert "Made-up errors on oak" in seen["prompt"]          # from the map, not the page
+    assert "Why is oak slow?" in seen["prompt"]
+    assert _files(gws) == before
+    turns = h.history("oak-1")
+    assert [t["who"] for t in turns] == ["owner", "helper"]
+    assert h.history(helper.GENERAL) == []
+
+
+def test_the_next_question_carries_the_conversation(gws, tmp_path, helpers):
+    _set(gws, [_agent(tmp_path, "fake-agent", ECHO)])
+    h = helpers(gws)
+    _reply(h, h.ask("first question")["turn"])
+    text, _ = _reply(h, h.ask("second question")["turn"])
+    p = json.loads(text)["prompt"]
+    assert "The conversation so far:\nOwner: first question" in p
+    assert p.rstrip().endswith("second question")
+
+
+def test_the_unattended_mark_wins_over_the_servers_own(gws, tmp_path):
+    h = helper.Helper(gws, environ={unattended.ENV: "0", "KEEP": "x"})
+    env = h.env()
+    assert env[unattended.ENV] == "1"
+    assert env[facts.WORKSPACE_ENV] == str(gws)
+    assert env["KEEP"] == "x"
+
+
+def test_one_helper_at_a_time(gws, tmp_path, helpers):
+    _set(gws, [_agent(tmp_path, "slow-agent", SLEEP)])
+    h = helpers(gws)
+    first = h.ask("one")
+    with pytest.raises(helper.HelperError) as exc:
+        h.ask("two")
+    assert exc.value.busy
+    assert h.stop(first["turn"])
+    text, end = _reply(h, first["turn"])
+    assert end["state"] == "stopped"
+    assert h.turns[first["turn"]].proc.poll() is not None
+
+
+def test_the_timeout_stops_only_its_own_process(gws, tmp_path, helpers):
+    _set(gws, [_agent(tmp_path, "slow-agent", SLEEP)])
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        h = helpers(gws, timeout=0.5)
+        got = h.ask("one")
+        text, end = _reply(h, got["turn"])
+        assert end["state"] == "timeout" and "stopped after 0.5 seconds" in end["error"]
+        assert "thinking" in text
+        assert h.turns[got["turn"]].proc.poll() is not None
+        assert other.poll() is None                  # another program is left alone
+    finally:
+        other.terminate()
+        other.wait(5)
+
+
+def test_a_failed_agent_says_so(gws, tmp_path, helpers):
+    _set(gws, [_agent(tmp_path, "bad-agent", FAIL)])
+    h = helpers(gws)
+    text, end = _reply(h, h.ask("one")["turn"])
+    assert end["state"] == "failed" and "code 3" in end["error"]
+    assert "no luck" in text
+
+
+def test_questions_and_findings_are_checked(gws, tmp_path, helpers):
+    _set(gws, [_agent(tmp_path, "fake-agent", ECHO)])
+    h = helpers(gws)
+    with pytest.raises(helper.HelperError, match="ask a question"):
+        h.ask("  ")
+    with pytest.raises(helper.HelperError, match="at most"):
+        h.ask("x" * (helper.MAX_QUESTION_CHARS + 1))
+    with pytest.raises(helper.HelperError):
+        h.ask("hi", case_id="../../etc")
+
+
+def test_history_is_cut_oldest_first():
+    turns = [{"who": "owner", "text": f"q{i} " + "x" * 2000} for i in range(30)]
+    text = helper.history_text(turns)
+    assert len(text) <= helper.MAX_HISTORY_CHARS
+    assert "q29" in text and "q0 " not in text
+
+
+# --------------------------------------------------------------------------- #
+# Through the server
+# --------------------------------------------------------------------------- #
+
+
+class _App:
+    def __init__(self, ws):
+        self.srv = app_server.AppServer(ws, environ={})
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.thread.join(5)
+
+    def req(self, method, path, body=None):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=30)
+        h = {"Host": f"127.0.0.1:{self.srv.port}",
+             "Cookie": f"{self.srv.cookie}={self.srv.token}"}
+        data = None
+        if body is not None:
+            h.update({"Content-Type": "application/json", "Origin": self.srv.origin,
+                      app_server.TOKEN_HEADER: self.srv.token})
+            data = json.dumps(body).encode()
+        c.request(method, path, body=data, headers=h)
+        r = c.getresponse()
+        out = r.status, dict(r.getheaders()), r.read().decode()
+        c.close()
+        return out
+
+
+@pytest.fixture
+def app(gws):
+    a = _App(gws)
+    yield a
+    a.stop()
+
+
+def test_the_server_asks_and_streams_the_reply(gws, tmp_path, app):
+    _set(gws, [_agent(tmp_path, "fake-agent", ECHO)])
+    st, _, body = app.req("POST", "/api/helper", {"text": "What next?", "case_id": "oak-1"})
+    assert st == 200, body
+    turn = json.loads(body)["turn"]
+    st, h, body = app.req("GET", f"/api/helper/{turn}")
+    assert st == 200 and h["Content-Type"].startswith("text/event-stream")
+    events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
+    assert events[-1]["end"] and events[-1]["state"] == "done"
+    said = json.loads("".join(e.get("text", "") for e in events[:-1]))
+    assert said["unattended"] == "1"
+    st, _, body = app.req("GET", "/api/talk?case_id=oak-1")
+    assert [t["who"] for t in json.loads(body)["turns"]] == ["owner", "helper"]
+
+
+def test_the_server_says_when_no_helper_is_set(app):
+    st, _, body = app.req("POST", "/api/helper", {"text": "hi"})
+    assert st == 400
+    assert json.loads(body)["kind"] == "helper"
+    assert "No helper command is set" in json.loads(body)["error"]
+
+
+def test_the_server_stops_a_reply_through_its_handle(gws, tmp_path, app):
+    _set(gws, [_agent(tmp_path, "slow-agent", SLEEP)])
+    st, _, body = app.req("POST", "/api/helper", {"text": "one"})
+    turn = json.loads(body)["turn"]
+    st, _, body = app.req("POST", "/api/helper", {"text": "two"})
+    assert st == 409 and json.loads(body)["kind"] == "busy"
+    st, _, body = app.req("POST", f"/api/helper/{turn}/stop", {})
+    assert st == 200 and json.loads(body)["stopped"] is True
+    deadline = time.monotonic() + 5
+    while app.srv.helper.turns[turn].proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert app.srv.helper.turns[turn].proc.poll() is not None
