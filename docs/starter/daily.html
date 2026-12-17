@@ -59,14 +59,14 @@
         <div class="slot"><div class="card">
           <span class="tag you">you · a minute</span>
           <h3>See what waits on you</h3>
-          <p>The report starts with "N decisions wait on you". The same is at the top of <code>views/&lt;day&gt;.md</code>, on the page, and in <code>ascender map --top</code>. If you set a notify command, it told you already. "No decision waits on you" means you can stop here.</p>
+          <p>The report starts with "N decisions wait on you". The same is at the top of <code>views/&lt;day&gt;.md</code> and in <code>ascender map --top</code>. On the page, "To do" shows each list with its own count, and no total; when nothing waits on you it says so. If you set a notify command, it told you already. "No decision waits on you" means you can stop here.</p>
         </div></div>
 
         <div class="time">Then</div>
         <div class="slot"><div class="card">
           <span class="tag you">you · a few minutes</span>
           <h3>Answer it</h3>
-          <p>Open the page (<code>ascender ui</code>): a go is one click, then Confirm. Or ask your agent: <em>"Walk me through my findings."</em> It explains each one, gives Ascender's recommendation, and records your answer.</p>
+          <p>Open the page (<code>ascender ui</code>): "To do" holds only what needs you, one list at a time, and a go is one click, then Confirm. Or ask your agent: <em>"Walk me through my findings."</em> It explains each one, gives Ascender's recommendation, and records your answer.</p>
         </div></div>
 
         <div class="time">When you want</div>
@@ -102,13 +102,13 @@
       <ol class="steps">
         <li><h3>See what waits</h3>
           <div class="term"><div class="bar"><i></i><i></i><i></i><span>step 1</span></div><pre><span class="p">$ </span>.venv/bin/ascender map --top</pre></div>
-          <p>The decisions (gos) first, then the questions, then the findings in progress and done. The "Findings" page shows the same, with the hand-offs in a list of their own, grouped by pool, worst first. A hand-off is not a decision: it waits for you to say when it shipped. Tick the ones that shipped, give the day and your name, then Confirm once.</p></li>
+          <p>The decisions (gos) first, then the questions, then the findings in progress and done. On the page, "To do" shows what waits on you, one list at a time, with the hand-offs in a list of their own, grouped by pool, worst first; the "Findings" page shows every finding by where it is. A hand-off is not a decision: it waits for you to say when it shipped. Tick the ones that shipped, give the day and your name, then Confirm once.</p></li>
         <li><h3>See every go and launch</h3>
           <div class="term"><div class="bar"><i></i><i></i><i></i><span>step 2</span></div><pre><span class="p">$ </span>.venv/bin/ascender approvals</pre></div>
           <p>Anything started while you were away is marked <code>WHILE UNATTENDED</code>; anything Ascender approved itself says it was under the standing rule. If you don't recognise one, stop and say so.</p></li>
         <li><h3>Answer, wherever suits you</h3>
           <ul>
-            <li><strong>On the page</strong> (<code>ascender ui</code>): a finding's page opens with four short lines and your next step; the rest is in folds. A go is one click, then Confirm, with no code to type. A question is a short form. "Not worth it" ends a finding; "Change the plan" sends the plan back with your note. To undo what Ascender did by itself: "Reject the decision fact", "Reject the work item" (until it is filed), or "Reopen it" on a finding that ended.</li>
+            <li><strong>On the page</strong> (<code>ascender ui</code>): an item's or a finding's page opens with your next step, then four short lines; the rest is in folds. The list you came from stays beside it, with Previous and Next. A go is one click, then Confirm, with no code to type. A question is a short form. "Not worth it" ends a finding; "Change the plan" sends the plan back with your note. To undo what Ascender did by itself: "Reject the decision fact", "Reject the work item" (until it is filed), or "Reopen it" on a finding that ended.</li>
             <li><strong>In chat</strong>: <em>"Walk me through my findings."</em> The <code>ascender-guide</code> skill takes each finding that needs you, top 3 first. A go needs your reply with the item's short code.</li>
             <li><strong>In your editor</strong>: write <code>inbox/answers/&lt;item&gt;.yaml</code> as the item's "How to answer" part shows. A question takes <code>choice:</code>, <code>who:</code>, and any <code>value:</code> or <code>note:</code>. A go takes <code>item:</code>, <code>choice: go</code>, <code>code:</code> (the card's short code) and <code>who:</code>, and nothing else: a note in a go answer is refused. The agent never writes that file for you.</li>
           </ul></li>

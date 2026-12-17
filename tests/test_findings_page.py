@@ -1,5 +1,6 @@
-"""The page's "Findings" (owner 2026-12-02: "Your findings" and "All
-findings" made one page) and the finding page's map (findings guide design,
+"""The page's two lists pages, "To do" and "Findings" (issue #148, which
+changes on purpose the owner's "Your findings and All findings are one
+page", 2026-12-02), and the finding page's map (findings guide design,
 owner 2026-11-25, "In the browser: the page"; build step 4), on made-up
 workspaces.
 
@@ -17,7 +18,7 @@ import pytest
 
 import guide_fakes as gf
 from ascender import guide, guide_requests, inbox, unattended
-from ascender.ui import data, pages
+from ascender.ui import data, lists, pages
 from test_case_ui import ELM, OAK, Running, _make_ws
 
 TITLE = "<script>alert(\"x\")</script> & 'quoted' finding"
@@ -74,25 +75,20 @@ def main(page: str) -> str:
     return page.split("</header>", 1)[1]
 
 
-def waiting(page: str) -> str:
-    """The "Waiting on you" table on "/"."""
-    body = main(page)
-    return body.split('<h2 id="waiting">', 1)[1].split('<h2 id="all"', 1)[0]
+def pane(page: str) -> str:
+    """The chosen list, on the right."""
+    return main(page).split('<section class="list-pane"', 1)[1]
 
 
-def listing(page: str) -> str:
-    """"All findings" on "/": the counts, the filters and the two tables."""
-    return main(page).split('<h2 id="all"', 1)[1]
+def row_links(part: str) -> list[str]:
+    """Each row's link in a list, in order."""
+    return [html.unescape(h) for h in re.findall(r'<li class="row[^"]*"><a href="([^"]+)"', part)]
 
 
-def rows_by_case(part: str) -> dict[str, str]:
-    """Each table row that names a finding, by case ID, in page order."""
-    out = {}
-    for chunk in part.split("<tr")[1:]:
-        m = re.search(r'<span class="cid">([^<]+)</span>', chunk)
-        if m:
-            out[html.unescape(m.group(1))] = chunk
-    return out
+def todo_rows(ui, key: str) -> list[str]:
+    _, _, page = ui.get(lists.list_link(key))
+    return row_links(pane(page)) if f'{pages.e(lists.NAMES[key])} <span class="count">' in pane(page) \
+        else []
 
 
 def finding_map(page: str) -> str:
@@ -129,49 +125,43 @@ def expected_actions(f) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
-def test_the_first_page_is_findings_with_one_line_on_what_waits(ui, made):
+def test_the_first_page_is_to_do_with_no_grand_total(ui, made):
     st, _, page = ui.get("/")
-    assert st == 200 and "<h1>Findings</h1>" in page
-    # One tab: "Your findings" and "All findings" are one page.
-    assert '<a class="active" href="/">Findings</a>' in page
-    assert 'href="/cases"' not in page and "Your findings" not in page
+    assert st == 200 and "<h1>To do</h1>" in page
+    assert '<a class="active" href="/">To do</a>' in page
+    assert '<a href="/findings">Findings</a>' in page
     doc = guide.build_map(made.root)
-    d, q = len(doc["top"]["decisions"]), len(doc["top"]["questions"])
-    assert d and q
-    line = re.search(r'<p class="summary">(.*?)</p>', page).group(1)
-    assert f"<b>{d}</b> go" in line and f"<b>{q}</b> question" in line
-    assert f"Latest data: {doc['latest_data']}" in line
+    assert f"Latest data: {doc['latest_data']}" in page
+    assert '<p class="summary">' not in page and "decisions wait" not in page
 
 
-def test_waiting_on_you_has_a_row_per_finding_that_waits_gos_first(ui, made):
-    _, _, page = ui.get("/")
+def test_every_open_item_is_once_on_to_do_under_its_list(ui, made):
     doc = guide.build_map(made.root)
-    got = rows_by_case(waiting(page))
     every = list(doc["findings"]) + list(doc["done"])
-    waits = {f["case_id"]: [w for s in f["steps"] for w in s["waits"]] for f in every}
-    want = [f["case_id"] for f in every if waits[f["case_id"]]]
-    want.sort(key=lambda cid: not any(w["need"] == "go" for w in waits[cid]))
-    assert list(got) == want
-    assert "oak-move" not in got and "oak-shut" not in got     # nothing waits on you
-    for cid, row in got.items():
-        links = [html.unescape(h) for h in re.findall(r'<li>(?:<span class="go-tag">GO</span> )?'
-                                                       r'<a href="([^"]+)"', row)]
-        assert sorted(links) == sorted(f"{pages.case_link(cid)}#w-{w['item_id']}"
-                                       for w in waits[cid])
-        assert row.count('class="go-tag"') == sum(w["need"] == "go" for w in waits[cid])
-        for w in waits[cid]:
-            assert pages.e(w["what"][1:]) in row
+    want = {w["item_id"]: w["list"] for f in every for s in f["steps"] for w in s["waits"]}
+    want.update({w["item_id"]: w["list"] for w in doc["other"]})
+    seen: dict[str, str] = {}
+    for key in lists.TODO_KEYS:
+        for link in todo_rows(ui, key):
+            if link.startswith("/item/"):
+                iid = link.split("?")[0][len("/item/"):]
+                assert iid not in seen
+                seen[iid] = key
+                assert link == lists.item_page(iid, key)
+    assert seen == want
+    # Gos first, in the map's order: oak-plan's and oak-run's gos are costly
+    # or routine, never under a question about the data.
+    assert "oak-move" not in str(seen) and "oak-shut" not in str(seen)
 
 
 def test_an_item_with_no_finding_is_a_row_too(ui, made):
-    _, _, page = ui.get("/")
     doc = guide.build_map(made.root)
-    part = waiting(page)
     assert doc["other"]
     for w in doc["other"]:
-        assert pages.e("/inbox?item=" + w["item_id"]) in part
-        assert pages.e(w["title"]) in part
-    assert "not tied to a finding" in part
+        _, _, page = ui.get(lists.list_link(w["list"]))
+        part = pane(page)
+        assert pages.e(lists.item_page(w["item_id"], w["list"])) in part
+        assert "Not tied to a finding" in part
 
 
 def test_each_ask_lands_on_its_place_on_the_finding_page(ui, made):
@@ -188,12 +178,24 @@ def test_each_ask_lands_on_its_place_on_the_finding_page(ui, made):
                 assert at < m.index('<div class="folds">')
 
 
+def _finding_rows(ui, key: str) -> dict[str, str]:
+    """A Findings list's rows, by case ID."""
+    _, _, page = ui.get(lists.list_link(key))
+    part = pane(page)
+    if f'{pages.e(lists.NAMES[key])} <span class="count">' not in part:
+        return {}
+    out = {}
+    for chunk in part.split('<li class="row')[1:]:
+        cid = html.unescape(re.search(r'href="/case/([^"?]+)', chunk).group(1))
+        out[cid] = chunk
+    return out
+
+
 def test_where_it_is_shows_each_step_and_says_it_in_words(ui, made):
-    _, _, page = ui.get("/")
     doc = guide.build_map(made.root)
-    got = rows_by_case(listing(page))
     for f in doc["findings"]:
-        row = got[f["case_id"]]
+        key, _ = lists.finding_place(f)
+        row = _finding_rows(ui, key)[f["case_id"]]
         boxes = re.findall(r'<i class="([a-z]+)" title="([^"]+)"></i>', row)
         assert [b[0] for b in boxes] == [s["state"] for s in f["steps"]]
         assert [html.unescape(b[1]).split(":")[0] for b in boxes] == [s["label"] for s in f["steps"]]
@@ -203,28 +205,30 @@ def test_where_it_is_shows_each_step_and_says_it_in_words(ui, made):
             assert pages.e(f'{f["steps"][i]["label"]}, step {i + 1} of {len(f["steps"])}') in row
         assert pages.e(pages.STATE_TAG[f["state"]]) in row
     issue = next(f for f in doc["done"] if f["case_id"] == "oak-issue")
-    assert pages.e("Ended: " + issue["ended"]["text"]) in waiting(page)
+    key, _ = lists.finding_place(issue)
+    assert pages.e("Ended: " + issue["ended"]["text"]) in _finding_rows(ui, key)["oak-issue"]
 
 
-def test_all_findings_lists_every_finding_in_order(ui, made):
-    _, _, page = ui.get("/")
-    rows = data.case_rows(made.root)
-    part = listing(page)
-    ip = part.split('<h3 id="in-progress">', 1)[1].split('<h3 id="done">', 1)[0]
-    done = part.split('<h3 id="done">', 1)[1]
-    assert list(rows_by_case(ip)) == [r["case_id"] for r in rows["open"]]
-    assert list(rows_by_case(done)) == [r["case_id"] for r in rows["closed"]]
-    # Both tables show by default; the filters live in the link.
-    assert 'value="all" class="autosubmit" checked' in part
-    assert '<form class="filters" method="get" action="/">' in part
+def test_findings_lists_every_finding_once_in_the_maps_order(ui, made):
+    doc = guide.build_map(made.root)
+    every = [f["case_id"] for f in list(doc["findings"]) + list(doc["done"])]
+    got: list[str] = []
+    for key in lists.STATE_KEYS:
+        rows = list(_finding_rows(ui, key))
+        assert rows == [c for c in every if c in rows]
+        got += rows
+    assert sorted(got) == sorted(every)
 
 
-def test_the_first_page_has_no_buttons_only_the_filters_and_the_ask(ui):
-    """A finding's buttons are on its own page (owner 2026-12-02). Issue
-    #110 puts one form back, for hand-offs only (tests/
-    test_handoffs_shipped.py); this workspace has none, so it has no such
-    form."""
-    _, _, page = ui.get("/")
+def test_to_do_has_no_forms_and_findings_has_only_the_ask(ui):
+    """A finding's buttons are on its own page, an item's on its own
+    (owner 2026-12-02, issue #148). Issue #110 puts one form on To do, for
+    hand-offs only (tests/test_handoffs_shipped.py); this workspace has
+    none."""
+    for key in lists.TODO_KEYS:
+        _, _, page = ui.get(lists.list_link(key))
+        assert re.findall(r'<form method="post" action="([^"]+)"', main(page)) == []
+    _, _, page = ui.get("/findings")
     assert re.findall(r'<form method="post" action="([^"]+)"', main(page)) == ["/ask"]
     assert 'class="go-form"' not in page and "/finding/" not in page
 
@@ -233,22 +237,24 @@ def test_an_empty_workspace_says_so(tmp_path):
     ws = gf.Workspace(tmp_path / "empty")
     r = Running(ws.root)
     try:
-        st, _, page = r.get("/")
+        _, _, todo = r.get("/")
+        st, _, found = r.get("/findings")
     finally:
         r.stop()
-    assert st == 200 and "No findings yet." in page
-    assert "No decisions waiting on you." in page
-    assert '<h2 id="waiting">' not in page
+    assert pages.NOTHING_TO_DO in todo and 'class="lists"' not in todo
+    assert st == 200 and "No findings yet." in found
 
 
 def test_the_ticks_own_workspace_shows_its_findings(tmp_path):
     ws = _make_ws(tmp_path / "ws")
     r = Running(ws)
     try:
-        _, _, page = r.get("/")
+        shown = set()
+        for key in lists.STATE_KEYS:
+            shown |= set(_finding_rows(r, key))
     finally:
         r.stop()
-    assert {OAK, ELM} <= set(rows_by_case(listing(page)))
+    assert {OAK, ELM} <= shown
 
 
 def test_a_queued_request_is_shown_and_not_offered_again(made):
@@ -266,69 +272,27 @@ def test_a_queued_request_is_shown_and_not_offered_again(made):
     assert pages.finding_link("oak-move") + "/do-now" not in m
 
 
-def test_old_cases_links_go_to_the_first_page_with_their_filters(ui):
+def test_old_links_go_to_findings(ui):
     st, h, _ = ui.get("/cases?show=closed&pool=oak")
-    assert st == 303 and h["Location"] == "/?show=closed&pool=oak"
-    st, h, _ = ui.get("/cases")
-    assert st == 303 and h["Location"] == "/"
+    assert st == 303 and h["Location"] == "/findings?list=done"
+    st, h, _ = ui.get("/?show=closed&pool=oak")
+    assert st == 303 and h["Location"] == "/findings?list=done"
+    st, h, _ = ui.get("/?pool=oak&done_page=2")
+    assert st == 303 and h["Location"] == "/findings"
 
 
-# --------------------------------------------------------------------------- #
-# A page at a time
-# --------------------------------------------------------------------------- #
-
-
-@pytest.fixture
-def many(tmp_path):
-    """30 done findings and 3 in progress: Done needs two pages."""
+def test_a_long_list_shows_every_row(tmp_path):
+    """No pages of 25 any more: a list shows all its rows (issue #148)."""
     ws = gf.Workspace(tmp_path / "many")
     ws.tick("2026-11-25", signals=1)
     for i in range(30):
         ws.case(f"oak-done-{i:02d}", stage="closed", status="closed",
                 closed=gf.closed("nothing-to-do", f"2026-11-{i % 28 + 1:02d}T{i % 24:02d}:00:00Z"))
-    for i in range(3):
-        ws.case(f"oak-open-{i}", stage="checkout")
     r = Running(ws.root)
-    yield ws, r
-    r.stop()
-
-
-def _done_part(page: str) -> str:
-    return listing(page).split('<h3 id="done">', 1)[1]
-
-
-def test_done_shows_25_a_page_with_links_that_keep_the_filters(many):
-    ws, r = many
-    rows = data.case_rows(ws.root)["closed"]
-    _, _, page = r.get("/?show=all&q=oak")
-    done = _done_part(page)
-    assert list(rows_by_case(done)) == [x["case_id"] for x in rows[:pages.PAGE_ROWS]]
-    assert "Showing 1–25 of 30" in done
-    assert pages.e("/?show=all&q=oak&done_page=2#done") in done
-    assert "open_page=" not in page                  # 3 in progress: one page, no links
-    _, _, page = r.get("/?show=all&q=oak&done_page=2")
-    done = _done_part(page)
-    assert list(rows_by_case(done)) == [x["case_id"] for x in rows[pages.PAGE_ROWS:]]
-    assert "Showing 26–30 of 30" in done and pages.e("done_page=1#done") in done
-    # Done (30) still counts them all.
-    assert '<h3 id="done">Done <span class="muted">(30)</span>' in page
-
-
-@pytest.mark.parametrize("asked, shown", [("99", 2), ("0", 1), ("-3", 1), ("abc", 1)])
-def test_a_page_past_the_end_or_not_a_number_shows_the_nearest(many, asked, shown):
-    _, r = many
-    st, _, page = r.get(f"/?done_page={asked}")
-    assert st == 200
-    assert f'<span class="pg cur" aria-current="page">{shown}</span>' in _done_part(page)
-
-
-def test_many_pages_show_the_ends_and_the_pages_near_this_one():
-    f = {"done_page": "6"}
-    nav = pages._pager(f, "closed", 20 * pages.PAGE_ROWS, 6)
-    nums = re.findall(r'class="pg(?: cur)?"[^>]*>(\d+)<', nav)
-    assert nums == ["1", "4", "5", "6", "7", "8", "20"]
-    assert nav.count('class="pg gap"') == 2
-    assert pages._pager({}, "closed", pages.PAGE_ROWS, 1) == ""
+    try:
+        assert len(_finding_rows(r, "done")) == 30
+    finally:
+        r.stop()
 
 
 # --------------------------------------------------------------------------- #
@@ -339,7 +303,11 @@ def test_many_pages_show_the_ends_and_the_pages_near_this_one():
 def test_no_page_has_a_code_input_and_a_go_form_is_one_click(ui, made):
     """A go on the page is one click, then Confirm: no code to type
     (findings guide design, owner 2026-11-25)."""
-    paths = ["/", "/inbox"] + [f"/case/{c['case_id']}" for c in made.q.all()]
+    doc = guide.build_map(made.root)
+    items = [w for f in list(doc["findings"]) + list(doc["done"]) for s in f["steps"]
+             for w in s["waits"]] + list(doc["other"])
+    paths = ["/", "/findings"] + [f"/case/{c['case_id']}" for c in made.q.all()] + [
+        lists.item_page(w["item_id"], w["list"]) for w in items]
     n_go = 0
     for path in paths:
         st, _, page = ui.get(path)
@@ -353,10 +321,11 @@ def test_no_page_has_a_code_input_and_a_go_form_is_one_click(ui, made):
             assert h["choice"] == "go" and h["step"] == "preview"
             assert h["token"] == ui.srv.token
             assert h["digest"] == data.item_digest(made.root, iid)
-            assert h["back"] == "finding", path
+            assert h["back"] == ("finding" if path.startswith("/case/")
+                                 else path.split("list=")[1]), path
             assert 'name="who"' in fm and 'class="who" required' in fm
             assert "code" not in h
-    assert n_go >= 3          # three gos, each on its finding's page
+    assert n_go >= 6          # three gos, each on its finding's page and its own
 
 
 def test_each_finding_page_shows_exactly_the_buttons_the_map_gives(ui, made):
@@ -425,7 +394,7 @@ def test_every_form_is_a_post_with_the_token(ui, made):
     for path in ("/", "/case/oak-run"):
         _, _, page = ui.get(path)
         for fm in re.findall(r"<form\b[^>]*>", main(page)):
-            if 'class="filters"' in fm:
+            if 'class="find' in fm:
                 continue
             assert 'method="post"' in fm, fm
         for fm in forms(main(page)):
@@ -475,7 +444,7 @@ def test_a_done_finding_page_says_how_it_ended(ui, made):
 
 
 def test_titles_and_notes_are_escaped(ui, made):
-    for path in ("/", "/case/oak-run"):
+    for path in (lists.list_link("costly"), lists.list_link("waits-go"), "/case/oak-run"):
         _, _, page = ui.get(path)
         body = main(page)
         assert "<script>" not in body, path
@@ -501,7 +470,8 @@ def test_the_finding_buttons_are_post_only(ui):
 
 def test_the_pages_write_nothing(ui, made):
     before = gf.tree(made.root)
-    for path in ["/", "/?done_page=2", "/inbox", "/_changed"] + [
+    for path in ["/", "/findings", "/find?q=oak", "/_changed"] + [
+            lists.list_link(k) for k in lists.KEYS] + [
             f"/case/{c['case_id']}" for c in made.q.all()]:
         assert ui.get(path)[0] == 200, path
     assert gf.tree(made.root) == before

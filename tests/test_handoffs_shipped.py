@@ -79,7 +79,7 @@ def test_the_page_and_the_server_name_the_same_path():
 
 
 def test_each_hand_off_has_a_tick_with_its_item_and_digest(ui, ws):
-    _, _, page = ui.get("/")
+    _, _, page = ui.get("/?list=handoffs")
     form_html = page.split(f'<form method="post" action="{pages.SHIP_ACTION}"', 1)[1]
     form_html = form_html.split("</form>", 1)[0]
     values = [html.unescape(v) for v in
@@ -93,11 +93,10 @@ def test_each_hand_off_has_a_tick_with_its_item_and_digest(ui, ws):
     assert "Tick any that have shipped." in page
 
 
-def test_the_first_page_has_the_ship_form_and_the_ask_form_only(ui):
-    _, _, page = ui.get("/")
+def test_the_hand_offs_list_has_the_ship_form_only(ui):
+    _, _, page = ui.get("/?list=handoffs")
     body = page.split("</header>", 1)[1]
-    assert re.findall(r'<form method="post" action="([^"]+)"', body) == \
-        [pages.SHIP_ACTION, "/ask"]
+    assert re.findall(r'<form method="post" action="([^"]+)"', body) == [pages.SHIP_ACTION]
 
 
 def test_a_get_is_refused_and_a_post_needs_the_token(ui, ws):
@@ -148,7 +147,7 @@ def test_one_tick_says_this_hand_off(ui, ws):
 def test_confirm_records_each_as_one_answer_would(ui, ws):
     ids = handoff_ids(ws)
     st, head, _ = ui.act(pages.SHIP_ACTION, form(ws, "oak-err", "oak-router", "elm-slow"))
-    assert st == 303 and head["Location"].endswith("/?msg=shipped")
+    assert st == 303 and head["Location"] == "/?list=handoffs&msg=shipped"
     q = store.LocalWorkQueue(ws.root)
     due = (date.fromisoformat(DAY) + timedelta(days=action_mod.FOLLOW_UP_DAYS)).isoformat()
     handled = inbox.handled(ws.root)
@@ -169,7 +168,7 @@ def test_confirm_records_each_as_one_answer_would(ui, ws):
                and e["detail"]["choice"] == "shipped" for e in answered)
     # The others are untouched.
     assert q.get("oak-ttft")["stage"] == "action"
-    _, _, page = ui.get("/?msg=shipped")
+    _, _, page = ui.get("/?list=handoffs&msg=shipped")
     assert pages.e(actions.DONE["shipped"]) in page
     assert "3 hand-offs are ready for the operators" in page      # 6 less the 3 shipped
 

@@ -21,6 +21,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from ascender import guide, inbox, plain
 from ascender.cases import leads as leads_mod, measured, numbers, store
+from ascender.ui import lists
 
 #: A case ID as it may appear in a link. Anything else is refused before a
 #: path is built from it.
@@ -168,85 +169,6 @@ def _goal(case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]]
     gid = (case.get("goal") or {}).get("goal_id")
     pr = (goals.get(case["pool_id"]) or {}).get(gid) if gid else None
     return gid, pr
-
-
-def _row(workspace: Path, case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]],
-         open_items: Mapping[str, int]) -> dict[str, Any]:
-    gid, pr = _goal(case, goals)
-    short = numbers.short_id(case)
-    sigs = case.get("signals") or []
-    last = max((s.get("last_seen") or "" for s in sigs), default="") or None
-    closed = case.get("closed") or {}
-    waits_me = open_items.get(case["case_id"], 0)
-    return {
-        "case_id": case["case_id"], "title": case.get("title") or case["case_id"],
-        "short_id": short, "measured": measured.words(measured.for_case(workspace, case)),
-        "pool_id": case["pool_id"], "also_pools": list(case.get("also_pools") or []),
-        "namespace": case.get("namespace"), "status": case["status"],
-        "stage": case.get("stage"), "waiting": case.get("waiting"),
-        "goal_id": gid, "priority": pr, "goal_why": (case.get("goal") or {}).get("why"),
-        "signals": len(sigs), "last_seen": last, "cause_label": case.get("cause_label"),
-        "closed_as": closed.get("as"), "closed_at": closed.get("at"),
-        "closed_by": closed.get("who"),
-        "inbox_open": waits_me,
-        "waiting_on_me": bool(waits_me) or case.get("waiting") == "blind-spot",
-        "search": " ".join([case["case_id"], short or "", case.get("title") or "",
-                            case.get("cause_label") or ""]
-                           + [" ".join(str(s.get(k) or "") for k in
-                                       ("key_text", "what", "title", "source"))
-                              for s in sigs]).lower(),
-    }
-
-
-def case_rows(workspace: Path) -> dict[str, Any]:
-    """Every case as a list row: open ones in `ascender cases` order, closed
-    ones newest closed first, and the counts the top bar shows."""
-    q = store.LocalWorkQueue(workspace)
-    goals = store.goal_priorities(workspace)
-    items = _inbox_rows(workspace)
-    open_items: dict[str, int] = {}
-    for it in items:
-        if it["state"] != "handled" and it.get("case_id"):
-            open_items[str(it["case_id"])] = open_items.get(str(it["case_id"]), 0) + 1
-    opened = [_row(workspace, c, goals, open_items) for c in q.ordered(goals)]
-    closed = sorted((_row(workspace, c, goals, open_items) for c in q.closed_cases()),
-                    key=lambda r: (r["closed_at"] or "", r["case_id"]), reverse=True)
-    week = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).strftime(
-        "%Y-%m-%dT%H:%M:%SZ")
-    return {
-        "open": opened, "closed": closed,
-        "counts": {"open": len(opened),
-                   "waiting": sum(1 for r in opened if r["waiting_on_me"]),
-                   "closed": len(closed),
-                   "closed_week": sum(1 for r in closed if (r["closed_at"] or "") >= week),
-                   "inbox_open": sum(1 for it in items if it["state"] != "handled")},
-    }
-
-
-def filter_rows(rows: dict[str, Any], f: Mapping[str, str]) -> dict[str, list]:
-    """Apply the Findings page's filters: show (default all), pool, ns,
-    stage, closed_as, mine, q. Returns {"open": [...], "closed": [...]}
-    with what to show."""
-    show = f.get("show") if f.get("show") in ("open", "closed", "all") else "all"
-    out = {"open": rows["open"] if show in ("open", "all") else [],
-           "closed": rows["closed"] if show in ("closed", "all") else []}
-    text = (f.get("q") or "").strip().lower()
-
-    def keep(r: Mapping[str, Any]) -> bool:
-        if f.get("pool") and f["pool"] != r["pool_id"] and f["pool"] not in r["also_pools"]:
-            return False
-        if f.get("ns") and f["ns"] != (r["namespace"] or ""):
-            return False
-        if f.get("stage") and r["status"] == "open" and f["stage"] != r["stage"]:
-            return False
-        if f.get("stage") and r["status"] == "closed" and f["stage"] != "closed":
-            return False
-        if f.get("closed_as") and f["closed_as"] != (r["closed_as"] or ""):
-            return False
-        if f.get("mine") and not r["waiting_on_me"]:
-            return False
-        return not text or all(w in r["search"] for w in text.split())
-    return {k: [r for r in v if keep(r)] for k, v in out.items()}
 
 
 # --------------------------------------------------------------------------- #
@@ -558,18 +480,123 @@ def case_view(workspace: Path, case_id: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def findings_view(workspace: Path, f: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
-    """The Findings page (owner 2026-12-02: "Your findings" and "All
-    findings" made one page): {"map": guide.build_map(ws), "rows":
-    case_rows(ws), "shown": filter_rows(rows, f), "pools": the cluster's
-    pools, "pool_goals": each pool's goals and priorities, "handoff_digests":
-    {item ID: digest} for each waiting hand-off}."""
+def todo_view(workspace: Path) -> dict[str, Any]:
+    """To do (`/`; issue #148): {"map": guide.build_map(ws), "lists": every
+    To do list (ascender.ui.lists.todo_lists), "handoff_digests": {item ID:
+    digest} for each waiting hand-off, "handled": {item ID: its handled
+    record}}."""
     doc = guide.build_map(workspace)
-    rows = case_rows(workspace)
-    return {"map": doc, "rows": rows, "shown": filter_rows(rows, f or {}),
+    hd = inbox.handled(workspace) if (inbox.inbox_dir(workspace) / inbox.HANDLED).is_file() \
+        else {}
+    return {"map": doc, "lists": lists.todo_lists(doc),
+            "handoff_digests": _handoff_digests(workspace, doc), "handled": hd}
+
+
+def findings_view(workspace: Path) -> dict[str, Any]:
+    """Findings (`/findings`; issue #148): {"map": guide.build_map(ws),
+    "lists": every finding under its state, and the handled items
+    (ascender.ui.lists.finding_lists), "items": the inbox view, "pools":
+    the cluster's pools, "pool_goals": each pool's goals and priorities
+    (for the ask form)}."""
+    doc = guide.build_map(workspace)
+    items = inbox_view(workspace)
+    return {"map": doc, "lists": lists.finding_lists(doc, items), "items": items,
             "pools": cluster_info(workspace)["pools"],
-            "pool_goals": store.goal_priorities(workspace),
-            "handoff_digests": _handoff_digests(workspace, doc)}
+            "pool_goals": store.goal_priorities(workspace)}
+
+
+def side_view(workspace: Path, key: Optional[str]) -> Optional[dict[str, Any]]:
+    """The list a page was opened from, for its side list and its Previous
+    and Next: {"key", "rows", "map"}; None when the link names no list."""
+    key = lists.known(key)
+    if key is None:
+        return None
+    doc = guide.build_map(workspace)
+    items = inbox_view(workspace) if key == lists.HANDLED else ()
+    return {"key": key, "rows": lists.rows_for(key, doc, items), "map": doc}
+
+
+def _find_ref(doc: Mapping[str, Any], iid: str
+              ) -> tuple[Optional[Mapping[str, Any]], Optional[Mapping[str, Any]]]:
+    """(the map's ItemRef for an item, its finding), from the open and the
+    answered items; (None, None) once it is handled."""
+    for f in list(doc["findings"]) + list(doc["done"]):
+        for w in [w for s in f["steps"] for w in s["waits"]] + list(f.get("answered") or []):
+            if w["item_id"] == iid:
+                return w, f
+    for w in list(doc["other"]) + list(doc.get("other_answered") or []):
+        if w["item_id"] == iid:
+            return w, None
+    return None, None
+
+
+def item_view(workspace: Path, iid: str) -> dict[str, Any]:
+    """One item's page (issue #148): {"item": the inbox view's row, "ref":
+    the map's ItemRef | None, "finding": its finding on the map | None,
+    "digest": its finding's case.json digest | None}. NotFound for an ID
+    that names no item."""
+    iid = str(check_item(workspace, iid)["item_id"])
+    it = next((r for r in _inbox_rows(workspace) if str(r["item_id"]) == iid), None)
+    if it is None:
+        raise NotFound(f"no inbox item {iid!r}")
+    hd = inbox.handled(workspace) if (inbox.inbox_dir(workspace) / inbox.HANDLED).is_file() \
+        else {}
+    view = _item_view(workspace, it, hd, _finding_brief(workspace, it.get("case_id")))
+    cid = it.get("case_id")
+    doc: Mapping[str, Any] = {"findings": [], "done": [], "other": []}
+    if cid and CASE_ID.match(str(cid)):
+        try:
+            doc = guide.build_map(workspace, case_id=check_case_id(workspace, str(cid)))
+        except NotFound:
+            pass
+    else:
+        doc = guide.build_map(workspace)
+    ref, finding = _find_ref(doc, iid)
+    if finding is None and cid:
+        both = list(doc["findings"]) + list(doc["done"])
+        finding = both[0] if both else None
+    digest = None
+    if finding is not None:
+        try:
+            digest = case_digest(workspace, finding["case_id"])
+        except (NotFound, OSError):
+            digest = None
+    return {"item": view, "ref": ref, "finding": finding, "digest": digest}
+
+
+#: The search box finds at most this many findings by their words.
+MAX_FOUND = 50
+
+
+def find(workspace: Path, text: str) -> dict[str, Any]:
+    """The search box (issue #148): a finding by its short ID ("F-33"),
+    its long ID, or the words of its name. Reads only.
+
+    {"case_id": the one finding an ID names} | {"rows": [Finding, ...]
+    whose name, short ID, long ID or pool holds every word, at most
+    MAX_FOUND], "more": n not shown} | {"none": "<why nothing>"}."""
+    text = " ".join(str(text or "").split())[:200]
+    if not text:
+        return {"rows": [], "more": 0}
+    if numbers.is_short(text):
+        try:
+            return {"case_id": check_case_id(workspace, numbers.resolve(workspace, text))}
+        except (store.CaseError, NotFound) as exc:
+            return {"none": str(exc)}
+    try:
+        return {"case_id": check_case_id(workspace, text)}
+    except NotFound:
+        pass
+    doc = guide.build_map(workspace)
+    words = text.lower().split()
+    hits = []
+    for f in list(doc["findings"]) + list(doc["done"]):
+        hay = " ".join(str(x or "") for x in (
+            f["case_id"], f.get("short_id"), f.get("title"), (f.get("plain") or {}).get("title"),
+            f.get("measured"), f.get("pool_id"), " ".join(f.get("also_pools") or []))).lower()
+        if all(w in hay for w in words):
+            hits.append(f)
+    return {"rows": hits[:MAX_FOUND], "more": max(0, len(hits) - MAX_FOUND)}
 
 
 def _handoff_digests(workspace: Path, doc: Mapping[str, Any]) -> dict[str, str]:

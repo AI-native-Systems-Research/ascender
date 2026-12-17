@@ -335,15 +335,19 @@ def test_the_page_and_the_session_name_the_same_command():
     assert standing_rule.SESSION_STEPS["pickup"] == standing_rule.CLUSTER_CHANGE
 
 
-def test_the_inbox_page_says_what_ascender_handled_by_itself(ws):
-    from ascender.ui import data, pages
+def test_to_do_and_handled_say_what_ascender_handled_by_itself(ws):
+    from ascender.ui import data, lists, pages
     _rule_on(ws)
     _item(ws, _new_router())
     _pick(ws)
     ctx = pages.Ctx(workspace=str(ws), cluster_id="c1", token="t", fingerprint="f",
                     loaded_at="10:00:00")
-    page = pages.inbox_page(ctx, data.inbox_view(ws), today=ledger.now_text()[:10])
-    assert "Ascender handled 1 cluster change by itself this week" in page
+    today = ledger.now_text()[:10]
+    todo = pages.todo_page(ctx, data.todo_view(ws), today=today)
+    assert "Ascender handled 1 cluster change by itself this week" in todo
+    assert pages.e(lists.list_link(lists.HANDLED)) in todo
+    found = pages.findings_page(ctx, data.findings_view(ws), lists.HANDLED, today=today)
+    assert "Ascender handled 1 cluster change by itself this week" in found
 
 
 # --------------------------------------------------------------------------- #

@@ -3,30 +3,38 @@
     ascender ui [--workspace PATH] [--port N] [--no-open]
 
 A small web server on this machine only (127.0.0.1), for the owner and
-their browser. It shows every case and the inbox, read fresh from the
+their browser. It shows every finding and what needs you, read fresh from the
 workspace on every page load, and records the owner's case choices (close,
 reopen, merge, split, ask) and inbox answers through the same code the CLI
 uses.
 
 The findings guide (findings guide design, owner 2026-11-25; build step 4):
 
-    /[?show=&pool=&ns=&stage=&closed_as=&mine=&q=&open_page=&done_page=]
-                           "Findings" (owner 2026-12-02: "Your findings" and
-                           "All findings" made one page): what waits on you,
-                           one row per finding; the hand-offs by pool, worst
-                           first, with a box to tick each (issue #110); then
-                           every finding with filters, 25 rows a page
-    /cases                 sends you to / with the same filters (old links)
-    /case/<id>             the finding's full map, above the case's sections
+    /[?list=KEY]           "To do" (issue #148): only what needs you. The
+                           list names and counts on the left ("Questions",
+                           "Quick ones"), only the chosen list on the right.
+                           Links with the old filters (show, pool, ...) go to
+                           /findings
+    /findings[?list=KEY]   "Findings": every finding by its state, and the
+                           handled items; then the form to ask a question
+    /item/<id>[?list=KEY]  one item: the question first, with the list on the
+                           left and Previous / Next above (with no list in
+                           the link, an open item's own To do list)
+    /case/<id>[?list=KEY]  the finding's full map, above the case's sections
+                           (with the list it came from, the same way)
+    /find?q=TEXT           a finding by its name, short ID or full ID
+    /inbox, /cases         old links: To do (or the item's page, or the
+                           Handled list), and Findings (its Done list for
+                           "show=closed"). Owner rules changed on
+                           purpose by issue #148: "Your findings and All
+                           findings are one page" and "The inbox has its own
+                           page" (both 2026-12-02)
     /rules                 each pool's goals and every rule, with the newest day's numbers (read only)
     /standing-rule         the standing rule: on or off, by whom, each step and whether it is
                            covered, what always asks, the cost and loop limits (issue #33)
     /config                what Ascender reads, with the command that changes each part:
                            cluster.yaml, rules, baselines, the environment (shown only),
                            and a form for each change (issue #34)
-    /inbox[?item=ID&show=open|answered|handled|all]
-                           the inbox: a short list on the left, the picked
-                           item and its answer form on the right
     POST /inbox/<id>/answer        an answer; a go is one click, then Confirm:
                                    no code to type (the page takes the item's
                                    own short code), used once, `source: ui`
@@ -90,7 +98,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 from ascender import github, guide, guide_requests, study_tools as tools_mod, unattended
 from ascender.cases import edit, store
-from ascender.ui import actions, data, pages
+from ascender.ui import actions, data, lists, pages
 
 STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {"style.css": "text/css", "ui.css": "text/css", "ui.js": "text/javascript"}
@@ -108,6 +116,12 @@ HEADERS = {
 }
 _CASE_PATH = re.compile(r"^/case/([^/]+)(?:/(file|close|reopen|merge|split))?$")
 _ITEM_PATH = re.compile(r"^/inbox/([^/]+)/answer$")
+#: An item's own page (issue #148); the old /inbox?item=ID comes here.
+_ITEM_PAGE = re.compile(r"^/item/([^/]+)$")
+#: The All findings page's filters before issue #148: a link to `/` with
+#: any of them goes to Findings.
+OLD_FILTERS = ("show", "pool", "ns", "stage", "closed_as", "mine", "q", "open_page",
+               "done_page")
 _FINDING_PATH = re.compile(r"^/finding/([^/]+)/([a-z-]+)$")
 _RULE_PATH = re.compile(r"^/standing-rule/(on|off|limits)$")
 _CONFIG_PATH = re.compile(r"^/config/(cluster|rule|baselines)$")
@@ -244,18 +258,39 @@ class Handler(BaseHTTPRequestHandler):
                        "application/json")
             return
         ctx = self._ctx()
+        msg = actions.DONE.get(q.get("msg", ""))
         if path == "/":
-            self._html(200, pages.findings_page(ctx, data.findings_view(ws, q), q,
-                                                msg=actions.DONE.get(q.get("msg", ""))))
+            old = self._old_link(q)
+            if old is not None:
+                self._redirect(old)
+                return
+            self._html(200, pages.todo_page(ctx, data.todo_view(ws), q.get("list"), msg=msg,
+                                            done=self._done(q)))
             return
-        if path == "/cases":
-            self._redirect("/" + ("?" + urlencode(q) if q else ""))
+        if path == "/findings":
+            self._html(200, pages.findings_page(ctx, data.findings_view(ws), q.get("list"),
+                                                msg=msg, done=self._done(q)))
             return
-        if path == "/inbox":
-            self._html(200, pages.inbox_page(ctx, data.inbox_view(ws),
-                                             selected=q.get("item") or None,
-                                             show=q.get("show", "open"),
-                                             msg=actions.DONE.get(q.get("msg", ""))))
+        if path in ("/inbox", "/cases"):
+            self._redirect(self._inbox_link(path, q))
+            return
+        im = _ITEM_PAGE.match(path)
+        if im:
+            try:
+                v = data.item_view(ws, unquote(im.group(1)))
+            except (data.NotFound, store.CaseError) as exc:
+                self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
+                return
+            self._html(200, pages.item_page(ctx, v, side=data.side_view(ws, self._item_list(v, q)),
+                                            msg=msg, done=self._done(q)))
+            return
+        if path == "/find":
+            text = q.get("q", "")
+            res = data.find(ws, text)
+            if res.get("case_id"):
+                self._redirect(pages.case_link(res["case_id"]))
+                return
+            self._html(200, pages.find_page(ctx, text, res))
             return
         if path == "/rules":
             self._html(200, pages.rules_page(ctx, data.rules_view(ws), q.get("pool", "")))
@@ -276,8 +311,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._html(200, pages.file_page(ctx, m.group(1), shown, text))
                     return
                 v = data.case_view(ws, m.group(1))
-                self._html(200, pages.case_page(ctx, v,
-                                                msg=actions.DONE.get(q.get("msg", ""))))
+                self._html(200, pages.case_page(ctx, v, msg=msg, done=self._done(q),
+                                                side=data.side_view(ws, q.get("list"))))
             except (data.NotFound, store.CaseError) as exc:
                 self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
             return
@@ -286,6 +321,58 @@ class Handler(BaseHTTPRequestHandler):
                 _RULE_PATH.match(path) or _CONFIG_PATH.match(path):
             raise Refusal(HTTPStatus.METHOD_NOT_ALLOWED, "refused: an action must be a POST")
         raise Refusal(HTTPStatus.NOT_FOUND, "not found")
+
+    def _done(self, q: Mapping[str, str]) -> Optional[Mapping[str, Any]]:
+        """The item just answered (`done=<item ID>` after Confirm), for the
+        line that says what was recorded; None when there is none, or when
+        the item is open (an old link: nothing is recorded on it now)."""
+        iid = q.get("done")
+        if not iid:
+            return None
+        try:
+            item = data.item_view(self.server.workspace, iid)["item"]
+        except (data.NotFound, store.CaseError, OSError):
+            return None
+        return None if item.get("state") == "open" else item
+
+    @staticmethod
+    def _item_list(v: Mapping[str, Any], q: Mapping[str, str]) -> Optional[str]:
+        """The list an item's page shows on the left: the one in the link,
+        else, for an open item, its own To do list (the old /inbox?item=ID
+        and "its own page" links name none)."""
+        if lists.known(q.get("list")):
+            return q.get("list")
+        own = (v.get("ref") or {}).get("list")
+        if v["item"].get("state") != "open" or v.get("ref") is None:
+            return None
+        return own if own in lists.TODO_KEYS else "either-way"
+
+    @staticmethod
+    def _old_link(q: Mapping[str, str]) -> Optional[str]:
+        """Old links to `/` with the All findings filters (before issue
+        #148) go to Findings; "show=closed" to its Done list; a search
+        (q=) to the search page, keeping what was searched for."""
+        if not any(k in q for k in OLD_FILTERS):
+            return None
+        if (q.get("q") or "").strip():
+            return "/find?" + urlencode({"q": q["q"]})
+        key = "done" if q.get("show") == "closed" or q.get("closed_as") else None
+        return "/findings" + ("?" + urlencode({"list": key}) if key else "")
+
+    @staticmethod
+    def _inbox_link(path: str, q: Mapping[str, str]) -> str:
+        """Old links: /inbox is To do now, /inbox?item=ID the item's page,
+        /inbox?show=answered|handled|all the Handled list; /cases is
+        Findings (owner rules changed on purpose by issue #148: "The inbox
+        has its own page", 2026-12-02)."""
+        msg = {"msg": q["msg"]} if q.get("msg") in actions.DONE else {}
+        if path == "/cases":
+            return Handler._old_link(q) or "/findings"
+        if q.get("item"):
+            return lists.item_page(q["item"], **msg)
+        if q.get("show") in ("answered", "handled", "all"):
+            return "/findings?" + urlencode({"list": "handled", **msg})
+        return "/" + ("?" + urlencode(msg) if msg else "")
 
     # -- POST -------------------------------------------------------------- #
 

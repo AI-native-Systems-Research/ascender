@@ -75,15 +75,24 @@ def test_the_notices_count_the_batch_as_one_question(ws):
 
 def test_the_page_shows_the_batch_as_one_card(ws):
     from test_case_ui import Running
-    from ascender.ui import pages
+    from ascender.ui import lists, pages
     items = [draft(ws, s)["item"] for s in ("cache-a", "cache-b")]
+    key = guide.KIND_LIST["fact-approval"]
     r = Running(ws.root)
     try:
-        _, _, page = r.get("/")
+        _, _, page = r.get(lists.list_link(key))
+        pages_of = [r.get(lists.item_page(iid, key))[2] for iid in items]
     finally:
         r.stop()
-    # One row in "Waiting on you"; each fact still answered on its own.
-    assert page.count(pages.e(pages._cap(guide.batch_what(2)))) == 1
-    for iid in items:
-        assert pages.e("/inbox?item=" + iid) in page
-    assert "knowledge/cluster/cache-a.md" in page and "knowledge/cluster/cache-b.md" in page
+    # One row on To do, which opens the first; each fact still answered on
+    # its own page, which links the others.
+    part = page.split('<section class="list-pane"', 1)[1]
+    assert part.count(pages.e(pages._cap(guide.batch_what(2)))) == 1
+    assert part.count('<li class="row') == 1
+    assert pages.e(lists.item_page(items[0], key)) in part
+    assert "knowledge/cluster/cache-a.md" in part and "knowledge/cluster/cache-b.md" in part
+    for iid, one in zip(items, pages_of):
+        other = next(x for x in items if x != iid)
+        assert f'action="/inbox/{iid}/answer"' in one
+        assert pages.e(lists.item_page(other, key)) in one
+        assert '<span class="pos">1 of 1</span>' in one

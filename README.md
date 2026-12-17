@@ -88,9 +88,10 @@ test cluster" in [docs/getting-started.md](docs/getting-started.md).
   It opens a page in your browser, on this machine only. If no browser
   opens, use the link it prints. The link holds a key that is new each
   time the page starts, so the page works only from that link. The
-  first page, "Findings", shows what waits on you, then every finding
-  and how far it has got. Click a finding to see its full path and
-  answer what it asks. A go is one click, then Confirm. Press Ctrl+C in the terminal to stop the page.
+  first page, "To do", shows only what waits on you, one list at a
+  time; the "Findings" page shows every finding and how far it has got.
+  Click a row to see the question first, then the finding, and answer
+  it. A go is one click, then Confirm. Press Ctrl+C in the terminal to stop the page.
 - **In chat.** Ask your agent to "walk me through my findings". It goes
   through each one that needs you, explains it, and records your answer.
 - **In a terminal.** `ascender map --workspace ~/ascender-workspaces/my-cluster`,

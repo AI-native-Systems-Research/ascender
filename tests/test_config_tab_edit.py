@@ -15,7 +15,7 @@ import json
 import re
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 import pytest
 import yaml
@@ -354,8 +354,10 @@ def _fields(ui, action, nth=0):
 
 
 def _item_of(location: str) -> str:
-    q = parse_qs(urlsplit(location).query)
-    return q["item"][0]
+    """The item a Done link opens: its own page, /item/<id> (issue #148)."""
+    path = urlsplit(location).path
+    assert path.startswith("/item/"), location
+    return unquote(path[len("/item/"):])
 
 
 def test_the_config_tab_has_a_form_for_each_part(ui, ws):

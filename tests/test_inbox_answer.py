@@ -231,24 +231,27 @@ def _confirm_fields(page: str):
 
 def test_the_page_answers_in_two_steps_with_source_ui(ui, ws):
     iid = _blind_spot(ws)
-    st, _, page = ui.get("/inbox")
+    st, _, page = ui.get(f"/item/{iid}?list=only-you")
     assert st == 200 and f"/inbox/{iid}/answer" in page and 'value="supply"' in page
     fields = {"token": ui.srv.token, "step": "preview", "digest": data.item_digest(ws, iid),
-              "choice": "supply", "value": "M70", "who": WHO}
+              "choice": "supply", "value": "M70", "who": WHO, "back": "only-you"}
     st, _, page = ui.post(f"/inbox/{iid}/answer", fields)
     assert st == 200 and "ascender inbox answer" in page and "M70" in page
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"     # only checked so far
     action, sent = _confirm_fields(page)
     st, h, page = ui.post(action, sent)
-    assert st == 303 and h["Location"] == "/inbox?msg=answered", page
+    # The only item in its list: back to the list, saying what was recorded
+    # (issue #148).
+    assert st == 303 and h["Location"] == f"/?list=only-you&done={iid}&msg=answered", page
     assert store.LocalWorkQueue(ws).get(OAK)["supplied_facts"][-1]["source"] == "ui"
     assert _events(ws, "inbox-answered")[-1]["source"] == "ui"
     assert _no_answer_files(ws)
-    st, _, page = ui.get("/inbox?msg=answered")
-    assert "Answered." in page
-    # The list moves on to what still waits; the answered item is a click away.
-    st, _, page = ui.get(f"/inbox?show=all&item={iid}")
-    assert "gpu-model: supply M70" in page.split('<section class="ibx-pane">')[1]
+    st, _, page = ui.get(h["Location"])
+    assert "Answered." in page and "Recorded: your answer on" in page
+    assert "Gpu-model: supply M70." in page
+    # The answered item is a click away, under Findings' Handled list.
+    st, _, page = ui.get(f"/item/{iid}?list=handled")
+    assert "gpu-model: supply M70" in page
 
 
 def test_the_page_refuses_an_item_that_changed(ui, ws):

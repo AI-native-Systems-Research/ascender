@@ -48,7 +48,7 @@ def test_the_notes_line_is_the_guess_and_one_naming_the_item_wins(ws):
 
 def test_the_one_finding_view_and_the_page_show_it(ws):
     from test_case_ui import Running
-    from ascender.ui import pages
+    from ascender.ui import lists, pages
     ws.case("oak-1", stage="open", waiting="blind-spot")
     ws.item("blind-spot", case_id="oak-1", key=["value"])
     ws.notes("oak-1", "Ascender's best guess: commit abc123\n")
@@ -58,9 +58,13 @@ def test_the_one_finding_view_and_the_page_show_it(ws):
     try:
         _, _, home = r.get("/")
         _, _, page = r.get(pages.case_link("oak-1"))
+        iid = next(w["item_id"] for f in guide.build_map(ws.root)["findings"]
+                   for s in f["steps"] for w in s["waits"])
+        _, _, item = r.get(lists.item_page(iid))
     finally:
         r.stop()
-    # The first page links the ask to its place on the finding page, which
-    # shows the guess (owner 2026-12-02: one Findings page, no cards).
-    assert pages.e(pages.case_link("oak-1") + "#w-") in home
+    # To do links the ask to its own page; it and the finding page show the
+    # guess (issue #148).
+    assert pages.e(lists.item_page(iid, "only-you")) in home
+    assert pages.e("Ascender's best guess: commit abc123") in item
     assert pages.e("Ascender's best guess: commit abc123") in page

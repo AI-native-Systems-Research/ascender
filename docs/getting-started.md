@@ -600,8 +600,10 @@ the plan, reject a work item, or reopen a finding.
   ~/git/ascender/.venv/bin/ascender ui --workspace ~/ascender-workspaces/my-cluster
   ```
 
-  The first page, "Findings", shows what waits on you, then every finding
-  and where it is. A go is one click, then Confirm, on the finding's page.
+  The first page, "To do", shows only what needs you, one list at a time;
+  the "Findings" page lists every finding by where it is. Open an item or
+  a finding and the list stays beside it, with Previous and Next. A go is
+  one click, then Confirm.
 - **In chat:** ask your agent "walk me through my findings" (the
   `ascender-guide` skill). A go in chat needs your reply with the item's
   short code.
