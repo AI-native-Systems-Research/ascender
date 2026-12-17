@@ -1,0 +1,23 @@
+/* IBM Plex, from this machine only (web/vendor/fonts; OFL-1.1, see
+   web/vendor/LICENSE-plex.txt). Latin-1 only. */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/web/vendor/fonts/IBMPlexSans-Regular.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/web/vendor/fonts/IBMPlexSans-SemiBold.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/web/vendor/fonts/IBMPlexMono-Regular.woff2") format("woff2");
+}

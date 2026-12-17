@@ -490,6 +490,9 @@ def serve(args: argparse.Namespace, *, out: Callable[[str], None] = _say,
           environ: Optional[Mapping[str, str]] = None,
           opener: Optional[Callable[[str], Any]] = None) -> int:
     from detectors.core import facts
+    if getattr(args, "next", False):
+        from ascender.ui import app_server
+        return app_server.serve(args, out=out, environ=environ, opener=opener)
     name = unattended.which(environ)
     if name:
         out(f"REFUSED: ascender ui is for the owner, and this session runs unattended "
@@ -529,4 +532,6 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     p.add_argument("--workspace", default=None)
     p.add_argument("--port", type=int, default=0, help="default: a free port")
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
+    p.add_argument("--next", action="store_true",
+                   help="the new page: one window, an inbox and a reading pane")
     p.set_defaults(func=serve)

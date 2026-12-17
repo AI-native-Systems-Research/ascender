@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en" class="cds--g10">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ascender</title>
+<link rel="icon" href="/web/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/web/vendor/carbon-themes.css">
+<link rel="stylesheet" href="/web/plex.css">
+<link rel="stylesheet" href="/web/app.css">
+<script type="module" src="/web/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#cards">Skip to the inbox</a>
+<cds-header aria-label="Ascender">
+  <cds-header-name href="#/needs" prefix="">Ascender</cds-header-name>
+  <span class="hdr-cluster" id="cluster"></span>
+  <span class="live" id="live" role="status"><span class="dot"></span><span id="live-words">Read-only</span></span>
+  <div class="hdr-actions">
+    <button type="button" class="hdr-btn" id="nav-inbox" aria-label="Inbox" title="Inbox"></button>
+    <button type="button" class="hdr-btn" id="nav-config" aria-label="Configuration" title="Configuration"></button>
+    <button type="button" class="hdr-btn" id="theme" aria-label="Dark theme" title="Dark theme" aria-pressed="false"></button>
+  </div>
+</cds-header>
+
+<div class="app" id="inbox-view">
+  <nav class="rail" id="folders" aria-label="Folders"></nav>
+  <section class="list" id="list" aria-label="Inbox">
+    <div class="toolbar">
+      <cds-button kind="primary" size="sm" id="new-question">New question</cds-button>
+      <div class="filters">
+        <input type="search" class="search" id="search" placeholder="Search" aria-label="Search the cards">
+        <select class="pool" id="pool" aria-label="Pool"><option value="">All pools</option></select>
+      </div>
+    </div>
+    <div class="list-head" id="list-head"></div>
+    <div class="cards" id="cards" role="listbox" aria-label="Cards" tabindex="0"></div>
+    <div class="ship-bar" id="ship-bar" hidden></div>
+  </section>
+  <main class="pane" id="pane" aria-label="Reading pane"></main>
+</div>
+
+<main class="config" id="config-view" hidden aria-label="Configuration"></main>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<cds-modal id="confirm" size="md" prevent-close-on-click-outside>
+  <cds-modal-header>
+    <cds-modal-close-button></cds-modal-close-button>
+    <cds-modal-label id="confirm-label">Check before it is done</cds-modal-label>
+    <cds-modal-heading id="confirm-title"></cds-modal-heading>
+  </cds-modal-header>
+  <cds-modal-body id="confirm-body"></cds-modal-body>
+  <cds-modal-footer>
+    <cds-modal-footer-button kind="secondary" data-modal-close>Cancel</cds-modal-footer-button>
+    <cds-modal-footer-button kind="primary" id="confirm-do">Confirm</cds-modal-footer-button>
+  </cds-modal-footer>
+</cds-modal>
+
+<cds-modal id="form-modal" size="md" prevent-close-on-click-outside>
+  <cds-modal-header>
+    <cds-modal-close-button></cds-modal-close-button>
+    <cds-modal-heading id="form-title"></cds-modal-heading>
+  </cds-modal-header>
+  <cds-modal-body id="form-body"></cds-modal-body>
+  <cds-modal-footer>
+    <cds-modal-footer-button kind="secondary" data-modal-close>Cancel</cds-modal-footer-button>
+    <cds-modal-footer-button kind="primary" id="form-next">Next: check it</cds-modal-footer-button>
+  </cds-modal-footer>
+</cds-modal>
+
+<button type="button" class="bot" id="bot" aria-label="Ask the helper" aria-expanded="false"></button>
+<aside class="bot-panel" id="bot-panel" hidden aria-label="Helper"></aside>
+</body>
+</html>

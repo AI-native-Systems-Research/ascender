@@ -52,7 +52,7 @@ CDN = f"https://1.www.s81c.com/common/carbon/web-components/version/v{CARBON_WC}
 #: The Carbon Web Components the page uses (each is <name>.min.js on the CDN).
 COMPONENTS = ("ui-shell", "button", "icon-button", "modal", "tabs", "text-input",
               "textarea", "select", "checkbox", "tag", "notification", "search",
-              "accordion", "structured-list", "toggle", "inline-loading")
+              "accordion", "structured-list", "toggle", "inline-loading", "radio-button")
 
 #: npm tarballs: name -> (version, sha512 integrity, license).
 NPM = {

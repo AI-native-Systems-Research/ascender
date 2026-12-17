@@ -36,6 +36,10 @@ MAX_VIEW_BYTES = 512 * 1024
 #: The folders whose file names, sizes and times make the page's change
 #: fingerprint (`fingerprint`).
 FINGERPRINT_DIRS = ("cases", "inbox", "guide/requests")
+#: The files and folders whose names, sizes and times make the Configuration
+#: view's fingerprint (`config_fingerprint`): what it shows, and the
+#: workspace's events, where the standing rule is turned on and off.
+CONFIG_FINGERPRINT = ("cluster.yaml", "objective.yaml", "rules", "baselines", "events.jsonl")
 
 
 class NotFound(LookupError):
@@ -61,6 +65,34 @@ def fingerprint(workspace: Path) -> str:
             # guide_requests never follows a link there, so neither does this.
             h.update(f"{top}\0link\n".encode())
             continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames.sort()
+            for name in filenames:
+                p = Path(dirpath) / name
+                try:
+                    st = os.lstat(p)
+                except FileNotFoundError:
+                    continue
+                rows.append(f"{p.relative_to(ws)}\0{st.st_size}\0{st.st_mtime_ns}")
+        for r in sorted(rows):
+            h.update(r.encode("utf-8", errors="replace") + b"\n")
+    return h.hexdigest()[:16]
+
+
+def config_fingerprint(workspace: Path) -> str:
+    """The names, sizes and times of the files the Configuration view shows
+    (CONFIG_FINGERPRINT). No file is opened, and no link is followed."""
+    h = hashlib.sha256()
+    ws = Path(workspace)
+    for top in CONFIG_FINGERPRINT:
+        root = ws / top
+        rows = []
+        if os.path.islink(root):
+            h.update(f"{top}\0link\n".encode())
+            continue
+        if root.is_file():
+            st = os.lstat(root)
+            rows.append(f"{top}\0{st.st_size}\0{st.st_mtime_ns}")
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames.sort()
             for name in filenames:
