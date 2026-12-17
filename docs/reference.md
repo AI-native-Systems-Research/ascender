@@ -335,8 +335,22 @@ When the rule could have done a step by itself but one of its checks said
 no, the card says so in a "Why this asks you" block: the step, each check
 with **yes**, **no** or **not known** (checks after the first no are "not
 checked"), and one line on what the failed check means here. It is on the
-inbox item, on the page's card and in the guide. With the rule off, cards
-are as before. Cards made before this block existed keep their one line.
+inbox item, on the page's card and in the guide. Cards made before this
+block existed keep their one line.
+
+With the rule off, or not on for the step, a paused finding's card (when
+Ascender recommends keep going) and a finding's decision fact still say
+which check would fail even with the rule on. When every check passes, the
+card is as before. One example (made-up names):
+
+> Why this asks you. The standing rule is off (it was never turned on).
+> Even with the rule on for this step, Ascender would go on with a paused
+> finding by itself (step `stale-keep-going`) only when all of these hold:
+> 1. Ascender looked and recommends keep going: yes 2. Every change touched
+> it only by its part of the cluster, and none named a setting or version
+> it depends on: yes 3. Every one of its warning signs still shows on the
+> newest day: no: one is not showing on pool oak. Check 3 failed, so it
+> would ask you even with the rule on.
 
 Each step, with one example (made-up names):
 

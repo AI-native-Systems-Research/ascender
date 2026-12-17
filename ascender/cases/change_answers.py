@@ -491,3 +491,78 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
         result = _pool_change(ws, item, ans, src, environ)
     _record(ws, item, ans, src, result)
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Ascender's suggestion on a change re-check (issue #148)
+# --------------------------------------------------------------------------- #
+
+#: The choices Ascender may suggest on a `change-recheck` item. `say` is
+#: "something else", so it is no suggestion.
+RECHECK_SUGGESTS = ("keep-open", "close-again")
+RECHECK_KIND = "change-recheck"
+#: Where the suggestion is kept on the finding (case.json).
+RECHECK_FIELD = "recheck_recommendation"
+EVIDENCE_MAX = 12
+
+
+def _open_recheck(ws: Path, case_id: str) -> Optional[dict[str, Any]]:
+    """The newest open `change-recheck` item about this finding, or None."""
+    from ascender import inbox
+    rows = [it for it in inbox.items(ws) if it.get("kind") == RECHECK_KIND
+            and it.get("case_id") == case_id and inbox.status(ws, it) == "open"]
+    rows.sort(key=lambda it: (str(it.get("day")), str(it["item_id"])))
+    return rows[-1] if rows else None
+
+
+def recommend_recheck(ws: Path, case_id: str, choice: str, *, because: str, by: str,
+                      evidence: Any = (), at: Optional[str] = None) -> dict[str, Any]:
+    """Save Ascender's suggestion on the open change re-check of a finding
+    a change reopened, as a choice, not only a sentence (issue #148; as
+    `ascender case stale-recommend` does for a paused finding):
+
+        ascender case recheck-recommend <case> --choice keep-open|close-again
+                                        --because <why> [--evidence FILE ...]
+
+    It is a `recheck-recommended` event (source `agent`) and the finding's
+    `recheck_recommendation` (the choice, why, the evidence, who, when and
+    the item it is for). The map and the page show it beside the question.
+    It chooses nothing: the owner still answers the item. `because` is the
+    reason a close-again would give. May run unattended. Returns {state,
+    case, item_id}."""
+    from ascender.cases import stages, store
+    if choice not in RECHECK_SUGGESTS:
+        raise stages.StageError(f"choice is one of {', '.join(RECHECK_SUGGESTS)}")
+    because = " ".join(str(because or "").split())
+    if not because:
+        raise stages.StageError("say why (--because): what you looked at, and what it showed")
+    ws = Path(ws)
+    ev_files = []
+    for e in list(evidence or ())[:EVIDENCE_MAX]:
+        rel = str(e).strip()
+        p = (ws / rel).resolve()
+        if not rel or not p.is_file() or ws.resolve() not in p.parents:
+            raise stages.StageError(f"--evidence {rel!r} is not a file in the workspace")
+        ev_files.append(p.relative_to(ws.resolve()).as_posix())
+    q = store.LocalWorkQueue(ws)
+    case = q.get(case_id)
+    if case["status"] != "open":
+        raise stages.StageError(f"finding {case_id} is done ({store.ended_words(case)})")
+    item = _open_recheck(ws, case_id)
+    if item is None:
+        raise stages.StageError(f"no change re-check about finding {case_id} waits on the "
+                                "owner")
+    offered = [str(c) for c in item.get("choices") or []]
+    if choice not in offered:
+        raise stages.StageError(f"item {item['item_id']} does not offer {choice} (it offers "
+                                f"{', '.join(offered) or 'nothing'})")
+    at = at or ledger.now_text()
+    rec = {"choice": choice, "because": because, "evidence": ev_files, "by": by, "at": at,
+           "item_id": item["item_id"]}
+    case[RECHECK_FIELD] = rec
+    q.save(case)
+    q.add_events(case_id, [stages._ev(
+        "recheck-recommended", case, who=by, source="agent", at=at,
+        key=["recheck-recommended", item["item_id"], choice, because],
+        detail=dict(rec))])
+    return {"state": "recommended", "case": q.get(case_id), "item_id": item["item_id"]}

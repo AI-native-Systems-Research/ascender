@@ -77,7 +77,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from ascender import study_tools as tools_mod, inbox, ledger, standing_rule
 from ascender.cases import stages, store
-from ascender.changes import stale as stale_mod
+from ascender.changes import pause_look, stale as stale_mod
 
 CHOICES = tuple(c for c, _m in stale_mod.CHOICES)
 NEW_FINDING = "new-finding"
@@ -212,29 +212,10 @@ def _apply(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], rec: dict[st
 EVIDENCE_MAX = 12
 
 
-def _signal_days(ws: Path) -> list[str]:
-    d = Path(ws) / "signals"
-    return sorted(p.stem for p in d.glob("*.json") if p.stem[:1].isdigit()) if d.is_dir() else []
-
-
-def newest_look(ws: Path, case: Mapping[str, Any], rec: Mapping[str, Any]) -> dict[str, Any]:
-    """The finding's flags on the newest day that has a flags file, on or
-    after the newest day the pause names (ascender.changes.stale.symptoms)."""
-    days = list(rec.get("days") or [])
-    floor = max(days) if days else ""
-    later = [d for d in _signal_days(ws) if d >= floor]
-    day = later[-1] if later else (floor or None)
-    if not day:
-        return {"summary": "not known", "day": None, "signals": []}
-    return stale_mod.symptoms(ws, case, day)
-
-
-def _hits(rec: Mapping[str, Any]) -> list[dict[str, Any]]:
-    seen: dict[str, dict[str, Any]] = {}
-    for chk in rec.get("checks") or []:
-        for h in chk.get("changes") or []:
-            seen.setdefault(str(h.get("fingerprint")), dict(h))
-    return list(seen.values())
+#: The finding's flags on the newest day, and the changes a pause names
+#: (in ascender.changes.pause_look, so the map can read them without this module).
+newest_look = pause_look.newest_look
+_hits = pause_look.pause_hits
 
 
 def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
@@ -271,6 +252,7 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
     grant = standing_rule.check_stale_keep_going(
         ws, recommended=choice, hits=hits, seen=[r.get("seen") for r in look["signals"]],
         day=look.get("day"), turned_off=[r.get("rule_off") for r in look["signals"]])
+    reading = _reading(choice, hits, look)
     answered = bool(rec.get("item_id")) and \
         inbox.status(ws, {"item_id": rec["item_id"]}) == "answered"
     # The whole answer, kept beside the one line (issue #36): which step,
@@ -285,10 +267,18 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
     else:
         why_asks = None if grant.ok else grant.why
         why_doc = None if grant.ok else grant.explain()
+    # With the rule not covering the step (off, say), its own answer says
+    # only that; the step's conditions, worked out all the same, say which
+    # one failed (issue #148). Never an approval.
+    read_doc = (reading.explain(rule_why=grant.why)
+                if choice == "keep-going" and not answered and not grant.ok
+                and grant.gate != standing_rule.CHECK else None)
     rec["recommendation"] = {"choice": choice, "because": because, "evidence": ev_files,
                              "by": by, "at": at, "item_id": rec.get("item_id"),
                              "look": {"day": look.get("day"), "summary": look.get("summary")},
-                             "asks_you_because": why_asks, "why_asks": why_doc}
+                             "changes": sorted(str(h.get("fingerprint")) for h in hits),
+                             "asks_you_because": why_asks, "why_asks": why_doc,
+                             "reading": read_doc}
     q.save(case)
     q.add_events(case_id, [stages._ev(
         "stale-recommended", case, who=by, source="agent", at=at,
@@ -297,7 +287,8 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
                 "item_id": rec.get("item_id"), "look": rec["recommendation"]["look"],
                 "rule": grant.text(), "why_asks": why_doc})])
     if why_doc is not None and not answered:
-        _item_with_why(ws, case, rec, why_doc)
+        _item_with_why(ws, case, rec, why_doc
+                       if standing_rule.why_parts(why_doc) or not read_doc else read_doc)
     out = {"state": "recommended", "grant": grant.text(), "asks_you_because": why_asks,
            "why_asks": why_doc, "look": look}
     if choice == "keep-going" and grant.ok and not answered:
@@ -309,6 +300,10 @@ def recommend(ws: Path, case_id: str, choice: str, *, because: str, by: str,
         return out
     out["case"] = q.get(case_id)
     return out
+
+
+_reading = pause_look.keep_going_from
+keep_going_reading = pause_look.keep_going_reading
 
 
 def _item_with_why(ws: Path, case: Mapping[str, Any], rec: Mapping[str, Any],

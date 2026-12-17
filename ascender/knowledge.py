@@ -641,8 +641,15 @@ def draft_decision(ws: Path, case: Mapping[str, Any], verdict: Mapping[str, Any]
         # The standing rule's whole answer, when it is why this asks (issue
         # #36); not when the owner's own answer comes first (grant None).
         why = grant.explain() if grant is not None else None
+        shown = standing_rule.why_lines(why)
+        if grant is not None and not shown:
+            # The rule does not cover the step (it is off, say): its
+            # conditions, worked out all the same, say which one failed, if
+            # one did (issue #148). Never an approval.
+            shown = standing_rule.why_lines(standing_rule.read_decision_fact(
+                ws, rel=rel, meta=meta, case_id=case_id).explain(rule_why=grant.why))
         return dict(_ask(ws, path, data, digest, meta, by=by, cid=fcid, pool_id=pool_id,
-                         case_id=case_id, day=None, why=standing_rule.why_lines(why)),
+                         case_id=case_id, day=None, why=shown),
                     path=rel, written=written, why_asks=why)
     rec = grant.record()
     facts = rec["facts"]

@@ -128,6 +128,9 @@ OTHER_EVENTS = (
      "Phase 5 (chat or the inbox; `ascender case stale-recommend`)"),
     ("stale-recommended", "Ascender's recommendation on a paused finding, after looking at the "
      "change and the finding's flags on the newest day", "`ascender case stale-recommend`"),
+    ("recheck-recommended", "Ascender's suggestion on the change re-check of a finding a "
+     "change reopened, saved as a choice (it chooses nothing)",
+     "`ascender case recheck-recommend`"),
     ("re-baselined", "a finding's evidence frozen again on a newer snapshot (the old baseline "
      "kept in its history)", "Phase 5 (the owner's re-baseline choice)"),
     # Phase 5: the code-diff review of a new llm-d or vLLM version.

@@ -190,6 +190,12 @@ names one of its `flag:`, `env:`, `setting:` or `version:` conditions, and
 it is reopened only if its own flags come back or get worse after that.
 So name every setting and version the lesson depends on.
 
+When a change reopens a done finding, its `change-recheck` item asks the
+owner whether to keep it open or close it again. Look as for a pause, then
+save your call as a choice: `ascender case recheck-recommend ID --choice
+keep-open|close-again --because B [--evidence F ...]`. It shows beside the
+question, and chooses nothing: the owner still answers the item.
+
 ## Telemetry capture
 
 Capture only through the investigation skill (its step 3 and its capture
