@@ -9,7 +9,7 @@ days. No real data, names or numbers; nothing reads the cluster.
 The main story (the plan's "Done when"): a few servers slow down with no
 change. The floor says so, with each fact cited, before any plan: when it
 started (06:00 on the first flagged day), which servers (two of the four
-reply servers, on one node), and that nothing changed. Each toolbox check
+decode servers, on one node), and that nothing changed. Each toolbox check
 runs alone and writes a file the answer validator accepts. The floor and
 the checks also run on pools of other shapes: one server, no
 prefill/decode split, no router.
@@ -167,7 +167,7 @@ def add_case(ws: Path, *, case_id: str = CASE, stage: str = "plan") -> dict[str,
         store.add_signal(c, {"fingerprint": "fp-goal", "key": {"source": "goal", "goal": GOAL,
                                                                "pool": POOL},
                              "key_text": f"goal {GOAL}", "source": "goal", "what": GOAL,
-                             "title": "Reply speed", "snapshot_id": day, "level": "missed"})
+                             "title": "Time per output token", "snapshot_id": day, "level": "missed"})
     study = f"cases/{case_id}/studies/{case_id}"
     (ws / study).mkdir(parents=True, exist_ok=True)
     c["studies"] = [{"slug": case_id, "path": study, "repo": "router",
@@ -1027,7 +1027,7 @@ def _server_rows(day: str, pods, *, end_s: float = 86400.0, slow: Iterable[str] 
 
 
 def test_spread_names_a_known_server_not_read_on_the_flag_days(templates, tmp_path):
-    """Three of four reply servers are slow; the fourth is still running
+    """Three of four decode servers are slow; the fourth is still running
     (pods.json) but its series is not saved on the flag days. The scope is
     not "every server": it says one known server was not read."""
     slow = ("oak-decode-0", "oak-decode-2", "oak-decode-3")
@@ -1255,7 +1255,7 @@ def test_measurement_a_day_with_no_router_named_is_not_a_router_change(ws, entry
 
 
 def test_measurement_counts_hours_some_servers_were_not_read(ws):
-    """Three of the four reply servers have no reading after noon on the
+    """Three of the four decode servers have no reading after noon on the
     last flag day: those 12 hours are not read, not 0."""
     day = FLAGGED[1]
     rows = _server_rows(day, {"oak-decode-0", "oak-decode-1", "oak-decode-2"}, end_s=12 * 3600)

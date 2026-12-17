@@ -107,8 +107,10 @@ A change should add no new problem. Today one skill already fails it:
 
 ## Docs
 
-Write in plain English: short sentences and common words. Explain a
-technical term the first time you use it. Update the docs when a change
+Write in plain English: short sentences and common words. Use the
+correct technical term and explain it the first time you use it. Never
+invent a stand-in: write "decode server", not "reply server". The term
+lists in `skills/ascender-tick/plain-words.md` show which words to keep. Update the docs when a change
 alters what a user sees or does.
 
 ## Git

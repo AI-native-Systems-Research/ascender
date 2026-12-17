@@ -87,11 +87,11 @@ def test_a_grouping_question_keeps_the_agents_own_question():
 
 
 def test_the_notes_plain_lines_are_read_and_left_out_of_the_details():
-    notes = {"text": "In short: one pod is slow.\n- **What it affects:** reply speed\n\n"
+    notes = {"text": "In short: one pod is slow.\n- **What it affects:** time per output token (TPOT)\n\n"
                      "In plain words (item-1): which version ran?\n\nMore detail here.\n"
                      "Ascender recommends: wait, because it is small.\n"}
     assert plain.notes_plain(notes) == {
-        "short": "one pod is slow.", "affects": "reply speed", "title": None, "why": None,
+        "short": "one pod is slow.", "affects": "time per output token (TPOT)", "title": None, "why": None,
         "todo": None, "sure": None, "ruled_out": [], "not_known": []}
     assert plain.item_note(notes, "item-1") == "which version ran?"
     assert plain.item_note(notes, "item-2") is None

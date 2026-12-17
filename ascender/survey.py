@@ -39,7 +39,7 @@ are the leads list's (ascender.cases.leads) and the exits'
 agent's own judgment says it helps. Each writes
 `<study>/checks/<n>-<tool>.json`.
 
-    load-and-mix  Did load, prompt length, reply length, new (uncached)
+    load-and-mix  Did load, prompt length, output length, new (uncached)
                   prompt text, or one sender's or tier's share change?
     router        Did work spread less evenly over the servers? The router's
                   own ready and stale servers, when it has them
@@ -1496,13 +1496,13 @@ def tool_load_and_mix(ctx: Context, opts: Options) -> Section:
         _first_look(ctx, REQUESTS, "the servers' finished requests") or \
         _first_look(ctx, EPP_REQUESTS, "the router's requests", side="router")
     prompt = look_for(ctx, PROMPT_TOKENS, "the servers' prompt tokens")
-    output = look_for(ctx, OUTPUT_TOKENS, "the servers' reply tokens")
+    output = look_for(ctx, OUTPUT_TOKENS, "the servers' output tokens")
     queries = _first_look(ctx, CACHE_QUERIES, "the servers' prefix cache queries")
     hits = _first_look(ctx, CACHE_HITS, "the servers' prefix cache hits")
     d["read"] = {k: (lk.metric if lk else None) for k, lk in (
         ("requests", req), ("prompt_tokens", prompt), ("output_tokens", output),
         ("cache_queries", queries), ("cache_hits", hits))}
-    for k, lk in (("requests", req), ("prompt tokens", prompt), ("reply tokens", output)):
+    for k, lk in (("requests", req), ("prompt tokens", prompt), ("output tokens", output)):
         if lk is None:
             sec.unknown(k, "not saved on the days read")
     if queries is None or hits is None:
@@ -1510,12 +1510,12 @@ def tool_load_and_mix(ctx: Context, opts: Options) -> Section:
     per_day: dict[str, dict[str, Optional[float]]] = {}
     for day in ctx.before + ctx.days:
         got = {}
-        for k, lk in (("requests", req), ("prompt tokens", prompt), ("reply tokens", output),
+        for k, lk in (("requests", req), ("prompt tokens", prompt), ("output tokens", output),
                       ("prefix cache queries", queries), ("prefix cache hits", hits)):
             got[k], why = _counter_day(ctx, lk, day)
             if why and lk is not None:
                 sec.unknown(f"{k} on {day}", why)
-        r, p, o = got["requests"], got["prompt tokens"], got["reply tokens"]
+        r, p, o = got["requests"], got["prompt tokens"], got["output tokens"]
         qq, hh = got["prefix cache queries"], got["prefix cache hits"]
         hit_share = ratio(hh, qq)
         per_day[day] = {"requests": _r(r),
@@ -1532,7 +1532,7 @@ def tool_load_and_mix(ctx: Context, opts: Options) -> Section:
     if not ctx.before:
         sec.unknown("before and after", "no saved day before the first flag day")
     words = {"requests": "requests per day", "prompt_tokens_per_request":
-             "prompt tokens per request", "output_tokens_per_request": "reply tokens per request",
+             "prompt tokens per request", "output_tokens_per_request": "output tokens per request",
              "uncached_prompt_share": "the share of prompt text not in the prefix cache"}
     for k in keys:
         sec.fact(f"{words[k]} on the flag days", d["after"][k], at=f"after.{k}")

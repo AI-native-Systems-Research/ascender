@@ -1150,7 +1150,7 @@ Each does the math on saved data and writes a file the study can cite,
 
 | Tool | What it answers |
 | --- | --- |
-| `load-and-mix` | Did load, prompt length, reply length, new (uncached) prompt text, or one sender's or tier's share change? |
+| `load-and-mix` | Did load, prompt length, output length, new (uncached) prompt text, or one sender's or tier's share change? |
 | `router` | Did work spread less evenly over the servers? |
 | `measurement` | Did what is counted change: the routers in use, the saved metric names, what was not saved, the goal's windows, gaps? |
 | `compare` | Any saved series: these servers against those, or these hours or days against those |

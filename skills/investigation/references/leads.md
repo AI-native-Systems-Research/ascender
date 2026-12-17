@@ -30,7 +30,7 @@ claim can cite as it is:
 
 | Tool | Question it answers |
 |---|---|
-| `load-and-mix` | Did load, prompt length, reply length, new (uncached) prompt text, or one sender's or tier's share change? Same load before and after? |
+| `load-and-mix` | Did load, prompt length, output length, new (uncached) prompt text, or one sender's or tier's share change? Same load before and after? |
 | `router` | Did work spread less evenly over the servers? The router's ready and stale servers |
 | `measurement` | Did what is counted change: the routers in use, the saved metric names, what was not saved, the goal's windows not read, gaps? |
 | `compare` | Any saved series: these servers against those, or these hours or days against those |
@@ -47,7 +47,7 @@ For an Ascender finding, the saved data is in the workspace:
 
 | Where | What it holds | Good for |
 |---|---|---|
-| `snapshots/<day>/series/<metric>/` | each metric the snapshot saves, per server, for the day; the list is the folder names (`ls`), and `series-count.<namespace>.json` counts them | load, memory use, running and waiting requests, prompt and reply tokens per sender, router spread, KV transfer counters, GPU use |
+| `snapshots/<day>/series/<metric>/` | each metric the snapshot saves, per server, for the day; the list is the folder names (`ls`), and `series-count.<namespace>.json` counts them | load, memory use, running and waiting requests, prompt and output tokens per sender, router spread, KV transfer counters, GPU use |
 | `snapshots/<day>/cluster-config/<namespace>/pods.json` | each pod: its node, image, start time, restarts, container args | restarts, image changes, node moves, which servers sit on which machines |
 | `snapshots/<day>/cluster-config/<namespace>/events.json`, `deployments.json`, `statefulsets.json`, `leaderworkersets.json`, `configmaps.json` | events (probes, rescheduling, OOM kills), the deployed settings | a rebuild or rollout near the start of the problem; router and server settings |
 | `snapshots/<day>/logs/<pool>/{prefill,decode,epp,other}/` | the tail of each log at snapshot time | error reasons (a prompt too long, a bad request) before asking anyone what failed. Check which hours a tail covers before saying the logs can't tell |
@@ -74,9 +74,9 @@ say so, then make it a lead that needs a read-only capture:
 A starting list. Each row is a lead only when something the study saw
 points there.
 
-**Reply writing (decode) got slower at the same load**
+**Decode (generating the output, time per output token) got slower at the same load**
 
-- How much prompt text each server holds while it writes (memory use per
+- How much prompt text each server holds while it decodes (memory use per
   server, prompt tokens per sender): longer contexts make each step
   slower. Saved data; `load-and-mix` gives prompt length.
 - How many requests each server runs at once, and whether the router
@@ -91,19 +91,19 @@ points there.
   read-only capture.
 - GPU clocks, power or heat limits, memory errors on the slow machines.
   Usually a read-only capture.
-- On a pool that does not split prompt reading and reply writing: prompt
-  reading in the same batch (chunked prefill) slows the replies; look at
+- On a pool that does not split prefill and decode onto separate servers:
+  prefill in the same batch (chunked prefill) slows decode; look at
   prompt tokens processed per server. Saved data.
 
-**Prompt reading (prefill, time to first token) got slower**
+**Prefill (processing the prompt, time to first token) got slower**
 
 - Prompt length mix by sender; the share of prompt text found in the
   prefix cache. Saved data; `load-and-mix`.
-- Queue time and waiting requests on the prompt-reading servers; the
+- Queue time and waiting requests on the prefill servers; the
   router's flow-control queue. Saved data.
-- KV transfer between prompt-reading and reply-writing servers: failed or
+- KV transfer between prefill and decode servers: failed or
   late transfers, expiries. Saved data (counters); the log tails.
-- Balance across prompt-reading servers. Saved data; `router`.
+- Balance across prefill servers. Saved data; `router`.
 
 **More errors**
 
@@ -126,7 +126,7 @@ points there.
 - A new router counted, a router left out, a window that starts on quiet
   days, a gap, a series not saved. `measurement`.
 
-**Something happens that no counter names** (late reads, a wrong reply)
+**Something happens that no counter names** (late reads, a wrong response)
 
 - When it happens, hour by hour, next to restarts, scale-ups and load.
   The floor's onset and change checks; `compare` by hours.
@@ -236,9 +236,9 @@ the loop.
 
 ## Made-up example
 
-A study on pool oak found replies got slower from one morning on. The
-floor said: it started at 06:00 UTC on the first flagged day; two of the
-four reply servers are off, both on one node, and the other two are as
+A study on pool oak found decode got slower (time per output token went
+up) from one morning on. The floor said: it started at 06:00 UTC on the first flagged day; two of the
+four decode servers are off, both on one node, and the other two are as
 before; no restart, pod start, node move, event, image or setting change
 was seen near the start, but some setting values are hidden from the
 change record. Its plan, first lead first:
