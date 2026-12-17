@@ -1197,7 +1197,7 @@ def _tier_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str
 def _router_lanes(day: str, pool: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """One lane per router across the day, drawn where it served, with a
     mark at each takeover: an evidence record (ascender/evidence.py) that
-    pages._evidence_line draws. Each router has its own height, so the
+    charts.evidence_line draws. Each router has its own height, so the
     lanes do not lie on top of each other; a serving run is cut into
     15-minute pieces so it draws as a bar, not one dot."""
     from ascender import evidence, routers as routers_mod, windows as wr
