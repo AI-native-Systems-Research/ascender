@@ -70,6 +70,10 @@ def test_the_slowest_part_comes_first():
     assert line == "took 2 min: change check 2 min, goal check 5 s, daily view 5 s"
 
 
+def test_a_day_with_no_part_timed_has_no_list():
+    assert tick.timing_line({"total": 0.2, "parts": {}}) == "took under 1 s"
+
+
 def test_the_snapshot_step_is_timed_and_kept_on_each_day_it_led_to(w, clock, monkeypatch):
     fk.write_day(w.root, DAY, errors=CALM)
     monkeypatch.setattr(tick, "days_to_tick", lambda ws: [DAY])
@@ -84,7 +88,9 @@ def test_the_snapshot_step_is_timed_and_kept_on_each_day_it_led_to(w, clock, mon
     run = tick.ticked(w.root)[DAY]["timings"]["run"]
     assert run == {"snapshot_step": 602.0, "days_in_run": 1}
     tick_line = next(line for line in out if line.startswith("Tick took "))
-    assert tick_line == "Tick took 10 min: snapshot step 10 min, 1 day through the loop 24 s."
+    # The rest: the 2 s before the days (the one-off fixes to old files).
+    assert tick_line == ("Tick took 10 min: snapshot step 10 min, 1 day through the loop 24 s, "
+                         "the rest 2 s.")
 
 
 def test_with_no_day_to_go_through_the_tick_still_says_how_long_it_took(w, clock):

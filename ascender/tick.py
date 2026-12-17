@@ -126,10 +126,11 @@ class _Timer:
 
 
 def timing_line(doc: Mapping[str, Any]) -> str:
-    """'took 41 min: goal check 1 min, ...', the slowest part first."""
+    """'took 41 min: goal check 1 min, ...', the slowest part first
+    ('took 3 s' when no part was timed)."""
     parts = sorted(doc["parts"].items(), key=lambda kv: -kv[1])
-    return (f"took {took_text(doc['total'])}: "
-            + ", ".join(f"{k} {took_text(v)}" for k, v in parts))
+    return f"took {took_text(doc['total'])}" + (
+        ": " + ", ".join(f"{k} {took_text(v)}" for k, v in parts) if parts else "")
 
 
 def _n(count: int, one: str) -> str:
@@ -539,17 +540,23 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
         out("Tick: no new day to go through.")
     if days:
         run_timings["days_in_run"] = len(days)
+    loop_start = _clock()
     for d in days:
         res = process_day(ws, d, cluster=cluster, group_mode=group_mode, at=at, out=out,
                           run_timings=run_timings)
         bad += 1 if res["problems"] else 0
         for p in res["problems"]:
             out(f"  problem: {p}")
-    total = _clock() - started
+    end = _clock()
+    total, loop_s = end - started, end - loop_start
     snap_s = run_timings.get("snapshot_step")
-    out(f"Tick took {took_text(total)}"
-        + (f": snapshot step {took_text(snap_s)}, {_n(len(days), 'day')} through the loop "
-           f"{took_text(total - snap_s)}." if snap_s is not None else "."))
+    # The rest: the one-off fixes to old files before the days (cost key,
+    # finding numbers), which no day's parts count.
+    rest = total - loop_s - (snap_s or 0.0)
+    bits = ([f"snapshot step {took_text(snap_s)}"] if snap_s is not None else []) \
+        + [f"{_n(len(days), 'day')} through the loop {took_text(loop_s)}"] \
+        + ([f"the rest {took_text(rest)}"] if rest >= 1 else [])
+    out(f"Tick took {took_text(total)}: {', '.join(bits)}.")
     waiting = group.read_pending(ws)
     if waiting:
         out(f"{_n(len(waiting), 'flag')} {'waits' if len(waiting) == 1 else 'wait'} for grouping. "
