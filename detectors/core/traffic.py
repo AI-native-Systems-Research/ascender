@@ -2572,3 +2572,195 @@ def server_label_for(servers_result: Mapping[str, Any], pool_id: str) -> Optiona
 def servers_for(servers_result: Mapping[str, Any], pool_id: str) -> Optional[list[str]]:
     """The pool's server names (for scope.pool_scope(servers=...)), or None."""
     return (servers_result.get("pools", {}).get(pool_id) or {}).get("servers")
+
+
+# --------------------------------------------------------------------------- #
+# Each EPP's endpoint list (issue 177 step 1, watch only)
+#
+# The servers each EPP routes to, per InferencePool, as the EPP's own
+# per-endpoint gauge reports them. Step 1 only records and shows them: the
+# daily check says what shape the names have (pod names, pod names with a
+# rank suffix, IP addresses), so the owner can check on the real cluster
+# that the names map to pods. Nothing here decides a pool's members yet.
+# --------------------------------------------------------------------------- #
+
+#: Exact text of the recorder's endpoint-list question
+#: (ascender/recorder/record.py EXTRA_QUERIES_ENDPOINTS). The EPP's own pod
+#: and app labels are kept, so two EPPs that report the same InferencePool
+#: stay apart.
+ENDPOINTS_QUERY = ("group by (namespace, pod, app_kubernetes_io_name, name, "
+                   "model_server_endpoint) "
+                   "(last_over_time(llm_d_epp_per_endpoint_queue_size[1d]))")
+ENDPOINTS_LABEL = "epp_endpoints.per_endpoint_queue_size"
+#: The label that names one endpoint (a server the EPP routes to).
+ENDPOINT_LABEL = "model_server_endpoint"
+ENDPOINTS_SCHEMA = "epp-endpoints/1"
+#: The shapes an endpoint name can have (endpoint_shape), in the order the
+#: daily check lists them.
+ENDPOINT_SHAPES = ("pod", "pod_rank", "ip_port", "other")
+ENDPOINTS_NOT_RECORDED = ("not recorded this day (the question is asked from recording.yaml's "
+                          "endpoint_lists_from on)")
+ENDPOINTS_LIVE = "not read in a live run: only a recorded day holds the endpoint lists"
+
+_SHAPE_MANY = {"pod": "pod names", "pod_rank": "pod names with a rank suffix",
+               "ip_port": "IP addresses", "other": "other names"}
+_SHAPE_ONE = {"pod": "a pod name", "pod_rank": "a pod name with a rank suffix",
+              "ip_port": "an IP address", "other": "another kind of name"}
+_IPV4 = re.compile(r"(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})(\.(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})){3}"
+                   r"(:[0-9]{1,5})?")
+_IPV6 = re.compile(r"\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*\](:[0-9]{1,5})?|"
+                   r"[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*")
+#: A Kubernetes object name (DNS-1123 subdomain), as a pod name is.
+_K8S_NAME = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*")
+_RANK = re.compile(r"(.+)-rank-(0|[1-9][0-9]*)")
+
+
+def endpoints_question(moment: Optional[str]) -> Question:
+    """The endpoint-list question, instant at `moment` (tool "extra", pool
+    "_cluster", the recorder's label)."""
+    return Question(tool="extra", label=ENDPOINTS_LABEL, query=ENDPOINTS_QUERY, kind="instant",
+                    time=moment, pool=CLUSTER)
+
+
+def _k8s_name(name: str) -> bool:
+    return len(name) <= 253 and _K8S_NAME.fullmatch(name) is not None
+
+
+def endpoint_shape(name: str) -> str:
+    """What one endpoint name looks like, the first that fits:
+
+      ip_port   an IPv4 or IPv6 address, with or without a port
+                (192.0.2.10:8000, [2001:db8::5]:8000)
+      pod_rank  a pod name with a rank suffix, <pod>-rank-<n> (data
+                parallel: one pod serves several ranks)
+      pod       a Kubernetes object name, as a pod name is (a StatefulSet's
+                pod, decode-0, is a pod name too)
+      other     anything else"""
+    if _IPV4.fullmatch(name) or _IPV6.fullmatch(name):
+        return "ip_port"
+    m = _RANK.fullmatch(name)
+    if m and _k8s_name(m.group(1)):
+        return "pod_rank"
+    if _k8s_name(name):
+        return "pod"
+    return "other"
+
+
+def parse_endpoint_lists(rows: Iterable[tuple[Mapping[str, str], Optional[float]]]
+                         ) -> list[dict[str, Any]]:
+    """The ENDPOINTS_QUERY rows, one entry per (namespace, InferencePool,
+    EPP pod, EPP app label value): {"namespace", "inference_pool",
+    "epp_pod", "epp_app", "endpoints": sorted names}. A label a row does not
+    carry is "". A row with no endpoint name is skipped."""
+    out: dict[tuple[str, str, str, str], set[str]] = {}
+    for labels, _value in rows:
+        ep = labels.get(ENDPOINT_LABEL) or ""
+        if not ep:
+            continue
+        key = (labels.get("namespace") or "", labels.get(POOL_NAME_LABEL) or "",
+               labels.get("pod") or "", labels.get(EPP_LABEL) or "")
+        out.setdefault(key, set()).add(ep)
+    return [{"namespace": k[0], "inference_pool": k[1], "epp_pod": k[2], "epp_app": k[3],
+             "endpoints": sorted(v)} for k, v in sorted(out.items())]
+
+
+def _shape_words(names: Sequence[str]) -> tuple[dict[str, int], dict[str, str], str]:
+    """({shape: count}, {shape: an example}, the words) for one EPP's names."""
+    counts: dict[str, int] = {}
+    examples: dict[str, str] = {}
+    for n in names:
+        s = endpoint_shape(n)
+        counts[s] = counts.get(s, 0) + 1
+        examples.setdefault(s, n)
+    order = [s for s in ENDPOINT_SHAPES if s in counts]
+    total = len(names)
+    eg = ", ".join(examples[s] for s in order)
+    if total == 1:
+        words = f"1 endpoint, {_SHAPE_ONE[order[0]]} ({eg})"
+    elif len(order) == 1:
+        words = f"{total} endpoints, all {_SHAPE_MANY[order[0]]} (for example {eg})"
+    else:
+        parts = ", ".join(f"{counts[s]} {_SHAPE_MANY[s] if counts[s] != 1 else _SHAPE_ONE[s]}"
+                          for s in order)
+        words = f"{total} endpoints: {parts} (for example {eg})"
+    return {s: counts[s] for s in order}, {s: examples[s] for s in order}, words
+
+
+def endpoint_report(source: Source, cluster_block: Mapping[str, Any]) -> dict[str, Any]:
+    """Each EPP the traffic check saw (`cluster_block`, check_traffic's
+    "cluster" part), with the endpoint list it gave and the shape of the
+    names. Watch only: it changes no pool and no check.
+
+    `source` is the reply to ENDPOINTS_QUERY. A reply that is not there or
+    failed is never read as "no endpoint list": the report then says why
+    and names no EPP.
+
+    An entry of the list is matched to an EPP of the same namespace by the
+    EPP's own labels: on a pods-form day by its pod (one of the router's
+    pods), else by its app label value (the EPP's name on a legacy day). An
+    entry with neither label goes by its InferencePool: the EPPs that
+    report it (on a legacy day, only one with no app label). An entry that
+    matches no EPP is listed on its own ("unmatched")."""
+    base = {"schema": ENDPOINTS_SCHEMA, "query": ENDPOINTS_QUERY}
+    rows, why = read_rows(source)
+    if rows is None:
+        if isinstance(source, ReplyNotRecorded):
+            words = ENDPOINTS_NOT_RECORDED
+        elif isinstance(source, Reply):
+            words = f"the question failed: {source.error or 'no detail'}"
+        else:
+            words = why
+        return {**base, "status": why, "why": words, "lists": [], "epps": [], "unmatched": []}
+    lists = parse_endpoint_lists(rows)
+    epps = [e for e in cluster_block.get("epps") or [] if isinstance(e, Mapping)]
+    pods_form = cluster_block.get("form") == "pods"
+    router_pods = {(r.get("namespace"), r.get("name")): set(r.get("pods") or [])
+                   for r in cluster_block.get("routers") or [] if isinstance(r, Mapping)}
+
+    def match(entry: Mapping[str, Any]) -> list[int]:
+        ns = entry["namespace"]
+        here = [i for i, e in enumerate(epps) if e.get("namespace") == ns]
+        if pods_form and entry["epp_pod"]:
+            return [i for i in here
+                    if entry["epp_pod"] in router_pods.get((ns, epps[i].get("name")), set())]
+        if entry["epp_app"]:
+            return [i for i in here if epps[i].get("name") == entry["epp_app"]]
+        return [i for i in here
+                if (pods_form or not epps[i].get("name") or not entry["epp_pod"])
+                and entry["inference_pool"] in (epps[i].get("inference_pools") or [])]
+
+    got: dict[int, list[Mapping[str, Any]]] = {i: [] for i in range(len(epps))}
+    unmatched: list[dict[str, Any]] = []
+    for entry in lists:
+        hits = match(entry)
+        for i in hits:
+            got[i].append(entry)
+        if not hits:
+            who = "".join([f", EPP pod {entry['epp_pod']}" if entry["epp_pod"] else "",
+                           f", app {entry['epp_app']}" if entry["epp_app"] else ""])
+            n = len(entry["endpoints"])
+            unmatched.append({**entry, "words": (
+                f"Endpoint list from no EPP the traffic check saw: InferencePool "
+                f"{entry['inference_pool'] or '(no name)'} in namespace "
+                f"{entry['namespace'] or '(no namespace)'} ({n} endpoint{'s' if n != 1 else ''}"
+                f"{who}).")})
+    out_epps: list[dict[str, Any]] = []
+    for i, e in enumerate(epps):
+        name = str(e.get("display") or e.get("name") or "(no name)")
+        ns = str(e.get("namespace") or "")
+        ips = sorted(set(e.get("inference_pools") or [])
+                     | {x["inference_pool"] for x in got[i] if x["inference_pool"]})
+        where = f"{ns}; InferencePool {', '.join(ips)}" if ips else f"{ns}; no InferencePool"
+        names = sorted({n for x in got[i] for n in x["endpoints"]})
+        item: dict[str, Any] = {"namespace": ns, "epp": name, "inference_pools": ips,
+                                "endpoints": len(names)}
+        if not names:
+            item.update(state="no_list", shapes={}, examples={},
+                        words=f"{name} ({where}): gave no endpoint list.")
+        else:
+            shapes, examples, words = _shape_words(names)
+            item.update(state="listed", shapes=shapes, examples=examples,
+                        words=f"{name} ({where}): {words}.")
+        out_epps.append(item)
+    return {**base, "status": "ok", "why": None, "lists": lists, "epps": out_epps,
+            "unmatched": unmatched}

@@ -104,9 +104,17 @@ def test_the_start_is_14_finished_days_back_by_default(ws, clones):
     # The daily run's own readers, on the written file.
     assert daily.recording_start(ws) == date(2026, 3, 1)
     assert record.epp_info_from(ws) == date(2026, 3, 1)
+    assert record.endpoint_lists_from(ws) == date(2026, 3, 1)
     assert summed.summed_from(ws) == summed.flow_control_from(ws) == date(2026, 3, 1)
     due = daily.days_due(ws, today=TODAY)
     assert len(due) == 14 and due[0] == date(2026, 3, 1) and due[-1] == date(2026, 3, 14)
+
+
+def test_a_bad_endpoint_lists_from_does_not_load():
+    """Issue 177 step 1: the endpoint-list key is read like the others."""
+    files.check_loads({"recording.yaml": "start: 2026-03-01\nendpoint_lists_from: 2026-03-01\n"})
+    with pytest.raises(files.FilesError, match="does not load"):
+        files.check_loads({"recording.yaml": "start: 2026-03-01\nendpoint_lists_from: soon\n"})
 
 
 def test_days_changes_how_far_back(ws, clones):

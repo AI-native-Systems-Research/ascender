@@ -477,3 +477,43 @@ def test_a_clean_environment_and_the_kube_library_check_are_not_the_recorders():
     prom.refuse_if_unsafe_env({"HOME": "/h", "PROM_TOKEN_FILE": "/t"})
     # The detectors' Kubernetes-library check is not applied to the recorder.
     prom.refuse_if_unsafe_env({})
+
+
+def _ws_for_endpoints(tmp_path, start=None):
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True)
+    (ws / "cluster.yaml").write_text(
+        "cluster_id: madeup\npools:\n  - {id: oak, namespace: oak-serving}\n")
+    (ws / "recording.yaml").write_text("start: 2026-11-13\nepp_info_from: 2026-11-13\n"
+                                       + (f"endpoint_lists_from: {start}\n" if start else ""))
+    return ws
+
+
+def test_endpoint_lists_are_asked_only_from_the_day_recording_yaml_names(tmp_path):
+    ws = _ws_for_endpoints(tmp_path)
+    assert record.ENDPOINT_LISTS_FROM == "endpoint_lists_from"
+    assert record.endpoint_lists_from(ws) is None
+    assert record.EXTRA_QUERIES_ENDPOINTS[0] not in [q.label for q in record.extra_questions(DAY, ws)]
+    ws2 = _ws_for_endpoints(tmp_path / "b", start="2026-11-22")
+    assert record.endpoint_lists_from(ws2).isoformat() == "2026-11-22"
+    before = [q.label for q in record.extra_questions("2026-11-21", ws2)]
+    assert record.EXTRA_QUERIES_ENDPOINTS[0] not in before
+    for day in ("2026-11-22", "2026-11-23"):
+        qs = record.extra_questions(day, ws2)
+        labels = [q.label for q in qs]
+        assert labels.count(record.EXTRA_QUERIES_ENDPOINTS[0]) == 1
+        i = labels.index(record.EXTRA_QUERIES_ENDPOINTS[0])
+        # after the six cluster-wide questions, before each namespace's EPP build info
+        assert i == len(record.EXTRA_QUERIES) and labels[i + 1] == record.EPP_INFO_LABEL
+        q = qs[i]
+        assert (q.tool, q.pool, q.kind, q.time) == ("extra", "_cluster", "instant",
+                                                    record.moment_for(day))
+        assert q.query == record.EXTRA_QUERIES_ENDPOINTS[1]
+        assert "namespace=" not in q.query          # every namespace, like the other extras
+    # with no workspace, nothing changes
+    assert record.extra_questions(DAY, None) == record.extra_questions(DAY)
+
+
+def test_the_recorders_endpoint_text_is_the_cores():
+    from detectors.core import traffic
+    assert record.EXTRA_QUERIES_ENDPOINTS == (traffic.ENDPOINTS_LABEL, traffic.ENDPOINTS_QUERY)

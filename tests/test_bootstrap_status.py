@@ -712,6 +712,8 @@ def test_d_files_say_what_is_missing_or_wrong(setup):
     owners("recording.yaml has no start day", "recording.yaml", "repos.yaml")
     (setup.ws / "recording.yaml").write_text("start: soon\n")
     owners("is not a date like YYYY-MM-DD", "recording.yaml")
+    (setup.ws / "recording.yaml").write_text(f"start: {DAYS[0]}\nendpoint_lists_from: soon\n")
+    owners("endpoint_lists_from is not a date", "recording.yaml")
     setup.files()
     (setup.ws / "collect.yaml").write_text("env_values: [HF_TOKEN]\n")
     owners("look like secrets", "collect.yaml")

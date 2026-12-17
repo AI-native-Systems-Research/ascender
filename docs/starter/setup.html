@@ -229,12 +229,13 @@
           <div class="tabs">
             <div class="tl"><button class="on">recording.yaml</button><button>repos.yaml</button><button>collect.yaml</button></div>
             <div class="tp on">
-              <p>The first day the daily run keeps complete. From that same day it asks the EPP for its build info, records the EPP's per-request histograms and the flow-control metrics, and asks the traffic question per router pod (<code>pod_traffic_from</code>, which finds each router from its pods). The draft starts 14 finished days back (<code>--days</code> to change it, or <code>--start</code> for a day of your own), and never before the oldest day the probe says Prometheus holds. The first snapshot reads every one of those days.</p>
+              <p>The first day the daily run keeps complete. From that same day it asks the EPP for its build info, records the EPP's per-request histograms and the flow-control metrics, asks the traffic question per router pod (<code>pod_traffic_from</code>, which finds each router from its pods), and records each EPP's endpoint list (<code>endpoint_lists_from</code>, watch only: the daily check says whether the names look like pod names). The draft starts 14 finished days back (<code>--days</code> to change it, or <code>--start</code> for a day of your own), and never before the oldest day the probe says Prometheus holds. The first snapshot reads every one of those days.</p>
               <div class="term"><div class="bar"><i></i><i></i><i></i><span>recording.yaml</span></div><pre><span class="k">start:</span> 2026-11-13
 <span class="k">epp_info_from:</span> 2026-11-13
 <span class="k">summed_from:</span> 2026-11-13
 <span class="k">flow_control_from:</span> 2026-11-13
-<span class="k">pod_traffic_from:</span> 2026-11-13</pre></div>
+<span class="k">pod_traffic_from:</span> 2026-11-13
+<span class="k">endpoint_lists_from:</span> 2026-11-13</pre></div>
             </div>
             <div class="tp">
               <p>Which local clone holds each component's code, one <code>--clone</code> for each. Each path must be a git clone. The draft writes the full path, and for a clone named <code>vllm</code> it lists vLLM and its prefill and decode roles (<code>--components</code> to set them yourself). When a clone lacks the commit a pool runs, Ascender fetches it from the clone's origin by itself; with a <code>url:</code> and no clone, it makes the clone. If that fails, an item asks you.</p>

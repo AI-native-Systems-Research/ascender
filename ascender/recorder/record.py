@@ -107,6 +107,17 @@ EXTRA_QUERIES_POD: tuple[str, str] = (
 #: The label of the question EXTRA_QUERIES_POD replaces.
 LEGACY_TRAFFIC_LABEL = "traffic_check.request_total"
 
+#: Each EPP's endpoint list (issue 177 step 1, watch only): the servers it
+#: routes to, per InferencePool, over the day. The EPP's own pod and app
+#: labels are kept, so two EPPs that report the same InferencePool stay
+#: apart. Asked from recording.yaml's `endpoint_lists_from` on (see
+#: `extra_questions`). Exact text of detectors/core/traffic.py
+#: ENDPOINTS_QUERY.
+EXTRA_QUERIES_ENDPOINTS: tuple[str, str] = (
+    "epp_endpoints.per_endpoint_queue_size",
+    "group by (namespace, pod, app_kubernetes_io_name, name, model_server_endpoint) "
+    "(last_over_time(llm_d_epp_per_endpoint_queue_size[1d]))")
+
 #: Retention probe: how many vLLM series have any sample in a window that
 #: ends at the probe point. vllm:kv_cache_usage_perc is a gauge every vLLM
 #: server always exports (the detectors use it more than any other). The
@@ -325,6 +336,22 @@ def pod_traffic_from(workspace: Path | str | None) -> Optional[date]:
     return None if value in (None, "") else date.fromisoformat(str(value))
 
 
+#: recording.yaml key: the first data day the endpoint-list question
+#: (EXTRA_QUERIES_ENDPOINTS) is asked. Absent: never. Days before it keep the
+#: list they were recorded with, so a stored day does not become due again.
+ENDPOINT_LISTS_FROM = "endpoint_lists_from"
+
+def endpoint_lists_from(workspace: Path | str | None) -> Optional[date]:
+    """recording.yaml's `endpoint_lists_from`, or None (not set, or no workspace)."""
+    if workspace is None:
+        return None
+    import yaml
+    path = Path(os.path.expanduser(str(workspace))) / "recording.yaml"
+    if not path.is_file():
+        return None
+    value = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(ENDPOINT_LISTS_FROM)
+    return None if value in (None, "") else date.fromisoformat(str(value))
+
 #: A word only the pods text holds, for a quick look before reading replies.
 _POD_MARK = "target_model_name"
 
@@ -444,6 +471,7 @@ def extra_questions(day: str, workspace: Path | str | None = None) -> list[Quest
     """The recorder's own extras for one day, all instant at the day's moment:
     the cluster-wide ones (on a pods-form day, `traffic_form`, the traffic
     question per router pod in 1a's place), then (from recording.yaml's
+    `endpoint_lists_from` on) each EPP's endpoint list, then (from
     `epp_info_from` on) each watched namespace's EPP build info."""
     moment = moment_for(day)
     pods = traffic_form(day, workspace) == "pods"
@@ -451,6 +479,11 @@ def extra_questions(day: str, workspace: Path | str | None = None) -> list[Quest
                     time=moment, pool=CLUSTER)
            for label, query in ((EXTRA_QUERIES_POD if pods and label == LEGACY_TRAFFIC_LABEL
                                  else (label, query)) for label, query in EXTRA_QUERIES)]
+    lists_start = endpoint_lists_from(workspace)
+    if lists_start is not None and _parse_day(day) >= lists_start:
+        label, query = EXTRA_QUERIES_ENDPOINTS
+        out.append(Question(tool="extra", label=label, query=query, kind="instant",
+                            time=moment, pool=CLUSTER))
     start = epp_info_from(workspace)
     if start is not None and _parse_day(day) >= start:
         out += epp_info_questions(day, workspace)

@@ -715,13 +715,14 @@ def check_files(ctx: Context) -> Check:
         start = daily.recording_start(ws)
         record.epp_info_from(ws)
         record.pod_traffic_from(ws)
+        record.endpoint_lists_from(ws)
     except yaml.YAMLError as exc:
         problems.append(_yaml_why("recording.yaml", exc))
     except (KeyError, TypeError, AttributeError):
         problems.append("recording.yaml has no start day (it needs `start: YYYY-MM-DD`)")
     except ValueError:
-        problems.append("recording.yaml's start, epp_info_from or pod_traffic_from is not a "
-                        "date like YYYY-MM-DD")
+        problems.append("recording.yaml's start, epp_info_from, pod_traffic_from or "
+                        "endpoint_lists_from is not a date like YYYY-MM-DD")
     if problems:
         bad.append("recording.yaml")
     try:

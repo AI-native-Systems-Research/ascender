@@ -22,7 +22,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from ascender import goals as goalmod, notices, routers, signals as sigmod
+from ascender import blindness, goals as goalmod, notices, routers, signals as sigmod
 from ascender.cases import group, store
 from detectors.core import files, scope
 
@@ -138,6 +138,11 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
             lines.append(f"| {e.get('display')} | {e.get('namespace')} | "
                          f"{e.get('pool') or 'not declared'} | {_pct(share)} |")
         lines.append("")
+    watch = blindness.lines(summary)
+    if watch:
+        # Issue 177 step 1: only a day whose verdict has them (an older
+        # day's view is as before).
+        lines += ["## Watch only: traffic judged and endpoint lists", ""] + watch + [""]
     changes = summary.get("changes") or []
     if changes:
         lines += ["## To confirm", ""] + [f"- ({c.get('pool_id')}) {c.get('message')}"

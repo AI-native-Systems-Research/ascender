@@ -704,3 +704,139 @@ def test_one_mode_a_stray_epp_with_no_app_label_is_named_not_measured():
 def test_epp_mode_failover_reads_like_one_for_now():
     b = _a(_pool_a("failover", roles={E1: "active", E2: "spare"}), {E1: 100.0, E2: 0.0})
     assert (b["mode"], b["status"], b["epps"]) == ("failover", "ok", [E1])
+
+
+# --- each EPP's endpoint list (issue 177 step 1, watch only) ---------------------------
+
+def endpoint_rows(rows):
+    """A reply to ENDPOINTS_QUERY: (namespace, InferencePool, EPP pod, EPP app,
+    endpoint); None leaves a label out."""
+    out = []
+    for ns, ip, pod, app, ep in rows:
+        m = {k: v for k, v in (("namespace", ns), ("name", ip), ("pod", pod),
+                               (traffic.EPP_LABEL, app), (traffic.ENDPOINT_LABEL, ep)) if v}
+        out.append((m, 1))
+    return helpers.vector(out)
+
+
+@pytest.mark.parametrize("name,shape", [
+    ("alpha-decode-6fd477d685-4njlx", "pod"),        # a Deployment's pod
+    ("epp-a-0", "pod"),                              # a StatefulSet's pod stays a pod name
+    ("x-rank-2", "pod_rank"),
+    ("decode-0-rank-1", "pod_rank"),
+    ("192.0.2.10:8000", "ip_port"),
+    ("192.0.2.10", "ip_port"),
+    ("[2001:db8::5]:8000", "ip_port"),
+    ("2001:db8::5", "ip_port"),
+    ("Not A Name!", "other"),
+    ("decode-0:8000", "other"),
+])
+def test_endpoint_shape(name, shape):
+    assert traffic.endpoint_shape(name) == shape
+
+
+def test_parse_endpoint_lists_groups_rows_and_skips_a_row_with_no_endpoint():
+    rows = traffic.read_rows(endpoint_rows([
+        (SHARED, "alpha-prod", None, "alpha-epp-v2", "pod-b"),
+        (SHARED, "alpha-prod", None, "alpha-epp-v2", "pod-a"),
+        (SHARED, "alpha-prod", None, "alpha-epp-v2", "pod-a"),
+        (SHARED, "beta-prod", "beta-epp-v7-0", None, "pod-c"),
+        (SHARED, "beta-prod", None, "beta-epp-v7", None)]))[0]
+    assert traffic.parse_endpoint_lists(rows) == [
+        {"namespace": SHARED, "inference_pool": "alpha-prod", "epp_pod": "",
+         "epp_app": "alpha-epp-v2", "endpoints": ["pod-a", "pod-b"]},
+        {"namespace": SHARED, "inference_pool": "beta-prod", "epp_pod": "beta-epp-v7-0",
+         "epp_app": "", "endpoints": ["pod-c"]}]
+
+
+def test_the_endpoint_question_is_the_recorders():
+    record = pytest.importorskip("ascender.recorder.record")
+    assert record.EXTRA_QUERIES_ENDPOINTS == (traffic.ENDPOINTS_LABEL, traffic.ENDPOINTS_QUERY)
+    q = traffic.endpoints_question(helpers.MOMENT)
+    assert (q.tool, q.pool, q.kind, q.time) == ("extra", "_cluster", "instant", helpers.MOMENT)
+    assert "namespace=" not in q.query
+
+
+def test_endpoint_report_on_a_legacy_day_matches_by_app():
+    cl = run()["cluster"]
+    rep = traffic.endpoint_report(endpoint_rows(
+        [(SHARED, "alpha-prod", None, "alpha-epp-v2", f"alpha-decode-6fd477d685-{x}")
+         for x in ("4njlx", "5mkzq")]
+        + [(SHARED, "beta-prod", None, "beta-epp-v7", f"beta-decode-0-rank-{r}") for r in (0, 1)]
+        + [(GAMMA, "gamma-pool", None, "gamma-epp-v1", "192.0.2.10:8000")]), cl)
+    assert rep["status"] == "ok" and rep["schema"] == "epp-endpoints/1"
+    by = {e["epp"]: e for e in rep["epps"]}
+    assert by["alpha-epp-v2"]["state"] == "listed" and by["alpha-epp-v2"]["shapes"] == {"pod": 2}
+    assert by["alpha-epp-v2"]["words"] == (
+        "alpha-epp-v2 (shared-serving; InferencePool alpha-prod): 2 endpoints, all pod names "
+        "(for example alpha-decode-6fd477d685-4njlx).")
+    assert by["beta-epp-v7"]["shapes"] == {"pod_rank": 2}
+    assert "all pod names with a rank suffix" in by["beta-epp-v7"]["words"]
+    assert by["gamma-epp-v1"]["words"].endswith("1 endpoint, an IP address (192.0.2.10:8000).")
+    # an EPP the check saw that gave no rows: "no endpoint list", by name
+    assert by["alpha-epp-v1"]["state"] == "no_list"
+    assert by["alpha-epp-v1"]["words"] == (
+        "alpha-epp-v1 (shared-serving; InferencePool alpha-prod): gave no endpoint list.")
+    assert rep["unmatched"] == [] and len(rep["lists"]) == 3
+
+
+def test_endpoint_report_on_a_pods_day_matches_by_router_pod():
+    cl = {"form": "pods",
+          "epps": [{"namespace": "ns1", "name": "router-v2", "display": "router-v2",
+                    "inference_pools": ["ip-a"], "traffic": 10.0}],
+          "routers": [{"namespace": "ns1", "name": "router-v2",
+                       "pods": ["router-v2-6fd477d685-4njlx"]}]}
+    rep = traffic.endpoint_report(endpoint_rows([
+        ("ns1", "ip-a", "router-v2-6fd477d685-4njlx", "some-app", "srv-a"),
+        ("ns1", "ip-a", "router-v1-6fd477d685-x2k9q", None, "srv-b")]), cl)
+    assert rep["epps"][0]["endpoints"] == 1 and rep["epps"][0]["state"] == "listed"
+    # a pod no router of the day has: its list stands on its own line
+    assert [u["words"] for u in rep["unmatched"]] == [
+        "Endpoint list from no EPP the traffic check saw: InferencePool ip-a in namespace ns1 "
+        "(1 endpoint, EPP pod router-v1-6fd477d685-x2k9q)."]
+
+
+def test_endpoint_report_rows_with_no_identity_match_by_inference_pool():
+    cl = run()["cluster"]
+    rep = traffic.endpoint_report(endpoint_rows(
+        [(DELTA, "delta-pool", None, None, "delta-decode-0"),
+         (SHARED, "beta-prod", None, None, "beta-decode-0")]), cl)
+    by = {e["epp"]: e for e in rep["epps"]}
+    assert by["delta-serving/delta-pool"]["state"] == "listed"
+    assert by["beta-epp-v7"]["state"] == "listed"
+    assert by["alpha-epp-v2"]["state"] == "no_list"
+
+
+def test_endpoint_report_an_ok_empty_reply_is_no_list_for_every_epp():
+    rep = traffic.endpoint_report(helpers.vector([]), run()["cluster"])
+    assert rep["status"] == "ok" and rep["epps"]
+    assert all(e["state"] == "no_list" for e in rep["epps"])
+
+
+def test_endpoint_report_a_missing_reply_names_no_epp():
+    q = traffic.endpoints_question(helpers.MOMENT)
+    rep = traffic.endpoint_report(ReplyNotRecorded(q), run()["cluster"])
+    assert rep["status"] == "reply not recorded" and rep["epps"] == []
+    assert rep["why"] == traffic.ENDPOINTS_NOT_RECORDED
+    assert "no endpoint list" not in json.dumps(rep)
+    failed = Reply(question=q, captured_at=helpers.MOMENT, ok=False, http_status=503,
+                   error="made-up failure")
+    rep = traffic.endpoint_report(failed, run()["cluster"])
+    assert rep["why"] == "the question failed: made-up failure" and rep["epps"] == []
+    rep = traffic.endpoint_report(traffic.Unavailable(traffic.ENDPOINTS_LIVE), run()["cluster"])
+    assert rep["why"] == traffic.ENDPOINTS_LIVE and rep["epps"] == []
+
+
+def test_endpoint_report_unmatched_lists_and_mixed_shapes():
+    cl = run()["cluster"]
+    rep = traffic.endpoint_report(endpoint_rows(
+        [(SHARED, "alpha-prod", None, "alpha-epp-v2", n)
+         for n in ("pod-a", "pod-b", "pod-c", "pod-d", "192.0.2.10:8000", "192.0.2.11:8000")]
+        + [("far-serving", "far-pool", None, "far-epp", "far-0")]), cl)
+    by = {e["epp"]: e for e in rep["epps"]}
+    assert by["alpha-epp-v2"]["shapes"] == {"pod": 4, "ip_port": 2}
+    assert by["alpha-epp-v2"]["words"].endswith(
+        "6 endpoints: 4 pod names, 2 IP addresses (for example pod-a, 192.0.2.10:8000).")
+    assert [u["words"] for u in rep["unmatched"]] == [
+        "Endpoint list from no EPP the traffic check saw: InferencePool far-pool in namespace "
+        "far-serving (1 endpoint, app far-epp)."]

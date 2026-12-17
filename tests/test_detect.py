@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from ascender import cli, detect
+from ascender import blindness, cli, detect
 from detectors.core import scope
 from detectors.core.replies import FixtureClient, Reply, Question
 from detectors.core import traffic
@@ -45,11 +45,11 @@ def env(tmp_path, monkeypatch):
 
 
 def _setup(e, cluster_doc, bodies, *, moment=fk.MOMENT, day="2026-11-17", behaviour=None,
-           previous=None):
+           previous=None, extra_replies=None):
     cluster_path = fk.write_cluster(e.ws / "cluster.yaml", cluster_doc)
     cluster = scope.load_cluster(cluster_path)
     snap = fk.write_snapshot(e.ws / "snapshots" / day, cluster_id=cluster.cluster_id,
-                             moment=moment, bodies=bodies)
+                             moment=moment, bodies=bodies, extra_replies=extra_replies)
     fk.write_plan(e.plan, cluster_id=cluster.cluster_id, calls=e.calls,
                   traffic_blocks=fk.blocks_for(cluster, bodies, previous), behaviour=behaviour)
     return cluster_path, cluster, snap
@@ -169,6 +169,83 @@ def test_three_pools_each_get_their_own_processes_and_folders(env):
     for r in _records(summary):
         assert r["cluster_id"] == "acme"
         assert r["pool_id"] in ("alpha", "beta", "gamma", "_cluster")
+
+
+# --------------------------------------------------------------------------- #
+# Watch only (issue 177 step 1): the blindness number and the endpoint lists
+# --------------------------------------------------------------------------- #
+
+
+def test_the_blindness_number_and_endpoint_lists_for_three_pools(env):
+    cluster_path, _, snap = _setup(env, fk.MULTI, fk.multi_bodies(),
+                                   extra_replies=[fk.endpoints_reply(fk.multi_endpoint_rows())])
+    summary, path = _run(env, cluster_path, snap)
+    b = summary["blindness"]
+    assert b["status"] == "ok" and b["requests"] == 13200.0 and b["not_judged"] == 12700.0
+    assert [(g["kind"], g["pool"], g["requests"]) for g in b["by_reason"]] == [
+        ("gpu_selector", "alpha", 9000.0), ("vllm_selector", "beta", 3000.0),
+        ("in_no_pool", None, 700.0)]
+    ep = summary["cluster_checks"]["endpoints"]
+    assert ep["status"] == "ok"
+    shapes = {e["epp"]: (e["state"], e["shapes"]) for e in ep["epps"]}
+    assert shapes["alpha-epp-v2"] == ("listed", {"pod": 4})
+    assert shapes["beta-epp-v7"] == ("listed", {"pod_rank": 4})
+    assert shapes["gamma-epp-v1"] == ("listed", {"ip_port": 3})
+    assert shapes["alpha-epp-v1"] == ("no_list", {})
+    assert json.loads(path.read_text()) == summary
+    words = "\n".join(blindness.lines(summary))
+    assert "- Requests not fully judged: 96.2% of 13200 requests the EPPs counted." in words
+    assert "  - 9000 (68.2%): pool alpha: GPU selector unavailable" in words
+    # watch only: no problem, no change, and the detectors ran as before
+    assert summary["problems"] == []
+    assert not [c for c in summary["changes"] if "endpoint" in c["message"]]
+
+
+def test_a_day_recorded_without_endpoint_lists_says_so_and_adds_no_problem(env):
+    cluster_path, _, snap = _setup(env, fk.MULTI, fk.multi_bodies())
+    summary, _ = _run(env, cluster_path, snap)
+    ep = summary["cluster_checks"]["endpoints"]
+    assert ep["status"] == "reply not recorded" and ep["epps"] == []
+    assert "endpoint" not in json.dumps(summary["problems"])
+    assert traffic.ENDPOINTS_LABEL not in summary["cluster_checks"]["questions"]
+    assert "- Endpoint lists: not recorded this day" in "\n".join(blindness.lines(summary))
+
+
+def test_a_run_of_some_pools_does_not_work_the_number_out(env):
+    cluster_path, _, snap = _setup(env, fk.MULTI, fk.multi_bodies())
+    summary, _ = _run(env, cluster_path, snap, pools=["gamma"])
+    assert summary["blindness"]["status"] == "not_worked_out"
+    summary, _ = _run(env, cluster_path, snap, tools=["headroom"])
+    assert summary["blindness"]["status"] == "not_worked_out"
+
+
+def test_a_live_run_does_not_ask_for_endpoint_lists(env):
+    cluster_path = fk.write_cluster(env.ws / "cluster.yaml", fk.SINGLE)
+    cluster = scope.load_cluster(cluster_path)
+    bodies = fk.single_bodies()
+    fk.write_plan(env.plan, cluster_id="solo", calls=env.calls,
+                  traffic_blocks=fk.blocks_for(cluster, bodies))
+    client = FixtureClient({traffic.POD_TRAFFIC_QUERY: bodies["traffic"],
+                            traffic.EPP_POOL_QUERY: bodies["epp_pools"],
+                            traffic.SERVERS_BY_LABEL_QUERY: bodies["servers_by_label"]})
+    summary, _ = detect.run_detect(workspace=env.ws, programs=env.programs, at=fk.MOMENT,
+                                   client_factory=lambda c, rm: client)
+    assert all(q.query != traffic.ENDPOINTS_QUERY for q in client.missing)
+    ep = summary["cluster_checks"]["endpoints"]
+    assert ep["why"] == traffic.ENDPOINTS_LIVE and ep["epps"] == []
+
+
+def test_the_cli_prints_the_watch_only_lines(env, capsys, monkeypatch):
+    cluster_path, _, snap = _setup(env, fk.MULTI, fk.multi_bodies(),
+                                   extra_replies=[fk.endpoints_reply(fk.multi_endpoint_rows())])
+    monkeypatch.setattr(detect, "default_programs", lambda: env.programs)
+    assert cli.main(["detect", "--cluster", str(cluster_path), "--from-snapshot",
+                     str(snap)]) == 0
+    out = capsys.readouterr().out
+    assert "watch only: Requests not fully judged: 96.2% of 13200 requests the EPPs counted." \
+        in out
+    assert "watch only: gamma-epp-v1 (gamma-serving; InferencePool gamma-pool): 3 endpoints" \
+        in out
 
 
 def test_an_output_that_names_another_pool_is_reported_as_mixed(env):
