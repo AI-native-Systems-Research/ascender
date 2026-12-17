@@ -1025,6 +1025,34 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     assert rc == 0
 
 
+def test_a_relative_workspace_goes_through_both_yeses(owner):
+    """Issue #163: a relative --workspace stopped the draft at the fit part,
+    as the fit folder comes back absolute and a relative path cannot hold it."""
+    o = owner
+    o.ws.parent.mkdir(parents=True)
+    o.mp.chdir(o.ws.parent)
+    rel = ("--workspace", o.ws.name)
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", *rel, ws=False)
+    assert rc == 0, out
+    code = code_in(out)
+    assert f"--workspace {o.ws}" in out          # the next command names it in full
+    rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--digest", code,
+                    "--who", OWNER, "--quote", f"Yes, read it all: {code}", *rel, ws=False)
+    assert rc == 0, out
+    o.make_token()
+    rc, out = o.run("bootstrap", "fast", "draft", "--by", AGENT, "--pause", "0", "--all",
+                    *rel, ws=False)
+    assert rc == 0, out
+    code = code_in(out)
+    assert f"--workspace {o.ws} " in out
+    bundle = json.loads((o.ws / fast.ROOT / fast.BUNDLE).read_text())
+    fits = [x for x in bundle["parts"] if x["kind"] == "adopt"]
+    assert fits and all(not Path(x["draft"]).is_absolute() for x in fits)
+    rc, out = o.run(*_approve_argv(o, code), "--pause", "0", *rel, ws=False)
+    assert rc == 0, out
+    assert (o.ws / "cluster.yaml").is_file()
+
+
 def test_yes2_resumes_after_a_part_fails_without_rewriting(owner):
     o = owner
     _yes1(o)

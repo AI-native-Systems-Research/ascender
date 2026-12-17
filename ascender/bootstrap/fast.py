@@ -214,7 +214,9 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
     from ascender import cluster_change
     from ascender.cluster_discover import found_words
     unattended.refuse_if_set("the fast path's read yes", environ)
-    ws = Path(ws).expanduser() if ws else None
+    # Absolute from here on: the drafts come back resolved, and a relative
+    # workspace would not hold them (issue #163).
+    ws = Path(ws).expanduser().resolve() if ws else None
     p = scope_of(ws, host=host, context=context, cluster_id=cluster_id,
                  token_file=token_file, namespaces=namespaces,
                  from_deployments=from_deployments, environ=environ)
@@ -611,7 +613,9 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     from ascender.cluster_discover import load_found
     from ascender.recorder import record, so_far
     unattended.refuse_if_set("drafting the fast-path bundle", environ)
-    ws = Path(ws)
+    # Absolute, as the fit folder onboard() gives back is; a relative
+    # workspace would not hold it (issue #163).
+    ws = Path(ws).expanduser().resolve()
     ev = _require_active(ws, now)
     if not str(by or "").strip():
         raise FastError("say who drafts it (--by)")
@@ -1169,7 +1173,7 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
         who = cluster_change._person(who, "the fast path's write yes")
     except cluster_change.ClusterChangeError as exc:
         raise FastError(str(exc)) from None
-    ws = Path(ws)
+    ws = Path(ws).expanduser().resolve()
     bundle = _load_bundle(ws)
     code = str(bundle["code"])
     want = str(digest or "").strip().lower()
@@ -1357,12 +1361,12 @@ def _workspace(args: Any) -> Optional[Path]:
         print("STOPPED: give --workspace (or set ASCENDER_WORKSPACE), or run it from "
               "inside the workspace folder")
         return None
-    return Path(os.path.expanduser(w))
+    return Path(os.path.expanduser(w)).resolve()
 
 
 def _run_start(args: Any) -> int:
     w = args.workspace or os.environ.get("ASCENDER_WORKSPACE") or None
-    ws = Path(os.path.expanduser(w)) if w else None
+    ws = Path(os.path.expanduser(w)).resolve() if w else None
     try:
         res = start(ws, host=args.host, context=args.context, cluster_id=args.cluster_id,
                     token_file=args.token_file, namespaces=args.namespace or (),
