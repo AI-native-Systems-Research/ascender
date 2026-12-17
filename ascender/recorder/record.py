@@ -1044,6 +1044,26 @@ def asks_endpoints(day: str, workspace: Path | str | None = None) -> bool:
     return any(" ".join(q.query.split()) == want for q in extra_questions(day, workspace))
 
 
+def endpoints_read(day: str, workspace: Path | str) -> bool:
+    """True when the day's saved replies hold a readable answer to the
+    endpoint-list question (a reply that is ok and holds rows). Saved
+    replies keep an ok answer (a later failure never replaces it), so once
+    True it stays True."""
+    from detectors.core import replies as core_replies
+    from detectors.core import traffic as core_traffic
+    path = Path(os.path.expanduser(str(workspace))) / "snapshots" / day / "replies" \
+        / "replies.jsonl"
+    want = " ".join(EXTRA_QUERIES_ENDPOINTS[1].split())
+    moment = moment_for(day)
+    for r in core_replies.read_replies(path):
+        if " ".join(r.question.query.split()) != want or r.question.kind != "instant" \
+                or r.question.time != moment:
+            continue
+        if r.ok and core_traffic.read_rows(r)[0] is not None:
+            return True
+    return False
+
+
 def traffic_questions_first(day: str, workspace: Path | str | None = None) -> list[Question]:
     """The day's shared traffic questions (among its extras, in the day's
     form, `traffic_form`): which EPP carried each pool's traffic, and which

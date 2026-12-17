@@ -262,7 +262,10 @@ missing, unreadable or not writable. Apart from `5`, these are disjoint from the
     `detectors/core/README.md`, "The pods form".
 - In a namespace that holds several pools, the GPU questions are tied to the
   pool's servers by name: the server names come first from the pool's own
-  vLLM series (scoped by its server label).
+  vLLM series (scoped by its server label). On a day scoped by the endpoint
+  lists (issue 177 step 2), the vLLM and GPU questions name the pool's
+  listed pods, so no server-name question is asked; see "Pool members from
+  the endpoint lists" in `detectors/core/README.md`.
 - A peer group needs at least 5 servers (`min_score_n`). A pool whose role has
   fewer gets no peer finding for that role, and says so: `peer_scoring.reasons`
   in `findings.json` and a POOL TOO SMALL TO PEER-SCORE banner in the report.

@@ -227,6 +227,9 @@ series, label `servers.pods`). With one pool in a namespace this is never
 asked. `--dry-run` lists that question; it cannot list the GPU questions,
 because their text names the servers the reply returns. From a snapshot with
 no reply to it, the GPU rules are `not_recorded` and name `servers.pods`.
+On a day scoped by the endpoint lists (issue 177 step 2), the vLLM and GPU
+questions name the pool's listed pods, so no server-name question is asked;
+see "Pool members from the endpoint lists" in `detectors/core/README.md`.
 
 `run.cluster.model` is the pool's `model` from cluster.yaml, or `null` when
 it declares none, never another pool's.

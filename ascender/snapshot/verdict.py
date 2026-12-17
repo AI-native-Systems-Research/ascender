@@ -19,7 +19,10 @@
 - Provisional pools (issue 177 step 2): a day's run may also watch an
   InferencePool that no pool holds (ascender.provisional). Its outputs go to
   verdict/<pool>/<tool>/ and its state to state-after/<pool>/ like a pool's;
-  the ledger line keeps their outcomes apart (`provisional_outcomes`).
+  the ledger line keeps their outcomes apart (`provisional_outcomes`). On a
+  day it is quiet (the day's carry still names it, but it did not run), its
+  state is still copied to state-after/<pool>/, so the next day it runs, and
+  a rerun of that day, start from it.
 
 The ledger of verdicts is `tool-state/_cluster/verdicts.jsonl`, one line per
 day, rewritten with temp + rename.
@@ -292,6 +295,14 @@ def run_verdict(workspace: Path, day: str, *,
     after.update({pid: manifest.copy_state_after(folder, state_root(workspace), pid,
                                                  tools=list(p["detectors"]))
                   for pid, p in sorted(prov.items())})
+    # A provisional pool the day's carry still knows but that did not run
+    # (a quiet day) keeps its name and its state: copy that too, so the
+    # chain of state-after copies stays whole across quiet days.
+    for pid in quiet_provisional(folder, cluster, prov):
+        tools = [t for t in code.TOOLS if (state_root(workspace) / pid / t).is_dir()]
+        if tools:
+            after[pid] = manifest.copy_state_after(folder, state_root(workspace), pid,
+                                                   tools=tools)
     copy_cluster_state(folder, state_root(workspace))
     copy_outputs(folder, summary, spath, day)
     save_config(folder, workspace)
@@ -310,6 +321,21 @@ def run_verdict(workspace: Path, day: str, *,
     _write_ledger(workspace, lines + [line])
     marker.unlink()
     return line
+
+
+def quiet_provisional(folder: Path, cluster: scope.Cluster,
+                      ran: Mapping[str, Any]) -> list[str]:
+    """The provisional pools the day's traffic carry still knows (they keep
+    their name while quiet) that did not run that day. A carry that cannot
+    be read: none."""
+    from detectors.core import traffic
+    try:
+        carry = traffic.day_carry(folder) or {}
+    except ValueError:
+        return []
+    known = {str(v["pool"]) for v in (carry.get("provisional_pools") or {}).values()
+             if isinstance(v, Mapping) and v.get("pool")}
+    return sorted(known - set(ran) - set(cluster.pool_ids()))
 
 
 VERDICT_DIR = "verdict"

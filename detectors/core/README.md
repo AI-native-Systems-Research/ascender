@@ -543,11 +543,12 @@ POD_TRAFFIC_QUERY = ("sum by (namespace, pod, app_kubernetes_io_name, target_mod
                      "(increase(llm_d_epp_request_total[1d]))")   # the pods form; label traffic_check.requests_by_pod
 tool_questions(form="legacy") -> TOOL_QUESTIONS, with POD_TRAFFIC_QUERY under "traffic" for "pods"
 question_label(key, form="legacy") -> the recorder's label of one question in a form
-all_traffic_texts() -> both forms' texts (what a detector never lists under a tool)
+all_traffic_texts() -> both forms' texts and ENDPOINTS_QUERY (what a detector never lists under a tool)
 ENDPOINTS_QUERY = ("group by (namespace, pod, app_kubernetes_io_name, name, model_server_endpoint) "
                    "(last_over_time(llm_d_epp_per_endpoint_queue_size[1d]))")
-    # each EPP's endpoint list (issue 177 step 1, watch only); label epp_endpoints.per_endpoint_queue_size,
-    # asked by the recorder from recording.yaml's endpoint_lists_from on
+    # each EPP's endpoint list (issue 177); label epp_endpoints.per_endpoint_queue_size,
+    # asked by the recorder from recording.yaml's endpoint_lists_from on; it scopes a
+    # day's pools when the day's carry has scope_by_endpoints (step 2, below)
 endpoints_question(moment) -> Question                 # tool "extra", pool "_cluster", instant
 endpoint_shape(name) -> "pod" | "pod_rank" | "ip_port" | "other"
     # ip_port: IPv4 or IPv6, with or without a port; pod_rank: <pod>-rank-<n>;
@@ -937,8 +938,10 @@ dry runs read a temporary cluster.yaml that names them
 ### Pool members from the endpoint lists (issue 177 step 2)
 
 Only on a pods day whose carry has `scope_by_endpoints: true` (the
-recorder stamps it on a day that asks `ENDPOINTS_QUERY`; `carry_of` never
-copies it) and that has the `endpoints` reply. Any other day's result is
+recorder stamps it on a day that asks `ENDPOINTS_QUERY` and has a readable
+reply to it saved before the day's list is built, `record.endpoints_read`;
+a reply that failed then leaves the day by label even when a retry later
+succeeds; `carry_of` never copies it) and that has the `endpoints` reply. Any other day's result is
 byte for byte as before.
 
 ```python
@@ -950,15 +953,20 @@ pool_block(result, pool_id) -> dict       # a pool's or provisional pool's block
 
 - A pool's block gets `servers_from: "endpoint_lists"` and
   `endpoint_servers` (sorted pod names) when every InferencePool it holds
-  that day has a usable list (the union over its EPP pods). Else
+  that day has a usable list (the union over its EPP pods). The pool's
+  InferencePools are the ones placed in it (rule a, b, c or carried), plus
+  an unplaced one it runs on provisionally (rule d) only when that is the
+  only one and the pool is its only candidate. Else
   `servers_from: "label"` and `servers_why` ("no InferencePool of the pool
   was seen today", "no EPP gave an endpoint list for InferencePool X",
-  "InferencePool X: its endpoint names are IP addresses, not pod names", or
+  "InferencePool X: its endpoint names are IP addresses, not pod names",
+  "cannot tell which unplaced InferencePool is the pool's (X + Y)", or
   "its EPP rules stopped today, so the day's list asks it by label").
 - `cluster.endpoint_lists`: `{"status": "ok", "inference_pools": {...}}`
   or `{"status": <why>}`.
 - **Provisional pools.** An InferencePool placed by rule d with no candidate
-  pool, whose name matches no single pool's name stem, in a namespace with
+  pool, or waiting its one day for a pool that may take it over, whose name
+  matches no single pool's name stem, in a namespace with
   a declared pool, with traffic and a usable list, is watched as a
   provisional pool: `result["provisional_pools"][id]` holds its block
   (`provisional_pool: true`, `inference_pool`, `since`, status `ok` or
@@ -1000,8 +1008,13 @@ servers_for(result, pool_id) -> list[str] | None           # for pool_scope(serv
   reference), `server_label: null`, `server_label_source: "not_needed"`,
   `servers_from`, and no label note. A pod in the lists of two pools goes
   to `in_two_pools`. A label-based pool says `servers_from: "label"` and
-  `servers_why`. The result also has `provisional_pools` (their members)
-  and `inputs.endpoint_lists` when the check had them.
+  `servers_why`. The label rows are then only for servers no list names: a
+  pod an endpoint list names is left out of the pod rows, and a namespace
+  where every pool and every InferencePool with traffic is scoped by the
+  lists reports no count row in `unassigned` or `in_two_pools` (its counts
+  still go to `servers_counted_by_label`). The result also has
+  `provisional_pools` (their members) and `inputs.endpoint_lists` when the
+  check had them.
 
 ```json
 {"schema": "servers/1", "label_name": "llm_d_ai_guide",

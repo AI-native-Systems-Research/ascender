@@ -140,8 +140,10 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
     def prov_verdict(pid: str) -> Optional[tuple[str, str]]:
         key = "provisional:" + pid
         if key not in verdicts:
-            v = _pool_verdict(with_prov, pid, checks, (provisional_out or {}).get(pid), {},
-                              block=prov_blocks.get(pid) or {})
+            # The day's list may leave a provisional pool out too (its dry
+            # run failed): then its checks did not run, as for a pool.
+            v = _pool_verdict(with_prov, pid, checks, (provisional_out or {}).get(pid),
+                              left_out, block=prov_blocks.get(pid) or {})
             verdicts[key] = (v[0], "provisional " + v[1]) if v else None
         return verdicts[key]
 

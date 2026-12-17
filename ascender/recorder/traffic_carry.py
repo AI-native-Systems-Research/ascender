@@ -254,7 +254,7 @@ def write_carry(workspace: Path, day: str, *, wait_for_verdict: bool = False,
     day's verdict (seed_waits); the verdict run then writes it.
 
     `scope_by_endpoints` (the recorder, before the day's list, on a day that
-    asks the endpoint-list question): the carry says so
+    asks the endpoint-list question and has its answer saved): the carry says so
     (core.traffic.SCOPE_BY_ENDPOINTS), and every copy of the check scopes
     the day's pools by the endpoint lists. A carry written later (the
     verdict run) never says so: that day's list was built without them."""

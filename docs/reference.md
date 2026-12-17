@@ -723,26 +723,36 @@ map to pods. A day recorded without the question says "not recorded this
 day", never "no endpoint list"; a live run says "not read in a live run".
 
 **Pool members from the endpoint lists (issue 177 step 2).** On a pods day
-that asks the endpoint-list question, the day's carry says so
+that asks the endpoint-list question and has its answer saved before the
+day's list is built, the day's carry says so
 (`scope_by_endpoints`), and the traffic check takes each pool's servers
 from the lists: pod to InferencePool (its EPPs' lists) to pool. Only names
 that are pod names, or pod names with a rank suffix (the suffix is
 dropped), are used. A pool gets its servers from the lists only when every
 InferencePool it holds that day has a usable list; else it is scoped by its
 server label as before, and the daily check says why ("by label: ...").
+When the endpoint-list question failed before the list was built, the whole
+day stays by label, even if a later retry gets the answer. A pool that lost
+its router and runs on an unplaced InferencePool takes that one's list
+only when it is the only such InferencePool and the pool its only
+candidate; else the pool stays by label ("cannot tell which unplaced
+InferencePool is the pool's").
 A pool whose EPP rules stopped is scoped by label too. With the lists, the
 vLLM selector is `namespace="ns", pod=~"p1|p2"` and the GPU selector
 `exported_namespace="ns", exported_pod=~"p1|p2"` in every namespace (the
 names are escaped for PromQL), so a pool in a namespace with several pools
 has both. The server label is then a hint, not a gate: the servers check
 counts the listed servers, and a pod in the lists of two pools is "in two
-pools". Days before the switch, legacy days, live runs and so-far captures
+pools". A server the lists name is never reported as "in no pool" by its
+label, and a namespace where every pool and InferencePool with traffic has
+a list reports no label rows. Days before the switch, legacy days, live runs and so-far captures
 stay label-based. The daily recorder's list, the snapshot record, the rule
 pack, the peer group and headroom all read the same lists.
 
 **Provisional pools (issue 177 step 2).** On such a day, an InferencePool
 that carries traffic, that no pool holds and the traffic check cannot
-place (rule d with no candidate pool and no single name match), in a
+place (rule d with no candidate pool, or waiting its one day for a pool
+that may take it over, and no single name match), in a
 namespace that has a declared pool, and that has a usable endpoint list, is
 watched from that day as a provisional pool. Its id is the InferencePool's
 name (or `<namespace>-<name>` when that is taken). It is never written to
@@ -756,7 +766,9 @@ folder under `runs/detect/<kind>/_provisional/<day>/`; the workspace's own
 `cluster.yaml`, `rules/fitted.yaml` and `baselines/` are not changed. Its
 outputs and state are kept with the day's verdict like a pool's
 (`verdict/<pool>/`, `state-after/<pool>/`; the ledger line keeps them under
-`provisional_outcomes`), and `snapshot.json` lists it under
+`provisional_outcomes`); on a day it is quiet its state is still copied
+to `state-after/<pool>/`, so a later rerun starts from it. `snapshot.json`
+lists it under
 `provisional_pools`. Nothing it finds opens a finding yet. An InferencePool
 with traffic in a namespace with no declared pool is not watched: the daily
 check says "Not watched" and why (watching a new namespace needs your go,
