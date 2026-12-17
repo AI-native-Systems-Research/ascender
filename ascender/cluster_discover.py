@@ -388,7 +388,11 @@ def reachable_namespaces(s: kube.KubeSettings, runner: kube.Runner,
                          ) -> tuple[Optional[list[str]], str]:
     """(the namespaces the account can reach, "") or (None, why they could
     not be listed). OpenShift projects first (only the namespaces the user
-    may use); when that type does not exist, the namespaces."""
+    may use); when that type does not exist, the namespaces. A projects
+    read that is refused (Forbidden or any other error) stops here on
+    purpose, without trying the namespaces: an account refused its own
+    project list is almost always refused the wider namespace list too,
+    and the owner names the namespaces either way."""
     why = "no reply"
     for rtype in kube.NAMESPACE_LIST_TYPES:
         doc, why = _read(kube.namespace_list_argv(s, rtype), s, runner, environ)
