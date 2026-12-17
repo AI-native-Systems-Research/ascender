@@ -3,7 +3,7 @@
 The window (ascender/ui/web/) asks for these and draws them. Nothing here
 writes: every view is read fresh from the workspace through
 ascender.ui.data and the map (guide.build_map), and every action goes
-through ascender.ui.actions, the same code the old pages used, with the
+through ascender.ui.actions, the same code the CLI uses, with the
 same checks (the unattended flag, the digests, `source: ui`).
 
 The folders (the inbox on the left):
@@ -73,7 +73,7 @@ def _cap(text: str) -> str:
 
 def finding_title(f: Mapping[str, Any]) -> str:
     """The short title when the notes give one, else the title; then the
-    measured part, frozen (as the old pages: pages.finding_title)."""
+    measured part, frozen."""
     name = (f.get("plain") or {}).get("title") or f.get("title") or f.get("case_id")
     return f"{name}: {f['measured']}" if f.get("measured") else str(name)
 
@@ -166,10 +166,14 @@ def card(row: Mapping[str, Any], key: Optional[str], today: dt.date,
                    pool=(f or {}).get("pool_id") or ref.get("pool_id"),
                    day=ref.get("day"), need=ref.get("need"))
         routine = ref.get("routine") or {}
-        if key == "routine" and routine.get("choice"):
-            out["choice"] = routine["choice"]
+        if key == "routine" and routine.get("suggests"):
+            out["choice"] = routine["suggests"]
         if digests and ref["item_id"] in digests:
             out["digest"] = digests[ref["item_id"]]
+    if f:
+        days = sorted(str(d) for d in (f.get("found") or {}).get("days") or [])
+        out["seen"] = {"days": len(days), "last": days[-1]} if days else None
+        out["passed_on"] = bool(f.get("passed_on"))
     out["kind_words"] = KIND_WORDS[out["kind"]]
     out["age"] = _age(out.get("day"), today)
     return out
@@ -252,7 +256,32 @@ def inbox_view(ws: Path, folder: str = "needs", *, pool: str = "", q: str = "",
                         for k in FOLDERS],
             "groups": groups, "pools": data.cluster_info(ws)["pools"],
             "latest_data": doc.get("latest_data"), "page": page, "pages": pages,
-            "total": total, "problems": list(doc.get("problems") or [])}
+            "total": total, "problems": list(doc.get("problems") or []),
+            "pickup": pickup(ws, today)}
+
+
+def pickup(ws: Path, today: dt.date) -> Optional[dict[str, Any]]:
+    """How many cluster changes Ascender picked up by itself this week (from
+    each item's handled record): {"count", "words"}, or None for none."""
+    from ascender import cluster_pickup, inbox
+    try:
+        handled = inbox.handled(ws) if (inbox.inbox_dir(ws) / inbox.HANDLED).is_file() else {}
+    except (OSError, ValueError):
+        return None
+    n = 0
+    for h in handled.values():
+        if not h or h.get("by") != cluster_pickup.BY:
+            continue
+        try:
+            age = (today - dt.date.fromisoformat(str(h.get("at") or "")[:10])).days
+        except ValueError:
+            continue
+        if age <= 7:
+            n += 1
+    if not n:
+        return None
+    return {"count": n, "words": f"Ascender handled {n} cluster change{'s' if n != 1 else ''} "
+                                 "by itself this week, without asking you"}
 
 
 # --------------------------------------------------------------------------- #
@@ -327,8 +356,7 @@ def _svg_records(v: Any) -> Any:
         return v
     out = {k: _svg_records(x) for k, x in v.items()}
     if v.get("why_asks"):
-        # The "Why this asks you" block in parts (issue #36), as the old
-        # pages drew it (pages.why_asks).
+        # The "Why this asks you" block in parts (issue #36).
         from ascender import standing_rule
         out["why_parts"] = standing_rule.why_parts(v["why_asks"])
     if "span" in v and ("lines" in v or "busy" in v):
@@ -358,7 +386,48 @@ def finding_view(ws: Path, cid: str) -> dict[str, Any]:
                                                   for k, x in v["ledger"]],
         "goal_id": v["goal_id"], "priority": v["priority"],
         "open_others": v["open_others"], "pool_goals": v["pool_goals"],
-        "status": v["case"].get("status")})
+        "status": v["case"].get("status"),
+        "notes": _notes(f), "answer": _answer(cid, f), "words": _pane_words()})
+
+
+def _pane_words() -> dict[str, str]:
+    """The pane's fixed words when a part is missing (ascender.plain)."""
+    from ascender import plain
+    return {"no_short": plain.NO_SHORT, "no_lead_lines": plain.NO_LEAD_LINES}
+
+
+def _answer(cid: str, f: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """The study's answer, near the top of the pane: the final one, the
+    draft, or the set-aside round's (guide.answer_head), with its file in
+    the finding's folder (for the file view) when it is there."""
+    a = (f or {}).get("answer")
+    if not a:
+        return None
+    label, head = guide.answer_head(a)
+    prefix = f"cases/{cid}/"
+    rel = str(a.get("file") or "")
+    return {"label": label, "head": head, "text": a.get("text"), "problem": a.get("problem"),
+            "file": rel[len(prefix):] if rel.startswith(prefix) else None}
+
+
+def _notes(f: Optional[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """Ascender's notes as the pane shows them: the lines not already shown
+    on their own (plain.notes_details), their date, and the cut line when
+    they were over guide.MAX_NOTES_BYTES. None when there are none."""
+    from ascender import plain
+    n = (f or {}).get("notes")
+    if not n:
+        return None
+    return {"details": plain.notes_details(n.get("text")), "date": n.get("date"),
+            "cut": (f"[cut: the notes are over {guide.MAX_NOTES_BYTES} bytes]"
+                    if n.get("cut") else None)}
+
+
+def _md(text: Any) -> Optional[str]:
+    """Markdown as escaped HTML (ascender.ui.md: every bit of text is
+    escaped first, links only to http(s)), or None for no text."""
+    from ascender.ui import md
+    return md.to_html(str(text), top=3) if text else None
 
 
 def item_view(ws: Path, iid: str) -> dict[str, Any]:
@@ -367,19 +436,352 @@ def item_view(ws: Path, iid: str) -> dict[str, Any]:
     v = data.item_view(ws, iid)
     f = v.get("finding")
     return _svg_records({
-        "item": v["item"], "ref": v.get("ref"), "finding": f, "digest": v.get("digest"),
+        "item": dict(v["item"], words_html=_md(v["item"].get("words"))), "ref": v.get("ref"), "finding": f, "digest": v.get("digest"),
         "title": question(v["ref"]) if v.get("ref") else v["item"]["title"],
-        "finding_title": finding_title(f) if f else None, "severity": severity(f)})
+        "finding_title": finding_title(f) if f else None, "severity": severity(f),
+        **_batch(ws, v.get("ref"))})
+
+
+def _batch(ws: Path, ref: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """For a fact that waits with others as one card: {"batch": [each
+    fact's item ID], "batch_facts": [{"item_id", "fact"}], "batch_what"}.
+    Each is answered on its own. Empty for any other item."""
+    if not ref or ref.get("batch") != guide.FACT_BATCH:
+        return {}
+    doc = guide.build_map(ws)
+    rows = [w for w in doc["other"] if w.get("batch") == guide.FACT_BATCH]
+    if len(rows) < 2:
+        return {}
+    return {"batch": [w["item_id"] for w in rows],
+            "batch_facts": [{"item_id": w["item_id"], "fact": w.get("fact")} for w in rows],
+            "batch_what": _cap(guide.batch_what(len(rows)))}
 
 
 def file_view(ws: Path, cid: str, rel: str) -> dict[str, Any]:
     shown, text = data.case_file(ws, cid, rel)
-    return {"path": shown, "text": text}
+    return {"path": shown, "text": text,
+            "html": _md(text) if str(shown).lower().endswith(".md") else None}
 
 
 # --------------------------------------------------------------------------- #
 # Configuration
 # --------------------------------------------------------------------------- #
+
+
+# -- "Also watched every day": the checks beside the goals, as cards ------- #
+
+#: The traffic shape's numbers, grouped as the card's chips.
+SHAPE_CHIPS = (
+    ("request rate", ("request_rate_mean",)),
+    ("busiest hour", ("request_rate_peak", "peak_to_mean")),
+    ("prompt size", ("prompt_tokens_p50", "prompt_tokens_p95")),
+    ("answer size", ("answer_tokens_p50", "answer_tokens_p95")),
+    ("tier mix", ("tier_mix",)),
+    ("model mix", ("model_mix",)),
+    ("API-type mix", ("api_mix",)),
+    ("cached share", ("cached_share",)),
+    ("new tier or model", ("new_tier", "new_model")),
+)
+TIER_STATES = {"squeezed": (True, "squeezed"), "unprotected": (True, "over its target"),
+               "ok": (False, "held up"), "not judged": (False, "not judged")}
+ROUTER_VERDICTS = {"clean": (False, "clean"), "rough": (True, "rough"),
+                   "not known": (False, "not known")}
+WATCH_HELP = ("Beside the goals: each hour against its target and an error budget, the "
+              "traffic against its normal, each priority tier at busy moments, each vLLM "
+              "server that hung, and each router takeover. Details with `ascender goals --day "
+              "D`, `ascender shape check --day D`, `ascender tiers check --day D`, `ascender "
+              "stalls show --day D` and `ascender routers show`; the lines with `ascender "
+              "evidence --day D --pool P`.")
+NOT_CHECKED = "Not checked on any stored day yet; the next tick checks it."
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _wcard(key: str, title: str, s: Mapping[str, Any], kind: str, status: str,
+           **parts: Any) -> dict[str, Any]:
+    """One card: kind ok | warn | crit | none (an icon and the words carry
+    it, never colour alone), its figures, chips, lines, charts (SVG drawn
+    here), findings and foot; `on` says whether it opens findings or only
+    watches (rules/watch-only.yaml `turned_on: [key]`)."""
+    return {"key": key, "title": title, "kind": kind, "status": status,
+            "figures": parts.get("figures") or [], "chips": parts.get("chips") or [],
+            "lines": parts.get("lines") or [], "charts": parts.get("charts") or [],
+            "words": parts.get("words"),
+            "findings": [{"id": f["id"], "title": finding_title_of(f), "open": bool(f.get("open")),
+                          "short_id": f.get("short_id"), "case_id": f.get("case_id")}
+                         for f in parts.get("findings") or []],
+            "foot": parts.get("foot"), "on": bool(s.get("on"))}
+
+
+def finding_title_of(f: Mapping[str, Any]) -> str:
+    return f"{f['title']}: {f['measured']}" if f.get("measured") else str(f.get("title"))
+
+
+def _not_yet(key: str, title: str, s: Mapping[str, Any], unread: str = "not known"
+             ) -> Optional[dict[str, Any]]:
+    """The card for a check with no stored day, or one that could not be read."""
+    if not s.get("day"):
+        return _wcard(key, title, s, "none", "not checked", words=NOT_CHECKED)
+    if s.get("why"):
+        return _wcard(key, title, s, "none", unread, words=f"{s['day']}: {s['why']}",
+                      foot=f"Checked {s['day']}")
+    return None
+
+
+def _slo_wcard(s: Mapping[str, Any]) -> dict[str, Any]:
+    title = "SLO check"
+    if not s.get("listed") or not s.get("goals"):
+        why = ("No goals in objective.yaml, so nothing to check by the hour."
+               if not s.get("listed") else
+               "No stored day has an hourly result for this pool yet; the next tick checks it.")
+        return _wcard("slo", title, s, "none", "not checked", words=why)
+    missed = sum(m["hours"] for m in s["missed"])
+    over = len(s["over"])
+    kind = "crit" if over else "warn" if missed else "ok"
+    status = (f"{over} over budget" if over else
+              f"{_plural(missed, 'hour')} missed" if missed else "On track")
+
+    def tw(goal: str, tier: str) -> str:
+        return goal if tier == "all" else f"{goal}, tier {tier}"
+    lines = [{"text": f"{tw(o['goal'], o['tier'])}: {o['used']:.0%} of the budget used",
+              "kind": "crit"} for o in s["over"]]
+    lines += [{"text": f"{tw(m['goal'], m['tier'])}: {_plural(m['hours'], 'hour')} missed",
+               "kind": "warn"} for m in s["missed"]]
+    if s.get("not_known"):
+        k = s["not_known"]
+        lines.append({"text": f"{_plural(k, 'budget')} {'are' if k > 1 else 'is'} not known yet",
+                      "kind": "none"})
+    win = s.get("window") or "1h"
+    how = ("hour by hour" if win == "1h" else f"in {win} windows") + \
+        f" · {s.get('budget_days')}-day budget" + \
+        (f" · per tier: {', '.join(s['per_tier'])}" if s.get("per_tier") else "") + \
+        (f" · once a day only: {', '.join(s['daily_only'])}" if s.get("daily_only") else "")
+    return _wcard("slo", title, s, kind, status,
+                  figures=[{"n": missed, "words": "hours missed", "kind": "warn" if missed else ""},
+                           {"n": over, "words": "budgets spent", "kind": "crit" if over else ""},
+                           {"n": s["goals"], "words": "goals tracked", "kind": ""}],
+                  lines=lines, findings=s.get("findings"), foot=f"Checked {s['day']} · {how}")
+
+
+def _shape_wcard(s: Mapping[str, Any]) -> dict[str, Any]:
+    title = "Traffic shape"
+    early = _not_yet("shape", title, s, "cannot be read")
+    if early:
+        return early
+    n = len(s["changes"])
+    compared = 7 - int(s.get("missing_days") or 0)
+    changed = {c["dimension"]: c for c in s["changes"]}
+    chips = []
+    for words, dims in SHAPE_CHIPS:
+        hit = [changed[d] for d in dims if d in changed]
+        parts = sorted({c["part"] for c in hit if c["part"] != "all"})
+        chips.append({"words": words + (f" ({', '.join(parts)})" if parts else ""),
+                      "hit": bool(hit)})
+    ev = s.get("evidence") or []
+    charts_ = [{"label": x["label"], "svg": charts.evidence_line(x["record"]),
+                "more": not x.get("show")} for x in ev]
+    foot = f"Checked {s['day']} · against the 7 days before" + (
+        "" if s.get("bands") else
+        " · no bands set yet (shape.yaml): only a new tier or model can raise a flag")
+    return _wcard("shape", title, s, "warn" if n else "ok", f"{n} changed" if n else "No change",
+                  figures=[{"n": n, "words": "numbers changed", "kind": "warn" if n else ""},
+                           {"n": f"{compared} of 7", "words": "days compared",
+                            "kind": "" if compared == 7 else "warn"},
+                           {"n": s.get("bands") or 0, "words": "bands set",
+                            "kind": "" if s.get("bands") else "none"}],
+                  chips=chips, charts=charts_, findings=s.get("findings"), foot=foot)
+
+
+def _tier_wcard(s: Mapping[str, Any]) -> dict[str, Any]:
+    title = "Priority tiers"
+    early = _not_yet("tiers", title, s)
+    if early:
+        return early
+    n = len(s["flags"])
+    chips = []
+    for t in s.get("tiers") or []:
+        hit, words = TIER_STATES.get(t["state"], (False, t["state"]))
+        chips.append({"words": f"tier {t['tier']}: {words}", "hit": hit})
+    edges = ", ".join(f"{x:g}" for x in s.get("edges") or [])
+    fc = f" · {s['flow_control']}" if s.get("flow_control") else ""
+    return _wcard("tiers", title, s, "warn" if n else "ok",
+                  f"{n} flagged" if n else "Tiers held up",
+                  figures=[{"n": n, "words": "tier flags", "kind": "warn" if n else ""},
+                           {"n": s.get("moments") or 0, "words": "busy moments", "kind": ""},
+                           {"n": f"{s.get('busy_minutes') or 0:g} min", "words": "busy time",
+                            "kind": ""}],
+                  chips=chips, lines=[{"text": f["text"], "kind": "warn"} for f in s["flags"]],
+                  charts=[{"label": "", "svg": charts.evidence_line(r, width=300, height=56),
+                           "more": False} for r in s.get("evidence") or []],
+                  findings=s.get("findings"),
+                  foot=f"Checked {s['day']}" + (f" · levels at {edges}" if edges else "") + fc)
+
+
+def _stall_wcard(s: Mapping[str, Any]) -> dict[str, Any]:
+    title = "Stalls"
+    early = _not_yet("stalls", title, s)
+    if early:
+        return early
+    c = s.get("counts") or {}
+    stalled, restarted = c.get("stall", 0), c.get("restart", 0)
+    events = s.get("events") or []
+    flagged = sum(1 for x in events if x.get("flag"))
+    lines = []
+    for x in events:
+        label = (f"{x.get('pod') or 'the router'}: requests running (line), tokens (bars), "
+                 "no metrics (shaded)")
+        quiet = not x.get("flag") and x["kind"] != "single sign"
+        lines.append({"text": x["text"] + (" (no flag)" if quiet else ""),
+                      "kind": "none" if x["kind"] == "single sign" else "",
+                      "svg": charts.stall_strip(x.get("strip"), label) if x.get("strip") else None})
+    return _wcard("stalls", title, s, "crit" if stalled else "warn" if restarted else "ok",
+                  f"{flagged} flagged" if flagged else "No stall" if not events
+                  else "Single signs only",
+                  figures=[{"n": stalled, "words": "stalls", "kind": "crit" if stalled else ""},
+                           {"n": restarted, "words": "restarts",
+                            "kind": "warn" if restarted else ""},
+                           {"n": c.get("single sign", 0), "words": "single signs", "kind": ""}],
+                  words=s.get("words"), lines=lines, findings=s.get("findings"),
+                  foot=f"Checked {s['day']} · 30 s steps")
+
+
+def _router_wcard(s: Mapping[str, Any]) -> dict[str, Any]:
+    title = "Routers"
+    early = _not_yet("routers", title, s)
+    if early:
+        return early
+    sm = s.get("summary") or {}
+    rough = int(sm.get("rough") or 0)
+    flags = len(s.get("day_flags") or [])
+    nk = int(sm.get("not_known") or 0)
+    lines = []
+    for t in s.get("takeovers") or []:
+        hit, words = ROUTER_VERDICTS.get(t.get("verdict"), (False, str(t.get("verdict"))))
+        lines.append({"text": f"{words}: {t.get('text')}", "kind": "warn" if hit else ""})
+    for f in s.get("day_flags") or []:
+        lines.append({"text": f"{f['kind']}: {f.get('why')}" +
+                      (f" ({f['suggest']})" if f.get("suggest") else ""), "kind": "warn"})
+    if not s.get("takeovers"):
+        lines.append({"text": "No takeover that day.", "kind": "none"})
+    waiting = s.get("standby") or []
+    lines.append({"text": f"Waiting to take over: {', '.join(waiting)}" if waiting
+                  else "No router waits to take over.", "kind": "none"})
+    if s.get("note"):
+        lines.append({"text": s["note"], "kind": "none"})
+    lanes = s.get("lanes")
+    charts_ = ([{"label": "", "more": False, "svg": charts.evidence_line(
+        lanes, width=300, height=16 + 10 * len(lanes.get("lines") or []))}] if lanes else [])
+    return _wcard("routers", title, s, "warn" if rough or flags else "none" if nk else "ok",
+                  f"{rough} rough" if rough else f"{flags} flagged" if flags else
+                  f"{nk} not known" if nk else
+                  "Takeovers clean" if sm.get("takeovers") else "No takeover",
+                  figures=[{"n": sm.get("takeovers") or 0, "words": "takeovers", "kind": ""},
+                           {"n": rough, "words": "rough", "kind": "warn" if rough else ""},
+                           {"n": nk, "words": "not known", "kind": ""},
+                           {"n": len(waiting), "words": "waiting", "kind": ""}],
+                  lines=lines, charts=charts_, findings=s.get("findings"),
+                  foot=f"Checked {s['day']} · mode {s.get('mode') or 'not known'}")
+
+
+def watch_cards(st: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """One pool's "Also watched every day" cards (data.rules_view's
+    `watching`): the SLO check and the traffic shape, then the priority
+    tiers, stalls and routers when they are watched."""
+    out = [_slo_wcard(st.get("slo") or {}), _shape_wcard(st.get("shape") or {})]
+    for key, fn in (("tiers", _tier_wcard), ("stalls", _stall_wcard),
+                    ("routers", _router_wcard)):
+        if key in st:
+            out.append(fn(st[key] or {}))
+    return out
+
+
+# -- the goals and the rules, drawn ------------------------------------------ #
+
+OUTCOME_CLASS = {"crit": "o-crit", "warn": "o-warn", "error": "o-error", "info": "o-ok",
+                 "ok": "o-ok", "no data": "o-none", "no result": "o-none",
+                 "not judged": "o-none"}
+GOAL_CLASS = {"met": "o-ok", "missed": "o-crit"}
+#: verdicts.json's value_fmt when the rule has no single number, in words.
+NO_NUMBER = {"see sub_verdicts": "several numbers (open the rule)",
+             "could not compute": "could not work it out",
+             "not collected": "not collected", "reply not recorded": "not recorded that day",
+             "not evaluated": "not run"}
+
+
+def value_text(d: Mapping[str, Any]) -> str:
+    """A rule's number on its day, in words."""
+    fmt = str(d.get("value_fmt") or "")
+    if d.get("value") is None:
+        return NO_NUMBER.get(fmt, fmt or "no number")
+    return fmt or charts.short(d["value"], d.get("unit"))
+
+
+def _rule_cell(cell: dict[str, Any]) -> None:
+    """A rule's result for one pool: its number in words and its bar."""
+    d = cell.get("day")
+    if not d or cell.get("outcome") == "not judged":
+        return
+    o = cell.get("outcome")
+    label = f"{value_text(d)}: {o}"
+    if d.get("judged_with"):
+        label += " (" + ", ".join(d["judged_with"]) + ")"
+    if d.get("baseline") is not None:
+        label += f"; normal {charts.short(d['baseline'], d.get('unit'))}"
+    cell["value_text"] = value_text(d)
+    cell["bar_svg"] = charts.bar(d.get("value"), d.get("thresholds") or {},
+                                 dot=OUTCOME_CLASS.get(str(o), "o-none"), label=label,
+                                 normal=d.get("baseline"), unit=d.get("unit"))
+
+
+def busy_words(sets: Optional[Sequence[Mapping[str, Any]]]) -> list[str]:
+    """The goal on the day's busy periods, a line per set: "Busy: missed
+    6.8 s · 42 min", "Busy: none today", "Busy: not known (why)"."""
+    out = []
+    for b in sets or []:
+        name = charts.BUSY_SET_WORDS.get(str(b.get("set")), str(b.get("set")))
+        res = str(b.get("result"))
+        if res == "none":
+            body = "none today"
+        elif res == "not known":
+            body = "not known" + (f" ({b['why']})" if b.get("why") else "")
+        else:
+            body = f"{res} {b.get('value_text') or ''}".rstrip()
+            if isinstance(b.get("minutes"), (int, float)) and b.get("set") != "peak":
+                body += f" · {b['minutes']:g} min"
+            if res == "missed" and b.get("worst"):
+                body += f", worst {b['worst']}"
+            if b.get("most_of_day"):
+                body += ", busy most of the day"
+        out.append(f"{name}: {body}")
+    return out
+
+
+def _goal_row(g: dict[str, Any]) -> None:
+    """A goal's value against its target, as a bar, and its busy lines."""
+    g["busy_words"] = busy_words(g.get("busy"))
+    if g.get("value") is None or g.get("target_num") is None:
+        return
+    th = ({"crit_above": g["target_num"]} if g.get("op") in ("<", "<=") else
+          {"crit_below": g["target_num"]} if g.get("op") in (">", ">=") else {})
+    g["bar_svg"] = charts.bar(g["value"], th, dot=GOAL_CLASS.get(str(g.get("result")), "o-none"),
+                              label=f"{g.get('value_text')} against {g.get('target')}: "
+                                    f"{g.get('result')}")
+
+
+def _draw_rules(rules: dict[str, Any]) -> None:
+    for pool, g in (rules.get("goals") or {}).items():
+        for row in g.get("rows") or []:
+            _goal_row(row)
+        if g.get("busy"):
+            strip = charts.busy_strip(pool, g["busy"]) or {}
+            g["busy"] = dict(g["busy"], strip_svg=strip.get("svg"), strip_text=strip.get("text"))
+    for grp in rules.get("groups") or []:
+        for rule in grp.get("rules") or []:
+            for cell in (rule.get("fits") or {}).values():
+                if isinstance(cell, dict):
+                    _rule_cell(cell)
 
 
 def config_view(ws: Path, environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
@@ -391,9 +793,24 @@ def config_view(ws: Path, environ: Optional[Mapping[str, str]] = None) -> dict[s
     # path (never what is in it).
     cfg["env"] = [dict(r, value=r.get("value") if r["name"] in SHOWN_ENV else None)
                   for r in cfg.get("env") or []]
-    out = {"config": cfg, "rules": data.rules_view(ws),
+    from detectors.core import scope
+    try:
+        rules = data.rules_view(ws)
+        cluster = data.cluster_info(ws)
+    except scope.ClusterConfigError as exc:
+        # cluster.yaml can't be read: data.config_view names it in its
+        # problems; the rest of the view still shows.
+        problem = f"cluster.yaml can't be read: {exc}"
+        if not any(str(p).startswith("cluster.yaml can't be read") for p in cfg["problems"]):
+            cfg["problems"].append(problem)
+        rules, cluster = {"problem": problem}, None
+    _draw_rules(rules)
+    rules["watch_cards"] = {p: watch_cards(st) for p, st in (rules.get("watching") or {}).items()
+                            if st}
+    rules["watch_help"] = WATCH_HELP
+    out = {"config": cfg, "rules": rules,
            "standing_rule": data.standing_rule_view(ws),
-           "cluster": data.cluster_info(ws)}
+           "cluster": cluster}
     return _svg_records(out)
 
 

@@ -158,12 +158,35 @@ missing key or tool is a setup fix, found by `ascender preflight`
 | `ascender/collect/` | the only code that runs `kubectl` |
 | `ascender/cases/` | a finding's steps |
 | `ascender/investigation/` | the study runtime and its checks |
-| `ascender/ui/` | the page (`ascender ui`) |
+| `ascender/ui/` | the page (`ascender ui`): its server, its JSON and the window's own files |
 | `detectors/` | the rule pack, peer group and headroom detectors, and their shared core |
 | `skills/` | `SKILL.md` files any agent can follow |
 | `rules/generic/` | the starting rule library |
 | `references/` | the grouping playbook and the agent host setup |
 | `tests/` | the tests |
+
+## The page
+
+`ascender ui` is one window in the owner's browser, served from this
+machine only.
+
+- `ascender/ui/server.py` starts it on 127.0.0.1, makes a new token each
+  start, checks the token, the Host and the Origin of every request, and
+  refuses to start in an unattended session. It serves a fixed list of
+  files and JSON, with a strict content policy.
+- `ascender/ui/api.py` gives each view as JSON: the folders and their
+  cards, a finding for the reading pane, the Configuration view. It reads
+  through `data.py` and the map (`guide.py`), and sends every choice
+  through `actions.py`, the same code the commands use, with
+  `source: ui`.
+- `ascender/ui/charts.py` draws the evidence charts as SVG, with every
+  value escaped. `helper.py` runs the owner's agent for the read-only
+  helper bot, with `ASCENDER_UNATTENDED=1`.
+- `ascender/ui/web/` is the window itself: plain HTML, CSS and ES
+  modules, with no build step. It uses IBM's Carbon design. Its files
+  are kept in `web/vendor/`, pinned by hash, so nothing loads from the
+  internet; `scripts/vendor_carbon.py --check` checks them, and
+  `--update` fetches a new version.
 
 ## More
 

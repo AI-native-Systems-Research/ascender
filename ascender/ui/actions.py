@@ -439,32 +439,6 @@ def _after_answer(ws: Path, key: str, rid: str, before: Sequence[str], done: str
     return lists.item_page(nxt, key, done=done)
 
 
-def error_back(ws: Path, name: str, case_id: Optional[str],
-               form: Mapping[str, Sequence[str]]) -> str:
-    """Where a refusal's or an error's Back link goes: for an answer, the
-    page it came from (its `back` field, one of BACK; findings guide design,
-    owner 2026-11-25, build step 4), else the case, else /. Reads only."""
-    if name in RULE_ACTIONS:
-        return RULE_PAGE
-    if name in CONFIG_ACTIONS:
-        return CONFIG_PAGE
-    if name == HANDOFFS_SHIPPED:
-        return lists.list_link("handoffs")
-    if name == ROUTINE_APPROVE:
-        return lists.list_link("routine")
-    if name != "answer":
-        return links.case_link(case_id) if case_id else "/"
-    back = _one(form, "back") or "inbox"
-    if back not in BACK:
-        return "/"
-    item: Mapping[str, Any] = {}
-    try:
-        item = data.check_item(ws, case_id or "")
-    except (data.NotFound, OSError, ValueError):
-        return "/"
-    return _back_link(back, item)
-
-
 def _card(ws: Path, item: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """The go's card from the map (ascender.guide GoCard), or None when the
     item is not placed on a finding as an open go."""

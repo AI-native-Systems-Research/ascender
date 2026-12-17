@@ -4,10 +4,10 @@ answer at once with the same code as `ascender inbox apply`, and write
 nothing in the answers folder.
 
 The page tests start their own server on a free port, in a thread, and stop
-only that server (never anything by name)."""
+only that server, through its own handle (ui_fakes.Running), never anything
+by name."""
 from __future__ import annotations
 
-import re
 
 import pytest
 
@@ -15,7 +15,8 @@ from ascender import cli, inbox, ledger, unattended
 from ascender.cases import apply as apply_mod, stages, store
 from ascender.ui import data
 
-from test_case_ui import OAK, Running, _make_ws  # noqa: F401  (the same made-up workspace)
+from test_case_ui import OAK, _make_ws  # noqa: F401  (the same made-up workspace)
+from ui_fakes import Running
 
 WHO = "the owner"
 
@@ -219,47 +220,34 @@ def test_the_cli_refuses_unattended(ws, capsys, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def _confirm_fields(page: str):
-    import html
-    form = re.search(r'<form method="post" action="([^"]+)">(.*?)</form>', page, re.S)
-    sent: dict[str, list[str]] = {}
-    for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
-                           form.group(2)):
-        sent.setdefault(k, []).append(html.unescape(v))
-    return form.group(1), sent
-
-
 def test_the_page_answers_in_two_steps_with_source_ui(ui, ws):
     iid = _blind_spot(ws)
-    st, _, page = ui.get(f"/item/{iid}?list=only-you")
-    assert st == 200 and f"/inbox/{iid}/answer" in page and 'value="supply"' in page
-    fields = {"token": ui.srv.token, "step": "preview", "digest": data.item_digest(ws, iid),
-              "choice": "supply", "value": "M70", "who": WHO, "back": "only-you"}
-    st, _, page = ui.post(f"/inbox/{iid}/answer", fields)
-    assert st == 200 and "ascender inbox answer" in page and "M70" in page
+    choices = [c["choice"] for c in ui.item(iid)["item"]["plain"]["choices"]]
+    assert "supply" in choices
+    fields = {"digest": data.item_digest(ws, iid), "choice": "supply", "value": "M70",
+              "who": WHO, "back": "only-you"}
+    c = ui.confirm(f"/inbox/{iid}/answer", fields)
+    assert c["command"].startswith("ascender inbox answer") and "M70" in c["command"]
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"     # only checked so far
-    action, sent = _confirm_fields(page)
-    st, h, page = ui.post(action, sent)
+    st, res = ui.do(c)
     # The only item in its list: back to the list, saying what was recorded
     # (issue #148).
-    assert st == 303 and h["Location"] == f"/?list=only-you&done={iid}&msg=answered", page
+    assert st == 200, res
+    assert res["done"]["key"] == "answered"
+    assert res["done"]["open"] == {"type": "list", "list": "only-you"}
+    assert res["done"]["msg"].startswith("Answered.")
     assert store.LocalWorkQueue(ws).get(OAK)["supplied_facts"][-1]["source"] == "ui"
     assert _events(ws, "inbox-answered")[-1]["source"] == "ui"
     assert _no_answer_files(ws)
-    st, _, page = ui.get(h["Location"])
-    assert "Answered." in page and "Recorded: your answer on" in page
-    assert "Gpu-model: supply M70." in page
-    # The answered item is a click away, under Findings' Handled list.
-    st, _, page = ui.get(f"/item/{iid}?list=handled")
-    assert "gpu-model: supply M70" in page
+    # What came of it is on the item.
+    assert ui.item(iid)["item"]["handled"]["result"] == "gpu-model: supply M70"
 
 
 def test_the_page_refuses_an_item_that_changed(ui, ws):
     iid = _blind_spot(ws)
-    st, _, page = ui.post(f"/inbox/{iid}/answer", {
-        "token": ui.srv.token, "step": "do", "digest": "0" * 64, "choice": "unknown",
-        "who": WHO})
-    assert st == 409 and "changed since you opened it" in page
+    st, res = ui.post(f"/api/action/answer/{iid}", {
+        "step": "do", "digest": "0" * 64, "choice": "unknown", "who": WHO})
+    assert st == 409 and res["kind"] == "stale" and "changed since you opened it" in res["error"]
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
 
 
@@ -269,23 +257,21 @@ def test_the_page_go_takes_the_items_own_code(ui, ws, monkeypatch):
     # code to apply.answer, with source ui; the go checks stay apply's and
     # groundwork's.
     iid = _go_item(ws)
-    st, _, page = ui.post(f"/inbox/{iid}/answer", {
-        "token": ui.srv.token, "step": "preview", "digest": data.item_digest(ws, iid),
-        "choice": "go", "who": WHO})
-    assert st == 200 and "go abc123def456" in page, page    # the chat command, shown
-    action, sent = _confirm_fields(page)
-    assert "code" not in sent
+    c = ui.confirm(f"/inbox/{iid}/answer", {"digest": data.item_digest(ws, iid),
+                                            "choice": "go", "who": WHO})
+    assert "go abc123def456" in c["command"]                    # the chat command, shown
+    assert "code" not in c["fields"]
     seen = []
     real = apply_mod.answer
     monkeypatch.setattr(apply_mod, "answer", lambda *a, **kw: (seen.append(kw), real(*a, **kw)))
-    st, _, page = ui.post(action, sent)
+    st, res = ui.do(c)
     (kw,) = seen
     assert kw["source"] == "ui" and kw["choice"] == "go"
     assert "abc123def456" in kw["quote"]
     # The hand-made item has no preparation behind it: the go reaches the
     # go check and is refused there, never for a missing typed code.
-    assert st == 400, page
-    assert "a go needs" not in page and "does not hold this item" not in page
+    assert st == 400, res
+    assert "a go needs" not in res["error"] and "does not hold this item" not in res["error"]
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
     assert _no_answer_files(ws)
 
@@ -293,27 +279,25 @@ def test_the_page_go_takes_the_items_own_code(ui, ws, monkeypatch):
 def test_the_page_refuses_a_go_on_an_item_with_no_short_code(ui, ws):
     iid = _go_item(ws, code="")
     for step in ("preview", "do"):
-        st, _, page = ui.post(f"/inbox/{iid}/answer", {
-            "token": ui.srv.token, "step": step, "digest": data.item_digest(ws, iid),
-            "choice": "go", "who": WHO})
-        assert st == 400 and "no short code" in page
+        st, res = ui.post(f"/api/action/answer/{iid}", {
+            "step": step, "digest": data.item_digest(ws, iid), "choice": "go", "who": WHO})
+        assert st == 400 and "no short code" in res["error"]
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
 
 
 def test_the_page_refuses_an_unknown_or_odd_item_id(ui):
     for bad in ("nope", "..%2F..%2Fcluster"):
-        st, _, _ = ui.post(f"/inbox/{bad}/answer", {"token": ui.srv.token, "step": "preview"})
-        assert st == 404
+        st, res = ui.post(f"/api/action/answer/{bad}", {"step": "preview"})
+        assert st == 404 and res["kind"] == "not-found"
 
 
 def test_unattended_refuses_an_answer_on_the_page(ws):
     iid = _blind_spot(ws)
     r = Running(ws, environ={unattended.ENV: "1"})
     try:
-        st, _, page = r.post(f"/inbox/{iid}/answer", {
-            "token": r.srv.token, "step": "do", "digest": data.item_digest(ws, iid),
-            "choice": "unknown", "who": WHO})
-        assert st == 403 and "unattended" in page
+        st, res = r.post(f"/api/action/answer/{iid}", {
+            "step": "do", "digest": data.item_digest(ws, iid), "choice": "unknown", "who": WHO})
+        assert st == 403 and "unattended" in res["error"]
         assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
     finally:
         r.stop()
@@ -321,7 +305,7 @@ def test_unattended_refuses_an_answer_on_the_page(ws):
 
 def test_an_answer_is_a_post_only(ui, ws):
     iid = _blind_spot(ws)
-    st, _, _ = ui.get(f"/inbox/{iid}/answer")
+    st, _ = ui.get(f"/api/action/answer/{iid}")
     assert st == 405
 
 

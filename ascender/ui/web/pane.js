@@ -108,11 +108,20 @@ function fold(title, body, n) {
   return h("cds-accordion-item", { title: n !== undefined ? `${title} (${n})` : title }, body);
 }
 
-export function showText(title, text) {
+// Markdown the server turned into escaped HTML (ascender.ui.md), else the
+// plain text.
+function mdOr(html, text) {
+  return html ? h("div", { class: "md" }, svgHTML(html)) : h("pre", { class: "notes" }, text || "");
+}
+
+export function showText(title, text, html) {
   const m = h("cds-modal", { size: "lg" },
     h("cds-modal-header", {}, h("cds-modal-close-button"), h("cds-modal-label", {}, "Read only"),
       h("cds-modal-heading", {}, title)),
-    h("cds-modal-body", {}, h("pre", { class: "file" }, text)));
+    h("cds-modal-body", {}, html
+      ? [h("div", { class: "md" }, svgHTML(html)),
+        h("cds-accordion", {}, fold("Show the raw text", h("pre", { class: "file" }, text)))]
+      : h("pre", { class: "file" }, text)));
   m.addEventListener("cds-modal-closed", () => m.remove());
   document.body.appendChild(m);
   requestAnimationFrame(() => { m.open = true; });
@@ -121,7 +130,7 @@ export function showText(title, text) {
 async function openFile(cid, path) {
   try {
     const f = await getJSON(`/api/file/${encodeURIComponent(cid)}?p=${encodeURIComponent(path)}`);
-    showText(f.path, f.text);
+    showText(f.path, f.text, f.html);
   } catch (err) { toast("error", "The file cannot be opened", err.message); }
 }
 
@@ -167,7 +176,21 @@ function plainItem(p) {
     p.ask ? h("p", { class: "ask" }, p.ask) : "",
     p.affects ? h("p", { class: "small muted" }, `What it affects: ${p.affects}`) : "",
     (p.choices || []).length ? h("ul", { class: "small choices" }, p.choices.map((c) =>
-      h("li", {}, h("strong", {}, c.choice), c.plain ? `: ${c.plain}` : ""))) : "");
+      h("li", {}, h("strong", {}, c.choice), c.plain ? `: ${c.plain}` : ""))) : "",
+    leadsOfItem(p.leads));
+}
+
+// What Ascender already checked, and its leads, for a question about a
+// finding: the owner can pin or veto a lead in their note.
+function leadsOfItem(l) {
+  if (!l) return "";
+  return h("div", { class: "small" },
+    (l.checked || []).length ? [h("p", {}, h("strong", {}, "What Ascender already checked:")),
+      h("ul", {}, l.checked.map((x) => h("li", {}, x)))] : "",
+    (l.leads || []).length ? [h("p", {}, h("strong", {}, "Ascender's leads"),
+      ` (${l.summary || ""}; you can pin a lead to the top or veto one: write `,
+      h("code", {}, "pin lead N"), " or ", h("code", {}, "veto lead N"), " in your note):"),
+    h("ol", { class: "leads" }, l.leads.map((x) => h("li", {}, x)))] : "");
 }
 
 // -- answering --------------------------------------------------------------- //
@@ -274,33 +297,30 @@ function nextStep(d) {
     others.length ? h("div", { class: "buttons" }, others) : "");
 }
 
-function summary(f) {
-  const p = f.plain || {};
+function summary(d) {
+  const p = d.finding.plain || {};
+  const w = d.words || {};
   const newer = p.why || p.todo || p.sure;
   const rows = newer
     ? [["What happened", p.short], ["Why", p.why], ["What to do", p.todo], ["How sure", p.sure]]
-    : [["In short", p.short]];
+    : [["In short", p.short || h("span", { class: "muted" }, w.no_short || "")]];
   if (p.affects) rows.push(["What it affects", p.affects]);
+  if (!newer) rows.push(["Why, what to do", h("span", { class: "muted" }, w.no_lead_lines || "")]);
   return section("Summary", kv(rows));
 }
 
 function resolution(d) {
   const f = d.finding;
-  const a = f.answer;
   const parts = [];
   for (const w of waitsOf(f)) {
     if (w.card) parts.push(goCardEl(w.card));
   }
-  if (a && a.text) {
-    parts.push(h("p", { class: "small muted" }, a.kind === "draft" ? "The draft answer (not " +
-      "approved yet):" : a.kind === "earlier" ? "The answer of a round set aside:" : "The answer:"),
-    h("p", { class: "answer" }, a.text));
-  }
+  parts.push(answer(d));
   if (f.write_up) parts.push(h("p", { class: "small" }, "The work item: a hand-off write-up " +
     "for the operators (Evidence receipts: Write-up). Ascender never changes the cluster; " +
     "filing an issue stays your step."));
   if (f.ended) parts.push(h("p", {}, cap(f.ended.text || "")));
-  if (!parts.length) parts.push(h("p", { class: "muted small" },
+  if (!parts.filter(Boolean).length) parts.push(h("p", { class: "muted small" },
     "No answer yet. The verdict and the work item show here once Ascender has them."));
   return section("Recommended resolution", ...parts);
 }
@@ -368,7 +388,7 @@ function findingPane(d) {
     h("code", {}, f.case_id),
     h("cds-button", { kind: "ghost", size: "sm", onclick: () => copy(f.case_id) }, "Copy"));
   const ruled = p.ruled_out || [], unknown = p.not_known || [];
-  const notes = f.notes;
+  const notes = d.notes;
   const acc = h("cds-accordion", {},
     fold("Evidence charts", charts(d), (d.evidence || []).length),
     ruled.length ? fold("What was ruled out", h("ul", {}, ruled.map((x) => h("li", {}, x))), ruled.length) : "",
@@ -378,16 +398,21 @@ function findingPane(d) {
     fold("What was found", h("p", {}, (f.found || {}).text || "nothing recorded")),
     fold("What it means (Ascender's notes)", notes
       ? h("div", {}, h("p", { class: "muted small" }, `notes by Ascender, ${notes.date || ""}`),
-        h("pre", { class: "notes" }, notes.text || ""))
-      : h("p", { class: "muted" }, "Ascender has written no notes yet.")),
+        h("pre", { class: "notes" }, notes.details || ""),
+        notes.cut ? h("p", { class: "muted small" }, notes.cut) : "")
+      : h("p", { class: "muted" }, "Not written yet (Ascender writes it in its scheduled run).")),
     fold("Worth", h("p", {}, f.worth || "not known yet")),
     d.leads && (d.leads.history || []).length ? fold("How the leads changed", h("ol", { class: "small" },
-      d.leads.history.map((x) => h("li", {}, `${String(x.at || "").slice(0, 10)}, ${x.who}: ${x.what}`)))) : "",
+      d.leads.history.map((x) => h("li", {}, `${String(x.at || "").slice(0, 10)}, ${x.who}: ${x.what}`,
+        (x.lines || []).length ? h("ul", {}, x.lines.map((l) => h("li", {}, l))) : "")))) : "",
+    f.goal ? fold("Goal", h("p", {}, h("strong", {}, f.goal.goal_id || ""),
+      f.goal.priority !== null && f.goal.priority !== undefined ? ` (priority ${f.goal.priority})` : "",
+      f.goal.target ? `, target ${f.goal.target}` : "")) : "",
     fold("Path to an answer", path(f)),
     fold("Events", events(d.events || []), (d.events || []).length));
   return [
     backButton(), head, idLine,
-    summary(f),
+    summary(d),
     section("Evidence receipts", chips(d.case_id, d.receipts || [])),
     section("Investigation checklist", checklist(d.checklist || [], d.leads)),
     resolution(d),
@@ -395,6 +420,19 @@ function findingPane(d) {
     acc,
     section("Ask about this finding", helper.thread(d.case_id, quickPrompts(d))),
   ];
+}
+
+// The study's answer (the final one, a draft, or a set-aside round's).
+function answer(d) {
+  const a = d.answer;
+  if (!a || !(a.text || a.problem)) return "";
+  return h("div", { class: "answer-block" }, h("h3", { class: "small" }, a.label),
+    a.head || a.file ? h("p", { class: "muted small" }, a.head || "", a.file ? " " : "",
+      a.file ? h("cds-button", { kind: "ghost", size: "sm",
+        onclick: () => openFile(d.case_id, a.file) }, "The answer file") : "") : "",
+    a.text ? h("p", { class: "answer" }, a.text) : "",
+    a.problem ? h("cds-inline-notification", { kind: "warning", "low-contrast": true,
+      "hide-close-button": true, title: a.problem }) : "");
 }
 
 // -- one item ------------------------------------------------------------- //
@@ -416,6 +454,14 @@ function itemPane(d) {
     section("What is asked", plainItem(ref.plain || it.plain), guess(ref),
       whyAsks((ref.best_guess || {}).why_parts), ref.card ? goCardEl(ref.card) : "",
       ref.affects ? h("p", { class: "small muted" }, `How it affects findings: ${ref.affects}`) : "")];
+  if (d.batch_facts) {
+    out.push(section("Waits with others",
+      h("p", { class: "small" }, `${d.batch_what}: they wait together; answer each on its own.`),
+      h("ul", { class: "small" }, d.batch_facts.map((w) => h("li", {}, w.fact || w.item_id,
+        w.item_id === it.item_id ? h("span", { class: "muted" }, " (this one)")
+          : h("cds-button", { kind: "ghost", size: "sm",
+            onclick: () => openCard({ type: "item", id: w.item_id }) }, "Open it"))))));
+  }
   if (f) {
     out.push(section("Its finding",
       h("p", {}, h("strong", {}, d.finding_title), ` · ${f.short_id || f.case_id} · ${f.pool_id || ""}`),
@@ -429,7 +475,7 @@ function itemPane(d) {
       it.handled ? h("p", { class: "small" }, `Handled ${String(it.handled.at || "").slice(0, 10)}` +
         `${it.handled.by ? " by " + it.handled.by : ""}: ${it.handled.result || ""}`) : ""));
   }
-  out.push(h("cds-accordion", {}, fold("The full text", h("pre", { class: "notes" }, it.words || ""))));
+  out.push(h("cds-accordion", {}, fold("The full text", mdOr(it.words_html, it.words))));
   return out;
 }
 

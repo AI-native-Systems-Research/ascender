@@ -1,4 +1,4 @@
-"""The new page's JSON API and server (ascender/ui/api.py, app_server.py).
+"""The new page's JSON API and server (ascender/ui/api.py, server.py).
 
 Each test starts its own server on a free port, in a thread, and stops only
 that server, through the handle it kept (shutdown, server_close, join);
@@ -14,9 +14,10 @@ from pathlib import Path
 import pytest
 
 import guide_fakes as gf
+import ui_fakes
 from ascender import inbox, unattended
 from ascender.cases import store
-from ascender.ui import actions, api, app_server, data, links
+from ascender.ui import actions, api, data, links, server
 from test_findings_handoffs import made
 
 WHO = "Avery"
@@ -29,49 +30,8 @@ def _attended(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
-class App:
+class App(ui_fakes.Running):
     """One server, in a thread, stopped by its own handle."""
-
-    def __init__(self, ws: Path, *, environ=None, tools=None) -> None:
-        self.srv = app_server.AppServer(ws, environ=environ if environ is not None else {},
-                                        tools=tools)
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.thread.start()
-
-    def stop(self) -> None:
-        self.srv.shutdown()
-        self.srv.server_close()
-        self.thread.join(5)
-
-    def req(self, method, path, *, body=None, cookie=True, origin=True, token=True,
-            host=None, origin_value=None, ctype="application/json", raw=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=30)
-        h = {"Host": host or f"127.0.0.1:{self.srv.port}"}
-        if cookie:
-            h["Cookie"] = f"{self.srv.cookie}={self.srv.token}"
-        data_ = raw
-        if body is not None or raw is not None:
-            h["Content-Type"] = ctype
-            if origin:
-                h["Origin"] = origin_value or self.srv.origin
-            if token:
-                h[app_server.TOKEN_HEADER] = self.srv.token
-            if data_ is None:
-                data_ = json.dumps(body).encode()
-        c.request(method, path, body=data_, headers=h)
-        r = c.getresponse()
-        out = r.status, dict(r.getheaders()), r.read()
-        c.close()
-        return out
-
-    def get(self, path, **kw):
-        st, h, b = self.req("GET", path, **kw)
-        return st, (json.loads(b) if h.get("Content-Type", "").startswith("application/json")
-                    else b)
-
-    def post(self, path, body, **kw):
-        st, h, b = self.req("POST", path, body=body, **kw)
-        return st, json.loads(b)
 
     def both(self, name, cid, fields):
         """The two steps: preview, then Confirm with the fields it gave."""
@@ -203,6 +163,37 @@ def test_a_file_opens_only_inside_the_findings_folder(gws):
             api.file_view(gws.root, "oak-1", bad)
 
 
+def test_a_markdown_file_comes_laid_out_and_escaped_with_its_raw_text(gws):
+    d = store.case_dir(gws.root, "oak-1")
+    (d / "plan.md").write_text("# The plan\n\n<script>x</script> **now**\n")
+    (d / "x.txt").write_text("# not markdown\n")
+    v = api.file_view(gws.root, "oak-1", "plan.md")
+    assert v["html"].startswith("<h3>The plan</h3>")
+    assert "<script>" not in v["html"] and "&lt;script&gt;" in v["html"]
+    assert "<b>now</b>" in v["html"] and v["text"].startswith("# The plan")
+    assert api.file_view(gws.root, "oak-1", "x.txt")["html"] is None
+
+
+def test_an_items_full_text_comes_laid_out(gws):
+    iid = gws.item("setup", pool="_cluster", title="Fix the made-up token")
+    v = api.item_view(gws.root, iid)
+    assert v["item"]["words"] and v["item"]["words_html"].startswith("<")
+    assert "<script" not in v["item"]["words_html"]
+
+
+def test_the_notes_show_their_details_and_the_cut(gws, monkeypatch):
+    from ascender import guide
+    gws.notes("oak-1", "In short: made up.\nWhy it happened: a made-up cause.\n\n"
+                       "A line kept only here.\n")
+    n = api.finding_view(gws.root, "oak-1")["notes"]
+    assert "A line kept only here." in n["details"]
+    assert "In short:" not in n["details"] and n["cut"] is None
+    assert api.finding_view(gws.root, "oak-2")["notes"] is None
+    monkeypatch.setattr(guide, "MAX_NOTES_BYTES", 10)
+    n = api.finding_view(gws.root, "oak-1")["notes"]
+    assert n["cut"] == "[cut: the notes are over 10 bytes]"
+
+
 def test_charts_are_drawn_for_evidence_records():
     rec = {"span": [0, 10], "lines": [{"name": "x", "points": [
         {"start": 0, "end": 5, "value": 1.0, "words": "one"},
@@ -324,7 +315,7 @@ def test_every_post_needs_the_token_origin_host_and_json(gws, app_of):
     assert a.req("POST", path, body=body, host="elsewhere.example")[0] == 403
     assert a.req("POST", path, body=body, ctype="application/x-www-form-urlencoded")[0] == 415
     assert a.req("POST", path, raw=b"{not json")[0] == 400
-    assert a.req("POST", path, raw=b"x" * (app_server.MAX_BODY + 1))[0] == 413
+    assert a.req("POST", path, raw=b"x" * (server.MAX_BODY + 1))[0] == 413
     assert a.req("POST", "/api/action/no-such", body=body)[0] == 404
     assert a.req("GET", path)[0] == 405
     assert gf.tree(gws.root) == before
@@ -359,7 +350,7 @@ def test_only_the_windows_own_files_are_served(gws, app_of):
     assert st == 200 and h["Content-Type"].startswith("text/javascript")
     assert a.req("GET", "/web/vendor/fonts/IBMPlexSans-Regular.woff2")[1]["Content-Type"] \
         == "font/woff2"
-    for bad in ("/web/../app_server.py", "/web/vendor/manifest.json", "/web/nothing.js",
+    for bad in ("/web/../server.py", "/web/vendor/manifest.json", "/web/nothing.js",
                 "/web/vendor/../../server.py", "/static/ui.js", "/elsewhere"):
         assert a.req("GET", bad)[0] == 404, bad
 
@@ -414,14 +405,14 @@ def test_ui_next_refuses_to_start_unattended(gws):
     import argparse
     said = []
     args = argparse.Namespace(workspace=str(gws.root), port=0, no_open=True, next=True)
-    assert app_server.serve(args, out=said.append, environ={unattended.ENV: "1"}) == 2
+    assert server.serve(args, out=said.append, environ={unattended.ENV: "1"}) == 2
     assert "REFUSED" in said[0]
 
 
 def test_ui_next_says_when_the_folder_is_no_workspace(tmp_path, capsys):
     import argparse
     args = argparse.Namespace(workspace=str(tmp_path), port=0, no_open=True, next=True)
-    assert app_server.serve(args, out=lambda s: None, environ={}) == 2
+    assert server.serve(args, out=lambda s: None, environ={}) == 2
     assert "no cluster.yaml" in capsys.readouterr().err
 
 
@@ -468,3 +459,13 @@ def test_a_path_that_names_no_action_is_refused(path):
 ])
 def test_where_a_done_action_goes(redirect, want):
     assert api.where(redirect) == want
+
+
+def test_the_studys_answer_comes_with_its_head_and_file():
+    f = {"answer": {"kind": "draft", "level": "operator-config", "text": "Made-up answer.",
+                    "problem": None, "file": "cases/oak-1/study/answer.json"}}
+    a = api._answer("oak-1", f)
+    assert a["text"] == "Made-up answer." and a["file"] == "study/answer.json"
+    assert a["head"].startswith("Not approved yet.") and "operator-config" in a["head"]
+    assert api._answer("oak-1", {"answer": {"text": "x", "file": "/elsewhere"}})["file"] is None
+    assert api._answer("oak-1", {}) is None

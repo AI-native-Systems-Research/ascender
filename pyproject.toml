@@ -31,7 +31,7 @@ include = ["ascender*", "detectors*"]
 "detectors.headroom" = ["*.yaml", "*.sql", "*.md", "requirements.txt"]
 "detectors" = ["*.md"]
 "detectors.core" = ["*.md"]
-"ascender.ui" = ["static/*", "web/*", "web/vendor/*", "web/vendor/carbon/*", "web/vendor/fonts/*"]
+"ascender.ui" = ["web/*", "web/vendor/*", "web/vendor/carbon/*", "web/vendor/fonts/*"]
 
 [tool.pytest.ini_options]
 # One run for everything: the runner and recorder tests, the shared core, and

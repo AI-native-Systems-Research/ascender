@@ -74,25 +74,41 @@ def test_the_notices_count_the_batch_as_one_question(ws):
 
 
 def test_the_page_shows_the_batch_as_one_card(ws):
-    from test_case_ui import Running
-    from ascender.ui import lists, pages
+    from ui_fakes import Running
+    from ascender.ui import api
     items = [draft(ws, s)["item"] for s in ("cache-a", "cache-b")]
     key = guide.KIND_LIST["fact-approval"]
     r = Running(ws.root)
     try:
-        _, _, page = r.get(lists.list_link(key))
-        pages_of = [r.get(lists.item_page(iid, key))[2] for iid in items]
+        cards = r.cards("needs")
+        views = [r.item(iid) for iid in items]
+        previews = [r.preview(f"/inbox/{v['item']['item_id']}/answer",
+                              {"choice": "approve", "who": "Avery",
+                               "digest": v["item"]["digest"]}) for v in views]
     finally:
         r.stop()
-    # One row on To do, which opens the first; each fact still answered on
-    # its own page, which links the others.
-    part = page.split('<section class="list-pane"', 1)[1]
-    assert part.count(pages.e(pages._cap(guide.batch_what(2)))) == 1
-    assert part.count('<li class="row') == 1
-    assert pages.e(lists.item_page(items[0], key)) in part
-    assert "knowledge/cluster/cache-a.md" in part and "knowledge/cluster/cache-b.md" in part
-    for iid, one in zip(items, pages_of):
+    # One card in Needs you, which opens the first; each fact still
+    # answered on its own.
+    mine = [c for c in cards if c["list"] == key]
+    assert len(mine) == 1
+    c = mine[0]
+    assert c["title"] == api._cap(guide.batch_what(2))
+    assert c["item_id"] == items[0] and sorted(c["batch"]) == sorted(items)
+    for iid, v in zip(items, views):
+        assert v["item"]["item_id"] == iid
+        assert v["ref"]["fact"] in ("knowledge/cluster/cache-a.md", "knowledge/cluster/cache-b.md")
+    for st, res in previews:
+        assert st == 200 and "confirm" in res, res
+
+
+def test_each_fact_of_the_batch_names_the_others(ws):
+    from ui_fakes import Running
+    items = [draft(ws, s)["item"] for s in ("cache-a", "cache-b")]
+    r = Running(ws.root)
+    try:
+        views = [r.item(iid) for iid in items]
+    finally:
+        r.stop()
+    for iid, v in zip(items, views):
         other = next(x for x in items if x != iid)
-        assert f'action="/inbox/{iid}/answer"' in one
-        assert pages.e(lists.item_page(other, key)) in one
-        assert '<span class="pos">1 of 1</span>' in one
+        assert other in v["batch"]

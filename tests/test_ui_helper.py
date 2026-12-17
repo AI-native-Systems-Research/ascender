@@ -19,7 +19,7 @@ import yaml
 
 import guide_fakes as gf
 from ascender import unattended
-from ascender.ui import app_server, helper
+from ascender.ui import helper, server
 from detectors.core import facts
 
 DAY = gf.DAY
@@ -229,7 +229,7 @@ def test_history_is_cut_oldest_first():
 
 class _App:
     def __init__(self, ws):
-        self.srv = app_server.AppServer(ws, environ={})
+        self.srv = server.AppServer(ws, environ={})
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
 
@@ -246,7 +246,7 @@ class _App:
         data = None
         if body is not None:
             h.update({"Content-Type": "application/json", "Origin": self.srv.origin,
-                      app_server.TOKEN_HEADER: self.srv.token})
+                      server.TOKEN_HEADER: self.srv.token})
             data = json.dumps(body).encode()
         c.request(method, path, body=data, headers=h)
         r = c.getresponse()

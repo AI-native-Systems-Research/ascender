@@ -169,15 +169,30 @@ function goals() {
       h("p", { class: "small muted" }, `Rules: ${c.on || 0} on, ${c.off || 0} off, ` +
         `${c.blind || 0} blind, ${c["not set up"] || 0} not set up. On ${g.day || "no day"}: ` +
         ["crit", "warn", "ok", "no data"].map((k) => `${o[k] || 0} ${k}`).join(", ") + "."),
+      g.busy ? h("div", { class: "busy-line small" }, h("strong", {}, g.busy.day || ""), " ",
+        g.busy.strip_svg ? svgHTML(g.busy.strip_svg) : "", " ",
+        h("span", { class: "muted" }, g.busy.strip_text || "")) : "",
       h("table", { class: "grid goals" }, h("thead", {}, h("tr", {},
-        ["Goal", "Target", "Value", "Result", "Window by window"].map((x) => h("th", {}, x)))),
+        ["Goal", "Target", "Value", "Result", "Busy periods", "Window by window"].map((x) => h("th", {}, x)))),
       h("tbody", {}, (g.rows || []).map((row) => h("tr", { class: row.result || "" },
         h("td", {}, h("strong", {}, row.id), h("div", { class: "small muted" }, row.what || "")),
-        h("td", {}, row.target || ""), h("td", {}, row.value_text || ""),
+        h("td", {}, row.target || ""),
+        h("td", {}, h("div", {}, row.value_text || ""), row.bar_svg ? svgHTML(row.bar_svg) : ""),
         h("td", {}, h("cds-tag", { size: "sm", type: row.result === "missed" ? "red"
           : row.result === "met" ? "green" : "gray" }, row.result || "not checked")),
+        h("td", { class: "small" }, (row.busy_words || []).length
+          ? row.busy_words.map((x) => h("div", {}, x))
+          : h("span", { class: "muted" }, "not checked on busy periods")),
         h("td", { class: "ev-cell" }, Object.values(row.evidence || {}).map((ev) =>
           ev && ev.svg ? svgHTML(ev.svg) : ""))))))));
+  }
+  const wc = r.watch_cards || {};
+  if (Object.keys(wc).length) {
+    out.push(h("section", { class: "cfg-sec" }, h("h2", {}, "Also watched every day"),
+      h("p", { class: "small muted" }, codeWords(r.watch_help || "")),
+      ...Object.entries(wc).map(([pool, cards]) => h("div", {},
+        Object.keys(wc).length > 1 ? h("h3", { class: "wpool" }, `Pool ${pool}`) : "",
+        h("div", { class: "wgrid" }, cards.map(watchCard))))));
   }
   for (const grp of r.groups || []) {
     out.push(h("section", { class: "cfg-sec" }, h("h2", {}, grp.words),
@@ -189,10 +204,55 @@ function goals() {
         ...(r.pools || []).map((p) => {
           const f = (rule.fits || {})[p] || {};
           return h("td", { class: "small" }, f.state || "", f.outcome && f.outcome !== "not judged"
-            ? h("div", { class: `o-${f.outcome.replace(" ", "-")}` }, f.outcome) : "");
+            ? h("div", { class: `o-${f.outcome.replace(" ", "-")}` },
+              f.value_text && f.value_text !== f.outcome ? `${f.value_text} · ${f.outcome}` : f.outcome)
+            : "", f.bar_svg ? svgHTML(f.bar_svg) : "");
         })))))));
   }
   return out;
+}
+
+// Text with `code` spans, as code.
+function codeWords(text) {
+  return String(text).split("`").map((x, i) => (i % 2 ? h("code", {}, x) : x));
+}
+
+const WKIND = { ok: ["green", "checkmark"], warn: ["warm-gray", "warning"],
+  crit: ["red", "error"], none: ["gray", "subtract"] };
+
+// One watched check: its status (icon and words, never colour alone), its
+// figures, chips, lines and charts, its findings, and whether it opens them.
+function watchCard(c) {
+  const [tag] = WKIND[c.kind] || WKIND.none;
+  const sign = { ok: "✓", warn: "!", crit: "✕", none: "–" }[c.kind] || "";
+  return h("article", { class: `wcard w-${c.kind}` },
+    h("div", { class: "wcard-head" }, h("h4", {}, c.title),
+      h("cds-tag", { type: tag, size: "sm" }, `${sign} ${c.status}`)),
+    c.figures.length ? h("div", { class: "figs" }, c.figures.map((f) =>
+      h("div", { class: `fig ${f.kind || ""}` }, h("strong", {}, String(f.n)),
+        h("span", { class: "small muted" }, f.words)))) : "",
+    c.words ? h("p", { class: "small muted" }, c.words) : "",
+    c.chips.length ? h("div", { class: "chips" }, c.chips.map((x) =>
+      h("cds-tag", { type: x.hit ? "warm-gray" : "outline", size: "sm",
+        title: x.hit ? "changed" : "tracked, no change" }, (x.hit ? "! " : "") + x.words))) : "",
+    c.charts.filter((x) => !x.more).map((x) => h("div", { class: "evitem" },
+      x.label ? h("div", { class: "small" }, h("strong", {}, x.label)) : "", svgHTML(x.svg))),
+    c.charts.some((x) => x.more) ? h("cds-accordion", {}, h("cds-accordion-item",
+      { title: `All numbers (${c.charts.filter((x) => x.more).length})` },
+      c.charts.filter((x) => x.more).map((x) => h("div", { class: "evitem" },
+        h("div", { class: "small" }, h("strong", {}, x.label)), svgHTML(x.svg))))) : "",
+    c.lines.length ? h("ul", { class: "wlist small" }, c.lines.map((x) =>
+      h("li", { class: x.kind ? `l-${x.kind}` : "" }, x.text, x.svg ? svgHTML(x.svg) : ""))) : "",
+    c.findings.length ? h("ul", { class: "wfind small" }, h("li", { class: "muted" },
+      c.findings.length > 1 ? "Findings" : "Finding"), c.findings.map((f) => h("li", {},
+      h("a", { href: `#/all/finding/${encodeURIComponent(f.id)}` }, f.title),
+      f.short_id ? h("span", { class: "muted" }, ` · ${f.short_id}`) : "",
+      f.open ? "" : h("cds-tag", { size: "sm", type: "gray" }, "done")))) : "",
+    h("div", { class: "wfoot small muted" }, c.foot || "",
+      h("div", {}, c.on ? h("cds-tag", { size: "sm", type: "green" }, "opens findings")
+        : [h("cds-tag", { size: "sm", type: "gray" }, "watch only"),
+          " turn on with ", h("code", {}, `turned_on: [${c.key}]`), " in ",
+          h("code", {}, "rules/watch-only.yaml")])));
 }
 
 // -- Rule fits ---------------------------------------------------------------- //
@@ -255,15 +315,15 @@ function standing() {
         h("ul", { class: "small" }, s.still_asks.map((x) => h("li", {}, x)))) : "",
       h("div", { class: "buttons" },
         on ? editButton("Turn it off", () => form("Turn the standing rule off", (body) => body.append(
-          h("p", {}, "Every go asks you again.")), (v) => act("rule-off", null, { who: v.who })))
+          h("p", {}, "Every go asks you again.")), (v) => act("rule-off", null, { who: v.who, version: s.version || "" })))
           : editButton("Turn it on", () => form("Turn the standing rule on", (body) => {
             const boxes = (s.steps_all || []).map((st) => h("cds-checkbox", { name: `only_${st}`,
               value: st, checked: true }, cap((s.steps || {})[st] || st)));
             body.append(h("p", { class: "small" }, "Untick any step it should not cover."), ...boxes);
           }, (v) => {
+            // Every ticked step: the server turns a full list into "all of them".
             const only = Object.entries(v).filter(([k]) => k.startsWith("only_")).map(([, x]) => x);
-            const all = only.length === (s.steps_all || []).length;
-            return act("rule-on", null, { who: v.who, only: all ? [] : only });
+            return act("rule-on", null, { who: v.who, version: s.version || "", only });
           })))),
     block("Cost and loop limits", `${cap(s.cost_limit_text)}. ${cap(s.loop_limits_text)}.`,
       "ascender cluster change draft --set-cost-limit hours=H,dollars=D",

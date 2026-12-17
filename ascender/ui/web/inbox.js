@@ -109,10 +109,16 @@ function isHere(c) {
   return !!o && o.type === t.type && o.id === t.id;
 }
 
+// A done finding's note is its ended line; say it once.
+const same = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+
 function cardEl(c, group) {
   const isOpen = isHere(c);
   const unread = !seen.has(seenKey(c));
-  const meta = [c.short_id, c.pool, ago(c.age)].filter(Boolean).join(" · ");
+  const seenDays = c.seen && c.kind === "handoff"
+    ? (c.seen.days === 1 ? `seen 1 day, on ${c.seen.last}` : `seen ${c.seen.days} days, last on ${c.seen.last}`)
+    : "";
+  const meta = [c.short_id, c.pool, seenDays || ago(c.age)].filter(Boolean).join(" · ");
   const tick = (group === "routine" || app.state.folder === "handoffs") && c.digest
     ? h("cds-checkbox", { class: "tick", checked: group === "routine" || null,
       "aria-label": `Tick ${c.title}`, dataset: { id: c.id }, onclick: (e) => e.stopPropagation() })
@@ -128,9 +134,12 @@ function cardEl(c, group) {
     h("div", { class: "c-top" },
       h("cds-tag", { type: TAG[c.kind] || "gray", size: "sm" }, c.kind_words),
       sevTag(c.severity),
+      c.passed_on && c.kind === "handoff"
+        ? h("cds-tag", { type: "outline", size: "sm", title: "You passed it on; it has not shipped yet" },
+          "Passed on") : "",
       h("span", { class: "c-age" }, c.note || "")),
     h("div", { class: "c-title" }, c.title),
-    c.ask ? h("div", { class: "c-ask" }, c.ask) : "",
+    c.ask && !same(c.ask, c.note) ? h("div", { class: "c-ask" }, c.ask) : "",
     h("div", { class: "c-meta" }, meta)));
   el._card = c;
   return el;
@@ -142,6 +151,10 @@ function cards() {
   const name = view.folders.find((f) => f.key === app.state.folder).name;
   head.append(h("h2", {}, name), h("span", { class: "muted" },
     `${view.total} card${view.total === 1 ? "" : "s"}`));
+  if (view.pickup && ["needs", "done"].includes(app.state.folder)) {
+    list.appendChild(h("p", { class: "pickup small muted" }, view.pickup.words,
+      app.state.folder === "done" ? "." : h("span", {}, " (", h("a", { href: "#/done" }, "see Done"), ").")));
+  }
   const shown = view.groups.filter((g) => g.cards.length);
   if (!shown.length) list.appendChild(h("p", { class: "none" },
     app.state.q || app.state.pool ? "No card matches." : NO_CARDS[app.state.folder]));
@@ -207,7 +220,10 @@ function shipBar() {
   const bar = document.getElementById("ship-bar");
   if (app.state.folder !== "handoffs" || !view.total) { bar.hidden = true; return; }
   bar.hidden = false;
-  clear(bar).append(h("span", { class: "muted" }, "Tick the hand-offs that shipped, then "),
+  const passed = [...document.querySelectorAll("#cards .card")]
+    .filter((el) => el._card && el._card.passed_on).length;
+  clear(bar).append(h("span", { class: "muted" }, (passed ? `${passed} passed on. ` : "") +
+    "Tick the hand-offs that shipped, then "),
     h("cds-button", { kind: "primary", size: "sm", onclick: ship }, "Mark as shipped"));
 }
 

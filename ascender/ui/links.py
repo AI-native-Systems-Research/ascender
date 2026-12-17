@@ -1,8 +1,8 @@
-"""The links and fixed words the actions share with the pages.
+"""The links and fixed words the actions share.
 
-ascender.ui.actions builds the next page's link and the Confirm words from
-these, so it needs no page code. ascender.ui.pages uses the same names
-(it imports them from here).
+ascender.ui.actions builds where each Done leads and the Confirm words from
+these, so it needs no page code. ascender.ui.api reads the same links back
+(api.route, api.where).
 """
 from __future__ import annotations
 

@@ -8,9 +8,9 @@ import re
 
 import pytest
 
-from ascender.ui import app_server
+from ascender.ui import server
 
-WEB = app_server.WEB
+WEB = server.WEB
 OWN = sorted(p for p in WEB.iterdir() if p.is_file())
 #: The one outside-looking string allowed: the SVG namespace, which is a
 #: name, never fetched.
@@ -30,12 +30,12 @@ def test_there_are_files_to_check():
 
 
 def test_every_own_file_is_served():
-    assert {p.name for p in OWN} == set(app_server.WEB_FILES)
+    assert {p.name for p in OWN} == set(server.WEB_FILES)
 
 
 @pytest.mark.parametrize("path", OWN, ids=lambda p: p.name)
 def test_every_file_named_is_on_the_servers_list(path):
-    served = app_server.web_files()
+    served = server.web_files()
     for ref in _refs(path.read_text(encoding="utf-8")):
         if not ref.startswith("/web/"):
             assert ref == "/", (path.name, ref)
@@ -52,7 +52,7 @@ def test_nothing_is_loaded_from_outside(path):
 
 
 def test_the_vendored_modules_import_only_each_other():
-    served = app_server.web_files()
+    served = server.web_files()
     imp = re.compile(r"""(?:from|import)\s*\(?\s*["']([^"']+)["']""")
     for rel, p in served.items():
         if not (rel.startswith("vendor/") and rel.endswith(".js")):
@@ -71,4 +71,4 @@ def test_the_page_has_no_inline_script_or_style():
     assert not re.search(r"<script(?![^>]*\bsrc=)", html)
     assert " style=" not in html and "<style" not in html
     assert not re.search(r"\son[a-z]+=", html)
-    assert "script-src 'self'" in app_server.HEADERS["Content-Security-Policy"]
+    assert "script-src 'self'" in server.HEADERS["Content-Security-Policy"]

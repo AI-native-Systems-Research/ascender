@@ -1,6 +1,6 @@
 """What the case pages show, read fresh from the workspace on every call.
 
-No HTML here (ascender.ui.pages turns this into pages) and no writes. Cases
+No HTML here (ascender.ui.api turns this into JSON) and no writes. Cases
 are read with the same reader as `ascender cases` (store.LocalWorkQueue),
 inbox items with ascender.inbox, goal priorities with store.goal_priorities,
 so there is one way to read a case.

@@ -2,14 +2,16 @@
 classes only (the page's CSP forbids a style attribute).
 
 `evidence_line` draws what a check judged, window by window
-(ascender/evidence.py records); `stall_strip` draws one stall event. Every
+(ascender/evidence.py records); `stall_strip` draws one stall event; `bar`
+draws a number against its levels; `busy_strip` draws a pool's busy
+windows across one day. Every
 value from the workspace is escaped. No file reads, no page frame: the
 pages and the JSON API both send these strings as they are.
 """
 from __future__ import annotations
 
 from html import escape
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 
 def e(v: Any) -> str:
@@ -177,3 +179,108 @@ def stall_strip(strip: Optional[Mapping[str, Any]], label: str) -> str:
     return (f'<svg class="strip" viewBox="0 0 {STRIP_W} {STRIP_H}" width="{STRIP_W}" '
             f'height="{STRIP_H}" role="img" aria-label="{e(label)}"><title>{e(label)}</title>'
             + "".join(out) + "</svg>")
+
+
+# -- a number against its levels ------------------------------------------- #
+
+BAR_W, BAR_H, BAR_PAD = 180, 16, 6
+
+
+def short(x: float, unit: Optional[str] = None) -> str:
+    """A number in a few digits, with % or x for its unit."""
+    a = abs(x)
+    if a >= 1000:
+        s = f"{x:,.0f}"
+    elif a >= 100:
+        s = f"{x:.0f}"
+    elif a >= 10:
+        s = f"{x:.1f}"
+    elif a >= 1:
+        s = f"{x:.2f}".rstrip("0").rstrip(".")
+    else:
+        s = f"{x:.3g}"
+    return s + {"percent": "%", "factor": "x"}.get(unit or "", "")
+
+
+def zone(x: float, th: Mapping[str, float]) -> str:
+    if x > th.get("crit_above", float("inf")) or x < th.get("crit_below", float("-inf")):
+        return "crit"
+    if x > th.get("warn_above", float("inf")) or x < th.get("warn_below", float("-inf")):
+        return "warn"
+    return "ok"
+
+
+def bar(value: Optional[float], th: Mapping[str, float], *, dot: str, label: str,
+        normal: Optional[float] = None, unit: Optional[str] = None,
+        width: int = BAR_W) -> str:
+    """A bar with its OK, warn and critical zones, a dot at the value and a
+    tick at normal. No bar when there are no levels, or when OK is a single
+    point (warn above 0, say): the words say it better."""
+    if value is None or not th:
+        return ""
+    cuts = sorted(set(th.values()))
+    pts = [value, *cuts] + ([normal] if normal is not None else [])
+    lo, hi = min(0.0, *pts), max(pts)
+    if unit == "ratio" and lo >= 0 and hi <= 1:
+        hi = 1.0
+    else:
+        hi = hi + (hi - lo) * 0.15
+    if hi <= lo:
+        hi = lo + 1.0
+    edges = [lo, *(c for c in cuts if lo < c < hi), hi]
+    segs = [(a, b, zone((a + b) / 2, th)) for a, b in zip(edges, edges[1:]) if b > a]
+    if not any(z == "ok" for _a, _b, z in segs):
+        return ""
+
+    def x(v: float) -> float:
+        return BAR_PAD + (v - lo) / (hi - lo) * (width - 2 * BAR_PAD)
+    out = [f'<rect class="z-{z}" x="{x(a):.1f}" y="5" width="{x(b) - x(a):.1f}" height="6"/>'
+           for a, b, z in segs]
+    if normal is not None:
+        out.append(f'<line class="normal" x1="{x(normal):.1f}" x2="{x(normal):.1f}" '
+                   f'y1="1" y2="15"/>')
+    out.append(f'<circle class="dot {e(dot)}" cx="{x(value):.1f}" cy="8" r="5"/>')
+    return (f'<svg class="bar" viewBox="0 0 {width} {BAR_H}" width="{width}" height="{BAR_H}" '
+            f'role="img" aria-label="{e(label)}"><title>{e(label)}</title>{"".join(out)}</svg>')
+
+
+# -- a pool's busy windows across one day ---------------------------------- #
+
+#: A busy window set's name (ascender/busy.py).
+BUSY_SET_WORDS = {"pressure": "Busy", "peak": "Busiest hour"}
+
+
+def busy_strip(pool: str, s: Optional[Mapping[str, Any]]) -> Optional[dict[str, str]]:
+    """{"svg", "text"}: a thin 24-hour strip of the pool's busy windows on
+    the day shown, busy (pressure) and the busiest hour (peak), each named
+    in words too; {"text"} alone when they are not known; None with no
+    busy data."""
+    if not s:
+        return None
+    res = s.get("result")
+    if res in ("not known", None) and not s.get("pressure"):
+        why = f": {s['why']}" if s.get("why") else ""
+        return {"svg": "", "text": f"busy periods on {s.get('day')} not known{why}"}
+    rects: list[str] = []
+    words: list[str] = []
+    for name, cls in (("pressure", "busy-p"), ("peak", "busy-k")):
+        for w in s.get(name) or []:
+            x = w["from"] * STRIP_W
+            wd = max(1.0, (w["to"] - w["from"]) * STRIP_W)
+            y, h = (0, STRIP_H) if name == "pressure" else (STRIP_H - 4, 4)
+            rects.append(f'<rect class="{cls}" x="{x:.1f}" y="{y}" width="{wd:.1f}" '
+                         f'height="{h}"><title>{e(BUSY_SET_WORDS[name])} '
+                         f'{e(w["text"])}</title></rect>')
+        if s.get(name):
+            words.append(f"{BUSY_SET_WORDS[name].lower()}: "
+                         + ", ".join(w["text"].replace(" UTC", "") for w in s[name]))
+    ticks = "".join(f'<line class="busy-t" x1="{STRIP_W * h / 24:.1f}" y1="0" '
+                    f'x2="{STRIP_W * h / 24:.1f}" y2="{STRIP_H}"/>' for h in (6, 12, 18))
+    text = ("; ".join(words) + " UTC") if words else "no busy period"
+    label = f"{pool} busy periods on {s.get('day')}: " + ("; ".join(words) + " UTC"
+                                                          if words else "none")
+    svg = (f'<svg class="busy-strip" viewBox="0 0 {STRIP_W} {STRIP_H}" width="{STRIP_W}" '
+           f'height="{STRIP_H}" role="img" aria-label="{e(label)}"><title>{e(label)}</title>'
+           f'<rect class="busy-day" x="0" y="0" width="{STRIP_W}" height="{STRIP_H}"/>'
+           f'{ticks}{"".join(rects)}</svg>')
+    return {"svg": svg, "text": text}

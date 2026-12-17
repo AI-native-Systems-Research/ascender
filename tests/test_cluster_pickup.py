@@ -327,27 +327,34 @@ def test_an_undone_change_is_not_made_again(ws):
     assert (ws / "cluster.yaml").read_text() == CLUSTER
 
 
-def test_the_page_and_the_session_name_the_same_command():
+def test_the_session_names_the_command():
     from ascender import moving_on
-    from ascender.ui import pages
-    assert pages.PICKUP_BY == cp.BY
     assert moving_on.COMMANDS["pickup"] == "ascender cluster pick-up"
     assert standing_rule.SESSION_STEPS["pickup"] == standing_rule.CLUSTER_CHANGE
 
 
-def test_to_do_and_handled_say_what_ascender_handled_by_itself(ws):
-    from ascender.ui import data, lists, pages
+def test_done_shows_the_change_ascender_handled_by_itself(ws):
+    """The handled item is on Done's Handled list, and its card says who
+    handled it: the pick-up command (cp.BY)."""
+    from ascender.ui import api, lists
+    _rule_on(ws)
+    iid = _item(ws, _new_router())
+    _pick(ws)
+    v = api.inbox_view(ws, "done")
+    [handled] = [g for g in v["groups"] if g["key"] == lists.HANDLED]
+    [c] = [c for c in handled["cards"] if c.get("item_id") == iid]
+    assert c["kind"] == "handled" and f"by {cp.BY}" in c["note"]
+
+
+def test_needs_you_says_what_ascender_handled_by_itself_this_week(ws):
+    from ascender.ui import api
     _rule_on(ws)
     _item(ws, _new_router())
     _pick(ws)
-    ctx = pages.Ctx(workspace=str(ws), cluster_id="c1", token="t", fingerprint="f",
-                    loaded_at="10:00:00")
-    today = ledger.now_text()[:10]
-    todo = pages.todo_page(ctx, data.todo_view(ws), today=today)
-    assert "Ascender handled 1 cluster change by itself this week" in todo
-    assert pages.e(lists.list_link(lists.HANDLED)) in todo
-    found = pages.findings_page(ctx, data.findings_view(ws), lists.HANDLED, today=today)
-    assert "Ascender handled 1 cluster change by itself this week" in found
+    for folder in ("needs", "done"):
+        v = api.inbox_view(ws, folder)
+        assert v["pickup"] == {"count": 1, "words": "Ascender handled 1 cluster change by "
+                                                    "itself this week, without asking you"}
 
 
 # --------------------------------------------------------------------------- #

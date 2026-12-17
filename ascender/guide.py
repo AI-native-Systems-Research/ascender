@@ -2432,7 +2432,7 @@ def _cost_number(v: Any) -> bool:
 
 def card_lines(card: Mapping[str, Any]) -> list[str]:
     """One go's card as text (a GoCard, from `build_map`): the same rows the
-    page's card shows (ascender/ui/pages.go_card), so chat and the page show
+    page's Confirm shows (web/app.js, from the GoCard), so chat and the page show
     the same card (findings guide design, owner 2026-11-25: "One card per go:
     the finding, what it's worth, the plan in a few lines, the cost, and
     Ascender's recommendation"). The `ascender-guide` skill shows it before
