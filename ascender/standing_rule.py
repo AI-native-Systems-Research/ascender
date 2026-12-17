@@ -870,9 +870,13 @@ def set_with_yes(ws: Path, action: str, *, digest: str, who: str, by: str, quote
     unattended.refuse_if_set(what, environ)
     try:
         name = cluster_change._person(who, what)
-        agent = cluster_change._person(by, f"{what} (--by, the agent's name)")
     except cluster_change.ClusterChangeError as exc:
         raise RuleError(str(exc)) from None
+    # `by` names the agent, not a person: "agent" is fine, a placeholder or
+    # an empty name is not.
+    agent = str(by or "").strip()
+    if not agent or agent.startswith("<") or "\n" in agent:
+        raise RuleError(f"{what}: say which agent sends it (--by, the agent's name)")
     plan = plan_set(ws, action, only=only, without=without, environ=environ)
     if plan["state"] == "already":
         return {"state": "already", "event": plan["event"]}

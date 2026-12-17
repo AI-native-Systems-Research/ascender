@@ -488,15 +488,6 @@ def test_set_needs_the_owners_own_name(ws, who):
     assert SR.state(ws)["on"] is False
 
 
-@pytest.mark.parametrize("by", ["", "<agent>", "agent"])
-def test_set_needs_the_agents_name(ws, by):
-    plan = SR.plan_set(ws, "on", environ=ATTENDED)
-    with pytest.raises(SR.RuleError):
-        SR.set_with_yes(ws, "on", digest=plan["code"], who="Avery", by=by,
-                        quote=f"yes {plan['code']}", environ=ATTENDED)
-    assert SR.state(ws)["on"] is False
-
-
 def test_set_a_change_to_the_rule_since_the_preview_makes_the_code_stale(ws):
     plan = SR.plan_set(ws, "on", environ=ATTENDED)
     SR.turn_on(ws, who="Avery", environ=ATTENDED, only=[SR.PLAN])
@@ -523,6 +514,23 @@ def test_set_only_with_without_and_off_with_only_are_refused(ws):
         SR.plan_set(ws, "off", only=[SR.PLAN], environ=ATTENDED)
     with pytest.raises(SR.RuleError, match="off"):
         SR.plan_set(ws, "off", without=[SR.PLAN], environ=ATTENDED)
+
+
+@pytest.mark.parametrize("by", ["agent", "claude-code"])
+def test_set_by_takes_the_agents_name_as_the_docs_show(ws, by):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    res = SR.set_with_yes(ws, "on", digest=plan["code"], who="Avery", by=by,
+                          quote=f"yes {plan['code']}", environ=ATTENDED)
+    assert res["state"] == "on" and res["event"]["detail"]["by"] == by
+
+
+@pytest.mark.parametrize("by", ["", "  ", "<agent>", "a\nb"])
+def test_set_by_refuses_a_placeholder_or_no_name(ws, by):
+    plan = SR.plan_set(ws, "on", environ=ATTENDED)
+    with pytest.raises(SR.RuleError, match="--by"):
+        SR.set_with_yes(ws, "on", digest=plan["code"], who="Avery", by=by,
+                        quote=f"yes {plan['code']}", environ=ATTENDED)
+    assert _events_bytes(ws) is None
 
 
 def test_set_off_records_the_route_and_already_off_has_no_code(ws):
