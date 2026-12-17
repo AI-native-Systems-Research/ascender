@@ -596,8 +596,9 @@ in a few lines:
 
 - the tick: the days done, findings started or given new flags, done
   findings the change check reopened (and why), findings it paused as maybe
-  stale, findings waiting at rung 3, goals missed or not known, and how many
-  inbox items wait;
+  stale, findings waiting at rung 3, goals missed or not known, how many
+  inbox items wait, and how long it took (its "Tick took" line, and each
+  day's "This day took" line);
 - the moving-on run: for each finding that moved, the steps it went
   through, where it stopped and why; anything approved under the standing
   rule (say "by Ascender, under the standing rule"); each go and question
