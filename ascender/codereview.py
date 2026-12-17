@@ -211,6 +211,9 @@ def code_changes(doc: Mapping[str, Any], cluster: scope.Cluster) -> list[dict[st
                 u["containers"].append(str(ch["container"]))
             u["changes"].append({k: ch.get(k) for k in ("object", "kind", "component",
                                                         "container", "was", "now")})
+            if ch.get("was_day"):
+                # its server was not recorded on the day compared with
+                u["changes"][-1]["was_day"] = ch["was_day"]
     out = []
     for k in sorted(units):
         u = units[k]
@@ -1016,13 +1019,23 @@ def _ask(ws: Path, *, unit: Mapping[str, Any], day: str, cid: str, folder: Path,
     return path.stem
 
 
+def old_side_day(doc: Mapping[str, Any], unit: Mapping[str, Any]) -> Optional[str]:
+    """The day the old side is read from: the day the versions were compared
+    with, or, when every change of the unit was compared with one older day
+    that recorded its server (the day between missed it), that day."""
+    back = {c.get("was_day") for c in unit.get("changes") or []}
+    if len(back) == 1 and None not in back:
+        return str(back.pop())
+    return (doc.get("compared_with") or {}).get("versions")
+
+
 def prepare_one(ws: Path, *, doc: Mapping[str, Any], unit: Mapping[str, Any],
                 cluster: scope.Cluster, by: str, at: Optional[str],
                 live: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Prepare one review. `live`: an answer just given in chat or on the
     page to one of its questions (answer_ask), used as an answer file is."""
     day = doc["snapshot_id"]
-    old_day = (doc.get("compared_with") or {}).get("versions")
+    old_day = old_side_day(doc, unit)
     if not old_day:
         raise ReviewError(f"changes/{day}.json compared the versions with no earlier day")
     cid = doc.get("cluster_id") or cluster.cluster_id
