@@ -41,6 +41,11 @@ names (adapted, mixed), not to cluster.yaml's active ones. So the daily run
 asks the shared traffic questions first, and each day's dry runs get a
 cluster.yaml whose active EPPs are the ones that day's saved traffic
 replies name (`cluster_for_day`). A back-filled day uses its own traffic.
+On a pods day whose carry says `scope_by_endpoints` (issue 177 step 2),
+each pool is scoped by the servers in its EPPs' endpoint lists, and the
+day's provisional pools get dry runs too (rule pack and peer group, from a
+temporary cluster.yaml that names them; ascender/provisional.py). The
+saved config stays the workspace's own cluster.yaml.
 
 Questions are de-duplicated per tool by query text (whitespace ignored), the
 same way the tools' own query caches do; the first label wins. A text two
@@ -271,13 +276,16 @@ def dedupe(raws: Iterable[RawQ]) -> list[RawQ]:
 
 def load_pools(workspace: Optional[Path], detectors_dir: Path = DEFAULT_DETECTORS,
                cluster_path: Optional[Path] = None) -> list[dict[str, Any]]:
-    """Each declared pool's id, namespace and EPP names, from `cluster_file`."""
+    """Each declared pool's id, namespace and EPP names, from `cluster_file`,
+    then each provisional pool's (a day's temporary cluster.yaml only)."""
     path = Path(cluster_path) if cluster_path else cluster_file(workspace)
     doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     pools = []
     for p in doc.get("pools") or []:
         epps = [e["name"] for e in doc.get("epps") or [] if e.get("pool") == p["id"]]
         pools.append({"id": p["id"], "namespace": p.get("namespace"), "epps": epps})
+    for p in doc.get("provisional_pools") or []:
+        pools.append({"id": p["id"], "namespace": p.get("namespace"), "epps": []})
     if not pools:
         raise ValueError(f"{path} declares no pool")
     return pools
@@ -400,16 +408,18 @@ def cluster_file(workspace: Optional[Path]) -> Path:
 def pool_scopes(cluster_path: Path, *, lookback: str = "1d",
                 pool_ids: Optional[Iterable[str]] = None,
                 traffic: Optional[Mapping[str, Any]] = None) -> list[Any]:
-    """Each declared pool's variables (detectors.core.scope), in cluster.yaml
-    order (only `pool_ids`, when given). The tools fill their templates from
-    exactly these. `traffic`: {pool: block} of a pods-form day's check, so a
-    pool's router variables are the ones its tools use that day."""
+    """Each watched pool's variables (detectors.core.scope), in cluster.yaml
+    order, then the day's provisional pools (only `pool_ids`, when given).
+    The tools fill their templates from exactly these. `traffic`: {pool:
+    block} of a pods-form day's check, so a pool's router variables, and
+    (on a day scoped by the endpoint lists) its servers, are the ones its
+    tools use that day."""
     from detectors.core import scope as core_scope
     cluster = core_scope.load_cluster(cluster_path)
     wanted = None if pool_ids is None else set(pool_ids)
     blocks = traffic or {}
     return [core_scope.pool_scope(cluster, pid, lookback=lookback, traffic=blocks.get(pid))
-            for pid in cluster.pool_ids() if wanted is None or pid in wanted]
+            for pid in cluster.watched_pool_ids() if wanted is None or pid in wanted]
 
 
 # --------------------------------------------------------------------------- #
@@ -422,9 +432,13 @@ def pool_scopes(cluster_path: Path, *, lookback: str = "1d",
 #: day's own saved replies to the shared traffic questions say otherwise
 #: (adapted: another EPP took the traffic; mixed: a split), the dry runs get
 #: a cluster.yaml whose active EPPs are the ones in use, so the list asks
-#: exactly the texts the tools will ask. A namespace that also holds an
-#: undeclared pool gets a stand-in pool there, so the list scopes the pool's
-#: vLLM and GPU questions by its server label, as the tools then do.
+#: exactly the texts the tools will ask. On a legacy-form day, a namespace
+#: that also holds an undeclared pool gets a stand-in pool there, so the
+#: list scopes the pool's vLLM and GPU questions by its server label, as the
+#: tools then do. On a pods-form day the dry runs get the day's check
+#: itself; there, on a day scoped by the endpoint lists, an undeclared
+#: InferencePool with traffic is watched as a provisional pool instead
+#: (issue 177 step 2: its own questions, scoped by its endpoint list).
 STAND_IN_POOL = "undeclared-pool-{n}"
 
 
@@ -441,7 +455,9 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any, *,
     that cannot be used is not used, as the runner and the tools do with
     the same file: the day is checked with no carry, only with the saved
     discovery its verdict run is given (none: no history at all), and
-    `notes` (when given) gets the tools' words for it."""
+    `notes` (when given) gets the tools' words for it. A pods day whose
+    carry says so (`scope_by_endpoints`) is checked with its endpoint
+    lists too (issue 177 step 2), as the tools check it."""
     if workspace is None:
         return None
     path = Path(workspace) / "snapshots" / day.isoformat() / "replies" / "replies.jsonl"
@@ -453,7 +469,8 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any, *,
     texts = {normalize(core_traffic.TRAFFIC_QUERY): "traffic",
              normalize(core_traffic.POD_TRAFFIC_QUERY): "traffic_by_pod",
              normalize(core_traffic.EPP_POOL_QUERY): "epp_pools",
-             normalize(core_traffic.EPP_POOL_FALLBACK_QUERY): "epp_pools_fallback"}
+             normalize(core_traffic.EPP_POOL_FALLBACK_QUERY): "epp_pools_fallback",
+             normalize(core_traffic.ENDPOINTS_QUERY): "endpoints"}
     found: dict[str, Any] = {}
     for r in core_replies.read_replies(path):
         key = texts.get(normalize(r.question.query))
@@ -479,7 +496,7 @@ def day_traffic(day: date, workspace: Optional[Path], cluster: Any, *,
         carry = traffic_carry.build_carry(Path(workspace), day.isoformat())
     return core_traffic.check_traffic(
         cluster, found["traffic_by_pod"], [found.get("epp_pools"), found.get("epp_pools_fallback")],
-        previous=previous, form="pods", carry=carry)
+        previous=previous, form="pods", carry=carry, endpoints=found.get("endpoints"))
 
 
 def _pods_notes(cluster: Any, result: dict[str, Any]
@@ -502,7 +519,19 @@ def _pods_notes(cluster: Any, result: dict[str, Any]
             notes[pid] += " (provisional)"
         for ip in block.get("other_inference_pools") or []:
             notes[pid] += f"; namespace also holds undeclared InferencePool {ip}"
+        notes[pid] += _servers_note(block)
     return dict(result, pools=pools), notes
+
+
+def _servers_note(block: Mapping[str, Any]) -> str:
+    """How a pods day's list scopes a pool's servers, when the day has
+    endpoint lists (issue 177 step 2); "" on any other day."""
+    if block.get("servers_from") == "endpoint_lists":
+        n = len(block.get("endpoint_servers") or [])
+        return f"; servers from the endpoint lists ({n})"
+    if block.get("servers_from") == "label":
+        return f"; servers by label ({block.get('servers_why') or 'no usable endpoint list'})"
+    return ""
 
 
 def _cluster_doc_for_traffic(doc: dict[str, Any], cluster: Any, result: dict[str, Any]
@@ -685,12 +714,34 @@ def cluster_for_day(day: date, workspace: Optional[Path],
             notes[CLUSTER] = "; ".join(carry_notes)
         info["traffic"] = notes
         info["traffic_blocks"] = dict(given["pools"])
+        prov = dict(result.get("provisional_pools") or {})
+        info["unwatched"] = {f"{r['namespace']}/{r['name']}": r["unwatched_why"]
+                             for r in (result.get("cluster") or {}).get("inference_pools") or []
+                             if r.get("unwatched_why")}
         with tempfile.TemporaryDirectory(prefix="ascender-traffic-") as t:
             path = Path(t) / "traffic-result.json"
             path.write_text(json.dumps(given, indent=2, sort_keys=True) + "\n",
                             encoding="utf-8")
             info["traffic_result"] = str(path)
-            yield base, info
+            if not prov:
+                yield base, info
+                return
+            # Provisional pools (issue 177 step 2): the dry runs get a
+            # temporary cluster.yaml that lists them, with generic rules and
+            # empty baselines beside it (ascender.provisional). The day's
+            # config-used keeps the real cluster.yaml.
+            from ascender import provisional
+            eff = provisional.effective_dir(base, result, Path(t) / "provisional")
+            info["traffic_blocks"].update(prov)
+            info["pool_ids"] = list(info["pool_ids"]) + sorted(prov)
+            info["provisional"] = {
+                pid: (f"provisional pool: InferencePool {b.get('inference_pool')} in "
+                      f"{b.get('namespace')}, watched since {b.get('since')}; "
+                      f"{', '.join(b.get('epps') or []) or 'no router'}; servers from its "
+                      f"endpoint list ({len(b.get('endpoint_servers') or [])}); generic "
+                      "rules, no headroom (no cost model)")
+                for pid, b in sorted(prov.items())}
+            yield eff, info
         return
     doc = yaml.safe_load(Path(base).read_text(encoding="utf-8")) or {}
     eff, notes = _cluster_doc_for_traffic(doc, cluster, result)
@@ -733,6 +784,8 @@ def run_dry_runs(detectors_dir: Path, moment: str,
     Returns per tool: "runs" (one {"pool", "stdout", "sidecar"} per pool, in
     cluster.yaml order), the joined "stdout" (and "sidecar"), and "cluster",
     the cluster.yaml used. dedupe() later drops a text two pools both ask.
+    A provisional pool (issue 177 step 2, ascender.provisional) has no
+    headroom run: it has no cost model.
 
     Each dry run imports the tools as `detectors.<tool>` from the checkout
     that holds `detectors_dir` (its parent goes first on the import path),
@@ -744,6 +797,9 @@ def run_dry_runs(detectors_dir: Path, moment: str,
                          "since the tools are imported as detectors.<tool>")
     cluster = Path(cluster_path) if cluster_path else cluster_file(workspace)
     pool_ids = [sc.pool_id for sc in pool_scopes(cluster, pool_ids=pool_ids)]
+    from detectors.core import scope as core_scope
+    loaded = core_scope.load_cluster(cluster)
+    skip = {pid: {"headroom"} for pid in pool_ids if loaded.is_provisional(pid)}
     out: dict[str, dict[str, Any]] = {t: {"runs": [], "cluster": str(cluster)} for t in TOOLS}
     with tempfile.TemporaryDirectory(prefix="ascender-dry-") as t:
         tmp = Path(t)
@@ -791,6 +847,8 @@ def run_dry_runs(detectors_dir: Path, moment: str,
                     ("headroom", detectors_dir / TOOL_DIRS["headroom"],
                      ["--state", str(tmp / "headroom-state"), "run", "--dry-run",
                       "--at", moment, *where, "--pool", pool_id])):
+                if tool in skip.get(pool_id, ()):
+                    continue
                 side = tmp / "sidecar.jsonl"
                 try:
                     stdout = _run([py, "-I", "-B", "-c", _SIDECAR_BOOT, str(side),
@@ -811,7 +869,8 @@ def run_dry_runs(detectors_dir: Path, moment: str,
             if pool_id in failed:
                 continue
             for tool in TOOLS:
-                out[tool]["runs"].append(runs[pool_id][tool])
+                if tool in runs[pool_id]:
+                    out[tool]["runs"].append(runs[pool_id][tool])
         _assert_no_state(tmp)
     out["rule_pack"]["stdout"] = "".join(r["stdout"] for r in out["rule_pack"]["runs"])
     for tool in ("peer_group", "headroom"):
@@ -1165,6 +1224,13 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
     # or broken, or its dry run failed).
     for pid, why in sorted((info.get("unlisted") or {}).items()):
         v[f"unlisted.{pid}"] = why
+    # Provisional pools (issue 177 step 2) and InferencePools with traffic
+    # that are not watched, and why.
+    prov = dict(info.get("provisional") or {})
+    for pid, note in sorted(prov.items()):
+        v[f"provisional.{pid}"] = note
+    for name, why in sorted((info.get("unwatched") or {}).items()):
+        v[f"unwatched.{name}"] = why
 
     # rule pack
     cfg = yaml.safe_load((rp / "config" / "prometheus.yaml").read_text(encoding="utf-8")) or {}
@@ -1180,7 +1246,8 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
     real = core_scope.load_cluster(cluster)
     for pid in ids:
         key = "rule_pack.model" if len(ids) == 1 else f"rule_pack.{pid}.model"
-        v[key] = real.pool(pid).model or "(not declared in cluster.yaml)"
+        v[key] = ("(provisional pool)" if pid in prov else
+                  real.pool(pid).model or "(not declared in cluster.yaml)")
     blocks = info.get("traffic_blocks")
     rpv = _scope_values("rule_pack", cluster, default_lb, ids, blocks)
     rpv = {k: val for k, val in rpv.items() if not k.endswith(".$LOOKBACK")}
@@ -1202,6 +1269,8 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
     from detectors.headroom.config import CostModel
     from detectors.headroom.errors import ConfigError
     for pid in ids:
+        if pid in prov:      # no cost model: headroom does not run on it
+            continue
         cm = yaml.safe_load(core_facts.cost_model_path(Path(cluster).parent, pid)
                             .read_text(encoding="utf-8")) or {}
         try:

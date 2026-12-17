@@ -107,12 +107,12 @@ EXTRA_QUERIES_POD: tuple[str, str] = (
 #: The label of the question EXTRA_QUERIES_POD replaces.
 LEGACY_TRAFFIC_LABEL = "traffic_check.request_total"
 
-#: Each EPP's endpoint list (issue 177 step 1, watch only): the servers it
-#: routes to, per InferencePool, over the day. The EPP's own pod and app
-#: labels are kept, so two EPPs that report the same InferencePool stay
-#: apart. Asked from recording.yaml's `endpoint_lists_from` on (see
-#: `extra_questions`). Exact text of detectors/core/traffic.py
-#: ENDPOINTS_QUERY.
+#: Each EPP's endpoint list (issue 177): the servers it routes to, per
+#: InferencePool, over the day. The EPP's own pod and app labels are kept,
+#: so two EPPs that report the same InferencePool stay apart. Asked from
+#: recording.yaml's `endpoint_lists_from` on (see `extra_questions`); from
+#: step 2 on, such a day's pools are scoped by it (asks_endpoints). Exact
+#: text of detectors/core/traffic.py ENDPOINTS_QUERY.
 EXTRA_QUERIES_ENDPOINTS: tuple[str, str] = (
     "epp_endpoints.per_endpoint_queue_size",
     "group by (namespace, pod, app_kubernetes_io_name, name, model_server_endpoint) "
@@ -1037,13 +1037,23 @@ def build_manifest(day: str, workspace: Path, questions: list[Question]) -> Mani
     )
 
 
+def asks_endpoints(day: str, workspace: Path | str | None = None) -> bool:
+    """True when the day's extras hold the endpoint-list question (from
+    recording.yaml's `endpoint_lists_from` on)."""
+    want = " ".join(EXTRA_QUERIES_ENDPOINTS[1].split())
+    return any(" ".join(q.query.split()) == want for q in extra_questions(day, workspace))
+
+
 def traffic_questions_first(day: str, workspace: Path | str | None = None) -> list[Question]:
     """The day's shared traffic questions (among its extras, in the day's
     form, `traffic_form`): which EPP carried each pool's traffic, and which
-    pool each EPP reports."""
+    pool each EPP reports. From recording.yaml's `endpoint_lists_from` on,
+    also each EPP's endpoint list: the day's list scopes each pool by it
+    (issue 177 step 2)."""
     from detectors.core import traffic as core_traffic
     wanted = {" ".join(q.split()) for _k, q in
               core_traffic.tool_questions(traffic_form(day, workspace))}
+    wanted.add(" ".join(EXTRA_QUERIES_ENDPOINTS[1].split()))
     return [q for q in extra_questions(day, workspace) if " ".join(q.query.split()) in wanted]
 
 
@@ -1052,8 +1062,11 @@ def ask_traffic_first(day: str, workspace: Path | str, *, client: Optional[PromC
                       sleep: Callable[[float], None] = time.sleep) -> dict[str, int]:
     """Ask the shared traffic questions before the day's list is built, so
     the list asks the EPPs the tools will really use that day
-    (lists.cluster_for_day; decisions C2/C4). They are already among the
-    day's extras: record_day finds them answered and does not ask again."""
+    (lists.cluster_for_day; decisions C2/C4), and (from
+    `endpoint_lists_from` on) each EPP's endpoint list, so the list scopes
+    each pool by the servers its EPPs route to (issue 177 step 2). They are
+    already among the day's extras: record_day finds them answered and does
+    not ask again."""
     workspace = Path(os.path.expanduser(str(workspace)))
     _parse_day(day)
     folder = workspace / "snapshots" / day

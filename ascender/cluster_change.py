@@ -1702,8 +1702,8 @@ def _epps_of_ip(ws: Path, day: str, namespace: str, ip: str) -> list[str]:
 
 
 def _safe_id(text: str) -> str:
-    pid = re.sub(r"[^A-Za-z0-9_-]+", "-", str(text)).strip("-_")[:80]
-    if not scope.SAFE_POOL_ID.match(pid or "-"):
+    pid = scope.safe_pool_id(text)
+    if pid is None:
         raise ClusterChangeError(f"{text!r} does not make a pool ID; name the pool in value:")
     return pid
 

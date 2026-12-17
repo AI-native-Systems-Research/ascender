@@ -113,6 +113,13 @@ with the owner there.
 Steps 1 to 3 are one command, `ascender tick`. Only step 1 talks to the
 cluster; every step after it reads saved files.
 
+On a day that records the EPPs' endpoint lists, steps 1 and 2 scope each
+pool by the servers in its lists, not by its server label. An
+InferencePool with traffic that no pool holds is then watched from that day
+as a provisional pool: step 2 runs the rule pack and the peer group on it
+with generic rules, from a temporary folder. It is never written to
+`cluster.yaml`. See "Provisional pools" in [reference.md](reference.md).
+
 ## A finding's path
 
 ```

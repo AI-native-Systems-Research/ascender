@@ -16,6 +16,10 @@
   started that day), with the cluster.yaml and facts the verdict ran with
   (`verdict/config/`), and compares the outputs with the verdict of record.
   No network. The real state is not touched.
+- Provisional pools (issue 177 step 2): a day's run may also watch an
+  InferencePool that no pool holds (ascender.provisional). Its outputs go to
+  verdict/<pool>/<tool>/ and its state to state-after/<pool>/ like a pool's;
+  the ledger line keeps their outcomes apart (`provisional_outcomes`).
 
 The ledger of verdicts is `tool-state/_cluster/verdicts.jsonl`, one line per
 day, rewritten with temp + rename.
@@ -211,9 +215,9 @@ def count_not_recorded(doc: Any) -> int:
     return n
 
 
-def _outcomes(summary: Mapping[str, Any]) -> dict[str, Any]:
+def _outcomes(summary: Mapping[str, Any], key: str = "pools") -> dict[str, Any]:
     out: dict[str, Any] = {}
-    for pid, p in summary["pools"].items():
+    for pid, p in (summary.get(key) or {}).items():
         out[pid] = {}
         for tool, rec in p["detectors"].items():
             missing = None
@@ -282,12 +286,20 @@ def run_verdict(workspace: Path, day: str, *,
     summary, spath = run_detect(workspace=workspace, snapshot=folder, run_kind=RUN_KIND)
     after = {pid: manifest.copy_state_after(folder, state_root(workspace), pid)
              for pid in cluster.pool_ids()}
+    # Provisional pools (issue 177 step 2): their state is kept the same way,
+    # so the next day's run, and a rerun, start from it.
+    prov = summary.get("provisional_pools") or {}
+    after.update({pid: manifest.copy_state_after(folder, state_root(workspace), pid,
+                                                 tools=list(p["detectors"]))
+                  for pid, p in sorted(prov.items())})
     copy_cluster_state(folder, state_root(workspace))
     copy_outputs(folder, summary, spath, day)
     save_config(folder, workspace)
     line = {"day": day, "snapshot": str(folder.relative_to(workspace)),
             "summary": str(Path(spath).relative_to(workspace)),
             "state_before": before, "outcomes": _outcomes(summary),
+            **({"provisional_outcomes": _outcomes(summary, "provisional_pools")}
+               if prov else {}),
             "state_after": {pid: {t: v.get("digest") for t, v in a.items()}
                             for pid, a in after.items()},
             "code": code.code_versions()["tree_digest"],
@@ -311,7 +323,8 @@ def copy_outputs(folder: Path, summary: Mapping[str, Any], spath: Path, day: str
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir()
-    for pid, p in summary["pools"].items():
+    every = {**summary["pools"], **(summary.get("provisional_pools") or {})}
+    for pid, p in every.items():
         for tool, rec in p["detectors"].items():
             src = Path(rec["out"]) / day
             if src.is_dir():
@@ -472,8 +485,12 @@ def reproduce(workspace: Path, day: str, scratch: Path, *,
     # then every declared pool is compared.
     outcomes = line.get("outcomes")
     pools = [p for p, tools in outcomes.items() if tools] if outcomes else cluster.pool_ids()
-    for pid in pools:
-        for tool in code.TOOLS:
+    # A provisional pool that day: only the tools that ran on it.
+    runs = [(pid, code.TOOLS) for pid in pools] + [
+        (pid, tuple(t for t in code.TOOLS if t in tools))
+        for pid, tools in sorted((line.get("provisional_outcomes") or {}).items())]
+    for pid, tools in runs:
+        for tool in tools:
             a = as_new_names(tool, outputs(kept / pid / tool, roots))
             b = outputs(out_root / pid / tool / day, roots)
             if not a:

@@ -46,6 +46,9 @@ DEFAULT_EPP_MODE = "one"
 #: digit, at most 80 long: no "/", "..", "." and no leading "_" (kept for
 #: "_cluster" and "_logs").
 SAFE_POOL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
+#: The words dropped from the end of an InferencePool name to get its stem
+#: (maple-production-decode and maple-production share one).
+ROLE_TOKENS = ("prefill", "decode", "p", "d")
 DEFAULT_ROLE_LABEL = "llm_d_ai_role"
 DEFAULT_LOOKBACK = "1d"
 
@@ -169,6 +172,22 @@ class Epp:
     match: Optional[ServerLabel] = None
 
 
+def name_stem(name: str) -> str:
+    """An InferencePool name less its role words at the end (ROLE_TOKENS):
+    maple-production-decode -> maple-production."""
+    parts = str(name).split("-")
+    while len(parts) > 1 and parts[-1] in ROLE_TOKENS:
+        parts.pop()
+    return "-".join(parts)
+
+
+def safe_pool_id(text: str) -> Optional[str]:
+    """A pool ID made from a name (anything but letters, digits, - and _
+    becomes -), or None when none can be made."""
+    pid = re.sub(r"[^A-Za-z0-9_-]+", "-", str(text)).strip("-_")[:80]
+    return pid if SAFE_POOL_ID.match(pid or "-") else None
+
+
 @dataclass(frozen=True)
 class Cluster:
     cluster_id: str
@@ -176,9 +195,15 @@ class Cluster:
     epps: tuple[Epp, ...] = ()
     prometheus: Optional[Mapping[str, Any]] = None
     source: str = ""
+    #: Provisional pools (issue 177 step 2): InferencePools watched from the
+    #: day they carry traffic, before cluster.yaml names them. Never in
+    #: cluster.yaml: only a temporary copy the recorder and the runner make
+    #: lists them (`provisional_pools:`). `pool()` finds them; `pools`,
+    #: `pool_ids()` and the namespace helpers stay the declared ones.
+    provisional: tuple[Pool, ...] = ()
 
     def pool(self, pool_id: str) -> Pool:
-        for p in self.pools:
+        for p in (*self.pools, *self.provisional):
             if p.id == pool_id:
                 return p
         raise ScopeError(f"pool {pool_id!r} is not declared in cluster.yaml "
@@ -186,6 +211,13 @@ class Cluster:
 
     def pool_ids(self) -> list[str]:
         return [p.id for p in self.pools]
+
+    def watched_pool_ids(self) -> list[str]:
+        """The declared pools, then the provisional ones."""
+        return [p.id for p in (*self.pools, *self.provisional)]
+
+    def is_provisional(self, pool_id: str) -> bool:
+        return any(p.id == pool_id for p in self.provisional)
 
     def pools_in_namespace(self, namespace: str) -> list[Pool]:
         return [p for p in self.pools if p.namespace == namespace]
@@ -369,8 +401,25 @@ def cluster_from_dict(doc: Mapping[str, Any], source: str = "") -> Cluster:
         if k in seen:
             raise ClusterConfigError(f"EPP {e.name!r} is declared twice in {k[0]}")
         seen[k] = e.pool
+    provisional: list[Pool] = []
+    raw_prov = doc.get("provisional_pools") or []
+    if not isinstance(raw_prov, list):
+        raise ClusterConfigError("provisional_pools must be a list")
+    for i, rp in enumerate(raw_prov):
+        where = f"provisional_pools[{i}]"
+        if not isinstance(rp, Mapping):
+            raise ClusterConfigError(f"{where} must be a mapping")
+        pid = _text(rp.get("id"), f"{where}.id")
+        if not SAFE_POOL_ID.match(pid):
+            raise ClusterConfigError(f"{where}.id {pid!r} cannot be used as a folder name")
+        if pid in ids or pid in {p.id for p in provisional}:
+            raise ClusterConfigError(f"{where}.id {pid!r} is already a pool's id")
+        provisional.append(Pool(id=pid, namespace=_text(rp.get("namespace"), f"{where}.namespace"),
+                                inference_pools=(_text(rp.get("inference_pool"),
+                                                       f"{where}.inference_pool"),)))
     return Cluster(cluster_id=cluster_id, pools=tuple(pools), epps=tuple(epps),
-                   prometheus=dict(prometheus) if prometheus else None, source=source)
+                   prometheus=dict(prometheus) if prometheus else None, source=source,
+                   provisional=tuple(provisional))
 
 
 def load_cluster(path: Union[str, Path]) -> Cluster:
@@ -507,6 +556,14 @@ class PoolScope:
     #: True when the pool runs on routers whose InferencePool could not be
     #: placed (core.traffic, rule d): its results are watch-only.
     provisional: bool = False
+    #: Where the pool's servers came from: "endpoint_lists" (the day's EPP
+    #: endpoint lists, issue 177 step 2) or "label" (today's rules).
+    servers_from: str = "label"
+    #: Why the endpoint lists were not used for a pool on a day that has
+    #: them (the traffic block's `servers_why`), else None.
+    servers_why: Optional[str] = None
+    #: True for a provisional pool (watched before cluster.yaml names it).
+    provisional_pool: bool = False
     #: "pods" when $EPP_SELECTOR is the pods form (`namespace="ns",
     #: pod=~"..."`, built by pool_scope from a pods-form traffic block), else
     #: "app". substitute() writes the namespace once only for "pods": a value
@@ -539,7 +596,11 @@ class PoolScope:
             "server_label_source": self.server_label_source, "notes": list(self.notes),
         } | ({"epp_match": dict(self.epp_match)} if self.epp_match else {}) \
           | ({"primary_epp": self.primary_epp} if self.primary_epp else {}) \
-          | ({"provisional": True} if self.provisional else {})
+          | ({"provisional": True} if self.provisional else {}) \
+          | ({"servers_from": "endpoint_lists"} if self.servers_from == "endpoint_lists"
+             else {}) \
+          | ({"servers_why": self.servers_why} if self.servers_why else {}) \
+          | ({"provisional_pool": True} if self.provisional_pool else {})
 
 
 def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence[str]] = None,
@@ -568,15 +629,29 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
     has form "pods" renders $EPP_SELECTOR as `namespace="ns", pod=~"..."`
     (pod_pattern_matcher). With form "app" it renders today's app-label
     text. Its `provisional` flag is kept in the scope.
+
+    Endpoint lists (issue 177 step 2): a block whose `servers_from` is
+    "endpoint_lists" gives the pool's servers (`endpoint_servers`, the pods
+    the EPPs of its InferencePools listed that day). Then, in every
+    namespace, $VLLM_SELECTOR is `namespace="ns", pod=~"a|b"` and
+    $DCGM_SELECTOR is `exported_namespace="ns", exported_pod=~"a|b"` over
+    the same pods (one pod: `="a"`; regex characters escaped). The server
+    label is then not needed, and `servers` is not used. Any other block:
+    today's rules, unchanged.
     """
     pool = cluster.pool(pool_id)
     ns = pool.namespace
+    is_prov = cluster.is_provisional(pool_id)
     others = [str(x) for x in (traffic or {}).get("other_inference_pools") or []]
-    shared = cluster.shares_namespace(pool_id) or bool(others)
+    shares = len([p for p in cluster.pools if p.namespace == ns and p.id != pool_id]) > 0 \
+        if is_prov else cluster.shares_namespace(pool_id)
+    shared = shares or bool(others) or is_prov
+    eps = sorted({str(x) for x in (traffic or {}).get("endpoint_servers") or []})
+    by_lists = (traffic or {}).get("servers_from") == "endpoint_lists" and bool(eps)
     values: dict[str, str] = {}
     unavailable: dict[str, str] = {}
     notes: list[str] = []
-    if others and not cluster.shares_namespace(pool_id):
+    if others and not shares and not by_lists:
         notes.append(f"namespace {ns} also holds undeclared InferencePool {', '.join(others)}; "
                      f"pool {pool_id}'s vLLM and GPU questions need its server label and names")
 
@@ -601,7 +676,12 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
     # vLLM servers
     label_source = "not_needed"
     label = None
-    if not shared:
+    if by_lists:
+        values["VLLM_SELECTOR"] = f'{values["NAMESPACE_SELECTOR"]}, {set_matcher("pod", eps)}'
+    elif is_prov:
+        unavailable["VLLM_SELECTOR"] = (f"provisional pool {pool_id} has no usable endpoint "
+                                        "list today, so its servers cannot be told")
+    elif not shared:
         values["VLLM_SELECTOR"] = values["NAMESPACE_SELECTOR"]
     else:
         if pool.server_label is not None:
@@ -625,7 +705,12 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
 
     # GPUs
     dcgm_ns = matcher("exported_namespace", ns)
-    if not shared:
+    if by_lists:
+        values["DCGM_SELECTOR"] = f"{dcgm_ns}, {set_matcher('exported_pod', eps)}"
+    elif is_prov:
+        unavailable["DCGM_SELECTOR"] = (f"provisional pool {pool_id} has no usable endpoint "
+                                        "list today, so its servers cannot be told")
+    elif not shared:
         values["DCGM_SELECTOR"] = dcgm_ns
     elif servers:
         values["DCGM_SELECTOR"] = f"{dcgm_ns}, {set_matcher('exported_pod', list(servers))}"
@@ -704,7 +789,12 @@ def pool_scope(cluster: Cluster, pool_id: str, *, active_epps: Optional[Sequence
                      unavailable=unavailable, shared_namespace=shared, epps=tuple(epps),
                      epps_from=epps_from, server_label=label, server_label_source=label_source,
                      notes=tuple(notes), epp_match=epp_match, primary_epp=primary,
-                     provisional=bool((traffic or {}).get("provisional")), epp_form=epp_form)
+                     provisional=bool((traffic or {}).get("provisional")), epp_form=epp_form,
+                     servers_from="endpoint_lists" if by_lists else "label",
+                     servers_why=(str((traffic or {}).get("servers_why"))
+                                  if not by_lists and (traffic or {}).get("servers_why")
+                                  else None),
+                     provisional_pool=is_prov)
 
 
 def prefix_producer_values(index_roles: Optional[Mapping[str, str]], *, pool_id: str,

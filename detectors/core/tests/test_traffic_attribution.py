@@ -1,0 +1,372 @@
+"""Pool members from the EPPs' endpoint lists (issue 177 step 2).
+
+A pods-form day whose carry says `scope_by_endpoints` takes each pool's
+servers from the endpoint lists, scopes its vLLM and GPU questions by them,
+and watches an unplaced InferencePool with traffic as a provisional pool.
+A day without the switch is checked exactly as before. Every name, day and
+number here is made up.
+"""
+from __future__ import annotations
+
+import json
+
+from detectors.core import scope, traffic
+from detectors.core.replies import ReplyNotRecorded, Question
+from detectors.core.tests.helpers import vector
+from detectors.core.tests.test_traffic_pods import DAYS, NS, cluster, pool, router
+
+EPP_POD = "router-a-6fd477d685-4njlx"
+
+
+def ep(ip, names, ns=NS, epp_pod=EPP_POD):
+    """Endpoint-list rows: one per endpoint name the EPP pod lists."""
+    return [({"namespace": ns, "name": ip, "pod": epp_pod, traffic.ENDPOINT_LABEL: n}, 1.0)
+            for n in names]
+
+
+def gate(day=DAYS[1], carry=None):
+    c = dict(carry or traffic.empty_carry(day))
+    c[traffic.SCOPE_BY_ENDPOINTS] = True
+    return c
+
+
+def run(c, routers, endpoints, carry):
+    tr = [row for r in routers for row in r[0]]
+    rd = [row for r in routers for row in r[1]]
+    return traffic.check_traffic(c, vector(tr), [vector([]), vector(rd)], form="pods",
+                                 carry=carry, endpoints=endpoints)
+
+
+def two_pools():
+    return cluster(pool("pool-a", inference_pool="ip-a"), pool("pool-b", inference_pool="ip-b"))
+
+
+ROUTERS = (router("router-a", "ip-a", 100), router("router-b", "ip-b", 50))
+
+
+# --- endpoint_servers_by_ip ------------------------------------------------------------
+
+def test_pod_names_are_used_and_a_rank_suffix_is_dropped():
+    rows = ep("ip-a", ["srv-a-0", "srv-a-1-rank-0", "srv-a-1-rank-1"])
+    got = traffic.endpoint_servers_by_ip(rows)
+    assert got[(NS, "ip-a")]["state"] == "usable"
+    assert got[(NS, "ip-a")]["servers"] == ["srv-a-0", "srv-a-1"]
+
+
+def test_ip_addresses_or_a_mixed_list_make_the_list_unusable():
+    got = traffic.endpoint_servers_by_ip(ep("ip-a", ["192.0.2.10:8000"])
+                                         + ep("ip-b", ["srv-b-0", "Not A Pod"]))
+    assert got[(NS, "ip-a")]["state"] == "unusable"
+    assert "IP addresses" in got[(NS, "ip-a")]["why"]
+    assert got[(NS, "ip-b")]["state"] == "unusable"
+    assert "other names" in got[(NS, "ip-b")]["why"]
+    assert got[(NS, "ip-b")]["servers"] == []
+
+
+def test_the_list_is_the_union_over_epp_pods_and_needs_an_inference_pool_name():
+    rows = ep("ip-a", ["srv-a-0"]) + ep("ip-a", ["srv-a-1"], epp_pod="router-a-6fd477d685-x2k9q")
+    rows += [({"namespace": NS, "pod": EPP_POD, traffic.ENDPOINT_LABEL: "srv-z-0"}, 1.0)]
+    got = traffic.endpoint_servers_by_ip(rows)
+    assert got == {(NS, "ip-a"): {"state": "usable", "servers": ["srv-a-0", "srv-a-1"],
+                                  "shapes": {"pod": 2}, "why": None}}
+
+
+# --- the gate --------------------------------------------------------------------------
+
+def test_without_the_carry_switch_the_result_is_exactly_as_before():
+    c = two_pools()
+    lists = vector(ep("ip-a", ["srv-a-0"]) + ep("ip-b", ["srv-b-0"]))
+    before = run(c, ROUTERS, None, traffic.empty_carry(DAYS[1]))
+    after = run(c, ROUTERS, lists, traffic.empty_carry(DAYS[1]))
+    assert json.dumps(after, sort_keys=True) == json.dumps(before, sort_keys=True)
+    assert "servers_from" not in after["pools"]["pool-a"]
+    assert "endpoint_lists" not in after["cluster"]
+
+
+def test_with_the_switch_but_no_reply_no_block_key_is_added():
+    c = two_pools()
+    miss = ReplyNotRecorded(Question(tool="extra", label="x", query=traffic.ENDPOINTS_QUERY),
+                            "no saved reply")
+    got = run(c, ROUTERS, miss, gate())
+    plain = run(c, ROUTERS, None, traffic.empty_carry(DAYS[1]))
+    assert got["pools"] == plain["pools"]
+    assert got["cluster"]["endpoint_lists"] == {"status": "reply not recorded"}
+
+
+def test_the_legacy_form_ignores_the_endpoint_lists():
+    c = two_pools()
+    tr = vector([({"namespace": NS, traffic.EPP_LABEL: "router-a"}, 10.0)])
+    pools = vector([({"namespace": NS, traffic.EPP_LABEL: "router-a", "name": "ip-a"}, 1.0)])
+    a = traffic.check_traffic(c, tr, [pools], endpoints=vector(ep("ip-a", ["srv-a-0"])))
+    b = traffic.check_traffic(c, tr, [pools])
+    assert a == b
+
+
+# --- attribution -----------------------------------------------------------------------
+
+def test_a_pool_takes_its_servers_from_the_lists_all_or_nothing():
+    c = two_pools()
+    lists = vector(ep("ip-a", ["srv-a-0", "srv-a-1-rank-1"]) + ep("ip-b", ["192.0.2.1:8000"]))
+    got = run(c, ROUTERS, lists, gate())
+    a, b = got["pools"]["pool-a"], got["pools"]["pool-b"]
+    assert a["servers_from"] == "endpoint_lists"
+    assert a["endpoint_servers"] == ["srv-a-0", "srv-a-1"]
+    assert b["servers_from"] == "label"
+    assert "IP addresses" in b["servers_why"] and "endpoint_servers" not in b
+    assert got["cluster"]["endpoint_lists"]["status"] == "ok"
+
+
+def test_an_inference_pool_with_no_list_makes_its_pool_label_based():
+    c = two_pools()
+    got = run(c, ROUTERS, vector(ep("ip-a", ["srv-a-0"])), gate())
+    assert got["pools"]["pool-b"]["servers_from"] == "label"
+    assert got["pools"]["pool-b"]["servers_why"] == \
+        "no EPP gave an endpoint list for InferencePool ip-b"
+
+
+def test_a_stopped_pool_is_scoped_by_label_so_the_list_agrees():
+    c = two_pools()
+    quiet = (router("router-a", "ip-a", 0), router("router-b", "ip-b", 50))
+    got = run(c, quiet, vector(ep("ip-a", ["srv-a-0"]) + ep("ip-b", ["srv-b-0"])), gate())
+    a = got["pools"]["pool-a"]
+    assert a["epp_rules_stopped"] and a["servers_from"] == "label"
+    assert "EPP rules stopped" in a["servers_why"]
+
+
+# --- scope -----------------------------------------------------------------------------
+
+def test_scope_uses_the_listed_pods_in_any_namespace_and_escapes_them():
+    c = cluster(pool("pool-a", inference_pool="ip-a"))
+    block = {"servers_from": "endpoint_lists", "endpoint_servers": ["srv.a-0", "srv-a-1"]}
+    ps = scope.pool_scope(c, "pool-a", traffic=block)
+    assert ps.values["VLLM_SELECTOR"] == 'namespace="ns1", pod=~"srv-a-1|srv\\\\.a-0"'
+    assert ps.values["DCGM_SELECTOR"] == \
+        'exported_namespace="ns1", exported_pod=~"srv-a-1|srv\\\\.a-0"'
+    assert ps.server_label_source == "not_needed"
+    assert ps.as_dict()["servers_from"] == "endpoint_lists"
+
+
+def test_scope_with_one_pod_and_several_pools_in_the_namespace():
+    c = two_pools()
+    block = {"servers_from": "endpoint_lists", "endpoint_servers": ["srv-a-0"]}
+    ps = scope.pool_scope(c, "pool-a", traffic=block)
+    assert ps.values["VLLM_SELECTOR"] == 'namespace="ns1", pod="srv-a-0"'
+    assert ps.values["DCGM_SELECTOR"] == 'exported_namespace="ns1", exported_pod="srv-a-0"'
+    assert ps.shared_namespace
+
+
+def test_scope_falls_back_to_the_label_and_old_manifests_stay_the_same():
+    c = two_pools()
+    ps = scope.pool_scope(c, "pool-a", traffic={"servers_from": "label", "servers_why": "w"})
+    assert "VLLM_SELECTOR" in ps.unavailable
+    assert ps.as_dict()["servers_why"] == "w"
+    plain = scope.pool_scope(c, "pool-a").as_dict()
+    assert "servers_from" not in plain and "servers_why" not in plain
+    assert "provisional_pool" not in plain
+
+
+def test_cluster_from_dict_reads_provisional_pools_and_refuses_a_clash():
+    doc = {"cluster_id": "c1", "pools": [pool("pool-a")],
+           "provisional_pools": [{"id": "ip-new", "namespace": NS, "inference_pool": "ip-new"}]}
+    c = scope.cluster_from_dict(doc)
+    assert c.pool_ids() == ["pool-a"]
+    assert c.watched_pool_ids() == ["pool-a", "ip-new"]
+    assert c.is_provisional("ip-new") and c.pool("ip-new").inference_pools == ("ip-new",)
+    assert c.pools_in_namespace(NS) == [c.pool("pool-a")]
+    doc["provisional_pools"].append({"id": "pool-a", "namespace": NS, "inference_pool": "x"})
+    try:
+        scope.cluster_from_dict(doc)
+    except scope.ClusterConfigError as exc:
+        assert "already a pool's id" in str(exc)
+    else:
+        raise AssertionError("a clash must be refused")
+
+
+def test_a_provisional_pool_without_a_list_has_no_selector():
+    c = scope.cluster_from_dict({"cluster_id": "c1", "pools": [pool("pool-a")],
+                                 "provisional_pools": [{"id": "ip-new", "namespace": NS,
+                                                        "inference_pool": "ip-new"}]})
+    ps = scope.pool_scope(c, "ip-new", traffic={})
+    assert "VLLM_SELECTOR" in ps.unavailable and "DCGM_SELECTOR" in ps.unavailable
+    assert ps.shared_namespace and ps.as_dict()["provisional_pool"] is True
+
+
+# --- infer_servers ---------------------------------------------------------------------
+
+def counts(*pairs):
+    return vector([({"namespace": NS, traffic.DEFAULT_SERVER_LABEL: v}, n) for v, n in pairs])
+
+
+def test_infer_servers_takes_members_from_the_lists_with_no_label_note():
+    c = two_pools()
+    result = run(c, ROUTERS, vector(ep("ip-a", ["srv-a-0", "srv-a-1"])), gate())
+    sv = traffic.infer_servers(c, by_label=counts(("ip-a", 3), ("other", 1)),
+                               traffic_result=result)
+    a = sv["pools"]["pool-a"]
+    assert a["servers"] == ["srv-a-0", "srv-a-1"]
+    assert a["servers_counted"] == 2 and a["servers_counted_by_label"] == 3
+    assert a["servers_from"] == "endpoint_lists"
+    assert not any("inferred, not confirmed" in n or "cannot be inferred" in n
+                   for n in a["notes"])
+    # Pool b keeps today's label rules and says why.
+    assert sv["pools"]["pool-b"]["servers_from"] == "label"
+    assert any("inferred, not confirmed" in n for n in sv["pools"]["pool-b"]["notes"])
+    # The count rows are as before: the label is still the hint for strays.
+    plain = traffic.infer_servers(c, by_label=counts(("ip-a", 3), ("other", 1)),
+                                  traffic_result=run(c, ROUTERS, None, traffic.empty_carry(None)))
+    assert sv["unassigned"] == plain["unassigned"]
+    assert sv["inputs"]["endpoint_lists"] == "ok"
+
+
+def test_a_pod_in_two_pools_lists_is_in_two_pools():
+    c = two_pools()
+    lists = vector(ep("ip-a", ["srv-x-0", "srv-a-0"]) + ep("ip-b", ["srv-x-0"]))
+    sv = traffic.infer_servers(c, by_label=counts(), traffic_result=run(c, ROUTERS, lists, gate()))
+    assert [(t["pod"], t["pools"]) for t in sv["in_two_pools"]] == \
+        [("srv-x-0", ["pool-a", "pool-b"])]
+
+
+def test_recorded_sources_adds_the_endpoint_list_only_when_recorded():
+    class Saved:
+        def __init__(self, texts):
+            self.texts = texts
+
+        def find_text(self, text, moment):
+            return {} if text in self.texts else None
+
+    def ask(key, label, text):
+        return {"key": key}
+
+    _f, got = traffic.recorded_sources(Saved({traffic.POD_TRAFFIC_QUERY}), "m", ask=ask)
+    assert "endpoints" not in got
+    _f, got = traffic.recorded_sources(
+        Saved({traffic.POD_TRAFFIC_QUERY, traffic.ENDPOINTS_QUERY}), "m", ask=ask)
+    assert got["endpoints"] == {"key": "endpoints"}
+    _f, got = traffic.recorded_sources(object(), "m", ask=ask)   # a live client
+    assert "endpoints" not in got
+    assert traffic.ENDPOINTS_QUERY in traffic.all_traffic_texts()
+
+
+# --- provisional pools -----------------------------------------------------------------
+
+NEW = router("router-n", "ip-new", 30)
+
+
+def test_an_unplaced_inference_pool_with_traffic_is_a_provisional_pool():
+    c = two_pools()
+    lists = vector(ep("ip-a", ["srv-a-0"]) + ep("ip-b", ["srv-b-0"]) + ep("ip-new", ["srv-n-0"]))
+    got = run(c, (*ROUTERS, NEW), lists, gate())
+    assert set(got["pools"]) == {"pool-a", "pool-b"}
+    blk = got["provisional_pools"]["ip-new"]
+    assert blk["provisional_pool"] is True and blk["inference_pool"] == "ip-new"
+    assert blk["since"] == DAYS[1] and blk["status"] == "ok"
+    assert blk["endpoint_servers"] == ["srv-n-0"] and blk["epps"] == ["router-n"]
+    assert blk["provisional"] is False     # rule d's other meaning stays apart
+    row = next(r for r in got["cluster"]["inference_pools"] if r["name"] == "ip-new")
+    assert row["pool"] is None and row["provisional_pool"] == "ip-new"
+    assert "ip-new" not in got["discovery"]["active_epps"]
+    assert "ip-new" not in got["discovery"]["pool_share"]
+    msg = next(f for f in got["cluster"]["findings"] if f["kind"] == "possible_new_pool")
+    assert "Watched from today as provisional pool ip-new" in msg["message"]
+    # The declared pools still see it as an InferencePool no pool claims.
+    assert got["pools"]["pool-a"]["other_inference_pools"] == ["ip-new"]
+    assert "endpoint lists" in " ".join(got["pools"]["pool-a"]["reasons"])
+
+
+def test_a_name_clash_gets_the_namespace_in_front():
+    c = cluster(pool("ip-new", inference_pool="ip-a"), pool("pool-b", inference_pool="ip-b"))
+    lists = vector(ep("ip-a", ["srv-a-0"]) + ep("ip-b", ["srv-b-0"]) + ep("ip-new", ["srv-n-0"]))
+    got = run(c, (*ROUTERS, NEW), lists, gate())
+    assert list(got["provisional_pools"]) == ["ns1-ip-new"]
+
+
+def test_no_provisional_pool_in_a_namespace_with_no_declared_pool():
+    c = two_pools()
+    far = router("router-n", "ip-far", 30, ns="ns9")
+    lists = vector(ep("ip-a", ["srv-a-0"]) + ep("ip-far", ["srv-n-0"], ns="ns9"))
+    got = run(c, (*ROUTERS, far), lists, gate())
+    assert "provisional_pools" not in got
+    row = next(r for r in got["cluster"]["inference_pools"] if r["name"] == "ip-far")
+    assert "no declared pool is in namespace ns9" in row["unwatched_why"]
+    assert "A6, A7" in row["unwatched_why"]
+
+
+def test_no_provisional_pool_for_a_stem_match_or_an_unusable_list():
+    c = two_pools()
+    stem = router("router-n", "ip-a-decode", 30)
+    lists = vector(ep("ip-a", ["srv-a-0"]) + ep("ip-a-decode", ["srv-n-0"]))
+    got = run(c, (*ROUTERS, stem), lists, gate())
+    assert "provisional_pools" not in got
+    row = next(r for r in got["cluster"]["inference_pools"] if r["name"] == "ip-a-decode")
+    assert "pool-a" in row["unwatched_why"]
+    lists = vector(ep("ip-new", ["192.0.2.3:8000"]))
+    got = run(c, (*ROUTERS, NEW), lists, gate())
+    assert "provisional_pools" not in got
+    row = next(r for r in got["cluster"]["inference_pools"] if r["name"] == "ip-new")
+    assert "not usable" in row["unwatched_why"]
+
+
+def test_no_provisional_pool_for_rule_d_with_a_candidate_or_waiting():
+    c = cluster(pool("pool-a", inference_pool="ip-a"))
+    carry = traffic.empty_carry(DAYS[1])
+    carry["serving_ips"] = {f"{NS}/ip-a": {"pool": "pool-a", "traffic": 10.0}}
+    carry["served_models"] = {"pool-a": {"models": ["m-1"], "day": DAYS[0]}}
+    lists = vector(ep("ip-a", ["srv-a-0"]) + ep("ip-new", ["srv-n-0"]))
+    # pool-a still serves: the new one waits a day.
+    got = run(c, (router("router-a", "ip-a", 10), NEW), lists, gate(carry=carry))
+    assert next(r for r in got["cluster"]["inference_pools"]
+                if r["name"] == "ip-new")["rule"] == "waiting"
+    assert "provisional_pools" not in got
+
+
+def test_without_the_gate_there_is_no_provisional_pool():
+    c = two_pools()
+    lists = vector(ep("ip-new", ["srv-n-0"]))
+    got = run(c, (*ROUTERS, NEW), lists, traffic.empty_carry(DAYS[1]))
+    assert "provisional_pools" not in got
+    assert "Possible new pool; not watched" in next(
+        f for f in got["cluster"]["findings"] if f["kind"] == "possible_new_pool")["message"]
+
+
+def test_pool_block_and_result_block_find_a_provisional_pool():
+    c = two_pools()
+    got = run(c, (*ROUTERS, NEW), vector(ep("ip-new", ["srv-n-0"])), gate())
+    assert traffic.pool_block(got, "ip-new")["provisional_pool"] is True
+    assert traffic.result_block(got, "ip-new")["inference_pool"] == "ip-new"
+    gone = traffic.pool_block(got, "ip-gone")
+    assert gone["epp_rules_stopped"] and "not in this check" in gone["reasons"][0]
+
+
+# --- the carry -------------------------------------------------------------------------
+
+def test_the_carry_keeps_the_name_while_quiet_and_drops_it_once_placed():
+    c = two_pools()
+    lists = vector(ep("ip-new", ["srv-n-0"]))
+    d1 = run(c, (*ROUTERS, NEW), lists, gate(DAYS[1]))
+    c2 = traffic.carry_of(d1, gate(DAYS[1]), DAYS[2], from_day=DAYS[1])
+    assert traffic.SCOPE_BY_ENDPOINTS not in c2
+    assert c2["provisional_pools"] == {f"{NS}/ip-new": {"pool": "ip-new", "since": DAYS[1],
+                                                         "last_seen": DAYS[1]}}
+    # Quiet day: it carries nothing; the name stays.
+    d2 = run(c, ROUTERS, lists, gate(DAYS[2], c2))
+    c3 = traffic.carry_of(d2, c2, DAYS[3], from_day=DAYS[2])
+    assert c3["provisional_pools"] == c2["provisional_pools"]
+    # Back with traffic: the same name, the first day kept.
+    d3 = run(c, (*ROUTERS, NEW), lists, gate(DAYS[3], c3))
+    assert d3["provisional_pools"]["ip-new"]["since"] == DAYS[1]
+    # cluster.yaml declares it (rule a): the entry goes.
+    named = cluster(pool("pool-a", inference_pool="ip-a"), pool("pool-b", inference_pool="ip-b"),
+                    pool("pool-n", inference_pool="ip-new"))
+    d4 = run(named, (*ROUTERS, NEW), lists, gate(DAYS[3], c3))
+    assert "provisional_pools" not in d4
+    assert traffic.carry_of(d4, c3, None, from_day=DAYS[3])["provisional_pools"] == {}
+
+
+def test_a_carry_without_provisional_pools_has_no_key_and_old_carries_load():
+    c = two_pools()
+    d1 = run(c, ROUTERS, None, traffic.empty_carry(DAYS[1]))
+    assert "provisional_pools" not in traffic.carry_of(d1, None, DAYS[2], from_day=DAYS[1])
+    old = traffic.empty_carry(DAYS[1])
+    assert "provisional_pools" not in old
+    got = run(c, (*ROUTERS, NEW), vector(ep("ip-new", ["srv-n-0"])), gate(carry=old))
+    assert list(got["provisional_pools"]) == ["ip-new"]

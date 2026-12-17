@@ -96,7 +96,7 @@ KINDS = ("pool-change", "epp-rollout")
 #: A pool with no servers this many stored days in a row is retired.
 QUIET_DAYS = 3
 #: Dropped from the end of an InferencePool's name to compare two routers.
-ROLE_TOKENS = ("prefill", "decode", "p", "d")
+ROLE_TOKENS = scope.ROLE_TOKENS
 EDIT, NONE, WAIT, ASK = "edit", "nothing", "watching", "ask"
 
 
@@ -136,11 +136,8 @@ def _declaring(cluster: scope.Cluster, ns: str, ip: str) -> list[str]:
     return sorted(p.id for p in cluster.pools_in_namespace(ns) if ip in p.inference_pools)
 
 
-def stem(name: str) -> str:
-    parts = str(name).split("-")
-    while len(parts) > 1 and parts[-1] in ROLE_TOKENS:
-        parts.pop()
-    return "-".join(parts)
+#: The stem rule lives in core (the traffic check's provisional pools use it too).
+stem = scope.name_stem
 
 
 def _active_since(cluster: scope.Cluster, pid: str, day: str) -> dict[str, str]:

@@ -4,7 +4,11 @@ For every finished data day from the recording start (workspace
 `recording.yaml`) to yesterday that is not complete yet, oldest first:
 ask the shared traffic questions, build the question list (its EPP
 questions follow that day's traffic, as the tools do), record the replies,
-export the raw data. Then refresh the retention probe.
+export the raw data. Then refresh the retention probe. A pods day's
+frozen traffic carry is written right after its traffic questions; on a
+day that asks the endpoint-list question it says so (`scope_by_endpoints`),
+and the day's list then scopes each pool by its EPPs' endpoint lists and
+adds the day's provisional pools (issue 177 step 2).
 
 A day is complete when its replies have no failures and its export has no
 missing chunks. A day left incomplete (for example, the login token expired)
@@ -159,13 +163,16 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
 
 def _write_carry(workspace: Path, day: date, out) -> None:
     """A pods-form day's frozen traffic carry (traffic_carry), written once,
-    right after its traffic questions and before its list and manifest. The
+    right after its traffic questions and before its list and manifest. On
+    a day that asks the endpoint-list question, the carry says the day's
+    pools are scoped by the endpoint lists (issue 177 step 2). The
     first pods day's carry waits when the last legacy day has no verdict
     yet (it is seeded from that verdict). A carry that is not written is
     said; the runner writes it later."""
     d = day.isoformat()
     try:
-        path = traffic_carry.write_carry(workspace, d, wait_for_verdict=True)
+        path = traffic_carry.write_carry(workspace, d, wait_for_verdict=True,
+                                         scope_by_endpoints=record.asks_endpoints(d, workspace))
         waits = None
         if path is None and not (workspace / "snapshots" / d / traffic_carry.CARRY_FILE).exists() \
                 and traffic_carry.day_form(workspace, d) == "pods":

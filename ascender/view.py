@@ -140,8 +140,9 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
         lines.append("")
     watch = blindness.lines(summary)
     if watch:
-        # Issue 177 step 1: only a day whose verdict has them (an older
-        # day's view is as before).
+        # Issue 177 steps 1 and 2: only a day whose verdict has them (an
+        # older day's view is as before). Pool members and provisional pools
+        # are listed here too.
         lines += ["## Watch only: traffic judged and endpoint lists", ""] + watch + [""]
     changes = summary.get("changes") or []
     if changes:

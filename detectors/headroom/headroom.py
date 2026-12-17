@@ -1366,7 +1366,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         promql.get_cluster(), scope.pool_id, traffic_sources,
         previous=previous_traffic, min_share=guards_mod.ACTIVE_EPP_MIN_SHARE,
         form=traffic_form, carry=traffic_carry)
-    traffic_block = traffic_result["pools"][scope.pool_id]
+    traffic_block = core_traffic.pool_block(traffic_result, scope.pool_id)
     scope = promql.pool_scope_for(
         promql.get_cluster(), scope.pool_id, f"{lookback_hours}h",
         traffic=traffic_block, seen=traffic_mod.seen_epps(traffic_result))
