@@ -606,7 +606,7 @@ the plan, reject a work item, or reopen a finding.
   `ascender-guide` skill). A go in chat needs your reply with the item's
   short code.
 - **In a terminal:** `ascender map`, or `ascender map --case ID` for one
-  finding.
+  finding. A finding's short ID (`F-33`) works wherever its long ID does.
 
 ### What only you do
 

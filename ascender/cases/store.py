@@ -25,11 +25,14 @@ then by when they opened. A case linked to no goal comes after the rest.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
+import threading
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 from ascender import ledger
 from detectors.core import files
@@ -66,6 +69,9 @@ CLOSED_AS = ("nothing-to-do", "cant-tell", "merged", "duplicate", "denied", "res
 #: the owner said no, and the next sighting should not start it again. So
 #: does a rejected action, and a filed issue (the fix is upstream's now).
 REPEAT_INTO = ("nothing-to-do", "cant-tell", "denied", "filed", "rejected")
+#: Fields given once and never taken away (issue #148): the short number
+#: and the measured part of the title.
+ONCE = ("number", "first_measured")
 LABEL = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 #: How a done finding ended (CLOSED_AS), in the words a person reads
 #: (findings guide design, owner 2026-11-25, "Words": a closed case is
@@ -88,6 +94,46 @@ def cases_dir(workspace: Path) -> Path:
 
 def case_dir(workspace: Path, case_id: str) -> Path:
     return cases_dir(workspace) / case_id
+
+
+#: How deep this thread is in `locked`, per cases/ folder, so a save that
+#: gives a number (numbers.take) can take the lock it already holds.
+_held = threading.local()
+
+
+@contextlib.contextmanager
+def locked(workspace: Path) -> Iterator[None]:
+    """An exclusive lock on cases/ (issue #148): held while case.json is
+    read and written back by `save`, and while the short-ID counter is
+    read, raised and written. It is a flock on the folder, the way the rule
+    pack locks its history file, because each write swaps the file itself.
+    The same thread may take it again inside; other threads and processes
+    wait."""
+    import fcntl  # stdlib, POSIX only
+    d = cases_dir(workspace)
+    d.mkdir(parents=True, exist_ok=True)
+    key = str(d.resolve())
+    depth = getattr(_held, "depth", None)
+    if depth is None:
+        depth = _held.depth = {}
+    if depth.get(key):
+        depth[key] += 1
+        try:
+            yield
+        finally:
+            depth[key] -= 1
+        return
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        depth[key] = 1
+        try:
+            yield
+        finally:
+            depth[key] = 0
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def normalize_label(text: str) -> str:
@@ -148,6 +194,10 @@ def new_case(*, case_id: str, cluster_id: str, pool_id: str, namespace: Optional
         # untested ([{lead, setting, sim_check, rung3, why, at, by}]). Both
         # are set aside with the round.
         "escalation": None, "untested": [],
+        # Issue #148: the finding's short number (F-33, ascender.cases.numbers)
+        # and the measured part of its title (ascender.cases.measured). Both
+        # are given once, when the finding is first saved, and never change.
+        "number": None, "first_measured": None,
     }
 
 
@@ -290,11 +340,51 @@ class LocalWorkQueue:
         return cid
 
     def save(self, case: Mapping[str, Any]) -> Path:
+        """Write case.json. The first save of a finding (it opens) gives it
+        its number and its measured part (ONCE); a later save from a copy
+        read before they were given keeps them. The caller's dict gets them
+        too. The read and the write are under the cases/ lock, so the tick
+        adding a number or a measured part to an older finding at the same
+        time is neither lost nor undoes this save."""
         p = case_dir(self.workspace, case["case_id"]) / CASE_FILE
-        text = json.dumps(case, indent=1, sort_keys=True) + "\n"
-        if p.is_file() and p.read_text(encoding="utf-8") == text:
-            return p
-        return files.atomic_write_text(p, text)
+        with locked(self.workspace):
+            old = p.read_text(encoding="utf-8") if p.is_file() else None
+            keep = self._once(case, old)
+            if keep:
+                if isinstance(case, dict):
+                    case.update(keep)
+                case = dict(case, **keep)
+            text = json.dumps(case, indent=1, sort_keys=True) + "\n"
+            if old == text:
+                return p
+            return files.atomic_write_text(p, text)
+
+    def _once(self, case: Mapping[str, Any], old: Optional[str]) -> dict[str, Any]:
+        """The ONCE fields this save must add: new ones for a finding that
+        opens, the stored ones for a copy that lacks them."""
+        keep: dict[str, Any] = {}
+        if old is None:
+            from ascender.cases import measured, numbers
+            # The measured part first: a read that fails must not use up a
+            # number.
+            if case.get("first_measured") is None:
+                try:
+                    keep["first_measured"] = measured.first(self.workspace, case)
+                except measured.READ_ERRORS:
+                    pass                                   # the tick reads it again
+            if case.get("number") is None:
+                n, _why = numbers.take(self.workspace)    # the tick says why, if None
+                if n is not None:
+                    keep["number"] = n
+            return keep
+        try:
+            stored = json.loads(old)
+        except ValueError:
+            return keep
+        if isinstance(stored, Mapping):
+            keep = {k: stored[k] for k in ONCE
+                    if case.get(k) is None and stored.get(k) is not None}
+        return keep
 
     def add_events(self, case_id: str, events: Iterable[Mapping[str, Any]]) -> list[dict]:
         return ledger.append(case_dir(self.workspace, case_id) / EVENTS_FILE, events)

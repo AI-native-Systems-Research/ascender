@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from ascender import guide, inbox, plain
-from ascender.cases import leads as leads_mod, store
+from ascender.cases import leads as leads_mod, measured, numbers, store
 
 #: A case ID as it may appear in a link. Anything else is refused before a
 #: path is built from it.
@@ -170,15 +170,17 @@ def _goal(case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]]
     return gid, pr
 
 
-def _row(case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]],
+def _row(workspace: Path, case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]],
          open_items: Mapping[str, int]) -> dict[str, Any]:
     gid, pr = _goal(case, goals)
+    short = numbers.short_id(case)
     sigs = case.get("signals") or []
     last = max((s.get("last_seen") or "" for s in sigs), default="") or None
     closed = case.get("closed") or {}
     waits_me = open_items.get(case["case_id"], 0)
     return {
         "case_id": case["case_id"], "title": case.get("title") or case["case_id"],
+        "short_id": short, "measured": measured.words(measured.for_case(workspace, case)),
         "pool_id": case["pool_id"], "also_pools": list(case.get("also_pools") or []),
         "namespace": case.get("namespace"), "status": case["status"],
         "stage": case.get("stage"), "waiting": case.get("waiting"),
@@ -188,7 +190,7 @@ def _row(case: Mapping[str, Any], goals: Mapping[str, Mapping[str, int]],
         "closed_by": closed.get("who"),
         "inbox_open": waits_me,
         "waiting_on_me": bool(waits_me) or case.get("waiting") == "blind-spot",
-        "search": " ".join([case["case_id"], case.get("title") or "",
+        "search": " ".join([case["case_id"], short or "", case.get("title") or "",
                             case.get("cause_label") or ""]
                            + [" ".join(str(s.get(k) or "") for k in
                                        ("key_text", "what", "title", "source"))
@@ -206,8 +208,8 @@ def case_rows(workspace: Path) -> dict[str, Any]:
     for it in items:
         if it["state"] != "handled" and it.get("case_id"):
             open_items[str(it["case_id"])] = open_items.get(str(it["case_id"]), 0) + 1
-    opened = [_row(c, goals, open_items) for c in q.ordered(goals)]
-    closed = sorted((_row(c, goals, open_items) for c in q.closed_cases()),
+    opened = [_row(workspace, c, goals, open_items) for c in q.ordered(goals)]
+    closed = sorted((_row(workspace, c, goals, open_items) for c in q.closed_cases()),
                     key=lambda r: (r["closed_at"] or "", r["case_id"]), reverse=True)
     week = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
@@ -404,8 +406,10 @@ def _finding_brief(workspace: Path, case_id: Any) -> dict[str, Any]:
     except (OSError, ValueError, LookupError):
         return {}
     last = max((str(ev.get("at") or "") for ev in events), default="") or None
-    return {"title": case.get("title") or str(case_id), "status": case.get("status"),
-            "changed_at": last}
+    return {"title": measured.title(case.get("title") or str(case_id),
+                                    measured.for_case(workspace, case)),
+            "status": case.get("status"), "changed_at": last,
+            "short_id": numbers.short_id(case)}
 
 
 def _item_view(workspace: Path, it: Mapping[str, Any],
@@ -441,7 +445,7 @@ def _item_view(workspace: Path, it: Mapping[str, Any],
                      default=None)
     return {"item_id": iid, "kind": it.get("kind"), "day": it.get("day"),
             "opened_at": opened_at, "changed_at": changed_at, "answered_at": answered_at,
-            "finding_title": finding.get("title"),
+            "finding_title": finding.get("title"), "finding_short_id": finding.get("short_id"),
             "case_id": it.get("case_id"), "pool_id": it.get("pool_id"),
             "state": it["state"], "title": title, "words": words, "choices": choices,
             "is_go": is_go,
@@ -531,7 +535,8 @@ def case_view(workspace: Path, case_id: str) -> dict[str, Any]:
     gp = store.case_dir(workspace, case_id) / store.GROUPING_FILE
     grouping = gp.read_text(encoding="utf-8", errors="replace") \
         if gp.is_file() and not gp.is_symlink() else None
-    others = [{"case_id": c["case_id"], "title": c.get("title"), "pool_id": c["pool_id"]}
+    others = [{"case_id": c["case_id"], "title": c.get("title"), "pool_id": c["pool_id"],
+               "short_id": numbers.short_id(c)}
               for c in q.ordered(goals) if c["case_id"] != case_id]
     events = q.events(case_id)
     return {"case": case, "digest": case_digest(workspace, case_id),
@@ -975,17 +980,20 @@ def _day_flags(ws: Path, day: Optional[str], problems: list[str]) -> list[Mappin
         return []
 
 
-def _findings_for(cases: list[tuple[Mapping[str, Any], set]], flags: list[Mapping[str, Any]]
-                  ) -> list[dict[str, Any]]:
-    """The findings these flags are on (in progress first), each once.
+def _findings_for(ws: Path, cases: list[tuple[Mapping[str, Any], set]],
+                  flags: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The findings these flags are on (in progress first), each once, with
+    the short ID and the measured part of the title (issue #148).
     `cases`: every finding with its fingerprints."""
     out: dict[str, dict[str, Any]] = {}
     fps = {f.get("fingerprint") for f in flags if f.get("fingerprint")}
     for c, have in cases:
-        if have & fps:
-            cid = str(c["case_id"])
-            out.setdefault(cid, {"id": cid, "title": c.get("title") or cid,
-                                 "open": c.get("status") == "open"})
+        cid = str(c["case_id"])
+        if have & fps and cid not in out:
+            out[cid] = {"id": cid, "case_id": cid, "title": c.get("title") or cid,
+                        "open": c.get("status") == "open",
+                        "short_id": numbers.short_id(c),
+                        "measured": measured.words(measured.for_case(ws, c))}
     return sorted(out.values(), key=lambda x: (not x["open"], x["id"]))
 
 
@@ -1013,7 +1021,7 @@ def _slo_status(ws: Path, pid: str, g: Mapping[str, Any], q: Any, flags: list,
             elif t.get("used") is None:
                 out["not_known"] += 1
     mine = [f for f in flags if f.get("source") == "slo" and f.get("pool_id") == pid]
-    out["findings"] = _findings_for(q, mine)
+    out["findings"] = _findings_for(ws, q, mine)
     return out
 
 
@@ -1047,7 +1055,7 @@ def _shape_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[st
                           for f in shape_mod.fires(doc) if f["pool"] == pid]
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "shape" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         out["evidence"] = _shape_evidence(ws, pid, day, doc, out["changes"], problems)
         break
     return out
@@ -1137,7 +1145,7 @@ def _tier_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[str
             out["tiers"].append({"tier": t, "state": state})
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "tiers" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         break
     return out
 
@@ -1232,7 +1240,7 @@ def _router_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[s
         out["lanes"] = _router_lanes(day, pool)
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "routers" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         break
     return out
 
@@ -1281,7 +1289,7 @@ def _stall_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[st
                           if rows.get("running") else None)})
         mine = [f for f in _day_flags(ws, day, problems)
                 if f.get("source") == "stalls" and f.get("pool_id") == pid]
-        out["findings"] = _findings_for(q, mine)
+        out["findings"] = _findings_for(ws, q, mine)
         break
     return out
 

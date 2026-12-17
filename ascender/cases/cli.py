@@ -13,6 +13,9 @@
     ascender case reopen ID --who W --reason R
     ascender ask "question" [--pool P] [--goal G] [--cause-label L] --who W
 
+Wherever a command takes a finding's ID, its short ID works too: F-33 or
+f-33 (ascender.cases.numbers; `ascender` turns it into the long ID).
+
 `group` is the agent's work and may run unattended. Every `case` change and
 `ask` is the owner's choice: it names who, and refuses when
 ASCENDER_UNATTENDED is set.
@@ -26,7 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from ascender import unattended
-from ascender.cases import edit, group, store
+from ascender.cases import edit, group, measured, numbers, store
 
 
 def _ws(args: argparse.Namespace) -> Optional[Path]:
@@ -91,8 +94,10 @@ def _cases(ws: Path, args) -> int:
         rows += sorted(q.closed_cases(), key=lambda c: c["case_id"])
     for c in rows:
         gid = (c.get("goal") or {}).get("goal_id") or "-"
-        print(f"{c['case_id']}  [{c['pool_id']}] goal {gid}  {store.state_words(c)}  "
-              f"{store.count_words(len(c['signals']), 'flag')}  {c['title']}")
+        sid = numbers.short_id(c)
+        print(f"{sid + '  ' if sid else ''}{c['case_id']}  [{c['pool_id']}] goal {gid}  "
+              f"{store.state_words(c)}  {store.count_words(len(c['signals']), 'flag')}  "
+              f"{measured.title(c['title'], measured.for_case(ws, c))}")
     if not rows:
         print("No finding." if args.all else "No finding in progress.")
     return 0

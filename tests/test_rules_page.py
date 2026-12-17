@@ -494,8 +494,12 @@ def test_the_page_says_the_slo_check_and_the_shape_alert_run(day_ws):
     assert w["slo"]["missed"] == [{"goal": "errors", "tier": "0", "hours": 2}]
     assert w["slo"]["over"] == [{"goal": "errors", "tier": "0", "used": 1.5}]
     assert w["slo"]["not_known"] == 1 and w["slo"]["on"] is False
+    # Issue #148: the short ID and the measured part of the title come too.
     assert w["slo"]["findings"] == [{"id": "alpha-20261029-made-up",
-                                     "title": "<b>Made-up</b> finding", "open": False}]
+                                     "case_id": "alpha-20261029-made-up",
+                                     "title": "<b>Made-up</b> finding", "open": False,
+                                     "short_id": "F-1",
+                                     "measured": "pool alpha, first seen 2026-10-29"}]
     assert w["shape"]["changes"] == [{"what": "tier mix", "dimension": "tier_mix", "part": "0"}]
     ctx = pages.Ctx(str(day_ws), "made-up", "t", "f", "now")
     body = pages.rules_page(ctx, v, "alpha").split("</header>")[1]
@@ -511,6 +515,8 @@ def test_the_page_says_the_slo_check_and_the_shape_alert_run(day_ws):
     assert '<svg class="bar"' in slo and "2 hours missed" in slo and "1 budget is not known" in slo
     assert 'href="/case/alpha-20261029-made-up"' in slo and ">done</span>" in slo
     assert "&lt;b&gt;Made-up&lt;/b&gt;" in slo                     # a title is escaped
+    assert ("&lt;b&gt;Made-up&lt;/b&gt; finding: pool alpha, first seen 2026-10-29</a>"
+            in slo and '<span class="sid">F-1</span> · ' in slo)
     assert "Checked 2026-10-29 · hour by hour · 7-day budget · per tier: errors" in slo
     assert "watch only" in slo and "turned_on: [slo]" in slo       # not turned on yet
     # the shape card: amber, its changed chip marked, the missing days counted

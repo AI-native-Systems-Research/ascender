@@ -97,9 +97,12 @@ def test_the_short_title_is_on_both_pages_and_the_full_title_stays(ws):
     m, first = get(ws, "oak-new")
     short = pages.e("Requests <i>fail</i> too often")
     full = "A long made-up finding title that says a lot"
-    assert f"<h1>{short}</h1>" in m and f'<p class="muted full-title">{full}</p>' in m
+    # The title ends with what was first measured (issue #148): this made-up
+    # finding has no goal and no flag number, so the pool and the day.
+    assert f"<h1>{short}: pool oak, first seen " in m
+    assert f'<p class="muted full-title">{full}</p>' in m
     row = first.split('<span class="cid">oak-new</span>', 1)[0].rsplit('<li class="ho">', 1)[1]
-    assert f">{short}</a>" in row and f'title="{full} (' in row
+    assert f">{short}: pool oak, first seen " in row and f'title="{full} (' in row
     iid = guide.build_map(ws.root, case_id="oak-new")["done"][0]["steps"][-1]["waits"][0]["item_id"]
     assert f'title="{full} ({iid})"' in row      # the hover still gives the item ID
 
@@ -112,7 +115,7 @@ def test_the_waiting_table_shows_the_short_title_and_escapes_both(tmp_path):
     w.item("staleness", case_id="oak-q", key=["staleness", "oak-q"])
     m, first = get(w, "oak-q")
     table = first.split('<h2 id="waiting">', 1)[1].split("</table>", 1)[0]
-    assert ">Short &lt;i&gt;one&lt;/i&gt;</a>" in table
+    assert ">Short &lt;i&gt;one&lt;/i&gt;: pool oak, first seen " in table
     assert 'title="A &lt;b&gt;long&lt;/b&gt; made-up title"' in table
     assert '<p class="muted full-title">A &lt;b&gt;long&lt;/b&gt; made-up title</p>' in m
     assert "<b>long</b>" not in m + first and "<i>one</i>" not in m + first
@@ -120,8 +123,8 @@ def test_the_waiting_table_shows_the_short_title_and_escapes_both(tmp_path):
 
 def test_with_no_short_title_the_full_title_shows_on_both_pages(ws):
     m, first = get(ws, "oak-old")
-    assert "<h1>Made-up finding oak-old</h1>" in m and "full-title" not in m
-    assert ">Made-up finding oak-old</a>" in first
+    assert "<h1>Made-up finding oak-old: pool oak, first seen " in m and "full-title" not in m
+    assert ">Made-up finding oak-old: pool oak, first seen " in first
 
 
 def test_the_next_step_of_a_hand_off_is_right_under_the_lines(ws):
