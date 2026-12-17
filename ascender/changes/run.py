@@ -483,6 +483,16 @@ class _Facts:
             return None
         return find
 
+    def version_pool_before(self, before: Optional[str], days: list[str]
+                            ) -> Callable[[Any], bool]:
+        """For diff_versions: whether a day before `before` recorded some
+        version of a pool."""
+        def seen(pool: Any) -> bool:
+            return any(i.get("pool") == pool and not k.startswith("supplied/")
+                       for d in days if before is not None and d < before
+                       for k, i in (self.get("versions", d).get("items") or {}).items())
+        return seen
+
 
 def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
                 facts: Optional[_Facts] = None, refit: Optional[metrics.Refit] = None,
@@ -517,7 +527,8 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
                                          "withheld_both_days": 0})
     vdiff = (diff.diff_versions(facts.get("versions", prev["versions"]),
                                 facts.get("versions", day),
-                                look_back=facts.version_look_back(prev["versions"], days))
+                                look_back=facts.version_look_back(prev["versions"], days),
+                                pool_before=facts.version_pool_before(prev["versions"], days))
              if compared("versions") else {"changes": [], "not_known": [], "first_seen": []})
     mdiffs = {part: (metrics.diff_counts(facts.get(part, prev[part]), facts.get(part, day))
                      if compared(part) else None) for part in mparts}

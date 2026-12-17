@@ -267,3 +267,31 @@ def test_the_code_review_reads_the_old_side_from_the_day_that_recorded_it():
     [unit] = codereview.code_changes(plain, cluster=None)
     assert "was_day" not in unit["changes"][0]
     assert codereview.old_side_day(plain, unit) == D2
+
+
+def test_a_new_router_after_a_day_that_missed_its_pool_has_appeared(ws):
+    later = _versions()
+    later["pools"]["elm"]["router"] = [{"container": "epp",
+                                        "image": "example.invalid/epp@sha256:new",
+                                        "image_id": "example.invalid/epp@sha256:new"}]
+    f5.write_snapshot(ws, D1, config=f5.base_config(), versions_doc=_versions())
+    f5.write_snapshot(ws, D2, config=f5.base_config(), versions_doc=_versions(missing=["elm"]))
+    f5.write_snapshot(ws, D3, config=f5.base_config(), versions_doc=later)
+    _open(ws, "elm-goal-open", "elm")
+    lines = _run(ws)
+    d3 = _day(ws, D3)
+    [ch] = d3["versions"]["changes"]
+    assert (ch["object"], ch["kind"], ch["code"]) == ("elm/router/epp", "appeared", True)
+    assert d3["versions"]["first_seen"] == []
+    assert _paused(ws, D3) == ["elm-goal-open"]
+    assert f"  code-diff review due: ascender changes code-review --day {D3}" in lines
+
+
+def test_the_code_review_old_side_for_changes_compared_with_different_days():
+    from ascender import codereview
+    unit = {"changes": [{"object": "a", "was_day": D1}, {"object": "b", "was_day": D2}]}
+    # the newest of their own days, not the day compared with (it recorded neither)
+    assert codereview.old_side_day({"compared_with": {"versions": D3}}, unit) == D2
+    unit = {"changes": [{"object": "a", "was_day": D1}, {"object": "b"}]}
+    assert codereview.old_side_day({"compared_with": {"versions": D2}}, unit) == D2
+    assert codereview.old_side_day({"compared_with": {}}, {"changes": []}) is None

@@ -1020,13 +1020,16 @@ def _ask(ws: Path, *, unit: Mapping[str, Any], day: str, cid: str, folder: Path,
 
 
 def old_side_day(doc: Mapping[str, Any], unit: Mapping[str, Any]) -> Optional[str]:
-    """The day the old side is read from: the day the versions were compared
-    with, or, when every change of the unit was compared with one older day
-    that recorded its server (the day between missed it), that day."""
-    back = {c.get("was_day") for c in unit.get("changes") or []}
-    if len(back) == 1 and None not in back:
-        return str(back.pop())
-    return (doc.get("compared_with") or {}).get("versions")
+    """The day the old side is read from. Each change was compared with the
+    day the versions were compared with, or with its own older `was_day`
+    (the newest day that recorded its server, when the day between missed
+    it). This is the newest of those days. When the unit's changes name
+    different days, no one day recorded them all, so a change last
+    recorded on an older day has no old image on the day chosen."""
+    base = (doc.get("compared_with") or {}).get("versions")
+    days = {str(c.get("was_day") or base) for c in unit.get("changes") or []
+            if c.get("was_day") or base}
+    return max(days) if days else base
 
 
 def prepare_one(ws: Path, *, doc: Mapping[str, Any], unit: Mapping[str, Any],

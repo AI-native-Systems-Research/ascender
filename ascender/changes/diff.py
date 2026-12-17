@@ -438,15 +438,17 @@ FIRST_SEEN = "first-seen"
 
 def diff_versions(was: Mapping[str, Any], now: Mapping[str, Any],
                   look_back: Optional[Callable[[str], Optional[tuple[str, Mapping[str, Any]]]]]
-                  = None) -> dict[str, Any]:
+                  = None, pool_before: Optional[Callable[[Any], bool]] = None
+                  ) -> dict[str, Any]:
     """What changed from `was` to `now` (two version_facts).
 
     A record is not a change. An item `was` lacks is compared with the
     newest older day that recorded it (`look_back(key)` gives that day and
-    its item). When no day did, it "appeared" if `was` recorded any
-    version of its pool (a new container or router in a known pool);
-    otherwise it is "first-seen" (a new pool, or one the capture missed),
-    listed apart and never a change. Likewise an item `now` lacks is
+    its item). When no day did, it "appeared" if `was`, or an older day
+    (`pool_before(pool)`), recorded any version of its pool: a new
+    container or router in a known pool, even when the day between missed
+    the pool. Otherwise it is "first-seen" (a new pool), listed apart and
+    never a change. Likewise an item `now` lacks is
     "gone" only when `now` records some version of its pool; otherwise it
     is "not known". A supplied version is the owner's own record: its
     first record is "first-seen", its removal "gone"."""
@@ -475,7 +477,9 @@ def diff_versions(was: Mapping[str, Any], now: Mapping[str, Any],
         base["code"] = (base.get("container") in CODE_CONTAINERS or bool(base.get("vllm_server"))
                         or key.startswith("supplied/"))
         if a is None:
-            if not key.startswith("supplied/") and base.get("pool") in held_was:
+            if not key.startswith("supplied/") and (
+                    base.get("pool") in held_was
+                    or (pool_before is not None and pool_before(base.get("pool")))):
                 # new in a pool recorded before: a real change
                 out["changes"].append(dict(base, object=key, kind="appeared", was=None,
                                            now=b["images"]))
