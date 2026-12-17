@@ -10,13 +10,8 @@ only what it launched.
 """
 from __future__ import annotations
 
-import html
 import http.client
 import json
-import re
-import threading
-from pathlib import Path
-from urllib.parse import urlencode
 
 import pytest
 
@@ -24,7 +19,8 @@ import guide_fakes as gf
 from ascender import cli, guide, guide_requests, inbox, ledger, unattended
 from ascender.cases import apply as apply_mod, edit, stages, store
 from ascender.seams import approvals as approvals_mod
-from ascender.ui import actions, data, pages, server
+from ascender.ui import actions, data, links, server
+from ui_fakes import Running
 
 from phase4_fakes import world  # noqa: F401  (fixture)
 from test_phase4_cases import _case, planned
@@ -38,53 +34,27 @@ DAY = gf.DAY
 # --------------------------------------------------------------------------- #
 
 
-class Page:
-    """One server, in a thread, stopped by its own handle."""
+class Page(Running):
+    """One server, in a thread, stopped by its own handle (ui_fakes.Running),
+    plus a POST with any token header, for the token checks."""
 
-    def __init__(self, ws: Path, *, environ=None, tools=None) -> None:
-        self.srv = server.UIServer(ws, environ=environ if environ is not None else {},
-                                   tools=tools)
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.thread.start()
-
-    def stop(self) -> None:
-        self.srv.shutdown()
-        self.srv.server_close()
-        self.thread.join(5)
-
-    def req(self, method, path, *, body=None, cookie=True, origin=True, host=None,
-            origin_value=None):
+    def post_token(self, path, body, token):
         c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=30)
-        h = {"Host": host or f"127.0.0.1:{self.srv.port}"}
-        if cookie:
-            h["Cookie"] = f"{self.srv.cookie}={self.srv.token}"
-        if body is not None:
-            h["Content-Type"] = "application/x-www-form-urlencoded"
-            if origin:
-                h["Origin"] = origin_value or self.srv.origin
-        data_ = urlencode(body, doseq=True).encode() if body is not None else None
-        c.request(method, path, body=data_, headers=h)
+        c.request("POST", path, body=json.dumps(body).encode(), headers={
+            "Host": f"127.0.0.1:{self.srv.port}", "Origin": self.srv.origin,
+            "Cookie": f"{self.srv.cookie}={self.srv.token}",
+            "Content-Type": "application/json", server.TOKEN_HEADER: token})
         r = c.getresponse()
-        out = r.status, dict(r.getheaders()), r.read().decode("utf-8")
+        st = r.status
+        r.read()
         c.close()
-        return out
+        return st
 
-    def post(self, path, body, **kw):
-        return self.req("POST", path, body=body, **kw)
 
-    def preview(self, path, fields):
-        return self.post(path, dict(fields, token=self.srv.token, step="preview"))
-
-    def confirm(self, page):
-        """The Confirm form's action and the fields it sends again."""
-        form = re.search(r'<form method="post" action="([^"]+)">(.*?)</form>', page, re.S)
-        assert form, page
-        sent: dict[str, list[str]] = {}
-        for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
-                               form.group(2)):
-            sent.setdefault(k, []).append(html.unescape(v))
-        assert sent["step"] == ["do"]
-        return html.unescape(form.group(1)), sent
+def _said(c) -> str:
+    """Everything a Confirm says, as one text."""
+    return " ".join([c["title"], c["summary"], c["command"], c["argv_words"],
+                     *map(str, c["details"])])
 
 
 def _no_answer_files(ws) -> bool:
@@ -151,25 +121,25 @@ def test_a_one_click_plan_go_is_recorded_as_ui_and_used_once(world, page_of):
     assert conf.card["item_id"] == iid and conf.card["finding"]["case_id"] == w.case_id
     assert conf.argv[:4] == ["ascender", "inbox", "answer", iid]
     assert conf.argv[conf.argv.index("--quote") + 1] == f"go {code}"   # the chat command
-    st, _, page = pg.preview(f"/inbox/{iid}/answer", form)
-    assert st == 200, page
-    assert html.escape(conf.card["recommendation"]["said"], quote=True) in page
-    assert pages.SAME_FROM_A_TERMINAL in page      # its command is the same go, from chat
-    action, sent = pg.confirm(page)
-    assert "code" not in sent and sent["back"] == ["finding"]
-    st, h, page = pg.post(action, sent)
-    assert st == 303, page
-    assert h["Location"] == pages.case_link(w.case_id) + "?msg=gone"
-    c = _case(w)
-    assert c["plan"]["approved"]["source"] == "ui"
-    assert c["plan"]["approved"]["who"] == "Avery"
+    c = pg.confirm(f"/inbox/{iid}/answer", form)
+    assert c["card"]["recommendation"]["said"] == conf.card["recommendation"]["said"]
+    assert c["argv_words"] == links.SAME_FROM_A_TERMINAL_TEXT   # the same go, from chat
+    sent = c["fields"]
+    assert "code" not in sent and sent["back"] == "finding"
+    st, res = pg.do(c)
+    assert st == 200, res
+    assert res["done"]["key"] == "gone"
+    assert res["done"]["open"] == {"type": "finding", "id": w.case_id}
+    case = _case(w)
+    assert case["plan"]["approved"]["source"] == "ui"
+    assert case["plan"]["approved"]["who"] == "Avery"
     used = _case_events(w.ws, w.case_id, "go-used")
     assert len(used) == 1 and used[0]["source"] == "ui"
     ans = _ws_events(w.ws, "inbox-answered")
     assert [(e["source"], e["detail"]["choice"]) for e in ans] == [("ui", "go")]
     # The same Confirm again is refused: the go was used once.
-    st, _, page = pg.post(action, sent)
-    assert st == 400 and "already handled" in page
+    st, res = pg.do(c)
+    assert st == 400 and "already handled" in res["error"]
     assert len(_case_events(w.ws, w.case_id, "go-used")) == 1
     assert _no_answer_files(w.ws)
 
@@ -185,18 +155,17 @@ def test_a_one_click_launch_go_is_recorded_as_ui_and_used_once(world, page_of):
                              appr=approvals_mod.local(w.ws, w.tools()))
     iid = item["item_id"]
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
-    st, _, page = pg.preview(f"/inbox/{iid}/answer", {
+    c = pg.confirm(f"/inbox/{iid}/answer", {
         "digest": data.item_digest(w.ws, iid), "choice": "go", "who": "Avery",
         "back": "home"})
-    assert st == 200, page
-    assert prep["prep_id"] in page          # the chat command names the prep ID
-    action, sent = pg.confirm(page)
-    st, h, page = pg.post(action, sent)
-    assert st == 303 and h["Location"] == "/?msg=gone", page
+    assert prep["prep_id"] in _said(c)          # the chat command names the prep ID
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "gone", res
+    assert res["done"]["open"]["type"] == "list"
     rows = approvals_mod.local(w.ws, w.tools()).launch_approvals(w.study())
     assert [r.get("source") for r in rows] == ["ui"]
-    st, _, page = pg.post(action, sent)
-    assert st == 400 and "already handled" in page
+    st, res = pg.do(c)
+    assert st == 400 and "already handled" in res["error"]
     assert len(approvals_mod.local(w.ws, w.tools()).launch_approvals(w.study())) == 1
     assert _no_answer_files(w.ws)
 
@@ -211,18 +180,14 @@ def test_a_go_form_needs_who_and_a_known_back_and_ignores_a_typed_code(world, pa
                        ({"back": "https://elsewhere.example/"}, "back must be one of"),
                        ({"back": "/inbox"}, "back must be one of")):
         for step in ("preview", "do"):
-            st, _, page = pg.post(f"/inbox/{iid}/answer",
-                                  dict(base, token=pg.srv.token, step=step, **bad))
-            assert st == 400 and words in page, (bad, step, page)
+            st, res = pg.post(pg.action_path("answer", iid), dict(base, step=step, **bad))
+            assert st == 400 and words in res["error"], (bad, step, res)
     assert inbox.status(w.ws, w.item(iid)) == "open"
     # A wrong code typed in the form is never read: the go is still good.
-    st, _, page = pg.preview(f"/inbox/{iid}/answer", dict(base, code="000000000000"))
-    assert st == 200, page
-    action, sent = pg.confirm(page)
-    assert "code" not in sent
-    sent["code"] = ["000000000000"]
-    st, h, page = pg.post(action, sent)
-    assert st == 303 and h["Location"] == "/?msg=gone", page    # "inbox" is To do now
+    c = pg.confirm(f"/inbox/{iid}/answer", dict(base, code="000000000000"))
+    assert "code" not in c["fields"]
+    st, res = pg.do(c, code="000000000000")
+    assert st == 200 and res["done"]["key"] == "gone", res
     assert _case(w)["plan"]["approved"]["source"] == "ui"
     assert _no_answer_files(w.ws)
 
@@ -249,15 +214,14 @@ def test_not_worth_it_ends_the_finding_and_its_open_items(gws, page_of):
     ws = gws.root
     answers_before = gf.tree(inbox.answers_dir(ws))
     pg = page_of(ws)
-    st, _, page = pg.preview("/finding/oak-1/not-worth-it", {
+    c = pg.confirm("/finding/oak-1/not-worth-it", {
         "digest": data.case_digest(ws, "oak-1"), "reason": "the pool is retired soon",
         "who": WHO})
-    assert st == 200, page
-    assert "--end-items" in page and "nothing-to-do" in page
+    assert "--end-items" in c["argv"] and "nothing-to-do" in c["argv"]
     assert store.LocalWorkQueue(ws).get("oak-1")["status"] == "open"     # only checked
-    action, sent = pg.confirm(page)
-    st, h, page = pg.post(action, sent)
-    assert st == 303 and h["Location"] == pages.case_link("oak-1") + "?msg=not-worth-it"
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "not-worth-it", res
+    assert res["done"]["open"] == {"type": "finding", "id": "oak-1"}
     c = store.LocalWorkQueue(ws).get("oak-1")
     assert c["status"] == "closed"
     assert (c["closed"]["as"], c["closed"]["source"], c["closed"]["who"],
@@ -287,11 +251,11 @@ def test_not_worth_it_is_refused_while_a_test_runs(gws, page_of):
     before = gf.tree(gws.root)
     pg = page_of(gws.root)
     for step in ("preview", "do"):
-        st, _, page = pg.post("/finding/oak-1/not-worth-it", {
-            "token": pg.srv.token, "step": step, "digest": data.case_digest(gws.root, "oak-1"),
+        st, res = pg.post(pg.action_path("not-worth-it", "oak-1"), {
+            "step": step, "digest": data.case_digest(gws.root, "oak-1"),
             "reason": "r", "who": WHO})
-        assert st == 400 and "a test runs for this finding" in page, page
-        assert "stop it, or wait" in page
+        assert st == 400 and "a test runs for this finding" in res["error"], res
+        assert "stop it, or wait" in res["error"]
     assert gf.tree(gws.root) == before
 
 
@@ -375,14 +339,13 @@ def test_change_the_plan_at_its_go_sends_it_back_with_the_note(world, page_of):
     b = _button(w.ws, w.case_id, "change-plan")
     assert b is not None and b["item_id"] == iid
     pg = page_of(w.ws, environ=w.env, tools=w.tools())
-    st, _, page = pg.preview(f"/finding/{w.case_id}/change-plan", {
+    c = pg.confirm(f"/finding/{w.case_id}/change-plan", {
         "digest": data.case_digest(w.ws, w.case_id), "note": "add a baseline arm",
         "who": "Avery"})
-    assert st == 200, page
-    assert "inbox answer" in page and "rework" in page
-    action, sent = pg.confirm(page)
-    st, h, page = pg.post(action, sent)
-    assert st == 303 and h["Location"] == pages.case_link(w.case_id) + "?msg=plan-back", page
+    assert "inbox answer" in c["command"] and "rework" in c["command"]
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "plan-back", res
+    assert res["done"]["open"] == {"type": "finding", "id": w.case_id}
     assert inbox.status(w.ws, w.item(iid)) == "handled"
     (ans,) = _ws_events(w.ws, "inbox-answered")
     assert (ans["source"], ans["detail"]["choice"], ans["detail"]["note"]) == (
@@ -445,19 +408,18 @@ def test_do_now_queues_exactly_one_step_and_writes_nothing_else(gws, page_of):
     ws = gws.root
     before = gf.tree(ws)
     pg = page_of(ws)
-    st, _, page = pg.preview("/finding/oak-1/do-now", {
+    c = pg.confirm("/finding/oak-1/do-now", {
         "digest": data.case_digest(ws, "oak-1"), "what": what})
-    assert st == 200, page
-    assert "grants" in page and "move-on requests" in page
+    assert "grants" in _said(c) and "move-on requests" in c["command"]
     # Its command only lists the queue, so the page never calls it the same
     # thing from a terminal (step 4 review).
-    assert "The same thing from a terminal" not in page
-    assert html.escape(actions.LIST_THE_QUEUE, quote=True) in page
+    assert c["argv_words"] == actions.LIST_THE_QUEUE
+    assert c["argv_words"] != links.SAME_FROM_A_TERMINAL_TEXT
     assert gf.tree(ws) == before                         # the preview wrote nothing
-    action, sent = pg.confirm(page)
-    assert set(sent) == {"token", "step", "digest", "what"}
-    st, h, page = pg.post(action, sent)
-    assert st == 303 and h["Location"] == pages.case_link("oak-1") + "?msg=queued", page
+    assert set(c["fields"]) == {"step", "digest", "what"}
+    st, res = pg.do(c)
+    assert st == 200 and res["done"]["key"] == "queued", res
+    assert res["done"]["open"] == {"type": "finding", "id": "oak-1"}
     after = gf.tree(ws)
     assert {k: after[k] for k in before} == before        # nothing changed
     new = sorted(set(after) - set(before))
@@ -523,15 +485,16 @@ def test_each_finding_action_keeps_the_token_origin_and_host_checks(gws, page_of
     ws = gws.root
     before = gf.tree(ws)
     pg = page_of(ws)
-    path = f"/finding/oak-1/{name}"
-    body = dict(_forms(ws, what)[name], token=pg.srv.token, step="do")
+    path = pg.action_path(name, "oak-1")
+    body = dict(_forms(ws, what)[name], step="do")
     assert pg.post(path, body, cookie=False)[0] == 403
-    assert pg.post(path, {k: v for k, v in body.items() if k != "token"})[0] == 403
-    assert pg.post(path, dict(body, token="wrong"))[0] == 403
+    assert pg.post(path, body, token=False)[0] == 403
+    assert pg.post_token(path, body, "wrong") == 403
     assert pg.post(path, body, origin=False)[0] == 403
     assert pg.post(path, body, origin_value="http://elsewhere.example")[0] == 403
     assert pg.post(path, body, host="elsewhere.example")[0] == 403
     assert pg.req("GET", path)[0] == 405
+    assert pg.post(path, body, ctype="application/x-www-form-urlencoded")[0] == 415
     assert gf.tree(ws) == before
 
 
@@ -542,9 +505,8 @@ def test_unattended_refuses_each_finding_action_and_writes_nothing(gws, page_of,
     before = gf.tree(ws)
     pg = page_of(ws, environ={unattended.ENV: "1"})
     for step in ("preview", "do"):
-        st, _, page = pg.post(f"/finding/oak-1/{name}",
-                              dict(_forms(ws, what)[name], token=pg.srv.token, step=step))
-        assert st == 403 and "unattended" in page, page
+        st, res = pg.post(pg.action_path(name, "oak-1"), dict(_forms(ws, what)[name], step=step))
+        assert st == 403 and res["kind"] == "unattended" and "unattended" in res["error"], res
     assert gf.tree(ws) == before
 
 

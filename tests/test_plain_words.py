@@ -133,8 +133,7 @@ def test_with_no_notes_in_short_says_none_is_written(ws):
 
 
 def test_the_page_shows_the_plain_words_first_and_leaves_the_item_as_it_is(ws):
-    from test_case_ui import Running
-    from ascender.ui import lists, pages
+    from ui_fakes import Running
     ws.case("oak-1", stage="open", waiting="blind-spot")
     iid = ws.item("staleness", case_id="oak-1", key=["s"])
     go = ws.go_item("draft-approval", case_id="oak-1")
@@ -143,19 +142,19 @@ def test_the_page_shows_the_plain_words_first_and_leaves_the_item_as_it_is(ws):
     before = [hashlib.sha256(p.read_bytes()).hexdigest() for p in paths]
     r = Running(ws.root)
     try:
-        _, _, home = r.get("/?list=either-way")
-        _, _, page = r.get(pages.case_link("oak-1"))
-        _, _, box = r.get(lists.item_page(iid))
+        cards = r.cards("needs")
+        page = r.finding("oak-1")
+        box = r.item(iid)
     finally:
         r.stop()
-    # The finding page shows them, and so does each item's own page; To do
-    # links each ask to its own page (issue #148).
-    assert pages.e(lists.item_page(iid, "either-way")) in home
-    assert pages.e("replies are a bit slow.") in page
-    assert pages.e("users' wait.") in page
-    assert "What we are asking:" in page
-    assert pages.e("finished studying") in page          # the go's plain ask
-    assert "What we are asking:" in box and "The full text" in box
+    # Needs you has a card for each ask; the finding's pane shows the plain
+    # words, and so does each item's own pane, with its full text below.
+    assert {iid, go} <= {c["id"] for c in cards}
+    assert page["finding"]["plain"]["short"] == "replies are a bit slow."
+    assert page["finding"]["plain"]["affects"] == "users' wait."
+    asks = {k: (v.get("plain") or {}).get("ask") or "" for k, v in page["items"].items()}
+    assert asks[iid] and "finished studying" in asks[go]      # the go's plain ask
+    assert box["item"]["plain"]["ask"] and box["item"]["words"]
     assert after_same(paths, before)
 
 
@@ -265,8 +264,7 @@ def test_the_notes_command_wants_an_id_or_other_but_not_both(ws):
 
 
 def test_the_item_page_shows_ascenders_suggestion_for_an_item(ws):
-    from test_case_ui import Running
-    from ascender.ui import lists, pages
+    from ui_fakes import Running
     ws.case("oak-1", stage="open", waiting="blind-spot")
     iid = ws.item("blind-spot", case_id="oak-1", key=["v"])
     ws.notes("oak-1", f"In short: x.\nAscender's best guess ({iid}): wait, because it comes "
@@ -276,7 +274,10 @@ def test_the_item_page_shows_ascenders_suggestion_for_an_item(ws):
         "Ascender's best guess: wait, because it comes by itself")
     r = Running(ws.root)
     try:
-        _, _, box = r.get(lists.item_page(iid))
+        box = r.item(iid)
     finally:
         r.stop()
-    assert pages.e("Ascender's best guess: wait, because it comes by itself") in box
+    assert box["item"]["plain"]["suggest"].startswith(
+        "Ascender's best guess: wait, because it comes by itself")
+    assert box["ref"]["best_guess"]["said"].startswith(      # what the pane draws
+        "Ascender's best guess: wait, because it comes by itself")

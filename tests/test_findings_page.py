@@ -1,24 +1,22 @@
-"""The page's two lists pages, "To do" and "Findings" (issue #148, which
-changes on purpose the owner's "Your findings and All findings are one
-page", 2026-12-02), and the finding page's map (findings guide design,
-owner 2026-11-25, "In the browser: the page"; build step 4), on made-up
-workspaces.
+"""The page's folders and a finding's view (issue #148, which changes on
+purpose the owner's "Your findings and All findings are one page",
+2026-12-02; findings guide design, owner 2026-11-25, "In the browser: the
+page"; build step 4), on made-up workspaces.
 
 Everything the page shows comes from the map (`ascender map --json`,
-ascender.guide.build_map): these tests hold the page to it. Each test starts
-its own server on a free port, in a thread, and stops only that server,
-through the handle it kept (Running.stop), never anything by name."""
+ascender.guide.build_map): these tests hold the page's JSON to it. Each test
+starts its own server on a free port, in a thread, and stops only that
+server, through the handle it kept (Running.stop), never anything by name."""
 from __future__ import annotations
 
-import html
-import re
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
 import guide_fakes as gf
 from ascender import guide, guide_requests, inbox, unattended
-from ascender.ui import data, lists, pages
+from ascender.ui import api, data, lists
 from test_case_ui import ELM, OAK, Running, _make_ws
 
 TITLE = "<script>alert(\"x\")</script> & 'quoted' finding"
@@ -70,192 +68,115 @@ def ui(made):
     r.stop()
 
 
-def main(page: str) -> str:
-    """The page without its frame (the top bar holds the nav and a script tag)."""
-    return page.split("</header>", 1)[1]
-
-
-def pane(page: str) -> str:
-    """The chosen list, on the right."""
-    return main(page).split('<section class="list-pane"', 1)[1]
-
-
-def row_links(part: str) -> list[str]:
-    """Each row's link in a list, in order."""
-    return [html.unescape(h) for h in re.findall(r'<li class="row[^"]*"><a href="([^"]+)"', part)]
-
-
-def todo_rows(ui, key: str) -> list[str]:
-    _, _, page = ui.get(lists.list_link(key))
-    return row_links(pane(page)) if f'{pages.e(lists.NAMES[key])} <span class="count">' in pane(page) \
-        else []
-
-
-def finding_map(page: str) -> str:
-    """The finding page's map, above the case's sections."""
-    return main(page).split('<div class="card head">', 1)[0]
-
-
-def form_actions(chunk: str) -> list[str]:
-    return [html.unescape(a) for a in re.findall(r'<form method="post" action="([^"]+)"', chunk)]
-
-
-def hidden(form_html: str) -> dict[str, str]:
-    return {k: html.unescape(v) for k, v in
-            re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', form_html)}
-
-
-def forms(chunk: str) -> list[str]:
-    return re.findall(r'<form method="post".*?</form>', chunk, re.S)
-
-
-def expected_actions(f) -> list[str]:
-    """The form actions a finding's buttons make, in the map's order (gos,
-    then answers, then the finding's own buttons)."""
-    goes = [pages.item_link(b["item_id"]) + "/answer" for b in f["buttons"] if b["do"] == "go"]
-    answers = [pages.item_link(b["item_id"]) + "/answer" for b in f["buttons"]
-               if b["do"] == "answer"]
-    rest = [pages.finding_link(f["case_id"]) + "/" + b["do"] for b in f["buttons"]
-            if b["do"] not in ("go", "answer")]
-    return goes + answers + rest
-
-
-# --------------------------------------------------------------------------- #
-# "Findings"
-# --------------------------------------------------------------------------- #
-
-
-def test_the_first_page_is_to_do_with_no_grand_total(ui, made):
-    st, _, page = ui.get("/")
-    assert st == 200 and "<h1>To do</h1>" in page
-    assert '<a class="active" href="/">To do</a>' in page
-    assert '<a href="/findings">Findings</a>' in page
-    doc = guide.build_map(made.root)
-    assert f"Latest data: {doc['latest_data']}" in page
-    assert '<p class="summary">' not in page and "decisions wait" not in page
-
-
-def test_every_open_item_is_once_on_to_do_under_its_list(ui, made):
-    doc = guide.build_map(made.root)
-    every = list(doc["findings"]) + list(doc["done"])
-    want = {w["item_id"]: w["list"] for f in every for s in f["steps"] for w in s["waits"]}
-    want.update({w["item_id"]: w["list"] for w in doc["other"]})
-    seen: dict[str, str] = {}
-    for key in lists.TODO_KEYS:
-        for link in todo_rows(ui, key):
-            if link.startswith("/item/"):
-                iid = link.split("?")[0][len("/item/"):]
-                assert iid not in seen
-                seen[iid] = key
-                assert link == lists.item_page(iid, key)
-    assert seen == want
-    # Gos first, in the map's order: oak-plan's and oak-run's gos are costly
-    # or routine, never under a question about the data.
-    assert "oak-move" not in str(seen) and "oak-shut" not in str(seen)
-
-
-def test_an_item_with_no_finding_is_a_row_too(ui, made):
-    doc = guide.build_map(made.root)
-    assert doc["other"]
-    for w in doc["other"]:
-        _, _, page = ui.get(lists.list_link(w["list"]))
-        part = pane(page)
-        assert pages.e(lists.item_page(w["item_id"], w["list"])) in part
-        assert "Not tied to a finding" in part
-
-
-def test_each_ask_lands_on_its_place_on_the_finding_page(ui, made):
-    doc = guide.build_map(made.root)
-    for f in list(doc["findings"]) + list(doc["done"]):
-        for s in f["steps"]:
-            for w in s["waits"]:
-                _, _, page = ui.get(pages.case_link(f["case_id"]))
-                m = finding_map(page)
-                # Under "Your next step", above every fold (issue #110), so
-                # a link to #w-<item> lands on the ask, never in a closed fold.
-                at = m.index(f'<div class="waits" id="w-{w["item_id"]}">')
-                assert m.index('<div class="next-step" id="next">') < at
-                assert at < m.index('<div class="folds">')
-
-
-def _finding_rows(ui, key: str) -> dict[str, str]:
-    """A Findings list's rows, by case ID."""
-    _, _, page = ui.get(lists.list_link(key))
-    part = pane(page)
-    if f'{pages.e(lists.NAMES[key])} <span class="count">' not in part:
-        return {}
-    out = {}
-    for chunk in part.split('<li class="row')[1:]:
-        cid = html.unescape(re.search(r'href="/case/([^"?]+)', chunk).group(1))
-        out[cid] = chunk
+def item_lists(ui) -> dict[str, str]:
+    """Each item card in Needs you and Hand-offs: its ID and its list."""
+    out: dict[str, str] = {}
+    for folder in ("needs", "handoffs"):
+        for g in ui.inbox(folder)["groups"]:
+            for c in g["cards"]:
+                if c["type"] == "item":
+                    assert c["item_id"] not in out, c
+                    out[c["item_id"]] = g["key"]
     return out
 
 
-def test_where_it_is_shows_each_step_and_says_it_in_words(ui, made):
+def every(doc):
+    return list(doc["findings"]) + list(doc["done"])
+
+
+def waits(doc):
+    return [w for f in every(doc) for s in f["steps"] for w in s["waits"]]
+
+
+def finding_cards(ui, folder="all") -> dict[str, tuple[str, dict]]:
+    """A folder's finding cards: case ID -> (its list, the card)."""
+    return {c["id"]: (g["key"], c) for g in ui.inbox(folder)["groups"] for c in g["cards"]
+            if c["type"] == "finding"}
+
+
+# --------------------------------------------------------------------------- #
+# The folders
+# --------------------------------------------------------------------------- #
+
+
+def test_each_folder_has_its_count_and_the_latest_data(ui, made):
+    v = ui.inbox("needs")
     doc = guide.build_map(made.root)
+    assert v["latest_data"] == doc["latest_data"]
+    assert [f["key"] for f in v["folders"]] == list(api.FOLDERS)
+    counts = {f["key"]: f["count"] for f in v["folders"]}
+    for key in api.FOLDERS:
+        assert ui.inbox(key)["total"] == counts[key], key
+
+
+def test_every_open_item_is_once_in_needs_you_under_its_list(ui, made):
+    doc = guide.build_map(made.root)
+    want = {w["item_id"]: w["list"] for w in waits(doc)}
+    want.update({w["item_id"]: w["list"] for w in doc["other"]})
+    assert item_lists(ui) == want
+    # Nothing waits on the finding that moves on, or on the closed one.
+    assert not any(c["case_id"] in ("oak-move", "oak-shut") for c in ui.cards("needs"))
+
+
+def test_an_item_with_no_finding_is_a_card_too(ui, made):
+    doc = guide.build_map(made.root)
+    assert doc["other"]
+    for w in doc["other"]:
+        c = next(c for c in ui.cards("needs") if c.get("item_id") == w["item_id"])
+        assert c["list"] == w["list"] and c["case_id"] is None
+        assert w["item_id"] in [c["id"] for c in ui.cards("all")]
+
+
+def test_each_ask_is_in_its_findings_view_with_its_digest(ui, made):
+    doc = guide.build_map(made.root)
+    for f in every(doc):
+        v = ui.finding(f["case_id"])
+        for s in f["steps"]:
+            for w in s["waits"]:
+                assert v["items"][w["item_id"]]["digest"] == data.item_digest(
+                    made.root, w["item_id"])
+
+
+def test_a_card_says_where_its_finding_is(ui, made):
+    doc = guide.build_map(made.root)
+    cards = finding_cards(ui)
     for f in doc["findings"]:
-        key, _ = lists.finding_place(f)
-        row = _finding_rows(ui, key)[f["case_id"]]
-        boxes = re.findall(r'<i class="([a-z]+)" title="([^"]+)"></i>', row)
-        assert [b[0] for b in boxes] == [s["state"] for s in f["steps"]]
-        assert [html.unescape(b[1]).split(":")[0] for b in boxes] == [s["label"] for s in f["steps"]]
-        now = [i for i, s in enumerate(f["steps"]) if s["state"] == "now"]
-        if now:
-            i = now[0]
-            assert pages.e(f'{f["steps"][i]["label"]}, step {i + 1} of {len(f["steps"])}') in row
-        assert pages.e(pages.STATE_TAG[f["state"]]) in row
-    issue = next(f for f in doc["done"] if f["case_id"] == "oak-issue")
-    key, _ = lists.finding_place(issue)
-    assert pages.e("Ended: " + issue["ended"]["text"]) in _finding_rows(ui, key)["oak-issue"]
+        key, c = cards[f["case_id"]]
+        assert c["state"] == f["state"] and c["state_words"] == lists.NAMES[f["state"]]
+        assert c["ask"] == (f["next"] or f["state_text"])
+        assert ui.finding(f["case_id"])["finding"]["steps"] == f["steps"]
+    shut = next(f for f in doc["done"] if f["case_id"] == "oak-shut")
+    assert finding_cards(ui, "done")["oak-shut"][1]["ask"] == shut["ended"]["text"]
 
 
-def test_findings_lists_every_finding_once_in_the_maps_order(ui, made):
+def test_all_lists_every_finding_once_in_the_maps_order(ui, made):
     doc = guide.build_map(made.root)
-    every = [f["case_id"] for f in list(doc["findings"]) + list(doc["done"])]
+    order = [f["case_id"] for f in every(doc)]
     got: list[str] = []
-    for key in lists.STATE_KEYS:
-        rows = list(_finding_rows(ui, key))
-        assert rows == [c for c in every if c in rows]
+    for g in ui.inbox("all")["groups"]:
+        rows = [c["id"] for c in g["cards"] if c["type"] == "finding"]
+        assert rows == [c for c in order if c in rows], g["key"]
         got += rows
-    assert sorted(got) == sorted(every)
+    assert sorted(got) == sorted(order)
 
 
-def test_to_do_has_no_forms_and_findings_has_only_the_ask(ui):
-    """A finding's buttons are on its own page, an item's on its own
-    (owner 2026-12-02, issue #148). Issue #110 puts one form on To do, for
-    hand-offs (tests/test_handoffs_shipped.py), and issue #148 one for the
-    routine approvals (tests/test_routine_approve_148.py); this workspace
-    has neither."""
-    for key in lists.TODO_KEYS:
-        _, _, page = ui.get(lists.list_link(key))
-        assert re.findall(r'<form method="post" action="([^"]+)"', main(page)) == []
-    _, _, page = ui.get("/findings")
-    assert re.findall(r'<form method="post" action="([^"]+)"', main(page)) == ["/ask"]
-    assert 'class="go-form"' not in page and "/finding/" not in page
-
-
-def test_an_empty_workspace_says_so(tmp_path):
+def test_an_empty_workspace_has_no_cards(tmp_path):
     ws = gf.Workspace(tmp_path / "empty")
     r = Running(ws.root)
     try:
-        _, _, todo = r.get("/")
-        st, _, found = r.get("/findings")
+        for folder in api.FOLDERS:
+            assert r.inbox(folder)["total"] == 0, folder
     finally:
         r.stop()
-    assert pages.NOTHING_TO_DO in todo and 'class="lists"' not in todo
-    assert st == 200 and "No findings yet." in found
 
 
 def test_the_ticks_own_workspace_shows_its_findings(tmp_path):
     ws = _make_ws(tmp_path / "ws")
     r = Running(ws)
     try:
-        shown = set()
-        for key in lists.STATE_KEYS:
-            shown |= set(_finding_rows(r, key))
+        assert {OAK, ELM} <= set(finding_cards(r))
     finally:
         r.stop()
-    assert {OAK, ELM} <= shown
 
 
 def test_a_queued_request_is_shown_and_not_offered_again(made):
@@ -265,25 +186,16 @@ def test_a_queued_request_is_shown_and_not_offered_again(made):
     guide_requests.write_request(made.root, [{"case_id": "oak-move", "step": b["step"]}])
     r = Running(made.root)
     try:
-        _, _, page = r.get("/case/oak-move")
+        got = r.finding("oak-move")["finding"]
     finally:
         r.stop()
-    m = finding_map(page)
-    assert "Asked for the next run" in m and pages.e(guide.STEP_LABELS[b["step"]]) in m
-    assert pages.finding_link("oak-move") + "/do-now" not in m
+    assert [x["step"] for x in got["requested"]] == [b["step"]]
+    assert got["requested"][0]["asked_at"]
+    assert not any(x["do"] == "do-now" and x["step"] == b["step"] for x in got["buttons"])
 
 
-def test_old_links_go_to_findings(ui):
-    st, h, _ = ui.get("/cases?show=closed&pool=oak")
-    assert st == 303 and h["Location"] == "/findings?list=done"
-    st, h, _ = ui.get("/?show=closed&pool=oak")
-    assert st == 303 and h["Location"] == "/findings?list=done"
-    st, h, _ = ui.get("/?pool=oak&done_page=2")
-    assert st == 303 and h["Location"] == "/findings"
-
-
-def test_a_long_list_shows_every_row(tmp_path):
-    """No pages of 25 any more: a list shows all its rows (issue #148)."""
+def test_a_long_list_shows_every_card(tmp_path):
+    """A folder pages at api.PAGE_SIZE cards; 30 done findings are one page."""
     ws = gf.Workspace(tmp_path / "many")
     ws.tick("2026-11-25", signals=1)
     for i in range(30):
@@ -291,53 +203,44 @@ def test_a_long_list_shows_every_row(tmp_path):
                 closed=gf.closed("nothing-to-do", f"2026-11-{i % 28 + 1:02d}T{i % 24:02d}:00:00Z"))
     r = Running(ws.root)
     try:
-        assert len(_finding_rows(r, "done")) == 30
+        v = r.inbox("done")
+        assert len(finding_cards(r, "done")) == 30 and v["pages"] == 1
     finally:
         r.stop()
 
 
 # --------------------------------------------------------------------------- #
-# The forms (actions.py's FORM CONTRACT)
+# The actions a finding offers
 # --------------------------------------------------------------------------- #
 
 
-def test_no_page_has_a_code_input_and_a_go_form_is_one_click(ui, made):
+def test_a_go_is_one_click_then_confirm_with_no_code(ui, made):
     """A go on the page is one click, then Confirm: no code to type
     (findings guide design, owner 2026-11-25)."""
     doc = guide.build_map(made.root)
-    items = [w for f in list(doc["findings"]) + list(doc["done"]) for s in f["steps"]
-             for w in s["waits"]] + list(doc["other"])
-    paths = ["/", "/findings"] + [f"/case/{c['case_id']}" for c in made.q.all()] + [
-        lists.item_page(w["item_id"], w["list"]) for w in items]
-    n_go = 0
-    for path in paths:
-        st, _, page = ui.get(path)
-        assert st == 200, path
-        assert 'name="code"' not in main(page), path
-        for fm in re.findall(r'<form method="post" action="[^"]+" class="go-form">.*?</form>',
-                             main(page), re.S):
-            n_go += 1
-            iid = html.unescape(re.search(r'action="/inbox/([^"/]+)/answer"', fm).group(1))
-            h = hidden(fm)
-            assert h["choice"] == "go" and h["step"] == "preview"
-            assert h["token"] == ui.srv.token
-            assert h["digest"] == data.item_digest(made.root, iid)
-            assert h["back"] == ("finding" if path.startswith("/case/")
-                                 else path.split("list=")[1]), path
-            assert 'name="who"' in fm and 'class="who" required' in fm
-            assert "code" not in h
-    assert n_go >= 6          # three gos, each on its finding's page and its own
+    gos = [w for w in waits(doc) if w["need"] == "go"]
+    assert len(gos) >= 3
+    for w in gos:
+        it = ui.item(w["item_id"])["item"]
+        assert it["is_go"] is True
+    w = next(w for w in gos if w["case_id"] == "oak-plan")
+    c = ui.confirm(f"/inbox/{w['item_id']}/answer",
+                   {"digest": data.item_digest(made.root, w["item_id"]), "choice": "go",
+                    "who": "Avery", "back": "finding"})
+    assert "no code to type" in c["summary"]
+    assert "code" not in c["fields"] and c["fields"]["choice"] == "go"
+    assert c["action"] == {"name": "answer", "id": w["item_id"]}
+    assert w["item_id"] in [i["item_id"] for i in inbox.items(made.root)]   # a preview only
 
 
-def test_each_finding_page_shows_exactly_the_buttons_the_map_gives(ui, made):
+def test_each_finding_offers_exactly_the_buttons_the_map_gives(ui, made):
     doc = guide.build_map(made.root)
     seen = set()
-    for f in list(doc["findings"]) + list(doc["done"]):
-        _, _, page = ui.get(pages.case_link(f["case_id"]))
-        m = finding_map(page)
-        assert sorted(form_actions(m)) == sorted(expected_actions(f)), f["case_id"]
-        for b in f["buttons"]:
-            assert pages.e(b["label"]) in m and pages.e(b["why"]) in m
+    for f in every(doc):
+        got = ui.finding(f["case_id"])["finding"]["buttons"]
+        assert got == f["buttons"], f["case_id"]
+        for b in got:
+            assert b["label"] and b["why"]
             seen.add(b["do"])
     # The made-up workspace has every kind of button, and some undo ones (on
     # done findings; the undo of a fact needs one the rule approved:
@@ -345,135 +248,125 @@ def test_each_finding_page_shows_exactly_the_buttons_the_map_gives(ui, made):
     assert set(guide.BUTTONS) - set(guide.UNDO) <= seen
 
 
-def test_a_go_card_shows_its_fields(ui, made):
+def test_a_go_card_has_its_fields(ui, made):
     doc = guide.build_map(made.root)
     f = next(x for x in doc["findings"] if x["case_id"] == "oak-run")
-    card = next(w["card"] for s in f["steps"] for w in s["waits"] if w["need"] == "go")
-    _, _, page = ui.get("/case/oak-run")
-    c = finding_map(page)
-    want = [card["ask"], card["found"], card["worth"], card["cost"]["text"], card["needs_you"],
-            card["recommendation"]["said"]] + list(card["plan"])
-    want += [x for x in (card["limit"], card["cost_history"], card["plan_file"]) if x]
-    for text in want:
-        assert pages.e(text) in c, text
+    want = next(w["card"] for s in f["steps"] for w in s["waits"] if w["need"] == "go")
+    v = ui.finding("oak-run")["finding"]
+    card = next(w["card"] for s in v["steps"] for w in s["waits"] if w["need"] == "go")
+    for k in ("ask", "found", "worth", "cost", "needs_you", "recommendation", "plan", "limit",
+              "cost_history", "plan_file"):
+        assert card[k] == want[k], k
     assert card["plan"] and card["worth"] == "up to 14 GPU-hours a day"
 
 
 def test_ascenders_recommendation_from_its_notes_is_shown(ui):
-    _, _, page = ui.get("/case/oak-run")
-    assert "Ascender recommends: run it, because the gain is large" in finding_map(page)
+    def rec(cid):
+        f = ui.finding(cid)["finding"]
+        return next(w["card"] for s in f["steps"] for w in s["waits"]
+                    if w["need"] == "go")["recommendation"]["said"]
+    assert rec("oak-run").startswith("Ascender recommends: run it, because the gain is large")
     # With no such line, the card says none is written; nothing is made up.
-    _, _, page = ui.get("/case/oak-plan")
-    assert pages.e(guide.NO_RECOMMENDATION) in finding_map(page)
+    assert rec("oak-plan") == guide.NO_RECOMMENDATION
 
 
-def test_the_finding_forms_carry_the_case_digest_and_their_fields(ui, made):
-    _, _, page = ui.get("/case/oak-run")
+def test_the_finding_actions_take_the_case_digest_and_their_fields(ui, made):
     digest = data.case_digest(made.root, "oak-run")
-    by = {re.search(r'action="([^"]+)"', fm).group(1): fm for fm in forms(finding_map(page))}
-    nwi = by[pages.finding_link("oak-run") + "/not-worth-it"]
-    assert hidden(nwi)["digest"] == digest
-    assert '<textarea name="reason" required' in nwi and 'name="who"' in nwi
-    cp = by[pages.finding_link("oak-run") + "/change-plan"]
-    assert hidden(cp)["digest"] == digest
-    assert '<textarea name="note" required' in cp and 'name="who"' in cp
-    _, _, page = ui.get("/case/oak-move")
-    move = next(fm for fm in forms(finding_map(page)) if "/do-now" in fm)
-    h = hidden(move)
+    assert ui.finding("oak-run")["digest"] == digest
+    c = ui.confirm("/finding/oak-run/not-worth-it", {"digest": digest, "reason": "too small",
+                                                     "who": "Avery"})
+    assert c["action"] == {"name": "not-worth-it", "id": "oak-run"}
+    assert c["fields"]["digest"] == digest and c["fields"]["reason"] == "too small"
+    c = ui.confirm("/finding/oak-run/change-plan", {"digest": digest, "note": "smaller",
+                                                    "who": "Avery"})
+    assert c["fields"]["note"] == "smaller"
+    # A request names no person.
     doc = guide.build_map(made.root)
     step = next(b["step"] for f in doc["findings"] if f["case_id"] == "oak-move"
                 for b in f["buttons"] if b["do"] == "do-now")
-    assert h == {"token": ui.srv.token, "step": "preview",
-                 "digest": data.case_digest(made.root, "oak-move"), "what": step}
-    assert 'name="who"' not in move     # a request names no person
-    _, _, page = ui.get("/case/oak-open")
-    ans = next(fm for fm in forms(finding_map(page)) if "/answer" in fm)
-    assert hidden(ans)["back"] == "finding" and 'name="choice"' in ans and 'name="note"' in ans
-
-
-def test_every_form_is_a_post_with_the_token(ui, made):
-    for path in ("/", "/case/oak-run"):
-        _, _, page = ui.get(path)
-        for fm in re.findall(r"<form\b[^>]*>", main(page)):
-            if 'class="find' in fm:
-                continue
-            assert 'method="post"' in fm, fm
-        for fm in forms(main(page)):
-            assert hidden(fm)["token"] == ui.srv.token
+    st, res = ui.preview("/finding/oak-move/do-now",
+                         {"digest": data.case_digest(made.root, "oak-move"), "what": step})
+    assert st == 200 and "confirm" in res, res
+    assert "who" not in res["confirm"]["fields"] or not res["confirm"]["fields"]["who"]
+    # An answer on the finding's own question goes back to the finding.
+    w = next(x for x in waits(doc) if x["case_id"] == "oak-open")
+    c = ui.confirm(f"/inbox/{w['item_id']}/answer",
+                   {"digest": data.item_digest(made.root, w["item_id"]), "choice": "yes",
+                    "note": "", "who": "Avery", "back": "finding"})
+    assert c["fields"]["back"] == "finding" and c["fields"]["choice"] == "yes"
 
 
 # --------------------------------------------------------------------------- #
-# The finding page
+# The finding view
 # --------------------------------------------------------------------------- #
 
 
-def test_the_finding_page_shows_its_map_first(ui, made):
-    st, _, page = ui.get("/case/oak-run")
-    assert st == 200
-    body = main(page)
-    at = [body.index('class="card finding-map"'), body.index('<div class="card head">'),
-          body.index("Flags ("), body.index("Timeline ("), body.index("Study files")]
-    assert at == sorted(at)
-    doc = guide.build_map(made.root, case_id="oak-run")
-    f = doc["findings"][0]
-    m = body[:at[1]]
-    for s in f["steps"]:
-        assert pages.e(s["label"]) in m and pages.e(s["text"]) in m
-    assert pages.e(f["found"]["text"]) in m and pages.e(f["worth"]) in m
-    assert f"notes by Ascender, {f['notes']['date']}" in m
-    card = next(w["card"] for s in f["steps"] for w in s["waits"] if w["need"] == "go")
-    assert pages.e(card["recommendation"]["said"]) in m and ">Run it</button>" in m
-    assert pages.finding_link("oak-run") + "/change-plan" in m
+def test_the_finding_view_is_the_maps_finding(ui, made):
+    v = ui.finding("oak-run")
+    f = guide.build_map(made.root, case_id="oak-run")["findings"][0]
+    got = v["finding"]
+    for k in ("steps", "found", "worth", "buttons", "next", "state", "state_text", "plain"):
+        assert got[k] == f[k], k
+    assert v["notes"]["date"] == f["notes"]["date"]
+    card = next(w["card"] for s in got["steps"] for w in s["waits"] if w["need"] == "go")
+    assert card["recommendation"]["said"] == next(
+        w["card"] for s in f["steps"] for w in s["waits"]
+        if w["need"] == "go")["recommendation"]["said"]
+    assert [b["label"] for b in got["buttons"] if b["do"] == "go"] == ["Run it"]
+    assert "change-plan" in [b["do"] for b in got["buttons"]]
 
 
-def test_a_finding_with_no_notes_says_so(ui):
-    _, _, page = ui.get("/case/oak-plan")
-    assert pages.e(guide.NO_NOTES) in main(page)
+def test_a_finding_with_no_notes_has_none(ui):
+    v = ui.finding("oak-plan")
+    assert v["finding"]["notes"] is None and v["notes"] is None
 
 
-def test_a_done_finding_page_says_how_it_ended(ui, made):
-    _, _, page = ui.get("/case/oak-issue")
+def test_a_done_finding_says_how_it_ended(ui, made):
+    got = ui.finding("oak-issue")["finding"]
     f = guide.build_map(made.root, case_id="oak-issue")["done"][0]
-    m = main(page).split('<div class="card head">', 1)[0]
-    assert "Ended:" in m and pages.e(f["ended"]["text"]) in m and ">File it</button>" in m
-    assert "/not-worth-it" not in m
+    assert got["ended"] == f["ended"] and got["ended"]["text"]
+    assert "File it" in [b["label"] for b in got["buttons"]]
+    assert "not-worth-it" not in [b["do"] for b in got["buttons"]]
 
 
 # --------------------------------------------------------------------------- #
-# Escaping, safety, and no writes
+# Text as data, safety, and no writes
 # --------------------------------------------------------------------------- #
 
 
-def test_titles_and_notes_are_escaped(ui, made):
-    for path in (lists.list_link("costly"), lists.list_link("waits-go"), "/case/oak-run"):
-        _, _, page = ui.get(path)
-        body = main(page)
-        assert "<script>" not in body, path
-        assert pages.e(TITLE) in body, path
-    _, _, page = ui.get("/case/oak-run")
-    assert "&lt;script&gt;alert(1)&lt;/script&gt; &quot;quoted&quot;" in page
+def test_titles_and_notes_arrive_as_text(ui, made):
+    """The window sets every value as text: the server sends titles and notes
+    as they are, never as HTML it made."""
+    for folder in ("needs", "all"):
+        titles = [c["title"] for c in ui.cards(folder) if c.get("case_id") == "oak-run"]
+        assert titles and all(t.startswith(TITLE) for t in titles), folder
+    v = ui.finding("oak-run")
+    assert v["title"].startswith(TITLE) and v["finding"]["title"] == TITLE
+    assert '<script>alert(1)</script> "quoted"' in v["notes"]["details"]
 
 
-@pytest.mark.parametrize("path, ok", [("/", 200), ("/cases", 303)])
-def test_token_and_localhost_checks_still_hold(ui, path, ok):
-    assert ui.get(path)[0] == ok
+@pytest.mark.parametrize("path", ["/", "/api/inbox"])
+def test_token_and_localhost_checks_still_hold(ui, path):
+    assert ui.get(path)[0] == 200
     assert ui.get(path, cookie=False)[0] == 403
-    assert ui.get(path, cookie=False, headers={"Cookie": f"{ui.srv.cookie}=wrong"})[0] == 403
     assert ui.get(path + "?t=wrong", cookie=False)[0] == 403
     assert ui.get(path, host="evil.example:80")[0] == 403
     assert ui.get(path, host=f"127.0.0.1:{ui.srv.port + 1}")[0] == 403
 
 
-def test_the_finding_buttons_are_post_only(ui):
+def test_the_finding_actions_are_post_only(ui):
     for name in ("not-worth-it", "change-plan", "do-now"):
-        assert ui.get(f"/finding/oak-run/{name}")[0] == 405
+        assert ui.get(Running.action_path(name, "oak-run"))[0] == 405
 
 
-def test_the_pages_write_nothing(ui, made):
+def test_the_views_write_nothing(ui, made):
     before = gf.tree(made.root)
-    for path in ["/", "/findings", "/find?q=oak", "/_changed"] + [
-            lists.list_link(k) for k in lists.KEYS] + [
-            f"/case/{c['case_id']}" for c in made.q.all()]:
+    doc = guide.build_map(made.root)
+    paths = ["/", "/api/find?q=oak", "/api/changed", "/api/config", "/api/session"] + [
+        f"/api/inbox?folder={k}" for k in api.FOLDERS] + [
+        f"/api/finding/{c['case_id']}" for c in made.q.all()] + [
+        f"/api/item/{quote(w['item_id'])}" for w in waits(doc) + list(doc["other"])]
+    for path in paths:
         assert ui.get(path)[0] == 200, path
     assert gf.tree(made.root) == before
     assert not (inbox.inbox_dir(made.root) / "answers").exists() or not any(

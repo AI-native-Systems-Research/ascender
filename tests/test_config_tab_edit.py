@@ -6,16 +6,12 @@ reads from and the notify command (--set-prometheus-url, --set-kube-context,
 --set-kube-server, --set-notify-command, --clear-notify-command).
 
 Made-up workspaces in temp folders only. Each page test starts its own
-server on a free port, in a thread, and stops only that server."""
+server on a free port, in a thread, and stops only that server, through its
+own handle (tests/ui_fakes.py)."""
 from __future__ import annotations
 
-import html
-import http.client
 import json
-import re
-import threading
 from pathlib import Path
-from urllib.parse import unquote, urlencode, urlsplit
 
 import pytest
 import yaml
@@ -24,8 +20,9 @@ import phase8_fakes as p8
 from ascender import cli, cluster_change as cc, inbox, ledger, notify, standing_rule as SR
 from ascender import unattended
 from ascender.rules import baselines_update as bu, change
-from ascender.ui import actions, data, server
+from ascender.ui import actions, data
 from detectors.core import facts
+from ui_fakes import Running
 
 WHO = "Avery"
 
@@ -271,66 +268,8 @@ def test_rule_change_draft_from_chat_still_says_agent(rws):
 
 
 # --------------------------------------------------------------------------- #
-# The pages
+# The Configuration view's forms (GET /api/config, the config-* actions)
 # --------------------------------------------------------------------------- #
-
-
-def _unescape(v: str) -> str:
-    return html.unescape(v)
-
-
-class Running:
-    def __init__(self, ws: Path, environ=None) -> None:
-        self.srv = server.UIServer(ws, environ=environ if environ is not None else {})
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.thread.start()
-
-    def stop(self) -> None:
-        self.srv.shutdown()
-        self.srv.server_close()
-        self.thread.join(5)
-
-    def req(self, method, path, *, body=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=30)
-        h = {"Host": f"127.0.0.1:{self.srv.port}",
-             "Cookie": f"{self.srv.cookie}={self.srv.token}"}
-        if body is not None:
-            h["Content-Type"] = "application/x-www-form-urlencoded"
-            h["Origin"] = self.srv.origin
-        c.request(method, path, body=urlencode(body, doseq=True).encode() if body else None,
-                  headers=h)
-        r = c.getresponse()
-        out = r.status, dict(r.getheaders()), r.read().decode("utf-8")
-        c.close()
-        return out
-
-    def get(self, path):
-        return self.req("GET", path)
-
-    def post(self, path, body):
-        return self.req("POST", path, body=body)
-
-    def form(self, page: str, action: str, nth: int = 0) -> dict[str, list[str]]:
-        """The hidden fields of the page's `nth` form that posts to `action`."""
-        forms = re.findall(rf'<form method="post" action="{re.escape(action)}">(.*?)</form>',
-                           page, re.S)
-        assert len(forms) > nth, f"no form {nth} for {action}"
-        out: dict[str, list[str]] = {}
-        for k, v in re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">',
-                               forms[nth]):
-            out.setdefault(k, []).append(_unescape(v))
-        return out
-
-    def preview(self, path, fields):
-        return self.post(path, dict(fields, token=self.srv.token, step="preview"))
-
-    def act(self, path, fields):
-        """Preview, then Confirm with the confirm page's own fields."""
-        st, _, page = self.preview(path, fields)
-        assert st == 200, page
-        sent = self.form(page, path)
-        assert sent["step"] == ["do"]
-        return self.post(path, sent)
 
 
 @pytest.fixture
@@ -347,82 +286,84 @@ def rui(rws):
     r.stop()
 
 
-def _fields(ui, action, nth=0):
-    st, _, page = ui.get("/config")
-    assert st == 200
-    return {k: v for k, v in ui.form(page, action, nth).items() if k not in ("token", "step")}
+def _cluster_base(ui):
+    """What the window sends with a cluster.yaml form: the file's digest as
+    the view gave it."""
+    return {"base": ui.config()["config"]["cluster_sha"]}
 
 
-def _item_of(location: str) -> str:
-    """The item a Done link opens: its own page, /item/<id> (issue #148)."""
-    path = urlsplit(location).path
-    assert path.startswith("/item/"), location
-    return unquote(path[len("/item/"):])
+def _fitted_base(ui):
+    return {"base": ui.config()["config"]["fitted_sha"], "pool": POOL}
 
 
-def test_the_config_tab_has_a_form_for_each_part(ui, ws):
+def _item_of(res) -> str:
+    """The item a Done opens: its card (issue #148)."""
+    o = res["done"]["open"]
+    assert o["type"] == "item", res
+    return o["id"]
+
+
+def _text(c) -> str:
+    """Everything a Confirm says, as one text."""
+    return "\n".join([c["summary"], c["command"], *map(str, c["details"])])
+
+
+def test_the_view_gives_each_form_its_digest_and_choices(ui, ws):
     (ws / "cluster.yaml").write_text(CLUSTER + GUIDE)
-    st, _, page = ui.get("/config")
-    assert st == 200
-    assert page.count('action="/config/cluster"') == 5
-    for name in ("server_label", "epp_mode", "inference_pools", "retire", "new_pool_id",
-                 "epp_name", "prometheus_url", "ca_bundle", "kube_context", "kube_server",
-                 "notify_command", "clear_notify"):
-        assert f'name="{name}"' in page, name
-    assert "never a plain save" in page
+    cfg = ui.config()["config"]
+    assert cfg["cluster_sha"] == data.cluster_sha(ws) and cfg["fitted_sha"] == data.fitted_sha(ws)
+    assert set(cfg["epp_modes"]) >= {"one", "failover", "active-active"}
+    assert cfg["level_keys"] and cfg["drafts"] == []
+    assert [p["id"] for p in cfg["cluster"]["pools"]] == ["main"]
 
 
 def test_a_pool_change_is_a_draft_and_the_go_on_its_card_applies_it(ui, ws):
     before = (ws / "cluster.yaml").read_bytes()
-    fields = dict(_fields(ui, "/config/cluster", 0), who=WHO, pool="main",
+    fields = dict(_cluster_base(ui), who=WHO, pool="main",
                   server_label="llm_d_ai_guide=main-next", epp_mode="failover")
-    st, _, page = ui.preview("/config/cluster", fields)
-    text = _unescape(page)
-    assert st == 200
-    assert "What changes:" in text and "llm_d_ai_guide=main-next" in text
-    assert "--set-server-label main=llm_d_ai_guide=main-next" in text
-    assert "--set-epp-mode main=failover" in text
-    st, h, _ = ui.post("/config/cluster", ui.form(page, "/config/cluster"))
-    assert st == 303 and "msg=config-drafted" in h["Location"]
+    c = ui.confirm("/config/cluster", fields)
+    text = _text(c)
+    assert "llm_d_ai_guide=main-next" in text
+    assert "--set-server-label main=llm_d_ai_guide=main-next" in c["command"]
+    assert "--set-epp-mode main=failover" in c["command"]
+    st, res = ui.do(c)
+    assert st == 200 and res["done"]["key"] == "config-drafted"
     assert (ws / "cluster.yaml").read_bytes() == before        # nothing changed yet
     [drafted] = _events(ws, cc.DRAFTED)
     assert drafted["source"] == "ui" and drafted["who"] == WHO
-    iid = _item_of(h["Location"])
+    iid = _item_of(res)
     assert inbox.status(ws, {"item_id": iid}) == "open"
+    assert iid in json.dumps(ui.config()["config"]["drafts"])  # waits on your go
 
-    st, _, page = ui.get("/config")
-    assert "Waits on your go" in page and iid in page
-
-    st, h, page = ui.act(f"/inbox/{iid}/answer",
-                         {"choice": "go", "who": WHO, "back": "inbox",
-                          "digest": data.item_digest(ws, iid)})
-    assert st == 303, page
+    st, res = ui.act(f"/inbox/{iid}/answer",
+                     {"choice": "go", "who": WHO, "back": "inbox",
+                      "digest": data.item_digest(ws, iid)})
+    assert st == 200, res
     pool = yaml.safe_load((ws / "cluster.yaml").read_text())["pools"][0]
     assert pool["server_label"] == {"name": "llm_d_ai_guide", "value": "main-next"}
     assert pool["epp_mode"] == "failover"
     [changed] = _events(ws, cc.CHANGED)
     assert changed["source"] == "ui" and changed["who"] == WHO
-    assert "Waits on your go" not in ui.get("/config")[2]
+    assert ui.config()["config"]["drafts"] == []
 
 
 def test_a_new_namespace_says_it_widens_what_ascender_reads(ui, ws):
-    fields = dict(_fields(ui, "/config/cluster", 1), who=WHO, new_pool_id="extra",
+    fields = dict(_cluster_base(ui), who=WHO, new_pool_id="extra",
                   new_pool_namespace="extra-serving", new_pool_ip="extra-ip")
-    st, _, page = ui.preview("/config/cluster", fields)
-    text = _unescape(page)
-    assert st == 200 and "a new namespace, extra-serving" in text
-    assert "--add-pool extra=extra-serving:extra-ip" in text
-    st, h, _ = ui.post("/config/cluster", ui.form(page, "/config/cluster"))
-    assert st == 303
-    st, _, card = ui.get(h["Location"])                     # the go card says it too
-    assert st == 200 and "a new namespace, extra-serving" in _unescape(card)
+    c = ui.confirm("/config/cluster", fields)
+    assert "a new namespace, extra-serving" in _text(c)
+    assert "--add-pool extra=extra-serving:extra-ip" in c["command"]
+    st, res = ui.do(c)
+    assert st == 200
+    card = ui.item(_item_of(res))                           # the go card says it too
+    assert "a new namespace, extra-serving" in json.dumps(card)
 
 
 def test_an_epp_from_the_page(ui, ws):
-    fields = dict(_fields(ui, "/config/cluster", 2), who=WHO, epp_name="main-epp-2",
-                  epp_pool="main", epp_role="spare", epp_since="2026-12-01")
-    st, h, _ = ui.act("/config/cluster", fields)
-    assert st == 303
+    fields = dict(_cluster_base(ui), who=WHO, epp_name="main-epp-2", epp_pool="main",
+                  epp_role="spare", epp_since="2026-12-01")
+    st, _ = ui.act("/config/cluster", fields)
+    assert st == 200
     [d] = cc.status(ws)
     assert cc.load(ws, d["name"])["ops"] == [{"op": "set_epp", "name": "main-epp-2",
                                               "pool": "main", "role": "spare",
@@ -430,40 +371,36 @@ def test_an_epp_from_the_page(ui, ws):
 
 
 def test_another_server_from_the_page_says_it_widens(ui, ws):
-    fields = dict(_fields(ui, "/config/cluster", 3), who=WHO,
-                  prometheus_url="https://prom2.example", kube_context="made-up-ctx",
-                  kube_server="https://api.made-up.example:6443")
-    st, _, page = ui.preview("/config/cluster", fields)
-    text = _unescape(page)
-    assert st == 200
+    fields = dict(_cluster_base(ui), who=WHO, prometheus_url="https://prom2.example",
+                  kube_context="made-up-ctx", kube_server="https://api.made-up.example:6443")
+    c = ui.confirm("/config/cluster", fields)
+    text = _text(c)
     assert "another Prometheus server: https://prom2.example" in text
     assert "the kubectl settings (kubernetes:) change" in text
-    assert ui.post("/config/cluster", ui.form(page, "/config/cluster"))[0] == 303
+    assert ui.do(c)[0] == 200
 
 
 def test_the_notify_command_needs_the_go_card(ui, ws):
-    fields = dict(_fields(ui, "/config/cluster", 4), who=WHO,
-                  notify_command="notify-send\nAscender says")
-    st, _, page = ui.preview("/config/cluster", fields)
-    text = _unescape(page)
-    assert st == 200 and "the notify command: Ascender runs" in text
-    assert json.dumps(["notify-send", "Ascender says"]) in text      # the CLI's JSON list
-    st, h, _ = ui.post("/config/cluster", ui.form(page, "/config/cluster"))
-    assert st == 303
+    fields = dict(_cluster_base(ui), who=WHO, notify_command="notify-send\nAscender says")
+    c = ui.confirm("/config/cluster", fields)
+    assert "the notify command: Ascender runs" in _text(c)
+    assert json.dumps(["notify-send", "Ascender says"]) in c["argv"]  # the CLI's JSON list
+    st, res = ui.do(c)
+    assert st == 200
     assert notify.command(ws)["set"] is False                      # not saved: a card waits
-    iid = _item_of(h["Location"])
+    iid = _item_of(res)
     assert inbox.status(ws, {"item_id": iid}) == "open"
-    st, _, page = ui.act(f"/inbox/{iid}/answer",
-                         {"choice": "go", "who": WHO, "back": "inbox",
-                          "digest": data.item_digest(ws, iid)})
-    assert st == 303, page
+    st, res = ui.act(f"/inbox/{iid}/answer",
+                     {"choice": "go", "who": WHO, "back": "inbox",
+                      "digest": data.item_digest(ws, iid)})
+    assert st == 200, res
     assert notify.command(ws)["argv"] == ["notify-send", "Ascender says"]
 
 
 def test_a_shell_notify_command_is_refused(ui, ws):
-    fields = dict(_fields(ui, "/config/cluster", 4), who=WHO, notify_command="bash\n-c\nx")
-    st, _, page = ui.preview("/config/cluster", fields)
-    assert st == 400 and "starts a shell" in _unescape(page)
+    st, res = ui.preview("/config/cluster", dict(_cluster_base(ui), who=WHO,
+                                                 notify_command="bash\n-c\nx"))
+    assert st == 400 and "starts a shell" in res["error"]
     assert not (ws / cc.ROOT).exists()
 
 
@@ -476,41 +413,39 @@ def test_a_shell_notify_command_is_refused(ui, ws):
     ({"pool": "main", "epp_mode": "sideways"}, "epp_mode"),
 ])
 def test_bad_cluster_forms_are_refused(ui, ws, extra, words):
-    fields = dict(_fields(ui, "/config/cluster", 0), who=WHO)
-    fields.pop("pool", None)
-    st, _, page = ui.preview("/config/cluster", dict(fields, **extra))
-    assert st == 400 and words in _unescape(page)
+    st, res = ui.preview("/config/cluster", dict(_cluster_base(ui), who=WHO, **extra))
+    assert st == 400 and words in res["error"]
     assert not (ws / cc.ROOT).exists()
 
 
 def test_cluster_form_refused_when_cluster_yaml_changed_since(ui, ws):
-    fields = dict(_fields(ui, "/config/cluster", 0), who=WHO, pool="main", epp_mode="one")
+    fields = dict(_cluster_base(ui), who=WHO, pool="main", epp_mode="one")
     (ws / "cluster.yaml").write_text(CLUSTER + GUIDE)
-    st, _, page = ui.preview("/config/cluster", fields)
-    assert st == 409 and "cluster.yaml changed" in page
+    st, res = ui.preview("/config/cluster", fields)
+    assert st == 409 and "cluster.yaml changed" in res["error"]
     assert not (ws / cc.ROOT).exists()
 
 
 def test_an_agent_name_is_refused(ui, ws):
-    fields = dict(_fields(ui, "/config/cluster", 0), who="ascender", pool="main",
-                  epp_mode="one")
+    fields = dict(_cluster_base(ui), who="ascender", pool="main", epp_mode="one")
     assert ui.preview("/config/cluster", fields)[0] == 400
     assert _events(ws) == []
 
 
-def test_a_get_is_not_an_action(ui):
-    for path in ("/config/cluster", "/config/rule", "/config/baselines"):
-        assert ui.get(path)[0] == 405
+def test_a_get_is_not_an_action(ui, ws):
+    for name in ("config-cluster", "config-rule", "config-baselines"):
+        assert ui.get(ui.action_path(name))[0] in (404, 405)
+    assert _events(ws) == []
 
 
 def test_unattended_refuses_every_config_form(ws):
     r = Running(ws, environ={unattended.ENV: "1"})
     try:
-        for path in ("/config/cluster", "/config/rule", "/config/baselines"):
-            st, _, page = r.post(path, {"token": r.srv.token, "who": WHO, "step": "do",
-                                        "pool": "main", "epp_mode": "one",
-                                        "base": data.cluster_sha(ws)})
-            assert st == 403, (path, page)
+        for name in ("config-cluster", "config-rule", "config-baselines"):
+            st, res = r.post(r.action_path(name), {"who": WHO, "step": "do", "pool": "main",
+                                                   "epp_mode": "one",
+                                                   "base": data.cluster_sha(ws)})
+            assert st == 403 and res["kind"] == "unattended", (name, res)
     finally:
         r.stop()
     assert _events(ws) == [] and not (ws / cc.ROOT).exists()
@@ -518,27 +453,25 @@ def test_unattended_refuses_every_config_form(ws):
 
 def test_a_rule_change_from_the_page_ends_on_its_card_with_the_replay(rui, rws):
     before = facts.fitted_path(rws).read_bytes()
-    fields = dict(_fields(rui, "/config/rule"), who=WHO, rule=RULE, how="off",
+    fields = dict(_fitted_base(rui), who=WHO, rule=RULE, how="off",
                   why="KV use does not track the work here")
-    assert fields["pool"] == [POOL]
-    st, _, page = rui.preview("/config/rule", fields)
-    text = _unescape(page)
-    assert st == 200 and "Now: on:" in text and "After: off" in text
-    assert f"--pool {POOL} --rule {RULE} --off" in text
-    st, h, _ = rui.post("/config/rule", rui.form(page, "/config/rule"))
-    assert st == 303 and "msg=rule-drafted" in h["Location"]
+    c = rui.confirm("/config/rule", fields)
+    text = _text(c)
+    assert "Now: on:" in text and "After: off" in text
+    assert f"--pool {POOL} --rule {RULE} --off" in c["command"]
+    st, res = rui.do(c)
+    assert st == 200 and res["done"]["key"] == "rule-drafted"
     assert facts.fitted_path(rws).read_bytes() == before       # nothing changed yet
     [drafted] = _events(rws, change.DRAFTED)
     assert drafted["source"] == "ui" and drafted["who"] == WHO
-    iid = _item_of(h["Location"])
-    st, _, page = rui.get(h["Location"])
-    assert st == 200 and "On the stored days" in _unescape(page)
-    assert "It fired on 2 of 3 stored day(s)" in _unescape(page)
+    iid = _item_of(res)
+    card = json.dumps(rui.item(iid))
+    assert "On the stored days" in card and "It fired on 2 of 3 stored day(s)" in card
 
-    st, h, page = rui.act(f"/inbox/{iid}/answer",
-                          {"choice": "approve", "who": WHO, "back": "inbox",
-                           "digest": data.item_digest(rws, iid)})
-    assert st == 303, page
+    st, res = rui.act(f"/inbox/{iid}/answer",
+                      {"choice": "approve", "who": WHO, "back": "inbox",
+                       "digest": data.item_digest(rws, iid)})
+    assert st == 200, res
     got = yaml.safe_load(facts.fitted_path(rws).read_text())["pools"][POOL]["rules"][RULE]
     assert got["state"] == "off"
     [ev] = _events(rws, change.CHANGED)
@@ -546,12 +479,11 @@ def test_a_rule_change_from_the_page_ends_on_its_card_with_the_replay(rui, rws):
 
 
 def test_new_levels_from_the_page(rui, rws):
-    fields = dict(_fields(rui, "/config/rule"), who=WHO, rule=RULE, how="levels",
+    fields = dict(_fitted_base(rui), who=WHO, rule=RULE, how="levels",
                   levels="warn_above=0.35, crit_above=0.65", why="made-up levels")
-    st, _, page = rui.preview("/config/rule", fields)
-    text = _unescape(page)
-    assert st == 200 and "--level warn_above=0.35 crit_above=0.65" in text
-    assert "warns above 0.35" in text
+    c = rui.confirm("/config/rule", fields)
+    assert "--level warn_above=0.35 crit_above=0.65" in c["command"]
+    assert "warns above 0.35" in _text(c)
 
 
 @pytest.mark.parametrize("extra,code,words", [
@@ -563,47 +495,45 @@ def test_new_levels_from_the_page(rui, rws):
     ({"how": "off", "rule": "no-such-rule"}, 400, "no fit"),
 ])
 def test_bad_rule_forms_are_refused(rui, rws, extra, code, words):
-    fields = dict(_fields(rui, "/config/rule"), who=WHO, rule=RULE, why="w")
-    st, _, page = rui.preview("/config/rule", dict(fields, **extra))
-    assert st == code and words in _unescape(page)
+    fields = dict(_fitted_base(rui), who=WHO, rule=RULE, why="w")
+    st, res = rui.preview("/config/rule", dict(fields, **extra))
+    assert st == code and words in res["error"]
     assert _events(rws, change.DRAFTED) == []
 
 
 def test_rule_form_refused_when_fitted_yaml_changed_since(rui, rws):
-    fields = dict(_fields(rui, "/config/rule"), who=WHO, rule=RULE, how="off", why="w")
+    fields = dict(_fitted_base(rui), who=WHO, rule=RULE, how="off", why="w")
     facts.fitted_path(rws).write_text(facts.fitted_path(rws).read_text() + "# edited\n")
-    st, _, page = rui.preview("/config/rule", fields)
-    assert st == 409 and "rules/fitted.yaml changed" in page
+    st, res = rui.preview("/config/rule", fields)
+    assert st == 409 and "rules/fitted.yaml changed" in res["error"]
 
 
 def test_adopt_a_drafted_baseline_from_the_page(rui, rws):
-    assert 'action="/config/baselines"' not in rui.get("/config")[2]   # no draft yet
+    assert not rui.config()["config"]["baselines"][POOL]["draft_waits"]   # no draft yet
     bu.bl.learn(rws, POOL)
-    fields = dict(_fields(rui, "/config/baselines"), who=WHO)
-    assert fields["pool"] == [POOL]
+    assert rui.config()["config"]["baselines"][POOL]["draft_waits"]
+    fields = {"pool": POOL, "who": WHO}
     code = bu.preview(rws, pool=POOL)["code"]
-    st, _, page = rui.preview("/config/baselines", fields)
-    text = _unescape(page)
-    assert st == 200 and code in text and "kv-utilization-cv" in text
-    assert f"--digest {code}" in text
-    st, h, _ = rui.post("/config/baselines", rui.form(page, "/config/baselines"))
-    assert st == 303 and h["Location"] == "/config?msg=baselines-adopted"
+    c = rui.confirm("/config/baselines", fields)
+    assert code in _text(c) and "kv-utilization-cv" in _text(c)
+    assert f"--digest {code}" in c["command"]
+    st, res = rui.do(c)
+    assert st == 200 and res["done"]["key"] == "baselines-adopted"
+    assert res["done"]["open"] == {"type": "view", "view": "config"}
     [ev] = [e for e in _events(rws, bu.ADOPTED)]
     assert ev["source"] == "ui" and ev["who"] == WHO
     assert ev["detail"]["short_code"] == code and code in ev["detail"]["quote"]
     assert facts.load_baselines(rws, POOL).rule("kv-utilization-cv") is not None
-    st, _, page = rui.preview("/config/baselines", fields)         # twice: nothing new
-    assert st == 400 and "nothing to change" in page
+    st, res = rui.preview("/config/baselines", fields)              # twice: nothing new
+    assert st == 400 and "nothing to change" in res["error"]
 
 
 def test_a_baseline_draft_changed_since_the_check_is_not_adopted(rui, rws):
     bu.bl.learn(rws, POOL)
-    fields = dict(_fields(rui, "/config/baselines"), who=WHO)
-    st, _, page = rui.preview("/config/baselines", fields)
-    sent = rui.form(page, "/config/baselines")
+    c = rui.confirm("/config/baselines", {"pool": POOL, "who": WHO})
     p = facts.baselines_path(rws, POOL)
     p.write_text(p.read_text() + "# edited by hand\n")
-    st, _, page = rui.post("/config/baselines", sent)
+    st, _ = rui.do(c)
     assert st == 409
     assert _events(rws, bu.ADOPTED) == []
 

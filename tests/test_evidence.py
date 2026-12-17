@@ -10,7 +10,7 @@ import yaml
 
 from ascender import evidence as ev
 from ascender import cli
-from ascender.ui import pages
+from ascender.ui import charts
 
 DAY = "2026-11-14"
 T0 = ev.day_start(DAY)
@@ -99,7 +99,7 @@ def test_other_window_lengths_work_the_same(window, n):
         "2": {"allowed_share": 0.05, "windows": rows}})), "alpha", DAY)
     pts = r["lines"][0]["points"]
     assert len(pts) == n and pts[-1]["end"] == T0 + 24 * H
-    svg = pages._evidence_line(r)
+    svg = charts.evidence_line(r)
     if n == 1:          # one window: a single dot, no line
         assert svg.count('class="ev-dot"') == 1 and "ev-line" not in svg
     else:
@@ -114,7 +114,7 @@ def test_no_requests_that_day_is_said_never_a_flat_zero():
         "day": {"requests": 0, "bad": 0}, "windows_not_read": 0}})), "alpha", DAY)
     assert all(p["value"] is None for p in r["lines"][0]["points"])
     assert r["caption"] == "no requests that day"
-    svg = pages._evidence_line(r)
+    svg = charts.evidence_line(r)
     assert "ev-line" not in svg and "ev-dot" not in svg
 
 
@@ -165,7 +165,7 @@ def test_the_slo_record_gets_the_busy_bands_of_the_same_day():
     (r,) = ev.slo(_goals_doc(_slo_goal()), "alpha", DAY, tiers_doc=doc)
     assert r["busy"] == [{"start": T0 + 2 * H, "end": T0 + 2 * H + 1200}]
     assert r["busy_note"] is None
-    assert pages._evidence_line(r).count('class="ev-busy"') == 1
+    assert charts.evidence_line(r).count('class="ev-busy"') == 1
 
 
 def _busy_doc(*windows, result="found", why=None):
@@ -273,7 +273,7 @@ def test_shape_runs_across_8_days_and_a_missing_day_is_a_gap(tmp_path):
     assert [m["at"] for m in peak["marks"]] == [T0 + 12 * H, T0 - 12 * H]
     assert "outside its band" in peak["caption"] and "the day before outside too" in peak["caption"]
     assert peak["busy"] == []                          # across days: no busy bands
-    svg = pages._evidence_line(peak)
+    svg = charts.evidence_line(peak)
     assert svg.count('<g class="ev-mark">') == 2 and 'class="ev-band"' in svg
     assert 'class="ev-base"' in svg and svg.count('class="ev-miss"') == 2
     assert svg.count('<polyline class="ev-line"') == 2  # the missing day breaks it
@@ -282,7 +282,7 @@ def test_shape_runs_across_8_days_and_a_missing_day_is_a_gap(tmp_path):
 def test_the_aria_label_and_titles_are_escaped():
     r = ev.from_windows("slo", 'a <b>"title"', [(T0, T0 + H, 0.1, "met", "<i>words</i>")],
                         unit="share", caption='<script>"x"</script>')
-    svg = pages._evidence_line(r)
+    svg = charts.evidence_line(r)
     assert 'aria-label="&lt;script&gt;&quot;x&quot;&lt;/script&gt;"' in svg
     assert "<title>a &lt;b&gt;&quot;title&quot;</title>" in svg
     assert "&lt;i&gt;words&lt;/i&gt;" in svg
@@ -363,7 +363,7 @@ def test_the_tier_line_is_the_slowdown_against_the_calm_level():
     assert "tier 0: no line, its calm level is not known (12 calm requests" in r["caption"]
     assert r["caption"].startswith("worst tier 60 at 01:00 UTC: x2.00 its calm level")
     assert r["busy"] == [{"start": T0 + H, "end": T0 + 2 * H}]
-    svg = pages._evidence_line(r, width=300, height=56)
+    svg = charts.evidence_line(r, width=300, height=56)
     assert svg.count('class="ev-name"') == 2 and ">tier 60</text>" in svg   # told apart by text
 
 
@@ -374,7 +374,7 @@ def test_an_old_tier_day_with_no_trace_gives_the_redo_caption():
     assert r["lines"] == [] and r["busy"]
     assert r["caption"] == (f"no line for this day: it was checked before lines were saved "
                             f"(ascender tiers check --day {DAY} --redo adds it)")
-    svg = pages._evidence_line(r)
+    svg = charts.evidence_line(r)
     assert 'class="ev-busy"' in svg and "ev-line" not in svg
 
 
@@ -401,7 +401,7 @@ def test_from_windows_takes_uneven_windows_with_a_space_between():
     assert [(p["start"], p["end"]) for p in pts] == [(a, a + 1200), (b, b + 420)]  # sorted
     assert r["span"] == [a, b + 420]
     assert r["caption"] == "worst 11:00-11:07 UTC: 9.0%, allowed 5%"
-    svg = pages._evidence_line(r)
+    svg = charts.evidence_line(r)
     # the space between the windows breaks the line: two dots, no polyline
     assert svg.count('class="ev-dot"') == 2 and "ev-line" not in svg
     assert svg.count('class="ev-miss"') == 1 and svg.count('class="ev-hit"') == 2

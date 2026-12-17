@@ -18,7 +18,7 @@ import pytest
 import guide_fakes as gf
 from ascender import cli, guide, inbox, ledger, moving_on as M, notify, unattended
 from ascender.cases import holds, store
-from ascender.ui import pages
+from ascender.ui import api
 
 UNATTENDED = {unattended.ENV: "1"}
 GPU = "no repo in repos.yaml holds component 'gpu'"
@@ -326,26 +326,34 @@ def test_they_write_no_inbox_item_and_tell_nobody(ws):
 
 
 def test_the_page_shows_each_badge_with_its_reason(ws):
-    from test_case_ui import Running
+    """In progress lists each under its own state, with the reason as the
+    card's note; the reading pane has the state, its text and what ends it.
+    "Waits on you" keeps its own folder, and these are not in it."""
+    from ui_fakes import Running
     held_world(ws)
     doc = guide.build_map(ws.root)
     s, w = find(doc, "oak-s"), find(doc, "oak-w")
-    tag_s, tag_w = pages.where_it_is(s), pages.where_it_is(w)
-    assert 'class="fstate stuck"' in tag_s and ">stuck</span>" in tag_s
-    assert pages.e('No code repo for "gpu"') in tag_s
-    assert 'class="fstate waiting-data"' in tag_w and ">waiting for data</span>" in tag_w
-    css = (Path(pages.__file__).parent / "static" / "ui.css").read_text()
-    assert ".fstate.stuck" in css and ".fstate.waiting-data" in css
-    # "waits on you" keeps its own look, and these are not in it.
-    you = next(l for l in css.splitlines() if "var(--you-bg)" in l and ".fstate" in l)
-    assert "stuck" not in you and "waiting-data" not in you
     r = Running(ws.root)
     try:
+        groups = {g["key"]: g for g in r.inbox("progress")["groups"]}
+        [cs] = [c for c in groups["stuck"]["cards"] if c["case_id"] == "oak-s"]
+        [cw] = [c for c in groups["waiting-data"]["cards"] if c["case_id"] == "oak-w"]
+        assert (cs["state"], cs["state_words"], cs["note"]) == (
+            "stuck", "Stuck", 'No code repo for "gpu"')
+        assert (cw["state"], cw["state_words"], cw["note"]) == (
+            "waiting-data", "Waiting for data", "Until Dec 4 is saved")
+        assert groups["stuck"]["name"] == "Stuck"
+        assert groups["waiting-data"]["name"] == "Waiting for data"
+        needs = {c.get("case_id") for c in r.cards("needs")}
+        assert not needs & {"oak-s", "oak-w"}
         for cid, f in (("oak-s", s), ("oak-w", w)):
-            st, _, page = r.get(f"/case/{cid}")
-            assert st == 200
-            body = page.split("</header>", 1)[1].split('<div class="card head">', 1)[0]
-            assert f'class="fstate {f["state"]}"' in body
-            assert pages.e(f["state_text"]) in body and pages.e(f["next"]) in body
+            v = r.finding(cid)
+            assert v["finding"]["state"] == f["state"]
+            assert v["finding"]["state_text"] == f["state_text"]
+            assert v["finding"]["next"] == f["next"]
     finally:
         r.stop()
+    # The pane gives each state its own tag colour, apart from the go's.
+    js = (Path(api.__file__).parent / "web" / "pane.js").read_text()
+    tags = js.split("const STATE_TAG = {", 1)[1].split("};", 1)[0]
+    assert "stuck:" in tags and '"waiting-data":' in tags

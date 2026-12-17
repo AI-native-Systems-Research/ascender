@@ -8,7 +8,7 @@ inbox item under the list the map gave it (guide.build_map, ItemRef
 (guide.STATES), and the history of handled items.
 
 No file reads and no HTML here: ascender.ui.data reads the map and the
-inbox, ascender.ui.pages draws the lists. A list's key is one of KEYS, a
+inbox, ascender.ui.api puts the lists in folders. A list's key is one of KEYS, a
 fixed set, so a link or a form can name a list and nothing else.
 """
 from __future__ import annotations

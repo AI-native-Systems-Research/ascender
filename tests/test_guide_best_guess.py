@@ -47,8 +47,7 @@ def test_the_notes_line_is_the_guess_and_one_naming_the_item_wins(ws):
 
 
 def test_the_one_finding_view_and_the_page_show_it(ws):
-    from test_case_ui import Running
-    from ascender.ui import lists, pages
+    from ui_fakes import Running
     ws.case("oak-1", stage="open", waiting="blind-spot")
     ws.item("blind-spot", case_id="oak-1", key=["value"])
     ws.notes("oak-1", "Ascender's best guess: commit abc123\n")
@@ -56,15 +55,17 @@ def test_the_one_finding_view_and_the_page_show_it(ws):
     assert "Ascender's best guess: commit abc123 (from its notes," in text
     r = Running(ws.root)
     try:
-        _, _, home = r.get("/")
-        _, _, page = r.get(pages.case_link("oak-1"))
+        cards = r.cards("needs")
+        page = r.finding("oak-1")
         iid = next(w["item_id"] for f in guide.build_map(ws.root)["findings"]
                    for s in f["steps"] for w in s["waits"])
-        _, _, item = r.get(lists.item_page(iid))
+        item = r.item(iid)
     finally:
         r.stop()
-    # To do links the ask to its own page; it and the finding page show the
-    # guess (issue #148).
-    assert pages.e(lists.item_page(iid, "only-you")) in home
-    assert pages.e("Ascender's best guess: commit abc123") in item
-    assert pages.e("Ascender's best guess: commit abc123") in page
+    # Needs you has the ask as its own card; it and the finding's pane show
+    # the guess (issue #148).
+    assert any(c.get("item_id") == iid and c["list"] == "only-you" for c in cards)
+    said = "Ascender's best guess: commit abc123"
+    assert item["ref"]["best_guess"]["said"].startswith(said)
+    waits = [w for s in page["finding"]["steps"] for w in s["waits"]]
+    assert any(w["item_id"] == iid and w["best_guess"]["said"].startswith(said) for w in waits)

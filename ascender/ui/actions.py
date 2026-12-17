@@ -45,7 +45,7 @@ and only where the map offers it:
     reopen-finding    POST /finding/<id>/reopen-finding: a done finding goes
                       back in progress (edit.reopen)
 
-The form fields each one reads (the page writes them; ascender.ui.pages):
+The form fields each one reads (the page writes them):
 
     every form    token, step (preview | do)
     go            digest (the item file's sha256), choice=go, who,
@@ -91,7 +91,7 @@ from urllib.parse import urlencode
 
 from ascender import guide, inbox, ledger, plain, unattended
 from ascender.cases import edit, ended_cards, numbers, store
-from ascender.ui import data, lists, pages
+from ascender.ui import data, links, lists
 
 SOURCE = ledger.UI
 CASE_ACTIONS = ("close", "reopen", "merge", "split")
@@ -125,14 +125,14 @@ RULE_ACTIONS = ("rule-on", "rule-off", "rule-limits")
 #: Mark several hand-offs as shipped at once, from the Findings page's
 #: checklist (issue #110): POST /handoffs/shipped.
 HANDOFFS_SHIPPED = "handoffs-shipped"
-HANDOFFS_PATH = pages.SHIP_ACTION
+HANDOFFS_PATH = links.SHIP_ACTION
 #: Approve the ticked routine items at once, from To do's "Routine
 #: approvals" list (issue #148, part 4): POST /routine/approve. Each is the
 #: owner's own answer, under their name; this changes on purpose the owner's
 #: "A finding's buttons are only on its own page" (2026-12-02): routine
 #: approvals join hand-offs as an exception.
 ROUTINE_APPROVE = "routine-approve"
-ROUTINE_PATH = pages.ROUTINE_ACTION
+ROUTINE_PATH = links.ROUTINE_ACTION
 #: At most this many ticks a request (the page never shows near this many).
 MAX_TICKS = 200
 RULE_PAGE = "/standing-rule"
@@ -188,7 +188,7 @@ class Confirm:
     #: A go's card (ascender.guide GoCard), shown above Confirm; None otherwise.
     card: Optional[dict[str, Any]] = None
     #: The words above the command, when it is not "the same thing from a
-    #: terminal" (pages.SAME_FROM_A_TERMINAL). "Do this now" has no command
+    #: terminal" (links.SAME_FROM_A_TERMINAL). "Do this now" has no command
     #: that queues it; its command only lists the queue, so it says so.
     argv_words: Optional[str] = None
     #: Lines shown under the summary: what a draft would say (the Config tab).
@@ -291,13 +291,13 @@ def _close(ws, cid, form, step, environ):
     reason, who = _need(form, "reason", "a reason"), _who(form)
     if step == "do":
         edit.close(ws, cid, as_=as_, reason=reason, who=who, source=SOURCE, environ=environ)
-        return Done(pages.case_link(cid), "closed")
+        return Done(links.case_link(cid), "closed")
     return Confirm(
         title=f"Close {cid}?",
-        summary=f"Close finding {cid} as {pages.CLOSE_WORDS[as_]}, by {who}, because: {reason}",
+        summary=f"Close finding {cid} as {links.CLOSE_WORDS[as_]}, by {who}, because: {reason}",
         argv=["ascender", "case", "close", cid, "--as", as_, "--who", who, "--reason", reason]
         + _ws_args(ws),
-        action=pages.case_link(cid) + "/close", back=pages.case_link(cid),
+        action=links.case_link(cid) + "/close", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "as": as_, "reason": reason, "who": who})
 
 
@@ -305,12 +305,12 @@ def _reopen(ws, cid, form, step, environ):
     reason, who = _need(form, "reason", "a reason"), _who(form)
     if step == "do":
         edit.reopen(ws, cid, reason=reason, who=who, source=SOURCE, environ=environ)
-        return Done(pages.case_link(cid), "reopened")
+        return Done(links.case_link(cid), "reopened")
     return Confirm(
         title=f"Reopen {cid}?", summary=f"Reopen finding {cid}, by {who}, because: {reason}",
         argv=["ascender", "case", "reopen", cid, "--who", who, "--reason", reason]
         + _ws_args(ws),
-        action=pages.case_link(cid) + "/reopen", back=pages.case_link(cid),
+        action=links.case_link(cid) + "/reopen", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "reason": reason, "who": who})
 
 
@@ -325,7 +325,7 @@ def _merge(ws, cid, form, step, environ):
         _fresh(ws, other, other_digest)
         edit.merge(ws, keep, gone, who=who, source=SOURCE, reason=reason, duplicate=dup,
                    environ=environ)
-        return Done(pages.case_link(keep), "merged")
+        return Done(links.case_link(keep), "merged")
     argv = ["ascender", "case", "merge", keep, gone, "--who", who, "--reason", reason]
     if dup:
         argv.append("--duplicate")
@@ -333,8 +333,8 @@ def _merge(ws, cid, form, step, environ):
         title="Merge these findings?",
         summary=(f"Move the flags of {gone} into {keep} and close {gone} as "
                  f"{'a duplicate' if dup else 'merged'}, by {who}, because: {reason}"),
-        argv=argv + _ws_args(ws), action=pages.case_link(cid) + "/merge",
-        back=pages.case_link(cid),
+        argv=argv + _ws_args(ws), action=links.case_link(cid) + "/merge",
+        back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "other": other,
                 "other_digest": data.case_digest(ws, other),
                 "keep": "this" if keep_this else "other", "duplicate": "1" if dup else "",
@@ -351,14 +351,14 @@ def _split(ws, cid, form, step, environ):
     if step == "do":
         new = edit.split(ws, cid, fps, cause_label=label, title=title, who=who, source=SOURCE,
                          reason=reason, environ=environ)
-        return Done(pages.case_link(new["case_id"]), "split")
+        return Done(links.case_link(new["case_id"]), "split")
     return Confirm(
         title=f"Split {cid}?",
         summary=(f"Move {len(fps)} flag(s) out of {cid} into a new finding \"{title}\" "
                  f"(cause label {label}), by {who}, because: {reason}"),
         argv=["ascender", "case", "split", cid, "--signals", ",".join(fps), "--cause-label",
               label, "--title", title, "--who", who, "--reason", reason] + _ws_args(ws),
-        action=pages.case_link(cid) + "/split", back=pages.case_link(cid),
+        action=links.case_link(cid) + "/split", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "signals": fps, "title": title,
                 "cause_label": label, "reason": reason, "who": who})
 
@@ -372,7 +372,7 @@ def _ask(ws, form, step, environ):
     if step == "do":
         case, opened = edit.ask(ws, question, pool_id=pool, who=who, source=SOURCE,
                                 cause_label=label, goal=goal, environ=environ)
-        return Done(pages.case_link(case["case_id"]), "asked" if opened else "asked-same")
+        return Done(links.case_link(case["case_id"]), "asked" if opened else "asked-same")
     argv = ["ascender", "ask", question]
     for flag, v in (("--pool", pool), ("--goal", goal), ("--cause-label", label)):
         if v:
@@ -437,32 +437,6 @@ def _after_answer(ws: Path, key: str, rid: str, before: Sequence[str], done: str
     if row is not None and row["type"] == "finding":
         return lists.finding_page(nxt, key) + "&" + urlencode({"done": done})
     return lists.item_page(nxt, key, done=done)
-
-
-def error_back(ws: Path, name: str, case_id: Optional[str],
-               form: Mapping[str, Sequence[str]]) -> str:
-    """Where a refusal's or an error's Back link goes: for an answer, the
-    page it came from (its `back` field, one of BACK; findings guide design,
-    owner 2026-11-25, build step 4), else the case, else /. Reads only."""
-    if name in RULE_ACTIONS:
-        return RULE_PAGE
-    if name in CONFIG_ACTIONS:
-        return CONFIG_PAGE
-    if name == HANDOFFS_SHIPPED:
-        return lists.list_link("handoffs")
-    if name == ROUTINE_APPROVE:
-        return lists.list_link("routine")
-    if name != "answer":
-        return pages.case_link(case_id) if case_id else "/"
-    back = _one(form, "back") or "inbox"
-    if back not in BACK:
-        return "/"
-    item: Mapping[str, Any] = {}
-    try:
-        item = data.check_item(ws, case_id or "")
-    except (data.NotFound, OSError, ValueError):
-        return "/"
-    return _back_link(back, item)
 
 
 def _card(ws: Path, item: Mapping[str, Any]) -> Optional[dict[str, Any]]:
@@ -534,7 +508,7 @@ def _answer(ws, iid, form, step, environ, tools=None):
             q = store.LocalWorkQueue(ws)
             nxt = ended_cards.next_finding(q, q.get(str(item["case_id"])))
             if nxt:
-                return Done(pages.case_link(nxt), "finding-done")
+                return Done(links.case_link(nxt), "finding-done")
         msg = "answered" if dead or not is_go else "gone"
         if key and rid:
             return Done(_after_answer(ws, key, rid, before, iid), msg)
@@ -563,7 +537,7 @@ def _answer(ws, iid, form, step, environ, tools=None):
                  "acts on an answer file."
                  + (" In chat, a go needs your reply with the short code, as the command "
                     "below shows." if is_go else "")),
-        argv=argv + _ws_args(ws), action=pages.item_link(iid) + "/answer",
+        argv=argv + _ws_args(ws), action=links.item_link(iid) + "/answer",
         back=_back_link(back, item),
         fields={"digest": _one(form, "digest"), "choice": choice, "who": who, "note": note,
                 "value": value, "back": back},
@@ -694,7 +668,7 @@ def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
 
     def one(item: dict[str, Any], _tick: tuple[str, ...]) -> tuple[dict[str, Any], str]:
         cid = str(item.get("case_id") or "")
-        if item.get("kind") != pages.HANDOFF_KIND:
+        if item.get("kind") != links.HANDOFF_KIND:
             raise _Wrong("not a hand-off")
         if inbox.status(ws, item) != "open":
             raise _Wrong("already answered")
@@ -779,7 +753,7 @@ def _handoffs_shipped(ws, form, step, environ, tools=None):
                     "listed above it."),
         action=HANDOFFS_PATH, back=lists.list_link("handoffs"),
         fields={"day": day, "who": who,
-                "item": [pages.ship_value(str(i["item_id"]), data.item_digest(ws, str(i["item_id"])))
+                "item": [links.ship_value(str(i["item_id"]), data.item_digest(ws, str(i["item_id"])))
                          for i, _ in ticked]},
         details=lines + [""] + cmds)
 
@@ -913,7 +887,7 @@ def _routine_approve(ws, form, step, environ, tools=None):
         # here: a change between the check and this form is then refused
         # at Confirm, as a single answer's is.
         fields={"who": who,
-                "item": [pages.routine_value(str(i["item_id"]), d, c)
+                "item": [links.routine_value(str(i["item_id"]), d, c)
                          for i, _t, c, d in ticked]},
         details=lines + [""] + cmds)
 
@@ -961,7 +935,7 @@ def _not_worth_it(ws, cid, form, step, environ, tools=None):
     if step == "do":
         edit.close(ws, cid, as_="nothing-to-do", reason=reason, who=who, source=SOURCE,
                    end_items=True, environ=environ)
-        return Done(pages.case_link(cid), "not-worth-it")
+        return Done(links.case_link(cid), "not-worth-it")
     return Confirm(
         title=f"End {cid} as nothing to do?",
         summary=(f"End the finding {cid} as \"nothing to do\", by {who}, because: {reason}. "
@@ -969,7 +943,7 @@ def _not_worth_it(ws, cid, form, step, environ, tools=None):
                  "you already gave is left as it is."),
         argv=["ascender", "case", "close", cid, "--as", "nothing-to-do", "--who", who,
               "--reason", reason, "--end-items"] + _ws_args(ws),
-        action=f"/finding/{_q(cid)}/not-worth-it", back=pages.case_link(cid),
+        action=f"/finding/{_q(cid)}/not-worth-it", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "reason": reason, "who": who})
 
 
@@ -1006,7 +980,7 @@ def _change_plan(ws, cid, form, step, environ, tools=None):
                                    tools=tools, environ=environ)
         except stages.StageError as exc:
             raise ActionError(str(exc)) from None
-        return Done(pages.case_link(cid), "plan-back")
+        return Done(links.case_link(cid), "plan-back")
     argv = (["ascender", "inbox", "answer", str(iid), "--choice", "rework", "--who", who,
              "--note", note] if iid else
             ["ascender", "case", "review", cid, "--decision", "rework", "--who", who,
@@ -1017,7 +991,7 @@ def _change_plan(ws, cid, form, step, environ, tools=None):
                  "Ascender redrafts it from your note on the next run; the new plan comes "
                  "to you again where it needs your go."),
         argv=argv + _ws_args(ws), action=f"/finding/{_q(cid)}/change-plan",
-        back=pages.case_link(cid),
+        back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "note": note, "who": who})
 
 
@@ -1042,7 +1016,7 @@ def _do_now(ws, cid, form, step, environ, tools=None):
                           "and look again")
     if step == "do":
         guide_requests.write_request(ws, [{"case_id": cid, "step": what}])
-        return Done(pages.case_link(cid), "queued")
+        return Done(links.case_link(cid), "queued")
     label = guide.STEP_LABELS.get(what, what)
     return Confirm(
         title=f"Queue \"{label}\" for {cid}?",
@@ -1051,7 +1025,7 @@ def _do_now(ws, cid, form, step, environ, tools=None):
                  "terminal; the command below lists the queue."),
         argv=["ascender", "move-on", "requests"] + _ws_args(ws),
         argv_words=LIST_THE_QUEUE,
-        action=f"/finding/{_q(cid)}/do-now", back=pages.case_link(cid),
+        action=f"/finding/{_q(cid)}/do-now", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "what": what})
 
 
@@ -1079,7 +1053,7 @@ def _reject_fact(ws, cid, form, step, environ, tools=None):
                              who=who, source=SOURCE, note=note, environ=environ)
         except knowledge.KnowledgeError as exc:
             raise ActionError(str(exc)) from None
-        return Done(pages.case_link(cid), "fact-rejected")
+        return Done(links.case_link(cid), "fact-rejected")
     return Confirm(
         title=f"Reject the decision fact of {cid}?",
         summary=(f"Reject {fact.get('path')}, which Ascender approved under the standing rule "
@@ -1087,7 +1061,7 @@ def _reject_fact(ws, cid, form, step, environ, tools=None):
                  "reaches no agent. The finding itself is not changed."),
         argv=["ascender", "knowledge", "reject", str(fact.get("path")), "--digest",
               str(fact.get("digest"))[:12], "--who", who, "--note", note] + _ws_args(ws),
-        action=f"/finding/{_q(cid)}/reject-fact", back=pages.case_link(cid),
+        action=f"/finding/{_q(cid)}/reject-fact", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "note": note, "who": who})
 
 
@@ -1104,7 +1078,7 @@ def _reject_work_item(ws, cid, form, step, environ, tools=None):
                           tools=tools, environ=environ)
         except action.ActionError as exc:
             raise ActionError(str(exc)) from None
-        return Done(pages.case_link(cid), "work-rejected")
+        return Done(links.case_link(cid), "work-rejected")
     return Confirm(
         title=f"Reject the work item of {cid}?",
         summary=(f"Reject the work item Ascender drafted for finding {cid}, by {who}, because: "
@@ -1112,7 +1086,7 @@ def _reject_work_item(ws, cid, form, step, environ, tools=None):
                  "not needed. You can reopen it after."),
         argv=["ascender", "case", "act", cid, "--choice", "rejected", "--who", who, "--note",
               note] + _ws_args(ws),
-        action=f"/finding/{_q(cid)}/reject-work-item", back=pages.case_link(cid),
+        action=f"/finding/{_q(cid)}/reject-work-item", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "note": note, "who": who})
 
 
@@ -1124,14 +1098,14 @@ def _reopen_finding(ws, cid, form, step, environ, tools=None):
     _offered(ws, cid, "reopen-finding", "Reopen it")
     if step == "do":
         edit.reopen(ws, cid, reason=reason, who=who, source=SOURCE, environ=environ)
-        return Done(pages.case_link(cid), "reopened")
+        return Done(links.case_link(cid), "reopened")
     return Confirm(
         title=f"Reopen {cid}?",
         summary=(f"Reopen finding {cid}, by {who}, because: {reason}. It goes back in "
                  "progress, and Ascender takes it on from the start on the next run."),
         argv=["ascender", "case", "reopen", cid, "--who", who, "--reason", reason]
         + _ws_args(ws),
-        action=f"/finding/{_q(cid)}/reopen-finding", back=pages.case_link(cid),
+        action=f"/finding/{_q(cid)}/reopen-finding", back=links.case_link(cid),
         fields={"digest": _one(form, "digest"), "reason": reason, "who": who})
 
 
@@ -1385,6 +1359,24 @@ def _cluster_edits(form: Mapping[str, Sequence[str]]) -> tuple[dict[str, Any], l
     if clear_notify:
         kw["clear_notify_command"] = True
         flags.append("--clear-notify-command")
+    # The helper bot's command, the same way (one part per line).
+    hparts = [x.strip() for v in form.get("helper_command") or [] for x in str(v).splitlines()
+              if x.strip()]
+    hfolder = take("helper_folder")
+    clear_helper = take("clear_helper") == "1"
+    if (hparts or hfolder) and clear_helper:
+        raise ActionError("give a new helper command or folder, or tick \"take it out\", "
+                          "not both")
+    if hparts:
+        keep["helper_command"] = hparts
+        kw["set_helper_command"] = hparts
+        flags += ["--set-helper-command", json.dumps(hparts)]
+    if hfolder:
+        kw["set_helper_folder"] = hfolder
+        flags += ["--set-helper-folder", hfolder]
+    if clear_helper:
+        kw["clear_helper_command"] = True
+        flags.append("--clear-helper-command")
     if not kw:
         raise ActionError("fill in at least one box: an empty box keeps what is there")
     return kw, flags, keep

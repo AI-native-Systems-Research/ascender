@@ -881,7 +881,7 @@ def test_the_map_shows_the_studys_answer(world):
     """Owner, 2026-12-02: the finding page did not show the study's answer.
     The map carries it: the draft until approved, then the final answer."""
     from ascender import guide
-    from ascender.ui import pages
+    from ascender.ui import api
     w = world
     cid = w.case_id
     assert _find(w.ws, cid)["answer"] is None
@@ -901,8 +901,14 @@ def test_the_map_shows_the_studys_answer(world):
     final.write_text(json.dumps(dict(ANSWER, answer="changed by hand"), indent=1))
     a = _find(w.ws, cid)["answer"]
     assert a["text"] == "changed by hand" and "changed after" in a["problem"]
-    label, body = pages._answer_row(cid, a)
-    assert label == "Answer" and "changed by hand" in body and "answer file" in body
+    assert guide.answer_head(a)[0] == "Answer"
+    # The page's finding carries the answer, its problem, and the answer file
+    # as a receipt the pane opens.
+    v = api.finding_view(w.ws, cid)
+    assert v["finding"]["answer"]["text"] == "changed by hand"
+    assert "changed after" in v["finding"]["answer"]["problem"]
+    rel = str(a["file"])[len(f"cases/{cid}/"):]
+    assert {"label": "Answer", "path": rel, "kind": "answer"} in v["receipts"]
     lines = "\n".join(guide.render(guide.build_map(w.ws, case_id=cid)))
     assert "  Answer:" in lines and "changed by hand" in lines
 
