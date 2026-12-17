@@ -728,11 +728,14 @@ requests the EPPs counted that day (summed per router; a request that two
 routers both count, such as prefill and decode, is counted twice), the
 share whose pool was not fully judged. A request counts as judged only when
 its pool's checks ran (not onboarding, not left out of the day's list,
-every detector gave an output) with its vLLM and GPU selectors
-(`$VLLM_SELECTOR`, `$DCGM_SELECTOR`) available, worked out as the recorder
+every detector gave an output) with its vLLM, GPU and router selectors
+(`$VLLM_SELECTOR`, `$DCGM_SELECTOR`, `$EPP_SELECTOR`) available, worked
+out as the recorder
 scopes the pool (`pool_scope` from cluster.yaml and the day's traffic
 check, with no server names). So a pool in a namespace with several pools
-counts its GPU selector as unavailable. Requests to an InferencePool in no
+counts its GPU selector as unavailable, and a pool whose router the
+traffic check could not tell apart counts its router selector as
+unavailable (the rule pack stops its EPP rules). Requests to an InferencePool in no
 pool are not judged either. Each reason has its own line, and a pool that
 runs provisionally (rule d) has a line of its own. Missing data is never
 0: when a traffic input was not read, a router has no request count, or

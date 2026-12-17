@@ -57,7 +57,8 @@ def text(b):
 
 def test_every_pool_judged_is_a_real_zero():
     c = scope.cluster_from_dict({"cluster_id": "madeup",
-                                 "pools": [{"id": "oak", "namespace": "oak-serving"}]})
+                                 "pools": [{"id": "oak", "namespace": "oak-serving"}],
+                                 "epps": [{"name": "oak-epp", "pool": "oak", "role": "active"}]})
     b = compute(c, checks([row("oak-serving", "oak-epp", 1200.0, "oak"),
                            row("oak-serving", "oak-spare", 0.0, "oak")]))
     assert b["status"] == "ok" and b["requests"] == 1200.0 and b["not_judged"] == 0.0
@@ -85,6 +86,23 @@ def test_each_reason_has_its_own_line():
     assert ("  - 50 (2.4%): router fir-epp in namespace fir-serving: it reports no "
             "InferencePool, so it is in no pool.") in t
 
+
+
+def test_a_pool_whose_router_cannot_be_told_apart_is_not_judged():
+    # Review of PR 182: the traffic check stops a pool's EPP rules when it
+    # cannot tell its router apart. The rule pack then judges none of the
+    # pool's EPP questions, so its requests are not judged either.
+    ch = checks([row("oak-serving", "oak-epp", 800.0, "oak"),
+                 row("shared-serving", "elm-epp", 200.0, "elm")])
+    ch["traffic"]["pools"]["oak"] = {
+        "status": "epp_rules_stopped", "epps": ["oak-epp"], "epp_rules_stopped": True,
+        "reasons": ["two routers carry no app label and cannot be told apart"]}
+    b = compute(cluster(), ch)
+    assert b["status"] == "ok" and b["not_judged"] == 1000.0
+    kinds = [(g["kind"], g["pool"], g["requests"]) for g in b["by_reason"]]
+    assert kinds == [("epp_selector", "oak", 800.0), ("gpu_selector", "elm", 200.0)]
+    assert ("  - 800 (80.0%): pool oak: router (EPP) selector unavailable (EPP rules are "
+            "stopped for pool oak") in text(b)
 
 @pytest.mark.parametrize("over,left_out,word", [
     ({"oak": {"onboarding": {"why": "no fit yet"}, "detectors": {}}}, {}, "still onboarding"),
@@ -122,7 +140,8 @@ def test_a_provisional_pool_has_its_own_line():
 
 def test_a_router_with_a_placed_and_an_unplaced_inference_pool_is_not_judged():
     c = scope.cluster_from_dict({"cluster_id": "madeup",
-                                 "pools": [{"id": "oak", "namespace": "oak-serving"}]})
+                                 "pools": [{"id": "oak", "namespace": "oak-serving"}],
+                                 "epps": [{"name": "oak-epp", "pool": "oak", "role": "active"}]})
     b = compute(c, checks(
         [row("oak-serving", "oak-epp", 100.0, "oak", ["oak-old", "oak-new"], pools=["oak"])],
         form="pods",

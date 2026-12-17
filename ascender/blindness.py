@@ -2,11 +2,12 @@
 
 "% of the cluster's requests whose pool was not fully judged." A request
 counts as judged only when its pool's checks ran with every selector they
-need ($VLLM_SELECTOR and $DCGM_SELECTOR, detectors.core.scope.pool_scope)
-available. Not judged:
+need ($VLLM_SELECTOR, $DCGM_SELECTOR and $EPP_SELECTOR,
+detectors.core.scope.pool_scope) available. Not judged:
 
 - requests to an InferencePool in no pool;
-- requests to a pool whose vLLM or GPU selector was unavailable;
+- requests to a pool whose vLLM, GPU or router (EPP) selector was
+  unavailable (the rule pack stops every rule that asks an EPP question);
 - requests to a pool whose checks did not run that day (still onboarding,
   left out of the day's list, or a detector gave no output).
 
@@ -33,7 +34,8 @@ SCHEMA = "blindness/1"
 UNIT = "requests the EPPs counted"
 SELECTORS_FROM = ("pool_scope from cluster.yaml and the day's traffic check, as the recorder "
                   "scopes a pool (no server names)")
-KINDS = ("in_no_pool", "checks_did_not_run", "scope_error", "vllm_selector", "gpu_selector")
+KINDS = ("in_no_pool", "checks_did_not_run", "scope_error", "vllm_selector", "gpu_selector",
+         "epp_selector")
 
 
 def _num(x: float) -> str:
@@ -76,6 +78,9 @@ def _pool_verdict(cluster: scope.Cluster, pid: str, checks: Mapping[str, Any],
     if "DCGM_SELECTOR" in ps.unavailable:
         return "gpu_selector", (f"pool {pid}: GPU selector unavailable "
                                 f"({ps.unavailable['DCGM_SELECTOR']})")
+    if "EPP_SELECTOR" in ps.unavailable:
+        return "epp_selector", (f"pool {pid}: router (EPP) selector unavailable "
+                                f"({ps.unavailable['EPP_SELECTOR']})")
     return None
 
 
