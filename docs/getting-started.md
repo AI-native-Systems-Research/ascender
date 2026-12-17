@@ -311,6 +311,7 @@ Now pick one of the three options below.
       "Bash(*ascender ui*)",
       "Bash(*ascender standing-rule on*)",
       "Bash(*ascender standing-rule off*)",
+      "Bash(*ascender standing-rule set*)",
       "Bash(*refresh-prom-token*)"
     ]
   }
@@ -318,7 +319,10 @@ Now pick one of the three options below.
 ```
 
 The `deny` list is the guard list from `references/host-setup.md`, with
-the workspace's full path. Once the standing rule is on, you may drop the
+the workspace's full path, and two lines for scheduled runs only: the
+`cluster.yaml` edit, and `ascender standing-rule set` (your agent may turn
+the rule on or off for you, on your reply with its short code, but never
+in a scheduled run). Once the standing rule is on, you may drop the
 `capture_prom` line (`references/host-setup.md` says why).
 
 **2. Make the task.** In the desktop app:
@@ -375,11 +379,13 @@ folder in Codex once, and say yes when it asks.
 Codex has no file block list like Claude's. Its sandbox keeps writes
 inside the folders above. While `ASCENDER_UNATTENDED=1` is set, Ascender
 itself refuses to file issues, start the page, or turn the standing rule
-on or off. As a second guard, block the GitHub CLI with a Codex rule, in
+on or off. As a second guard, block the GitHub CLI and
+`ascender standing-rule set` with Codex rules, in
 `~/ascender-workspaces/my-cluster-daily/.codex/rules/default.rules`:
 
 ```
 prefix_rule(pattern=["gh"], decision="forbidden")
+prefix_rule(pattern=["ascender", "standing-rule", "set"], decision="forbidden")
 ```
 
 **2. Make the task.** In the ChatGPT desktop app:

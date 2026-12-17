@@ -42,9 +42,14 @@ it refuses by itself when the unattended flag is set, decision Q4),
 the investigation capture tool (`python -m ascender.investigation.capture_prom`;
 but see "With the standing rule on" below), the runtime's `reconcile`, the
 local page (`ascender ui`, which shows real names and records the owner's
-choices; it refuses by itself when the unattended flag is set), or
+choices; it refuses by itself when the unattended flag is set),
 `ascender standing-rule on` and `off` (the owner's choice; both refuse by
-themselves when the unattended flag is set).
+themselves when the unattended flag is set), or `ascender standing-rule
+set`. `set` is how an attended agent turns the rule on or off for the
+owner, only on the owner's reply with its short code. It refuses by itself
+when the unattended flag is set, and the scheduled sessions' folder blocks
+it too ("The scheduled sessions' folder", at the end). The workspace's own
+list does not block it, because the owner's sessions start there.
 
 No agent session, scheduled or not, runs the owner's token script
 (`scripts/refresh-prom-token.sh`). It saves the owner's own login token, so
@@ -301,5 +306,27 @@ can capture read-only telemetry for a study, as the design allows. You may
 keep the capture line anyway, as a second guard; the session then only
 cites data already in the workspace's snapshots. That choice is yours.
 No other line changes with the rule: filing, reconcile, the page, the
-inbox answers, the page's requests, turning the rule on or off and the
-owner's token script stay blocked.
+inbox answers, the page's requests, the bare `ascender standing-rule on`
+and `off` and the owner's token script stay blocked.
+
+## The scheduled sessions' folder
+
+Scheduled sessions start in a folder of their own
+(`docs/getting-started.md`, section 3), not in the workspace. Its settings
+hold the list above, with the workspace's full path in the two file-edit
+rules, and this line for scheduled sessions only:
+
+```
+"Bash(*ascender standing-rule set*)"
+```
+
+`ascender standing-rule set` is how an attended agent turns the standing
+rule on or off for the owner, on the owner's reply with its short code
+(owner, 2026-12-17). A scheduled session never may: the command refuses
+when the unattended flag is set, and this line is a second lock. For
+Codex, the folder's own rules file holds it as
+`prefix_rule(pattern=["ascender", "standing-rule", "set"],
+decision="forbidden")` (in part, like the others). `ascender bootstrap
+guard` writes only the workspace's list; the owner writes this folder's
+settings, from `docs/getting-started.md`. The list is `SCHEDULED` in
+`ascender/bootstrap/guard.py`, and a test keeps the docs in step with it.
