@@ -129,6 +129,22 @@ Ctrl-C to stop.
   drawn, is no longer an open hand-off, or its finding is done, nothing
   is recorded. If one fails part way, the page says which were recorded
   and which were not. There is no undo.
+- **Routine approvals** (on To do): the yeses that need no thought of
+  yours. A test plan Ascender drafted and saved, unchanged and not sent
+  back, is routine because approving it starts nothing (the standing rule
+  has no checks of its own for a plan). A paused finding Ascender says can
+  go on as it was, and a finding's own decision fact, are routine only
+  when every check the standing rule would make passes. Every row is
+  ticked, with what Ascender suggests. Untick any you want to answer on
+  its own page, give your name, and press "Approve all": a check page
+  lists each item and its `ascender inbox answer` command, then one
+  Confirm records each one on its own, as your own answer (`source:
+  ui`). A plan's go uses that plan's own short code. If
+  an item changed, its suggestion changed, or it is no longer routine,
+  nothing is recorded and the page says which and why. If one fails part
+  way, the page says which were recorded and which were not. None is
+  approved under the standing rule, and with the rule off nothing is
+  approved by itself.
 - **"Findings"** (`/findings`): every finding, in one list per state.
   "Needs you": waiting for your go, waiting for your input, paused by a
   change, on your test cluster, needs a chat with you. "Nothing for you

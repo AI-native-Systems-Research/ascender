@@ -223,8 +223,9 @@ def test_findings_lists_every_finding_once_in_the_maps_order(ui, made):
 def test_to_do_has_no_forms_and_findings_has_only_the_ask(ui):
     """A finding's buttons are on its own page, an item's on its own
     (owner 2026-12-02, issue #148). Issue #110 puts one form on To do, for
-    hand-offs only (tests/test_handoffs_shipped.py); this workspace has
-    none."""
+    hand-offs (tests/test_handoffs_shipped.py), and issue #148 one for the
+    routine approvals (tests/test_routine_approve_148.py); this workspace
+    has neither."""
     for key in lists.TODO_KEYS:
         _, _, page = ui.get(lists.list_link(key))
         assert re.findall(r'<form method="post" action="([^"]+)"', main(page)) == []

@@ -45,19 +45,20 @@
     });
   });
 
-  // The hand-offs checklist: say how many are ticked.
-  var ticks = document.querySelectorAll("input.ship-tick");
+  // The hand-offs checklist and the routine approvals: say how many are
+  // ticked.
+  var ticks = document.querySelectorAll("input.ship-tick, input.routine-tick");
   var count = document.querySelector(".ship-bar .ticked");
   function counted() {
-    var n = document.querySelectorAll("input.ship-tick:checked").length;
+    var n = document.querySelectorAll("input.ship-tick:checked, input.routine-tick:checked").length;
     if (count) { count.textContent = n ? n + " ticked" : ""; }
   }
   ticks.forEach(function (t) { t.addEventListener("change", counted); });
   counted();
 
   // Has anything changed on disk? Reload, unless a form is open or being
-  // confirmed, or a hand-off is ticked: then show the bar instead, so
-  // nothing typed or ticked is lost.
+  // confirmed, a hand-off is ticked or a routine item unticked: then show
+  // the bar instead, so nothing typed or ticked is lost.
   var fp = document.body.getAttribute("data-fp");
   var bar = document.getElementById("changed-bar");
   // Typing in any form counts too (a go's "who" field sits in no fold).
@@ -75,7 +76,8 @@
     var a = document.activeElement;
     return document.querySelector("details.action[open]") ||
       document.querySelector(".confirm") || (a && a.form) || moved() ||
-      document.querySelector("input.ship-tick:checked");
+      document.querySelector("input.ship-tick:checked") ||
+      document.querySelector("input.routine-tick:not(:checked)");
   }
   function check() {
     fetch("/_changed", { credentials: "same-origin", cache: "no-store" })

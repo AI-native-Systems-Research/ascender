@@ -428,6 +428,14 @@ details > summary:focus-visible { outline: 2px solid var(--agent); outline-offse
 .ship-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin-top: 12px;
   background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
 .ship-bar .ticked { min-width: 5em; }
+/* The routine approvals (issue #148, part 4): a tick before each row. */
+ol.rows li.tick-row { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+ol.rows li.tick-row:last-child { border-bottom: 0; }
+ol.rows li.tick-row > input.routine-tick { margin: 0 0 0 14px; width: 18px; height: 18px;
+  flex: 0 0 auto; }
+ol.rows li.tick-row > .tick-off { margin-left: 14px; width: 18px; text-align: center; }
+ol.rows li.tick-row > a { flex: 1 1 auto; min-width: 0; border-bottom: 0; }
+.r-sug { color: var(--ink-soft); }
 
 /* A finding's page (issue #110): four short lines, the next step, then
    folds. Plain <details>, so they work with no script. */

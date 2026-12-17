@@ -603,7 +603,9 @@ the plan, reject a work item, or reopen a finding.
   The first page, "To do", shows only what needs you, one list at a time;
   the "Findings" page lists every finding by where it is. Open an item or
   a finding and the list stays beside it, with Previous and Next. A go is
-  one click, then Confirm.
+  one click, then Confirm. The "Routine approvals" list takes one button,
+  "Approve all" (untick any first), then one Confirm; each is recorded
+  as your own answer.
 - **In chat:** ask your agent "walk me through my findings" (the
   `ascender-guide` skill). A go in chat needs your reply with the item's
   short code.

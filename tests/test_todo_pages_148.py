@@ -123,8 +123,10 @@ def pane(page: str) -> str:
 
 
 def row_links(part: str) -> list[str]:
+    """The rows' links (a routine row has its tick before the link)."""
     return [html.unescape(h) for h in
-            re.findall(r'<li class="row[^"]*"><a href="([^"]+)"', part)]
+            re.findall(r'<li class="row[^"]*">(?:<input [^>]*>|<span class="tick-off[^>]*>'
+                       r'-</span>)?<a href="([^"]+)"', part)]
 
 
 def shown_rows(ui, key: str) -> list[str]:
@@ -306,7 +308,8 @@ def test_notes_and_held_up_lines_are_escaped(ui):
 def test_a_routine_item_is_under_routine_approvals_with_its_own_page(tmp_path, monkeypatch):
     """With the rule off, a paused finding whose keep-going passes every
     check is routine: it still waits for you, under "Routine approvals",
-    and opens on its own page (Approve all is part 4)."""
+    and opens on its own page; it is also ticked for "Approve all"
+    (tests/test_routine_approve_148.py)."""
     from test_stale_recommend import CID, _paused, _recommend
     import phase3_fakes as fk
     ws = fk.write_workspace(tmp_path / "ws")
@@ -429,6 +432,23 @@ def test_an_item_with_no_finding_gets_the_page_without_the_finding_parts(ui, mad
     assert st == 200 and "Not tied to a finding" in body
     assert 'class="card finding-parts"' not in body and 'class="full-id' not in body
     assert pages.e(ITEM_TITLE) in body and "<img" not in body
+
+
+def test_an_item_whose_header_names_a_bad_case_id_shows_no_other_finding(tmp_path):
+    ws = gf.Workspace(tmp_path / "ws")
+    ws.tick(gf.DAY, signals=3)
+    ws.case("oak-a", stage="open")
+    ws.case("oak-z", stage="open")
+    iid = ws.item("blind-spot", case_id="oak z!", key=["bad", "oak-z"])
+    v = data.item_view(ws.root, iid)
+    assert v["finding"] is None and v["digest"] is None
+    r = Running(ws.root)
+    try:
+        st, _, page = r.get(lists.item_page(iid, "only-you"))
+    finally:
+        r.stop()
+    assert st == 200 and 'class="card finding-parts"' not in main(page)
+    assert "oak-a" not in main(page)
 
 
 def test_an_unknown_item_or_list_is_refused_or_ignored(ui):

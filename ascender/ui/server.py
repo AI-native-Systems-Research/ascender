@@ -41,6 +41,11 @@ The findings guide (findings guide design, owner 2026-11-25; build step 4):
     POST /handoffs/shipped         the ticked hand-offs shipped on one day: each
                                    checked first, then one Confirm with your name;
                                    each is the same answer as one at a time (issue #110)
+    POST /routine/approve          the ticked routine items, each with Ascender's
+                                   suggested choice: each checked first (open, unchanged,
+                                   same suggestion, still routine), then one Confirm with
+                                   your name; each is your own answer, `source: ui`, as
+                                   one at a time (issue #148)
     POST /finding/<id>/not-worth-it   ends it as "nothing to do", with a reason
     POST /finding/<id>/change-plan    the plan goes back with a note
     POST /finding/<id>/do-now         queues its next step in guide/requests/
@@ -316,8 +321,8 @@ class Handler(BaseHTTPRequestHandler):
             except (data.NotFound, store.CaseError) as exc:
                 self._html(404, pages.message_page(ctx, "Not found", str(exc), back="/"))
             return
-        if m or path in ("/ask", actions.HANDOFFS_PATH) or _ITEM_PATH.match(path) or \
-                _FINDING_PATH.match(path) or \
+        if m or path in ("/ask", actions.HANDOFFS_PATH, actions.ROUTINE_PATH) or \
+                _ITEM_PATH.match(path) or _FINDING_PATH.match(path) or \
                 _RULE_PATH.match(path) or _CONFIG_PATH.match(path):
             raise Refusal(HTTPStatus.METHOD_NOT_ALLOWED, "refused: an action must be a POST")
         raise Refusal(HTTPStatus.NOT_FOUND, "not found")
@@ -408,6 +413,8 @@ class Handler(BaseHTTPRequestHandler):
                 name, cid = "ask", None
             elif path == actions.HANDOFFS_PATH:
                 name, cid = actions.HANDOFFS_SHIPPED, None
+            elif path == actions.ROUTINE_PATH:
+                name, cid = actions.ROUTINE_APPROVE, None
             elif rm:
                 name, cid = "rule-" + rm.group(1), None
             elif cm:
@@ -435,7 +442,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         except actions.Stale as exc:
             title = ("This changed" if name in actions.RULE_ACTIONS + actions.CONFIG_ACTIONS
-                     + (actions.HANDOFFS_SHIPPED,) else "This finding changed")
+                     + (actions.HANDOFFS_SHIPPED, actions.ROUTINE_APPROVE)
+                     else "This finding changed")
             self._html(409, pages.message_page(ctx, title, str(exc), back=back, kind="warn"))
             return
         except data.NotFound as exc:

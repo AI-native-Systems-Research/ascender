@@ -60,6 +60,13 @@ The form fields each one reads (the page writes them; ascender.ui.pages):
     reopen-finding
                   digest (case.json's sha256), reason, who
 
+The ticked lists on To do, each checked in full before anything is
+written, then one Confirm with your name (issue #110, issue #148):
+
+    handoffs-shipped  item (one per tick: "<item ID>:<digest>"), day, who
+    routine-approve   item (one per tick: "<item ID>:<digest>:<the choice
+                      Ascender suggested, as the page showed it>"), who
+
 The Config tab's forms (issue #34; CONFIG_ACTIONS):
 
     config-cluster    base (cluster.yaml's sha256), why, who, and the
@@ -79,11 +86,11 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlencode
 
-from ascender import guide, inbox, ledger, unattended
-from ascender.cases import edit, ended_cards, store
+from ascender import guide, inbox, ledger, plain, unattended
+from ascender.cases import edit, ended_cards, numbers, store
 from ascender.ui import data, lists, pages
 
 SOURCE = ledger.UI
@@ -119,6 +126,13 @@ RULE_ACTIONS = ("rule-on", "rule-off", "rule-limits")
 #: checklist (issue #110): POST /handoffs/shipped.
 HANDOFFS_SHIPPED = "handoffs-shipped"
 HANDOFFS_PATH = pages.SHIP_ACTION
+#: Approve the ticked routine items at once, from To do's "Routine
+#: approvals" list (issue #148, part 4): POST /routine/approve. Each is the
+#: owner's own answer, under their name; this changes on purpose the owner's
+#: "A finding's buttons are only on its own page" (2026-12-02): routine
+#: approvals join hand-offs as an exception.
+ROUTINE_APPROVE = "routine-approve"
+ROUTINE_PATH = pages.ROUTINE_ACTION
 #: At most this many ticks a request (the page never shows near this many).
 MAX_TICKS = 200
 RULE_PAGE = "/standing-rule"
@@ -150,7 +164,9 @@ DONE = {"closed": "Closed.", "reopened": "Reopened.", "merged": "Merged.",
         "finding-done": "That card's finding was done, so nothing was acted on and the card "
                         "is closed. This is the finding it went into.",
         "shipped": "Marked as shipped. Ascender checks each one about a week after the day "
-                   "it shipped."}
+                   "it shipped.",
+        "routine-approved": "Approved. Each is recorded on its own, as your own answer, under "
+                            "your name."}
 
 
 class ActionError(ValueError):
@@ -230,7 +246,8 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
             "config-cluster": "drafting a change to cluster.yaml",
             "config-rule": "drafting a change to a rule",
             "config-baselines": "putting a pool's baselines in use",
-            HANDOFFS_SHIPPED: "marking hand-offs as shipped"}.get(name)
+            HANDOFFS_SHIPPED: "marking hand-offs as shipped",
+            ROUTINE_APPROVE: "approving routine items"}.get(name)
     if what is None:
         raise data.NotFound(f"no action {name!r}")
     unattended.refuse_if_set(what, environ)
@@ -243,6 +260,8 @@ def run(ws: Path, name: str, case_id: Optional[str], form: Mapping[str, Sequence
         return _answer(ws, case_id or "", form, step, environ, tools)
     if name == HANDOFFS_SHIPPED:
         return _handoffs_shipped(ws, form, step, environ, tools)
+    if name == ROUTINE_APPROVE:
+        return _routine_approve(ws, form, step, environ, tools)
     if name in RULE_ACTIONS:
         return {"rule-on": _rule_on, "rule-off": _rule_off,
                 "rule-limits": _rule_limits}[name](ws, form, step, environ)
@@ -431,6 +450,8 @@ def error_back(ws: Path, name: str, case_id: Optional[str],
         return CONFIG_PAGE
     if name == HANDOFFS_SHIPPED:
         return lists.list_link("handoffs")
+    if name == ROUTINE_APPROVE:
+        return lists.list_link("routine")
     if name != "answer":
         return pages.case_link(case_id) if case_id else "/"
     back = _one(form, "back") or "inbox"
@@ -554,24 +575,104 @@ def _answer(ws, iid, form, step, environ, tools=None):
 # --------------------------------------------------------------------------- #
 
 
-def _ticks(form: Mapping[str, Sequence[str]]) -> list[tuple[str, str]]:
-    """(item ID, digest) for each tick, in the page's order."""
+class _Wrong(Exception):
+    """One ticked item can't be done, and why (said with its ID)."""
+
+
+def _ticks(form: Mapping[str, Sequence[str]], *, what: str = "hand-off",
+           parts: int = 2) -> list[tuple[str, ...]]:
+    """Each tick's parts, in the page's order: (item ID, digest) for a
+    hand-off; (item ID, digest, choice) for a routine item (parts=3). The
+    parts are split from the right, at ":". `what` names a tick in the
+    words a refusal says."""
     raw = [str(v).strip() for v in form.get("item") or [] if str(v).strip()]
     if not raw:
-        raise ActionError("tick at least one hand-off")
+        raise ActionError(f"tick at least one {what}")
     if len(raw) > MAX_TICKS:
-        raise ActionError(f"at most {MAX_TICKS} hand-offs at once")
+        raise ActionError(f"at most {MAX_TICKS} {what}s at once")
     out = []
     for v in raw:
-        iid, sep, digest = v.rpartition(":")
-        if not sep or not iid or not digest:
-            raise ActionError(f"{v!r} is not a hand-off from the page")
-        out.append((iid, digest))
-    seen = [i for i, _ in out]
+        bits = tuple(v.rsplit(":", parts - 1))
+        if len(bits) != parts or not all(bits):
+            raise ActionError(f"{v!r} is not a {what} from the page")
+        out.append(bits)
+    seen = [t[0] for t in out]
     twice = sorted({i for i in seen if seen.count(i) > 1})
     if twice:
         raise ActionError(f"ticked twice: {', '.join(twice)}")
     return out
+
+
+def _answer_who(form: Mapping[str, Sequence[str]]) -> str:
+    """The person's name, with apply.answer's own checks on it, before
+    anything is written."""
+    from ascender.cases import apply as apply_mod
+    who = _who(form)
+    if who.startswith("<") or "\n" in who or len(who) > apply_mod.MAX_TEXT:
+        raise ActionError("say who chose: the person's name")
+    return who
+
+
+def _check_each(ws: Path, ticks: Sequence[tuple[str, ...]],
+                one: Callable[[dict[str, Any], tuple[str, ...]], Any], *,
+                noun: str) -> list[Any]:
+    """Check every tick before anything is written (issue #110; shared by
+    the hand-offs and the routine approvals, issue #148). Each tick's item
+    must exist and be unchanged since the page was drawn (its digest); then
+    `one(item, tick)` gives the row to keep, or raises _Wrong with why not.
+    Refuses the whole request: Stale when one changed, ActionError naming
+    each that is wrong. Reads only."""
+    changed, wrong, out = [], [], []
+    for t in ticks:
+        iid, digest = t[0], t[1]
+        try:
+            item = data.check_item(ws, iid)
+            now = data.item_digest(ws, iid)
+        except (data.NotFound, OSError):
+            wrong.append(f"{iid}: no such inbox item")
+            continue
+        if digest != now:
+            changed.append(iid)
+            continue
+        try:
+            out.append(one(item, t))
+        except _Wrong as exc:
+            wrong.append(f"{iid}: {exc}")
+    if changed:
+        raise Stale(f"{_n_items(changed, noun)} changed since you opened the page "
+                    f"({', '.join(changed)}); nothing was recorded. Reload and tick again.")
+    if wrong:
+        raise ActionError("Nothing was recorded. " + "; ".join(wrong) + ".")
+    return out
+
+
+def _one_by_one(ticked: Sequence[tuple[Mapping[str, Any], str]],
+                record: Callable[[Mapping[str, Any]], Any], *, recorded: str,
+                half: Callable[[Mapping[str, Any]], bool], half_words: str) -> None:
+    """Record each checked item, in order (`record(item)`). If one fails
+    part way, stop and say which were recorded and which were not: the
+    error as it is when nothing was recorded yet; else "Stopped part way.
+    <recorded>: ...". `half(item)` says whether the failed one was half
+    done (read again, so it is reported as it is), in `half_words`."""
+    done: list[str] = []
+    for n, (item, title) in enumerate(ticked):
+        iid = str(item["item_id"])
+        try:
+            record(item)
+        except Exception as exc:      # noqa: BLE001 - said in full below, never hidden
+            part = half(item)
+            if not done and not part:      # nothing recorded: the error as it is
+                raise
+            exc_text = str(exc) or type(exc).__name__
+        else:
+            done.append(f"{title} ({iid})")
+            continue
+        left = [f"{t} ({i['item_id']})" for i, t in ticked[n + 1:]]
+        this = (f"{title} ({iid}): {half_words}, because {exc_text}" if part else
+                f"Not recorded: {title} ({iid}), because {exc_text}")
+        raise ActionError(
+            f"Stopped part way. {recorded}: " + ("; ".join(done) if done else "none") + ". "
+            + this + (f". Not tried: {'; '.join(left)}" if left else "") + ".")
 
 
 def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
@@ -583,66 +684,42 @@ def _ship_checks(ws: Path, form: Mapping[str, Sequence[str]]
     a real day or no person is named. Reads only."""
     from ascender.cases import action as action_mod, apply as apply_mod, stages
     ticks = _ticks(form)
-    who = _who(form)
-    # apply.answer's own checks on the name, before anything is written.
-    if who.startswith("<") or "\n" in who or len(who) > apply_mod.MAX_TEXT:
-        raise ActionError("say who chose: the person's name")
+    who = _answer_who(form)
     try:
         day = action_mod.parse_day(_need(form, "day", "the day it shipped"))
     except action_mod.ActionError as exc:
         raise ActionError(str(exc)) from None
     q = store.LocalWorkQueue(ws)
-    changed, wrong, out = [], [], []
     mine: set[str] = set()
-    for iid, digest in ticks:
-        try:
-            item = data.check_item(ws, iid)
-            now = data.item_digest(ws, iid)
-        except (data.NotFound, OSError):
-            wrong.append(f"{iid}: no such inbox item")
-            continue
-        if digest != now:
-            changed.append(iid)
-            continue
+
+    def one(item: dict[str, Any], _tick: tuple[str, ...]) -> tuple[dict[str, Any], str]:
         cid = str(item.get("case_id") or "")
         if item.get("kind") != pages.HANDOFF_KIND:
-            wrong.append(f"{iid}: not a hand-off")
-            continue
+            raise _Wrong("not a hand-off")
         if inbox.status(ws, item) != "open":
-            wrong.append(f"{iid}: already answered")
-            continue
+            raise _Wrong("already answered")
         if "shipped" not in apply_mod.choices_for(item):
-            wrong.append(f"{iid}: it can't take \"shipped\"")
-            continue
+            raise _Wrong("it can't take \"shipped\"")
         try:
             case = q.get(cid) if cid else None
         except store.CaseError:
             case = None
         if case is None:
-            wrong.append(f"{iid}: it belongs to no finding")
-            continue
+            raise _Wrong("it belongs to no finding")
         a = case.get("action") or {}
         if case.get("status") != "open" or case.get("stage") != "action" \
                 or a.get("route") != "handoff" or (a.get("shipped") or {}).get("day"):
-            wrong.append(f"{iid}: its finding {cid} is done")
-            continue
+            raise _Wrong(f"its finding {cid} is done")
         try:      # the holds action.choose checks too (stages._need)
             stages.not_paused(case)
             stages.not_waiting_rung3(case)
         except stages.StageError as exc:
-            wrong.append(f"{iid}: {exc}")
-            continue
+            raise _Wrong(str(exc)) from None
         if cid in mine:
-            wrong.append(f"{iid}: its finding {cid} is ticked twice")
-            continue
+            raise _Wrong(f"its finding {cid} is ticked twice")
         mine.add(cid)
-        out.append((item, str(case.get("title") or cid)))
-    if changed:
-        raise Stale(f"{_n_items(changed)} changed since you opened the page "
-                    f"({', '.join(changed)}); nothing was recorded. Reload and tick again.")
-    if wrong:
-        raise ActionError("Nothing was recorded. " + "; ".join(wrong) + ".")
-    return day, who, out
+        return item, str(case.get("title") or cid)
+    return day, who, _check_each(ws, ticks, one, noun="hand-off")
 
 
 def _shipped_on(ws: Path, cid: str, iid: str, day: str) -> bool:
@@ -657,8 +734,8 @@ def _shipped_on(ws: Path, cid: str, iid: str, day: str) -> bool:
     return s.get("day") == day and s.get("item_id") == iid
 
 
-def _n_items(ids: Sequence[str]) -> str:
-    return "1 hand-off" if len(ids) == 1 else f"{len(ids)} hand-offs"
+def _n_items(ids: Sequence[str], noun: str = "hand-off") -> str:
+    return f"1 {noun}" if len(ids) == 1 else f"{len(ids)} {noun}s"
 
 
 def _ship_argv(ws: Path, iid: str, day: str, who: str) -> list[str]:
@@ -676,28 +753,15 @@ def _handoffs_shipped(ws, form, step, environ, tools=None):
     from ascender.cases import apply as apply_mod
     day, who, ticked = _ship_checks(ws, form)
     if step == "do":
-        done: list[str] = []
-        for n, (item, title) in enumerate(ticked):
-            iid = str(item["item_id"])
-            try:
-                apply_mod.answer(ws, iid, choice="shipped", who=who, source=SOURCE,
-                                 value=day, tools=tools, environ=environ)
-            except Exception as exc:      # noqa: BLE001 - said in full below, never hidden
-                half = _shipped_on(ws, str(item.get("case_id") or ""), iid, day)
-                if not done and not half:      # nothing recorded: the error as it is
-                    raise
-                exc_text = str(exc) or type(exc).__name__
-            else:
-                done.append(f"{title} ({iid})")
-                continue
-            left = [f"{t} ({i['item_id']})" for i, t in ticked[n + 1:]]
-            this = (f"{title} ({iid}): its finding is marked shipped, but its inbox item "
-                    f"was not closed, because {exc_text}" if half else
-                    f"Not recorded: {title} ({iid}), because {exc_text}")
-            raise ActionError(
-                f"Stopped part way. Recorded as shipped on {day}: "
-                + ("; ".join(done) if done else "none") + ". " + this
-                + (f". Not tried: {'; '.join(left)}" if left else "") + ".")
+        _one_by_one(
+            ticked,
+            lambda item: apply_mod.answer(ws, str(item["item_id"]), choice="shipped", who=who,
+                                          source=SOURCE, value=day, tools=tools,
+                                          environ=environ),
+            recorded=f"Recorded as shipped on {day}",
+            half=lambda item: _shipped_on(ws, str(item.get("case_id") or ""),
+                                          str(item["item_id"]), day),
+            half_words="its finding is marked shipped, but its inbox item was not closed")
         return Done(lists.list_link("handoffs"), "shipped")
     n = len(ticked)
     lines = [f"{t} ({i['item_id']})" for i, t in ticked]
@@ -717,6 +781,140 @@ def _handoffs_shipped(ws, form, step, environ, tools=None):
         fields={"day": day, "who": who,
                 "item": [pages.ship_value(str(i["item_id"]), data.item_digest(ws, str(i["item_id"])))
                          for i, _ in ticked]},
+        details=lines + [""] + cmds)
+
+
+# --------------------------------------------------------------------------- #
+# Routine items approved together (issue #148, part 4)
+# --------------------------------------------------------------------------- #
+
+
+def _routine_title(item: Mapping[str, Any], case: Optional[Mapping[str, Any]]) -> str:
+    """What a routine item is about, in a line: its finding's short ID and
+    title, else the item's own title."""
+    if case:
+        sid = numbers.short_id(case)
+        return (f"{sid} " if sid else "") + str(case.get("title") or case["case_id"])
+    return str(item.get("title") or item["item_id"])
+
+
+def _routine_checks(ws: Path, form: Mapping[str, Sequence[str]]
+                    ) -> tuple[str, list[tuple[dict[str, Any], str, str, str]]]:
+    """Check every tick before anything is written: (who, [(item, title,
+    choice, the digest the owner's page was drawn with)]). Each item must be
+    open, unchanged since the page was drawn (its digest: Stale), ticked
+    once (by its own ID, so a tick in other letter case is the same item),
+    still suggested with the very choice the owner saw, and still routine,
+    worked out fresh (guide.routine: reads only, and approves nothing). A
+    kind that is never routine (a draft answer, a new rule, new baselines,
+    a launch, the card of facts with no finding) is refused the same way.
+    If one is not, the whole request is refused, saying which and why.
+    Reads only."""
+    from ascender.cases import apply as apply_mod
+    ticks = _ticks(form, what="routine item", parts=3)
+    who = _answer_who(form)
+    q = store.LocalWorkQueue(ws)
+    mine: set[str] = set()
+
+    def one(item: dict[str, Any], tick: tuple[str, ...]
+            ) -> tuple[dict[str, Any], str, str, str]:
+        choice = tick[2]
+        iid = str(item["item_id"])
+        if iid in mine:
+            raise _Wrong(f"ticked twice (it is {iid})")
+        mine.add(iid)
+        if inbox.status(ws, item) != "open":
+            raise _Wrong("already answered")
+        cid = str(item.get("case_id") or "")
+        try:
+            case = q.get(cid) if cid else None
+        except store.CaseError:
+            case = None
+        r = guide.routine(ws, item, case)
+        now = r.get("suggests")
+        if now is not None and now != choice:
+            raise _Wrong(f"Ascender's suggestion changed: it suggests {now}, not {choice}")
+        if not r.get("routine"):
+            why = str(r.get("why") or "not routine").rstrip(".")
+            raise _Wrong(why[:1].lower() + why[1:])
+        if now != choice or choice not in apply_mod.choices_for(item):
+            raise _Wrong(f"it can't take {choice}")
+        if ended_cards.dead_card_words(ws, item):
+            raise _Wrong("its finding is done")
+        if _is_go(item, choice) and not item.get("short_code"):
+            raise _Wrong("it has no short code, so no go can name it")
+        return item, _routine_title(item, case), choice, tick[1]
+    return who, _check_each(ws, ticks, one, noun="routine item")
+
+
+def _is_go(item: Mapping[str, Any], choice: str) -> bool:
+    return item.get("kind") in inbox.GO_KINDS and choice == inbox.GO
+
+
+def _routine_argv(ws: Path, item: Mapping[str, Any], choice: str, who: str) -> list[str]:
+    """The same answer from a terminal (as one answer at a time shows it)."""
+    argv = ["ascender", "inbox", "answer", str(item["item_id"]), "--choice", choice,
+            "--who", who]
+    if _is_go(item, choice):     # in chat, a go needs the owner's reply with the code
+        argv += ["--quote", f"go {item.get('short_code')}"]
+    return argv + _ws_args(ws)
+
+
+def _routine_approve(ws, form, step, environ, tools=None):
+    """Approve the ticked routine items with one name and one Confirm (issue
+    #148, "Routine approvals"). Each is the owner's own answer, the same as
+    one at a time: apply.answer once per item, with Ascender's suggested
+    choice, `source: ui`, under the owner's name. A plan's go uses that
+    item's own short code (PAGE_GO_QUOTE), as a single go does. Nothing is
+    approved under the standing rule here, and with the rule off nothing is
+    approved by itself. Everything is checked first, again at Confirm; if
+    one still fails part way, it stops and says which were recorded and
+    which were not."""
+    from ascender.cases import apply as apply_mod
+    who, ticked = _routine_checks(ws, form)
+    if step == "do":
+        choices = {str(i["item_id"]): c for i, _t, c, _d in ticked}
+
+        def record(item: Mapping[str, Any]) -> None:
+            choice = choices[str(item["item_id"])]
+            code = str(item.get("short_code") or "")
+            apply_mod.answer(ws, str(item["item_id"]), choice=choice, who=who, source=SOURCE,
+                             quote=PAGE_GO_QUOTE.format(code=code) if _is_go(item, choice)
+                             else None, tools=tools, environ=environ)
+
+        def half(item: Mapping[str, Any]) -> bool:
+            try:
+                return inbox.status(ws, inbox.find_item(ws, str(item["item_id"]))) != "open"
+            except (inbox.InboxError, OSError, ValueError):
+                return False
+        _one_by_one([(i, t) for i, t, _c, _d in ticked], record,
+                    recorded=f"Recorded as your answer, by {who}", half=half,
+                    half_words="Ascender acted on it, but its answer was not fully recorded")
+        return Done(lists.list_link("routine"), "routine-approved")
+    n = len(ticked)
+    ids = [str(i["item_id"]) for i, _t, _c, _d in ticked]
+    lines = [f"{t} ({i['item_id']}): {plain.choice_words(i.get('kind'), c) or c}"
+             for i, t, c, _d in ticked]
+    cmds = [" ".join(shlex.quote(a) for a in _routine_argv(ws, i, c, who))
+            for i, _t, c, _d in ticked]
+    return Confirm(
+        title=f"Approve {_n_items(ids, 'routine item')}?",
+        summary=((f"Each of these {n} items gets the answer Ascender suggests, by {who}. "
+                  if n > 1 else f"This item gets the answer Ascender suggests, by {who}. ")
+                 + "Each is recorded on its own, as your own answer from the page (source: "
+                 "ui), the same way as one at a time. None is approved under the standing "
+                 "rule. A plan's go uses that plan's own short code: no code to type."),
+        argv=_routine_argv(ws, ticked[0][0], ticked[0][2], who),
+        argv_words=("The same from a terminal, one command an item (the record then says "
+                    "source: chat instead of source: ui). The first is below; every one is "
+                    "listed above it."),
+        action=ROUTINE_PATH, back=lists.list_link("routine"),
+        # The digest the owner's page was drawn with, never read again
+        # here: a change between the check and this form is then refused
+        # at Confirm, as a single answer's is.
+        fields={"who": who,
+                "item": [pages.routine_value(str(i["item_id"]), d, c)
+                         for i, _t, c, d in ticked]},
         details=lines + [""] + cmds)
 
 
