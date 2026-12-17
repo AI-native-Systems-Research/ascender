@@ -202,6 +202,16 @@ list. The window uses IBM's Carbon design, in a light or a dark theme
     and their alert levels.
   - **Baselines**: each pool's baselines (how many Ascender learned, how
     old, how many early).
+  - **Hand-edited files**: the files that have no command after the
+    first write, read only: `rules/watch-only.yaml`, `objective.yaml`,
+    each `cost-models/<pool>.yaml`, `tiers.yaml`, `shape.yaml`,
+    `stalls.yaml`, `routers.yaml`, `windows.yaml` (`busy:`),
+    `recording.yaml`, `repos.yaml`, `collect.yaml` and
+    `supplied-versions.yaml`. For each setting, pool by pool: its value
+    now, and whether the file sets it or it is the default. Each file is
+    read by the loader the next run uses, so the page and the run agree. A
+    file that can't be read is named with the loader's reason, and the
+    rest still shows. Edit these files by hand; the next run reads them.
   - **Standing rule and limits**: what `ascender standing-rule show`
     says. Is the rule on, who turned it on, when, and the event. Each
     step of the list, marked covered, not covered, or "needs turning on
