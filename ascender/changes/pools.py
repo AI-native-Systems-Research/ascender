@@ -47,8 +47,9 @@ A possible-new-pool on a day scoped by the endpoint lists is `quiet`
 no inbox item, when traffic already says what it is: it is watched as a
 provisional pool, or it is the only InferencePool the one pool that lost
 its router runs on (`quiet_why`). Several candidate pools, several name
-stem matches, no usable endpoint list, or a label-based day: it asks. A
-thing quiet on the last day and not quiet now counts as new.
+stem matches, no usable endpoint list, a provisional pool whose list
+names a server another pool's list names too, or a label-based day: it
+asks. A thing quiet on the last day and not quiet now counts as new.
 
 A thing is a change signal on the first day it is seen, against the last
 day whose inputs were there. A day whose inputs are missing is "not known";
@@ -127,6 +128,14 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
 
     lists_day = ((cl.get("endpoint_lists") or {}).get("status") == "ok"
                  if isinstance(cl.get("endpoint_lists"), Mapping) else False)
+    # Provisional pools whose list names a server another pool's list names
+    # too: adding the InferencePool to that pool settles it, so its
+    # possible-new-pool asks (not quiet), and the in-two-pools card says so.
+    prov_ips = {str(pid): str((b or {}).get("inference_pool") or "")
+                for pid, b in (sv.get("provisional_pools") or {}).items()}
+    overlapped = ({str(p) for u in sv.get("in_two_pools") or []
+                   if u.get("from") == "endpoint_lists" for p in u.get("pools") or []}
+                  & set(prov_ips)) if servers_ok else set()
     if traffic_ok:
         named: dict[str, int] = {}
         for f in cl.get("findings") or []:
@@ -138,7 +147,9 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
             if kind == "possible-new-pool":
                 cands = [str(c) for c in f.get("provisional_for") or []]
                 quiet = None
-                if lists_day and f.get("provisional_pool"):
+                if lists_day and f.get("provisional_pool") in overlapped:
+                    quiet = None
+                elif lists_day and f.get("provisional_pool"):
                     quiet = (f"watched as provisional pool {f['provisional_pool']} (not in "
                              "cluster.yaml)")
                 elif lists_day and len(cands) == 1 and named.get(cands[0]) == 1:
@@ -197,7 +208,11 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
                 "_cluster", u.get("message"), namespace=u.get("namespace"),
                 pools=u.get("pools"), servers=u.get("servers"), pod=u.get("pod"),
                 label_name=label_name, label_value=u.get("label_value"),
-                **({"from": u["from"]} if u.get("from") else {}))
+                **({"from": u["from"]} if u.get("from") else {}),
+                **({"provisional": [{"pool": p, "inference_pool": prov_ips[p]}
+                                    for p in u.get("pools") or [] if p in prov_ips]}
+                   if u.get("from") == "endpoint_lists" and any(
+                       p in prov_ips for p in u.get("pools") or []) else {}))
         for pid, p in (sv.get("pools") or {}).items():
             if p.get("servers_counted") == 0:
                 add("pool-no-servers", [pid], pid,

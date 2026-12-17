@@ -53,7 +53,7 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
     w = notices.waiting(ws)
     lines = [f"# Ascender: {snap_id}, cluster {cluster.cluster_id}", "", "## Waiting on you", ""]
     lines += notices.lines(w) + [f"- Problem: {p}" for p in w["problems"]]
-    lines += empty_pool_lines(summary, snap_id) + [""]
+    lines += empty_pool_lines(summary, snap_id, open_cards=open_empty_pool_cards(ws)) + [""]
     lines += ["Each pool on its own. Numbers of two pools are never added up; the traffic "
              "split below is context only.", ""]
     for ns in cluster.namespaces():
@@ -155,10 +155,29 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
     return "\n".join(lines)
 
 
-def empty_pool_lines(summary: Mapping[str, Any], snap_id: str) -> list[str]:
+def open_empty_pool_cards(ws: Path) -> set[str]:
+    """The pools with a pool-no-servers inbox card still open (no answer,
+    not handled)."""
+    from ascender import inbox
+    from ascender.changes import placed
+    out: set[str] = set()
+    for it in inbox.walk(ws):
+        if it["state"] != "open" or it.get("kind") != "pool-change":
+            continue
+        t = placed.thing_of(ws, it)
+        if t is not None and t.get("kind") == "pool-no-servers":
+            out.add(str((t.get("key") or [t.get("pool_id")])[0]))
+    return out
+
+
+def empty_pool_lines(summary: Mapping[str, Any], snap_id: str,
+                     open_cards: Optional[set[str]] = None) -> list[str]:
     """The day's headline for each declared pool with no vLLM server
     counted (issue 177 step 3), from the day's servers check. Nothing when
-    the server count was not read (not known is never empty)."""
+    the server count was not read (not known is never empty). The card
+    sentence only for a pool whose pool-no-servers card is still open
+    (`open_cards`): one handled by pick-up or answered by the owner does
+    not close by itself."""
     sv = ((summary.get("cluster_checks") or {}).get("servers") or {})
     if (sv.get("inputs") or {}).get("by_label") != "ok":
         return []
@@ -170,7 +189,8 @@ def empty_pool_lines(summary: Mapping[str, Any], snap_id: str) -> list[str]:
         out.append(f"- **Declared pool empty:** pool {pid} (namespace {p.get('namespace')}) had "
                    f"no vLLM server counted on {snap_id}"
                    + (f"; cluster.yaml expects {exp}" if exp is not None else "")
-                   + ". Its inbox card closes by itself when servers come back.")
+                   + (". Its inbox card closes by itself when servers come back."
+                      if pid in (open_cards or set()) else "."))
     return out
 
 

@@ -20,7 +20,12 @@ no longer exists is not a question.
                           gone: a quiet benchmark pool would close and
                           reopen its card each time.
       server-in-no-pool,  the day's servers check was read and no longer
-      server-in-two-pools shows it
+      server-in-two-pools shows it. A day that cannot place the server
+                          (an EPP in its namespace gave no usable endpoint
+                          list, or the pods' names are not known) says
+                          nothing. A server in two pools' endpoint lists is
+                          looked at again only on a day whose lists were
+                          read and usable for both pools
       pool-no-servers     the day's servers check counted servers for the
                           pool again (or it is not in cluster.yaml any more)
 
@@ -120,6 +125,8 @@ def _watched(summary: Mapping[str, Any], facts: Mapping[str, Any], t: Mapping[st
                 f"pool {pp} (not in cluster.yaml); name it or merge it with `ascender cluster "
                 "change draft` when you like")
     now = (facts.get("things") or {}).get(_key(t)) or {}
+    if now and not now.get("quiet"):
+        return None   # the day still asks it (several candidates, or an overlap)
     cands = list(now.get("provisional_for") or [])
     if now.get("quiet") and len(cands) == 1:
         return (f"not needed: on {snap_id} pool {cands[0]} runs on InferencePool {ip} (the only "
@@ -129,6 +136,38 @@ def _watched(summary: Mapping[str, Any], facts: Mapping[str, Any], t: Mapping[st
 
 def _servers(summary: Mapping[str, Any]) -> dict[str, Any]:
     return dict(((summary.get("cluster_checks") or {}).get("servers")) or {})
+
+
+def _unrouted(sv: Mapping[str, Any], ns: str) -> dict[str, Any]:
+    """The day's servers check's footnote entry for `ns`, or {}."""
+    return dict((((sv.get("unrouted") or {}).get("namespaces")) or {}).get(ns) or {})
+
+
+def _lists_usable(summary: Mapping[str, Any], facts: Mapping[str, Any], pools: Sequence[Any],
+                  ns: str) -> bool:
+    """The day's endpoint lists were read and usable for each of `pools`
+    (placed by the lists, a provisional pool, or each of its
+    InferencePools with a usable list)."""
+    if not facts.get("lists_day") or not pools:
+        return False
+    sv = _servers(summary)
+    cc = summary.get("cluster_checks") or {}
+    tr = cc.get("traffic") or {}
+    lists = (((tr.get("cluster") or {}).get("endpoint_lists") or {}).get("inference_pools")
+             or {})
+    prov = set((sv.get("provisional_pools") or {})) | set(tr.get("provisional_pools") or {})
+    for pid in pools:
+        pid = str(pid)
+        p = (sv.get("pools") or {}).get(pid) or {}
+        if p.get("servers_from") == "endpoint_lists" or pid in prov:
+            continue
+        pns = str(p.get("namespace") or ns)
+        ips = [str(x.get("name")) for x in ((tr.get("pools") or {}).get(pid) or {})
+               .get("inference_pools") or [] if isinstance(x, Mapping)]
+        if not ips or any((lists.get(f"{pns}/{ip}") or {}).get("state") != "usable"
+                          for ip in ips):
+            return False
+    return True
 
 
 def _cleared(summary: Mapping[str, Any], facts: Mapping[str, Any], t: Mapping[str, Any],
@@ -149,6 +188,18 @@ def _cleared(summary: Mapping[str, Any], facts: Mapping[str, Any], t: Mapping[st
         return (f"not needed: on {snap_id} pool {pid} had {n} vLLM server{'s' if n != 1 else ''} "
                 "counted again")
     if kind == "server-in-no-pool":
+        un = _unrouted(sv, ns)
+        if un.get("state") in ("not_placed", "names_not_known"):
+            return None   # the day could not place servers there: it cannot tell
+        if un.get("state") == "unrouted":
+            if t.get("pod") and t["pod"] in (un.get("pods") or []):
+                return (f"not needed: on {snap_id} server {t['pod']} in {ns} is in no endpoint "
+                        "list we saw: no router Ascender sees sends it requests, so that day's "
+                        "view notes it, and it is not asked about")
+            return (f"not needed: on {snap_id} Ascender placed servers in {ns} by the EPPs' "
+                    "endpoint lists; a server in a list is routed, and the "
+                    f"{len(un.get('pods') or [])} in no list are noted in that day's view, "
+                    "not asked about")
         here = [p for p in (sv.get("pools") or {}).values() if p.get("namespace") == ns]
         if facts.get("lists_day") and here and all(
                 p.get("servers_from") == "endpoint_lists" for p in here):
@@ -161,6 +212,12 @@ def _cleared(summary: Mapping[str, Any], facts: Mapping[str, Any], t: Mapping[st
         return (f"not needed: on {snap_id} the servers check found no server in {ns} with "
                 f"{what} outside a pool")
     if kind == "server-in-two-pools":
+        # A server two pools' endpoint lists name is told only by a day
+        # whose lists were read and usable for both pools: a label day
+        # makes no row keyed by pod, so it says nothing.
+        if t.get("from") == "endpoint_lists" and not _lists_usable(
+                summary, facts, list(t.get("pools") or []), ns):
+            return None
         if t.get("pod"):
             where = ("is in one pool's endpoint list only" if t.get("from") == "endpoint_lists"
                      else "is claimed by one pool only, or gone")

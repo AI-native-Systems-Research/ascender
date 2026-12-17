@@ -1023,8 +1023,12 @@ servers_for(result, pool_id) -> list[str] | None           # for pool_scope(serv
   gave a usable list reports its servers in no list as
   `{"state": "unrouted", "pods": [...]}` (from the pod rows and
   `seen_pods`), not as `unassigned`; with no pod names at all it says
-  `{"state": "names_not_known", "why"}`. A namespace where an EPP gave no
-  usable list reports the servers it cannot place as
+  `{"state": "names_not_known", "why"}`. So does a namespace not scoped
+  by the lists (an InferencePool with no pool yet, say) when the day's pod
+  names are known and every pool there has usable lists: a pod in some
+  list is routed and not reported. A namespace where an EPP gave no
+  usable list (also an unusable list no traffic row names) reports the
+  servers it cannot place as
   `{"state": "not_placed", "servers", "label_name", "label_values",
   "epps": [{"epp", "why"}], "pods"?}`. A pod in the lists of EPPs of two
   pools is an `in_two_pools` row with `"from": "endpoint_lists"`. The

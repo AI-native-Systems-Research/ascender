@@ -837,6 +837,9 @@ The number is watch only: it opens no finding and adds no problem.
 lists, a server is in a pool when an EPP's list names it, so Ascender no
 longer asks about it:
 
+- A server in an endpoint list gets no "in no pool" card, also when the
+  list's InferencePool is not in a pool yet (that InferencePool has its
+  own card, or is watched as a provisional pool).
 - A server in no endpoint list, in a namespace where every EPP gave a
   usable list, gets no inbox card. The daily view names it in a footnote
   ("in no endpoint list we saw"), and its GPU-hours are counted as
@@ -844,27 +847,39 @@ longer asks about it:
   the day's stored GPU series; no new Prometheus question is asked. When
   the day has no stored vLLM series, the footnote says the pods are not
   known.
-- When an EPP in that namespace gave no usable list, its servers cannot
-  be placed: the footnote says so and names the EPP ("not placed: EPP X
-  gave no endpoint list"), and they are not counted as strays or waste.
+- When an EPP in that namespace gave no usable list (also one no
+  traffic row names), its servers cannot be placed: the footnote says so
+  and names the EPP ("not placed: EPP X gave no endpoint list"), and they
+  are not counted as strays or waste.
 - `ascender cluster pick-up` does not retire a pool as empty in a
   namespace that has such servers.
 - A new InferencePool that is watched as a provisional pool, or that the
   one pool that lost its router runs on (when no other new InferencePool
   names that pool), gets no card. One that matches several pools gets a
-  card that names them.
+  card that names them. A provisional pool whose list names a server
+  another pool's list names too gets its card, so the owner can add it
+  to that pool.
 - Servers in two pools' endpoint lists are still a card ("in two pools"),
-  with only `wait`: nothing in `cluster.yaml` can settle it.
+  with only `wait`. When both are declared pools, nothing in
+  `cluster.yaml` can settle it: the InferencePools' pod selectors
+  overlap. When one is a provisional pool, adding its InferencePool to
+  the other pool settles it (its possible-new-pool card's `declare` with
+  `value:` that pool, or `ascender cluster change draft
+  --add-inference-pool POOL=IP`); the card says so.
 
 On a day scoped by label, the cards stay, but each offers only choices
 that can be acted on. A `fix` shows the form its value needs in the
 answer template. A declared pool with no servers counted is a headline
-in the daily view ("Declared pool empty").
+in the daily view ("Declared pool empty"); it says the card closes by
+itself only while that card is still open.
 
 An earlier day's server card (`server-in-no-pool`, `server-in-two-pools`,
 `pool-no-servers`) closes by itself on the first later day whose servers
 check was read and no longer shows it, and no later stored day shows it
-again. A `possible-new-pool` card closes once its InferencePool is
+again. A day that cannot place the servers (an EPP in the namespace gave
+no usable list, or the pods' names are not known) closes nothing, and a
+card about a server in two pools' endpoint lists closes only on a day
+whose lists were read and usable for both pools. A `possible-new-pool` card closes once its InferencePool is
 watched as a provisional pool. Only open cards with no answer close, and
 a day ticked again out of order closes nothing newer than itself. The
 card is marked handled by the tick, with why; nothing in `cluster.yaml`

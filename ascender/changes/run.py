@@ -263,6 +263,14 @@ _POOL_CHOICES = {
     "server-in-two-pools/lists": [
         ("wait", "the two InferencePools' pod selectors overlap; fix that in the cluster. This "
                  "card closes by itself on the first day the server is in one pool's list")],
+    # One of the two is a provisional pool (a new InferencePool not in
+    # cluster.yaml): adding it to the other pool settles it, on its own
+    # possible-new-pool card or with a draft, not on this card.
+    "server-in-two-pools/provisional": [
+        ("wait", "add the new InferencePool to the pool it belongs to (its possible-new-pool "
+                 "card's `declare` with `value:` that pool, or `ascender cluster change "
+                 "draft --add-inference-pool POOL=IP`), or fix the pod selectors in the cluster. This card closes by itself "
+                 "on the first day the server is in one pool's list")],
     "servers-undeclared-ns": [
         ("declare", "watch it: add its pool to cluster.yaml (this widens the daily reads, so it "
                     "is your go, A6)"),
@@ -337,8 +345,9 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
         return _item(kind="epp-rollout", key=[pid, epp], title=f"Pool {pid}: {what} on {day}",
                      body=body, cluster_id=cid, pool_id=pid, choices=choices,
                      refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"])
-    table = (f"{kind}/lists" if kind == "server-in-two-pools"
-             and t.get("from") == "endpoint_lists" else kind)
+    table = kind
+    if kind == "server-in-two-pools" and t.get("from") == "endpoint_lists":
+        table = f"{kind}/provisional" if t.get("provisional") else f"{kind}/lists"
     choices = [{"choice": c, "means": m} for c, m in _POOL_CHOICES[table]]
     choices.append({"choice": "say", "means": "something else; write it in note"})
     extra = _ROUTER_WORDS.get(kind)
@@ -351,12 +360,21 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
         extra += ("\nTo watch them as a pool of their own, draft it with "
                   "`ascender cluster change draft --add-pool ID=NAMESPACE`.")
     edits = [c for c, _m in _POOL_CHOICES[table] if c in EDIT_CHOICES]
+    for pv in t.get("provisional") or []:
+        others = [p for p in t.get("pools") or [] if p != pv.get("pool")]
+        extra += (f"\n\nInferencePool {pv.get('inference_pool')} is watched as provisional "
+                  f"pool {pv.get('pool')} (not in cluster.yaml). If it is another router of pool "
+                  f"{', '.join(others)}, adding it to that pool in cluster.yaml settles this: "
+                  "answer its possible-new-pool card with `declare` and `value:` the pool, or "
+                  "draft it with `ascender cluster change draft --add-inference-pool "
+                  f"POOL={pv.get('inference_pool')}`.")
     tail = ("While your standing rule covers cluster changes, Ascender puts the ones it can "
             "tell into cluster.yaml by itself (`ascender cluster pick-up`, run first after the "
             "tick) and this item never waits on you. If it does, Ascender could not tell the "
             "edit: " + ", ".join(f"`{c}`" for c in edits)
             + " makes it at once, with a dated copy of the old file." if edits else
-            "Nothing in cluster.yaml can settle this, so Ascender never edits it for this card.")
+            ("Ascender never edits cluster.yaml for this card." if t.get("provisional") else
+             "Nothing in cluster.yaml can settle this, so Ascender never edits it for this card."))
     return _item(kind="pool-change", key=[t["kind"], *t["key"]],
                  title=f"{kind.replace('-', ' ')}: {' '.join(str(x) for x in t['key'])} ({day})",
                  body=f"{t['message']}{first}{extra}\n\n{tail}",

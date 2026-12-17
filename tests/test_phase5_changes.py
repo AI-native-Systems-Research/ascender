@@ -1205,9 +1205,12 @@ def test_a_declared_pool_with_no_servers_is_a_headline():
           "pools": {"elm": {"namespace": "shared-serving", "servers_counted": 0,
                             "expected_servers": 2},
                     "oak": {"namespace": "oak-serving", "servers_counted": 2}}}
-    assert view.empty_pool_lines({"cluster_checks": {"servers": sv}}, D2) == [
-        f"- **Declared pool empty:** pool elm (namespace shared-serving) had no vLLM server "
-        f"counted on {D2}; cluster.yaml expects 2. Its inbox card closes by itself when "
-        "servers come back."]
+    head = (f"- **Declared pool empty:** pool elm (namespace shared-serving) had no vLLM "
+            f"server counted on {D2}; cluster.yaml expects 2.")
+    # The card sentence only while the pool's card is still open.
+    assert view.empty_pool_lines({"cluster_checks": {"servers": sv}}, D2,
+                                 open_cards={"elm"}) == [
+        head + " Its inbox card closes by itself when servers come back."]
+    assert view.empty_pool_lines({"cluster_checks": {"servers": sv}}, D2) == [head]
     sv["inputs"]["by_label"] = "reply not recorded"
     assert view.empty_pool_lines({"cluster_checks": {"servers": sv}}, D2) == []
