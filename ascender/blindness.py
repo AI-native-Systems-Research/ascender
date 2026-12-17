@@ -2,18 +2,19 @@
 
 "% of the cluster's requests whose pool was not fully judged." A request
 counts as judged only when its pool's checks ran with every selector they
-need ($VLLM_SELECTOR and $DCGM_SELECTOR, detectors.core.scope.pool_scope)
-available. Not judged:
+need ($VLLM_SELECTOR, $DCGM_SELECTOR and $EPP_SELECTOR,
+detectors.core.scope.pool_scope) available. Not judged:
 
 - requests to an InferencePool in no pool;
-- requests to a pool whose vLLM or GPU selector was unavailable;
+- requests to a pool whose vLLM, GPU or router (EPP) selector was
+  unavailable (the rule pack stops every rule that asks an EPP question);
 - requests to a pool whose checks did not run that day (still onboarding,
   left out of the day's list, or a detector gave no output).
 
 A provisional pool (issue 177 step 2: an InferencePool with traffic that no
 pool holds, watched from its first day with generic rules and early
-baselines) is a pool: its requests are judged when its checks ran with both
-selectors, and its share is shown on its own line, so the owner sees how
+baselines) is a pool: its requests are judged when its checks ran with every
+selector, and its share is shown on its own line, so the owner sees how
 much traffic is watched but not set up yet.
 
 The unit is the requests the EPPs counted, summed per router (the traffic
@@ -45,7 +46,7 @@ SELECTORS_FROM = ("pool_scope from cluster.yaml and the day's traffic check, as 
 SELECTORS_FROM_LISTS = ("pool_scope from cluster.yaml and the day's traffic check, as the "
                         "recorder scopes a pool, and the day's endpoint lists")
 KINDS = ("in_no_pool", "checks_did_not_run", "scope_error",
-         "vllm_selector", "gpu_selector")
+         "vllm_selector", "gpu_selector", "epp_selector")
 
 
 def _num(x: float) -> str:
@@ -91,6 +92,9 @@ def _pool_verdict(cluster: scope.Cluster, pid: str, checks: Mapping[str, Any],
     if "DCGM_SELECTOR" in ps.unavailable:
         return "gpu_selector", (f"pool {pid}: GPU selector unavailable "
                                 f"({ps.unavailable['DCGM_SELECTOR']})")
+    if "EPP_SELECTOR" in ps.unavailable:
+        return "epp_selector", (f"pool {pid}: router (EPP) selector unavailable "
+                                f"({ps.unavailable['EPP_SELECTOR']})")
     return None
 
 
