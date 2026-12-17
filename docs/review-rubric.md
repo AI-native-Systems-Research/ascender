@@ -57,6 +57,8 @@ each point are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 - Docs are updated where a user would see the change.
 - Docs, messages and the PR text are in plain English: short sentences,
   common words, a technical term explained the first time.
+- Technical terms are the correct ones ("decode server", not a made-up
+  "reply server"), as listed in `skills/ascender-tick/plain-words.md`.
 - Commands named in the README, `docs/reference.md` and
   `docs/architecture.md` exist (`tests/test_starter_docs.py` checks
   this).

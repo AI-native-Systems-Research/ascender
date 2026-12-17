@@ -22,7 +22,11 @@ things later. Two yeses only:
   `--digest` it is the preview: it reads the local kubeconfig file only
   (never its `users` part) and sends nothing. With the owner's words it
   records a `fast-reads` event, makes the workspace folder and lists the
-  InferencePools. It lasts until yes 2 is done, or 24 hours; every later
+  InferencePools. If that read answers Forbidden, the yes covers a
+  fallback, listed in the preview: with `--namespace`, the pools come from
+  the EPP deployments in those namespaces; with none, the find lists the
+  namespaces the account can reach and stops, so the owner can name them
+  and see the reads again. It lasts until yes 2 is done, or 24 hours; every later
   read in the fast path (`cluster discover`, `record probe`, `record
   so-far`) checks it and stays inside its scope (gate_read, in
   ascender/bootstrap/fastscope.py, split out so the recorder can call it
@@ -139,7 +143,10 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
     tokens, is never looked at); sends nothing. With `namespaces` the
     InferencePools are listed only there; with `from_deployments` (which
     needs `namespaces`) the pools come from the EPP deployments there, and
-    no InferencePool is read."""
+    no InferencePool is read. Without `from_deployments` the yes also
+    covers the fallback for a Forbidden InferencePool read (`fallback`):
+    the find from the EPP deployments in the named namespaces, or, with
+    none named, the list of the namespaces the account can reach."""
     from ascender.bootstrap import guard
     from ascender.collect import kube
     from ascender.cluster_discover import current_context
@@ -177,6 +184,13 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
         reads = [
             (f"the InferencePools in {where} only (one kubectl get each)" if nss
              else "every InferencePool, in every namespace (one kubectl get)"),
+            ("only if the InferencePool read answers Forbidden: the deployments, statefulsets, "
+             "leaderworkersets and services in those namespaces, to find the pools from the "
+             "EPP deployments' --pool-name arguments" if nss
+             else "only if the InferencePool read answers Forbidden: the list of the "
+             "namespaces your account can reach (OpenShift projects, else namespaces; names "
+             "only), and nothing else. Then you name the namespaces that hold the pools, and "
+             "see the reads again"),
             "on OpenShift: the routes in openshift-monitoring (for the Prometheus URL), and "
             "the ingress CA ConfigMap (one named get)",
             "in the namespaces of the pools you pick only: kubectl get of deployments, "
@@ -186,16 +200,19 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
             "draft, and once right after yes 2 so the rules run",
         ]
     pools_from = "deployments" if from_deployments else "inferencepools"
+    fallback = None if from_deployments else ("deployments" if nss else "list-namespaces")
     hashed: dict[str, Any] = {"what": READS, "workspace": str(real), "host": host,
                               "context": ctx, "server": str(server), "cluster_id": cid,
                               "token_file": tf, "reads": reads}
     if from_deployments or nss:
-        # Only then, so the plain find keeps the short code it had before.
         hashed.update({"pools_from": pools_from, "namespaces": nss})
+    if fallback:
+        # The yes covers more than before, so its short code changes.
+        hashed["fallback"] = fallback
     sha = _sha_text(json.dumps(hashed, sort_keys=True))
     return {"workspace": str(real), "host": host, "context": ctx, "server": str(server),
             "cluster_id": cid, "token_file": tf, "reads": reads,
-            "namespaces": nss, "pools_from": pools_from,
+            "namespaces": nss, "pools_from": pools_from, "fallback": fallback,
             "default_workspace": str(default_ws), "sha256": sha, "code": sha[:CODE_LEN]}
 
 
@@ -214,7 +231,9 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
     from ascender import cluster_change
     from ascender.cluster_discover import found_words
     unattended.refuse_if_set("the fast path's read yes", environ)
-    ws = Path(ws).expanduser() if ws else None
+    # Absolute from here on: the drafts come back resolved, and a relative
+    # workspace would not hold them (issue #163).
+    ws = Path(ws).expanduser().resolve() if ws else None
     p = scope_of(ws, host=host, context=context, cluster_id=cluster_id,
                  token_file=token_file, namespaces=namespaces,
                  from_deployments=from_deployments, environ=environ)
@@ -255,6 +274,7 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                                  "token_file": p["token_file"], "reads": p["reads"],
                                  "namespaces": p["namespaces"],
                                  "pools_from": p["pools_from"],
+                                 "fallback": p["fallback"],
                                  "short_code": p["code"], "sha256": p["sha256"],
                                  "quote": str(quote),
                                  "expires_at": (_parse_at(at or ledger.now_text())
@@ -262,7 +282,7 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                                      "%Y-%m-%dT%H:%M:%SZ")})
         ledger.append(ledger.workspace_events(real), [ev])
     # The find: the one read yes 1 always makes, into the stage.
-    from ascender.cluster_discover import find, find_from_deployments
+    from ascender.cluster_discover import NeedNamespaces, find, find_from_deployments
     kwargs: dict[str, Any] = {}
     if runner is not None:
         kwargs["runner"] = runner
@@ -274,12 +294,34 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
         else:
             found = find(stage(real), context=p["context"], namespaces=p["namespaces"],
                          environ=environ, **kwargs)
+    except NeedNamespaces as exc:
+        raise FastError(_need_namespaces_words(exc, ev, p)) from None
     except (ValueError, OSError, RuntimeError) as exc:
         raise FastError(f"{exc}. The read yes is recorded (event {ev['event_id']}); fix "
                         "that, then run the same `ascender bootstrap fast start` command "
                         "again: it runs the find under the same yes") from None
     return {"state": "started", "found": found, "words": found_words(found), **p,
             "event": ev["event_id"], "token": token_lines(p["token_file"], p["server"])}
+
+
+def _need_namespaces_words(exc: Any, ev: Mapping[str, Any], p: Mapping[str, Any]) -> str:
+    """Yes 1 with no namespace named, and the InferencePool read across
+    every namespace answered Forbidden: what the owner is told. Running the
+    same command again would only fail the same way, so it does not say
+    that."""
+    if exc.namespaces is None:
+        got = f"Ascender could not list the namespaces it can reach ({exc.why})."
+    elif not exc.namespaces:
+        got = "The list of namespaces it can reach is empty."
+    else:
+        got = f"The namespaces it can reach: {', '.join(exc.namespaces)}."
+    return (f"the read yes is recorded (event {ev['event_id']}), but your account may not "
+            f"list InferencePools across every namespace (Forbidden). {got} Ask the owner "
+            "which namespaces hold the pools, then show the reads again with --namespace NS "
+            "(repeat it for each): `ascender bootstrap fast start --workspace "
+            f"{shlex.quote(str(p['workspace']))} --host {p['host']} --namespace NS`. That is a "
+            "new yes, with its own short code, and it also covers the find from the EPP "
+            "deployments there")
 
 
 # --------------------------------------------------------------------------- #
@@ -611,7 +653,9 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     from ascender.cluster_discover import load_found
     from ascender.recorder import record, so_far
     unattended.refuse_if_set("drafting the fast-path bundle", environ)
-    ws = Path(ws)
+    # Absolute, as the fit folder onboard() gives back is; a relative
+    # workspace would not hold it (issue #163).
+    ws = Path(ws).expanduser().resolve()
     ev = _require_active(ws, now)
     if not str(by or "").strip():
         raise FastError("say who drafts it (--by)")
@@ -1169,7 +1213,7 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
         who = cluster_change._person(who, "the fast path's write yes")
     except cluster_change.ClusterChangeError as exc:
         raise FastError(str(exc)) from None
-    ws = Path(ws)
+    ws = Path(ws).expanduser().resolve()
     bundle = _load_bundle(ws)
     code = str(bundle["code"])
     want = str(digest or "").strip().lower()
@@ -1357,12 +1401,12 @@ def _workspace(args: Any) -> Optional[Path]:
         print("STOPPED: give --workspace (or set ASCENDER_WORKSPACE), or run it from "
               "inside the workspace folder")
         return None
-    return Path(os.path.expanduser(w))
+    return Path(os.path.expanduser(w)).resolve()
 
 
 def _run_start(args: Any) -> int:
     w = args.workspace or os.environ.get("ASCENDER_WORKSPACE") or None
-    ws = Path(os.path.expanduser(w)) if w else None
+    ws = Path(os.path.expanduser(w)).resolve() if w else None
     try:
         res = start(ws, host=args.host, context=args.context, cluster_id=args.cluster_id,
                     token_file=args.token_file, namespaces=args.namespace or (),

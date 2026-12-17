@@ -1078,3 +1078,223 @@ def test_unread_deployments_are_named_as_the_reason(ws, tmp_path):
     assert ("mixed-serving: its deployments could not be read, so no EPP and no pool could "
             "be found here") in out["notes"]
     assert not any("no EPP deployment here" in n for n in out["notes"])
+
+
+# --------------------------------------------------------------------------- #
+# The fallback: the InferencePool read answers Forbidden
+# --------------------------------------------------------------------------- #
+
+FORBIDDEN_ERR = ("Error from server (Forbidden): inferencepools.inference.networking.k8s.io "
+                 "is forbidden: User \"avery\" cannot list resource \"inferencepools\"")
+NO_TYPE_ERR = "error: the server doesn't have a resource type \"{}\""
+PROJECTS = {"items": [{"metadata": {"name": "team-b"}}, {"metadata": {"name": "team-a"}}]}
+
+
+class ForbiddenPools(FakeKubectl):
+    """The InferencePool read answers Forbidden in `forbidden` (namespace
+    names; "*" is the read across every namespace). The namespace lists
+    answer from `listing`: type -> a reply, or an error text (default: no
+    such type)."""
+
+    def __init__(self, ns_replies, forbidden=("*",), listing=None, **kw):
+        super().__init__(ns_replies, **kw)
+        self.forbidden, self.listing = set(forbidden), dict(listing or {})
+
+    def __call__(self, argv, env, timeout):
+        if argv[3] == "get" and argv[4] in kube.NAMESPACE_LIST_TYPES:
+            self.calls.append(list(argv))
+            got = self.listing.get(argv[4], NO_TYPE_ERR.format(argv[4]))
+            if isinstance(got, str):
+                return kube.Result(tuple(argv), 1, "", got, None)
+            return self._ok(argv, got)
+        if "inferencepools" in argv and ("*" if argv[3] == "get" else argv[4]) in self.forbidden:
+            self.calls.append(list(argv))
+            return kube.Result(tuple(argv), 1, "", FORBIDDEN_ERR, None)
+        return super().__call__(argv, env, timeout)
+
+
+def _pairs(calls):
+    return [(c[4], c[6]) if c[3] == "--namespace" else ("*", c[4]) for c in calls]
+
+
+def test_forbidden_is_its_own_reason():
+    r = kube.Result(("kubectl",), 1, "", FORBIDDEN_ERR, None)
+    assert kube.why_failed(r) == kube.FORBIDDEN == "Forbidden"
+
+
+def test_the_namespace_lists_need_discovery_settings_with_no_namespace():
+    disc = kube.discovery_settings(CTX, SERVER)
+    for t in kube.NAMESPACE_LIST_TYPES:
+        argv = kube.namespace_list_argv(disc, t)
+        assert argv == ["kubectl", "--context", CTX, "get", t, "--output", "json",
+                        "--request-timeout", "30s"]
+        for other in (kube.discovery_settings(CTX, SERVER, ["picked"]),
+                      kube.KubeSettings(context=CTX, server=SERVER, namespaces=("a",))):
+            with pytest.raises(kube.NotAllowed):
+                kube.check_argv(argv, other)
+    # No other type is read across every namespace that way.
+    for t in ("pods", "deployments.apps", "secrets", "nodes"):
+        with pytest.raises(kube.NotAllowed):
+            kube.check_argv(["kubectl", "--context", CTX, "get", t, "--output", "json",
+                             "--request-timeout", "30s"], disc)
+
+
+def test_falls_back_when_forbidden_in_the_one_named_namespace(ws, tmp_path):
+    fake = ForbiddenPools({"delta-serving": DELTA}, forbidden={"delta-serving"},
+                          routes=ROUTES)
+    out = cd.find(ws, namespaces=["delta-serving"], runner=fake, environ=_kubeconfig(tmp_path))
+    assert _pairs(fake.calls) == [
+        ("delta-serving", "inferencepools"),
+        ("delta-serving", "deployments.apps"), ("delta-serving", "statefulsets.apps"),
+        ("delta-serving", "leaderworkersets.leaderworkerset.x-k8s.io"),
+        ("delta-serving", "services"), ("openshift-monitoring", kube.PROM_ROUTE_TYPE)]
+    assert out["pools_from"] == "deployments"
+    assert [p["name"] for p in out["pools"]] == ["delta-g1", "delta-g1-decode"]
+    note = ("Your account may not list InferencePools, so Ascender found the pools from the "
+            "EPP deployments in delta-serving instead.")
+    assert out["fell_back"] == {"namespaces": ["delta-serving"],
+                                "forbidden_in": ["delta-serving"], "why": "Forbidden",
+                                "note": note}
+    saved = json.loads((ws / "cluster-discover" / "found.json").read_text())
+    assert saved["fell_back"] == out["fell_back"] and saved["pools_from"] == "deployments"
+
+
+def test_forbidden_in_one_of_two_reads_the_deployments_in_both(ws, tmp_path):
+    solo = {"deployments.apps": {"items": [
+                epp_deploy("gamma-epp-v1", "gamma-epp", "gamma-inference-pool"),
+                vllm_deploy("gamma-server", {"app": "gamma"}, 1, ["--model", "made-up/g"])]},
+            "statefulsets.apps": {"items": []},
+            "services": {"items": [service("gamma-epp", {"app": "gamma-epp-v1"})]}}
+    fake = ForbiddenPools({"delta-serving": DELTA, "solo-serving": solo},
+                          forbidden={"delta-serving"}, routes=ROUTES)
+    out = cd.find(ws, namespaces=["solo-serving", "delta-serving"], runner=fake,
+                  environ=_kubeconfig(tmp_path))
+    pairs = _pairs(fake.calls)
+    # Both InferencePool reads, then the four types in both namespaces.
+    assert pairs[:2] == [("delta-serving", "inferencepools"), ("solo-serving", "inferencepools")]
+    for ns in ("delta-serving", "solo-serving"):
+        assert [t for n, t in pairs[2:] if n == ns] == list(cd.DRAFT_TYPES)
+    # One source only: the InferencePool that solo-serving did list is not
+    # kept (an InferencePool entry carries its api_version and port).
+    assert out["pools_from"] == "deployments"
+    assert [p["name"] for p in out["pools"]] == ["delta-g1", "delta-g1-decode",
+                                                 "gamma-inference-pool"]
+    assert all(p["api_version"] == "" and p["port"] is None for p in out["pools"])
+    assert out["fell_back"]["forbidden_in"] == ["delta-serving"]
+    assert out["fell_back"]["namespaces"] == ["delta-serving", "solo-serving"]
+    assert out["fell_back"]["note"] == (
+        "Your account may not list InferencePools in delta-serving, so Ascender found the "
+        "pools from the EPP deployments in delta-serving, solo-serving instead.")
+
+
+@pytest.mark.parametrize("stderr,failed_to,match", [
+    (NO_TYPE_ERR.format("inferencepools"), None, "no InferencePool type"),
+    ("error: You must be logged in to the server (Unauthorized)", None, "login expired"),
+    ("stopped after 60 seconds", "timeout", "timed out"),
+    ("kubectl not found on PATH", "start", "could not start"),
+    ("error: the connection to the server was refused", None, "kubectl failed"),
+])
+@pytest.mark.parametrize("namespaces", [[], ["delta-serving"]])
+def test_no_fallback_on_any_other_failure(ws, tmp_path, stderr, failed_to, match, namespaces):
+    class Fails(FakeKubectl):
+        def __call__(self, argv, env, timeout):
+            self.calls.append(list(argv))
+            return kube.Result(tuple(argv), None if failed_to else 1, "", stderr, failed_to)
+    fake = Fails({"delta-serving": DELTA}, routes=ROUTES)
+    with pytest.raises(cd.DiscoverError, match=match) as got:
+        cd.find(ws, namespaces=namespaces, runner=fake, environ=_kubeconfig(tmp_path))
+    assert not isinstance(got.value, cd.NeedNamespaces)
+    assert len(fake.calls) == 1 and "inferencepools" in fake.calls[0]
+    assert not (ws / "cluster-discover" / "found.json").exists()
+
+
+def test_forbidden_everywhere_lists_the_projects_and_stops(ws, tmp_path):
+    fake = ForbiddenPools({"delta-serving": DELTA}, routes=ROUTES,
+                          listing={"projects.project.openshift.io": PROJECTS})
+    with pytest.raises(cd.NeedNamespaces) as got:
+        cd.find(ws, runner=fake, environ=_kubeconfig(tmp_path))
+    assert _pairs(fake.calls) == [("*", "inferencepools"),
+                                  ("*", "projects.project.openshift.io")]
+    assert got.value.namespaces == ["team-a", "team-b"]
+    msg = str(got.value)
+    assert "Forbidden" in msg and "team-a, team-b" in msg and "--namespace NS" in msg
+    assert not (ws / "cluster-discover" / "found.json").exists()
+
+
+def test_off_openshift_the_namespaces_are_listed_instead(ws, tmp_path):
+    fake = ForbiddenPools({}, listing={"namespaces": {"items": [{"metadata": {"name": "x1"}}]}})
+    with pytest.raises(cd.NeedNamespaces, match="x1") as got:
+        cd.find(ws, runner=fake, environ=_kubeconfig(tmp_path))
+    assert [c[4] for c in fake.calls[1:]] == list(kube.NAMESPACE_LIST_TYPES)
+    assert got.value.namespaces == ["x1"]
+
+
+def test_forbidden_everywhere_and_no_list_asks_the_owner(ws, tmp_path):
+    fake = ForbiddenPools({}, listing={"namespaces": "Error from server (Forbidden): "
+                                                    "namespaces is forbidden"})
+    with pytest.raises(cd.NeedNamespaces, match="could not list the namespaces") as got:
+        cd.find(ws, runner=fake, environ=_kubeconfig(tmp_path))
+    assert got.value.namespaces is None and "Forbidden" in got.value.why
+    # Nothing but the two lists was tried after the InferencePool read.
+    assert _pairs(fake.calls) == [("*", "inferencepools"),
+                                  ("*", "projects.project.openshift.io"), ("*", "namespaces")]
+
+
+def test_a_fallback_that_reads_nothing_stops_and_names_both(ws, tmp_path):
+    fake = ForbiddenPools({}, forbidden={"locked-serving"}, routes=ROUTES)
+    with pytest.raises(cd.DiscoverError) as got:
+        cd.find(ws, namespaces=["locked-serving"], runner=fake, environ=_kubeconfig(tmp_path))
+    msg = str(got.value)
+    assert "InferencePools in locked-serving (Forbidden)" in msg
+    assert "nothing could be read from the EPP deployments either" in msg
+    assert not (ws / "cluster-discover" / "found.json").exists()
+
+
+def test_the_words_say_it_fell_back_right_after_the_context(ws, tmp_path):
+    fake = ForbiddenPools({"delta-serving": DELTA},
+                          forbidden={"delta-serving", "locked-serving"}, routes=ROUTES)
+    out = cd.find(ws, namespaces=["delta-serving", "locked-serving"], runner=fake,
+                  environ=_kubeconfig(tmp_path))
+    words = cd.found_words(out)
+    assert words[0].startswith("context ")
+    assert words[1] == out["fell_back"]["note"]
+    assert words[2].startswith("1. delta-serving/delta-g1:")
+    assert words[3].startswith("2. delta-serving/delta-g1-decode:")
+    assert words[4].startswith("  note: locked-serving: nothing could be read")
+    assert words[-1].startswith("Prometheus: ")
+    assert not any("no InferencePool was read" in w for w in words)
+
+
+def _preview(ws, tmp_path, monkeypatch, capsys, *extra):
+    from ascender import cli
+    for k, v in _kubeconfig(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(kube, "run_kubectl", _never)
+    monkeypatch.setattr(kube, "subprocess_runner", _never)
+    assert cli.main(["cluster", "discover", "find", "--workspace", str(ws), *extra]) == 0
+    return capsys.readouterr().out
+
+
+def test_the_preview_shows_the_fallback_reads_with_namespaces(ws, tmp_path, monkeypatch,
+                                                              capsys):
+    out = _preview(ws, tmp_path, monkeypatch, capsys, "--namespace", "team-a")
+    assert "only if the InferencePool read answers Forbidden: these reads in each named " \
+           "namespace instead" in out
+    for t in cd.DRAFT_TYPES:
+        assert f"--namespace team-a get {t} --output json" in out
+    assert not any(t in out for t in kube.NAMESPACE_LIST_TYPES[:1])
+    assert " get namespaces " not in out
+    assert not (ws / "cluster-discover").exists()
+
+
+def test_the_preview_shows_the_namespace_lists_without_namespaces(ws, tmp_path, monkeypatch,
+                                                                  capsys):
+    out = _preview(ws, tmp_path, monkeypatch, capsys)
+    assert "to list the namespaces your account can reach (nothing else is read)" in out
+    for t in kube.NAMESPACE_LIST_TYPES:
+        assert f"--context {CTX} get {t} --output json" in out
+    assert not any(t in out for t in cd.DRAFT_TYPES)
+    # --from-deployments reads no InferencePool, so it has no fallback.
+    out = _preview(ws, tmp_path, monkeypatch, capsys, "--from-deployments",
+                   "--namespace", "team-a")
+    assert "only if" not in out and "inferencepools" not in out

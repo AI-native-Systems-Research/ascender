@@ -265,7 +265,8 @@ hand-picked level a limit, a target or a safe value.
 
 ## Tone
 
-Plain English. Short sentences. Common words. No buzzwords, no filler, no
-drama. This is a healthy cluster; the interesting question is what changed, not
+Plain English. Short sentences. Common words. Use the correct term ("decode
+server", "TTFT"), explained the first time, never a made-up one. No
+buzzwords, no filler, no drama. This is a healthy cluster; the interesting question is what changed, not
 whether it is on fire. Lead with the answer. If nothing changed, say so in one
 line and keep the note short.

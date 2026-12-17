@@ -118,7 +118,7 @@ Run `ascender map --case ID`. It shows the finding's path, each item that
 waits (with its item ID, and its short code for a go) and, under each go,
 its card. Then explain in a few short sentences, in plain words (the
 `ascender-tick` skill's `plain-words.md`: everyday words, no internal IDs
-or hashes, round numbers, any technical word explained):
+or hashes, round numbers, the correct term explained the first time):
 
 - **In short**, and **what it affects**: the map's "In short" and "What it
   affects" lines. Start with these. Then its "Why it happened", "What to

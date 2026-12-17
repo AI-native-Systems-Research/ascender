@@ -34,6 +34,23 @@ are the draft step's four types per named namespace, plus the routes.
 found.json then carries `pools_from: "deployments"` and the notes say what
 was derived and what a name gave away.
 
+**The fallback** (owner, 2026-12-17). When the InferencePool read answers
+Forbidden (and only then: a missing type, an expired login, a timeout or
+any other error stops as before), `find` falls back by itself:
+
+- With `--namespace`: if the read is Forbidden in any named namespace,
+  the InferencePools it did read are dropped, and the pools come from the
+  EPP deployments in every named namespace, as with `--from-deployments`.
+  One source only, never both. found.json says `pools_from: "deployments"`
+  and `fell_back` (where it read, where it was Forbidden, and the one line
+  the owner is told). The yes for the find covers this: the preview shows
+  these reads under "only if the InferencePool read answers Forbidden".
+- With no namespace named: it stops (NeedNamespaces). It lists the
+  namespaces the account can reach (OpenShift projects, else namespaces;
+  names only), so the owner can say which ones hold the pools, and the
+  find is shown again with `--namespace`. It never reads deployments
+  across every namespace.
+
 **2. Draft.** The owner picks pools (each one an InferencePool, by
 `namespace/name` or its number in the list). Two InferencePools given the
 same `--id` are one pool behind two routers (prefill and decode). Only the
@@ -133,6 +150,17 @@ _POOL_SUFFIXES = ("-inference-pool", "-inferencepool", "-pool", "-ip")
 
 class DiscoverError(ValueError):
     pass
+
+
+class NeedNamespaces(DiscoverError):
+    """The InferencePool read across every namespace answered Forbidden.
+    `namespaces`: the namespaces the account can reach (None when they
+    could not be listed; `why` then says why)."""
+
+    def __init__(self, message: str, namespaces: Optional[list[str]], why: str = ""):
+        super().__init__(message)
+        self.namespaces = namespaces
+        self.why = why
 
 
 # --------------------------------------------------------------------------- #
@@ -252,6 +280,17 @@ def find_reads(context: str, namespaces: Sequence[str] = (),
             + [" ".join(kube.prom_route_argv(s, ns)) for ns in s.route_namespaces])
 
 
+def fallback_reads(context: str, namespaces: Sequence[str] = ()) -> list[str]:
+    """The reads `find` makes only if the InferencePool read answers
+    Forbidden: with namespaces, the draft step's four types in each of them
+    (the pools then come from the EPP deployments); with none, the lists of
+    the namespaces the account can reach."""
+    s = kube.discovery_settings(context, "https://unused", namespaces)
+    if s.namespaces:
+        return [" ".join(kube.get_argv(s, ns, t)) for ns in s.namespaces for t in DRAFT_TYPES]
+    return [" ".join(kube.namespace_list_argv(s, t)) for t in kube.NAMESPACE_LIST_TYPES]
+
+
 def settings_for(context: Optional[str], environ: Optional[Mapping[str, str]] = None,
                  namespaces: Sequence[str] = (),
                  route_namespaces: Sequence[str] = ()) -> kube.KubeSettings:
@@ -271,14 +310,25 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
          environ: Optional[Mapping[str, str]] = None, at: Optional[str] = None) -> dict[str, Any]:
     """The discovery reads; writes cluster-discover/found.json. With
     `namespaces`, InferencePools are listed only there; with
-    `route_namespaces`, routes are read there instead of openshift-monitoring."""
+    `route_namespaces`, routes are read there instead of openshift-monitoring.
+
+    When the InferencePool read answers Forbidden: with `namespaces`, the
+    pools come from the EPP deployments in all of them instead
+    (`pools_from: "deployments"`, with `fell_back`); with none, it stops
+    with NeedNamespaces, which lists the namespaces the account can reach."""
     from ascender.bootstrap import fastscope
     s = settings_for(context, environ, namespaces, route_namespaces)
     fastscope.gate_read(ws, "the InferencePool find", server=s.server, find="inferencepools",
                         find_namespaces=s.namespaces)
     pools: list[dict[str, Any]] = []
+    forbidden_in: list[str] = []
     for argv in _pool_argvs(s):
         doc, why = _read(argv, s, runner, environ)
+        if why == kube.FORBIDDEN and s.namespaces:
+            forbidden_in.append(argv[4])
+            continue
+        if why == kube.FORBIDDEN:
+            _need_namespaces(ws, s, runner, environ)
         if why:
             if why == "no such resource type on this cluster":
                 why = ("this cluster has no InferencePool type; Ascender watches "
@@ -286,6 +336,8 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
             where = f" in {argv[4]}" if s.namespaces else ""
             raise DiscoverError(f"could not list the InferencePools{where}: {why}")
         pools.extend(pool_entry(o) for o in infer.items(doc))
+    if forbidden_in:
+        return _fall_back(ws, s, forbidden_in, runner, environ, at)
     pools = sorted((p for p in pools if p["namespace"] and p["name"]),
                    key=lambda p: (p["namespace"], p["name"]))
     url, prom_from, candidates = _prom_lookup(s, runner, environ)
@@ -299,6 +351,82 @@ def find(ws: Path, *, context: Optional[str] = None, namespaces: Sequence[str] =
            "prometheus_candidates": candidates}
     files.atomic_write_text(folder(ws) / FOUND, json.dumps(out, indent=2, sort_keys=True) + "\n")
     return out
+
+
+def fell_back_note(namespaces: Sequence[str], forbidden_in: Sequence[str]) -> str:
+    """The one line the owner is told when the pools came from the EPP
+    deployments because the InferencePool read answered Forbidden."""
+    where = "" if set(forbidden_in) >= set(namespaces) else f" in {', '.join(forbidden_in)}"
+    return (f"Your account may not list InferencePools{where}, so Ascender found the pools "
+            f"from the EPP deployments in {', '.join(namespaces)} instead.")
+
+
+def _fall_back(ws: Path, s: kube.KubeSettings, forbidden_in: Sequence[str],
+               runner: kube.Runner, environ: Optional[Mapping[str, str]],
+               at: Optional[str]) -> dict[str, Any]:
+    """The InferencePool read answered Forbidden in `forbidden_in`: the
+    pools come from the EPP deployments in every named namespace instead,
+    never from both. The fast path's yes covers this only when it named
+    the fallback (`find_fallback`)."""
+    from ascender.bootstrap import fastscope
+    fastscope.gate_read(ws, "the find from the EPP deployments", server=s.server,
+                        find="deployments", find_namespaces=s.namespaces, find_fallback=True)
+    replies, notes, first = _deployments_reads(s, s.namespaces, runner, environ)
+    if not replies:
+        raise DiscoverError(
+            f"could not list the InferencePools in {', '.join(forbidden_in)} (Forbidden), "
+            "and nothing could be read from the EPP deployments either (first: "
+            f"{first or 'no reply'}); ask the owner which namespaces their login can read")
+    fell_back = {"namespaces": list(s.namespaces), "forbidden_in": list(forbidden_in),
+                 "why": kube.FORBIDDEN, "note": fell_back_note(s.namespaces, forbidden_in)}
+    return _write_deployments_found(ws, s, replies, notes, runner, environ, at,
+                                    fell_back=fell_back)
+
+
+def reachable_namespaces(s: kube.KubeSettings, runner: kube.Runner,
+                         environ: Optional[Mapping[str, str]]
+                         ) -> tuple[Optional[list[str]], str]:
+    """(the namespaces the account can reach, "") or (None, why they could
+    not be listed). OpenShift projects first (only the namespaces the user
+    may use); when that type does not exist, the namespaces. A projects
+    read that is refused (Forbidden or any other error) stops here on
+    purpose, without trying the namespaces: an account refused its own
+    project list is almost always refused the wider namespace list too,
+    and the owner names the namespaces either way."""
+    why = "no reply"
+    for rtype in kube.NAMESPACE_LIST_TYPES:
+        doc, why = _read(kube.namespace_list_argv(s, rtype), s, runner, environ)
+        if why == "no such resource type on this cluster" \
+                and rtype != kube.NAMESPACE_LIST_TYPES[-1]:
+            continue
+        if why:
+            return None, f"{rtype}: {why}"
+        return sorted({str(_meta(o).get("name")) for o in infer.items(doc)
+                       if _meta(o).get("name")}), ""
+    return None, why or "no reply"
+
+
+def _need_namespaces(ws: Path, s: kube.KubeSettings, runner: kube.Runner,
+                     environ: Optional[Mapping[str, str]]) -> None:
+    """The InferencePool read across every namespace answered Forbidden.
+    List the namespaces the account can reach, and stop: the owner names
+    the ones that hold the pools."""
+    from ascender.bootstrap import fastscope
+    fastscope.gate_read(ws, "the namespace list", server=s.server, find="list-namespaces",
+                        find_fallback=True)
+    nss, why = reachable_namespaces(s, runner, environ)
+    head = ("your account may not list InferencePools across every namespace "
+            "(Forbidden). ")
+    if nss is None:
+        got = f"Ascender could not list the namespaces it can reach either ({why}). "
+    elif not nss:
+        got = "The list of namespaces it can reach is empty. "
+    else:
+        got = f"It can reach these namespaces: {', '.join(nss)}. "
+    raise NeedNamespaces(
+        head + got + "Ask the owner which ones hold the pools, then show the reads again "
+        "with --namespace NS (repeat it for each): `ascender cluster discover find "
+        "--workspace <folder> --namespace NS`. Nothing was saved", nss, why)
 
 
 def _prom_lookup(s: kube.KubeSettings, runner: kube.Runner,
@@ -346,7 +474,10 @@ def load_found(ws: Path) -> dict[str, Any]:
 
 def found_words(found: Mapping[str, Any]) -> list[str]:
     lines = [f"context {found['context']} ({found['server']})"]
-    if found.get("pools_from") == "deployments":
+    fell_back = found.get("fell_back")
+    if isinstance(fell_back, Mapping) and fell_back.get("note"):
+        lines.append(str(fell_back["note"]))
+    elif found.get("pools_from") == "deployments":
         lines.append("pools from the EPP deployments' --pool-name arguments (no "
                      "InferencePool was read)")
     if not found["pools"]:
@@ -591,10 +722,25 @@ def find_from_deployments(ws: Path, *, context: Optional[str] = None,
     s = settings_for(context, environ, namespaces, route_namespaces)
     fastscope.gate_read(ws, "the deployments find", server=s.server, find="deployments",
                         find_namespaces=s.namespaces)
+    replies, notes, first = _deployments_reads(s, s.namespaces, runner, environ)
+    if not replies:
+        raise DiscoverError(f"nothing could be read in any named namespace (first: "
+                            f"{first or 'no reply'})")
+    return _write_deployments_found(ws, s, replies, notes, runner, environ, at)
+
+
+def _deployments_reads(s: kube.KubeSettings, namespaces: Sequence[str], runner: kube.Runner,
+                       environ: Optional[Mapping[str, str]]
+                       ) -> tuple[dict[str, dict[str, Any]], list[str], Optional[str]]:
+    """The draft step's four types in each namespace: (the replies by
+    namespace, notes on what could not be read, the first failure). A
+    namespace where nothing could be read is noted and skipped, so one
+    unreadable namespace does not stop the find. No LeaderWorkerSet type
+    on the cluster is not a gap."""
     replies: dict[str, dict[str, Any]] = {}
     skipped: list[str] = []
     gaps: list[str] = []
-    for ns in s.namespaces:
+    for ns in namespaces:
         replies[ns] = {}
         first: Optional[str] = None
         for t in DRAFT_TYPES:
@@ -609,24 +755,32 @@ def find_from_deployments(ws: Path, *, context: Optional[str] = None,
             replies[ns][t] = doc
         if first is not None and not replies[ns]:
             # Nothing could be read there (no permission, usually): say so
-            # and go on, so one unreadable namespace does not stop the find.
+            # and go on.
             del replies[ns]
             skipped.append(f"{ns}: nothing could be read ({first}); the namespace was "
                            "skipped")
-    if not replies:
-        raise DiscoverError(f"nothing could be read in any named namespace (first: "
-                            f"{gaps[0] if gaps else 'no reply'})")
-    pools, notes = _pools_from_deployments(sorted(replies), replies)
-    notes = skipped + gaps + notes
+    return replies, skipped + gaps, (gaps[0] if gaps else None)
+
+
+def _write_deployments_found(ws: Path, s: kube.KubeSettings,
+                             replies: Mapping[str, Mapping[str, Any]], notes: Sequence[str],
+                             runner: kube.Runner, environ: Optional[Mapping[str, str]],
+                             at: Optional[str],
+                             fell_back: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """found.json from the EPP deployments' replies, plus the routes for
+    Prometheus."""
+    pools, derived = _pools_from_deployments(sorted(replies), replies)
     for i, p in enumerate(pools, 1):
         p["number"] = i
     url, prom_from, candidates = _prom_lookup(s, runner, environ)
     out = {"schema": SCHEMA_FOUND, "at": at or ledger.now_text(), "context": s.context,
            "server": s.server, "namespaces": list(s.namespaces),
            "route_namespaces": list(s.route_namespaces), "pools": pools,
-           "pools_from": "deployments", "notes": notes,
+           "pools_from": "deployments", "notes": list(notes) + derived,
            "prometheus_url": url, "prometheus_from": prom_from,
            "prometheus_candidates": candidates}
+    if fell_back is not None:
+        out["fell_back"] = dict(fell_back)
     files.atomic_write_text(folder(ws) / FOUND, json.dumps(out, indent=2, sort_keys=True) + "\n")
     return out
 
@@ -1475,6 +1629,15 @@ def _run(args: Any) -> int:
                 else:
                     for r in find_reads(ctx, args.namespace or [], args.route_namespace or []):
                         print(f"  {r}")
+                    if args.namespace:
+                        print("only if the InferencePool read answers Forbidden: these reads "
+                              "in each named namespace instead (the pools then come from the "
+                              "EPP deployments' --pool-name arguments):")
+                    else:
+                        print("only if the InferencePool read answers Forbidden, to list the "
+                              "namespaces your account can reach (nothing else is read):")
+                    for r in fallback_reads(ctx, args.namespace or []):
+                        print(f"  {r}")
                 return 0
             if args.from_deployments:
                 res = find_from_deployments(ws, context=args.context,
@@ -1569,7 +1732,8 @@ def add_parser(sub: Any) -> None:
                                                    "current context)")
     c.add_argument("--namespace", action="append", metavar="NS",
                    help="list InferencePools only in this namespace (default: every "
-                        "namespace); repeat")
+                        "namespace); if that read answers Forbidden, the pools come from "
+                        "the EPP deployments there; repeat")
     c.add_argument("--from-deployments", action="store_true",
                    help="find the pools from the EPP deployments' --pool-name arguments, "
                         "not from InferencePools (for an account with no InferencePool "
