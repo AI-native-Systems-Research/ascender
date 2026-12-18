@@ -97,6 +97,10 @@ def test_the_search_and_the_pool_filter_narrow_the_cards(gws):
     gws.item("blind-spot", case_id="oak-1")
     gws.item("blind-spot", case_id="oak-2", pool="elm")
     assert {c["pool"] for c in _cards(api.inbox_view(gws.root, "needs", pool="elm"))} == {"elm"}
+    # The pool filter's choices are the pool IDs, as the filter takes them
+    # (not the pools' records, which showed as "[object Object]").
+    ids = [p["id"] for p in data.cluster_info(gws.root)["pools"]]
+    assert ids and api.inbox_view(gws.root, "needs")["pools"] == ids
     assert len(_cards(api.inbox_view(gws.root, "needs", q="errors oak"))) == 1
     assert _cards(api.inbox_view(gws.root, "needs", q="no such words")) == []
 

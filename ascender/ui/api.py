@@ -223,7 +223,8 @@ def _groups(ws: Path, doc: Mapping[str, Any], folder: str, today: dt.date
 def inbox_view(ws: Path, folder: str = "needs", *, pool: str = "", q: str = "",
                page: int = 1) -> dict[str, Any]:
     """{"folder", "folders": [{"key", "name", "count"}], "groups": [{"key",
-    "name", "cards"}] (empty groups kept: the window hides them), "pools",
+    "name", "cards"}] (empty groups kept: the window hides them), "pools"
+    (the pool IDs, for the pool filter and the New question form),
     "latest_data", "page", "pages", "shown", "total"}."""
     if folder not in FOLDERS:
         raise BadRequest(f"no folder {folder!r}")
@@ -254,7 +255,7 @@ def inbox_view(ws: Path, folder: str = "needs", *, pool: str = "", q: str = "",
     return {"folder": folder,
             "folders": [{"key": k, "name": FOLDER_NAMES[k], "count": counts[k]}
                         for k in FOLDERS],
-            "groups": groups, "pools": data.cluster_info(ws)["pools"],
+            "groups": groups, "pools": [p["id"] for p in data.cluster_info(ws)["pools"]],
             "latest_data": doc.get("latest_data"), "page": page, "pages": pages,
             "total": total, "problems": list(doc.get("problems") or []),
             "pickup": pickup(ws, today)}
