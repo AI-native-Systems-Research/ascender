@@ -228,6 +228,47 @@ def test_a_wrong_pick_or_an_unattended_answer_changes_nothing(ws):
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
 
 
+@pytest.mark.parametrize("kw, words", [
+    ({"source": "tick"}, "is not one of"),             # not a person's source
+    ({"who": ""}, "say who chose"),                    # no name
+    ({"who": "<owner>"}, "say who chose"),             # a placeholder, not a name
+    ({"on": ["slo", "gpus"]}, "gpus is not one of"),   # not one of the six
+    ({"text": "- slo\n- shape\n"}, "not a mapping"),  # the file is a list
+])
+def test_set_on_refuses_and_changes_nothing(ws, kw, words):
+    text = kw.pop("text", "turned_on: [slo]\n")
+    _watch_only(ws, text)
+    args = {"on": ["slo", "tiers"], "who": WHO, "source": "chat", **kw}
+    on = args.pop("on")
+    with pytest.raises(checks_answer.ChecksError, match=words):
+        checks_answer.set_on(ws, on, **args)
+    assert (ws / signals.WATCH_ONLY).read_text() == text
+    assert not list((ws / "rules").glob("watch-only.yaml.bak-*"))
+    assert not (ws / "shape.yaml").exists()
+    assert ledger.read(ledger.workspace_events(ws)) == []
+
+
+def test_a_second_change_on_the_same_day_keeps_both_old_files(ws):
+    _watch_only(ws, "turned_on: [slo]\n")
+    at = "2026-03-08T09:00:00Z"
+    first = checks_answer.set_on(ws, ["slo", "tiers"], who=WHO, source="chat", at=at)
+    assert first["backup"] == "rules/watch-only.yaml.bak-2026-03-08"
+    second = checks_answer.set_on(ws, ["stalls"], who=WHO, source="chat",
+                                  at="2026-03-08T10:00:00Z")
+    assert second["backup"].startswith("rules/watch-only.yaml.bak-2026-03-08-")
+    assert (ws / first["backup"]).read_text() == "turned_on: [slo]\n"
+    assert "- tiers" in (ws / second["backup"]).read_text()
+    assert signals.load_turned_on(ws) == {"stalls"}
+
+
+def test_the_same_checks_again_change_nothing(ws):
+    _watch_only(ws, "turned_on: [slo, tiers]\n")
+    res = checks_answer.set_on(ws, ["tiers", "slo"], who=WHO, source="chat")
+    assert res["changed"] is False and res["event"] is None
+    assert (ws / signals.WATCH_ONLY).read_text() == "turned_on: [slo, tiers]\n"
+    assert ledger.read(ledger.workspace_events(ws)) == []
+
+
 def test_a_broken_watch_only_file_is_refused_not_overwritten(ws):
     _watch_only(ws, "turned_on: [not-a-check]\n")
     with pytest.raises(checks_answer.ChecksError, match="fix it by hand"):
