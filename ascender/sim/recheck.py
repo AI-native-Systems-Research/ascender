@@ -25,9 +25,16 @@ writes the result beside the old one, never over it:
 and adds the new check's line to `sim/checks.jsonl` (`recheck_of` names
 the old check). Then it writes `sim/rechecks/<new sha256, 12>.json`: each
 twin's level and shape scores with the old binary and the new, and the
-change per pool. A twin whose level rose, whose shape fell, whose outcome
-is no longer `passed`, or that the new binary could not run, is "worse":
-that is a drop in accuracy, and the summary says so first.
+change per pool. A twin is "worse" when its level rose by more than
+LEVEL_MARGIN (1 point), its shape fell by more than SHAPE_MARGIN (0.02),
+its check no longer passes by the same tolerance, or the new binary could
+not run it: that is a drop in accuracy, and the summary says so first. A
+smaller move is shown, but not called worse: a new binary nearly always
+moves the scores a little. "By the same tolerance": the old check's scores
+are judged again by the tolerance the new check used (guide.sim_tolerance
+now), so an owner's hand-given pass, or a tolerance changed since, is
+never read as a drop. With no tolerance set, both checks wait for the
+owner, and only the level and shape say whether the twin fits worse.
 
 It holds the workspace's BLIS lock (ascender/sim/lock.py) while it runs,
 and runs one twin at a time, each with its own BLIS processes (blisrun:
@@ -50,8 +57,11 @@ binary until the owner has seen the recheck's summary and said yes:
   yes), `recheck` (the recheck is not done, or stopped part way) or
   `approve` (done; it waits for the owner's yes).
 - While it is not `ok`, `ascender sim check` refuses (the twin's
-  check.json may be the old binary's record), `ascender move-on` stops a
-  rung 2 round before its check and its run (a question for the owner),
+  check.json may be the old binary's record), `ascender sim twin` refuses
+  (building a twin runs the binary: `catalog resolve` and `blis run
+  --check`), sim_check gives no answer for a router setting (its answer is
+  `blis run --check` on the twin), `ascender move-on` stops a rung 2 round
+  before its pool twin, its check and its run (a question for the owner),
   and the `blis` runtime adapter's validate refuses the run. Each says why,
   naming `ascender sim recheck`.
 - The owner answers with the summary's short code (the first 12 characters
@@ -87,6 +97,11 @@ OLD_COPY = "old-check.json"
 #: The workspace event of the owner's yes on a move.
 APPROVED = "blis-move-approved"
 CODE_LEN = 12
+#: How far a twin's scores may move on the new binary before it counts as
+#: worse: its level (the median error, 0.01 = 1 point) may rise, and its
+#: shape (the rank correlation) may fall, by up to this much.
+LEVEL_MARGIN = 0.01
+SHAPE_MARGIN = 0.02
 BY = "ascender sim recheck"
 #: A finding's study folders, cases/<case>/studies/ (stages.STUDIES; copied,
 #: so reading the gate does not load the case stages).
@@ -289,20 +304,38 @@ def _diff(new: Optional[float], old: Optional[float]) -> Optional[float]:
     return None if new is None or old is None else round(new - old, 4)
 
 
-def _worse(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[str]:
-    """Why the new binary fits this twin worse ([] = not worse)."""
+def _judged(doc: Mapping[str, Any], tol: Any) -> Optional[str]:
+    """The outcome the tolerance `tol` gives a check.json's scores (CK.judge),
+    or None when they can't be judged. No owner's answer is read."""
+    from ascender.sim import check as CK
+    sc = doc.get("scores")
+    if not isinstance(sc, Mapping) or not isinstance(tol, Mapping):
+        return None
+    try:
+        return CK.judge(dict(sc), tol)[0]
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _worse(old: Mapping[str, Any], new: Mapping[str, Any],
+           old_judged: Optional[str] = None) -> list[str]:
+    """Why the new binary fits this twin worse ([] = not worse). A level
+    rise up to LEVEL_MARGIN, or a shape fall up to SHAPE_MARGIN, is not.
+    `old_judged`: the old scores' outcome by the tolerance the new check
+    used (_judged), so the two outcomes are judged alike."""
     out = []
     ol, nl, os_, ns = old.get("level"), new.get("level"), old.get("shape"), new.get("shape")
     if ol is not None and nl is None:
         out.append("its level is no longer scored")
-    elif ol is not None and nl > ol:
+    elif ol is not None and _diff(nl, ol) > LEVEL_MARGIN:
         out.append(f"level rose from {ol:.0%} to {nl:.0%}")
     if os_ is not None and ns is None:
         out.append("its shape is no longer scored")
-    elif os_ is not None and ns < os_:
+    elif os_ is not None and _diff(os_, ns) > SHAPE_MARGIN:
         out.append(f"shape fell from {os_:.2f} to {ns:.2f}")
-    if old.get("outcome") == "passed" and new.get("outcome") != "passed":
-        out.append(f"its check passed and now says {new.get('outcome')}")
+    if old_judged == "passed" and new.get("outcome") != "passed":
+        out.append(f"by the same tolerance, its check passed and now says "
+                   f"{new.get('outcome')}")
     return out
 
 
@@ -467,7 +500,7 @@ def recheck_twin(ws: Path, twin: Path, *, sha: str, binary: Path, timeout: float
     row["new"] = _scores(doc, None)
     row["change"] = {"level": _diff(row["new"]["level"], row["old"]["level"]),
                      "shape": _diff(row["new"]["shape"], row["old"]["shape"])}
-    row["worse"] = _worse(row["old"], row["new"])
+    row["worse"] = _worse(row["old"], row["new"], _judged(old, doc.get("tolerance")))
     return row
 
 
@@ -530,6 +563,11 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
             out.append("Accuracy dropped: the new binary fits some twins worse (below).")
         elif n["rechecked"]:
             out.append("No drop in accuracy: no rechecked twin fits worse.")
+        if n["rechecked"]:
+            out.append(f"A twin fits worse when its level rose by more than "
+                       f"{LEVEL_MARGIN * 100:.0f} point, its shape fell by more than "
+                       f"{SHAPE_MARGIN:.2f}, or its check no longer passes by the same "
+                       "tolerance; a smaller move is shown, but not counted.")
         out.append("Per pool (the median over its rechecked twins; level is the median error, "
                    "lower is better; shape is the rank correlation, higher is better):")
         for pid, p in sorted((doc.get("pools") or {}).items()):

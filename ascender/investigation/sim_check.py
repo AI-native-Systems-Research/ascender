@@ -90,7 +90,11 @@ The path must be there already; only a plugin parameter BLIS's router index
 names may be new. First the twin as it is is checked: when BLIS refuses
 it, the change can't be checked (not established). Then a copy of the twin,
 in a temporary folder, with the value written at the path: yes when BLIS
-accepts it, no when it refuses it. The twin itself is never changed.
+accepts it, no when it refuses it. The twin itself is never changed. After
+the owner moved the BLIS pin, there is no answer for a router setting
+until `ascender sim recheck` has run and the owner said yes to it
+(ascender/sim/recheck.py): the check would run the new binary (Held, exit
+1), so it is not "not established" either.
 `ascender sim twin --case ID --day D` builds the twin in the finding's
 study folder (ascender/sim/twin.py), and the exits pass it here when it is
 there; until a twin is given, the answer is "not established".
@@ -99,7 +103,7 @@ Reads no network. Runs no process, except `blis run --check` (twice) for a
 router setting with a twin.
 
 Exit codes: 0 answered (whatever the answer); 1 no answer, because BLIS's
-field list can't be used; 2 bad usage.
+field list can't be used, or BLIS may not run yet (Held); 2 bad usage.
 """
 from __future__ import annotations
 
@@ -149,6 +153,26 @@ _STEP = re.compile(r"^one (?:(more|fewer|less) (?:(prefill|decode) )?"
 _ROUTER_PREFIX = re.compile(r"^(?:epp|router)\s*[:.]\s*", re.I)
 _CAMEL_OR_INDEX = re.compile(r"[a-z][A-Z]|\[\d+\]")
 _SEGMENT = re.compile(r"^([^\[\]]+)((?:\[\d+\])*)$")
+
+
+class Held(Exception):
+    """BLIS may not run yet: the owner moved the BLIS pin and has not said
+    yes to the recheck (ascender/sim/recheck.py). No answer, never "not
+    established"."""
+
+
+def held_by_move(twin: Path, ws: Optional[Path] = None) -> Optional[str]:
+    """Why BLIS may not run on this twin yet (the workspace's recheck gate),
+    or None. The workspace is `ws`, else the nearest folder above the twin
+    that holds a cluster.yaml (none found: None)."""
+    if ws is None:
+        ws = next((p for p in Path(twin).resolve().parents
+                   if (p / "cluster.yaml").is_file()), None)
+    if ws is None:
+        return None
+    from ascender.sim import recheck as RC
+    g = RC.gate(Path(ws))
+    return None if g["state"] == "ok" else g["why"]
 
 
 class NoFacts(Exception):
@@ -547,7 +571,8 @@ def _typed(value: Any) -> Any:
 
 
 def _router_answer(out: dict, path: str, value: Any, facts: Mapping[str, Any],
-                   twin: Optional[Path], binary: Optional[Path]) -> dict:
+                   twin: Optional[Path], binary: Optional[Path],
+                   held: Optional[str] = None) -> dict:
     out.update(kind="router", path=path)
     head = f"{path} is a router setting"
     if twin is None:
@@ -584,6 +609,9 @@ def _router_answer(out: dict, path: str, value: Any, facts: Mapping[str, Any],
         out["why"] = (f"{head}: give the value the change would set (--value V, or "
                       f"{path}=V), so `blis run --check` can check the changed router config")
         return out
+    if held:
+        raise Held(f"{head}, and its answer is `blis run --check` on the twin, which may not "
+                   f"run yet: {held}")
     for block, key in places:
         block[key] = _typed(value)
     from ascender.sim import facts as F, runcheck
@@ -688,10 +716,13 @@ def _field_answer(out: dict, f: Mapping[str, Any], value: Any) -> dict:
 
 def check(setting: str, facts: Optional[Mapping[str, Any]] = None, *,
           facts_problem: Optional[str] = None, value: Any = None,
-          twin: Optional[Path] = None, binary: Optional[Path] = None) -> dict:
+          twin: Optional[Path] = None, binary: Optional[Path] = None,
+          held: Optional[str] = None) -> dict:
     """The answer for one setting, with the reason and what it came from.
     `facts` is BLIS's field list (load_facts); None raises NoFacts, with
-    `facts_problem` as the reason: no answer, never "not established"."""
+    `facts_problem` as the reason: no answer, never "not established".
+    `held`: why BLIS may not run yet (held_by_move); a router setting then
+    raises Held instead of running `blis run --check`."""
     name, given = _split(setting)
     value = value if value is not None else given
     out: dict[str, Any] = {"setting": setting, "answer": NOT_ESTABLISHED, "why": "",
@@ -729,7 +760,7 @@ def check(setting: str, facts: Optional[Mapping[str, Any]] = None, *,
         return out
     path = router_path(name, facts)
     if path:
-        return _router_answer(out, path, value, facts, twin, binary)
+        return _router_answer(out, path, value, facts, twin, binary, held)
     out["why"] = (f"`blis fields` has no vLLM setting named {name}, and it is not a server "
                   "count or a router setting path")
     return out
@@ -760,8 +791,9 @@ def main(argv=None) -> int:
     try:
         res = check(args.setting, facts, facts_problem=problem, value=args.value,
                     twin=Path(args.twin) if args.twin else None,
-                    binary=Path(args.binary) if args.binary else None)
-    except NoFacts as e:
+                    binary=Path(args.binary) if args.binary else None,
+                    held=held_by_move(Path(args.twin)) if args.twin else None)
+    except (NoFacts, Held) as e:
         print(f"sim_check: {e}", file=sys.stderr)
         return 1
     if args.json:

@@ -138,16 +138,20 @@ class StudyTools:
         or stale one is a ToolError, with why: a setup gap is no answer, so
         an exit that reads it is refused, never taken as "can't model it".
         A router setting needs the pool's twin (`twin`), the pinned binary
-        and the value (`value`)."""
+        and the value (`value`). After the owner moved the BLIS pin, a router
+        setting is a ToolError until they said yes to the recheck
+        (ascender/sim/recheck.py)."""
         from ascender.investigation import sim_check as SC
         if not str(setting).strip():
             raise ToolError("sim_check: the setting is empty")
         facts, problem = SC.load_facts(SC.facts_file(self.environ))
         binary = _blis_binary() if twin is not None else None
         try:
+            held = SC.held_by_move(Path(twin), self.workspace) if twin is not None else None
             return SC.check(setting, facts, facts_problem=problem, value=value,
-                            twin=Path(twin) if twin is not None else None, binary=binary)
-        except SC.NoFacts as exc:
+                            twin=Path(twin) if twin is not None else None, binary=binary,
+                            held=held)
+        except (SC.NoFacts, SC.Held) as exc:
             raise ToolError(f"sim_check: {exc}") from None
 
     @_tool_call

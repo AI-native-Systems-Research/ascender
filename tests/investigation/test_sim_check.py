@@ -291,6 +291,39 @@ def test_a_twin_with_no_scenario_router_file_or_binary_is_not_established(tmp_pa
     assert r["answer"] == S.NOT_ESTABLISHED and "not in the twin" in r["why"]
     assert not fake_blis["log"].exists()
 
+def test_after_a_pin_move_a_router_setting_has_no_answer(tmp_path, fake_blis, monkeypatch):
+    """`blis run --check` would run the new binary before the owner's yes on
+    the recheck (phase 9): no answer, never "not established"."""
+    from ascender import study_tools
+    from ascender.sim import check as CK
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "cluster.yaml").write_text("made-up: true\n")
+    twin = make_twin(ws / "studies" / "s1" / "twin")
+    path = "flowControl.priorityBands[0].maxRequests"
+    assert S.held_by_move(twin) is None
+    p = CK.log_path(ws)
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"check_id": "made-up-old", "binary_sha256": "e" * 64}) + "\n")
+    held = S.held_by_move(twin)
+    assert held and "ascender sim recheck" in held
+    assert S.held_by_move(twin, ws) == held
+    with pytest.raises(S.Held, match="ascender sim recheck"):
+        S.check(path, fake_blis["facts"], twin=twin, binary=fake_blis["binary"], value="50",
+                held=held)
+    # A vLLM field is read from the saved field list: BLIS does not run.
+    assert S.check("max_num_seqs", fake_blis["facts"], held=held)["answer"] == S.YES
+    facts = write_facts(tmp_path / "f.json", sha256=fake_blis["facts"]["binary_sha256"])
+    code, out, err = run_main(monkeypatch, "--facts", str(facts), "--twin", str(twin),
+                              "--binary", str(fake_blis["binary"]), "--value", "50", path)
+    assert (code, out) == (1, "") and "ascender sim recheck" in err
+    monkeypatch.setattr(study_tools, "_blis_binary", lambda: fake_blis["binary"])
+    t = study_tools.StudyTools(workspace=ws, environ={S.FACTS_ENV: str(facts)})
+    with pytest.raises(study_tools.ToolError, match="ascender sim recheck"):
+        t.sim_check(path, value="50", twin=twin)
+    assert not fake_blis["log"].exists()
+
+
 def test_a_twin_check_refuses_a_binary_that_is_not_pinned(tmp_path, facts):
     other = make_fake_blis(tmp_path / "other")
     r = ask("flowControl.priorityBands[0].maxRequests", facts, twin=make_twin(tmp_path / "t"),

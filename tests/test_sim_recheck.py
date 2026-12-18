@@ -197,6 +197,57 @@ def test_a_twin_the_new_binary_can_t_run_is_worse(m, monkeypatch):
     assert doc["complete"]
 
 
+def test_a_small_move_in_the_scores_is_not_worse():
+    """A new binary nearly always moves the scores a little: a move within
+    the margins is shown, but is not a drop."""
+    old = {"level": 0.12, "shape": 0.85, "outcome": "passed"}
+    assert RC._worse(old, {"level": 0.125, "shape": 0.86, "outcome": "passed"}) == []
+    assert RC._worse(old, {"level": 0.12 + RC.LEVEL_MARGIN, "shape": 0.85 - RC.SHAPE_MARGIN,
+                           "outcome": "passed"}) == []
+    assert RC._worse(old, {"level": 0.14, "shape": 0.85, "outcome": "passed"}) == \
+        ["level rose from 12% to 14%"]
+    assert RC._worse(old, {"level": 0.12, "shape": 0.82, "outcome": "passed"}) == \
+        ["shape fell from 0.85 to 0.82"]
+
+
+def test_the_outcomes_are_judged_by_the_same_tolerance():
+    old = {"level": 0.20, "shape": 0.80, "outcome": "passed"}
+    new = {"level": 0.20, "shape": 0.80, "outcome": "failed"}
+    assert RC._worse(old, new, "passed") == \
+        ["by the same tolerance, its check passed and now says failed"]
+    # The owner's hand-given pass is not the tolerance's: no drop by itself.
+    assert RC._worse(old, dict(new, outcome="waits"), "waits") == []
+    sc = {"level": 0.20, "shape": 0.80, "level_measure": "ttft_p50",
+          "shape_measure": "ttft_p50", "latency_not_compared": []}
+    assert RC._judged({"scores": sc}, {"set": True, "level": 0.25, "shape": 0.7}) == "passed"
+    assert RC._judged({"scores": sc}, {"set": False, "level": None, "shape": None}) == "waits"
+    assert RC._judged({}, {"set": True, "level": 0.25, "shape": 0.7}) is None
+
+
+def test_a_twin_the_owner_passed_by_hand_is_not_a_drop(tmp_path, monkeypatch):
+    """No guide.sim_tolerance (the default): the old check waited and the
+    owner answered pass. The new binary scores it the same, and the recheck
+    waits too, as no recheck asks the owner. That is no drop."""
+    from ascender.cases import stages
+    w = Ws(tmp_path, monkeypatch).measured()
+    old = w.run()["doc"]
+    assert old["outcome"] == "waits"
+    stages.supply_value(w.ws, CASE, key=CK.fact_key(old["check_id"]), choice="supply",
+                        value="pass", who="Avery", source="chat")
+    assert CK.outcome(w.case(), old)["outcome"] == "passed"
+    binary = _new_binary(tmp_path, extra_ms=0)
+    pin_fake(monkeypatch, binary)
+    doc = RC.run(w.ws, binary=binary)["doc"]
+    (row,) = doc["twins"]
+    assert row["state"] == "rechecked"
+    assert (row["old"]["outcome"], row["new"]["outcome"]) == ("passed", "waits")
+    assert row["change"] == {"level": 0.0, "shape": 0.0}
+    assert row["worse"] == [] and not doc["drop"]
+    assert not doc["pools"]["pool-a"]["drop"]
+    text = "\n".join(doc["lines"])
+    assert "Accuracy dropped" not in text and "No drop in accuracy" in text
+
+
 def test_a_twin_changed_since_its_check_is_skipped(m):
     (m.w.twin / "flags.json").write_text(json.dumps({"--num-instances": 3}))
     doc = m.run()["doc"]

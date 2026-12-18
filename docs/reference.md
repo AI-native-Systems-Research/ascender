@@ -1877,8 +1877,13 @@ measured on the day. The result goes beside the old one, never over it
 check), and a line goes in `sim/checks.jsonl` (`recheck_of` names the old
 check). Then `sim/rechecks/<sha>.json` shows each twin's level and shape
 with the old binary and the new, and the change per pool. A twin whose
-level rose, whose shape fell, whose check no longer passes, or that the new
-binary could not run is "worse": a drop in accuracy, shown first. A twin
+level rose by more than 1 point, whose shape fell by more than 0.02, whose
+check no longer passes by the same tolerance, or that the new binary could
+not run is "worse": a drop in accuracy, shown first. A smaller move is
+shown but not counted, since a new binary nearly always moves the scores a
+little. "The same tolerance" is your `guide.sim_tolerance` now, used on the
+old scores too, so a check you passed by hand is not read as a drop; with
+no tolerance set, only the level and shape count. A twin
 whose files changed since its check, or whose check already used the new
 binary, is skipped, with why. It holds the workspace's BLIS lock and runs
 on this computer's CPU (no GPU, no money). Each twin takes about as long as
@@ -1887,9 +1892,11 @@ run it again to go on: twins already rechecked on this binary are not run
 again.
 
 Until you have seen the recheck and said yes, no question run uses the new
-binary: `ascender sim check --case ID` refuses, `ascender move-on` stops a
-rung 2 round before its check and its run (a question for you), and the
-`blis` run's validate refuses. Each names `ascender sim recheck`.
+binary: `ascender sim check --case ID` and `ascender sim twin` refuse,
+`sim_check` gives no answer for a router setting (its answer runs `blis
+run --check`), `ascender move-on` stops a rung 2 round before its pool
+twin, its check and its run (a question for you), and the `blis` run's
+validate refuses. Each names `ascender sim recheck`.
 `ascender sim recheck --show` shows where the move stands and the newest
 summary. Your yes is
 `ascender sim recheck --approve CODE --who NAME --quote "yes CODE"`: CODE

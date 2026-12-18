@@ -480,6 +480,18 @@ def test_a_wrong_binary_is_refused(w):
         T.build(w.ws, CASE, DAY, binary=other, facts=w.facts)
 
 
+def test_after_a_pin_move_the_twin_waits_for_the_recheck(w):
+    """Building a twin runs the pinned binary, so after the owner moved the
+    pin it waits for `ascender sim recheck` and their yes (phase 9)."""
+    from ascender.sim import check as CK
+    p = CK.log_path(w.ws)
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"check_id": "made-up-old", "binary_sha256": "e" * 64}) + "\n")
+    with pytest.raises(T.TwinError, match="ascender sim recheck"):
+        w.build()
+    assert w.calls() == [] and not (w.study / "twin").exists()
+
+
 # --------------------------------------------------------------------------- #
 # The command
 # --------------------------------------------------------------------------- #

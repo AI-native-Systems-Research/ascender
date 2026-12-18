@@ -94,9 +94,10 @@ rest on the rule's launch step, like the run. When a box failed (BLIS
 refused the twin, or its check failed or scored nothing), the step is the
 draft: the reason is the round's answer, and the idea is named untested
 (ascender.cases.exits.twin_failed). A check that waits on the owner stops
-as a question. So does every round's check and run after the owner moved
-the BLIS pin, until `ascender sim recheck` has shown them how the new
-binary fits the kept twins and they said yes (ascender/sim/recheck.py).
+as a question. So does every rung 2 round, before its pool twin, after
+the owner moved the BLIS pin, until `ascender sim recheck` has shown them
+how the new binary fits the kept twins and they said yes (ascender/sim/
+recheck.py): building the twin runs the binary too.
 
 With the standing rule off (the default), a scheduled session does what it
 did before the rule: act on your inbox answers, start a launch you already
@@ -492,6 +493,14 @@ def _sim_chain(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     if not day:
         return {"stop": "unclear", "why": "the simulator run needs the pool twin of the "
                 "problem's day, and the finding names no day (no baseline snapshot)"}
+    from ascender.sim import recheck as RC
+    gate = RC.gate(ws)
+    if gate["state"] != "ok":
+        # After the owner moved the BLIS pin: the recheck and the owner's yes
+        # come before this round's twin, check and run use the new binary
+        # (building the twin runs it), and before a refusal by it is taken
+        # as the round's answer.
+        return {"stop": "question", "why": gate["why"]}
     failed = exits.twin_failed(ws, case)
     if failed is not None:
         return {"step": "draft", "why": f"the simulator can't answer this round: {failed}",
@@ -511,12 +520,6 @@ def _sim_chain(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     if not (twin / TR.TRAFFIC).is_file() or not (twin / TR.RECORD).is_file():
         return {"step": "traffic", "day": tday or day, "why": "the pool twin has no traffic "
                 f"yet: the problem's hours on {tday or day}, rebuilt from the saved series"}
-    from ascender.sim import recheck as RC
-    gate = RC.gate(ws)
-    if gate["state"] != "ok":
-        # After the owner moved the BLIS pin: the recheck and the owner's yes
-        # come before this round's check and run use the new binary.
-        return {"stop": "question", "why": gate["why"]}
     doc, why = CK.current(twin)
     if doc is None:
         return {"step": "check", "why": f"the pool twin is not checked against its day: {why}"}

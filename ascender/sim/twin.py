@@ -69,7 +69,9 @@ args are listed in twin.json as left out, until the owner answers open
 question 5 on issue #209.
 
 Reads saved data only. Runs only the pinned BLIS binary (`catalog resolve`
-and `run --check`, each one process, waited for). Needs no go.
+and `run --check`, each one process, waited for). Needs no go. After the
+owner moved the BLIS pin, it refuses until `ascender sim recheck` has run
+and the owner said yes to it (ascender/sim/recheck.py).
 """
 from __future__ import annotations
 
@@ -644,6 +646,12 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
     bad = F.binary_problems(Path(binary))
     if bad:
         raise TwinError("; ".join(bad))
+    from ascender.sim import recheck as RC
+    gate = RC.gate(ws)
+    if gate["state"] != "ok":
+        # After the owner moved the BLIS pin, building a twin (catalog
+        # resolve, `blis run --check`) waits for the recheck and their yes.
+        raise TwinError(gate["why"])
     try:
         cluster = scope.load_cluster(ws / "cluster.yaml")
         pool = cluster.pool(str(case["pool_id"]))

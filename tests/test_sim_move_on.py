@@ -361,3 +361,25 @@ def test_after_a_pin_move_the_round_stops_until_the_recheck_and_yes(world, monke
     assert e["stop"] == "question" and "`ascender sim recheck`" in e["why"]
     write_sim_box(w.ws, w.case_id, "check")
     assert _entry(w)["stop"] == "question"
+
+
+def test_after_a_pin_move_the_twin_waits_too(world, monkeypatch):
+    """Building the pool twin runs the new binary (`catalog resolve`, `blis
+    run --check`), so a round with no twin yet stops before the twin step,
+    and a refusal of the twin is not taken as the round's answer before the
+    owner's yes."""
+    from ascender.sim import check as CK
+    w = world
+    _rung2(w, monkeypatch)
+    p = CK.log_path(w.ws)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"check_id": "made-up-old", "binary_sha256": "e" * 64}) + "\n")
+    e = _entry(w)
+    assert e.get("step") != "twin"
+    assert e["stop"] == "question" and "`ascender sim recheck`" in e["why"]
+    twin = write_sim_box(w.ws, w.case_id, "twin")
+    rec = json.loads((twin / T.RECORD).read_text())
+    rec["check"] = {"valid": False, "exit": 1, "refusals": ["made-up refusal"]}
+    (twin / T.RECORD).write_text(json.dumps(rec))
+    e = _entry(w)
+    assert e.get("step") != "draft" and e["stop"] == "question"
