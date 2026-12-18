@@ -41,7 +41,9 @@ memory facts --case ID`, named on every step).
     go        a go waits on you (an item at the finding's current step)
     question  your input waits (an item, a paused finding, your test cluster)
     running   a test is running; the run's records are copied first (`first`)
-    busy      its next step starts a simulator run, and one is already running
+    busy      its next step runs BLIS (the twin's check, or a simulator run),
+              and another BLIS run is already going (a finding's run, or the
+              workspace's lock, ascender/sim/lock.py)
     session   the next step needs a session with you here (the standing rule
               is off, or does not cover it; or your answer needs someone present)
     parked    you said nobody can tell a value its checkout needs, and the
@@ -83,6 +85,17 @@ untested). A round an exit started shows, at its plan step, what the exit
 found and what its plan needs. With no loop
 (a limit of 0, or a plan that names none), the study is done as before.
 
+**A rung 2 round's run** (issue #209) is the `blis` run on the finding's
+pool twin. Before its launch step, the list names its boxes in turn, each
+with its own command, each writing its own file in the study: `twin`
+(`ascender sim twin`, from the config saved on the problem's day: the
+finding's baseline snapshot), `traffic` and `check` (_sim_chain). They
+rest on the rule's launch step, like the run. When a box failed (BLIS
+refused the twin, or its check failed or scored nothing), the step is the
+draft: the reason is the round's answer, and the idea is named untested
+(ascender.cases.exits.twin_failed). A check that waits on the owner stops
+as a question.
+
 With the standing rule off (the default), a scheduled session does what it
 did before the rule: act on your inbox answers, start a launch you already
 approved, open a finding, draft its plan, write a rung 3 hand-off, draft
@@ -110,9 +123,13 @@ NEEDS_SOMEONE = ("issue-approval", "rung3-approval")
 #: them equal). Copied: this module does not import ascender.cases.stages,
 #: which loads the investigation runtime.
 RUN_FINISHED = ("completed", "failed", "cancelled")
+#: The steps that run BLIS (or start a run that does): one at a time on this
+#: machine, so each stops as "busy" while another runs.
+SIM_STEPS = ("launch", "start", "check")
 #: The step of the map's path each step of the run moves on.
 MAP_STEP = {"pickup": None, "baselines": None, "refit": None, "apply": None, "start": "run", "sync": "run", "open": "checkout",
             "floor": "plan", "plan": "plan", "rung3": "run", "launch": "run", "study": "answer",
+            "twin": "run", "traffic": "run", "check": "run",
             "collect": "answer", "draft": "answer", "verdict": "verdict",
             "action": "work-item", "notes": None, "stale": None, "finish-reopen": None}
 #: How the session asks when the answer can't tell (design, "Your input":
@@ -213,6 +230,9 @@ COMMANDS = {
     "plan": "ascender case plan {id}",
     "rung3": "ascender case rung3 {id}",
     "launch": "ascender case ask-launch {id} --prep P",
+    "twin": "ascender sim twin --case {id} --day {day}",
+    "traffic": "ascender sim traffic --case {id} --day {day}",
+    "check": "ascender sim check --case {id}",
     "study": "ascender case draft {id}",
     "collect": "ascender case draft {id}",
     "draft": "ascender case draft {id}",
@@ -420,6 +440,73 @@ def _launch_step(case: Mapping[str, Any], rule_covers: Callable[[str], bool], wh
     return "launch", None, f"{what} is not prepared yet"
 
 
+#: The rung 2 run's launch step, once its pool twin passed its check (#209).
+SIM_LAUNCH_WORK = ("The pool twin passed its check. Write the experiment request for the "
+                   "`blis` run (capability `blis`; semantics: case {id}, the plan's one "
+                   "change as setting, value and, for one side of a split pool, role, and the "
+                   "workspace), then submit and prepare it (the investigation skill, step 4, "
+                   "and its runtime-protocol.md). Ascender computes the run's cost at prepare. "
+                   "Use the prep ID it gives in the command.")
+#: The rung 2 round's answer when its pool twin failed (#209; exits.twin_failed).
+SIM_FAILED_WORK = ("The simulator can't answer this round: {why}. That is the round's "
+                   "answer. Name the plan's idea as untested, with that reason "
+                   "(`ascender case untested {id} --lead N`, N the lead the round is for), "
+                   "then write draft/answer.json saying the simulator could not answer, why, "
+                   "and naming the idea as untested (the investigation skill, step 6).")
+
+
+def _sim_chain(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Before a rung 2 round's `blis` run is prepared (issue #209): the
+    finding's pool twin, from the config saved on the problem's day (the
+    finding's baseline snapshot), its traffic, and its check, each a step
+    that writes its own file, so a later session picks up where this one
+    stopped. Then the run itself (None: the launch step, as before).
+    {"step", "why", "day", "work"} for the next box, or {"stop", "why"}.
+    A failed box (BLIS refused the twin, its check failed or scored
+    nothing) makes the round's answer: the draft step, with the reason.
+    With no study folder, None (the launch step, as before). Reads only."""
+    from ascender.cases import exits
+    from ascender.sim import check as CK, traffic as TR, twin as T
+    sp = T.study_of(ws, case)
+    if sp is None or not sp.is_dir():
+        return None
+    cid = case["case_id"]
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    if not day:
+        return {"stop": "unclear", "why": "the simulator run needs the pool twin of the "
+                "problem's day, and the finding names no day (no baseline snapshot)"}
+    twin = T.found(sp)
+    if twin is None:
+        return {"step": "twin", "day": day, "why": "the simulator run needs the finding's pool "
+                f"twin, built from the config saved on the problem's day ({day})"}
+    failed = exits.twin_failed(ws, case)
+    if failed is not None:
+        return {"step": "draft", "why": f"the simulator can't answer this round: {failed}",
+                "work": SIM_FAILED_WORK.format(why=failed, id=cid)}
+    try:
+        rec = json.loads((twin / T.RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        rec = None
+    tday = rec.get("day") if isinstance(rec, Mapping) else None
+    if not ((rec or {}).get("check") or {}).get("valid"):
+        return {"step": "twin", "day": tday or day, "why": "`blis run --check` could not run "
+                "on the pool twin when it was built, so it is not checked; build it again"}
+    if not (twin / TR.TRAFFIC).is_file() or not (twin / TR.RECORD).is_file():
+        return {"step": "traffic", "day": tday or day, "why": "the pool twin has no traffic "
+                f"yet: the problem's hours on {tday or day}, rebuilt from the saved series"}
+    doc, why = CK.current(twin)
+    if doc is None:
+        return {"step": "check", "why": f"the pool twin is not checked against its day: {why}"}
+    now = CK.outcome(case, doc)
+    if now["outcome"] == "waits":
+        return {"stop": "question", "why": "whether the pool twin matches its day waits on "
+                f"you: {now['why']}"}
+    if now["outcome"] != "passed":
+        return {"stop": "unclear", "why": f"the pool twin's check says {now['outcome']!r}: "
+                f"{now['why']}"}
+    return None
+
+
 def _nobody_can_tell(case: Mapping[str, Any]) -> list[str]:
     """The keys of values asked at the verdict (the answer could not tell;
     ASK_CMD) that you answered "nobody can tell". Then only a session with
@@ -474,11 +561,21 @@ def _redraft_work(note: Optional[str]) -> str:
     return REDRAFT_WORK.format(said=" (with no note)", from_="")
 
 
+def _has_study(ws: Path, case: Mapping[str, Any]) -> bool:
+    """Whether the finding's study folder is there (ascender.sim.twin)."""
+    from ascender.sim import twin as T
+    sp = T.study_of(ws, case)
+    return sp is not None and sp.is_dir()
+
+
 def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
            busy: Sequence[str], requested: Sequence[Mapping[str, Any]],
            environ: Optional[Mapping[str, str]], unattended_: bool,
-           rule_covers: Callable[[str], bool]) -> dict[str, Any]:
+           rule_covers: Callable[[str], bool], sim_lock: Optional[str] = None
+           ) -> dict[str, Any]:
     cid = f["case_id"]
+    sim_day: Optional[str] = None    # the problem's day, for the twin and traffic steps
+    sim_work: Optional[str] = None   # the rung 2 run's own agent work (#209)
     wait: Optional[dict[str, Any]] = None    # waiting for data, once the step is known
     loop_now: Optional[dict[str, Any]] = None    # the cheap loop, at a rung 1 study
     e: dict[str, Any] = {
@@ -545,6 +642,17 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                     dict.fromkeys(w["what"] for w in block)), [w["item_id"] for w in block])
             else:
                 step, stop, why = _step_for(f, case, rule_covers=rule_covers)
+                if step == "launch" and case.get("rung") == 2:
+                    # The rung 2 run is the `blis` run on the pool twin (#209):
+                    # its twin, traffic and check come first.
+                    chain = _sim_chain(ws, case)
+                    if chain is not None and chain.get("stop"):
+                        return _stop(e, chain["stop"], chain["why"])
+                    if chain is not None:
+                        step, why = chain["step"], chain["why"]
+                        sim_day, sim_work = chain.get("day"), chain.get("work")
+                    elif _has_study(ws, case):
+                        sim_work = SIM_LAUNCH_WORK.format(id=cid)
                 if step is None:
                     return _stop(e, stop or "unclear", why)
                 if step == "study":
@@ -571,7 +679,9 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
     work = AGENT_WORK.get(step)
     e.update(step=step, map_step=MAP_STEP[step], label=standing_rule.SESSION_TEXT[step],
              agent_work=work.replace("{id}", cid) if work else None,
-             command=COMMANDS[step].format(id=cid))
+             command=COMMANDS[step].format(id=cid, day=sim_day or "D"))
+    if sim_work is not None:
+        e["agent_work"] = sim_work
     if step == "plan" and case.get("stage") == "plan-review":
         e["agent_work"] = None
     elif step == "plan" and sent_back is not None:
@@ -611,9 +721,12 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
     ok, may_why = standing_rule.session_may(ws, step, environ)
     if not ok:
         return _stop(e, "session", f"{why}; {may_why}")
-    if step in ("launch", "start") and busy:
+    if step in SIM_STEPS and busy:
         return _stop(e, "busy", "a simulator run is already going (finding "
                      + ", ".join(busy) + "); one at a time, so this waits for the next run")
+    if step in SIM_STEPS and sim_lock:
+        return _stop(e, "busy", f"a BLIS run is already going ({sim_lock}); one at a time, "
+                     "so this waits for the next run")
     e.update(may_go_on=True, stop=None, why=f"{why}; {may_why}")
     return e
 
@@ -686,9 +799,12 @@ def next_steps(workspace: Path, *, case_id: Optional[str] = None,
     whole = doc if case_id is None else guide.build_map(ws)
     busy = [f["case_id"] for f in whole["findings"] if f["state"] == "running"
             or _sync_held(f)]
+    from ascender.sim import lock as lock_mod
+    held = lock_mod.holder(ws)
+    sim_lock = lock_mod.words(held) if held else None
     entries = [_entry(ws, f, q.get(f["case_id"]), busy=busy,
                       requested=requested.get(f["case_id"], []), environ=environ,
-                      unattended_=unattended_, rule_covers=rule_covers)
+                      unattended_=unattended_, rule_covers=rule_covers, sim_lock=sim_lock)
                for f in doc["findings"]]
     first_ask = {}
     for e in entries:

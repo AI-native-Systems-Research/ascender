@@ -1,9 +1,9 @@
 """Run the pool twin in BLIS, one seed at a time, and read the Results (#209).
 
 The check (`ascender sim check`, ascender/sim/check.py) runs the twin on
-its traffic with SEEDS; the before/after run will run it the same way,
-with the same seeds. This module is the one place that starts a BLIS
-simulation.
+its traffic with SEEDS; the before/after run (`python -m ascender.sim.run`,
+ascender/sim/run.py) runs it the same way, with the same seeds. This
+module is the one place that starts a BLIS simulation.
 
 **One run** (inference-sim v0.26.0, cmd/root.go and cmd/result_output.go):
 
@@ -162,7 +162,9 @@ class Runner:
         self.binary, self.twin, self.out = Path(binary), Path(twin), Path(out)
         self.horizon, self.flags, self.seeds = int(horizon), dict(flags or {}), list(seeds)
         self.timeout, self.keep, self.popen = float(timeout), keep, popen
-        self._lock = threading.Lock()
+        # Re-entrant: stop() may be called from a signal handler while the
+        # same thread is inside the lock (ascender/sim/run.py's cancel).
+        self._lock = threading.RLock()
         self._proc: Optional[subprocess.Popen] = None
         self._stopped = False
 

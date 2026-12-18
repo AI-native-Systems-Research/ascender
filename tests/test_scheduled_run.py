@@ -161,6 +161,12 @@ def test_with_the_rule_off_it_stops_at_the_plans_go_then_at_the_study(world, mon
     assert not [r for r in goes.list_used(w.study()) if r["source"] == "standing-rule"]
 
 
+def SIM_BOXES(cid):
+    """The boxes before a rung 2 run (issue #209): its pool twin, traffic and
+    check, each its own step of the scheduled run."""
+    return [(cid, "twin"), (cid, "traffic"), (cid, "check")]
+
+
 # --------------------------------------------------------------------------- #
 # 3. A simulator run that needs a go: it stops there, and nothing launches
 # --------------------------------------------------------------------------- #
@@ -177,7 +183,7 @@ def test_a_run_that_needs_a_go_stops_there_and_never_launches(world, monkeypatch
     s = Session(w, default={"rung": 2, "estimate": estimate})
     s.run()
     assert s.done == [(w.case_id, "open"), (w.case_id, "floor"), (w.case_id, "plan"),
-                      (w.case_id, "launch")]
+                      *SIM_BOXES(w.case_id), (w.case_id, "launch")]
     (it,) = _items(w, "launch-approval")
     assert s.stops()[w.case_id] == ("go", None)
     assert s.last["findings"][0]["items"] == [it["item_id"]]
@@ -206,7 +212,7 @@ def test_a_run_under_the_limit_starts_then_the_finding_goes_on(world, monkeypatc
     s = Session(w, default=cfg)
     doc = s.run()
     assert s.done == [(w.case_id, "open"), (w.case_id, "floor"), (w.case_id, "plan"),
-                      (w.case_id, "launch")]
+                      *SIM_BOXES(w.case_id), (w.case_id, "launch")]
     res = s.results[(w.case_id, "launch")]
     assert res["state"] == "approved-under-rule" and res["launched"]["inv_id"], res
     inv = res["launched"]["inv_id"]
@@ -256,7 +262,8 @@ def test_one_simulator_run_at_a_time_across_findings(world, monkeypatch):
     (waiting,) = [c for c in ids if c != running]
     stops = s.stops()
     assert stops[running] == ("running", None)
-    assert stops[waiting] == ("busy", "launch")
+    # Its next box runs BLIS too (the check, or the run): it waits.
+    assert stops[waiting][0] == "busy" and stops[waiting][1] in ("check", "launch")
     why = next(e["why"] for e in s.last["findings"] if e["case_id"] == waiting)
     assert running in why and "one at a time" in why
     (inv,) = _invocations(w, s.appr, ids)

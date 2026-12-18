@@ -55,7 +55,9 @@ Under the owner's standing rule (findings guide design, owner 2026-11-25):
 approve_under_rule() is the one other way a launch is approved, and it is
 not approve(): approve() still takes only chat, inbox and ui. It asks
 ascender/standing_rule.py check_launch for this preparation's own
-capability and the plan's cost estimate; only a simulator run under the
+capability and its cost estimate (for a simulator run, the one Ascender
+computed into the preparation, never the plan's text: standing_rule.py
+launch_estimate); only a simulator run under the
 owner's cost limit in cluster.yaml qualifies. Its approval has source
 `standing-rule`, who `ascender`, and its quote is the rule's record (the
 event that turned the rule on, who turned it on and when, why it qualified).
@@ -267,8 +269,10 @@ def approve_under_rule(store: Store, prep_id: str, *, workspace: str | Path,
                        ) -> ApprovalResult:
     """Approve one launch under the owner's standing rule (module docstring),
     when ascender/standing_rule.py check_launch says it qualifies for this
-    preparation's own capability and `estimate_text` (the plan's cost
-    estimate). Refused otherwise, with the rule's reason: the owner's go is
+    preparation's own capability and its cost estimate: for a simulator run
+    the one Ascender computed into the preparation (standing_rule.py
+    launch_estimate; `estimate_text` is then ignored), for any other launch
+    `estimate_text`, the plan's. Refused otherwise, with the rule's reason: the owner's go is
     asked, as before. Bound to the digest and used once, like every approval.
     The rule starts one simulator run per finding (standing_rule.py, "One run
     per finding"): a study is one finding's, so every other approval under
@@ -281,9 +285,10 @@ def approve_under_rule(store: Store, prep_id: str, *, workspace: str | Path,
                             "read; this launch asks the owner")
     before = sum(1 for a in store.list_approvals()
                  if a["source"] == RULE_SOURCE and a["prep_id"] != prep_id)
-    grant = standing_rule.check_launch(Path(workspace),
-                                       capability=p["record"].get("capability"),
-                                       estimate_text=estimate_text, runs_before=before)
+    cap = p["record"].get("capability")
+    grant = standing_rule.check_launch(
+        Path(workspace), capability=cap, runs_before=before,
+        estimate_text=standing_rule.launch_estimate(cap, p["record"], estimate_text))
     if not grant.ok:
         raise ApprovalError(f"the standing rule does not approve this launch: {grant.why}")
     return _record(store, p, source=RULE_SOURCE, quote=canonical_json(grant.record()),

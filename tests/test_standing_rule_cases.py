@@ -17,7 +17,7 @@ still asks.
   unattended.
 
 Temp workspaces only (tests/phase4_fakes.World: the no-cost fake engine,
-registered as capability nous). No network, no GitHub, no simulator. The
+registered as capability blis). No network, no GitHub, no simulator. The
 only processes are the fake runtime's own, stopped by World.cleanup by the
 identities the runtime recorded.
 """
@@ -327,7 +327,7 @@ def test_a_run_under_the_limit_starts_with_no_go_and_adds_one_cost_line(world, u
     assert ev["source"] == "standing-rule" and ev["detail"]["rule_event"] == on["event_id"]
     (line,) = guide.read_run_costs(w.ws)
     assert (line["case_id"], line["inv_id"], line["kind"], line["state"]) == \
-        (w.case_id, inv, "nous", "completed")
+        (w.case_id, inv, "blis", "completed")
     assert line["estimate"]["text"] == UNDER and line["recorded_by"] == "test sync"
     took = line["took"]
     assert took["started_at"] == launch["started_at"] and took["ended_at"] == \

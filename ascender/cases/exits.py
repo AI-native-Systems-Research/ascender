@@ -87,6 +87,14 @@ for the setting:
   operators (`ascender case untested ID --lead N`): the idea is recorded on
   the finding, and the draft answer is refused until it names the setting.
 
+**The twin failed** (issue #209). At a rung 2 round, sim_check says yes,
+but the simulator can still fail to answer: BLIS refused the pool twin, or
+the twin's check failed (say, it missed the day's TTFT) or scored nothing
+(twin_failed). That reason is the round's answer: the idea is named as
+untested with it (`ascender case untested ID --lead N`), and the draft
+answer is refused until it names the setting. A rung 3 hand-off starts from
+a rung 1 study, so it is not offered from here.
+
 **No effect.** When sim_check says no effect (BLIS proves the setting can't
 change the result), the exits treat it like no, and the lead can also be
 ruled out with BLIS's proof: `ascender case sim-check ID --lead N` writes
@@ -944,12 +952,46 @@ def next_text(case_id: str, to: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def twin_failed(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
+    """Why a rung 2 round's pool twin can't answer it (issue #209): BLIS
+    refused the twin when it was built, or the twin's check failed or could
+    score nothing (ascender/sim/check.py, with the owner's answer read).
+    None when it did not fail: no twin yet, a twin not checked, a check
+    that is not current or still waits, or a passed one. Reads files only."""
+    if case.get("rung") != 2:
+        return None
+    from ascender.sim import check as CK, runcheck, twin as T
+    twin = T.found(T.study_of(ws, case))
+    if twin is None:
+        return None
+    try:
+        rec = json.loads((twin / T.RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    chk = rec.get("check") if isinstance(rec, Mapping) else None
+    if isinstance(chk, Mapping) and chk.get("valid") is False \
+            and not chk.get("could_not_run") and chk.get("exit") == runcheck.REFUSED:
+        return ("BLIS refused the pool twin: "
+                + ("; ".join(map(str, chk.get("refusals") or [])) or "it gave no message"))
+    doc, _why = CK.current(twin)
+    if doc is None:
+        return None
+    now = CK.outcome(case, doc)
+    if now["outcome"] == "failed":
+        return f"the pool twin does not match its day ({now['why']})"
+    if now["outcome"] == "not-scored":
+        return f"the pool twin's check could not be scored ({now['why']})"
+    return None
+
+
 def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
              rung3_case: Any = None) -> dict[str, Any]:
     """Record that the answer names this idea as untested, with the reason,
     for the operators: the lead's setting can't be modelled (sim_check no,
     no effect or not established) and the rung 3 hand-off check does not pass (or no rung
-    3 case was written). The draft answer is then refused until it names the
+    3 case was written). Or, at a rung 2 round, the simulator could not
+    answer although sim_check says yes: its pool twin failed (twin_failed);
+    the reason is the round's answer. The draft answer is then refused until it names the
     setting (stages.draft_ready). May run unattended: it records the agent's
     own finding. Returns {"state": "recorded" | "already", "idea", "case"}."""
     from ascender import study_tools as tools_mod
@@ -964,9 +1006,11 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     x = _lead(rows, lead)
     setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
+    failed = None
     if setting:
         sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
-        if sc.get("answer") == "yes":
+        failed = twin_failed(ws, case) if sc.get("answer") == "yes" else None
+        if sc.get("answer") == "yes" and failed is None:
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             f"the exit is a simulator run (`ascender case escalate {case_id} "
                             f"--to simulator --lead {lead}`)")
@@ -974,6 +1018,11 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
         raise ExitError("naming the idea as untested is refused: " + "; ".join(problems)
                         + ". Nothing was written.")
     sp = _study(ws, case)
+    if failed is not None:
+        return _record_untested(ws, q, case_id, rows, lead, setting, sc, sp, by=by,
+                                r3_why="not tried: a rung 3 hand-off starts from a rung 1 "
+                                       "study, and this round is at rung 2",
+                                why=f"the simulator could not answer for {setting}: {failed}")
     r3 = rung3_case
     if r3 is None and (sp / rung3.CASE_FILE).is_file():
         try:
@@ -990,14 +1039,23 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
                 f"so the exit is a rung 3 hand-off (`ascender case escalate {case_id} --to "
                 f"rung3 --lead {lead} --rung3-case F`). Nothing was written.")
         r3_why = "; ".join(failed)
+    return _record_untested(ws, q, case_id, rows, lead, setting, sc, sp, by=by, r3_why=r3_why,
+                            why=(f"the simulator can't model {setting} (sim_check: "
+                                 f"{sc.get('answer')}"
+                                 + (f", {_sim_text(sc).get('why')}"
+                                    if _sim_text(sc).get("why") else "") + ")"))
+
+
+def _record_untested(ws: Path, q: Any, case_id: str, rows: Sequence[Mapping[str, Any]],
+                     lead: Any, setting: Optional[str], sc: Mapping[str, Any], sp: Path, *,
+                     by: str, r3_why: str, why: str) -> dict[str, Any]:
+    from ascender.cases import stages
     lid = int(_lead(rows, lead)["id"])
     case = q.get(case_id)
     ideas = [dict(x) for x in case.get("untested") or [] if isinstance(x, Mapping)]
     old = next((x for x in ideas if x.get("lead") == lid and x.get("setting") == setting), None)
     idea = {"lead": lid, "setting": setting, "sim_check": _sim_text(sc), "rung3": r3_why,
-            "why": (f"the simulator can't model {setting} (sim_check: {sc.get('answer')}"
-                    + (f", {_sim_text(sc).get('why')}" if _sim_text(sc).get("why") else "")
-                    + f"), and there is no rung 3 hand-off ({r3_why})"),
+            "why": f"{why}, and there is no rung 3 hand-off ({r3_why})",
             "study": str(sp.relative_to(ws))}
     if old is not None and {k: old.get(k) for k in idea} == idea:
         return {"state": "already", "idea": old, "case": case}
@@ -1098,18 +1156,25 @@ def draft_problems(case: Mapping[str, Any], text: str) -> list[str]:
 
 
 def draft_warning_problems(case: Mapping[str, Any], text: str) -> list[str]:
-    """Each warning sim_check gave the simulator exit that started this
-    round (say, a value outside the ones BLIS was tested on, so BLIS's
-    answer is less sure) that the draft answer does not carry word for
-    word. None once the owner sent the round's plan back (its shape is the
-    owner's call then)."""
+    """Each warning sim_check gave this round (say, a value outside the ones
+    BLIS was tested on, so BLIS's answer is less sure) that the draft answer
+    does not carry word for word: the simulator exit's that started the
+    round, and a rung 2 plan's for its settings (the plan's
+    `sim_check_warnings`, stages.record_plan). The exit's are none once the
+    owner sent the round's plan back (its shape is the owner's call then)."""
     from ascender.investigation import sim_check as SC
+    warns: list[str] = []
     esc = case.get("escalation")
-    if not isinstance(esc, Mapping) or esc.get("to") != "simulator" or esc.get("sent_back"):
-        return []
+    if isinstance(esc, Mapping) and esc.get("to") == "simulator" and not esc.get("sent_back"):
+        warns += [str(w) for w in (esc.get("sim_check") or {}).get("warnings") or []]
+    if case.get("rung") == 2:
+        warns += [str(w) for w in (case.get("plan") or {}).get("sim_check_warnings") or []]
     low = _draft_text(text)
-    return [str(w) for w in (esc.get("sim_check") or {}).get("warnings") or []
-            if str(w).strip() and SC.norm(str(w)) not in low]
+    out: list[str] = []
+    for w in warns:
+        if w.strip() and SC.norm(w) not in low and w not in out:
+            out.append(w)
+    return out
 
 
 # --------------------------------------------------------------------------- #

@@ -1691,7 +1691,45 @@ or `fail` (`ascender case supply ID --key twin:check:CHECK --value pass
 --who NAME`). Your answer holds for that check only; a rebuilt twin or traffic is
 a new check. Exit 0: it passed; 1: it failed, waits on you, or nothing
 could be scored; 2: it can't run, with why (no twin or traffic, BLIS failed
-or took too long).
+or took too long, or another BLIS run holds the workspace's lock).
+
+**One BLIS run at a time.** The check and the before/after run each hold
+the workspace's lock, `sim/blis.lock`, while they run BLIS. It names the
+process that holds it. A second one stops and says which run holds it;
+`ascender move-on` shows the finding as "busy". A lock left by a process
+that is gone is cleared by the next run. Nothing is ever stopped to get it.
+
+**The before/after run.** At a rung 2 round (a finding's simulator exit),
+`ascender move-on` names the boxes in turn: the twin (of the problem's day,
+the finding's baseline snapshot), its traffic, its check, then the run.
+Each box writes its file in the study, so a later session picks up there.
+A box that can't be done (exit 2) while move-on offers it holds the
+finding as stuck until something changes. If BLIS refuses the twin, or the
+check fails or scores nothing, the simulator can't answer this round: the
+reason is the round's answer, and the idea is named untested with it
+(`ascender case untested ID --lead N`).
+
+The run is a launch of the investigation runtime, with capability `blis`
+(the request's `semantics`: `case`, `change` {setting, value, role} and
+`workspace`). At prepare it writes the after-twin (the twin with the one
+change: a vLLM setting in the engine block or a run flag, a server count,
+or a router setting), runs `blis run --check` on it, and computes the
+run's cost: CPU minutes = requests x 5 seeds x 2 runs / the requests per
+second the check measured, and $0. That estimate is part of what is
+approved, it is written into the plan's record, and the standing rule's
+cost limit (`guide.free_run_limit`) is checked against it, never against
+the plan's text. The check is part of the run: the rule's one simulator
+run per finding still holds. Once approved, the runtime starts `python -m
+ascender.sim.run PREP`: BLIS on the twin before and after, with the same 5
+seeds, one process at a time. It writes `compare.json`: for every goal of
+the pool (`objective.yaml`) the value before, after and the difference,
+each with its range over the seeds; a goal BLIS can't read (a counter
+ratio, one tier) is "not known", with why. A goal that gets worse is named
+as a side effect. Collect copies `compare.json` and `check.json` into the
+study (`sim/<run>/`), and the draft answer cites them as "measured (sim)".
+The draft must also carry each sim_check warning of the plan word for
+word. A cancel stops the one BLIS process the run started, through its
+own handle.
 
 ## Tests
 

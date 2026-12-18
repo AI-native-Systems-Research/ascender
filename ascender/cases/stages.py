@@ -175,7 +175,9 @@ standing rule. An idea the simulator can't model, with no rung 3 hand-off,
 is named as untested (exits.untested), and draft_ready refuses a draft
 that does not name it. It also refuses the draft of a simulator round that
 does not carry, word for word, each warning sim_check gave its exit (a
-value outside the ones BLIS was tested on).
+value outside the ones BLIS was tested on), and the draft of any rung 2
+round that does not carry each warning sim_check gave the plan's settings
+(record_plan keeps them as the plan's `sim_check_warnings`).
 
 **The cost record.** sync() is the run's collect step on Ascender's side:
 the runtime knows no case and no plan estimate. For each finished simulator
@@ -236,7 +238,9 @@ LOOP_LIMITS = standing_rule.LOOP_PARTS
 #: (ascender.cases.loop, which keeps the table light for ascender move-on).
 LOOP_STEP_METHODS = loop_mod.LOOP_STEP_METHODS
 #: The capabilities that run the simulator: one at a time on this machine.
-SIM_CAPABILITIES = ("nous",)
+#: `blis`: the before/after run on a finding's pool twin (issue #209); the
+#: Nous adapter is no simulator run any more (it goes in phase 10).
+SIM_CAPABILITIES = ("blis",)
 IN_FLIGHT = ("accepted", "running", "cancel_requested", "recovery_required")
 #: Fields a verdict needs, set or with a reason.
 LEDGER_FIELDS = ("goal", "predicted_gain", "side_effects_to_watch", "approvals",
@@ -1726,10 +1730,14 @@ def _check_scope_fields(doc: Mapping[str, Any]) -> list[str]:
 
 
 def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyTools] = None,
-                      *, twin: Optional[Path] = None) -> list[str]:
+                      *, twin: Optional[Path] = None,
+                      warnings: Optional[list[str]] = None) -> list[str]:
     """The plan's ledger fields, checked. A rung 2 plan's settings are asked
     of sim_check again, with the study's pool twin (`twin`) when one was
-    built, so a router setting gets BLIS's own answer."""
+    built, so a router setting gets BLIS's own answer. Each warning sim_check
+    gives on a yes (say, a value outside the ones BLIS was tested on) is
+    added to `warnings`, when given: record_plan keeps them, and draft_ready
+    refuses a draft that does not carry them (issue #209)."""
     errs = []
     rung = doc.get("rung")
     if rung not in (1, 2, 3):
@@ -1756,13 +1764,17 @@ def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyToo
                     v = (x or {}).get("value")
                     try:
                         got = tools.sim_check(s, value=None if v is None else str(v),
-                                              **({"twin": twin} if twin is not None else {})
-                                              ).get("answer")
+                                              **({"twin": twin} if twin is not None else {}))
                     except (tools_mod.ToolError, tools_mod.Refused) as exc:
                         errs.append(f"rung 2: sim_check could not answer for {s!r}: {exc}")
                         continue
-                    if got != "yes":
-                        errs.append(f"rung 2: sim_check says {got!r} for {s!r}, not yes")
+                    if got.get("answer") != "yes":
+                        errs.append(f"rung 2: sim_check says {got.get('answer')!r} for "
+                                    f"{s!r}, not yes")
+                    elif warnings is not None:
+                        for w in got.get("warnings") or []:
+                            if str(w).strip() and str(w) not in warnings:
+                                warnings.append(str(w))
     from ascender.cases import followup
     errs += followup.check_fields(doc.get("gain_check"))
     if rung == 3:
@@ -1834,7 +1846,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     plan_md = sp / "plan.md"
     doc = read_ledger_block(plan_md)
     from ascender.sim import twin as twin_mod
-    errs = check_plan_fields(doc, tools, twin=twin_mod.found(sp))
+    sim_warnings: list[str] = []
+    errs = check_plan_fields(doc, tools, twin=twin_mod.found(sp), warnings=sim_warnings)
     from ascender.cases import exits as exits_mod
     errs += exits_mod.plan_problems(case, doc)    # a round started by an escalation
     if errs:
@@ -1920,6 +1933,7 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
                     "sha256": digest, "fields": doc, "shared": shared,
                     "drafted_at": ledger.now_text(), "drafted_by": by, "item_id": iid,
                     "short_code": card.get("short_code"), "approved": None,
+                    **({"sim_check_warnings": sim_warnings} if sim_warnings else {}),
                     "history": list(old.get("history") or [])
                     + ([{"sha256": old["sha256"], "item_id": old.get("item_id")}]
                        if old.get("sha256") else [])}
@@ -2446,10 +2460,31 @@ def simulator_busy(ws: Path, appr: approvals_mod.LocalApprovals) -> list[str]:
     return busy
 
 
-def _estimate(case: Mapping[str, Any]) -> Any:
-    """The plan's cost estimate, as written (the standing rule's limit check
-    and the cost record read it)."""
-    return ((case.get("plan") or {}).get("fields") or {}).get("cost_estimate")
+def _estimate(case: Mapping[str, Any], prep: Optional[Mapping[str, Any]] = None) -> Any:
+    """The cost estimate a launch is checked against and recorded with
+    (standing_rule.launch_estimate): for a simulator run (`prep`, its
+    preparation), the one Ascender computed and wrote into it (ascender/sim/
+    cost.py), never the plan's text; for any other launch, or with no
+    preparation, the plan's cost estimate, as written."""
+    plan = ((case.get("plan") or {}).get("fields") or {}).get("cost_estimate")
+    if prep is None:
+        return plan
+    return standing_rule.launch_estimate(_capability(prep), prep.get("record"), plan)
+
+
+def _write_estimate(case: dict[str, Any], prep_id: str, est: Any) -> bool:
+    """Write a simulator run's computed estimate into the plan's record
+    (case["plan"]["cost_computed"][prep_id]), so the plan shows what Ascender
+    computed. True when it changed."""
+    from ascender.sim import cost as cost_mod
+    plan = case.get("plan")
+    if not isinstance(plan, dict) or not cost_mod.is_computed(est):
+        return False
+    got = plan.setdefault("cost_computed", {})
+    if got.get(prep_id) == est:
+        return False
+    got[prep_id] = dict(est)
+    return True
 
 
 def _capability(prep: Mapping[str, Any]) -> Any:
@@ -2478,12 +2513,12 @@ def _launch_grant(ws: Path, case: Mapping[str, Any], sp: Path, prep_id: str,
                   appr: approvals_mod.LocalApprovals) -> standing_rule.Grant:
     """The standing rule's answer for this launch (standing_rule.check_launch
     decides). With the rule off, the preparation is not even read."""
-    est = _estimate(case)
     if not standing_rule.covers(ws, standing_rule.LAUNCH).ok:
-        return standing_rule.check_launch(ws, capability=None, estimate_text=est,
+        return standing_rule.check_launch(ws, capability=None, estimate_text=_estimate(case),
                                           runs_before=0)
-    return standing_rule.check_launch(ws, capability=_capability(appr.show(sp, prep_id)),
-                                      estimate_text=est,
+    prep = appr.show(sp, prep_id)
+    return standing_rule.check_launch(ws, capability=_capability(prep),
+                                      estimate_text=_estimate(case, prep),
                                       runs_before=_rule_runs_before(ws, case, appr, prep_id))
 
 
@@ -2491,18 +2526,25 @@ def _launch_grant(ws: Path, case: Mapping[str, Any], sp: Path, prep_id: str,
 #: approval.MAX_NOTE_BYTES): the "Why this asks you" block is added only
 #: when it fits; the one line above it always is.
 NOTE_BYTES = 2000
+#: Whose cost estimate a launch's card shows: Ascender's own for a simulator
+#: run (computed, ascender/sim/cost.py), else the plan's.
+WHOSE_ESTIMATE = {True: "Ascender's computed estimate", False: "the plan's estimate"}
 
 
 def cost_note(ws: Path, case: Mapping[str, Any], why: str,
-              grant: Optional[standing_rule.Grant] = None) -> str:
+              grant: Optional[standing_rule.Grant] = None, estimate: Any = None) -> str:
     """What a launch's go card says about cost (findings guide design, owner
     2026-11-25): the plan's estimate, why it asks, and the past runs' costs
     in one line (ascender.guide). With the standing rule's `grant` refusing
-    this very reason, the "Why this asks you" block follows (issue #36)."""
+    this very reason, the "Why this asks you" block follows (issue #36).
+    `estimate`: a simulator run's computed estimate (_estimate with its
+    preparation); None reads the plan's."""
     from ascender import guide
-    est = _cut(" ".join(str(_estimate(case) or "").split()) or "none given", 400)
+    computed = standing_rule.is_computed(estimate)
+    raw = guide.parse_estimate(estimate).get("text") if computed else _estimate(case)
+    est = _cut(" ".join(str(raw or "").split()) or "none given", 400)
     lines = ["### What this run costs", "",
-             f"- the plan's estimate: {est}",
+             f"- {WHOSE_ESTIMATE[computed]}: {est}",
              f"- why this asks you: {_cut(' '.join(str(why).split()), 900)}",
              f"- {_cut(guide.cost_history_line(guide.read_run_costs(ws)), 400)}", ""]
     block = standing_rule.why_lines(grant.explain()) \
@@ -2541,9 +2583,13 @@ def ask_launch(ws: Path, case_id: str, prep_id: str, *, study: Optional[str] = N
     not_from_an_old_plan(ws, case, sp, prep_id, appr)
     grant = _launch_grant(ws, case, sp, prep_id, appr)
     why = grant.why
+    prep = appr.show(sp, prep_id)
+    est = _estimate(case, prep)
+    if _write_estimate(case, prep_id, est):
+        q.save(case)
     if grant.ok:
         try:
-            res = appr.approve_launch_under_rule(sp, prep_id, estimate_text=_estimate(case))
+            res = appr.approve_launch_under_rule(sp, prep_id, estimate_text=est)
         except approvals_mod.ApprovalError as exc:
             why = str(exc)                       # not approved under the rule: as before
         else:
@@ -2555,7 +2601,8 @@ def ask_launch(ws: Path, case_id: str, prep_id: str, *, study: Optional[str] = N
             except StageError as exc:
                 out["why"].append(f"approved under the standing rule; not launched yet: {exc}")
             return out
-    card = appr.ask_launch(case, sp, prep_id, note=cost_note(ws, case, why, grant))
+    card = appr.ask_launch(case, sp, prep_id, note=cost_note(
+        ws, case, why, grant, estimate=est if _capability(prep) in SIM_CAPABILITIES else None))
     if not grant.ok and why == grant.why and card.get("item_path"):
         case = q.get(case_id)
         keep_why(case, Path(card["item_path"]).stem, grant)
@@ -2596,7 +2643,8 @@ def launch(ws: Path, case_id: str, prep_id: str, *, by: str, study: Optional[str
     if (prep.get("approval") or {}).get("source") == standing_rule.SOURCE:
         # Approved under the standing rule: it starts only while the rule
         # still approves it (on, and the run still under the limit).
-        g = standing_rule.check_launch(Path(ws), capability=cap, estimate_text=_estimate(case),
+        g = standing_rule.check_launch(Path(ws), capability=cap,
+                                       estimate_text=_estimate(case, prep),
                                        runs_before=_rule_runs_before(ws, case, appr, prep_id))
         if not g.ok:
             raise StageError(f"{prep_id} was approved under the standing rule, which does not "
@@ -2605,6 +2653,10 @@ def launch(ws: Path, case_id: str, prep_id: str, *, by: str, study: Optional[str
                              "prep>`).")
     if cap in SIM_CAPABILITIES:
         busy = simulator_busy(ws, appr)
+        from ascender.sim import lock as lock_mod
+        held = lock_mod.holder(Path(ws))
+        if held:
+            busy.append(lock_mod.words(held))
         if busy:
             raise StageError("a simulator run is already going on this machine, so this one "
                              "waits: " + "; ".join(busy))
@@ -2623,7 +2675,8 @@ def sync(ws: Path, case_id: str, *, appr: Optional[approvals_mod.LocalApprovals]
     q = _q(ws)
     case = q.get(case_id)
     appr = appr or approvals_mod.local(ws)
-    estimate = _estimate(case)
+    plan_estimate = _estimate(case)
+    computed = ((case.get("plan") or {}).get("cost_computed") or {})
     evs = []
     finished = []
     for s in case.get("studies") or []:
@@ -2650,14 +2703,24 @@ def sync(ws: Path, case_id: str, *, appr: Optional[approvals_mod.LocalApprovals]
                 continue
             st = appr.status(sp, a["invocation"])
             secs = (st.get("time") or {}).get("elapsed_s") if st.get("terminal") else None
+            estimate = plan_estimate
+            if a.get("capability") in SIM_CAPABILITIES:
+                # Ascender's own estimate for this run (written at ask_launch),
+                # else read from its preparation; never the plan's text.
+                estimate = computed.get(a["prep_id"])
+                if estimate is None:
+                    estimate = _estimate(case, appr.show(sp, a["prep_id"]))
+                    _write_estimate(case, a["prep_id"], estimate)
             spend = st.get("spend") if isinstance(st.get("spend"), Mapping) else {}
             row = {"inv_id": a["invocation"], "prep_id": a["prep_id"],
                    "capability": a.get("capability"), "rung": case.get("rung"),
                    "state": _lifecycle(st), "started_at": st.get("created_at"),
                    "ended_at": st.get("ended_at"), "seconds": secs,
                    "cost": None, "cost_estimate": estimate,
-                   "cost_note": "not measured: the runtime records no cost; this is the "
-                                "plan's estimate",
+                   "cost_note": "not measured: the runtime records no cost; this is "
+                                + ("Ascender's computed estimate"
+                                   if standing_rule.is_computed(estimate)
+                                   else "the plan's estimate"),
                    "approved_by": a["who"], "approval_source": a["source"],
                    "launched_unattended": a.get("launched_unattended"), "study": s["path"],
                    "reported_dollars": spend.get("reported_usd"),
@@ -2683,7 +2746,7 @@ def sync(ws: Path, case_id: str, *, appr: Optional[approvals_mod.LocalApprovals]
         try:
             guide.append_run_cost(ws, guide.run_cost_line(
                 case_id=case_id, kind=str(row["capability"]), inv_id=row["inv_id"],
-                state=str(row["state"]), estimate_text=estimate,
+                state=str(row["state"]), estimate_text=row.get("cost_estimate"),
                 started_at=row["started_at"], ended_at=row["ended_at"],
                 dollars=row.get("reported_dollars"), recorded_by=by))
         except guide.GuideError as exc:
@@ -2741,9 +2804,11 @@ def _draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str],
                          "for the operators: " + "; ".join(unnamed))
     unwarned = exits_mod.draft_warning_problems(case, draft.read_text(encoding="utf-8"))
     if unwarned:
-        raise StageError(f"{draft} does not carry each warning sim_check gave the simulator "
-                         f"run this round is for (lead {(case.get('escalation') or {}).get('lead')}"
-                         "): copy each into the answer, word for word, so the operators see "
+        esc = case.get("escalation") or {}
+        for_what = (f"the simulator run this round is for (lead {esc.get('lead')})"
+                    if esc.get("to") == "simulator" else "the plan's settings")
+        raise StageError(f"{draft} does not carry each warning sim_check gave {for_what}: "
+                         "copy each into the answer, word for word, so the operators see "
                          "how sure BLIS's answer is: " + "; ".join(unwarned))
     # The run was collected before its answer was drafted: copy it in now,
     # so its cost line is written (module docstring, "The cost record").

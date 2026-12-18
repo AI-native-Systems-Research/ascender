@@ -91,7 +91,9 @@ reasons known in advance, first of all: BLIS v0.26.0 ignores a client's
 shared prefix and no prefix-cache hits, which makes simulated TTFT high.
 
 Runs only the pinned BLIS binary, on this computer's CPU (no GPU, no
-money). It needs no go. A busy span can take many minutes (blisrun).
+money). It needs no go. A busy span can take many minutes (blisrun). It
+holds the workspace's BLIS lock while BLIS runs (ascender/sim/lock.py):
+when another check or run holds it, the check does not start.
 """
 from __future__ import annotations
 
@@ -825,9 +827,11 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
     kw = {} if popen is None else {"popen": popen}
     runner = BR.Runner(Path(binary), twin, twin / RUNS_DIR, horizon=horizon, flags=flags,
                        timeout=timeout, **kw)
+    from ascender.sim import lock as LK
     try:
-        runs = runner.run()
-    except BR.RunError as e:
+        with LK.hold(ws, f"the check of {case_id}"):
+            runs = runner.run()
+    except (BR.RunError, LK.Busy) as e:
         raise CheckError(str(e)) from None
     refused = refusals_text(runs)
     if refused:

@@ -202,6 +202,18 @@ If the question turns on something BLIS can't represent, the plan **excludes**
 and BLIS is never quietly approximated. When the repo config says
 `blis_applicable: false`, doctor reports `nous-blis` unavailable.
 
+### The `blis` run (an Ascender finding at rung 2)
+
+For an Ascender finding, a rung 2 plan's run is the `blis` run: BLIS runs
+the finding's pool twin before and after the plan's one change (the
+setting sim_check said yes to, and its value), with the same seeds, and
+compares every goal of the pool. Its cost is computed by Ascender when the
+run is prepared (CPU minutes from the traffic's requests, the seeds, the
+two runs and the speed the twin's check measured; dollars 0), so the
+plan's `cost_estimate` may say "computed by Ascender at prepare". The
+twin's check is part of the run, not a second one. Name one setting per
+plan: the run changes one thing.
+
 ### Can the simulator model this setting?
 
 Before picking a rung, ask about the exact setting the question turns on:

@@ -670,7 +670,14 @@ def _rung(case: Mapping[str, Any]) -> Any:
 
 
 def _estimate(case: Mapping[str, Any]) -> Any:
-    return (((case.get("plan") or {}).get("fields") or {}).get("cost_estimate"))
+    """The plan's cost estimate; for a simulator run, the newest one Ascender
+    computed and wrote into the plan's record (stages._write_estimate)."""
+    plan = case.get("plan") or {}
+    computed = [e for e in (plan.get("cost_computed") or {}).values()
+                if isinstance(e, Mapping) and e.get("text")]
+    if computed:
+        return computed[-1]["text"]
+    return (plan.get("fields") or {}).get("cost_estimate")
 
 
 def _launch_text(launches: Sequence[Mapping[str, Any]]) -> str:
@@ -2773,7 +2780,15 @@ def parse_estimate(text: Any) -> dict[str, Any]:
     two times, two prices, GPU-hours, "none", a rate or a product ("30 min
     per arm", "$2 per hour", "12 x 30 min"), and a figure with a thousands
     comma or a scale ("$1,200", "$5k"). Never a small figure where the
-    text meant a big one."""
+    text meant a big one.
+
+    A simulator run's estimate is not text: Ascender computes it
+    (ascender/sim/cost.py, {"computed": True, "text", "hours", "dollars"}),
+    and it is taken as it is, with nothing read from words."""
+    if isinstance(text, Mapping) and text.get("computed") is True:
+        return {"text": text.get("text") or None,
+                "hours": text["hours"] if _known(text.get("hours")) else NOT_KNOWN,
+                "dollars": text["dollars"] if _known(text.get("dollars")) else NOT_KNOWN}
     s = "" if text is None else str(text)
     hours: Any = NOT_KNOWN
     h = list(_HOURS.finditer(s))

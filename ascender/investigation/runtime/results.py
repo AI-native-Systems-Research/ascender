@@ -256,8 +256,31 @@ def spotlights_static(collected: dict, record: dict) -> Normalized:
     return norm
 
 
+def blis(collected: dict, record: dict) -> Normalized:
+    """The before/after run (adapters/blis.py collect): its claims cite
+    compare.json and check.json in the study, its side effects and the
+    goals it could not read go in the notes."""
+    oc = collected.get("outcome") or {}
+    if collected.get("state") != "collected":
+        why = collected.get("reason") or "the run did not finish"
+        return Normalized("unavailable", why, explanation=oc.get("reason") or why,
+                          spend=_spend(collected.get("spend")))
+    notes = list(collected.get("notes") or [])
+    notes += [f"side effect: {e}" for e in collected.get("side_effects") or []]
+    notes += [f"not known: {n}" for n in collected.get("not_known") or []]
+    return Normalized(
+        "collected", outcome="other", explanation=oc.get("reason"),
+        claims=contract_claims(collected.get("claims")),
+        limitations=list(collected.get("limitations") or []),
+        methods={"engine": "blis", "compare": collected.get("compare"),
+                 "check": collected.get("check"),
+                 "output_folder": collected.get("output_folder")},
+        spend=_spend(collected.get("spend")), notes=notes)
+
+
 register_normalizer("nous", nous)
 register_normalizer("spotlights-static", spotlights_static)
+register_normalizer("blis", blis)
 
 
 def normalize(adapter, collected: dict, record: dict) -> Normalized:

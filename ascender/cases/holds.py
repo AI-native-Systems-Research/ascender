@@ -12,7 +12,8 @@ notify`): the map and the page are enough (owner's decision).
 **Stuck.** When a step command of `ascender case` refuses (open, floor,
 plan, draft, verdict, action, ask-launch, sync, rung3, finish-reopen, and
 a step of the cheap loop at the study (a leads update that names "ran";
-no other leads update): the ones
+no other leads update), or `ascender sim twin|traffic|check` can't do its
+box of a rung 2 run (exit 2): the ones
 `ascender move-on` names), run_cli records a `step-stopped` event in the
 finding's events.jsonl: the step, the refusal text, the time, the stage,
 the newest snapshot day and the sha256 of repos.yaml (`record_refusal`).
@@ -98,6 +99,9 @@ COMMAND_STEPS: dict[str, tuple[str, ...]] = {
     # command (leads.add_case_commands), so a refused loop step holds the
     # finding; any other leads update holds nothing, as before the loop.
     "leads": ("study",),
+    # The boxes before a rung 2 round's `blis` run (issue #209): `ascender sim
+    # twin|traffic|check` records its "can't do it" (exit 2) the same way.
+    "sim-twin": ("twin",), "sim-traffic": ("traffic",), "sim-check": ("check",),
 }
 #: Steps whose quiet run is normal, so it is never recorded as "nothing changed".
 QUIET_OK = ("sync",)

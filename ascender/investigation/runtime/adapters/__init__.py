@@ -1,7 +1,8 @@
 """Adapter registry: capability name -> Adapter instance.
 
 Shipped adapters register here as they land (R4 nous, R5
-spotlights-static, R6 spotlights-telemetry). Tests register a fake adapter
+spotlights-static, R6 spotlights-telemetry; issue #209 blis, the
+before/after run on a finding's pool twin). Tests register a fake adapter
 with register(..., replace=True) and restore the previous entry with
 unregister(); no environment hook or plugin path exists, so an installed
 skill can only run the adapters it ships.
@@ -57,3 +58,6 @@ register(NousAdapter())
 
 from .spotlights_static import SpotlightsStaticAdapter  # noqa: E402  (R5)
 register(SpotlightsStaticAdapter())
+
+from .blis import BlisAdapter  # noqa: E402  (issue #209, phase 5)
+register(BlisAdapter())

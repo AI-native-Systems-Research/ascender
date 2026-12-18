@@ -65,7 +65,7 @@ drift. The claim shape stays the same five keys. What v2 adds is what an evidenc
 
 | Kind | Evidence file | Allowed when |
 |---|---|---|
-| **measured** (sim) | Nous work-dir artifacts copied into the study | always |
+| **measured** (sim) | a `blis` run's `sim/<inv-id>/compare.json` (each goal's before, after and difference, with its range over the seeds) and `sim/<inv-id>/check.json` (the pool twin's check), copied into the study by the run's collect; or Nous work-dir artifacts copied into the study | always; `condition` names the pool twin, its day, the BLIS version and the seeds, and says "measured (sim)" |
 | **measured** (telemetry) | `telemetry/<id>/summary.json` or `prom/<q>.json` | always; `condition` must name cluster, window, query |
 | **code citation** | `citations/<claim-id>.txt` | qualitative questions only (set at intake) |
 

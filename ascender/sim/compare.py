@@ -1,0 +1,234 @@
+"""Before and after, on every goal of the pool (#209, phase 5).
+
+The before/after run (`python -m ascender.sim.run PREP`, ascender/sim/run.py)
+runs the pool twin as it is and with one change, on the same traffic with
+the same seeds. This module reads both sets of Result rows and writes
+`compare.json`: for every goal of the pool (objective.yaml, ascender/goals.py)
+the value before, the value after, and the difference, each with its range
+over the seeds.
+
+**Which goals the simulator can answer.** A goal on a latency histogram:
+TTFT (`time_to_first_token`, `ttft`), time per output token
+(`time_per_output_token`, `inter_token_latency`, `tpot`), end-to-end time
+(`e2e_request_latency`, the EPP's request `duration`) or the queue time
+(`request_queue_time`). Its quantile is read from the simulated requests
+that arrived in the problem's windows (the traffic's windows that are not
+warm-up), over every server: a Result row says no role. Any other goal (a
+counter ratio, a headroom figure, an EPP histogram of one tier or of the
+prefill side) is "not known" here, with why: never guessed.
+
+**Ranges.** Each seed gives one value before and one after. "before" and
+"after" are the medians over the seeds, with the lowest and highest. The
+difference is worked out per seed (after minus before, the same seed and
+so the same requests), then its median, lowest and highest. That keeps the
+noise both runs share out of the difference.
+
+**Worse.** The goal's target says which way is better (`< 2 s`: lower).
+A goal whose median difference goes the wrong way is a side effect: the
+answer names it. When the whole range goes that way it is `worse: "yes"`;
+when the range also holds no change or a gain, `worse: "maybe"`.
+
+The same is done for the check's own measures (TTFT and time per output
+token, p50 and p90, end-to-end p50 and p90), so a pool with no goals still
+gets a before and after.
+"""
+from __future__ import annotations
+
+import math
+import statistics
+from typing import Any, Mapping, Optional, Sequence
+
+SCHEMA = "blis-compare/1"
+FILE = "compare.json"
+
+#: Row fields of a Result (blisrun.read_result), in microseconds.
+FIELDS = {"ttft": "ttft_us", "tpot": "tpot_us", "e2e": "e2e_us",
+          "queue": "scheduling_delay_us"}
+WORDS = {"ttft": "TTFT", "tpot": "time per output token", "e2e": "end-to-end time",
+         "queue": "queue time"}
+#: Words in a histogram's name -> the row field it is.
+_NAMES = (("time_to_first_token", "ttft"), ("ttft", "ttft"),
+          ("time_per_output_token", "tpot"), ("inter_token_latency", "tpot"),
+          ("tpot", "tpot"), ("e2e_request_latency", "e2e"), ("request_duration", "e2e"),
+          ("request_queue_time", "queue"))
+#: The check's measures, compared too (ms).
+MEASURES = (("ttft_p50", "ttft", 0.5), ("ttft_p90", "ttft", 0.9),
+            ("tpot_p50", "tpot", 0.5), ("tpot_p90", "tpot", 0.9),
+            ("e2e_p50", "e2e", 0.5), ("e2e_p90", "e2e", 0.9))
+
+
+def percentile(xs: Sequence[float], q: float) -> Optional[float]:
+    if not xs:
+        return None
+    s = sorted(xs)
+    k = (len(s) - 1) * q
+    lo, hi = math.floor(k), math.ceil(k)
+    return s[lo] + (s[hi] - s[lo]) * (k - lo)
+
+
+def _field_of(name: str) -> Optional[str]:
+    low = name.lower().replace(":", "_")
+    for word, field in _NAMES:
+        if word in low:
+            return field
+    return None
+
+
+def goal_specs(objective: Optional[Mapping[str, Any]], pool_id: str) -> list[dict[str, Any]]:
+    """Every goal of the pool, with how the simulator reads it (or why not)."""
+    from ascender import goals as G
+    gl = ((((objective or {}).get("pools") or {}).get(pool_id) or {}).get("goals")) or []
+    out = []
+    for g in gl:
+        if not isinstance(g, Mapping):
+            continue
+        spec: dict[str, Any] = {"id": g.get("id"), "what": g.get("what"),
+                                "metric": g.get("metric"), "target": g.get("target")}
+        try:
+            op, target, unit = G.parse_target(g.get("target"))
+        except G.GoalError as e:
+            out.append(dict(spec, why=str(e)))
+            continue
+        spec.update(op=op, target_value=target, better="lower" if op in ("<", "<=")
+                    else "higher" if op in (">", ">=") else None)
+        m, why = G.parse_measure(g)
+        if m is None:
+            out.append(dict(spec, why=why))
+            continue
+        if m.kind not in ("histogram", "epp_histogram") or not m.seconds:
+            out.append(dict(spec, why="the simulator gives request times only; this goal is "
+                                      "a " + {"epp_ratio": "counter ratio",
+                                              "headroom": "headroom figure"}.get(
+                                          m.kind, "histogram of sizes, not times")))
+            continue
+        if m.match or m.side:
+            out.append(dict(spec, why="the simulated requests carry no tier or prefill-side "
+                                      "label, so a goal on one tier or side can't be read"))
+            continue
+        field = _field_of(m.a)
+        if field is None:
+            out.append(dict(spec, why=f"{m.a} is not a request time the simulator gives "
+                                      "(TTFT, time per output token, end-to-end or queue "
+                                      "time)"))
+            continue
+        out.append(dict(spec, field=field, q=m.quantile,
+                        unit="ms" if unit == "ms" else "s",
+                        read_as=f"the {WORDS[field]} p{m.quantile * 100:g} of the simulated "
+                                "requests in the problem's windows, every server"
+                                + (f" (the goal names role {m.role}; a Result row names "
+                                   "no role)" if m.role else "")))
+    return out
+
+
+def in_windows(rows: Sequence[Mapping[str, Any]], *, t0: float,
+               wins: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The rows that arrived in the windows (epoch seconds; BLIS time 0 at t0)."""
+    spans = [(float(w["start"]), float(w["end"])) for w in wins]
+    out = []
+    for r in rows:
+        a = t0 + r["arrival_us"] / 1e6
+        if any(s <= a < e for s, e in spans):
+            out.append(r)
+    return out
+
+
+def seed_value(rows: Sequence[Mapping[str, Any]], field: str, q: float,
+               unit: str = "ms") -> Optional[float]:
+    """One seed's quantile of a row field, in ms or s."""
+    xs = [float(r[FIELDS[field]]) for r in rows
+          if isinstance(r.get(FIELDS[field]), (int, float))
+          and not isinstance(r.get(FIELDS[field]), bool)]
+    v = percentile(xs, q)
+    if v is None:
+        return None
+    return v / 1000.0 if unit == "ms" else v / 1e6
+
+
+def _r(x: Optional[float], n: int = 6) -> Optional[float]:
+    return None if x is None else round(float(x), n)
+
+
+def _spread(xs: Sequence[Optional[float]]) -> Optional[dict[str, Any]]:
+    got = [x for x in xs if x is not None]
+    if not got:
+        return None
+    return {"value": _r(statistics.median(got)), "low": _r(min(got)), "high": _r(max(got)),
+            "seeds": len(got)}
+
+
+def side(before: Sequence[Optional[float]], after: Sequence[Optional[float]]
+         ) -> dict[str, Any]:
+    """Before, after and the per-seed difference, each with its range."""
+    pairs = [(b, a) for b, a in zip(before, after) if b is not None and a is not None]
+    diffs = [a - b for b, a in pairs]
+    shares = [(a - b) / b for b, a in pairs if b]
+    out: dict[str, Any] = {"before": _spread(before), "after": _spread(after),
+                           "difference": _spread(diffs)}
+    if shares:
+        out["difference_share"] = _spread(shares)
+    return out
+
+
+def _met(value: Optional[float], op: Optional[str], target: Any) -> Optional[str]:
+    if value is None or op is None or not isinstance(target, (int, float)):
+        return None
+    ok = {"<": value < target, "<=": value <= target, ">": value > target,
+          ">=": value >= target, "==": value == target}[op]
+    return "met" if ok else "missed"
+
+
+def worse(entry: Mapping[str, Any], better: Optional[str]) -> Optional[str]:
+    """"yes", "maybe" or None: does the change make this worse?"""
+    d = entry.get("difference")
+    if not d or better not in ("lower", "higher"):
+        return None
+    sign = 1 if better == "lower" else -1        # a rise is bad when lower is better
+    if sign * d["value"] <= 0:
+        return None
+    return "yes" if sign * d["low"] > 0 else "maybe"
+
+
+def build(before: Sequence[Sequence[Mapping[str, Any]]],
+          after: Sequence[Sequence[Mapping[str, Any]]], *, specs: Sequence[Mapping[str, Any]],
+          t0: float, wins: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """{"goals", "measures", "side_effects"} from each seed's rows (in the
+    same seed order for before and after)."""
+    b_rows = [in_windows(r, t0=t0, wins=wins) for r in before]
+    a_rows = [in_windows(r, t0=t0, wins=wins) for r in after]
+    goals_out, effects = [], []
+    for s in specs:
+        e: dict[str, Any] = {k: s.get(k) for k in ("id", "what", "metric", "target")}
+        if s.get("why"):
+            e.update(known=False, why=s["why"])
+            goals_out.append(e)
+            continue
+        bv = [seed_value(r, s["field"], s["q"], s["unit"]) for r in b_rows]
+        av = [seed_value(r, s["field"], s["q"], s["unit"]) for r in a_rows]
+        e.update(known=True, unit=s["unit"], better=s.get("better"), read_as=s.get("read_as"),
+                 **side(bv, av))
+        if e["before"] is None or e["after"] is None:
+            e.update(known=False, why="no simulated request in the problem's windows has this "
+                                      "time, before or after")
+            goals_out.append(e)
+            continue
+        e["result_before"] = _met(e["before"]["value"], s.get("op"), s.get("target_value"))
+        e["result_after"] = _met(e["after"]["value"], s.get("op"), s.get("target_value"))
+        e["worse"] = worse(e, s.get("better"))
+        if e["worse"]:
+            d = e["difference"]
+            effects.append(
+                f"goal {e['id']} ({e.get('what') or e.get('metric')}) gets worse: "
+                f"{e['before']['value']:g} {e['unit']} before, {e['after']['value']:g} "
+                f"{e['unit']} after (difference {d['value']:+g} {e['unit']}, from "
+                f"{d['low']:+g} to {d['high']:+g} over the seeds"
+                + ("" if e["worse"] == "yes" else "; the range also holds no change")
+                + ")")
+        goals_out.append(e)
+    measures = {}
+    for mid, field, q in MEASURES:
+        bv = [seed_value(r, field, q) for r in b_rows]
+        av = [seed_value(r, field, q) for r in a_rows]
+        m = dict(what=f"{WORDS[field]} p{q * 100:g}", unit="ms", better="lower", **side(bv, av))
+        m["worse"] = worse(m, "lower")
+        measures[mid] = m
+    return {"goals": goals_out, "measures": measures, "side_effects": effects}

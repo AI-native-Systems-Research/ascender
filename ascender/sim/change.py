@@ -1,0 +1,235 @@
+"""The after-twin: the pool twin with one change written in (#209, phase 5).
+
+The before/after run (`python -m ascender.sim.run`) runs the twin as it is
+(before) and the same twin with one change (after), on the same traffic
+and seeds. This module writes the change. It takes the twin's files as
+text and gives back the same files with the change in exactly one place,
+and what it changed, in plain words. It never writes a file itself.
+
+What the change may be, and where it goes (sim_check's answer says which
+it is; the place comes from BLIS's own field list, `blis fields`):
+
+  a vLLM setting   `blis fields` lists it as modelled, and says where BLIS
+                   takes it (`write_as.in`):
+                     engine         the Deployment's `engine:` block of each
+                                    pool (or of the role given)
+                     pool.parallel  the pool's `parallel:` block; the nodes
+                                    are counted again for the new width
+                     flag           a run flag, in flags.json
+                   Anything else (a value BLIS derives, an env setting, no
+                   place) is refused, with where BLIS takes it.
+  a server count   the instance run flags (`--num-instances`,
+                   `--prefill-instances`, `--decode-instances`); the
+                   Deployment's nodes are counted again. For a pool with
+                   prefill and decode servers, say which side.
+  a router setting a path in the EPP's config (sim_check.router_places): the
+                   router file the scenario names gets the new value there.
+
+A value BLIS was not tested on still makes a change, with sim_check's
+warning kept beside it (twin.json's warnings and the answer carry it).
+"""
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any, Mapping, Optional
+
+import yaml
+
+from ascender.sim import twin as T
+
+
+class ChangeError(Exception):
+    """The change can't be written into the twin; the message says why."""
+
+
+def _docs(text: str) -> list[Any]:
+    try:
+        return [d for d in yaml.safe_load_all(text) if d is not None]
+    except yaml.YAMLError as e:
+        raise ChangeError(f"{T.SCENARIO} can't be read: {' '.join(str(e).split())}") from None
+
+
+def _deployment(docs: list[Any]) -> dict[str, Any]:
+    dep = [d for d in docs if isinstance(d, dict) and d.get("kind") == "Deployment"]
+    if len(dep) != 1 or not isinstance(dep[0].get("pools"), list):
+        raise ChangeError(f"{T.SCENARIO} has no Deployment with its pools")
+    return dep[0]
+
+
+def _scenario(docs: list[Any]) -> dict[str, Any]:
+    sc = [d for d in docs if isinstance(d, dict) and d.get("kind") == "Scenario"]
+    if len(sc) != 1:
+        raise ChangeError(f"{T.SCENARIO} has no Scenario")
+    return sc[0]
+
+
+def router_name(scenario_text: str) -> str:
+    """The router config file the scenario names (the twin's router.yaml)."""
+    for d in _docs(scenario_text):
+        if isinstance(d, Mapping) and isinstance(d.get("router"), Mapping) \
+                and d["router"].get("endpoint_picker_config"):
+            return str(d["router"]["endpoint_picker_config"])
+    raise ChangeError(f"{T.SCENARIO} names no router config file "
+                      "(router.endpoint_picker_config)")
+
+
+def typed(value: Any) -> Any:
+    """A value as YAML would type it ("8" is 8, "true" is True)."""
+    if not isinstance(value, str):
+        return value
+    try:
+        return yaml.safe_load(value)
+    except yaml.YAMLError:
+        return value
+
+
+def _count(value: Any, what: str) -> int:
+    v = typed(value)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise ChangeError(f"{what} must be a whole number of 1 or more, not {value!r}")
+    return v
+
+
+def _recount(docs: list[Any], flags: Mapping[str, Any], record: Mapping[str, Any]) -> None:
+    """Each pool's nodes, and the cluster's, from the server counts in
+    `flags` and each pool's parallel width (twin.nodes_for)."""
+    dep, sc = _deployment(docs), _scenario(docs)
+    gpn = int(((record.get("gpus_per_node") or {}).get("value")) or 0)
+    if gpn < 1:
+        raise ChangeError(f"{T.RECORD} gives no GPUs per node, so the nodes can't be counted "
+                          "again")
+    counts = {"colocated": flags.get("--num-instances"),
+              "prefill": flags.get("--prefill-instances"),
+              "decode": flags.get("--decode-instances")}
+    total = 0
+    for pool in dep["pools"]:
+        role = pool.get("role")
+        n = counts.get(role)
+        if not isinstance(n, int) or isinstance(n, bool):
+            raise ChangeError(f"flags.json gives no server count for the {role} servers")
+        w = T.width(pool.get("parallel") or {})
+        need = T.nodes_for(n, w, gpn)
+        pool["nodes"] = need
+        total += need
+    cl = sc.get("cluster")
+    if isinstance(cl, dict):
+        cl["nodes"] = total
+
+
+def _dump(docs: list[Any], head: str) -> str:
+    return head + yaml.safe_dump_all(docs, sort_keys=False)
+
+
+def _head(text: str) -> str:
+    return "".join(line + "\n" for line in text.splitlines() if line.startswith("#"))
+
+
+def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
+          facts: Mapping[str, Any], record: Mapping[str, Any]) -> tuple[dict[str, str],
+                                                                     dict[str, Any]]:
+    """(the after-twin's files, what changed). `files` maps each twin file
+    name (scenario.yaml, its router file, flags.json, traffic.yaml) to its
+    text; `change` is {"setting", "value", "role"?}; `facts` BLIS's field
+    list; `record` the twin's twin.json. Raises ChangeError with why."""
+    from ascender.investigation import sim_check as SC
+    setting = str(change.get("setting") or "").strip()
+    value = change.get("value")
+    role = change.get("role")
+    if not setting:
+        raise ChangeError("the change names no setting")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ChangeError(f"the change gives no value for {setting}: a before/after run "
+                          "needs the value the after-run sets")
+    name, given = SC._split(setting)
+    if given is not None:
+        raise ChangeError(f"give the setting ({name}) and its value apart, not {setting!r}")
+    out = dict(files)
+    scen = files[T.SCENARIO]
+    docs = _docs(scen)
+    flags = json.loads(files[T.FLAGS]) if files.get(T.FLAGS) else {}
+    roles = [p.get("role") for p in _deployment(docs)["pools"]]
+    if role is not None and role not in roles:
+        raise ChangeError(f"the twin has no {role} servers (it has {', '.join(map(str, roles))})")
+    f = SC.find_field(name, facts)
+    if f is not None:
+        if f.get("status") != "modelled":
+            raise ChangeError(f"BLIS does not model {f.get('name')} ({f.get('status')}), so the "
+                              "twin can't take a change to it")
+        w = f.get("write_as") or {}
+        where = w.get("in")
+        path = str(w.get("path") or "")
+        v = typed(value)
+        if where in ("engine", "pool.parallel"):
+            for pool in _deployment(docs)["pools"]:
+                if role is not None and pool.get("role") != role:
+                    continue
+                block = pool.setdefault("engine" if where == "engine" else "parallel", {})
+                if where == "engine":
+                    T._set_path(block, path, v)
+                else:
+                    block[path] = v
+            if where == "pool.parallel":
+                _recount(docs, flags, record)
+            out[T.SCENARIO] = _dump(docs, _head(scen))
+            what = (f"{f.get('name')} set to {v!r} in the "
+                    + ("engine block" if where == "engine" else "parallel block")
+                    + f" of the {role or ' and '.join(map(str, roles))} servers")
+        elif where == "flag":
+            if role is not None:
+                raise ChangeError(f"{f.get('name')} is a run flag: one value for every server, "
+                                  "so it takes no role")
+            flags[path] = v
+            out[T.FLAGS] = json.dumps(flags, indent=1) + "\n"
+            what = f"{f.get('name')} set to {v!r} (the run flag {path})"
+        else:
+            raise ChangeError(f"{f.get('name')} is written {SC.where_words(w)}; the twin "
+                              "can't take a change there yet")
+        return out, {"kind": "vllm", "setting": setting, "field": f.get("name"),
+                     "where": where, "path": path, "value": v, "role": role, "what": what}
+    flag = SC.server_count(name)
+    if flag:
+        pd = "prefill" in roles
+        n = _count(value, setting)
+        if pd and flag == SC.INSTANCE_FLAGS[None]:
+            raise ChangeError("the twin has prefill and decode servers: say which side the "
+                              "count is for (prefill servers or decode servers)")
+        if not pd and flag != SC.INSTANCE_FLAGS[None]:
+            raise ChangeError(f"the twin has no prefill/decode split, so {setting} does not "
+                              "apply; change the number of servers")
+        flags[flag] = n
+        if pd:
+            flags["--num-instances"] = (int(flags.get("--prefill-instances") or 0)
+                                        + int(flags.get("--decode-instances") or 0))
+        _recount(docs, flags, record)
+        out[T.FLAGS] = json.dumps(flags, indent=1) + "\n"
+        out[T.SCENARIO] = _dump(docs, _head(scen))
+        return out, {"kind": "server-count", "setting": setting, "flag": flag, "value": n,
+                     "role": role, "what": f"{flag} set to {n}"}
+    path = SC.router_path(name, facts)
+    if path:
+        rname = router_name(scen)
+        if rname not in files:
+            raise ChangeError(f"the twin's router file {rname} is not there")
+        try:
+            cfg = yaml.safe_load(files[rname])
+        except yaml.YAMLError as e:
+            raise ChangeError(f"{rname} can't be read: {' '.join(str(e).split())}") from None
+        cfg = copy.deepcopy(cfg)
+        places, bad = SC.router_places(cfg, path, facts)
+        if bad:
+            raise ChangeError(bad)
+        v = typed(value)
+        for block, key in places:
+            block[key] = v
+        out[rname] = yaml.safe_dump(cfg, sort_keys=False)
+        return out, {"kind": "router", "setting": setting, "path": path, "file": rname,
+                     "value": v, "role": None, "what": f"{path} set to {v!r} in {rname}"}
+    raise ChangeError(f"{setting} is not a vLLM setting BLIS lists, a server count or a router "
+                      "setting, so the twin can't take it")
+
+
+def describe(change: Optional[Mapping[str, Any]]) -> str:
+    if not change:
+        return "no change"
+    return str(change.get("what") or change.get("setting"))

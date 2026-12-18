@@ -8,7 +8,10 @@ simulate drift:
   engine_sha        returned by versions(); change it to simulate an engine
                     upgrade between prepare and launch
   problems          extra validate() reasons
-  MATERIAL_FIELDS   semantics keys "models", "experiment", "secrets"
+  MATERIAL_FIELDS   semantics keys "models", "experiment", "secrets", "cost"
+                    ("cost": a cost estimate's text; prepare puts it in the
+                    material as the computed estimate a `blis` run carries,
+                    ascender/sim/cost.py)
   NON_MATERIAL      "run_id" (only names the native work dir)
 
 prepare() renders `campaign.yaml` from the semantics (run_id inside it, so
@@ -52,7 +55,7 @@ def engine_argv(experiment) -> list[str]:
 
 class FakeAdapter(Adapter):
     version = "fake-0.1"
-    MATERIAL_FIELDS = ("models", "experiment", "secrets")
+    MATERIAL_FIELDS = ("models", "experiment", "secrets", "cost")
     NON_MATERIAL_FIELDS = {"run_id": "names the native work dir only; the generated "
                                      "input differs only in the run_id line"}
 
@@ -87,8 +90,15 @@ class FakeAdapter(Adapter):
                "max_iterations": body["limits"].get("max_iterations")}
         text = "".join(f"{k}: {json.dumps(doc[k], sort_keys=True)}\n" for k in sorted(doc))
         campaign = str(ctx.prep_dir / "campaign.yaml")
+        material = {"engine": "fake-engine"}
+        if sem.get("cost") is not None:
+            # As the blis adapter does: Ascender's own estimate, in the material.
+            from ascender import guide
+            est = guide.parse_estimate(str(sem["cost"]))
+            material["cost_estimate"] = {"computed": True, "text": est["text"],
+                                         "hours": est["hours"], "dollars": est["dollars"]}
         return Prepared(
-            material={"engine": "fake-engine"},
+            material=material,
             argv=[*engine_argv(sem.get("experiment")), "run", campaign, "--run-id", run_id],
             files={"campaign.yaml": text.encode("utf-8")},
             env_set={"FAKE_PARENT": str(ctx.runs_dir)},
@@ -153,6 +163,18 @@ class FakeAdapter(Adapter):
                                reason=f"killed after a cancel request (exit {rc})")
         return NativeState("failed", None, partial=partial, evidence=ev,
                            reason=f"no final record (exit {rc if rc is not None else 'unknown'})")
+
+
+def use_both():
+    """Register the fake under "nous" and under "blis" (the simulator run's
+    capability, issue #209); returns a restore callable."""
+    _a, undo_nous = use()
+    _b, undo_blis = use(FakeAdapter("blis"))
+
+    def restore():
+        undo_blis()
+        undo_nous()
+    return restore
 
 
 def use(adapter: FakeAdapter | None = None):

@@ -14,4 +14,10 @@ blisrun   run the twin in BLIS with each seed, one process at a time, and
           read the Results' request rows.
 check     does the twin match the day it was built from? (`ascender sim
           check`: check.json and sim/checks.jsonl).
+lock      one BLIS run at a time in a workspace (sim/blis.lock).
+change    the after-twin: the twin with one change written in.
+cost      a before/after run's cost, computed by Ascender.
+compare   every goal of the pool before and after (compare.json).
+run       the before/after run (`python -m ascender.sim.run PREP`), started
+          by the investigation runtime's `blis` adapter once approved.
 """

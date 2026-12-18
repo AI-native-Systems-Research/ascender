@@ -526,7 +526,7 @@ class Normalizers(unittest.TestCase):
 
     def test_shipped_normalizers_registered(self):
         self.assertEqual(set(RS.NORMALIZERS) & set(A.names()),
-                         {"nous", "spotlights-static"})
+                         {"nous", "spotlights-static", "blis"})
         self.assertIsInstance(NativeState("completed"), NativeState)
 
 

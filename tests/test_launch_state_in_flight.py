@@ -65,7 +65,9 @@ def test_a_run_still_spawning_keeps_the_simulator_busy(world, monkeypatch):
     assert len(runs) == 1, runs
     running = runs[0][0]
     waiting = other if running == w.case_id else w.case_id
-    assert s.stops()[waiting] == ("busy", "launch"), s.stops()
+    # Its next box runs BLIS too (the twin's check, or the run): it waits.
+    assert s.stops()[waiting][0] == "busy" and s.stops()[waiting][1] in ("check", "launch"), \
+        s.stops()
 
 
 def test_a_run_still_spawning_reads_as_running(world, monkeypatch):

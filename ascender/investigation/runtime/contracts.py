@@ -58,7 +58,7 @@ ENVELOPE_REQUIRED = ("schema", "message_id", "work_id", "revision", "target",
 ENVELOPE_OPTIONAL = ("reply_to",)
 
 CAPABILITIES = ("nous", "spotlights-static", "spotlights-telemetry",
-                "telemetry-capture")
+                "telemetry-capture", "blis")
 # The Nous v2 task_type enum, fact-sourced (references/upstreams/nous.json)
 # so a lock bump that changes it fails here instead of drifting silently.
 TASK_TYPES = tuple(U.fact("nous", "task_types"))

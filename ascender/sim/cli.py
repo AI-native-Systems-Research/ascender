@@ -48,7 +48,21 @@ by the number of requests in the span. Exit 0: the twin passed (by the
 owner's tolerance, guide.sim_tolerance, or the owner's own answer). Exit
 1: it failed, it waits for the owner (no tolerance is set: one question
 went to the inbox), or nothing could be scored. Exit 2: the check can't
-run, with why (no twin or traffic, BLIS failed or took too long).
+run, with why (no twin or traffic, BLIS failed or took too long, or
+another BLIS run holds the workspace's lock: one at a time).
+
+At a rung 2 round, `twin`, `traffic` and `check` are the boxes before the
+finding's `blis` run, and `ascender move-on` names each in turn
+(ascender/moving_on.py). When one of them can't be done (exit 2) while
+move-on offers it, the finding is held as stuck at that step until
+something changes (ascender.cases.holds). The owner may still run any of
+them by hand.
+
+The `blis` run itself (the twin before and after one change, with the same
+seeds) is a launch of the investigation runtime, with capability `blis`
+(ascender/investigation/runtime/adapters/blis.py runs `python -m
+ascender.sim.run PREP`): it needs the plan's go and the run's go (the
+owner's, or Ascender's under the standing rule's cost limit).
 """
 from __future__ import annotations
 
@@ -70,6 +84,24 @@ def _binary(args) -> Path | None:
     except _config.ConfigError as e:
         raise F.FactsError(f"machine config: {e}") from e
     return U.blis_binary_path(machine.get("blis_apparatus_root"))
+
+
+def _stopped(ws: Path, case_id: str, command: str, text: str) -> None:
+    """A box of a rung 2 run that can't be done (exit 2) is recorded as the
+    finding's stuck step, when `ascender move-on` offers it now (ascender.
+    cases.holds.record_refusal): the next list holds the finding until
+    something changes, instead of offering the same box again. Recording
+    never changes the command's outcome."""
+    from ascender.cases import holds
+    try:
+        ev = holds.record_refusal(ws, case_id, command, text, by="agent session")
+    except Exception as exc:       # noqa: BLE001 - the refusal above is the outcome
+        print(f"(the refusal could not be recorded: {exc})", file=sys.stderr)
+        return
+    if ev is not None:
+        print(f"recorded: finding {case_id} is stuck at this step until something changes "
+              "(a change to the finding, to repos.yaml, or a new day's snapshot)",
+              file=sys.stderr)
 
 
 def _say(args, out: dict) -> None:
@@ -139,6 +171,7 @@ def _cmd_twin(args) -> int:
         res = T.build(ws, args.case, args.day, binary=binary, facts=facts)
     except (T.TwinError, F.FactsError) as e:
         print(f"ascender sim twin: {e}", file=sys.stderr)
+        _stopped(ws, args.case, "sim-twin", str(e))
         return 2
     if args.json:
         print(json.dumps(res, indent=2, sort_keys=True, default=str))
@@ -162,6 +195,9 @@ def _cmd_twin(args) -> int:
                   f"{res['why']}")
         else:
             print(f"  `blis run --check` refuses it: {res['why']}")
+    if res["state"] == "not-checked":
+        _stopped(ws, args.case, "sim-twin", f"`blis run --check` could not run on the twin: "
+                                            f"{res['why']}")
     return {"built": 0, "not-checked": 2}.get(res["state"], 1)
 
 
@@ -176,6 +212,7 @@ def _cmd_traffic(args) -> int:
         res = TR.build(ws, args.case, args.day)
     except TR.TrafficError as e:
         print(f"ascender sim traffic: {e}", file=sys.stderr)
+        _stopped(ws, args.case, "sim-traffic", str(e))
         return 2
     if args.json:
         print(json.dumps(res, indent=2, sort_keys=True, default=str))
@@ -225,6 +262,7 @@ def _cmd_check(args) -> int:
         res = CK.run(ws, args.case, binary=binary, timeout=args.timeout)
     except (CK.CheckError, F.FactsError) as e:
         print(f"ascender sim check: {e}", file=sys.stderr)
+        _stopped(ws, args.case, "sim-check", str(e))
         return 2
     doc = res["doc"]
     if args.json:

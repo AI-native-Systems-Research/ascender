@@ -1,7 +1,7 @@
 # Runtime protocol: governed launches (steps 4–5)
 
-Read this before any Nous or Spotlights static launch. Those two methods
-launch **only** through the runtime,
+Read this before any Nous, Spotlights static or `blis` launch. Those
+methods launch **only** through the runtime,
 `python -m ascender.investigation.runtime`, never by calling the engine.
 Telemetry capture (`capture_prom.py`) is **legacy**: it keeps its own go
 from the owner and is not runtime-enforced (owner decision D10; see
@@ -218,6 +218,7 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 |---|---|---|
 | `nous` | `target_system{description, name?}` (all domain context), `models.session`, `objective{metric, direction: increase\|decrease}`, `blis{knobs[], limitations[]?}`. Optional: `experiment_commands`, `task_limits{max_runs}`, `locked_workload`, `min_improvement`, `stall_iterations`, `effort`, `session_scope`, `secrets`, `run_id` (8–100 chars, the only non-material key) | `limits.max_iterations`; `locks.blis_binary`, `locks.blis_binary_sha256` (rendered verbatim as `locked_parameters`) |
 | `spotlights-static` | `include[]` (slash-form module names that exist at the commit), `models{claude, codex}` (both always passed). Optional: `hints[]`, `repo_url`, `secrets` | non-blank `objective`; `limits.max_cost_usd` is advisory |
+| `blis` | `case` (the finding's ID: its study holds the pool twin), `change{setting, value, role?}` (the one change: a setting sim_check says yes to, its value, and `role` prefill, decode or colocated for one side of a split pool), `workspace` (the workspace folder, absolute; the only non-material key) | `locks` empty or `{blis_binary_sha256}` (the lock's); `limits` empty: the seeds and each seed's timeout are fixed |
 
 ### Where each field comes from
 
@@ -233,6 +234,7 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 | `limits` | the plan's cost/size section; keep them small unless the owner said otherwise |
 | `next_step` | the latest `plan.md` step-log entry |
 | `semantics.secrets` | names of env vars the engine needs as credentials, e.g. `OPENAI_API_KEY` (see below) |
+| `semantics.case`, `.change`, `.workspace` (`blis`) | the finding's ID, the plan's `sim_check` entry (its setting and value), and the workspace folder |
 
 Every `blis.knobs` entry must be in the representable set (`method-plan.md`).
 The adapter also scans the question text for unrepresentable topics; that
@@ -333,7 +335,10 @@ Every limit is labelled `enforced_by: runtime | engine | advisory`.
   no second equivalent invocation without `repeat_of`; Nous requests must
   carry `max_iterations`.
 - **Engine:** Nous `max_iterations`, `stall_iterations`, and its failure
-  breaker.
+  breaker. A `blis` run's seeds (5, the same before and after), each BLIS
+  process's timeout (it is stopped through its own handle), and one BLIS
+  process at a time (the workspace's lock, `sim/blis.lock`, also held by
+  `ascender sim check`).
 - **Advisory:** money (Spotlights `--max-cost` and any budget are reported,
   never caps) and time (elapsed time is reported against a stated budget;
   nothing is ever killed for time). Nous `task_limits.max_runs` marks an
@@ -350,6 +355,10 @@ Only when the owner asks: `RT cancel <inv-id> --reason "<why>"`.
 - **Spotlights static:** no native stop. The runtime signals every process
   group of the engine and its descendants (SIGTERM, then SIGKILL). Best
   effort; final reports are not written, and survivors are listed.
+- **`blis`:** no native stop either. The runtime signals the run's process
+  group; on SIGTERM the run stops the one BLIS process it started, through
+  that process's own handle, starts no other, and writes `error.json`. No
+  `compare.json` is written.
 
 A cancel receipt is not a stop. `status` reports `cancel_requested` until
 native evidence confirms a terminal state, and if the engine finished first
@@ -380,7 +389,10 @@ any new attempt needs a new preparation and a new go.
 
 - **Outcome.** Nous comes back `unavailable` (Nous records no study-level
   verdict); Spotlights `candidates_found` / `no_opportunity` come back
-  `other`. You set the verdict with `--outcome C --explanation T`, only for a
+  `other`; a `blis` run comes back `other`, with each goal's before, after
+  and difference as claims citing `sim/<inv-id>/compare.json` (and the
+  check's level citing `sim/<inv-id>/check.json`), copied into the study,
+  and each goal that gets worse as a side effect in the notes. You set the verdict with `--outcome C --explanation T`, only for a
   completed, collected run, and `supported` / `not_supported` /
   `inconclusive` only when the request stated a hypothesis.
 - **Validation.** The answer checked is `--answer`, else
@@ -437,3 +449,19 @@ spotlights-engine --repo <target> --include <module> [...] --objective=<text> \
 At prepare it also runs the same argv with `--dry-run` (no model or network
 call), against a temp dir that is deleted afterwards, to record the models
 the engine resolves.
+
+`blis` (cwd: `$RUNS`; env `PYTHONPATH` set to the Ascender clone):
+
+```
+python -m ascender.sim.run <prepared>
+```
+
+`<prepared>` holds `run.json`, `before/` (the pool twin as checked),
+`after/` (the same files with the change) and `check.json`. The run takes
+the workspace's BLIS lock, runs the pinned `blis` on `before/`, then on
+`after/`, seed by seed, and writes `compare.json` in
+`$RUNS/blis-<prep-id>/`. At prepare the adapter runs `blis run --check` on
+the after-twin, and computes the run's cost (CPU minutes from the traffic's
+requests, the seeds, two runs and the check's measured speed; dollars 0).
+That computed cost is in the approved material, and the standing rule's
+cost limit is checked against it.

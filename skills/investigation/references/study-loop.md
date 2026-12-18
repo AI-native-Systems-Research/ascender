@@ -99,7 +99,15 @@ refusal says which condition is missing:
   `sim_check` says yes for it, F (a saved snapshot file, the floor's or a
   check's file, or a capture) holds the value that shows the problem was
   measured on the cluster, and the finding has a goal. The new round is at
-  rung 2.
+  rung 2. Once its plan is approved, `ascender move-on` names its boxes in
+  turn: the pool twin (`ascender sim twin`, from the config saved on the
+  problem's day), its traffic (`ascender sim traffic`), the twin's check
+  (`ascender sim check`), then the `blis` run itself (step 4). Each box
+  writes its own file, so a later session picks up there. If BLIS refuses
+  the twin, or its check fails, the simulator can't answer: that reason
+  is the round's answer, and the idea is named untested with it
+  (`ascender case untested ID --lead N`). The draft answer carries each
+  sim_check warning of the plan word for word.
 - **Can't model it**: `sim_check` says no, no effect or not established.
   Then a rung 3 hand-off (`--to rung3 --lead N --rung3-case F`) if its
   check passes (step 8). Otherwise `ascender case untested ID --lead N`:

@@ -4,8 +4,8 @@ description: >-
   Answer a one-off engineering question about the repo you're in (e.g. llm-d,
   vLLM) with evidence someone else can check. Plans which methods fit
   (code reading, a Prometheus telemetry snapshot, Spotlights static or
-  telemetry-driven discovery, a Nous campaign in the BLIS simulator, sim2real
-  prep), pushes back when none fit, and writes an answer.json where every
+  telemetry-driven discovery, a before/after run or a Nous campaign in the
+  BLIS simulator, sim2real prep), pushes back when none fit, and writes an answer.json where every
   number or code citation points at a file that provably contains it. Use when
   asked to investigate a question, check whether a shipped default still
   holds, explain where/why something happens under load, or answer an
@@ -62,8 +62,10 @@ These override everything else in this file.
    owner 2026-11-25). Only for a study of an Ascender finding, and only
    while the owner has turned the rule on (`ascender standing-rule show`
    lists the step): Ascender's own command `ascender case ask-launch`
-   approves a simulator run (Nous in BLIS) under the cost limit in
-   `cluster.yaml`, records it with source `standing-rule`, and starts it.
+   approves a simulator run (a `blis` run on the finding's pool twin) under
+   the cost limit in `cluster.yaml`, on the cost Ascender computed when the
+   run was prepared (never the plan's text), records it with source
+   `standing-rule`, and starts it.
    You never approve it yourself; no runtime command takes that source.
    Over the limit, with no cost estimate, with no limit set, or for a
    second run of the same finding, the owner's go is needed as before. A
@@ -258,6 +260,24 @@ go always asks the owner, and so does its round's plan, also with the
 standing rule on. A first simulator run under the cost limit is approved
 under the rule when it covers launches (gate 1).
 
+**The `blis` run** (an Ascender finding at rung 2). BLIS runs the
+finding's pool twin as it is (before) and with the plan's one change
+(after), with the same seeds, one BLIS process at a time, and compares
+every goal of the pool. No Nous and no agent run inside it. Before it,
+Ascender's own commands build its parts, each named in turn by `ascender
+move-on`: `ascender sim twin` (the twin, from the config saved on the
+problem's day), `ascender sim traffic` (the problem's hours) and `ascender
+sim check` (the twin replayed against its day; it must pass). Then write
+the request with capability `blis`: `semantics` holds `case` (the
+finding's ID), `change` (`setting`, `value`, and `role` for one side of a
+split pool) and `workspace` (the workspace folder). `RT prepare` writes the
+after-twin, runs `blis run --check` on it, and computes the run's cost from
+the check's measured speed (dollars 0: it runs on this computer's CPU).
+That computed cost is what the limit is checked against. If BLIS refuses
+the twin or its check fails, the simulator can't answer this round: say
+so in the answer, with the reason, and name the idea untested (`ascender
+case untested ID --lead N`). Detail: `references/runtime-protocol.md`.
+
 **Spotlights telemetry-driven** (`signal-pipeline`) is unavailable: it has no
 checked launch path (A17). Plan static Spotlights instead. Spotlights output
 goes to the runs dir; the study keeps only what it cites.
@@ -265,7 +285,10 @@ goes to the runs dir; the study keeps only what it cites.
 ### 5. Collect, record, decide
 
 Runtime launches: `RT collect <inv-id>`, then `RT result <inv-id>` (add `--outcome … --explanation …` for your verdict; the runtime
-never infers one). Legacy paths: `python -m ascender.investigation.collect_spotlights`
+never infers one). A `blis` run's collect copies `compare.json` and
+`check.json` into the study's `sim/<inv-id>/`: cite them for each goal's
+before, after and difference as "measured (sim)", and name each goal that
+gets worse as a side effect. Legacy paths: `python -m ascender.investigation.collect_spotlights`
 (`spotlights`), `python -m ascender.investigation.collect_telemetry` (`telemetry`). All are
 read-only and merge their own key into `collection.json`. After each result,
 add a `## Step log` entry to `plan.md` (interpretation, remaining
