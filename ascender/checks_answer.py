@@ -68,7 +68,10 @@ def set_on(ws: Path, on: Sequence[str], *, who: str, source: str,
     doc = (yaml.safe_load(data.decode("utf-8")) or {}) if had else {}
     if not isinstance(doc, dict):
         raise ChecksError(f"{signals.WATCH_ONLY} is not a mapping; fix it by hand first")
-    before = [c for c in CHECKS if c in signals.load_turned_on(ws)]
+    try:
+        before = [c for c in CHECKS if c in signals.load_turned_on(ws)]
+    except signals.SignalError as exc:
+        raise ChecksError(f"{exc}; fix it by hand first") from None
     sp = ws / shape.CONFIG
     shape_needed = "shape" in after and not sp.exists()
     if before == after and not shape_needed:

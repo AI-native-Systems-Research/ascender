@@ -228,6 +228,13 @@ def test_a_wrong_pick_or_an_unattended_answer_changes_nothing(ws):
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
 
 
+def test_a_broken_watch_only_file_is_refused_not_overwritten(ws):
+    _watch_only(ws, "turned_on: [not-a-check]\n")
+    with pytest.raises(checks_answer.ChecksError, match="fix it by hand"):
+        checks_answer.set_on(ws, ["slo"], who=WHO, source="chat")
+    assert (ws / signals.WATCH_ONLY).read_text() == "turned_on: [not-a-check]\n"
+
+
 def test_keep_changes_nothing(ws):
     iid = _asked(ws)
     before = (ws / signals.WATCH_ONLY).read_text()
