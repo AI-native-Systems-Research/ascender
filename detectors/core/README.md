@@ -34,7 +34,7 @@ other test in the repo.
 | `prom.py` | the read-only Prometheus client and the `PromReader` interface | yes (only here) | no |
 | `replies.py` | reply record format; `ReplyWriter`; `SnapshotClient`; `FixtureClient` | no | via `files.py` |
 | `scope.py` | `cluster.yaml`; per-pool variables; `substitute`; query linter | no | reads cluster.yaml |
-| `traffic.py` | per-pool traffic check; server-to-pool inference | no | no |
+| `traffic/` | per-pool traffic check; server-to-pool inference (a package, below) | no | no |
 | `timing.py` | one moment per run; folder/window names; run kinds; output header | no | no |
 | `files.py` | atomic writes | no | yes |
 | `facts.py` | per-pool facts in the workspace: rule fitting, baselines, cost model path, model, expected pods | no | reads them; `copy_facts` writes via `files.py` |
@@ -524,7 +524,14 @@ grouping lists after `by`/`without`/`on`/`ignoring`/`group_left`/`group_right`,
 function names and keywords, and numbers. A bare `{...}` takes its name from
 `__name__="..."`/`__name__=~"..."` (alternatives split on `|`).
 
-## traffic.py
+## traffic/
+
+A package split by job: `questions.py` (the question texts, reading the
+answers, the EPP rows), `check.py` (`check_traffic`), `placement.py`
+(router identity, InferencePool placement, the carry), `servers.py` (the
+pod checks, `infer_servers`) and `endpoints.py` (each EPP's endpoint list
+and the pools built from it). Its `__init__.py` re-exports every name, so
+`from detectors.core import traffic` and `traffic.<name>` work as before.
 
 ### Questions
 

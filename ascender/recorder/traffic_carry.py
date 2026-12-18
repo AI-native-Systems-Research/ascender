@@ -3,7 +3,7 @@
 A day that recorded the traffic question per router pod (record.py
 `traffic_form`, "pods") is checked with history: which InferencePool was
 placed in which pool, which ones served, each pool's served names and ready
-servers on the last stored day (detectors/core/traffic.py, `carry_of`).
+servers on the last stored day (detectors/core/traffic/placement.py, `carry_of`).
 That history is one file per day, `snapshots/<day>/traffic-carry.json`,
 written once, before the day's manifest, from the earlier days' stored
 replies only. The first pods day's carry is seeded from the last legacy

@@ -101,8 +101,10 @@ def detectors(tmp_path):
         ")\n")
     core = d / "core"
     core.mkdir()
-    for name in ("scope.py", "traffic.py"):
-        (core / name).write_text("# fake\n")
+    (core / "scope.py").write_text("# fake\n")
+    (core / "traffic").mkdir()
+    for name in ("__init__.py", "questions.py"):
+        (core / "traffic" / name).write_text("# fake\n")
     pg = d / "peer_group"
     (pg / "config").mkdir(parents=True)
     (pg / "config" / "metrics.yaml").write_text("metrics: []\n")
@@ -376,6 +378,9 @@ def test_config_files_and_missing(tmp_path, detectors, ws):
         "cluster", Path("cost-models", "maple.yaml"))
     assert lists._tool_of(detectors / "core" / "scope.py", detectors) == ("core",
                                                                          Path("scope.py"))
+    core_traffic = [p for p in files if p.parent == detectors / "core" / "traffic"]
+    assert [p.name for p in core_traffic] == ["__init__.py", "questions.py"]
+    assert lists._tool_of(core_traffic[1], detectors) == ("core", Path("traffic", "questions.py"))
     (detectors / "peer_group" / "config" / "metrics.yaml").unlink()
     with pytest.raises(FileNotFoundError, match="config files missing"):
         lists.config_files(detectors, ws)

@@ -33,7 +33,7 @@ Where the dry run alone is not enough:
 
 Since Phase 1 every detector takes its names from cluster.yaml
 (`cluster_file`): each dry run gets --cluster and --pool, once per
-declared pool. The cluster-wide traffic questions (detectors/core/traffic.py)
+declared pool. The cluster-wide traffic questions (detectors/core/traffic/questions.py)
 are recorded once, as the recorder's own extras, never under a tool.
 
 The tools' real runs scope EPP questions to the EPPs the day's traffic
@@ -971,7 +971,7 @@ def _runs(dry_tool: dict[str, Any]) -> list[dict[str, Any]]:
 
 def shared_questions(moment: str) -> list[Question]:
     """The cluster-wide traffic questions every detector shares
-    (detectors/core/traffic.py). The recorder asks each once a day as one of
+    (detectors/core/traffic/questions.py). The recorder asks each once a day as one of
     its own extras (record.py `extra_questions`); a detector asking the same
     text is answered by that one reply."""
     from detectors.core.traffic import traffic_questions
@@ -1093,9 +1093,11 @@ def config_files(detectors_dir: Path, workspace: Optional[Path] = None) -> list[
     in Python, so its query-building modules are included. Since Phase 1
     step 5 the names come from cluster.yaml (`cluster_file`) rendered by
     detectors/core/scope.py, and the shared traffic questions from
-    detectors/core/traffic.py; all three are included."""
+    the package detectors/core/traffic/ (every module of it); all three
+    are included."""
     d = Path(detectors_dir)
     rp, pg, hl = (d / TOOL_DIRS[t] for t in TOOLS)
+    traffic = d / "core" / "traffic"
     from detectors.core import facts as core_facts
     cluster = cluster_file(workspace)
     files = [
@@ -1111,7 +1113,7 @@ def config_files(detectors_dir: Path, workspace: Optional[Path] = None) -> list[
         hl / "headroom.py",
         *sorted((hl / "opportunities").glob("*.py")),
         d / "core" / "scope.py",
-        d / "core" / "traffic.py",
+        *(sorted(traffic.glob("*.py")) or [traffic / "__init__.py"]),
         cluster,
         # Each pool's facts beside cluster.yaml (Phase 1 step 8): the rule
         # fitting, the baselines and the cost models.
