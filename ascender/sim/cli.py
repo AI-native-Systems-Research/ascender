@@ -171,10 +171,14 @@ def _cmd_traffic(args) -> int:
     print(f"wrote {res['traffic']} (pool {rec['pool_id']}, {sp['start']} to {sp['end']} UTC "
           f"on {rec['day']}: {sp['windows']} windows of {sp['window_seconds'] // 60} minutes, "
           f"{rec['requests']:g} requests)")
-    print(f"  span: {sp['from']['what']}, plus {sp['warm_up_minutes']} minutes of warm-up")
+    print(f"  span: {sp['from']['what']}, plus {sp['warm_up_minutes']} minutes of warm-up"
+          + (" before each part" if len(sp["parts"]) > 1 else ""))
+    if len(sp["parts"]) > 1:
+        print("  parts: " + ", ".join(f"{p['start']} to {p['end']}" for p in sp["parts"])
+              + " (the hours between them are not replayed)")
     print(f"  rate: {rate['metric']} ({rate['over']})"
-          + (f"; {rate['filled']} windows not read, filled (traffic.json says why)"
-             if rate["filled"] else ""))
+          + (f"; {rate['spread']} windows not read take the counter's increase across them, "
+             "spread evenly (traffic.json says why)" if rate["spread"] else ""))
     for k, s in rec["sizes"].items():
         print(f"  {k} sizes: {s['metric']}; {s['own_windows']} windows have their own, the "
               "rest take the whole span's")

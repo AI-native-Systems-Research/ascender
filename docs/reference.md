@@ -1602,22 +1602,32 @@ two files in the same `twin/` folder:
   has one client with one window per 5 minutes; each window has its own
   request rate (`trace_rate`, in requests per second) and, when it has
   size data, its own prompt and output size tables (`empirical`: token
-  count -> share of requests).
+  count -> share of requests). BLIS makes ceil(`trace_rate` x 300)
+  requests in a window, so the rate is written just under count / 300:
+  each window gets exactly its count.
 - `traffic.json`: where each number came from. The span and why, each
-  window's request count with the saved series it was read from (or why
-  it was filled), which size table each window uses, and the shared prompt
-  start, with how rough it is.
+  window's request count with the saved series it was read from (or how
+  it was spread), which size table each window uses, and the shared
+  prompt start, with how rough it is.
 
-The span is the problem's windows plus one warm-up hour before. The
-problem's windows are the ones the finding's goal missed that day
-(`verdict/goals.json`), else the hours the floor's onset found off that
-day (`ascender case floor ID`). The request rate comes from the router's
-request counter (`llm_d_epp_request_total`) for the pool's EPPs, else from
-vLLM's `request_success_total` over the pool's servers (the decode servers
-only, in a pool with prefill and decode servers). A counter that restarts
-counts its new value. A few missed scrapes are fine; a gap longer than 5
-minutes leaves the windows it touches not read, and each of those takes the
-mean of the nearest read windows, marked "filled". The sizes come from the
+The span is each problem window plus one warm-up hour before it. Problem
+windows close together share one part; the hours between parts far apart
+are not replayed (a whole busy day takes BLIS many minutes), and the file
+keeps each part at its own time. The problem's windows are the ones the
+finding's goal missed that day (`verdict/goals.json`), else the hours the
+floor's onset found off that day (`ascender case floor ID`). The request
+rate comes from the router's request counter (`llm_d_epp_request_total`)
+for the pool's EPPs, else from vLLM's `request_success_total` over the
+pool's servers. In a pool with prefill and decode servers only the decode
+servers count, since each request is counted on both; when the saved
+config shows such a pool and the series don't show which servers are
+which (no role label, no "prefill" or "decode" in the pod names), or
+neither can tell, it stops. A counter that restarts counts its new value.
+A few missed scrapes are fine; a gap longer than 5 minutes leaves the
+windows it touches not read. A stretch not read of up to 15 minutes takes
+the counter's real increase across it, spread evenly over its windows and
+marked "spread". A longer one is never filled: that counter is not used,
+and with no other it stops. The sizes come from the
 router's prompt and output size histograms, else vLLM's
 (`request_prompt_tokens`, `request_generation_tokens`, which the recorder
 now saves for every pool). A window with no size data takes the whole
@@ -1628,7 +1638,7 @@ has no effect for now; `traffic.json` says both.
 
 It stops, with why, and writes nothing when the day has no problem window,
 no usable request rate, or no size data: it never builds empty traffic and
-never invents sizes. It also stops when `twin/` holds a twin built for
+never invents a rate or sizes. It also stops when `twin/` holds a twin built for
 another day; build the twin and its traffic for one day. A twin rebuild
 keeps the traffic of the same day and drops another day's. It reads saved
 data only, runs nothing, and needs no go. Exit 0: written; 2: it can't be

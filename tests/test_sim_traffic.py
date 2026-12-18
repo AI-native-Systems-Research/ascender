@@ -100,6 +100,28 @@ class Ws:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps({"onset": {"data": {"hours_off": {day: hours}}}}))
 
+    def config(self, *roles):
+        """The saved config the twin is built from: one running server pod
+        per role (None: no role label), and the EPP pod."""
+        def pod(name, role=None, app=None):
+            labels = {"app": "pool-a"}
+            if role:
+                labels["llm-d.ai/role"] = role
+            if app:
+                labels["app.kubernetes.io/name"] = app
+            return {"metadata": {"name": name, "labels": labels}, "status": {"phase": "Running"}}
+        f = self.snap / "cluster-config" / NS
+        f.mkdir(parents=True)
+        (f / "pods.json").write_text(json.dumps({"items": [
+            pod(f"pool-a-vllm-{i}", r) for i, r in enumerate(roles)]
+            + [pod("pool-a-epp-0", app="pool-a-epp")]}))
+        (f / "deployments.json").write_text(json.dumps({"items": []}))
+        (f / "configmaps.json").write_text(json.dumps({"items": []}))
+
+    def vllm_requests(self, pods, per_step=lambda t: 15.0):
+        self.series("vllm_request_success_total", [
+            ({"namespace": NS, "pod": p}, counter(per_step)) for p in pods])
+
     def router(self, per_step=lambda t: 60.0 if t < at("10:00") else 120.0, **kw):
         self.series("llm_d_epp_request_total", [(EPP, counter(per_step, **kw))])
 
@@ -174,15 +196,18 @@ def test_the_traffic_of_the_goals_missed_window_from_the_router(w):
         "from": {"what": f"the windows goal ttft-p95 missed on {DAY} (the finding's own)",
                  "file": f"snapshots/{DAY}/verdict/goals.json",
                  "field": "pools.pool-a.goals[id=ttft-p95].slo.tiers"},
-        "problem_windows": [["10:00", "11:00"]], "notes": []}
+        "problem_windows": [["10:00", "11:00"]],
+        "parts": [{"start": "09:00", "end": "11:00", "warm_up_minutes": 60, "windows": 24,
+                   "start_us": 0}],
+        "notes": []}
     assert rec["rate"]["source"] == "router"
     assert rec["rate"]["file"] == f"snapshots/{DAY}/series/llm_d_epp_request_total/"
-    assert rec["rate"]["filled"] == 0
+    assert rec["rate"]["spread"] == 0
     assert rec["sizes"]["prompt"]["metric"] == "llm_d_epp_request_input_tokens_bucket"
     assert rec["sizes"]["prompt"]["own_windows"] == 24
     assert rec["requests"] == 12 * 600 + 12 * 1200
     assert rec["windows"][0] == {"start": "09:00", "end": "09:05", "warm_up": True,
-                                 "requests": 600.0, "rate_per_s": 2.0, "rate_from": "read",
+                                 "requests": 600, "rate_per_s": 2.0, "rate_from": "read",
                                  "prompt_sizes": "this window's",
                                  "output_sizes": "this window's"}
     assert not rec["windows"][12]["warm_up"]
@@ -210,24 +235,68 @@ def test_a_counter_restart_counts_its_new_value(w):
     wins = _client(doc)["lifecycle"]["windows"]
     # 09:25 window: 9 steps of 60 and the restart step (+40 counts as 40).
     assert rec["windows"][5]["requests"] == 9 * 60 + 40
-    assert wins[6]["trace_rate"] == 2.0 and rec["rate"]["filled"] == 0
+    assert wins[6]["trace_rate"] == 2.0 and rec["rate"]["spread"] == 0
 
 
-def test_a_missed_scrape_is_counted_and_a_long_gap_is_filled(w):
+def test_a_missed_scrape_is_counted_and_a_short_gap_takes_its_real_increase(w):
     w.usual()
-    # One missed point at 09:10:30 (a 60 s step); no point 10:20 to 10:31 (an 11-minute gap).
+    # One missed point at 09:10:30 (a 60 s step); no point 10:20 to 10:31 (an
+    # 11-minute gap), when traffic was twice the windows' around it.
     gap = set(range(int(at("10:20") - T0) + 30, int(at("10:31") - T0), 30))
-    w.router(skip={int(at("09:10") - T0) + 30} | gap)
+    w.router(lambda t: 240.0 if at("10:20") <= t < at("10:35") else 120.0 if t >= at("10:00")
+             else 60.0, skip={int(at("09:10") - T0) + 30} | gap)
     w.build()
     doc, rec = w.files()
     rows = rec["windows"]
     assert rows[2]["requests"] == 600 and rows[2]["rate_from"] == "read"
-    # The gap touches 10:20, 10:25 and 10:30: not read, filled from 10:15 and the
-    # next read window (10:35).
-    filled = [r for r in rows if r["rate_from"] == "filled"]
-    assert [r["start"] for r in filled] == ["10:20", "10:25", "10:30"]
-    assert filled[0]["why"].startswith("not read (") and "10:15, 10:35" in filled[0]["why"]
-    assert filled[0]["rate_per_s"] == 4.0 and rec["rate"]["filled"] == 3
+    # The gap touches 10:20, 10:25 and 10:30: not read. The counter rose by
+    # 30 x 240 across them, spread evenly, not the neighbours' 1200 each.
+    spread = [r for r in rows if r["rate_from"] == "spread"]
+    assert [r["start"] for r in spread] == ["10:20", "10:25", "10:30"]
+    assert spread[0]["why"].startswith("not read (")
+    assert "rose by 7200 from 10:20 to 10:35 UTC" in spread[0]["why"]
+    assert [r["requests"] for r in spread] == [2400] * 3
+    assert spread[0]["rate_per_s"] == 8.0 and rec["rate"]["spread"] == 3
+    assert rec["requests"] == 12 * 600 + 9 * 1200 + 3 * 2400
+
+
+def test_a_long_gap_in_the_problem_hour_is_never_filled(w):
+    w.missed("10:00")
+    w.router_sizes()
+    # No router point from 09:58 to 11:02: the whole problem hour.
+    w.router(skip=set(range(int(at("09:58") - T0) + 30, int(at("11:02") - T0), 30)))
+    with pytest.raises(TR.TrafficError) as e:
+        w.build()
+    msg = str(e.value)
+    assert "no window from 09:55 to 11:05 UTC can be read" in msg
+    assert "over 15 minutes is not filled" in msg
+    assert not (w.study / "twin").exists()
+    # vLLM's counter, read in every window, is used instead.
+    w.config(None, None)
+    w.vllm_requests(["pool-a-vllm-0", "pool-a-vllm-1"])
+    w.build()
+    _doc, rec = w.files()
+    assert rec["rate"]["source"] == "vllm" and rec["rate"]["spread"] == 0
+    assert "not filled" in rec["rate"]["router_not_used"]
+
+
+def test_a_gap_at_the_spans_edge_is_read_whole(w):
+    w.missed("10:00")
+    w.router_sizes()
+    # No point 08:52 to 09:04: the stretch 08:50-09:05 is read whole, before the span too.
+    w.router(lambda t: 60.0, skip=set(range(int(at("08:52") - T0) + 30,
+                                            int(at("09:04") - T0), 30)))
+    w.build()
+    _doc, rec = w.files()
+    first = rec["windows"][0]
+    assert first["rate_from"] == "spread" and first["requests"] == 600
+    assert "from 08:50 to 09:05 UTC" in first["why"]
+    # A gap from 08:40: the stretch not read is 20 minutes, too long.
+    w.router(lambda t: 60.0, skip=set(range(int(at("08:40") - T0) + 30,
+                                            int(at("09:04") - T0), 30)))
+    with pytest.raises(TR.TrafficError) as e:
+        w.build()
+    assert "no window from 08:45 to 09:05 UTC can be read" in str(e.value)
 
 
 def test_windows_with_no_requests_have_rate_zero_and_the_whole_spans_sizes(w):
@@ -251,6 +320,7 @@ def test_windows_with_no_requests_have_rate_zero_and_the_whole_spans_sizes(w):
 
 def test_without_a_router_the_vllm_counters_and_histograms_are_used(w):
     w.missed("10:00")
+    w.config(None, None)
     w.cache()
     w.series("vllm_request_success_total", [
         (dict(s, finished_reason=r), counter(lambda t: 15.0)) for s in SERVERS
@@ -264,7 +334,9 @@ def test_without_a_router_the_vllm_counters_and_histograms_are_used(w):
     doc, rec = w.files()
     wins = _client(doc)["lifecycle"]["windows"]
     assert {x["trace_rate"] for x in wins} == {2.0}
-    assert rec["rate"]["source"] == "vllm" and rec["rate"]["over"] == "the pool's servers"
+    assert rec["rate"]["source"] == "vllm"
+    assert rec["rate"]["over"] == (f"the pool's servers (snapshots/{DAY}/cluster-config/{NS}/"
+                                   "pods.json has no prefill server)")
     assert "no llm_d_epp_request_total saved" in rec["rate"]["router_not_used"]
     assert rec["sizes"]["prompt"]["metric"] == "vllm_request_prompt_tokens_bucket"
     assert wins[0]["input_distribution"]["params"] == {"50": 0.5, "550": 0.5}
@@ -285,6 +357,36 @@ def test_a_prefill_decode_pool_counts_vllm_requests_on_its_decode_servers(w):
     assert "prefix_group" not in _client(doc)
 
 
+def test_a_prefill_decode_pool_whose_series_show_no_role_stops(w):
+    # The saved config has prefill and decode servers; the series show no role.
+    w.missed("10:00")
+    w.router_sizes()
+    w.config("prefill", "decode")
+    w.vllm_requests(["pool-a-vllm-0", "pool-a-vllm-1"])
+    with pytest.raises(TR.TrafficError) as e:
+        w.build()
+    msg = str(e.value)
+    assert "pods.json shows prefill and decode servers" in msg
+    assert "counted twice" in msg
+    assert not (w.study / "twin").exists()
+
+
+def test_with_no_config_and_no_role_on_the_series_it_stops(w):
+    w.missed("10:00")
+    w.router_sizes()
+    w.vllm_requests(["pool-a-vllm-0", "pool-a-vllm-1"])
+    with pytest.raises(TR.TrafficError) as e:
+        w.build()
+    assert "whether the pool has prefill servers can't be told" in str(e.value)
+    # Series that show their role, and no prefill server, are enough.
+    w.series("vllm_request_success_total", [
+        ({"namespace": NS, "pod": p, "llm_d_ai_role": "decode"}, counter(lambda t: 15.0))
+        for p in ("pool-a-vllm-0", "pool-a-vllm-1")])
+    w.build()
+    _doc, rec = w.files()
+    assert rec["rate"]["over"] == "the pool's servers (their series show no prefill server)"
+
+
 def test_the_floors_onset_hours_are_the_default_span(tmp_path):
     w = Ws(tmp_path, goal=False)
     w.router()
@@ -299,6 +401,34 @@ def test_the_floors_onset_hours_are_the_default_span(tmp_path):
     assert sp["from"]["field"] == f"onset.data.hours_off.{DAY}"
     assert sp["warm_up_minutes"] == 0
     assert sp["notes"] == ["the warm-up is 0 minutes, not 60: the saved day starts at 00:00 UTC"]
+    assert len(sp["parts"]) == 1
+
+
+def test_problem_windows_far_apart_are_parts_each_with_its_own_warm_up(w):
+    w.missed("03:00", "22:00")
+    w.router()
+    w.router_sizes()
+    w.cache()
+    w.build()
+    doc, rec = w.files()
+    sp = rec["span"]
+    # Two problem hours, each with one warm-up hour: 4 hours, not 02:00-23:00.
+    assert sp["windows"] == 48
+    assert sp["parts"] == [
+        {"start": "02:00", "end": "04:00", "warm_up_minutes": 60, "windows": 24, "start_us": 0},
+        {"start": "21:00", "end": "23:00", "warm_up_minutes": 60, "windows": 24,
+         "start_us": 19 * H * 1_000_000}]
+    assert "2 parts" in sp["notes"][0]
+    wins = _client(doc)["lifecycle"]["windows"]
+    assert len(wins) == 48 and TR.problems(doc) == []
+    # Each part keeps its own time; nothing is replayed between them.
+    assert wins[23]["end_us"] == 2 * H * 1_000_000 and wins[24]["start_us"] == 19 * H * 1_000_000
+    rows = rec["windows"]
+    assert [r["warm_up"] for r in rows] == ([True] * 12 + [False] * 12) * 2
+    assert rec["prefix"]["hit_rate"] == 0.3
+    code, out, _err = _cli("sim", "traffic", "--case", CASE, "--day", DAY,
+                           "--workspace", str(w.ws))
+    assert code == 0 and "parts: 02:00 to 04:00, 21:00 to 23:00" in out
 
 
 def test_a_goal_window_off_the_5_minute_lines_is_widened(w):
@@ -414,9 +544,19 @@ def test_empirical_tables():
     assert TR.empirical(None) is None
 
 
-def test_fill_takes_the_nearest_read_windows():
-    assert TR.fill([1.0, None, 3.0]) == [(1.0, None), (2.0, [0, 2]), (3.0, None)]
-    assert TR.fill([None, None, 4.0]) == [(4.0, [2]), (4.0, [2]), (4.0, None)]
+def test_spread_keeps_the_total_in_whole_requests():
+    assert TR.spread(7, 3) == [3, 2, 2]
+    assert TR.spread(6, 3) == [2, 2, 2]
+    assert TR.spread(0, 2) == [0, 0]
+
+
+def test_the_trace_rate_gives_blis_exactly_the_count():
+    # BLIS v0.26.0 makes ceil(trace_rate x window seconds) requests in a window.
+    assert TR.trace_rate(2) == 0.006666 and TR.trace_rate(600) == 2.0
+    assert TR.trace_rate(0) == 0.0
+    for n in range(3001):
+        r = yaml.safe_load(yaml.safe_dump(TR.trace_rate(n)))
+        assert math.ceil(r * TR.WINDOW_S) == n, n
 
 
 def _good():

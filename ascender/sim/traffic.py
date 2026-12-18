@@ -12,7 +12,7 @@ folder (the folder `ascender sim twin` writes; ascender/sim/twin.py):
                 trace or a replay, never this file).
   traffic.json  where every number came from: the span and why, each
                 window's request count and rate with the saved series it
-                was read from (or why it was filled), which size table
+                was read from (or how it was spread), which size table
                 each window uses, and the shared prompt start with how
                 rough it is.
 
@@ -23,6 +23,9 @@ with `rate_fraction`, a poisson `arrival`, client-level size spreads, and
 `lifecycle.windows`, each with `start_us`, `end_us` and its own
 `trace_rate`. `aggregate_rate: 0` is BLIS's absolute rate mode: each
 window's `trace_rate` is its rate in requests per second, used as it is.
+BLIS makes ceil(trace_rate x window seconds) requests in a window
+(generator.go generateRequestsForWindow), so each `trace_rate` is written
+just under count / 300, never over: the window gets exactly its count.
 A size spread is `type: empirical` with `params` a table of token count
 (an integer, written as a string key) -> probability. A window with its own
 sizes gives them as `input_distribution` / `output_distribution`; a window
@@ -35,23 +38,32 @@ windows are the finding's own when it has them: the windows its goal
 missed that day (`verdict/goals.json`, the SLO check). Otherwise the
 floor's onset: the hours it found off that day (`cases/ID/floor.json`,
 `onset.data.hours_off`; `ascender case floor ID` writes it). With neither,
-it stops and says so. The span runs from the first problem window's start
-(less the warm-up) to the last one's end, so it has no holes.
+it stops and says so. Each problem window gets its own warm-up hour: the
+span is one part per problem window, and parts that overlap or touch are
+one part. The hours between parts are not replayed (a busy day takes BLIS
+many minutes); BLIS's lifecycle windows need not be continuous, so the
+file keeps each part at its own time, with no traffic between parts.
 
 **Rate per window:** the increase of the router's request counter
 (`llm_d_epp_request_total`, or the older `inference_objective_request_total`)
 over the pool's EPPs that day (goals.pool_views). When the router has none
 for the pool, vLLM's `request_success_total` summed over the pool's
-servers (only the decode servers when the pool has prefill and decode
-servers: each request ends on both). How the counters are read
-(ascender/windows.py): a counter that goes down restarted, so its new value
-is the increase; a step of up to 5 minutes (a few missed scrapes) counts in
-the window it starts in; a longer one leaves every window it touches not
-read. A window
-not read takes the mean of the nearest read windows before and after it,
-and traffic.json marks it "filled" with why. A window with no requests has
-rate 0. When no window of the span can be read from either counter, it
-stops: no empty traffic is built.
+servers. A pool with prefill and decode servers counts each request on
+both, so then only its decode servers count: the series must show which
+those are (their role label, or "prefill" / "decode" in the pod names).
+Whether the pool has prefill servers comes from those series and from the
+saved config the twin is built from (twin.config_day, pods.json); when the
+config says it has and the series can't be split, or neither can tell, it
+stops. How the counters are read (ascender/windows.py): a counter that goes
+down restarted, so its new value is the increase; a step of up to 5
+minutes (a few missed scrapes) counts in the window it starts in; a longer
+one leaves every window it touches not read. A stretch of windows not read
+of up to 15 minutes takes the counter's real increase across it, spread
+evenly over its windows (traffic.json marks them "spread", with why). A
+longer stretch is not filled: that counter is not used (the next one is
+tried), since what happened in it can't be told. A window with no requests
+has rate 0. When neither counter gives every window of the span, it stops:
+no traffic is guessed.
 
 **Sizes per window:** the router's prompt and output size histograms
 (`llm_d_epp_request_input_tokens`, `..._output_tokens`, or the older
@@ -79,8 +91,8 @@ both for one day). `ascender sim twin` keeps traffic built for the same day
 when it rebuilds the twin, and drops traffic built for another day (its
 twin.json notes say which).
 
-Reads saved data only (the day's series, goals.json and floor.json). Runs
-nothing. Needs no go.
+Reads saved data only (the day's series, goals.json, floor.json and the
+saved pods.json). Runs nothing. Needs no go.
 """
 from __future__ import annotations
 
@@ -103,8 +115,11 @@ TRAFFIC, RECORD = "traffic.yaml", "traffic.json"
 FILES = (TRAFFIC, RECORD)
 #: One window of the traffic file, in seconds.
 WINDOW_S = 300
-#: The warm-up before the problem's first window, in seconds.
+#: The warm-up before each problem window, in seconds.
 WARMUP_S = 3600
+#: The longest stretch of windows not read that takes the counter's increase
+#: across it, spread evenly. A longer one is not filled.
+MAX_SPREAD_S = 900
 #: The BLIS release whose workload spec this file follows.
 FORMAT_REF = "v0.26.0"
 CLIENT_ID = "replay"
@@ -339,25 +354,38 @@ def onset_hours(ws: Path, case_id: str, day: str) -> Optional[dict[str, Any]]:
 
 
 def span(day: str, problem: Mapping[str, Any]) -> dict[str, Any]:
-    """The span: the problem's windows, plus the warm-up hour before, on
-    5-minute lines and inside the day."""
+    """The span: one part per problem window, each with the warm-up hour
+    before it, on 5-minute lines and inside the day. Parts that overlap or
+    touch are one part; the hours between parts are left out."""
     t0 = wr.day_start(day)
-    first = min(s for s, _e in problem["windows"])
-    last = max(e for _s, e in problem["windows"])
-    notes = []
-    start = math.floor((first - WARMUP_S - t0) / WINDOW_S) * WINDOW_S + t0
-    end = math.ceil((last - t0) / WINDOW_S) * WINDOW_S + t0
-    if start < t0:
+    notes: list[str] = []
+    parts: list[dict[str, float]] = []
+    for s, e in sorted(problem["windows"]):
+        start = max(t0, math.floor((s - WARMUP_S - t0) / WINDOW_S) * WINDOW_S + t0)
+        end = min(t0 + wr.DAY_S, math.ceil((e - t0) / WINDOW_S) * WINDOW_S + t0)
+        if parts and start <= parts[-1]["end"]:
+            parts[-1]["end"] = max(parts[-1]["end"], end)
+            parts[-1]["problem_end"] = max(parts[-1]["problem_end"], e)
+        else:
+            parts.append({"start": start, "end": end, "problem_start": s, "problem_end": e})
+    first = parts[0]["problem_start"]
+    if first - WARMUP_S < t0:
         notes.append(f"the warm-up is {int((first - t0) // 60)} minutes, not 60: the saved day "
                      "starts at 00:00 UTC")
-        start = t0
-    if end > t0 + wr.DAY_S:
-        end = t0 + wr.DAY_S
-    if (first - t0) % WINDOW_S or (last - t0) % WINDOW_S:
+    if any((s - t0) % WINDOW_S or (e - t0) % WINDOW_S for s, e in problem["windows"]):
         notes.append("the problem's windows are not on 5-minute lines; the span is widened "
                      "to them")
-    return {"start": start, "end": end, "problem_start": first, "problem_end": last,
+    if len(parts) > 1:
+        notes.append(f"the span is {len(parts)} parts, each with its own warm-up; the hours "
+                     "between them are not replayed and have no traffic in the file")
+    return {"start": parts[0]["start"], "end": parts[-1]["end"], "problem_start": first,
+            "problem_end": max(p["problem_end"] for p in parts), "parts": parts,
             "notes": notes}
+
+
+def _windows_of(sp: Mapping[str, Any]) -> list[tuple[float, float]]:
+    return [(t, t + WINDOW_S) for p in sp["parts"]
+            for t in range(int(p["start"]), int(p["end"]), WINDOW_S)]
 
 
 # --------------------------------------------------------------------------- #
@@ -411,9 +439,47 @@ def server_roles(series: wr.Series, folder: str, view: Any) -> set[str]:
     return out
 
 
-def _server_side(series: wr.Series, folder: str, view: Any
+#: (the roles of the pool's running server pods, the file), or (None, why not)
+Config = tuple[Optional[set[str]], str]
+
+
+def config_roles(ws: Path, cluster: Any, pool: Any, day: str) -> Config:
+    """The roles of the pool's running server pods ("prefill", "decode", or
+    "colocated" for neither) in the saved config that stands for `day`, the
+    one the twin is built from (twin.config_day); or (None, why not)."""
+    from ascender.collect import infer
+    from ascender.sim import twin as T
+    try:
+        cday = T.config_day(ws, pool.namespace, day)
+    except T.TwinError as e:
+        return None, str(e)
+    rel = f"snapshots/{cday}/cluster-config/{pool.namespace}/pods.json"
+    try:
+        pods = json.loads((Path(ws) / rel).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, f"{rel} can't be read: {e}"
+    members = next((m["value"] for m in infer.membership(pods, cluster, pool.namespace)
+                    if m["pool"] == pool.id), [])
+    by_name = {str((p.get("metadata") or {}).get("name")): p for p in infer.items(pods)}
+    epp_names = [e.name for e in cluster.epps]
+    roles = set()
+    for name in members:
+        pod = by_name.get(name) or {}
+        if (pod.get("status") or {}).get("phase") not in (None, "Running"):
+            continue
+        comp = infer.component_of(pod, pool, epp_names)
+        if comp != "epp":
+            roles.add(comp if comp in ("prefill", "decode") else "colocated")
+    if not roles:
+        return None, f"{rel} has no running server pod of pool {pool.id}"
+    return roles, rel
+
+
+def _server_side(series: wr.Series, folder: str, view: Any, config: Config
                  ) -> tuple[Optional[Any], Optional[str], Optional[str]]:
-    """(the filter for the pool's servers, words for it, why not)."""
+    """(the filter for the pool's servers, words for it, why not). A pool
+    with prefill and decode servers counts each request on both, so only its
+    decode servers count, and its series must show which those are."""
     from ascender import goals
     if view.shared_namespace and not view.server_label:
         return None, None, ("the pool shares its namespace and has no server_label, so its "
@@ -423,7 +489,23 @@ def _server_side(series: wr.Series, folder: str, view: Any
         return (goals.server_keep(view, "decode"),
                 "the pool's decode servers only (it has prefill and decode servers, and each "
                 "request is counted on both)", None)
-    return goals.server_keep(view, None), "the pool's servers", None
+    pods, where = config
+    unsplit = (f"its {folder} series do not show which are the decode servers (not every "
+               f"one has the {view.pool.role_label} label, or prefill or decode in its pod "
+               "name), so each request would be counted twice, once on each side")
+    if "prefill" in roles:
+        return None, None, f"some of the pool's servers are prefill servers, and {unsplit}"
+    if pods is not None and "prefill" in pods:
+        return None, None, f"{where} shows prefill and decode servers, and {unsplit}"
+    if pods is not None:
+        return (goals.server_keep(view, None),
+                f"the pool's servers ({where} has no prefill server)", None)
+    if "unknown" in roles:
+        return None, None, ("whether the pool has prefill servers can't be told: no saved "
+                            f"config says ({where}), and its {folder} series show no role, so "
+                            "each request may be counted once or twice")
+    return (goals.server_keep(view, None),
+            "the pool's servers (their series show no prefill server)", None)
 
 
 def _epp_side(view: Any) -> tuple[Optional[Any], Optional[str]]:
@@ -433,20 +515,84 @@ def _epp_side(view: Any) -> tuple[Optional[Any], Optional[str]]:
     return goals.epp_keep(view), None
 
 
-def rates(series: wr.Series, view: Any, day: str, wins: list
-          ) -> tuple[dict[str, Any], list[Optional[float]], list[str]]:
-    """(the source, each window's request count or None, why each is not
-    read). The router's counter first, else vLLM's."""
+#: One window's request count, and for a window not read how it was got
+#: ({"stretch", "total", "windows", "why"}), or None when read.
+Count = tuple[int, Optional[dict[str, Any]]]
+
+
+def _guarded(day: str, wins: list) -> list[tuple[float, float]]:
+    """The windows to read: the span's, plus MAX_SPREAD_S of windows before
+    and after each (inside the day), so a stretch not read at a part's edge
+    is seen whole: one that reaches past them is too long anyway."""
+    t0, g = wr.day_start(day), MAX_SPREAD_S // WINDOW_S
+    ks: set[int] = set()
+    for s, _e in wins:
+        k = int((s - t0) // WINDOW_S)
+        ks.update(range(max(0, k - g), min(wr.DAY_S // WINDOW_S, k + g + 1)))
+    return [(t0 + k * WINDOW_S, t0 + (k + 1) * WINDOW_S) for k in sorted(ks)]
+
+
+def spread(total: int, n: int) -> list[int]:
+    """`total` requests over `n` windows, as even as whole numbers go (the
+    first windows take one more), adding up to `total`."""
+    base, extra = divmod(max(int(total), 0), n)
+    return [base + (1 if i < extra else 0) for i in range(n)]
+
+
+def counts(series: wr.Series, folder: str, day: str, wins: list, keep: Any
+           ) -> tuple[Optional[list[Count]], Optional[str]]:
+    """(each window's request count, why not). A stretch of windows not read
+    of up to MAX_SPREAD_S takes the counter's increase across it (read with
+    no limit on the step), spread evenly; a longer one, or one whose increase
+    can't be read, is why not."""
+    ext = _guarded(day, wins)
+    row, why = _row(_table("counter", series, folder, day, ext, keep), len(ext))
+    if row is None:
+        return None, why
+    got: dict[float, Count] = {}
+    i = 0
+    while i < len(ext):
+        if row[i].known:
+            got[ext[i][0]] = (int(round(row[i].value)), None)
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(ext) and not row[j + 1].known and ext[j + 1][0] == ext[j][1]:
+            j += 1
+        a, b = ext[i][0], ext[j][1]
+        what = next((r.why or r.missing for r in row[i:j + 1] if r.why or r.missing), "")
+        stretch = f"{_hhmm(a)} to {_hhmm(b)} UTC"
+        if any(a <= s < b for s, _e in wins):
+            if b - a > MAX_SPREAD_S:
+                return None, (f"no window from {stretch} can be read ({what}); a stretch over "
+                              f"{MAX_SPREAD_S // 60} minutes is not filled: what happened in "
+                              "it can't be told")
+            r2, why2 = _row(wr.counter_table(series, folder, day, keep=keep, spans=[(a, b)],
+                                             max_step_s=math.inf), 1)
+            if r2 is None or not r2[0].known:
+                return None, (f"no window from {stretch} can be read ({what}), and the "
+                              "counter's increase across it can't be read either ("
+                              + str(why2 or (r2[0].why or r2[0].missing if r2 else "")) + ")")
+            total = int(round(r2[0].value))
+            for k, n in zip(range(i, j + 1), spread(total, j - i + 1)):
+                got[ext[k][0]] = (n, {"stretch": stretch, "total": total,
+                                      "windows": j - i + 1, "why": what})
+        i = j + 1
+    return [got[s] for s, _e in wins], None
+
+
+def rates(series: wr.Series, view: Any, day: str, wins: list, config: Config
+          ) -> tuple[dict[str, Any], list[Count]]:
+    """(the source, each window's request count). The router's counter
+    first, else vLLM's; each must give every window of the span."""
     tried = []
     keep, why = _epp_side(view)
     name = _first(series, ROUTER_REQUESTS)
     if keep is not None and name is not None:
-        row, why = _row(_table("counter", series, name, day, wins, keep), len(wins))
-        if row is not None:
+        got, why = counts(series, name, day, wins, keep)
+        if got is not None:
             return ({"source": "router", "metric": name, "file": f"snapshots/{day}/series/{name}/",
-                     "over": f"the pool's EPPs: {', '.join(view.epps or [])}"},
-                    [r.value if r.known else None for r in row],
-                    [r.why or r.missing or "" for r in row])
+                     "over": f"the pool's EPPs: {', '.join(view.epps or [])}"}, got)
     tried.append(f"router ({ROUTER_REQUESTS[0]}): "
                  + (why if keep is None or name is not None
                     else f"no {ROUTER_REQUESTS[0]} saved that day"))
@@ -454,37 +600,34 @@ def rates(series: wr.Series, view: Any, day: str, wins: list
     if not series.files(folder):
         tried.append(f"vLLM ({VLLM_REQUESTS}): none saved that day")
     else:
-        keep, words, why = _server_side(series, folder, view)
+        keep, words, why = _server_side(series, folder, view, config)
         if keep is not None:
-            row, why = _row(_table("counter", series, folder, day, wins, keep), len(wins))
-            if row is not None:
+            got, why = counts(series, folder, day, wins, keep)
+            if got is not None:
                 return ({"source": "vllm", "metric": folder,
                          "file": f"snapshots/{day}/series/{folder}/", "over": words,
-                         "router_not_used": tried[0]},
-                        [r.value if r.known else None for r in row],
-                        [r.why or r.missing or "" for r in row])
+                         "router_not_used": tried[0]}, got)
         tried.append(f"vLLM ({VLLM_REQUESTS}): {why}")
     raise TrafficError("the saved day has no usable request rate for the pool, so no traffic "
                        "is built: " + "; ".join(tried))
 
 
-def fill(values: Sequence[Optional[float]]) -> list[tuple[float, Optional[list[int]]]]:
-    """Each value, or for a None the mean of the nearest known values before
-    and after it, with the windows it came from."""
-    known = [i for i, v in enumerate(values) if v is not None]
-    out = []
-    for i, v in enumerate(values):
-        if v is not None:
-            out.append((float(v), None))
-            continue
-        near = [k for k in (max((k for k in known if k < i), default=None),
-                            min((k for k in known if k > i), default=None)) if k is not None]
-        out.append((sum(values[k] for k in near) / len(near), near))
-    return out
+def trace_rate(n: int) -> float:
+    """The `trace_rate` for `n` requests in one window. BLIS v0.26.0 makes
+    ceil(trace_rate x window seconds) requests (generator.go
+    generateRequestsForWindow), so a rate rounded up even a little makes
+    one request too many: it is written at 6 decimals, just under n / 300
+    when needed, so the window gets exactly n."""
+    if n <= 0:
+        return 0.0
+    r = round(n / WINDOW_S, 6)
+    while math.ceil(r * WINDOW_S) > n:
+        r = round(r - 1e-6, 6)
+    return r
 
 
-def size_tables(series: wr.Series, view: Any, day: str, wins: list, which: str
-                ) -> tuple[dict[str, Any], tuple]:
+def size_tables(series: wr.Series, view: Any, day: str, wins: list, which: str,
+                config: Config) -> tuple[dict[str, Any], tuple]:
     """(the source, each window's reading) for prompt or output sizes: the
     router's histogram first, else vLLM's."""
     tried = []
@@ -504,7 +647,7 @@ def size_tables(series: wr.Series, view: Any, day: str, wins: list, which: str
     if not series.files(folder):
         tried.append(f"vLLM ({VLLM_SIZES[which]}): none saved that day")
     else:
-        keep, words, why = _server_side(series, folder, view)
+        keep, words, why = _server_side(series, folder, view, config)
         if keep is not None:
             row, why = _row(_table("bucket", series, folder, day, wins, keep), len(wins))
             if row is not None and any((wr.requests(r.value) or 0) > 0 for r in row if r.known):
@@ -546,10 +689,10 @@ def mean_of(table: Mapping[str, float]) -> float:
     return sum(int(k) * p for k, p in table.items()) / tot if tot else 0.0
 
 
-def hit_rate(series: wr.Series, view: Any, day: str, start: float, end: float
+def hit_rate(series: wr.Series, view: Any, day: str, parts: Sequence[tuple[float, float]]
              ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
-    """({"hits", "queries", "rate", "files"}, why not) over the span and the
-    pool's servers."""
+    """({"hits", "queries", "rate", "files"}, why not) over the span's parts
+    and the pool's servers."""
     from ascender import goals
     if view.shared_namespace and not view.server_label:
         return None, ("the pool shares its namespace and has no server_label, so its servers' "
@@ -559,13 +702,16 @@ def hit_rate(series: wr.Series, view: Any, day: str, start: float, end: float
         name = _first(series, names)
         if name is None:
             return None, f"no {names[0]} saved that day"
-        # A ratio over the whole span: a gap's increase still counts.
+        # A ratio over each whole part: a gap's increase still counts.
         t = wr.counter_table(series, name, day, keep=goals.server_keep(view, None),
-                             spans=[(start, end)], max_step_s=math.inf)
-        row, why = _row(t, 1)
+                             spans=list(parts), max_step_s=math.inf)
+        row, why = _row(t, len(parts))
         if row is None:
             return None, f"{name}: {why}"
-        got[key] = (row[0].value, f"snapshots/{day}/series/{name}/")
+        off = next((r for r in row if not r.known), None)
+        if off is not None:
+            return None, f"{name}: {off.why or off.missing}"
+        got[key] = (sum(r.value for r in row), f"snapshots/{day}/series/{name}/")
     q, h = got["queries"][0], got["hits"][0]
     if q <= 0:
         return None, "no prefix-cache query in the span"
@@ -637,15 +783,15 @@ def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
             "(or it names no goal), and the floor's onset found no hour off that day. Run "
             f"the floor (`ascender case floor {case_id}`), or pick a day with a flag")
     sp = span(day, problem)
-    wins = [(t, t + WINDOW_S) for t in range(int(sp["start"]), int(sp["end"]), WINDOW_S)]
+    wins = _windows_of(sp)
     view = goals.pool_views(ws, day, cluster).get(pool.id)
     if view is None:
         raise TrafficError(f"pool {pool.id} is not in cluster.yaml")
     series = wr.Series(snap)
 
-    rate_src, counts, whys = rates(series, view, day, wins)
-    filled = fill(counts)
-    sizes = {k: size_tables(series, view, day, wins, k) for k in ("prompt", "output")}
+    config = config_roles(ws, cluster, pool, day)
+    rate_src, got = rates(series, view, day, wins, config)
+    sizes = {k: size_tables(series, view, day, wins, k, config) for k in ("prompt", "output")}
     whole = {}
     for k, (src, row) in sizes.items():
         added, dropped = wr.add_buckets(r.value for r in row if r.known)
@@ -659,19 +805,21 @@ def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
     t0 = sp["start"]
     rows, windows = [], []
     for i, (s, e) in enumerate(wins):
-        value, near = filled[i]
-        rate = value / WINDOW_S
+        n, how = got[i]
+        rate = trace_rate(n)
         w: dict[str, Any] = {"start_us": int((s - t0) * 1_000_000),
-                             "end_us": int((e - t0) * 1_000_000), "trace_rate": _r(rate)}
+                             "end_us": int((e - t0) * 1_000_000), "trace_rate": rate}
         row: dict[str, Any] = {"start": _hhmm(s), "end": _hhmm(e),
-                               "warm_up": s < sp["problem_start"],
-                               "requests": _r(value, 3), "rate_per_s": _r(rate)}
-        if near is None:
+                               "warm_up": not any(ps < e and s < pe
+                                                  for ps, pe in problem["windows"]),
+                               "requests": n, "rate_per_s": rate}
+        if how is None:
             row["rate_from"] = "read"
         else:
-            row["rate_from"] = "filled"
-            row["why"] = (f"not read ({whys[i] or 'no point'}); the mean of the nearest read "
-                          f"windows ({', '.join(_hhmm(wins[k][0]) for k in near)})")
+            row["rate_from"] = "spread"
+            row["why"] = (f"not read ({how['why'] or 'no point'}); the counter rose by "
+                          f"{how['total']} from {how['stretch']}, spread evenly over the "
+                          f"{how['windows']} windows of that stretch")
         for k, key in (("prompt", "input_distribution"), ("output", "output_distribution")):
             r = sizes[k][1][i]
             table = empirical(r.value) if r.known else None
@@ -692,7 +840,7 @@ def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
         "id": CLIENT_ID, "rate_fraction": 1.0, "arrival": {"process": "poisson"},
         "input_distribution": {"type": "empirical", "params": whole["prompt"]},
         "output_distribution": {"type": "empirical", "params": whole["output"]}}
-    hr, hwhy = hit_rate(series, view, day, sp["start"], sp["end"])
+    hr, hwhy = hit_rate(series, view, day, [(p["start"], p["end"]) for p in sp["parts"]])
     prefix: dict[str, Any] = {"group": None, "length": None, "rough": ROUGH,
                               "blis": BLIS_PREFIX_NOTE}
     if hr is None:
@@ -730,20 +878,28 @@ def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
                  "window_seconds": WINDOW_S, "windows": len(wins),
                  "from": {k: problem[k] for k in ("what", "file", "field")},
                  "problem_windows": [[_hhmm(s), _hhmm(e)] for s, e in problem["windows"]],
+                 "parts": [{"start": _hhmm(p["start"]), "end": _hhmm(p["end"]),
+                            "warm_up_minutes": int((p["problem_start"] - p["start"]) // 60),
+                            "windows": int((p["end"] - p["start"]) // WINDOW_S),
+                            "start_us": int((p["start"] - t0) * 1_000_000)}
+                           for p in sp["parts"]],
                  "notes": sp["notes"]},
         "rate": dict(rate_src, how=(
             "each window's increase of the counter, summed over the series kept; a step down "
             "is a restart (its new value is the increase); a step of up to 5 minutes counts "
             "in the window it starts in, a longer one leaves every window it touches not "
-            "read"),
-            filled=sum(r["rate_from"] == "filled" for r in rows)),
+            f"read; a stretch not read of up to {MAX_SPREAD_S // 60} minutes takes the "
+            "counter's increase across it, spread evenly, and a longer one is not used. "
+            "trace_rate is written just under requests / 300, as BLIS makes "
+            "ceil(trace_rate x 300) requests in a window"),
+            spread=sum(r["rate_from"] == "spread" for r in rows)),
         "sizes": {k: dict(src, how=(
             "each window's bucket increases, summed over the series kept, as an empirical "
             "table: each bucket stands at its middle, the +Inf bucket at the highest finite "
             "edge; a window with no size data takes the whole span's table"),
             own_windows=sum(r[f"{k}_sizes"] == "this window's" for r in rows))
             for k, (src, _row) in sizes.items()},
-        "requests": _r(sum(v for v, _n in filled), 3),
+        "requests": sum(n for n, _how in got),
         "prefix": prefix,
         "windows": rows}
     if pin.get("ref") != FORMAT_REF:
