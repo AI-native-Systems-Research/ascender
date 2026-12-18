@@ -1645,6 +1645,54 @@ keeps the traffic of the same day and drops another day's. It reads saved
 data only, runs nothing, and needs no go. Exit 0: written; 2: it can't be
 built, with why.
 
+**The check.** `ascender sim check --case ID` runs the finding's twin on its
+traffic in BLIS with 5 seeds, one run after another, and compares the
+simulated requests with what was measured that day, window by window. It
+runs only the pinned binary, on this computer's CPU (no GPU, no money), and
+needs no go. Each run takes from seconds to many minutes, by the number of
+requests in the span. Warm-up windows are run but not scored.
+
+- Measured, from the saved series of the pool's servers (in a pool with
+  prefill and decode servers, its decode servers): TTFT p50 and p90 and
+  time per output token p50 and p90 (from vLLM's histograms), throughput
+  (output tokens per second, from `generation_tokens_total`) and the
+  waiting queue (`num_requests_waiting`, summed over the servers). The
+  waiting queue is not compared in a pool with prefill and decode servers.
+- Simulated, from each seed's Result rows, grouped into the same windows
+  by arrival time. Each window gets the median over the seeds, and the
+  lowest and highest as its range.
+- Two scores per measure. **Level**: the median error over the windows
+  (|simulated - measured| / measured). **Shape**: the rank correlation
+  (Spearman) of simulated and measured across the windows: do they rise
+  and fall in the same windows? Fewer than 6 windows, or values that do
+  not change, give no shape score, and the check says why. The check's
+  scores are the worst measure's: the highest level and the lowest shape.
+
+It writes `check.json` in the `twin/` folder (each window's measured value,
+simulated value and range, the scores, and the known gaps) and adds one
+line to `sim/checks.jsonl` in the workspace, so each pool builds a record
+of how well BLIS fits it. The first known gap: BLIS v0.26.0 ignores the
+shared prefix for traffic with per-window rates, so the replay has no
+prefix-cache hits, and simulated TTFT tends to run high.
+
+The check passes when both scores are within your tolerance, in
+`cluster.yaml`:
+
+```yaml
+guide:
+  sim_tolerance: {level: 0.25, shape: 0.7}
+```
+
+`level` is the most error allowed (0.25 is 25%); `shape` the least rank
+correlation. There is no default. With no tolerance set (or one that can't
+be read), or no shape score, every check is shown to you as one inbox
+question (`twin:check:CHECK`, CHECK being the check's ID): answer `pass`
+or `fail` (`ascender case supply ID --key twin:check:CHECK --value pass
+--who NAME`). Your answer holds for that check only; a rebuilt twin or traffic is
+a new check. Exit 0: it passed; 1: it failed, waits on you, or nothing
+could be scored; 2: it can't run, with why (no twin or traffic, BLIS failed
+or took too long).
+
 ## Tests
 
 One run, from the root of the checkout, runs every test: the runner and

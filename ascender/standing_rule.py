@@ -232,6 +232,11 @@ LIMIT_PARTS = ("hours", "dollars")
 LOOP_KEY = "loop_limits"
 LOOP_PARTS = ("steps", "captures")
 LOOP_DEFAULTS = {"steps": 8, "captures": 3}
+#: The pool twin's check tolerance, next to the cost limit (guide.sim_tolerance;
+#: issue #209 phase 5): no default; with none set, every check waits for the
+#: owner (sim_tolerance).
+TOLERANCE_KEY = "sim_tolerance"
+TOLERANCE_PARTS = ("level", "shape")
 NOT_KNOWN = "not known"
 _SLUG = re.compile(r"[^a-z0-9._-]+")
 
@@ -1179,6 +1184,61 @@ def loop_text(lim: Mapping[str, Any]) -> str:
         return "no loop (steps is 0): each study is done as before"
     return (f"{lim['steps']} steps in a study, {lim['captures']} captures for a finding"
             + ("" if lim.get("set") else " (the defaults)"))
+
+
+def sim_tolerance(ws: Path) -> dict[str, Any]:
+    """The owner's tolerance for the pool twin's check (`ascender sim check`,
+    ascender/sim/check.py), from cluster.yaml guide.sim_tolerance:
+    {"set": bool, "level": number | None, "shape": number | None,
+    "problem": text | None}. `level` is the most the twin's level score (the
+    median error over the windows, 0.25 = 25%) may be; `shape` the least
+    its shape score (the rank correlation, -1 to 1) may be. Both parts are
+    needed. Not set, or not readable: "set" is False and every check waits
+    for the owner. There is no default."""
+    out: dict[str, Any] = {"set": False, "level": None, "shape": None, "problem": None}
+    try:
+        doc = _cluster_doc(ws)
+    except RuleError as exc:
+        return dict(out, problem=str(exc))
+    sec = doc.get(LIMIT_SECTION) if isinstance(doc, Mapping) else None
+    if sec is None:
+        return out
+    if not isinstance(sec, Mapping):
+        return dict(out, problem=f"cluster.yaml `{LIMIT_SECTION}:` is not a mapping")
+    tol = sec.get(TOLERANCE_KEY)
+    if tol is None:
+        return out
+    where = f"cluster.yaml `{LIMIT_SECTION}.{TOLERANCE_KEY}`"
+    if not isinstance(tol, Mapping) or not tol:
+        return dict(out, problem=f"{where} must be a mapping such as "
+                                 "{level: 0.25, shape: 0.7}")
+    extra = sorted(str(k) for k in tol if k not in TOLERANCE_PARTS)
+    if extra:
+        return dict(out, problem=f"{where} has {', '.join(extra)}: only level and shape "
+                                 "are read, so the tolerance is not used")
+    got: dict[str, float] = {}
+    for part in TOLERANCE_PARTS:
+        v = tol.get(part)
+        if v is None:
+            return dict(out, problem=f"{where} has no {part}: give both level and shape")
+        if not _number(v):
+            return dict(out, problem=f"{where}.{part} is {v!r}: give a number")
+        if part == "level" and v < 0:
+            return dict(out, problem=f"{where}.level is {v!r}: give a share of 0 or more "
+                                     "(0.25 is 25%)")
+        if part == "shape" and not -1 <= v <= 1:
+            return dict(out, problem=f"{where}.shape is {v!r}: give a rank correlation "
+                                     "from -1 to 1")
+        got[part] = float(v)
+    return dict(out, set=True, **got)
+
+
+def tolerance_text(tol: Mapping[str, Any]) -> str:
+    """The tolerance in plain words, or why there is none."""
+    if not tol.get("set"):
+        return "no tolerance set" + (f" ({tol['problem']})" if tol.get("problem") else "")
+    return (f"level error up to {tol['level']:.0%}, shape (rank correlation) at least "
+            f"{tol['shape']:g}")
 
 
 def limit_text(lim: Mapping[str, Any]) -> str:

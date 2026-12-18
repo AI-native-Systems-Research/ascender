@@ -19,6 +19,16 @@ models model-x (also by the source name example-org/Model-X), chips
 chip-y (packaging leaves GPUs per node open) and chip-y-packed (4 per node);
 `made-up-twice` is refused, as a name two entries claim.
 
+It answers `blis run` (no --check) as BLIS v0.26.0 does (cmd/result_output.go):
+a Result document (kind Result, schema_version 4) written to --output and
+printed. Its request rows come from the workload spec's lifecycle windows:
+ceil(trace_rate x 300) requests per window, evenly spaced, each with a
+made-up TTFT of (100 + 20 x trace_rate + seed) ms, a TPOT of (20 + 5 x
+trace_rate) ms, 50 output tokens and a scheduling delay of 50 x trace_rate
+ms; rows past --horizon are left out. $FAKE_BLIS_RUN picks a failure:
+`fail` (exit 1, a message), `hang` (sleeps, for a timeout), `no-result`
+(writes no --output), `old-result` (schema_version 3).
+
 `make_twin()` writes a made-up pool twin: scenario.yaml naming router.yaml,
 a made-up EndpointPickerConfig (ROUTER_CONFIG), and flags.json.
 """
@@ -103,6 +113,49 @@ FAKE = textwrap.dedent('''\
         with open(log, "a") as f:
             f.write(json.dumps(sys.argv[1:]) + "\\n")
     a = sys.argv[1:]
+
+
+    def run(a):
+        """`blis run` with a workload spec: a made-up Result (see make_fake_blis)."""
+        import math, time
+        import yaml
+        mode = os.environ.get("FAKE_BLIS_RUN", "")
+        if mode == "fail":
+            print("made-up failure: the run broke", file=sys.stderr)
+            sys.exit(1)
+        if mode == "hang":
+            time.sleep(120)
+        seed, horizon = int(a[a.index("--seed") + 1]), int(a[a.index("--horizon") + 1])
+        spec = yaml.safe_load(Path(a[a.index("--workload-spec") + 1]).read_text())
+        rows, k = [], 0
+        for w in spec["clients"][0]["lifecycle"]["windows"]:
+            rate = float(w["trace_rate"])
+            n = math.ceil(rate * 300 - 1e-9)
+            for j in range(n):
+                arrival = w["start_us"] + int((j + 0.5) * (w["end_us"] - w["start_us"]) / n)
+                ttft = int((100 + 20 * rate + seed) * 1000)
+                tpot = (20 + 5 * rate) * 1000.0
+                e2e = ttft + int(tpot * 49)
+                k += 1
+                rows.append({"id": f"request_{k}", "fate": "completed", "arrival_us": arrival,
+                             "ttft_us": ttft, "tpot_us": tpot, "e2e_us": e2e,
+                             "scheduling_delay_us": int(50000 * rate),
+                             "ended_us": arrival + e2e, "completion_index": k,
+                             "prompt_tokens": 100, "output_tokens": 50,
+                             "instance": "instance_0"})
+        rows = [r for r in rows if r["arrival_us"] < horizon]
+        doc = {"kind": "Result", "schema_version": 3 if mode == "old-result" else 4,
+               "name": f"fake-run-s{seed}",
+               "requests": {"generated": len(rows), "completed": len(rows), "timed_out": 0,
+                            "in_flight_at_horizon": 0, "queued_at_horizon": 0,
+                            "not_started": 0, "length_capped": 0},
+               "request_rows": rows}
+        if mode != "no-result":
+            Path(a[a.index("--output") + 1]).write_text(json.dumps(doc))
+        print(json.dumps(doc))
+        sys.exit(0)
+
+
     if a[:2] == ["catalog", "resolve"]:
         kind, name = a[2].lstrip("-"), a[3]
         if name == "made-up-twice":
@@ -118,6 +171,8 @@ FAKE = textwrap.dedent('''\
                                 "gpus_per_rack": None}
         print(json.dumps(doc))
         sys.exit(0)
+    if a[:1] == ["run"] and "--check" not in a:
+        run(a)
     if a[:1] != ["run"] or "--check" not in a:
         sys.exit(3)
     folder = Path(a[a.index("--scenarios") + 1])

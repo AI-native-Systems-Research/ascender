@@ -321,7 +321,11 @@ INVESTIGATION_STARTERS = {
 #: list, no shell, a timeout, and subprocess.run stops it by its own handle
 #: (tests/test_sim_facts.py, with a fake blis). sim/runcheck.py runs that
 #: binary's `blis run --check` the same way, after the same sha256 check
-#: (tests/investigation/test_sim_check.py, with a fake blis).
+#: (tests/investigation/test_sim_check.py, with a fake blis). sim/blisrun.py
+#: runs that binary's `blis run` on the pool twin (`ascender sim check`), one
+#: process at a time after the same sha256 check: an argv list, no shell,
+#: a timeout, and it kills only the process it started, through its own
+#: Popen handle (tests/test_sim_check_run.py, with a fake blis).
 #: ui/helper.py runs the owner's own helper bot command from cluster.yaml
 #: (guide.helper_command), once per question the owner asks in the page: an
 #: argv list checked as the notify command is, no shell, no input, with
@@ -330,7 +334,7 @@ INVESTIGATION_STARTERS = {
 PROGRAM_STARTERS = {"recorder/lists.py", "detect.py", "collect/kube.py", "rules/promlocal.py",
                     "launcher.py", "checkouts.py", "github.py",
                     "notify.py", "ui/helper.py", "sim/facts.py",
-                    "sim/runcheck.py"} | INVESTIGATION_STARTERS
+                    "sim/runcheck.py", "sim/blisrun.py"} | INVESTIGATION_STARTERS
 
 
 def test_only_known_files_start_programs():

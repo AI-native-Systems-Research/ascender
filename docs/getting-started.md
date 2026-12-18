@@ -639,10 +639,11 @@ the plan, reject a work item, or reopen a finding.
   answer it `fixed`.
 - File an issue on GitHub, in a session with you there.
 - Hand a work item to your operators.
-- Decide on the standing rule, and set the cost limit and the notify
-  command. Your agent may switch the rule on or off for you, but only on
-  your reply with its short code (`ascender standing-rule set`), and never
-  in a scheduled run.
+- Decide on the standing rule, and set the cost limit, the simulator's
+  tolerance (`guide.sim_tolerance`; until you set it, you judge each
+  check of a pool twin) and the notify command. Your agent may switch
+  the rule on or off for you, but only on your reply with its short code
+  (`ascender standing-rule set`), and never in a scheduled run.
 - Give your go on a change to `cluster.yaml`. An agent may draft one
   (`ascender cluster change draft`), and a `declare`, `retire` or `fix`
   answer on a pool-change item drafts one; it waits as a go card with a

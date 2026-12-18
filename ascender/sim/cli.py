@@ -35,6 +35,20 @@ twin/ folder of the finding's study (ascender/sim/traffic.py). It reads
 saved data only, runs nothing, and needs no go. Exit 0: written. Exit 2:
 it can't be built, with why (no problem window that day, no usable request
 rate or sizes, or the folder holds the twin of another day).
+
+    ascender sim check --case ID [--binary PATH] [--timeout S] [--workspace W] [--json]
+
+`check` runs the finding's pool twin on its traffic in BLIS with 5 seeds,
+one run after another, and compares the simulated requests with what was
+measured that day, window by window (ascender/sim/check.py). It writes
+check.json in the twin/ folder and adds one line to sim/checks.jsonl in the
+workspace. It runs only the pinned binary, on this computer's CPU (no GPU,
+no money), and needs no go. Each run takes from seconds to many minutes,
+by the number of requests in the span. Exit 0: the twin passed (by the
+owner's tolerance, guide.sim_tolerance, or the owner's own answer). Exit
+1: it failed, it waits for the owner (no tolerance is set: one question
+went to the inbox), or nothing could be scored. Exit 2: the check can't
+run, with why (no twin or traffic, BLIS failed or took too long).
 """
 from __future__ import annotations
 
@@ -196,6 +210,59 @@ def _cmd_traffic(args) -> int:
     return 0
 
 
+def _cmd_check(args) -> int:
+    import os
+    from ascender.recorder import cli as rcli
+    from ascender.sim import check as CK
+    if not rcli.resolve_workspace(args):
+        return 2
+    ws = Path(os.path.expanduser(args.workspace))
+    try:
+        binary = _binary(args)
+        if binary is None:
+            raise CK.CheckError("no blis_apparatus_root in the machine config, and no --binary; "
+                                "Ascender can't find the pinned BLIS binary")
+        res = CK.run(ws, args.case, binary=binary, timeout=args.timeout)
+    except (CK.CheckError, F.FactsError) as e:
+        print(f"ascender sim check: {e}", file=sys.stderr)
+        return 2
+    doc = res["doc"]
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True, default=str))
+    else:
+        sp, sc = doc["speed"], doc["scores"]
+        print(f"wrote {res['check']} (pool {doc['pool_id']}, {doc['day']}; check "
+              f"{doc['check_id']})")
+        print(f"  ran BLIS {len(doc['seeds'])} times (seeds {', '.join(map(str, doc['seeds']))}): "
+              f"{sp['requests']} simulated requests in {sp['seconds']:.0f} s")
+        print(f"  compared {doc['windows']['scored']} windows of 5 minutes "
+              f"({doc['windows']['warm_up']} warm-up windows not scored)")
+        for k, m in doc["metrics"].items():
+            if m.get("level") is None:
+                why = m.get("why") or m.get("level_why")
+                print(f"  {m['what']}: not scored ({why})")
+                continue
+            shape = (f"shape {m['shape']:.2f}" if m.get("shape") is not None
+                     else f"shape not scored ({m.get('shape_why')})")
+            print(f"  {m['what']}: level {m['level']:.0%} (simulated "
+                  f"{'higher' if (m.get('bias') or 0) > 0 else 'lower'}), {shape}")
+        if sc["level"] is not None:
+            print(f"  scores: level {sc['level']:.0%} ({sc['level_measure']}), shape "
+                  + (f"{sc['shape']:.2f} ({sc['shape_measure']})" if sc["shape"] is not None
+                     else "not scored"))
+        print(f"  outcome: {doc['outcome']}: {doc['why']}")
+        asked = res.get("asked")
+        if asked and asked.get("item"):
+            verb = "asked you" if asked["state"] == "asked" else "still waits on you"
+            print(f"  Ascender {verb}: inbox item {asked['item']} (answer `pass` or `fail`: "
+                  f"ascender case supply {doc['case_id']} --key {asked['key']} --value pass "
+                  "--who <your name>)")
+        elif asked:
+            print(f"  nobody was asked: {asked.get('why')}")
+        print(f"  known gap: {doc['known_gaps'][0]}")
+    return 0 if doc["outcome"] == "passed" else 1
+
+
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("sim", help="the BLIS simulator, run by Ascender itself")
     sub = p.add_subparsers(dest="sim_command", required=True)
@@ -235,3 +302,19 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     tr.add_argument("--workspace", default=None)
     tr.add_argument("--json", action="store_true", help="print JSON")
     tr.set_defaults(func=_cmd_traffic)
+    from ascender.sim import blisrun as BR
+    c = sub.add_parser(
+        "check", help="run the finding's pool twin on its traffic in BLIS (5 seeds, one after "
+                      "another, on this computer's CPU: no GPU, no money, no go needed) and "
+                      "compare it with what was measured that day. Each run takes from "
+                      "seconds to many minutes, by the requests in the span")
+    c.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    c.add_argument("--binary", default=None,
+                   help="the BLIS binary to run; default the lock's file under "
+                        "blis_apparatus_root. Its sha256 must be the lock's")
+    c.add_argument("--timeout", type=float, default=BR.TIMEOUT_S,
+                   help=f"seconds one BLIS run may take before it is stopped (default "
+                        f"{BR.TIMEOUT_S})")
+    c.add_argument("--workspace", default=None)
+    c.add_argument("--json", action="store_true", help="print JSON")
+    c.set_defaults(func=_cmd_check)

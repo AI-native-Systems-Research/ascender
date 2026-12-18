@@ -1,0 +1,221 @@
+"""Run the pool twin in BLIS, one seed at a time, and read the Results (#209).
+
+The check (`ascender sim check`, ascender/sim/check.py) runs the twin on
+its traffic with SEEDS; the before/after run will run it the same way,
+with the same seeds. This module is the one place that starts a BLIS
+simulation.
+
+**One run** (inference-sim v0.26.0, cmd/root.go and cmd/result_output.go):
+
+    blis run --scenarios TWIN --scenario scenario.yaml <flags.json>
+             --workload-spec TWIN/traffic.yaml --seed S --horizon H
+             --output RESULT --log error
+
+- The scenario names its router file itself; `flags.json` holds the
+  instance counts and the settings BLIS takes as run flags
+  (runcheck.flag_args).
+- The workload spec has no seed and no horizon (BLIS refuses a field
+  stated in both places), so the run sets them: `--seed` (it overrides the
+  spec's) and `--horizon`, in ticks, which are microseconds of simulated
+  time (the lifecycle windows' `start_us`). BLIS refuses a workload with
+  neither `num_requests` nor a horizon. The horizon is the end of the
+  traffic plus DRAIN_S, so the last windows' requests can finish.
+- `--output` writes the Result document (JSON, the same bytes stdout
+  carries). stdout is thrown away (it can be tens of MB), and stderr goes
+  to a log file next to the Result.
+- `--replications N` is not used: with it, BLIS keeps the request rows of
+  the first replication only (result.IntervalEstimate: "the sections of
+  the document other than metrics ... are those of the first
+  replication"). Each seed is its own run, so each seed has its rows.
+
+**The Result** (substrate/contracts/spec/result/result.go, `blis schema
+result`): `kind: Result`, `schema_version: 4`, `requests` (the count of
+each fate) and `request_rows`, one row per generated request, times in
+microseconds on the simulated clock: `arrival_us`, `fate`, and where the
+request produced them `ttft_us`, `tpot_us`, `e2e_us`, `ended_us`,
+`scheduling_delay_us`, `gateway_queue_delay_us`, `output_tokens`. At
+v0.26.0, `queue_entry_us` and `first_token_us` are in the schema but not
+written. read_result refuses a document of another kind or version.
+
+**Processes.** One BLIS process at a time, started here with its own
+Popen handle, waited for with a timeout. On a timeout, or when stop() is
+called (from another thread), the process it started is killed through
+that handle and waited for. Nothing is ever stopped by name or by process
+ID. The binary must be the pinned one (its sha256 is the lock's), checked
+before each run.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from ascender.sim import facts as F, runcheck
+
+#: The seeds every run uses: the check, and both sides of a before/after run.
+SEEDS = (1, 2, 3, 4, 5)
+#: Simulated seconds after the traffic ends, so the last requests can finish.
+DRAIN_S = 600
+#: Wall seconds one seed may take before it is stopped.
+TIMEOUT_S = 1800
+#: The Result this reads (substrate/contracts/spec/result, SchemaVersion).
+RESULT_KIND, RESULT_VERSION = "Result", 4
+#: The lines of BLIS's log kept when a run fails.
+LOG_TAIL = 5
+
+
+class RunError(Exception):
+    """A BLIS run could not be made or read; the message says why."""
+
+
+@dataclass
+class SeedRun:
+    """One seed's run: what ran, how it ended, and its rows."""
+    seed: int
+    argv: list[str]
+    exit: Optional[int] = None
+    seconds: float = 0.0
+    result: Optional[Path] = None
+    log: Optional[Path] = None
+    requests: dict[str, Any] = field(default_factory=dict)
+    rows: list[dict[str, Any]] = field(default_factory=list)
+
+    def summary(self) -> dict[str, Any]:
+        """For a record: no rows, no paths."""
+        return {"seed": self.seed, "exit": self.exit, "seconds": round(self.seconds, 3),
+                "requests": dict(self.requests), "rows": len(self.rows)}
+
+
+def horizon_us(traffic_end_us: int, drain_s: float = DRAIN_S) -> int:
+    """The run's horizon: the end of the traffic plus the drain."""
+    return int(traffic_end_us) + int(drain_s * 1_000_000)
+
+
+def argv(binary: Path, twin: Path, *, seed: int, horizon: int, output: Path,
+         flags: Optional[Mapping[str, Any]] = None, scenario: str = "scenario.yaml",
+         workload: str = "traffic.yaml") -> list[str]:
+    """The command line of one run (see the module doc)."""
+    twin = Path(twin).resolve()
+    return [str(binary), "run", "--scenarios", str(twin), "--scenario", scenario,
+            *runcheck.flag_args(flags), "--workload-spec", str(twin / workload),
+            "--seed", str(int(seed)), "--horizon", str(int(horizon)),
+            "--output", str(Path(output).resolve()), "--log", "error"]
+
+
+def read_result(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """(the fate counts, the request rows) of a Result file. Raises
+    RunError for a file that is not a Result Ascender knows."""
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RunError(f"the Result {Path(path).name} can't be read: {e}") from None
+    if not isinstance(doc, Mapping) or doc.get("kind") != RESULT_KIND:
+        raise RunError(f"{Path(path).name} is not a BLIS Result")
+    if doc.get("schema_version") != RESULT_VERSION:
+        raise RunError(f"{Path(path).name} is a Result of schema version "
+                       f"{doc.get('schema_version')!r}; Ascender reads version {RESULT_VERSION}")
+    rows = doc.get("request_rows") or []
+    if not isinstance(rows, list) or any(not isinstance(r, Mapping) for r in rows):
+        raise RunError(f"{Path(path).name}: request_rows is not a list of rows")
+    for r in rows:
+        if not isinstance(r.get("arrival_us"), int) or isinstance(r.get("arrival_us"), bool):
+            raise RunError(f"{Path(path).name}: a request row has no whole arrival_us")
+    req = doc.get("requests") if isinstance(doc.get("requests"), Mapping) else {}
+    return dict(req), [dict(r) for r in rows]
+
+
+def _tail(path: Optional[Path]) -> str:
+    try:
+        lines = [x for x in Path(path).read_text(encoding="utf-8",  # type: ignore[arg-type]
+                                                 errors="replace").splitlines() if x.strip()]
+    except (OSError, TypeError):
+        return "no message"
+    return " | ".join(lines[-LOG_TAIL:]) or "no message"
+
+
+class Runner:
+    """Runs one twin folder in BLIS with each seed, one process at a time.
+
+    `out`: the folder the Results and logs go in (made if missing).
+    `keep`: keep the Result files after reading them (they can be large).
+    `popen`: for tests; the default is subprocess.Popen."""
+
+    def __init__(self, binary: Path, twin: Path, out: Path, *, horizon: int,
+                 flags: Optional[Mapping[str, Any]] = None, seeds: Sequence[int] = SEEDS,
+                 timeout: float = TIMEOUT_S, keep: bool = False,
+                 popen: Callable[..., subprocess.Popen] = subprocess.Popen) -> None:
+        self.binary, self.twin, self.out = Path(binary), Path(twin), Path(out)
+        self.horizon, self.flags, self.seeds = int(horizon), dict(flags or {}), list(seeds)
+        self.timeout, self.keep, self.popen = float(timeout), keep, popen
+        self._lock = threading.Lock()
+        self._proc: Optional[subprocess.Popen] = None
+        self._stopped = False
+
+    def stop(self) -> None:
+        """Stop the run: kill the BLIS process this runner started, through its
+        own handle, and start no other."""
+        with self._lock:
+            self._stopped = True
+            proc = self._proc
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+
+    def run(self) -> list[SeedRun]:
+        """Run every seed in turn. Raises RunError when a run fails, times out,
+        is stopped, or writes no Result Ascender can read."""
+        bad = F.binary_problems(self.binary)
+        if bad:
+            raise RunError("; ".join(bad))
+        self.out.mkdir(parents=True, exist_ok=True)
+        return [self._one(s) for s in self.seeds]
+
+    def _one(self, seed: int) -> SeedRun:
+        result = self.out / f"result-seed-{seed}.json"
+        log = self.out / f"blis-seed-{seed}.log"
+        for p in (result, log):
+            if p.exists():
+                p.unlink()
+        run = SeedRun(seed=seed, argv=argv(self.binary, self.twin, seed=seed,
+                                           horizon=self.horizon, output=result,
+                                           flags=self.flags), result=result, log=log)
+        start = time.monotonic()
+        with open(log, "w", encoding="utf-8") as err:
+            with self._lock:
+                if self._stopped:
+                    raise RunError("the run was stopped")
+                try:
+                    proc = self.popen(run.argv, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=err)
+                except OSError as e:
+                    raise RunError(f"BLIS did not start: {e}") from None
+                self._proc = proc
+            try:
+                run.exit = proc.wait(timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise RunError(f"the BLIS run with seed {seed} took over {self.timeout:g} s "
+                               "and was stopped") from None
+            finally:
+                if proc.poll() is None:     # an interrupt: never leave it running
+                    proc.kill()
+                    proc.wait()
+                with self._lock:
+                    self._proc = None
+        run.seconds = time.monotonic() - start
+        if self._stopped:
+            raise RunError("the run was stopped")
+        if run.exit != 0:
+            raise RunError(f"the BLIS run with seed {seed} failed (exit {run.exit}): "
+                           f"{_tail(log)}")
+        if not result.is_file():
+            raise RunError(f"the BLIS run with seed {seed} wrote no Result: {_tail(log)}")
+        run.requests, run.rows = read_result(result)
+        if not self.keep:
+            result.unlink()
+            run.result = None
+        return run
