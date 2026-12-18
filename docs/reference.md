@@ -1785,8 +1785,8 @@ warnings, so the draft is refused until it carries it.
   rounded to whole requests, with the prompt and output sizes kept.
   `sim_check` says yes (a k it is given must be a number above 0). The
   run needs the finding's twin and its traffic, as every run does:
-  `ascender move-on` names `ascender sim twin` and `ascender sim traffic`
-  before the launch. With no k in the plan, the run tries k = 1.2, 1.5 and 2 (the
+  `ascender move-on` names `ascender sim twin --case ID --day D` and
+  `ascender sim traffic --case ID --day D` before the launch. With no k in the plan, the run tries k = 1.2, 1.5 and 2 (the
   plan's `sim_candidates`; give them as `change.values`). Every run, today's
   load too, uses BLIS's settle detector (`--detectors settle`), which says
   whether the backlog of requests keeps growing (overloaded). It is one
@@ -1866,6 +1866,40 @@ workspace. It reads saved data only, runs
 no BLIS and needs no go. `ascender sim prediction --case ID [--day D]`
 shows the prediction and its check (with `--day`, it runs the check as of
 that day first).
+
+**Moving to a new BLIS release.** Moving the pin (lock.json
+`upstreams.blis`) is your step; no code edits the lock. Then run
+`ascender sim recheck`. It reruns the check of every past study whose twin
+files are kept, on the binary the lock pins now, one twin at a time, with
+the old check's seeds. Each twin is scored against what its old check
+measured on the day. The result goes beside the old one, never over it
+(`twin/rechecks/<sha>/check.json`, with `old-check.json`, a copy of the old
+check), and a line goes in `sim/checks.jsonl` (`recheck_of` names the old
+check). Then `sim/rechecks/<sha>.json` shows each twin's level and shape
+with the old binary and the new, and the change per pool. A twin whose
+level rose, whose shape fell, whose check no longer passes, or that the new
+binary could not run is "worse": a drop in accuracy, shown first. A twin
+whose files changed since its check, or whose check already used the new
+binary, is skipped, with why. It holds the workspace's BLIS lock and runs
+on this computer's CPU (no GPU, no money). Each twin takes about as long as
+its first check did, so many twins can take hours. Stop it any time and
+run it again to go on: twins already rechecked on this binary are not run
+again.
+
+Until you have seen the recheck and said yes, no question run uses the new
+binary: `ascender sim check --case ID` refuses, `ascender move-on` stops a
+rung 2 round before its check and its run (a question for you), and the
+`blis` run's validate refuses. Each names `ascender sim recheck`.
+`ascender sim recheck --show` shows where the move stands and the newest
+summary. Your yes is
+`ascender sim recheck --approve CODE --who NAME --quote "yes CODE"`: CODE
+is the summary's short code, and the quote is your own words, with the
+code. It is recorded as a `blis-move-approved` event, and refused in an
+unattended session and for anyone but a person. With no kept twin to
+recheck, the recheck says so, and only your yes is needed. The
+investigation doctor says "pin moved, recheck not done" until then. A move
+is seen when a kept check or a line of `sim/checks.jsonl` names another
+binary; a workspace that never ran a check has nothing to compare.
 
 ## Tests
 

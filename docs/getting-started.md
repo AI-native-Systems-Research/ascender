@@ -650,6 +650,10 @@ the plan, reject a work item, or reopen a finding.
   short code, and changes nothing until you give your go. Or edit the
   file by hand, as before.
 - Approve new facts from the sweep, and rules shared with other clusters.
+- Move the BLIS pin to a new release, then run `ascender sim recheck` and
+  read how the new binary fits your kept pool twins. No simulator run
+  uses the new binary until you say yes with the recheck's short code
+  (`ascender sim recheck --approve CODE --who NAME --quote "yes CODE"`).
 
 ---
 

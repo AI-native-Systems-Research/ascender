@@ -31,6 +31,9 @@ capacity  capacity questions: load xk (the traffic times k, BLIS's settle
 prediction  the prediction a finding keeps at its verdict, checked against
             the days after the change went live (`ascender sim prediction`;
             the tick runs the check, reading saved data only).
+recheck   after the owner moved the BLIS pin: rerun every kept twin's
+          check on the new binary, show the change per pool, and hold
+          question runs until the owner says yes (`ascender sim recheck`).
 run       the before/after run, or a sweep (`python -m ascender.sim.run
           PREP`), started by the investigation runtime's `blis` adapter once
           approved.

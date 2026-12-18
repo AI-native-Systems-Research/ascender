@@ -677,3 +677,25 @@ def test_execute_runs_only_the_prepared_run(w):
     assert ad.execute(rec, _ctx(w)).argv == rec["argv"]
     with pytest.raises(BlisError):
         ad.execute(dict(rec, argv=[sys.executable, "-c", "pass"]), _ctx(w))
+
+
+def test_after_a_pin_move_the_run_waits_for_the_recheck_and_the_owner_s_yes(w):
+    """Phase 9: a check of another binary in sim/checks.jsonl means the pin
+    moved. validate refuses until `ascender sim recheck` ran and the owner
+    said yes to it."""
+    from ascender.sim import recheck as RC
+    ad, ctx = _adapter(w), _ctx(w)
+    assert ad.validate(_request(w), ctx) == []
+    p = CK.log_path(w.ws)
+    p.write_text(p.read_text() + json.dumps({"check_id": "made-up-old", "binary_sha256":
+                                             "e" * 64, "blis": "v0.0.1-made-up"}) + "\n")
+    probs = ad.validate(_request(w), ctx)
+    assert any("`ascender sim recheck`" in x and "eeeeeeeeeeee" in x for x in probs)
+    with pytest.raises(PrepareError, match="ascender sim recheck"):
+        ad.prepare(_request(w), ctx)
+    doc = RC.run(w.ws, binary=w.binary)["doc"]
+    assert [r["state"] for r in doc["twins"]] == ["skipped"]   # checked on this binary
+    assert any("waits for the owner's yes" in x for x in ad.validate(_request(w), ctx))
+    code = doc["short_code"]
+    RC.approve(w.ws, code, who="Avery", quote=f"yes {code}", environ={})
+    assert ad.validate(_request(w), ctx) == []

@@ -32,8 +32,10 @@ and its value is the plan's when the plan gives one: the plan's go covers
 that change only); the finding's twin, its traffic and its check exist;
 the check is current (made from the twin's files as they are now, with the
 binary the lock pins now) and passed (by the owner's tolerance or the
-owner's own answer); the run's output folder does not exist yet; and no
-other BLIS run holds the workspace's lock. The runtime validates again at
+owner's own answer); after the owner moved the BLIS pin, the recheck was
+shown to them and they said yes (ascender/sim/recheck.py gate); the run's
+output folder does not exist yet; and no other BLIS run holds the
+workspace's lock. The runtime validates again at
 launch, so a plan or pin that changed after the preparation stops it.
 
 prepare: the before files (the twin as checked), the after files (the same
@@ -411,6 +413,10 @@ class BlisAdapter(Adapter):
             out["problems"].append(f"finding {case_id}: {e}")
             return out
         out["case"] = case
+        from ascender.sim import recheck as RC
+        gate = RC.gate(ws)
+        if gate["state"] != "ok":
+            out["problems"].append(gate["why"])
         twin = T.for_case(ws, case)
         if twin is None:
             out["problems"].append(f"{case_id} has no pool twin: `ascender sim twin --case "

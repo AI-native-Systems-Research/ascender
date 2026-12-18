@@ -168,9 +168,11 @@ def test_blis_refusing_the_twin_is_a_failed_box_too(world, monkeypatch):
 
 
 def test_a_check_made_with_another_blis_binary_is_due_again(world, monkeypatch):
-    """The pin moved after the check passed: the check says nothing about
-    the binary that would run, so move-on names the check again."""
+    """The pin moved after the check passed: the round waits for the recheck
+    and the owner's yes (phase 9). Then the check says nothing about the
+    binary that would run, so move-on names the check again."""
     from ascender.investigation import upstreams as U
+    from ascender.sim import recheck as RC
     w = world
     _rung2(w, monkeypatch)
     for step in ("twin", "traffic", "check"):
@@ -179,6 +181,17 @@ def test_a_check_made_with_another_blis_binary_is_due_again(world, monkeypatch):
     real = U.entry
     moved = dict(real("blis"), binary={"file": "bin/blis", "sha256": "f" * 64})
     monkeypatch.setattr(U, "entry", lambda name: moved if name == "blis" else real(name))
+    e = _entry(w)
+    assert e["stop"] == "question" and "`ascender sim recheck`" in e["why"]
+    # The recheck's summary (made up: the fake pin has no binary to run), then
+    # the owner's yes with its code.
+    doc = RC.summarize(w.ws, [], sha="f" * 64, ref=moved.get("ref"),
+                       moved=RC.moved_from(w.ws), complete=True)
+    path = RC.summary_path(w.ws, "f" * 64)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc))
+    code = doc["short_code"]
+    RC.approve(w.ws, code, who="Avery", quote=f"yes {code}", environ={})
     e = _entry(w)
     assert e["step"] == "check" and "the lock now pins ffffffffffff" in e["why"]
     assert exits.twin_failed(w.ws, _case(w)) is None
@@ -331,3 +344,20 @@ def test_a_sim_command_that_can_t_do_its_box_records_it(world, monkeypatch, caps
     assert "is stuck at this step" in capsys.readouterr().err
     e = _entry(w)
     assert e["stop"] == "stuck" and e["hold"]["step"] == "traffic"
+
+
+def test_after_a_pin_move_the_round_stops_until_the_recheck_and_yes(world, monkeypatch):
+    """Phase 9: once a check of another BLIS binary is on record, the round's
+    check and run wait on the owner: `ascender sim recheck`, then their yes."""
+    from ascender.sim import check as CK
+    w = world
+    _rung2(w, monkeypatch)
+    for step in ("twin", "traffic"):
+        write_sim_box(w.ws, w.case_id, step)
+    p = CK.log_path(w.ws)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"check_id": "made-up-old", "binary_sha256": "e" * 64}) + "\n")
+    e = _entry(w)
+    assert e["stop"] == "question" and "`ascender sim recheck`" in e["why"]
+    write_sim_box(w.ws, w.case_id, "check")
+    assert _entry(w)["stop"] == "question"

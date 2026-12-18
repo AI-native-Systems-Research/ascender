@@ -78,6 +78,24 @@ day for a shipped change, so this is only for looking by hand. It reads
 saved data only, runs nothing, and needs no go. Exit 0: shown; 2: the
 finding kept no prediction, or it can't be read.
 
+    ascender sim recheck [--binary PATH] [--timeout S] [--workspace W] [--json]
+    ascender sim recheck --show [--workspace W] [--json]
+    ascender sim recheck --approve CODE --who W --quote "..." [--workspace W]
+
+`recheck` is for after the owner moved the BLIS pin to a new release
+(ascender/sim/recheck.py). It reruns the check of every past study whose
+twin files are kept, on the binary the lock pins now, one twin at a time
+under the workspace's BLIS lock. It writes each result beside the old one
+(twin/rechecks/<sha>/), adds its line to sim/checks.jsonl, and shows how
+the level and shape scores changed per pool (sim/rechecks/<sha>.json). It
+runs on this computer's CPU: each twin takes about as long as its first
+check did, so many twins can take hours. Stop it any time and run it again
+to go on. Until the owner says yes to what it shows (`--approve` with the
+summary's short code, their own words in `--quote`), no question run uses
+the new binary. `--show` runs nothing. Exit 0: done (or nothing to
+recheck, or shown); 1: stopped part way; 2: it can't run, or the yes is
+refused, with why.
+
 The `blis` run itself (the twin before and after one change, with the same
 seeds) is a launch of the investigation runtime, with capability `blis`
 (ascender/investigation/runtime/adapters/blis.py runs `python -m
@@ -388,6 +406,72 @@ def _cmd_prediction(args) -> int:
     return 0
 
 
+def _cmd_recheck(args) -> int:
+    import os
+    import signal
+    from ascender import unattended
+    from ascender.recorder import cli as rcli
+    from ascender.sim import recheck as RC
+    if not rcli.resolve_workspace(args):
+        return 2
+    ws = Path(os.path.expanduser(args.workspace))
+    if args.approve is not None:
+        try:
+            res = RC.approve(ws, args.approve, who=args.who, quote=args.quote, source="chat")
+        except (RC.RecheckError, unattended.Refused) as e:
+            print(f"ascender sim recheck: {e}", file=sys.stderr)
+            return 2
+        if args.json:
+            print(json.dumps(res, indent=2, sort_keys=True, default=str))
+        elif res["state"] == "already":
+            print(f"already said yes (event {res['event']}); nothing new was written")
+        else:
+            print(f"recorded the yes on the new BLIS binary (event {res['event']}, recheck "
+                  f"{res['summary']}). Question runs may use it now.")
+        return 0
+    if args.show:
+        gate = RC.gate(ws)
+        doc = RC.load_summary(ws)
+        if args.json:
+            print(json.dumps({"gate": gate, "summary": doc}, indent=2, sort_keys=True,
+                             default=str))
+            return 0
+        print(f"where the BLIS move stands: {gate['state']}: {gate['why']}")
+        for line in (doc or {}).get("lines") or []:
+            print(line)
+        return 0
+    state: dict = {}
+
+    def _stop(signum, frame):        # stop our own BLIS process, through its handle
+        state["stopped"] = True
+        r = state.get("runner")
+        if r is not None:
+            r.stop()
+
+    old = {sig: signal.signal(sig, _stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        binary = _binary(args)
+        if binary is None:
+            raise RC.RecheckError("no blis_apparatus_root in the machine config, and no "
+                                  "--binary; Ascender can't find the pinned BLIS binary")
+        res = RC.run(ws, binary=binary, timeout=args.timeout, state=state)
+    except (RC.RecheckError, F.FactsError) as e:
+        print(f"ascender sim recheck: {e}", file=sys.stderr)
+        return 2
+    finally:
+        for sig, h in old.items():
+            signal.signal(sig, h)
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True, default=str))
+    elif res["doc"] is None:
+        print(res["why"])
+    else:
+        print(f"wrote {res['summary']}")
+        for line in res["doc"]["lines"]:
+            print(line)
+    return 1 if res["state"] == "stopped" else 0
+
+
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("sim", help="the BLIS simulator, run by Ascender itself")
     sub = p.add_subparsers(dest="sim_command", required=True)
@@ -454,3 +538,28 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     pr.add_argument("--workspace", default=None)
     pr.add_argument("--json", action="store_true", help="print JSON")
     pr.set_defaults(func=_cmd_prediction)
+    words = ("after the owner moved the BLIS pin: rerun the check of every kept twin on the "
+             "new binary, one at a time, and show how the level and shape scores changed per "
+             "pool. It runs on this computer's CPU (no GPU, no money): each twin takes about "
+             "as long as its first check, so many twins can take hours. Stop it any time "
+             "(Ctrl-C) and run it again to go on. No question run uses the new binary until "
+             "the owner says yes to what it shows (--approve)")
+    rc = sub.add_parser("recheck", help=words, description=words)
+    rc.add_argument("--binary", default=None,
+                    help="the BLIS binary to run; default the lock's file under "
+                         "blis_apparatus_root. Its sha256 must be the lock's")
+    rc.add_argument("--timeout", type=float, default=BR.TIMEOUT_S,
+                    help=f"seconds one BLIS run may take before it is stopped (default "
+                         f"{BR.TIMEOUT_S})")
+    rc.add_argument("--show", action="store_true",
+                    help="run nothing: show where the move stands and the newest recheck")
+    rc.add_argument("--approve", default=None, metavar="CODE",
+                    help="record the owner's yes on the new binary, after they saw the "
+                         "recheck: CODE is its short code. Only the owner gives it; refused "
+                         "unattended")
+    rc.add_argument("--who", default=None, help="with --approve: the owner's name")
+    rc.add_argument("--quote", default=None,
+                    help="with --approve: the owner's own words, with the short code")
+    rc.add_argument("--workspace", default=None)
+    rc.add_argument("--json", action="store_true", help="print JSON")
+    rc.set_defaults(func=_cmd_recheck)

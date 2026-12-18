@@ -90,6 +90,14 @@ reasons known in advance, first of all: BLIS v0.26.0 ignores a client's
 `prefix_group` when the client has per-window rates, so the replay has no
 shared prefix and no prefix-cache hits, which makes simulated TTFT high.
 
+**A new BLIS release.** After the owner moves the pin, the check does not
+run until `ascender sim recheck` has rerun every kept check on the new
+binary and the owner said yes to what it showed (ascender/sim/recheck.py):
+a check.json made with the old binary is the record the recheck compares
+with, so it is not written over before then. Each line of
+`sim/checks.jsonl` names the binary's sha256 (`binary_sha256`), so the
+recheck can tell which binary each check used.
+
 Runs only the pinned BLIS binary, on this computer's CPU (no GPU, no
 money). It needs no go. A busy span can take many minutes (blisrun). It
 holds the workspace's BLIS lock while BLIS runs (ascender/sim/lock.py):
@@ -468,6 +476,61 @@ def simulated(runs: Sequence[BR.SeedRun], **kw: Any) -> dict[str, list[Optional[
     return out
 
 
+def build_metrics(meas: Mapping[str, Mapping[str, Any]],
+                  sim: Mapping[str, Sequence[Optional[Mapping[str, Any]]]],
+                  scored: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """check.json's `metrics`: each measure's measured and simulated value in
+    each scored window, and its scores (`meas` as measured() gives it, `sim`
+    as simulated() does)."""
+    metrics: dict[str, Any] = {}
+    for m in MEASURES:
+        got = meas[m["id"]]
+        mv = got.get("values") or [None] * len(scored)
+        sv = sim[m["id"]]
+        entry: dict[str, Any] = {"what": m["what"], "unit": m["unit"]}
+        if "why" in got:
+            entry["why"] = got["why"]
+        if got.get("from"):
+            entry["measured_from"] = got["from"]
+        sc = score(mv, [None if x is None else x["value"] for x in sv])
+        entry.update({k: _r(v) if isinstance(v, float) else v for k, v in sc.items()})
+        if "why" in got:
+            entry.pop("level_why", None)
+            entry.pop("shape_why", None)
+        entry["windows"] = [
+            {"start": w["hhmm"], "measured": _r(mv[i], 6),
+             **({"measured_why": got["whys"][i]} if got.get("whys") and got["whys"][i] else {}),
+             "simulated": None if sv[i] is None else _r(sv[i]["value"], 6),
+             "low": None if sv[i] is None else _r(sv[i]["low"], 6),
+             "high": None if sv[i] is None else _r(sv[i]["high"], 6),
+             "seeds": 0 if sv[i] is None else sv[i]["seeds"]}
+            for i, w in enumerate(scored)]
+        metrics[m["id"]] = entry
+    return metrics
+
+
+def measured_of(doc: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """The measured side of a check.json, as measured() gave it: what was
+    measured on the day does not change with the BLIS binary, so a recheck
+    (ascender/sim/recheck.py) compares the new runs with these numbers."""
+    out: dict[str, dict[str, Any]] = {}
+    metrics = doc.get("metrics") if isinstance(doc.get("metrics"), Mapping) else {}
+    for m in MEASURES:
+        entry = metrics.get(m["id"])
+        if not isinstance(entry, Mapping):
+            out[m["id"]] = {"why": "no measured value: the old check.json does not list it"}
+            continue
+        src = entry.get("measured_from")
+        if "why" in entry:
+            out[m["id"]] = {"why": entry["why"], **({"from": src} if src else {})}
+            continue
+        wins = [w for w in entry.get("windows") or [] if isinstance(w, Mapping)]
+        out[m["id"]] = {"values": [w.get("measured") for w in wins],
+                        "whys": [w.get("measured_why") for w in wins],
+                        **({"from": src} if src else {})}
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Scores
 # --------------------------------------------------------------------------- #
@@ -829,6 +892,12 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
     pd = "prefill" in (rec.get("servers") or {})
     meas = measured(ws, cluster, pool, day, scored, pd=pd)
 
+    from ascender.sim import recheck as RC
+    gate = RC.gate(ws)
+    if gate["state"] != "ok":
+        # The twin's check.json may be the record of the old binary; the
+        # recheck keeps it before a new check is written over it.
+        raise CheckError(gate["why"])
     pin = F.pin()
     horizon = BR.horizon_us(traffic_end_us(traffic))
     inputs = input_files(twin)
@@ -849,30 +918,7 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
 
     t0 = TR._at(day, str((traffic.get("span") or {}).get("start")))
     sim = simulated(runs, t0=t0, day0=wr.day_start(day), wins=scored, horizon_us=horizon)
-    metrics: dict[str, Any] = {}
-    for m in MEASURES:
-        got = meas[m["id"]]
-        mv = got.get("values") or [None] * len(scored)
-        sv = sim[m["id"]]
-        entry: dict[str, Any] = {"what": m["what"], "unit": m["unit"]}
-        if "why" in got:
-            entry["why"] = got["why"]
-        if got.get("from"):
-            entry["measured_from"] = got["from"]
-        sc = score(mv, [None if x is None else x["value"] for x in sv])
-        entry.update({k: _r(v) if isinstance(v, float) else v for k, v in sc.items()})
-        if "why" in got:
-            entry.pop("level_why", None)
-            entry.pop("shape_why", None)
-        entry["windows"] = [
-            {"start": w["hhmm"], "measured": _r(mv[i], 6),
-             **({"measured_why": got["whys"][i]} if got.get("whys") and got["whys"][i] else {}),
-             "simulated": None if sv[i] is None else _r(sv[i]["value"], 6),
-             "low": None if sv[i] is None else _r(sv[i]["low"], 6),
-             "high": None if sv[i] is None else _r(sv[i]["high"], 6),
-             "seeds": 0 if sv[i] is None else sv[i]["seeds"]}
-            for i, w in enumerate(scored)]
-        metrics[m["id"]] = entry
+    metrics = build_metrics(meas, sim, scored)
     sc = scores(metrics)
     tol = SR.sim_tolerance(ws)
     result, why = judge(sc, tol)
@@ -916,14 +962,24 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
                          "why": f"the question could not be written: {e}"}
             doc["asked"] = asked
     files.atomic_write_text(path, json.dumps(doc, indent=1, default=str) + "\n")
-    append_log(ws, {
-        "schema": LOG_SCHEMA, "check_id": cid, "case_id": case_id, "pool_id": pool.id,
-        "day": day, "checked_at": doc["checked_at"], "blis": pin.get("ref"),
-        "seeds": list(BR.SEEDS), "windows": len(scored),
+    append_log(ws, log_line(doc))
+    return {"case_id": case_id, "check": str(path), "doc": doc, "asked": asked}
+
+
+def log_line(doc: Mapping[str, Any]) -> dict[str, Any]:
+    """The check's line in sim/checks.jsonl, from its check.json."""
+    sc, tol, blis = doc["scores"], doc.get("tolerance") or {}, doc.get("blis") or {}
+    line = {
+        "schema": LOG_SCHEMA, "check_id": doc["check_id"], "case_id": doc["case_id"],
+        "pool_id": doc["pool_id"], "day": doc["day"], "checked_at": doc["checked_at"],
+        "blis": blis.get("ref"), "binary_sha256": blis.get("binary_sha256"),
+        "seeds": list(doc["seeds"]), "windows": doc["windows"]["scored"],
         "level": _r(sc["level"]), "level_measure": sc["level_measure"],
         "shape": _r(sc["shape"]), "shape_measure": sc["shape_measure"],
         "measures": {k: {"level": v.get("level"), "bias": v.get("bias"),
-                         "shape": v.get("shape")} for k, v in metrics.items()},
+                         "shape": v.get("shape")} for k, v in doc["metrics"].items()},
         "tolerance": {k: tol.get(k) for k in ("set", "level", "shape")},
-        "outcome": doc["outcome"], "decided_by": doc["decided_by"]})
-    return {"case_id": case_id, "check": str(path), "doc": doc, "asked": asked}
+        "outcome": doc["outcome"], "decided_by": doc["decided_by"]}
+    if doc.get("recheck"):
+        line["recheck_of"] = doc["recheck"].get("of")
+    return line

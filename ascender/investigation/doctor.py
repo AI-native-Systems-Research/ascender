@@ -24,6 +24,9 @@ when it is.
 `blis.binary` says whether the pinned BLIS binary (references/upstreams/
 lock.json) is under the apparatus root with the lock's sha256, and whether
 `ascender sim facts` was run for it. It never runs the binary.
+`blis.recheck` says, after the owner moved the pin, whether `ascender sim
+recheck` was done and the owner said yes (ascender/sim/recheck.py); while
+not, a warning names the step.
 """
 from __future__ import annotations
 
@@ -527,6 +530,21 @@ def blis_binary_info(root) -> dict:
     return out
 
 
+def blis_recheck_info(ws) -> dict:
+    """After the owner moved the BLIS pin: is the recheck done, and did the
+    owner say yes (ascender/sim/recheck.py gate)? {"state": ok | recheck |
+    approve | None (no workspace, or it can't be read), "why"}. Reads files
+    only; never runs the binary."""
+    if ws is None:
+        return {"state": None, "why": "no workspace, so no recheck to look at"}
+    try:
+        from ascender.sim import recheck
+        g = recheck.gate(ws)
+    except Exception as e:  # a workspace that can't be read: say so, don't crash
+        return {"state": None, "why": f"the recheck can't be read ({e})"}
+    return {"state": g["state"], "why": g["why"]}
+
+
 # --- methods ----------------------------------------------------------------
 
 def methods(tools: dict, engines: dict, blis: dict, repo_cfg: dict, cfgs: dict) -> dict:
@@ -659,7 +677,11 @@ def collect(cwd: str | os.PathLike | None = None, offline: bool = False) -> dict
         runs = {"root": None, "study_runs": None, "source": "workspace", "error": str(e),
                 "measured_at": None, "free_bytes": None, "free_gb": None}
 
+    blis["recheck"] = blis_recheck_info(Path(runs["root"]).parent if runs["root"] else None)
+
     warnings: list[str] = []
+    if blis["recheck"]["state"] not in (None, "ok"):
+        warnings.append(f"blis: {blis['recheck']['why']}")
     if not py["ok"]:
         warnings.append(f"Python {py['version']} is older than 3.10")
     if not pyyaml["available"]:
@@ -766,6 +788,12 @@ def human(r: dict) -> str:
              "ok; facts not made (ascender sim facts)" if bb["sha256_ok"] else
              "WRONG SHA256" if bb["present"] else "MISSING" if bb["path"] else "unknown")
     L.append(f"BLIS binary     {bb['tag'] or '?'}  {bb['path'] or ''}  {state}".rstrip())
+    rc = b.get("recheck") or {}
+    if rc.get("state") is not None:
+        L.append("BLIS recheck    " + {
+            "ok": "ok", "recheck": "pin moved, recheck not done (ascender sim recheck)",
+            "approve": "recheck done, waits for the owner's yes (ascender sim recheck "
+                       "--show)"}.get(rc["state"], str(rc["state"])))
     ru = r["runs"]
     L.append(f"Runs dir        {ru['root'] or 'UNKNOWN'} ({ru['source']}); free "
              f"{ru['free_gb'] if ru['free_gb'] is not None else '?'} GB")
