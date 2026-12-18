@@ -26,6 +26,7 @@ from ascender.cases import exits, stages, store
 from ascender.investigation import sim_check as SC
 from ascender.sim import (candidates as CA, capacity as CAP, change as CH, cost as CO,
                           run as RUN, traffic as TR, twin as T)
+from ascender.investigation.runtime.adapters import blis as blis_adapter
 from blis_fakes import facts_doc
 from test_sim_check_run import CASE, DAY
 from test_sim_run import World, _adapter, _ctx, _files, _prepare, _request
@@ -67,30 +68,52 @@ def test_one_key_matches_each_way_of_writing_a_setting():
     assert SC.setting_key("one server fewer") == "server-1:all"
     assert SC.setting_key("one server more") != SC.setting_key("one server fewer")
     assert SC.setting_key("--max-num-seqs=64") == SC.setting_key("max_num_seqs")
+    assert SC.setting_key("one server fewer", "colocated") == "server-1:all"
 
 
-def test_load_is_yes_only_when_the_twin_and_its_traffic_are_there(tmp_path, monkeypatch):
+@pytest.mark.parametrize("row,change,ok", [
+    # runtime-protocol.md: `role` or the name says the side.
+    ({"setting": "one server fewer"}, {"setting": "one server fewer", "role": "decode"}, True),
+    ({"setting": "one server fewer"}, {"setting": "one decode server fewer"}, True),
+    ({"setting": "one server fewer"}, {"setting": "one server fewer", "role": "colocated"},
+     True),
+    ({"setting": "one decode server fewer"}, {"setting": "one server fewer",
+                                              "role": "decode"}, True),
+    ({"setting": "one server fewer", "role": "decode"}, {"setting": "one decode server fewer"},
+     True),
+    ({"setting": "one prefill server fewer"}, {"setting": "one server fewer",
+                                               "role": "decode"}, False),
+    ({"setting": "one prefill server fewer"}, {"setting": "one server fewer"}, False),
+    ({"setting": "one server fewer"}, {"setting": "one server more", "role": "decode"}, False),
+])
+def test_the_runs_server_step_is_bound_to_the_plans_row(row, change, ok):
+    case = {"case_id": CASE, "plan": {"fields": {"rung": 2, "sim_check": [
+        dict(row, answer="yes")]}}}
+    probs = blis_adapter.BlisAdapter.plan_problems(case, change)
+    assert (probs == []) is ok, probs
+
+
+def test_load_is_yes_before_the_twin_is_built(tmp_path, monkeypatch):
+    """The normal flow builds the twin and its traffic only at the launch
+    step, after the exit and the plan ask sim_check: load xk's yes does not
+    wait for them (the run's own checks do)."""
     w = World(tmp_path, monkeypatch)
     no_twin = SC.check("load xk", _facts())
-    assert no_twin["answer"] == SC.NOT_ESTABLISHED and no_twin["kind"] == "load"
-    assert "no pool twin was given" in no_twin["why"]
+    assert (no_twin["answer"], no_twin["kind"]) == (SC.YES, "load")
+    assert no_twin["loads"] == [1.2, 1.5, 2] and "settle detector" in no_twin["why"]
+    assert "ascender sim traffic" in no_twin["why"]
     got = SC.check("load", _facts(), twin=w.twin)
-    assert got["answer"] == SC.YES and got["loads"] == [1.2, 1.5, 2]
-    assert "settle detector" in got["why"]
-    assert SC.check("load", _facts(), value="1.5", twin=w.twin)["loads"] == [1.5]
+    assert got["answer"] == SC.YES and "traffic are there" in got["why"]
+    assert SC.check("load", _facts(), value="1.5")["loads"] == [1.5]
     bad = SC.check("load", _facts(), value="lots", twin=w.twin)
     assert bad["answer"] == SC.NOT_ESTABLISHED and "a number above 0" in bad["why"]
-    (w.twin / TR.TRAFFIC).unlink()
-    gone = SC.check("load", _facts(), twin=w.twin)
-    assert gone["answer"] == SC.NOT_ESTABLISHED and "traffic.yaml" in gone["why"]
-    assert "ascender sim traffic" in gone["why"]
 
 
 def test_one_server_fewer_or_more_is_yes_with_its_flag():
     got = SC.check("one decode server fewer", _facts())
     assert (got["answer"], got["kind"], got["step"], got["role"], got["flag"]) == (
         SC.YES, "server-step", -1, "decode", "--decode-instances")
-    assert "busiest window" in got["why"]
+    assert "the day's busiest" in got["why"]
     plain = SC.check("one server more", _facts())
     assert plain["flag"] == "--num-instances" and plain["step"] == 1
     assert "prefill or decode flag" in plain["why"]
@@ -176,12 +199,22 @@ def test_most_seeds_overloaded_is_an_overload_some_is_said_apart():
     assert CAP.settle([ok, ok])["overloaded"] == "no"
     assert CAP.settle([ok, None])["overloaded"] == "not known"
     assert CAP.settle([over, over, ok])["reasons"] == ["grows"]
+    # INCOMPLETE is never "no": BLIS says it for a heavy latency tail before it
+    # tests whether the backlog grows.
+    tail = {"state": "INCOMPLETE", "reason": "tail index near or below 2"}
+    got = CAP.settle([tail] * 5)
+    assert got["overloaded"] == "not known" and got["incomplete"] == [tail["reason"]]
+    assert CAP.settle([ok, ok, tail])["overloaded"] == "not known"
 
 
-def _point(k, before, after, over="no", target_met=True):
+def _point(k, before, after, over="no", target_met=True, known=True, worse=None):
     g = {"id": "g1", "known": True, "result_before": "met" if target_met else "missed",
          "result_after": after}
-    return {"value": k, "goals": [g], "settle": {"overloaded": over}}
+    if not known:
+        g = {"id": "g1", "known": False, "why": "no simulated request in the problem's "
+                                               "windows has this time, before or after"}
+    return {"value": k, "goals": [g], "settle": {"overloaded": over},
+            "requests": {"worse": worse, "before": {"value": 0.0}, "after": {"value": 0.25}}}
 
 
 def test_the_limit_is_the_first_k_where_a_goal_met_today_is_missed():
@@ -204,8 +237,59 @@ def test_a_goal_missed_today_marks_no_limit_and_is_said_apart():
                                             _point(2, "missed", "missed", target_met=False)])
     assert got["k"] is None and got["missed_today"] == ["g1"]
     assert got["words"].startswith("no limit up to load x2")
+    assert "does not overload" not in got["words"]
     assert "already missed at today's load: goal g1" in got["words"]
-    assert "overloaded at today's load already" in got["words"]
+    assert "overloaded at today's load already, so overload marks no limit" in got["words"]
+
+
+def test_overload_today_marks_no_limit():
+    """Overloaded at today's load already: k = 1.2 overloading too is not the
+    limit; a goal met today and missed later still is."""
+    pts = [_point(1.2, "met", "met", over="yes"), _point(1.5, "met", "missed", over="yes")]
+    got = CAP.limit({"overloaded": "yes"}, pts)
+    assert got["k"] == 1.5 and got["first"]["overloaded"] is False
+    assert got["words"].startswith("the limit is at load x1.5: goal g1 is missed;")
+    none = CAP.limit({"overloaded": "yes"}, [_point(1.2, "met", "met", over="yes")])
+    assert none["k"] is None
+
+
+@pytest.mark.parametrize("point,words", [
+    # Every seed INCOMPLETE, the goal with no value: the scenario of a twin
+    # that falls far behind.
+    (dict(over="not known", known=False), "goal g1 has no value at this load"),
+    (dict(over="not known"), "settle detector can't tell"),
+    (dict(over="some"), "OVERLOADED in"),
+    (dict(worse="yes"), "more requests did not finish (25% of"),
+])
+def test_a_load_the_twin_cant_tell_is_never_called_fine(point, words):
+    st = {"overloaded": point.pop("over", "no"), "states": {"INCOMPLETE": 5}}
+    if st["overloaded"] == "some":
+        st["states"] = {"OVERLOADED": 2, "SETTLED": 3}
+    p = _point(2, "met", "met", **point)
+    p["settle"] = st
+    got = CAP.limit({"overloaded": "no"}, [_point(1.2, "met", "met"), p])
+    assert got["k"] is None and got["sure"] is False and got["unsure"][0]["k"] == 2
+    assert got["words"].startswith("no limit is shown up to load x2")
+    assert words in got["words"] and "does not overload" not in got["words"]
+    assert "does not show that the pool keeps up" in got["words"]
+    # Below a limit, it makes the limit "that k or lower".
+    later = _point(3, "met", "missed")
+    got = CAP.limit({"overloaded": "no"}, [p, later])
+    assert got["k"] == 3 and got["sure"] is False
+    assert got["words"].startswith("the limit is at load x3 or lower: goal g1 is missed; "
+                                   "below it the twin can't tell: at x2:")
+
+
+def test_a_settle_verdict_not_sure_today_is_said():
+    got = CAP.limit({"overloaded": "not known", "states": {"INCOMPLETE": 5},
+                     "incomplete": ["made-up reason"]}, [_point(1.2, "met", "met")])
+    assert got["sure"] is False and got["unsure"][0]["k"] == 1
+    assert "at today's load: BLIS's settle detector can't tell" in got["words"]
+    assert "INCOMPLETE: made-up reason" in got["words"]
+    sure = CAP.limit({"overloaded": "no"}, [_point(1.2, "met", "met")])
+    assert sure["sure"] is True
+    assert sure["words"] == ("no limit up to load x1.2 (tried k = 1.2): every goal met today "
+                             "is still met, and the twin does not overload")
 
 
 # --------------------------------------------------------------------------- #
@@ -350,7 +434,9 @@ def test_prepare_scales_the_traffic_turns_on_the_detector_and_counts_each_run(lw
     reqs = [spec["load"]["requests"]] + [p["requests"] for p in spec["load"]["points"]]
     assert est["how"].startswith(" + ".join(map(str, reqs)) + " requests")
     assert reqs[0] < reqs[1] < reqs[2] < reqs[3]
-    assert any("no measured day had the higher loads" in g for g in spec["known_gaps"])
+    # A warning the draft answer must carry, not only a known gap.
+    assert prep.material["warnings"][0] == blis_adapter.LOAD_GAP
+    assert spec["warnings"] == prep.material["warnings"]
     assert prep.material["load"]["values"] == [1.2, 1.5, 2]
     assert any(line.startswith("load xk:") for line in prep.summary)
 
@@ -399,7 +485,11 @@ def test_k_one_is_today_s_load_and_is_left_out(lw):
 # The `blis` run: one server fewer or more
 # --------------------------------------------------------------------------- #
 
-def test_one_server_fewer_runs_on_the_busiest_window_only(tmp_path, monkeypatch):
+def test_one_server_fewer_falls_back_to_the_busiest_problem_window_and_says_so(tmp_path,
+                                                                               monkeypatch):
+    """The saved day has no request counter, so the day's busiest window
+    can't be read: the run covers the busiest problem window, and a warning
+    the draft answer must carry says the day's peak was not run."""
     w = World(tmp_path, monkeypatch).ready(monkeypatch)
     _plan(w, [{"setting": "one server fewer", "answer": "yes"}])
     ad, ctx = _adapter(w), _ctx(w)
@@ -412,22 +502,78 @@ def test_one_server_fewer_runs_on_the_busiest_window_only(tmp_path, monkeypatch)
     assert spec["flags"]["before"]["--num-instances"] == 2
     assert spec["flags"]["after"]["--num-instances"] == 1
     assert [x["hhmm"] for x in spec["windows"]] == ["10:15"]
-    assert spec["busiest"]["kept_requests"] == 1020
+    assert spec["busiest"]["kept_requests"] == 1020 and spec["busiest"]["day_peak"] is False
     assert prep.files["before/traffic.yaml"] == prep.files["after/traffic.yaml"]
     kept = yaml.safe_load(prep.files["before/traffic.yaml"])["clients"][0]["lifecycle"]
     assert len(kept["windows"]) == 13
     assert spec["horizon_us"] == spec["busiest"]["end_us"] + 600 * 1_000_000
     assert "1020 requests x 5 seeds x 2 runs" in prep.material["cost_estimate"]["how"]
     assert spec["change"]["what"].startswith("one server fewer: --num-instances 2 to 1")
-    assert any("only the busiest 5-minute window" in g for g in spec["known_gaps"])
+    warns = prep.material["warnings"]
+    assert warns[0].startswith("the run covers one 5-minute window only, the busiest of the "
+                               "problem's windows (10:15 to 10:20 UTC, 120 requests)")
+    assert warns[1].startswith("the day's busiest window can't be read (")
+    assert "at the day's peak the pool may still need that server" in warns[1]
+    assert spec["warnings"] == warns
     doc = RUN.run(ctx.prep_dir)
     assert doc["windows"]["compared"] == 1 and doc["windows"]["from"] == "10:15"
-    assert "busiest 5-minute window" in doc["windows"]["how"]
+    assert "the day's busiest could not be read" in doc["windows"]["how"]
     assert doc["busiest"]["start"] == "10:15"
     assert doc["goals"][0]["known"] and doc["requests"]["before"]["value"] == 0
     inv = {"inv_id": "inv-made-up-2", "exit_code": 0, "cancel_requested_at": None}
     col = ad.collect(inv, record, ctx)
-    assert any("only the busiest 5-minute window" in x["text"] for x in col["limitations"])
+    assert any(x["text"] == warns[0] for x in col["limitations"])
+    # The draft answer must carry the run's warnings once it was launched.
+    case = {"rung": 2, "plan": {"run_warnings": {"p-1": warns}},
+            "launches": [{"prep_id": "p-1"}]}
+    assert exits.draft_warning_problems(case, json.dumps({"answer": "made up"})) == warns
+    assert exits.draft_warning_problems(case, json.dumps({"caveats": warns})) == []
+
+
+def _router_day(w, busy_from, busy_to):
+    """The pool's router counter and size histograms for the whole day: 30
+    requests a 30 s step (1 a second), 60 from busy_from to busy_to."""
+    from test_sim_check_run import NS, T0, counter, hist
+    epp = {"namespace": NS, "app_kubernetes_io_name": "pool-a-epp", "model_name": "model-x"}
+    lo, hi = T0 + busy_from * 3600, T0 + busy_to * 3600
+    w.series("llm_d_epp_request_total", [(epp, counter(
+        lambda t: 60.0 if lo <= t < hi else 30.0))])
+    w.series("llm_d_epp_request_input_tokens_bucket",
+             hist(epp, lambda t: {128.0: 30.0, math.inf: 30.0}))
+    w.series("llm_d_epp_request_output_tokens_bucket",
+             hist(epp, lambda t: {64.0: 30.0, math.inf: 30.0}))
+
+
+def test_one_server_fewer_runs_on_the_days_busiest_window(tmp_path, monkeypatch):
+    """The problem's windows are 10:00 to 11:00; the day is busiest at
+    18:00. The step runs there, built from the saved series, and a warning
+    says the twin's check did not cover that window."""
+    w = World(tmp_path, monkeypatch).ready(monkeypatch)
+    _router_day(w, 18, 19)
+    _plan(w, [{"setting": "one server fewer", "answer": "yes"}])
+    ad, ctx = _adapter(w), _ctx(w)
+    ad, prep, record = _prepare(w, ctx, _request(w, {"setting": "one server fewer"}))
+    spec = json.loads(prep.files[RUN.RUN_FILE])
+    assert [x["hhmm"] for x in spec["windows"]] == ["18:00"]
+    b = spec["busiest"]
+    assert (b["start"], b["requests"], b["from"], b["day_peak"]) == ("18:00", 600, "17:00", True)
+    assert b["kept_requests"] == 12 * 300 + 600
+    assert spec["t0"] == TR._at(DAY, "17:00")
+    kept = yaml.safe_load(prep.files["before/traffic.yaml"])["clients"][0]["lifecycle"]
+    assert len(kept["windows"]) == 13 and kept["windows"][-1]["trace_rate"] == 2.0
+    assert prep.files["before/traffic.yaml"] == prep.files["after/traffic.yaml"]
+    assert spec["horizon_us"] == b["end_us"] + 600 * 1_000_000
+    warns = prep.material["warnings"]
+    assert warns[0].startswith("the run covers one 5-minute window only, the day's busiest "
+                               "window (18:00 to 18:05 UTC, 600 requests), with its warm-up "
+                               "from 17:00")
+    assert "the twin was not checked there" in warns[1]
+    assert spec["change"]["what"].endswith("on the day's busiest window (18:00 UTC) and its "
+                                           "warm-up")
+    doc = RUN.run(ctx.prep_dir)
+    assert doc["windows"]["compared"] == 1 and doc["windows"]["from"] == "18:00"
+    assert doc["windows"]["how"].startswith("the day's busiest 5-minute window")
+    assert doc["requests"]["before"]["value"] is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -510,8 +656,8 @@ class _Tools:
         return SC.check(setting, _facts(), value=value, twin=twin)
 
 
-def test_the_plan_check_gives_load_its_default_loads_and_needs_the_twin(tmp_path,
-                                                                       monkeypatch):
+def test_the_plan_check_gives_load_its_default_loads_before_the_twin_is_built(tmp_path,
+                                                                              monkeypatch):
     w = World(tmp_path, monkeypatch)
     doc = {"rung": 2, "rung_why": "x", "predicted_gain": "x", "cost_estimate": "x",
            "side_effects_to_watch": "none: made up",
@@ -520,5 +666,21 @@ def test_the_plan_check_gives_load_its_default_loads_and_needs_the_twin(tmp_path
     got: dict = {}
     assert stages.check_plan_fields(doc, _Tools(w.twin), twin=w.twin, candidates=got) == []
     assert list(got) == ["load xk"] and got["load xk"]["values"] == [1.2, 1.5, 2]
-    errs = stages.check_plan_fields(doc, _Tools(w.twin))           # no twin yet
-    assert any("'not established' for 'load xk'" in e for e in errs)
+    # The new round's study has no twin yet: move-on builds it at the launch step.
+    got = {}
+    assert stages.check_plan_fields(doc, _Tools(w.twin), candidates=got) == []
+    assert got["load xk"]["values"] == [1.2, 1.5, 2]
+
+
+@pytest.mark.parametrize("esc,row,ok", [
+    ("load", "load xk", True), ("load xk", "Load", True), ("load", "max_num_seqs", False),
+    ("one server fewer", "one decode server fewer", True),
+    ("one decode server fewer", "one server fewer", True),
+    ("one decode server fewer", "one prefill server fewer", False),
+    ("one server fewer", "one server more", False),
+    ("--max-num-seqs", "max_num_seqs", True)])
+def test_the_escalated_plan_names_the_exits_setting_in_any_of_its_forms(esc, row, ok):
+    case = {"escalation": {"to": "simulator", "lead": 2, "setting": esc}}
+    doc = {"rung": 2, "sim_check": [{"setting": row, "answer": "yes"}]}
+    errs = exits.plan_problems(case, doc)
+    assert (errs == []) is ok, errs

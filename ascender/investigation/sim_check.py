@@ -8,10 +8,9 @@ The answer is exactly one of four, on the first line of output:
 
   yes              a vLLM setting `blis fields` lists as modelled (with
                    where to write it), a server count (the instance run
-                   flags; also one server fewer or more), load xk when the
-                   pool twin and its traffic are there, or a router setting
-                   when `blis run --check` accepts the pool twin with the
-                   change written into its router config
+                   flags; also one server fewer or more), load xk, or a
+                   router setting when `blis run --check` accepts the pool
+                   twin with the change written into its router config
   no               a vLLM setting `blis fields` lists as not_modelled (with
                    its BLIS issue), or a router change `blis run --check`
                    refuses while it accepts the twin as it is (with BLIS's
@@ -57,17 +56,26 @@ instance run flags set it.
 
   load xk          "load", "load xk", "load ×k", "traffic load": every
                    window of the twin's traffic carries k times its
-                   requests (the sizes kept). Yes when the finding's pool
-                   twin and its traffic are there (--twin), else not
-                   established (they are built first). A k given (--value)
-                   must be a number above 0. With no k, the run tries
-                   DEFAULT_LOADS (1.2, 1.5 and 2), each with BLIS's settle
-                   detector, as one run.
+                   requests (the sizes kept). Yes: the answer does not
+                   depend on what the twin holds. The run needs the
+                   finding's pool twin and its traffic, as every run does;
+                   move-on builds them before the launch, and the run's
+                   checks refuse to start without them. A k given (--value)
+                   must be a number above 0, else not established. With no
+                   k, the run tries DEFAULT_LOADS (1.2, 1.5 and 2), each
+                   with BLIS's settle detector, as one run.
   one server fewer "one server fewer", "one decode server more", "one fewer
   or more         prefill server", ...: the instance run flags, one up or
                    down. Yes. In a pool with prefill and decode servers, the
                    name (or the run's role) says which side. The run covers
-                   the busiest window of the problem's hours only.
+                   one 5-minute window: the day's busiest, with its warm-up
+                   (the busiest of the problem's windows when the saved day
+                   can't be read whole, and the answer says so).
+
+The plan's row and the run's change are matched by setting_key (each way
+of writing a setting gives one key) and covers: a server step whose row
+names no side covers either side, as a vLLM setting's row covers each
+role.
 
 **A router setting** is any path in the EPP's EndpointPickerConfig
 (`flowControl.priorityBands[0].maxRequests`), a plugin's parameter
@@ -341,15 +349,34 @@ def step_words(step: int, role: Optional[str]) -> str:
 def setting_key(text: str, role: Optional[str] = None) -> str:
     """One key for each way of writing a setting: a vLLM flag or field name
     as _key gives it, "load" for load xk, and "server-1:decode" (the step and
-    the role; `role` when the name gives none) for one server fewer or
-    more. The plan's row and the run's change are matched by it."""
+    the side; `role` when the name gives none) for one server fewer or
+    more. A server step with no side, or the role "colocated" (a pool with
+    no prefill/decode split), is "server-1:all"."""
     name = _split(str(text))[0]
     cap = capacity(name)
     if cap is None:
         return _key(name)
     if cap["kind"] == "load":
         return "load"
-    return f"server{cap['step']:+d}:{cap['role'] or role or 'all'}"
+    side = cap["role"] or (role if role in ("prefill", "decode") else None)
+    return f"server{cap['step']:+d}:{side or 'all'}"
+
+
+def covers(row: str, change: str, *, row_role: Optional[str] = None,
+           change_role: Optional[str] = None) -> bool:
+    """Whether the setting a plan (or an exit) names covers the change: the
+    same key (setting_key), or a server step that names no side and the same
+    step on either side. A plan row "one server fewer" covers a run's "one
+    decode server fewer" (or "one server fewer" with role decode), as a
+    vLLM setting's row covers the change on each role; a row "one prefill
+    server fewer" does not cover the decode side."""
+    a, b = setting_key(row, row_role), setting_key(change, change_role)
+    if a == b:
+        return True
+    if capacity(_split(str(row))[0]) is None or not a.endswith(":all"):
+        return False
+    return capacity(_split(str(change))[0]) is not None and \
+        b.split(":", 1)[0] == a.split(":", 1)[0]
 
 
 def load_k(value: Any) -> Optional[float]:
@@ -603,7 +630,9 @@ def _router_answer(out: dict, path: str, value: Any, facts: Mapping[str, Any],
 
 
 def _load_answer(out: dict, value: Any, twin: Optional[Path]) -> dict:
-    """load xk: yes when the pool twin and its traffic are there."""
+    """load xk: yes (a k given must be a number above 0). The answer does
+    not depend on the twin's files: the run needs them, as every run does,
+    and its own checks refuse to start without them."""
     from ascender.sim import traffic as TR
     ks = DEFAULT_LOADS
     out.update(kind="load")
@@ -616,21 +645,15 @@ def _load_answer(out: dict, value: Any, twin: Optional[Path]) -> dict:
             return out
         ks = (k,)
     out["loads"] = list(ks)
-    if twin is None:
-        out["why"] = (f"{head}, so it needs the finding's pool twin and its traffic, and "
-                      f"{NO_TWIN}; `ascender sim traffic --case ID --day D` then builds its "
-                      "traffic")
-        return out
-    twin = Path(twin)
-    missing = [n for n in (TWIN_SCENARIO, TR.TRAFFIC, TR.RECORD) if not (twin / n).is_file()]
-    if missing:
-        out["why"] = (f"{head}, but {twin} holds no {' or '.join(missing)} (`ascender sim twin` "
-                      "and `ascender sim traffic --case ID --day D` build them)")
-        return out
     out["answer"] = YES
-    out["why"] = (f"{head}: the twin and its traffic are there; the run tries k = "
-                  + ", ".join(f"{k:g}" for k in ks)
-                  + ", each with BLIS's settle detector (--detectors settle), as one run")
+    there = twin is not None and all((Path(twin) / n).is_file()
+                                     for n in (TWIN_SCENARIO, TR.TRAFFIC, TR.RECORD))
+    out["why"] = (f"{head}; the run tries k = " + ", ".join(f"{k:g}" for k in ks)
+                  + ", each with BLIS's settle detector (--detectors settle), as one run. "
+                  + ("The finding's pool twin and its traffic are there" if there else
+                     "It runs on the finding's pool twin and its traffic: `ascender sim twin` "
+                     "and `ascender sim traffic --case ID --day D` build them before the "
+                     "launch (move-on names them)"))
     return out
 
 
@@ -695,7 +718,9 @@ def check(setting: str, facts: Optional[Mapping[str, Any]] = None, *,
                         f"sets with the run flag {flag}"
                         + ("" if cap["role"] else " (or the prefill or decode flag, in a pool "
                                                   "with both)")
-                        + "; the run covers the busiest window of the problem's hours only"))
+                        + "; the run covers one 5-minute window only: the day's busiest, with "
+                          "its warm-up hour (the busiest of the problem's windows when the "
+                          "saved day can't be read whole)"))
         return out
     flag = server_count(name)
     if flag:

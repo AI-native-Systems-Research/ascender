@@ -1501,8 +1501,8 @@ finding's first run.
 `sim_check` answers from BLIS's own field list (`blis fields`, saved by
 `ascender sim facts`): **yes** for a vLLM setting BLIS models (with where
 to write it), a server count (the instance run flags; also one server
-fewer or more), load xk once the pool twin and its traffic are built
-(see "Capacity questions" below), or a router setting
+fewer or more), load xk (see "Capacity questions" below), or a router
+setting
 `blis run --check` accepts on the pool's twin with the change written in;
 **no** for one it does not model (with its BLIS issue), or a router change
 BLIS refuses while it accepts the twin as it is; **no effect** for one BLIS
@@ -1783,9 +1783,10 @@ warnings, so the draft is refused until it carries it.
 - **Load xk** (the lead's `setting` is `load`, or `load xk`): every
   5-minute window of the twin's traffic carries k times its requests,
   rounded to whole requests, with the prompt and output sizes kept.
-  `sim_check` says yes once the finding's twin and its traffic are built
-  (`ascender sim twin --case ID --day D`, then `ascender sim traffic --case
-  ID --day D`), and not established before. With no k in the plan, the run tries k = 1.2, 1.5 and 2 (the
+  `sim_check` says yes (a k it is given must be a number above 0). The
+  run needs the finding's twin and its traffic, as every run does:
+  `ascender move-on` names `ascender sim twin` and `ascender sim traffic`
+  before the launch. With no k in the plan, the run tries k = 1.2, 1.5 and 2 (the
   plan's `sim_candidates`; give them as `change.values`). Every run, today's
   load too, uses BLIS's settle detector (`--detectors settle`), which says
   whether the backlog of requests keeps growing (overloaded). It is one
@@ -1793,19 +1794,33 @@ warnings, so the draft is refused until it carries it.
   `compare.json` holds each k against today's load on every goal, the
   settle verdicts, and `limit`: the first k where a goal the pool meets
   today is missed (its median over the seeds) or the twin overloads (more
-  than half the seeds say so). Goals already missed today are listed apart.
-  The answer says that the twin was checked at today's load only.
+  than half the seeds say so). Goals already missed today are listed apart,
+  and overload marks no limit when the twin is overloaded at today's load
+  already. A load where the twin can't tell is never taken as fine: the
+  settle detector INCOMPLETE (BLIS says so for a heavy latency tail before
+  it tests whether the backlog grows) or split, a goal with no value, or
+  more requests left unfinished than today. Then the limit is "that k or
+  lower", or "no limit is shown", with why (`limit.sure`, `limit.unsure`).
+  The run's warning that the twin was checked at today's load only goes
+  in the draft answer word for word (the draft is refused until it does).
 - **One server fewer, or more** (`one server fewer`, `one decode server
   more`, ...): the instance run flag one down or up from the twin's count.
-  In a pool with prefill and decode servers, say which side. It takes no
-  value. Before and after both run on the busiest 5-minute window of the
-  problem's windows only (the one with the most requests in
-  `traffic.json`), with the hour before it as warm-up, and the cost counts
-  those requests. The answer says so.
+  In a pool with prefill and decode servers, say which side (in the name,
+  or the change's `role`). It takes no value. Before and after both run on
+  the day's busiest 5-minute window only (the most requests by the pool's
+  request counter over the whole saved day), with the hour before it as
+  warm-up: its traffic is built from the saved series as the twin's is. The
+  cost counts those requests. When the whole day can't be read, the run
+  covers the busiest of the problem's windows instead. The run's warnings
+  say which window ran, that no other did, and when the day's peak could
+  not be read or the twin's check did not cover that window; the draft
+  answer carries them word for word.
 
 Both are bound to the plan like any change: the request's setting must be
-the one the plan's `sim_check` row names, and a k the plan names is the
-one the run sets. A capacity lead may be a traffic or hardware lead, not
+the one the plan's `sim_check` row names (`load` and `load xk` are one
+setting, and a server step whose row names no side covers either side),
+and a k the plan names is the one the run sets. The same match binds a
+round an exit started to its plan. A capacity lead may be a traffic or hardware lead, not
 only a software-settings lead. Two flags point to them: a headroom or
 peer-group flag that servers sit idle points to "one server fewer", and a
 workload shape flag that the request rate rose above its normal (the

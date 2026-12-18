@@ -27,7 +27,7 @@ candidates  the values a sweep tries when a lead names a setting but no
 front     `blis front` on a sweep's values (which are on each front).
 capacity  capacity questions: load xk (the traffic times k, BLIS's settle
           detector, the first k where a goal breaks), one server fewer or
-          more on the busiest window, and the leads flags point to.
+          more on the day's busiest window, and the leads flags point to.
 run       the before/after run, or a sweep (`python -m ascender.sim.run
           PREP`), started by the investigation runtime's `blis` adapter once
           approved.

@@ -488,8 +488,11 @@ Capacity questions. `change` {setting: "load", values: [1.2, 1.5, 2]}
 twin's traffic times k (whole requests, the sizes kept); every run gets
 `--detectors settle`, and `compare.json` holds each k against today's
 load and `limit`, the first k where a goal met today is missed or the twin
-overloads. The cost counts each run's own requests. `change` {setting:
-"one server fewer"} (or more; `role` or the name says the side in a
-prefill/decode pool; no value) steps the instance flag by one and runs
-before and after on the busiest window of the problem's windows, with its
-warm-up hour, only.
+overloads (or, where the twin can't tell, "that k or lower"). The cost
+counts each run's own requests. `change` {setting: "one server fewer"} (or
+more; `role` or the name says the side in a prefill/decode pool, and a
+plan row that names no side covers either; no value) steps the instance
+flag by one and runs before and after on the day's busiest window, with
+its warm-up hour, only (the busiest of the problem's windows when the day
+can't be read whole). Each one's caveats are the run's `warnings`: the
+answer carries them word for word.

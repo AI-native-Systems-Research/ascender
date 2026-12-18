@@ -219,7 +219,7 @@ and one run tries them all against the twin's current value ("what value
 is best?"). A capacity question names `load` (today's traffic times k;
 with no k the run tries 1.2, 1.5 and 2) or `one server fewer` (or more; in
 a pool with prefill and decode servers, say which side). `sim_check` says
-yes to `load` once the twin and its traffic are built.
+yes to both; the twin and its traffic are built before the run.
 
 ### Can the simulator model this setting?
 

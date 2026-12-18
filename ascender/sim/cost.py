@@ -12,8 +12,8 @@ Ascender works it out from what it measured:
 
 Capacity questions (#209, phase 7): a load xk run gives each run's own
 request count (today's, then each k's), and the minutes are their sum x
-seeds / speed. One server fewer or more counts the requests of the busiest
-window and its warm-up only, the part of the traffic the run covers.
+seeds / speed. One server fewer or more counts the requests of the day's
+busiest window and its warm-up only, the traffic the run covers.
   speed     the requests per second BLIS simulated on this computer in
             the twin's check (check.json `speed.requests_per_second`)
 

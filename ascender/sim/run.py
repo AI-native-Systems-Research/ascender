@@ -56,9 +56,11 @@ k where a goal met today is missed, or the twin overloads). A k whose
 engine refused part of the twin mid-run is left out, with why.
 
 **One server fewer or more** (#209, phase 7) is a before/after run whose
-traffic is the busiest window and its warm-up only (the adapter trims it);
-run.json's `windows` is that one window, and `windows_how` and `busiest`
-say so in compare.json.
+traffic is the day's busiest window and its warm-up only (the adapter
+builds it, or trims the twin's traffic to its busiest problem window when
+the day can't be read whole); run.json's `windows` is that one window,
+`t0` is where that traffic starts, and `windows_how` and `busiest` say so
+in compare.json.
 
 On SIGTERM or SIGINT (the runtime's cancel), it stops the BLIS process it
 started, through that process's own handle, starts no other, and writes

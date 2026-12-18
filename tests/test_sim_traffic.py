@@ -518,6 +518,37 @@ def test_a_goal_window_off_the_5_minute_lines_is_widened(w):
     assert "not on 5-minute lines" in rec["span"]["notes"][0]
 
 
+def test_the_days_busiest_window_has_its_own_traffic(w):
+    """One server fewer or more runs on the day's busiest window (#209,
+    phase 7), which can be far from the problem's hours."""
+    w.missed("03:00")
+    # 60 a step, 90 from 18:00 to 18:30; the busiest is 18:00 (first on a tie).
+    w.router(lambda t: 90.0 if at("18:00") <= t < at("18:30") else 60.0)
+    w.router_sizes()
+    got = TR.day_peak(w.ws, CASE, DAY)
+    assert got["peak"]["start"] == "18:00" and got["peak"]["requests"] == 900
+    assert got["peak"]["rate"]["source"] == "router"
+    doc = yaml.safe_load(got["traffic"])
+    assert TR.problems(doc) == [] and got["traffic"].startswith("# The traffic of pool-a")
+    rec = got["record"]
+    assert rec["day_peak"] is True
+    assert (rec["span"]["start"], rec["span"]["end"]) == ("17:00", "18:05")
+    assert [r["warm_up"] for r in rec["windows"]] == [True] * 12 + [False]
+    assert rec["windows"][-1]["requests"] == 900
+    assert "the day's busiest 5-minute window" in rec["span"]["from"]["what"]
+    # Nothing is written in the study.
+    assert not (w.study / "twin").exists()
+
+
+def test_the_days_busiest_window_needs_the_whole_day_read(w):
+    w.missed("03:00")
+    w.router_sizes()
+    # No router point from 12:00 to 13:00, and no vLLM counter.
+    w.router(skip=set(range(int(at("12:00") - T0), int(at("13:00") - T0), 30)))
+    with pytest.raises(TR.TrafficError, match="the whole day's request count can't be read"):
+        TR.day_peak(w.ws, CASE, DAY)
+
+
 # --------------------------------------------------------------------------- #
 # When it stops
 # --------------------------------------------------------------------------- #

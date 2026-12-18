@@ -282,7 +282,8 @@ change too: `load` (every window's requests times k; with no k in the
 plan, give the plan's loads 1.2, 1.5 and 2 as `values`, and the answer
 names the first k where a goal met today is missed or the twin overloads)
 or `one server fewer` / `one decode server more` (no value; it runs on the
-busiest window only). `RT prepare` writes the
+day's busiest window only). Their caveats are run warnings, so the answer
+carries them. `RT prepare` writes the
 after-twin, runs `blis run --check` on it, and computes the run's cost from
 the check's measured speed (dollars 0: it runs on this computer's CPU).
 That computed cost is what the limit is checked against. If the twin or

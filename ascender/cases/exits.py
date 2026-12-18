@@ -873,9 +873,13 @@ def plan_problems(case: Mapping[str, Any], doc: Mapping[str, Any]) -> list[str]:
         errs.append(f"{words}, so the plan is at rung {rung}, not {doc.get('rung')}")
     setting = esc.get("setting")
     if to == "simulator" and setting:
-        names = [SC.norm(str((x or {}).get("setting") or "")) for x in doc.get("sim_check") or []
-                 if isinstance(x, Mapping)]
-        if SC.norm(setting) not in names:
+        # Matched as the blis run's binding is (sim_check.covers): "load" is
+        # "load xk", and either one of a server step may name its side.
+        rows = [x for x in doc.get("sim_check") or [] if isinstance(x, Mapping)]
+        if not any(SC.covers(str(setting), str(x.get("setting") or ""),
+                             change_role=x.get("role"))
+                   or SC.covers(str(x.get("setting") or ""), str(setting),
+                                row_role=x.get("role")) for x in rows):
             errs.append(f"{words}: its sim_check lists the setting {setting}")
     if to == "rung3" and setting:
         name = str((((doc.get("rung3_case") or {}).get("setting") or {}).get("name")) or "")

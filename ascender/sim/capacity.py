@@ -14,13 +14,19 @@ no k the run tries LOADS (1.2, 1.5 and 2), each with BLIS's settle detector
 system keeps growing, SETTLED, OVERLOADED or INCOMPLETE; inference-sim
 v0.26.0 sim/saturation/settle.go). It is one run. The answer (limit) is the
 first k where a goal the pool meets today is missed, or the twin
-overloads.
+overloads. A k where the twin can't tell (the settle detector INCOMPLETE or
+split, a goal with no value, more requests left unfinished) is not taken as
+fine, and overload marks no limit when the twin is overloaded at today's
+load already (limit).
 
 **One server fewer, or more.** The instance run flags, one up or down
-(change.apply). The run covers the busiest window of the problem's hours
-only, with its warm-up: the 5-minute window with the most requests among
-the traffic's problem windows (traffic.json `windows`, the ones not
-warm-up), and the hour before it that the traffic holds (busiest, trim).
+(change.apply). The run covers one window, with its warm-up hour: the day's
+busiest 5-minute window, whose traffic traffic.day_peak builds from the
+saved series (busiest then reads it from that traffic's record). When the
+whole day can't be read, it is the window with the most requests among the
+twin's traffic's problem windows (traffic.json `windows`, the ones not
+warm-up), with the hour before it that the traffic holds (busiest, trim),
+and the answer says the day's peak was not run.
 
 **Leads** (leads_for). A finding whose flags say servers sit idle (a
 headroom entry of idle capacity, or a peer-group finding whose metric reads
@@ -198,8 +204,16 @@ def verdict_of(doc: Mapping[str, Any]) -> Optional[dict[str, Any]]:
 
 def settle(verdicts: Sequence[Optional[Mapping[str, Any]]]) -> dict[str, Any]:
     """The seeds' verdicts of one run: {"states": {state: seeds},
-    "overloaded": "yes" (more than half the seeds) | "some" | "no" |
-    "not known" (a seed with no verdict), "reasons"}."""
+    "overloaded": "yes" (more than half the seeds OVERLOADED) | "some" (an
+    OVERLOADED seed, not most) | "no" (every seed SETTLED) | "not known"
+    (no seed OVERLOADED, and a seed INCOMPLETE or with no verdict),
+    "reasons" (the OVERLOADED seeds'), "incomplete" (the INCOMPLETE seeds'
+    reasons)}.
+
+    INCOMPLETE is never "no": BLIS v0.26.0 (sim/saturation/settle.go) says
+    INCOMPLETE for a latency tail too heavy to read before it tests whether
+    the backlog grows, so a run whose backlog grows can come back
+    INCOMPLETE."""
     states: dict[str, int] = {}
     for v in verdicts:
         s = (v or {}).get("state") or "none"
@@ -210,13 +224,37 @@ def settle(verdicts: Sequence[Optional[Mapping[str, Any]]]) -> dict[str, Any]:
         word = "yes"
     elif over:
         word = "some"
-    elif n and "none" not in states:
+    elif n and states.get(SETTLED, 0) == n:
         word = "no"
     else:
         word = "not known"
     return {"states": states, "overloaded": word,
             "reasons": sorted({str(v["reason"]) for v in verdicts
-                               if v and v.get("state") == OVERLOADED and v.get("reason")})}
+                               if v and v.get("state") == OVERLOADED and v.get("reason")}),
+            "incomplete": sorted({str(v["reason"]) for v in verdicts
+                                  if v and v.get("state") == INCOMPLETE and v.get("reason")})}
+
+
+def _settle_doubt(st: Mapping[str, Any]) -> Optional[str]:
+    """Why a run's settle verdicts can't say whether the twin keeps up, or
+    None (all SETTLED, or most OVERLOADED)."""
+    word = st.get("overloaded")
+    if word in ("no", "yes"):
+        return None
+    states = st.get("states") or {}
+    n = sum(states.values()) if isinstance(states, Mapping) else 0
+    seeds = ", ".join(f"{k} in {v}" for k, v in sorted(states.items())) if n else "none"
+    out = f"BLIS's settle detector can't tell whether the twin keeps up (seeds: {seeds})"
+    if word == "some":
+        out = (f"BLIS's settle detector says OVERLOADED in {states.get(OVERLOADED, 0)} of {n} "
+               f"seeds, not most (seeds: {seeds})")
+    if st.get("incomplete"):
+        out += "; INCOMPLETE: " + "; ".join(st["incomplete"])
+    return out
+
+
+def _pct(x: Any) -> str:
+    return f"{x * 100:.3g}%" if isinstance(x, (int, float)) else "not known"
 
 
 def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -224,9 +262,19 @@ def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dic
     overloads (more than half the seeds OVERLOADED).
 
     `before` is the before run's settle summary; each point is {"value": k,
-    "goals": compare.build's goals, "settle": its settle summary}, in the
-    order of k. A goal already missed at today's load is listed apart
-    (`missed_today`): it can't mark a limit. Never raises."""
+    "goals": compare.build's goals, "requests": compare.build's requests,
+    "settle": its settle summary}, in the order of k. A goal already missed
+    at today's load is listed apart (`missed_today`): it can't mark a limit.
+    Neither can overload when the twin is overloaded at today's load already.
+
+    A k where the twin can't tell is not taken as fine: the settle detector
+    not sure (INCOMPLETE, no verdict, or OVERLOADED in some seeds only), a
+    goal met today that has no value at k (no request in the problem's
+    windows finished), or more requests left unfinished than today (the
+    time goals count only the requests that finished). Such a k is listed in
+    `unsure`, and `sure` is False when one comes before the limit (or there
+    is no limit): the limit is then "at k or lower", and "no limit" is
+    never said. Never raises."""
     pts = sorted(points, key=lambda p: float(p["value"]))
     today = {}
     for p in pts:
@@ -235,42 +283,87 @@ def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dic
                 today[g["id"]] = g["result_before"]
     missed_today = sorted(gid for gid, r in today.items() if r == "missed")
     per_goal: dict[str, Any] = {gid: None for gid, r in today.items() if r == "met"}
+    over_today = (before or {}).get("overloaded")
+    # Overloaded at today's load already: overload can't mark a limit.
+    over_counts = over_today != "yes"
+    unsure: list[dict[str, Any]] = []
+    today_doubt = _settle_doubt(before or {}) if over_counts else None
+    if today_doubt:
+        unsure.append({"k": 1, "why": [today_doubt]})
     first = None
     rows = []
     for p in pts:
         k = p["value"]
-        newly = [g["id"] for g in p.get("goals") or [] if g.get("known")
-                 and g.get("id") in per_goal and g.get("result_after") == "missed"]
+        goals = {g.get("id"): g for g in p.get("goals") or []}
+        newly = [gid for gid in per_goal if (goals.get(gid) or {}).get("known")
+                 and goals[gid].get("result_after") == "missed"]
         for gid in newly:
             if per_goal[gid] is None:
                 per_goal[gid] = k
-        over = (p.get("settle") or {}).get("overloaded")
-        rows.append({"k": k, "goals_missed": newly, "overloaded": over})
-        if first is None and (newly or over == "yes"):
-            first = {"k": k, "goals_missed": newly, "overloaded": over == "yes"}
+        st = p.get("settle") or {}
+        over = st.get("overloaded")
+        why = []
+        d = _settle_doubt(st) if over_counts else None
+        if d:
+            why.append(d)
+        for gid in per_goal:
+            g = goals.get(gid)
+            if not (g or {}).get("known"):
+                why.append(f"goal {gid} has no value at this load ("
+                           + str((g or {}).get("why") or "not compared") + ")")
+        reqs = p.get("requests") or {}
+        if reqs.get("worse"):
+            a = _pct((reqs.get("after") or {}).get("value"))
+            b = _pct((reqs.get("before") or {}).get("value"))
+            why.append(f"more requests did not finish ({a} of the problem's windows' requests, "
+                       f"{b} today); the time goals count only the requests that finished")
+        rows.append({"k": k, "goals_missed": newly, "overloaded": over,
+                     **({"unsure": why} if why else {})})
+        if first is None and (newly or (over_counts and over == "yes")):
+            first = {"k": k, "goals_missed": newly,
+                     "overloaded": over_counts and over == "yes"}
+        if first is None and why:
+            unsure.append({"k": k, "why": why})
+    sure = not unsure
     out: dict[str, Any] = {
         "k": first["k"] if first else None, "first": first, "by_k": rows,
         "goals": per_goal, "missed_today": missed_today,
-        "overloaded_today": (before or {}).get("overloaded"),
+        "overloaded_today": over_today, "sure": sure, "unsure": unsure,
         "how": ("the first k where a goal the pool meets at today's load is missed (its median "
                 "over the seeds), or the twin overloads (more than half the seeds' settle "
-                "verdicts OVERLOADED); goals missed at today's load already are listed apart")}
+                "verdicts OVERLOADED); goals missed at today's load already are listed apart, "
+                "and overload marks no limit when the twin is overloaded at today's load "
+                "already. A k where the twin can't tell (the settle detector not sure, a goal "
+                "with no value, more requests left unfinished) is not taken as fine: the limit "
+                "is then that k or lower")}
     ks = ", ".join(f"{p['value']:g}" for p in pts)
+    doubt = "; ".join(("at today's load" if u["k"] == 1 else f"at x{u['k']:g}") + ": "
+                      + "; ".join(u["why"]) for u in unsure)
     if first:
         why = []
         if first["goals_missed"]:
             why.append("goal " + ", ".join(map(str, first["goals_missed"])) + " is missed")
         if first["overloaded"]:
             why.append("the twin overloads (BLIS's settle detector)")
-        out["words"] = f"the limit is at load x{first['k']:g}: " + " and ".join(why)
-    else:
+        out["words"] = (f"the limit is at load x{first['k']:g}"
+                        + ("" if sure else " or lower") + ": " + " and ".join(why))
+        if not sure:
+            out["words"] += f"; below it the twin can't tell: {doubt}"
+    elif not pts:
+        out["words"] = "no load was tried"
+    elif sure:
         out["words"] = (f"no limit up to load x{pts[-1]['value']:g} (tried k = {ks}): every goal "
-                        "met today is still met, and the twin does not overload"
-                        if pts else "no load was tried")
+                        "met today is still met"
+                        + (", and the twin does not overload" if over_counts else ""))
+    else:
+        out["words"] = (f"no limit is shown up to load x{pts[-1]['value']:g} (tried k = {ks}), "
+                        f"but the twin can't tell: {doubt}; so this run does not show that the "
+                        "pool keeps up at these loads")
     if missed_today:
         out["words"] += ("; already missed at today's load: goal " + ", ".join(missed_today))
-    if (before or {}).get("overloaded") == "yes":
-        out["words"] += "; the twin is overloaded at today's load already"
+    if not over_counts:
+        out["words"] += ("; the twin is overloaded at today's load already, so overload marks "
+                         "no limit")
     return out
 
 

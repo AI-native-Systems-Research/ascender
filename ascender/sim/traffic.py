@@ -95,6 +95,14 @@ both for one day). `ascender sim twin` keeps traffic built for the same day
 when it rebuilds the twin, and drops traffic built for another day (its
 twin.json notes say which).
 
+**The day's busiest window** (day_peak; #209, phase 7). One server fewer
+or more runs on the day's busiest 5-minute window, which need not be among
+the problem's. day_peak reads the request count of every window of the
+saved day (the same counters and rules as above), picks the window with the
+most requests, and builds that window with its warm-up hour as above. It
+writes nothing: the `blis` run's preparation keeps the text. When the whole
+day can't be read, it says why.
+
 Reads saved data only (the day's series, goals.json, floor.json and the
 saved pods.json). Runs nothing. Needs no go.
 """
@@ -790,17 +798,11 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
     """Build the finding's traffic for `day`. Returns {"traffic", "record"}.
     Raises TrafficError when it can't be built, with why (Unfit when the
     saved day can't give it)."""
-    from ascender import goals
-    from ascender.cases import store
-    from ascender.sim import facts as F, twin as T
-    from detectors.core import scope
+    from ascender.sim import twin as T
     ws = Path(ws)
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(day)):
         raise TrafficError(f"--day {day!r} is not a day (YYYY-MM-DD)")
-    try:
-        case = store.LocalWorkQueue(ws).get(case_id)
-    except (store.CaseError, OSError, ValueError, KeyError) as e:
-        raise TrafficError(f"finding {case_id}: {e}") from None
+    case = _case(ws, case_id)
     study = T.study_of(ws, case)
     if study is None or not study.is_dir():
         raise TrafficError(f"{case_id} has no study folder to build the traffic in (its plan "
@@ -816,6 +818,32 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
                                "the twin and its traffic are of one day. Build the twin for "
                                f"{day} first (`ascender sim twin --case {case_id} --day {day}`), "
                                f"or the traffic for {tday}")
+    src = _sources(ws, case, day)
+    problem = goal_windows(ws, case, day, src["pool"].id) or onset_hours(ws, case_id, day)
+    if problem is None:
+        raise TrafficError(
+            f"no problem window on {day}: the finding's goal missed no window that day "
+            "(or it names no goal), and the floor's onset found no hour off that day. Run "
+            f"the floor (`ascender case floor {case_id}`), or pick a day with a flag")
+    doc, record, head = _compose(case_id, day, problem, src, by=by)
+    write(target, doc, head, record)
+    return {"case_id": case_id, "day": day, "traffic": str(target / TRAFFIC), "record": record}
+
+
+def _case(ws: Path, case_id: str) -> dict[str, Any]:
+    from ascender.cases import store
+    try:
+        return store.LocalWorkQueue(ws).get(case_id)
+    except (store.CaseError, OSError, ValueError, KeyError) as e:
+        raise TrafficError(f"finding {case_id}: {e}") from None
+
+
+def _sources(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
+    """What the traffic is read from: the pool (cluster.yaml), its view (the
+    EPPs and servers that day), the day's saved series and the pool's
+    roles."""
+    from ascender import goals
+    from detectors.core import scope
     try:
         cluster = scope.load_cluster(ws / "cluster.yaml")
         pool = cluster.pool(str(case["pool_id"]))
@@ -824,20 +852,21 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
     snap = ws / "snapshots" / day
     if not (snap / "series").is_dir():
         raise TrafficError(f"no series are saved for {day} (snapshots/{day}/series/)")
-    problem = goal_windows(ws, case, day, pool.id) or onset_hours(ws, case_id, day)
-    if problem is None:
-        raise TrafficError(
-            f"no problem window on {day}: the finding's goal missed no window that day "
-            "(or it names no goal), and the floor's onset found no hour off that day. Run "
-            f"the floor (`ascender case floor {case_id}`), or pick a day with a flag")
-    sp = span(day, problem)
-    wins = _windows_of(sp)
     view = goals.pool_views(ws, day, cluster).get(pool.id)
     if view is None:
         raise TrafficError(f"pool {pool.id} is not in cluster.yaml")
-    series = wr.Series(snap)
+    return {"pool": pool, "view": view, "series": wr.Series(snap),
+            "config": config_roles(ws, cluster, pool, day)}
 
-    config = config_roles(ws, cluster, pool, day)
+
+def _compose(case_id: str, day: str, problem: Mapping[str, Any], src: Mapping[str, Any], *,
+             by: str) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """The traffic of the problem's windows, each with its warm-up hour:
+    (the workload spec, traffic.json's record, the file's head)."""
+    from ascender.sim import facts as F
+    pool, view, series, config = src["pool"], src["view"], src["series"], src["config"]
+    sp = span(day, problem)
+    wins = _windows_of(sp)
     rate_src, got = rates(series, view, day, wins, config)
     sizes = {k: size_tables(series, view, day, wins, k, config) for k in ("prompt", "output")}
     whole = {}
@@ -957,8 +986,43 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
             f"{record['span']['end']} UTC, built by `ascender sim traffic` from the saved "
             f"series.\n# Run with `blis run --workload-spec {TRAFFIC}`. traffic.json says "
             "where each number came from.\n")
-    write(target, doc, head, record)
-    return {"case_id": case_id, "day": day, "traffic": str(target / TRAFFIC), "record": record}
+    return doc, record, head
+
+
+def day_peak(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
+             ) -> dict[str, Any]:
+    """The day's busiest 5-minute window (#209, phase 7: one server fewer or
+    more runs there) and its traffic: that window with its warm-up hour,
+    built as `ascender sim traffic` builds the problem's hours. The window
+    is the one with the most requests by the pool's request counter over
+    the whole saved day (the counter `rates` picks, by the same rules; the
+    first on a tie). Returns {"peak": {"start", "end", "requests", "rate"},
+    "traffic" (the traffic.yaml text), "record" (its traffic.json)}. Writes
+    nothing. Raises TrafficError when the whole day can't be read, with why.
+    """
+    ws = Path(ws)
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(day)):
+        raise TrafficError(f"{day!r} is not a day (YYYY-MM-DD)")
+    src = _sources(ws, _case(ws, case_id), day)
+    t0 = wr.day_start(day)
+    wins = [(t0 + i * WINDOW_S, t0 + (i + 1) * WINDOW_S) for i in range(wr.DAY_S // WINDOW_S)]
+    try:
+        rate_src, got = rates(src["series"], src["view"], day, wins, src["config"])
+    except Unfit as e:
+        raise TrafficError(f"the whole day's request count can't be read: {e}") from None
+    i = max(range(len(wins)), key=lambda j: (got[j][0], -j))
+    s, e = wins[i]
+    problem = {"what": f"the day's busiest 5-minute window ({_hhmm(s)} UTC) by the pool's "
+                       f"request counter ({rate_src['metric']})",
+               "file": rate_src["file"], "field": f"the busiest window of {day}",
+               "windows": [[s, e]]}
+    doc, record, head = _compose(case_id, day, problem, src, by=by)
+    record["day_peak"] = True
+    head += ("# The day's busiest 5-minute window only, with its warm-up hour (#209, phase 7: "
+             "one server fewer or more).\n")
+    return {"peak": {"start": _hhmm(s), "end": _hhmm(e), "requests": got[i][0],
+                     "rate": rate_src},
+            "traffic": head + yaml.safe_dump(dict(doc), sort_keys=False), "record": record}
 
 
 def _rel(ws: Path, p: Path) -> str:
