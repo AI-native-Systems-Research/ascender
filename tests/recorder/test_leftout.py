@@ -419,12 +419,14 @@ def test_a_token_turned_down_stops_the_whole_run_after_one_request(ws):
     assert res["stopped"] == "the server turned the token down (HTTP 401)"
     first, second = res["rows"]
     assert first["result"] == f"stopped: {res['stopped']}"
+    assert first["failed"] == 1 and first["ok"] == 0        # the count survives the stop
     assert second["result"] == f"not asked: the run stopped ({res['stopped']})"
     assert "sent" not in second
     folder = ws / "snapshots" / str(DAY)
     assert "turned down" in (folder / "left-out" / "errors.jsonl").read_text()
     (ev,) = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == leftout.EVENT]
     assert ev["detail"]["stopped"] == first["result"] and ev["detail"]["requests_sent"] == 1
+    assert ev["detail"]["failed"] == 1 and ev["detail"]["ok"] == 0
     assert leftout.plan(ws, ["alpha"], [DAY], build=fake_build)[0]["ask"] == row["ask"]
 
 
@@ -454,8 +456,43 @@ def test_the_error_budget_spent_stops_this_pool_but_not_the_run(ws):
     (got,) = res["rows"]
     assert got["result"] == (f"stopped for this pool: {rawdata.MAX_ERRORS} failed requests; "
                              "last: turned down")
+    assert got["failed"] == rawdata.MAX_ERRORS and got["ok"] == 0
     errs = (ws / "snapshots" / str(DAY) / "left-out" / "errors.jsonl").read_text()
     assert len(errs.splitlines()) == rawdata.MAX_ERRORS
+    (ev,) = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == leftout.EVENT]
+    assert ev["detail"]["failed"] == rawdata.MAX_ERRORS
+
+
+class CountRefused(Client):
+    """Answers like Client, but the raw part's series count gets HTTP 500."""
+
+    def ask(self, x):
+        if x.label == leftout.COUNT_LABEL:
+            self.asked.append(x)
+            return Reply(question=x, captured_at=MOMENT, ok=False, http_status=500,
+                         error="HTTP 500", elapsed_s=0.01)
+        return super().ask(x)
+
+
+def test_a_failed_series_count_is_counted_as_a_failed_request(ws):
+    (row,) = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    assert row["metrics"]
+    c = CountRefused()
+    res = leftout.fetch(ws, [row], who="Avery", client=c, pause_s=0, out=quiet, environ={})
+    (got,) = res["rows"]
+    assert res["stopped"] is None
+    assert got["result"].startswith("stopped for this pool: series count failed")
+    assert got["failed"] == 1
+
+
+@pytest.mark.parametrize("client", [lambda: Answering(ok=False, status=500), CountRefused])
+def test_confirm_exits_1_when_a_stop_ends_the_pool(ws, capsys, monkeypatch, client):
+    c = client()
+    monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
+    rc = cli.main(["record", "left-out", "--pool", "alpha", "--from", str(DAY), "--confirm",
+                   "--who", "Avery", "--workspace", str(ws), "--pause", "0"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "stopped for this pool" in out
 
 
 def test_files_changed_after_the_preview_are_checked_again_before_any_request(ws):

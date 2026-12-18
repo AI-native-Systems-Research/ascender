@@ -512,15 +512,17 @@ def _write_replies(path: Path, replies: Mapping[str, Reply]) -> None:
 
 
 def _ask(capped: rawdata._Capped, qs: list[Question], folder: Path, budget: list[int], *,
-         pause_s: float, sleep: Callable[[float], None], out: Callable[[str], None]
-         ) -> dict[str, int]:
+         pause_s: float, sleep: Callable[[float], None], out: Callable[[str], None],
+         stats: Optional[dict[str, int]] = None) -> dict[str, int]:
     """Ask each question once, in order; newest reply wins. The slow-down
     rules are the export's: a slow request or a token turned down stops the
-    run (StopExport); the namespace's error budget spent stops it (StopUnit)."""
+    run (StopExport); the namespace's error budget spent stops it (StopUnit).
+    `stats`: filled in as it goes, so the counts survive a stop."""
     path, errs = folder / FOLDER / REPLIES, folder / FOLDER / ERRORS
     got = _replies(path)
     errors = record._read_replies(errs)
-    stats = {"asked": 0, "ok": 0, "failed": 0}
+    if stats is None:
+        stats = {"asked": 0, "ok": 0, "failed": 0}
     try:
         for q in qs:
             if capped.sent:
@@ -605,15 +607,15 @@ def fetch(ws: Path, rows: list[dict[str, Any]], *, who: str, client=None,
             before = dict((manifest.read(folder) or {}).get("files") or {})
             left = budget.setdefault(row["namespace"], [rawdata.MAX_ERRORS])
             sent0 = capped.sent
-            q_stats = {"asked": 0, "ok": 0, "failed": 0}
+            q_stats: dict[str, int] = {"asked": 0, "ok": 0, "failed": 0}
             x_stats: dict[str, Any] = {"asked": 0, "ok": 0, "failed": 0, "skipped": 0,
                                        "bytes": 0}
             stopped_here: Optional[str] = None
             try:
                 # _ask pauses before each of its requests; the raw part's
                 # series count gets its pause here.
-                q_stats = _ask(capped, list(row["ask"]), folder, left, pause_s=pause_s,
-                               sleep=sleep, out=out)
+                _ask(capped, list(row["ask"]), folder, left, pause_s=pause_s,
+                     sleep=sleep, out=out, stats=q_stats)
                 if row["metrics"]:
                     if capped.sent:
                         sleep(pause_s)

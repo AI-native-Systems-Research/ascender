@@ -212,7 +212,7 @@ def test_a_failed_count_stops_only_that_pool_and_the_next_waits_its_pause(ws):
     beta, gamma = res["rows"]
     assert res["stopped"] is None
     assert beta["result"].startswith("stopped for this pool: series count failed")
-    assert beta["sent"] == 1
+    assert beta["sent"] == 1 and beta["failed"] == 1
     assert gamma["result"].startswith("fetched ") and gamma["failed"] == 0
     assert gamma["sent"] >= 1 and any('"ns-c"' in q.query for q in c.asked)
     assert naps[0] == (1, 0.25)             # after beta's one request, before gamma's first
@@ -244,6 +244,16 @@ def test_confirm_sends_up_to_the_preview_and_the_exit_code_says_how_it_went(
     out = capsys.readouterr().out
     assert said in out and c.closed
     assert len(c.asked) == (1 if status == 401 and ns == "ns-b" else 2)
+
+
+def test_confirm_exits_1_when_the_series_count_fails(ws, capsys, monkeypatch):
+    c = Refusing("ns-b", _count, 500)
+    monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
+    assert cli.main(["record", "backfill", "--pool", "beta", "--from", str(DAY),
+                     "--workspace", str(ws), "--confirm", "--pause", "0"]) == 1
+    assert "stopped for this pool: series count failed" in capsys.readouterr().out
+    log = json.loads((ws / "snapshots" / "_backfill" / f"{DAY}..{DAY}.json").read_text())
+    assert [r["failed"] for r in log["rows"]] == [1]
 
 
 def test_an_undeclared_pool_is_refused_by_the_command_before_anything_is_sent(ws, capsys,
