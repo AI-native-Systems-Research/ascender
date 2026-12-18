@@ -277,8 +277,9 @@ class Handler(BaseHTTPRequestHandler):
                     page = int(q.get("page") or 1)
                 except ValueError:
                     page = 1
+                pinned = [p for p in (q.get("pinned") or "").split(",") if p]
                 return api.inbox_view(ws, q.get("folder") or "needs", pool=q.get("pool", ""),
-                                      q=q.get("q", ""), page=page)
+                                      q=q.get("q", ""), page=page, pinned=pinned)
             if path == "/api/config":
                 return api.config_view(ws, self.server.environ)
             if path == "/api/find":

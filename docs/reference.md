@@ -127,8 +127,12 @@ list. The window uses IBM's Carbon design, in a light or a dark theme
 - **A card** shows its kind (Go, Question, Setup, Hand-off, Config
   change, Routine, Needs a chat), how far over its goal the finding is
   (a miss of 5× or more is red), the title, what it asks, the short ID,
-  the pool and its age. A card you have not opened yet is in bold (kept
-  in this browser only). Above the list: "New question", a search box
+  the pool ("Whole cluster" when it is about no one pool) and how long
+  ago it was first seen. A card you have not opened yet is in bold, with
+  a blue bar at its left. Hover a card for its two buttons: mark it read
+  or unread, and pin it to the top or unpin it. Pinned cards come first,
+  in a "Pinned" group, with a pin on each. Read, unread and pins are kept
+  in this browser only. Above the list: "New question", a search box
   (it matches a title, a short ID such as `F-33`, an ID or a pool) and
   the pool to show. ↑ and ↓ move along the list; Enter opens the card.
 - **Titles**: when the notes give a "Short title:", the cards and the

@@ -128,6 +128,24 @@ def test_the_folders_hold_progress_done_and_all(gws):
     assert {"oak-1", "oak-2", "oak-3"} <= every
 
 
+def test_pinned_cards_come_first_on_the_first_page(gws, monkeypatch):
+    for i in range(3):
+        gws.item("blind-spot", case_id="oak-1", key=["k", i])
+    monkeypatch.setattr(api, "PAGE_SIZE", 2)
+    last = _cards(api.inbox_view(gws.root, "needs", page=2))[-1]
+    key = f"{last['type']}:{last['id']}"
+    v = api.inbox_view(gws.root, "needs", pinned=[key, "item:no-such-card"])
+    first = v["groups"][0]
+    assert first["key"] == "pinned" and [c["id"] for c in first["cards"]] == [last["id"]]
+    assert first["cards"][0]["pinned"] is True and first["cards"][0]["group"] == last["list"]
+    # Once only, and the count and the pages do not change.
+    assert [c["id"] for c in _cards(v)].count(last["id"]) == 1
+    assert v["total"] == 3 and v["pages"] == 2
+    # A pin does not bring a card past the filters.
+    assert not api.inbox_view(gws.root, "needs", q="no such words",
+                              pinned=[key])["groups"][0]["cards"]
+
+
 def test_a_page_of_cards_and_a_bad_folder(gws, monkeypatch):
     for i in range(3):
         gws.item("blind-spot", case_id="oak-1", key=["k", i])

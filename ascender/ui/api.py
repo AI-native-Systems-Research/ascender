@@ -41,6 +41,8 @@ FOLDER_NAMES = {"needs": "Needs you", "progress": "In progress", "handoffs": "Ha
 PROGRESS_KEYS = ("running", "moving-on", "waiting-data", "stuck", "parked")
 #: Cards a page shows; the rest are on the next page.
 PAGE_SIZE = 100
+#: The most pinned cards one inbox request takes (the page keeps its pins).
+MAX_PINS = 100
 #: The item kinds a card calls a config change.
 CONFIG_KINDS = ("cluster-change", "rule-change", "objective-change", "pool-change",
                 "metric-change", "refit", "baselines")
@@ -221,11 +223,15 @@ def _groups(ws: Path, doc: Mapping[str, Any], folder: str, today: dt.date
 
 
 def inbox_view(ws: Path, folder: str = "needs", *, pool: str = "", q: str = "",
-               page: int = 1) -> dict[str, Any]:
+               page: int = 1, pinned: Sequence[str] = ()) -> dict[str, Any]:
     """{"folder", "folders": [{"key", "name", "count"}], "groups": [{"key",
     "name", "cards"}] (empty groups kept: the window hides them), "pools"
     (the pool IDs, for the pool filter and the New question form),
-    "latest_data", "page", "pages", "shown", "total"}."""
+    "latest_data", "page", "pages", "shown", "total"}.
+
+    `pinned` names the cards the owner pinned in the page ("type:id", kept
+    in the browser only): they come first, in a "Pinned" group, before the
+    paging, each with "pinned" and the "group" it came from."""
     if folder not in FOLDERS:
         raise BadRequest(f"no folder {folder!r}")
     today = _today()
@@ -245,6 +251,18 @@ def inbox_view(ws: Path, folder: str = "needs", *, pool: str = "", q: str = "",
         g["cards"] = [c for c in g["cards"] if (not pool or c.get("pool") == pool)
                       and all(w in _hay(c) for w in words)]
         total += len(g["cards"])
+    want = {str(p) for p in list(pinned)[:MAX_PINS]}
+    if want:
+        top = []
+        for g in groups:
+            keep = []
+            for c in g["cards"]:
+                if f"{c['type']}:{c['id']}" in want:
+                    top.append(dict(c, pinned=True, group=g["key"]))
+                else:
+                    keep.append(c)
+            g["cards"] = keep
+        groups.insert(0, {"key": "pinned", "name": "Pinned", "cards": top})
     pages = max(1, -(-total // PAGE_SIZE))
     page = min(max(1, int(page or 1)), pages)
     lo, hi, at = (page - 1) * PAGE_SIZE, page * PAGE_SIZE, 0

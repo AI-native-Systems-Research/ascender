@@ -71,7 +71,7 @@ cds-header { position: fixed; top: 0; left: 0; right: 0; z-index: 8000; }
 .none { padding: calc(3 * var(--u)) calc(2 * var(--u)); color: var(--cds-text-secondary); }
 .g-head { font-size: 12px; font-weight: 600; letter-spacing: 0.32px; text-transform: none;
   color: var(--cds-text-secondary); padding: calc(1.5 * var(--u)) calc(2 * var(--u)) calc(0.5 * var(--u)); }
-.card { display: flex; gap: var(--u); padding: calc(1.5 * var(--u)) calc(2 * var(--u));
+.card { display: flex; gap: var(--u); padding: calc(1.5 * var(--u)) var(--u) calc(1.5 * var(--u)) calc(2 * var(--u));
   border-bottom: 1px solid var(--cds-border-subtle); cursor: pointer; background: var(--cds-layer);
   box-shadow: inset 3px 0 0 transparent; }
 .card:hover { background: var(--cds-layer-hover); }
@@ -90,6 +90,16 @@ cds-header { position: fixed; top: 0; left: 0; right: 0; z-index: 8000; }
 .c-ask { font-size: 12px; color: var(--cds-text-primary); margin-top: 2px; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; }
 .c-meta { font-size: 12px; color: var(--cds-text-secondary); margin-top: 2px; }
+/* The hover buttons, in their own space at the right: shown on hover, or
+   while one has the keyboard's focus. */
+.c-acts { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; visibility: hidden; }
+.card:hover .c-acts, .card:focus-within .c-acts { visibility: visible; }
+.c-act { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px;
+  padding: 0; border: 0; border-radius: 2px; background: transparent; cursor: pointer;
+  color: var(--cds-icon-primary); }
+.c-act:hover { background: var(--cds-background-hover, var(--cds-layer-hover)); }
+.c-act:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: -2px; }
+.c-pin { display: inline-flex; color: var(--cds-icon-secondary); }
 .tick { align-self: flex-start; }
 .routine-bar { display: flex; gap: var(--u); align-items: center; padding: var(--u) calc(2 * var(--u));
   background: var(--cds-layer-accent); }
