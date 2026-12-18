@@ -8,7 +8,7 @@
     {"knobs": "--block-size-in-tokens, --hash-chain-block-tokens (prefix block size)", "on": "2026-11-10", "by": "owner",
      "why": "--block-size-in-tokens was removed in inference-sim #1851 (cmd/docs_examples_test.go:47 removedRunFlags; block size now comes from the scenario); --hash-chain-block-tokens appears nowhere in the BLIS source. Re-add only as the scenario field that carries it, verified at the locked binaries."},
     {"knobs": "--kv-cpu-blocks, --kv-offload-threshold, --kv-offload-config (KV offload)", "on": "2026-12-18", "by": "the v0.26.0 pin (issue #209)",
-     "why": "none of the three is a flag in `blis run --help` at v0.26.0. `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631), and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). Re-add only when BLIS models KV offload again, verified at the locked binary."}
+     "why": "none of the three is a flag in `blis run --help` at v0.26.0. BLIS still models KV offload, but from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy), which replaces these flags (inference-sim cmd/removed_flags.go:24-26; substrate/contracts/spec/deployment/deployment.go:358-393). The Nous adapter varies run flags, so it cannot vary that block. `blis fields` lists vLLM's spellings kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Re-add only as the scenario field that carries it, verified at the locked binary."}
   ],
   "facts": {
     "required_locks": {

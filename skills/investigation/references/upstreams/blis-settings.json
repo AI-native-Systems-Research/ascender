@@ -15,7 +15,7 @@
     {
       "id": "kv-offload-cpu-bytes",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "cpu_bytes_to_use",
         "kv_connector_extra_config.cpu_bytes_to_use",
@@ -51,19 +51,23 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "a cpu_dram tier in the scenario's Deployment offload block: offload.tiers[] = {tier: cpu_dram, bytes}. It replaces the removed --kv-offload-config and --kv-cpu-blocks flags.",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:cmd/removed_flags.go:24-26; substrate/contracts/spec/deployment/deployment.go:50,165,358-393; engines/vllm/core/build/offload.go:481,525-596"
         }
       ],
+      "units": "vLLM: bytes. --kv-offloading-size: GiB. BLIS offload tier: bytes.",
+      "conversion": "GiB to bytes: x 2^30, as vLLM does (vllm@2f1cba79:vllm/config/vllm.py:962).",
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209).",
+        "Per GPU or per engine? Not settled. BLIS gives every engine its own tier of the stated bytes (inference-sim@93da4b49:engines/vllm/core/build/offload.go:474-477). At the vLLM pin, CPUOffloadingSpec divides cpu_bytes_to_use across world_size copies unless the layout is replicated (vllm@2f1cba79:vllm/v1/kv_offload/cpu/spec.py:86-103), and --kv-offloading-size is \"summed across all TP ranks\" (vllm/config/cache.py:242-243). Check at the vLLM the servers really run before converting.",
+        "Only an OffloadingConnector maps here. Inside a MultiConnector (for example with NixlConnector for P/D transfer), the P/D transfer part is a separate topic."
       ]
     },
     {
       "id": "kv-offload-block-size",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "kv_offload.block_size",
         "kv_offload.blocks_per_chunk",
@@ -78,19 +82,19 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "none in the scenario: the Deployment offload block cannot state the chunk width, and offload.connector_options.blocks_per_chunk is refused as not simulated, so BLIS uses vLLM's default (the GPU block size).",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:109-110,404-405,545-557,600-616"
         }
       ],
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209)."
       ]
     },
     {
       "id": "kv-offload-eviction-policy",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "eviction_policy",
         "kv_offload.eviction_policy"
@@ -103,19 +107,21 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "offload.eviction_policy in the scenario's Deployment offload block",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:substrate/contracts/spec/deployment/deployment.go:369; engines/vllm/core/build/offload.go:177-187,591-594"
         }
       ],
+      "units": "a policy name",
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209).",
+        "Only lru is modelled. arc is refused by name (inference-sim@93da4b49:engines/vllm/core/build/offload.go:182-187)."
       ]
     },
     {
       "id": "kv-offload-prompt-only",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "offload_prompt_only",
         "kv_offload.offload_prompt_only"
@@ -128,19 +134,20 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "offload.connector_options.offload_prompt_only in the scenario's Deployment offload block (OffloadingConnector only)",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:189-193,533-543"
         }
       ],
+      "units": "true or false",
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209)."
       ]
     },
     {
       "id": "kv-offload-self-describing-events",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "self_describing_kv_events",
         "kv_offload.self_describing_kv_events"
@@ -153,19 +160,19 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "none found in the scenario's Deployment offload block. The resolver reads it only from a kv_offload file, which the removed --kv-offload-config flag gave.",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:45,195-198; inference-sim@93da4b49:cmd/removed_flags.go:24-26"
         }
       ],
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209)."
       ]
     },
     {
       "id": "kv-offload-tier-fs",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "secondary_tiers type fs",
         "secondary_tiers[].type=fs"
@@ -178,19 +185,21 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "a secondary tier in offload.tiers[] (a catalog storage device and its bytes, after the cpu_dram tier), with offload.spec: TieringOffloadingSpec. BLIS runs it as vLLM's fs tier with O_DIRECT.",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:570-586,633-643"
         }
       ],
+      "units": "tier config: a catalog device class and its bytes",
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209).",
+        "BLIS prices transfers from the catalog device, not from stated bandwidths. Buffered I/O (direct_io: false) is not modelled (inference-sim@93da4b49:engines/vllm/core/build/offload.go:267-271)."
       ]
     },
     {
       "id": "kv-offload-tier-p2p",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "secondary_tiers type p2p",
         "secondary_tiers[].type=p2p",
@@ -211,13 +220,20 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "offload.connector_options.secondary_tiers names vLLM's p2p tier, which the vLLM engine builds (engines/vllm/core/connector/tiering/p2p.go). An s3 tier device names vLLM's obj tier.",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:490-506,545-547"
+        },
+        {
+          "name": "refused: the EPP plugin p2p-source-producer, \"peer KV pulls are not modeled by the simulated engines\"",
+          "knob": null,
+          "defined_at": "inference-sim@93da4b49:sim/llmd/support.go:119"
         }
       ],
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209).",
+        "The sources disagree at v0.26.0: the engine has a p2p tier, but the router refuses p2p-source-producer. Check with the binary before relying on either.",
+        "A setup with a p2p tier that can't be simulated as configured needs a reduced setup, and that is a different system. Using it is an approximation and must be said out loud (the simulator is never quietly approximated)."
       ]
     },
     {
@@ -236,19 +252,19 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "store_threshold: 0 and 1 are no-ops, >= 2 refused. The scenario's Deployment offload block has no field for it.",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:34-37,127-135"
         }
       ],
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Values 0 and 1 do nothing in either. So there is nothing to vary: 'no'."
       ]
     },
     {
       "id": "kv-offload-simple-connector",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "SimpleCPUOffloadConnector",
         "simple_cpu_offload",
@@ -262,19 +278,19 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "offload.connector: SimpleCPUOffloadConnector, with one cpu_dram tier; offload.spec: lazy for lazy_offload",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:511-517,558-559,645-669"
         }
       ],
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209)."
       ]
     },
     {
       "id": "kv-offload-backend",
       "kind": "KV cache offload",
-      "answer": "no",
+      "answer": "not established",
       "names": [
         "--kv-offloading-backend",
         "kv_offloading_backend",
@@ -289,13 +305,14 @@
       ],
       "blis": [
         {
-          "name": "not modelled: `blis fields` lists kv_offloading_size and kv_offloading_backend as not_modelled (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config as not_modelled (inference-sim#2633). The --kv-cpu-blocks and --kv-offload-config flags are gone.",
+          "name": "native maps to the entries above (the OffloadingConnector). lmcache: not simulated; offload.connector takes only OffloadingConnector or SimpleCPUOffloadConnector.",
           "knob": null,
-          "defined_at": "blis fields and blis run --help at inference-sim@93da4b49 (v0.26.0)"
+          "defined_at": "inference-sim@93da4b49:engines/vllm/core/build/offload.go:508-511,526-529"
         }
       ],
       "caveats": [
-        "BLIS v0.26.0 does not model KV offload, so a study of this setting has no simulator exit. It can come back when BLIS models it (inference-sim#2631, #2633)."
+        "Not established at the v0.26.0 pin. BLIS models vLLM's OffloadingConnector and SimpleCPUOffloadConnector, but only from the scenario's Deployment offload block (tiers, connector, spec, eviction_policy, connector_options), not from a run flag and not in vLLM's spelling: `blis fields` lists kv_offloading_size and kv_offloading_backend (inference-sim#2631) and kv_transfer_config.kv_connector_extra_config (inference-sim#2633) as not_modelled. Whether a study writes that block, and how the servers' settings map onto it, waits for the owner (open question 5 on issue #209).",
+        "native = OffloadingConnector, which is covered above. lmcache is not simulated."
       ]
     },
     {

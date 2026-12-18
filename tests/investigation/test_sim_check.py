@@ -248,6 +248,28 @@ class DefaultMap(unittest.TestCase):
                 with self.subTest(entry=e["id"], name=name):
                     self.assertEqual(S.check(name, doc)["answer"], S.YES)
 
+    def test_kv_offload_is_not_a_settled_no(self):
+        # BLIS v0.26.0 dropped the KV offload run flags but still models
+        # offload from the scenario's Deployment offload block. So the map
+        # must not answer a definite "no" for it, which would drop the
+        # simulator exit before the owner decides (issue #209, question 5).
+        # store_threshold stays "no": 0 and 1 do nothing, and >= 2 is refused.
+        doc = S.load_default()
+        for name in ("cpu_bytes_to_use", "eviction_policy", "--kv-offloading-size",
+                     "offload_prompt_only", "SimpleCPUOffloadConnector"):
+            with self.subTest(name=name):
+                self.assertEqual(S.check(name, doc)["answer"], S.NOT_ESTABLISHED)
+        self.assertEqual(S.check("store_threshold", doc)["answer"], S.NO)
+        offload = [e for e in doc["entries"] if e.get("kind") == "KV cache offload"]
+        self.assertTrue(offload)
+        for e in offload:
+            with self.subTest(entry=e["id"]):
+                text = json.dumps(e)
+                self.assertNotIn("does not model KV offload", text)
+                if e["answer"] != S.NO:
+                    self.assertIn("Deployment offload block", text)
+
+
 class NoNetwork(unittest.TestCase):
     def test_imports_nothing_that_talks_to_a_network(self):
         text = (SCRIPTS / "sim_check.py").read_text()
