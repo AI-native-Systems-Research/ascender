@@ -24,7 +24,6 @@ import hashlib
 import json
 import os
 import shlex
-import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -35,6 +34,7 @@ from ascender.recorder.model import (
 )
 from ascender.recorder import prom
 from ascender.recorder.prom import PromClient, PromSettings, buildinfo_question
+from detectors.core import files
 
 #: No default path: the workspace is found by ascender.recorder.cli
 #: (--workspace, else $ASCENDER_WORKSPACE, else the current folder when it
@@ -171,20 +171,7 @@ def moment_for(day: str) -> str:
 
 
 def atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
+    files.atomic_write_text(path, text)
 
 
 def _write_jsonl(path: Path, items: Iterable[Any]) -> None:

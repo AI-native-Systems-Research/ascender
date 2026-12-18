@@ -75,6 +75,7 @@ from . import adapters as A
 from . import limits as L
 from . import procid, unattended
 from .canonical import canonical_json
+from detectors.core import files
 from detectors.core.safety import redact
 
 from . import OBSERVED_PREFIXES
@@ -395,9 +396,7 @@ def redact_engine_log(path: str, env: Mapping[str, str]) -> bool:
         redacted = redact(text, env)
         if redacted == text:
             return False
-        tmp = p.with_name(p.name + ".redacting")
-        tmp.write_text(redacted, encoding="utf-8")
-        os.replace(tmp, p)
+        files.atomic_write_text(p, redacted)
         return True
     except OSError:
         # Never fail the exit path over the scrub: the result-time guard in

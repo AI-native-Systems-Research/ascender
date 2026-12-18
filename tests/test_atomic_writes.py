@@ -6,12 +6,8 @@ subset of those, and a later fix to the helper never reaches it (#203).
 
 This test walks ascender/ and detectors/ (not their tests) and fails on
 any os.replace or os.rename call outside files.py, unless the function is
-listed below:
-
-- RENAMES_ON_PURPOSE: sites that rename on purpose and are not a file
-  write (a folder swap, a link swap, a plain rename), each with a reason.
-- TO_MOVE: hand-rolled writers that are still to move onto the helper
-  (#203). Remove an entry when its writer moves; never add one.
+listed in RENAMES_ON_PURPOSE: sites that rename on purpose and are not a
+file write (a folder swap, a link swap, a plain rename), each with a reason.
 
 Entries are keyed by file and function, not by line, so edits elsewhere
 in a file do not break the test.
@@ -35,18 +31,6 @@ RENAMES_ON_PURPOSE = {
     ("ascender/skill_links.py", "_replace_link"): "swaps a symlink",
     ("ascender/skill_links.py", "write"): "moves a folder aside",
     ("detectors/headroom/state_names.py", "_move"): "a plain rename of old names",
-}
-
-TO_MOVE = {
-    ("ascender/inbox.py", "write_read_only"),
-    ("ascender/inbox.py", "write_text_atomic"),
-    ("ascender/investigation/_collection.py", "update_collection"),
-    ("ascender/investigation/finalize_answer.py", "finalize"),
-    ("ascender/investigation/runtime/supervisor.py", "redact_engine_log"),
-    ("ascender/recorder/lists.py", "_atomic_write"),
-    ("ascender/recorder/rawdata.py", "_write_bytes_atomic"),
-    ("ascender/recorder/record.py", "atomic_write"),
-    ("ascender/rules/promlocal.py", "write_day"),
 }
 
 
@@ -82,7 +66,7 @@ def all_renames(root: Path) -> list[tuple[str, str, int]]:
 
 
 def test_no_hand_rolled_atomic_writes():
-    allowed = set(RENAMES_ON_PURPOSE) | TO_MOVE
+    allowed = set(RENAMES_ON_PURPOSE)
     bad = [f"{f}:{line} in {fn}()" for f, fn, line in all_renames(ROOT)
            if (f, fn) not in allowed]
     assert bad == [], (
@@ -93,7 +77,7 @@ def test_no_hand_rolled_atomic_writes():
 def test_every_listed_site_still_renames():
     """A stale entry would let a new copy in under its name: drop it."""
     seen = {(f, fn) for f, fn, _ in all_renames(ROOT)}
-    stale = sorted((set(RENAMES_ON_PURPOSE) | TO_MOVE) - seen)
+    stale = sorted(set(RENAMES_ON_PURPOSE) - seen)
     assert stale == [], stale
 
 

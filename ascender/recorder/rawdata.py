@@ -34,6 +34,7 @@ from typing import Any, Callable, Optional, Union
 
 from ascender.recorder import record, summed
 from ascender.recorder.model import Question, Reply, to_json
+from detectors.core import files
 
 # One metric per source, picked because each has one series per server or
 # GPU (no histogram buckets), so the trial stays small.
@@ -751,10 +752,7 @@ def _sha256_bytes(b: bytes) -> str:
 
 
 def _write_bytes_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".tmp-{path.name}.{os.getpid()}")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    files.atomic_write_bytes(path, data)
 
 
 def day_counts(client, day: date, metrics: dict[str, str], namespace: str,
