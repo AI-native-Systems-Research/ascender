@@ -110,7 +110,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -122,6 +121,7 @@ import yaml
 from ascender import ledger
 from ascender import windows as wr
 from ascender.sim.metrics import VLLM_SIZES
+from detectors.core import files
 
 SCHEMA = "pool-traffic/1"
 TRAFFIC, RECORD = "traffic.yaml", "traffic.json"
@@ -773,9 +773,7 @@ def write(target: Path, doc: Mapping[str, Any], head: str, record: Mapping[str, 
     target.mkdir(parents=True, exist_ok=True)
     for name, text in ((TRAFFIC, head + yaml.safe_dump(dict(doc), sort_keys=False)),
                        (RECORD, json.dumps(record, indent=1, default=str) + "\n")):
-        tmp = target / (name + ".new")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target / name)
+        files.atomic_write_text(target / name, text)
 
 
 def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"

@@ -64,6 +64,7 @@ from typing import Any, Optional
 from ascender import checkouts as G
 from ascender.investigation import upstreams as U
 from ascender.sim import facts as F
+from detectors.core import files
 
 INSTALLED, REFUSED, COULD_NOT_RUN = 0, 1, 2
 BUILD_TIMEOUT = 3600            # seconds; a first build also downloads Go and modules
@@ -225,9 +226,7 @@ def lock_line(platform: str, sha: str) -> str:
 
 
 def _write_json(path: Path, doc: dict) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    files.atomic_write_text(path, json.dumps(doc, indent=1, sort_keys=True) + "\n")
 
 
 def install(root: Optional[Path], *, from_clone: Optional[Path] = None,
