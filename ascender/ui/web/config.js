@@ -11,7 +11,8 @@ let root = null;
 
 const TABS = [
   ["cluster", "Cluster"], ["goals", "Pools: goals and rules"], ["fits", "Rule fits"],
-  ["baselines", "Baselines"], ["standing", "Standing rule and limits"],
+  ["baselines", "Baselines"], ["files", "Hand-edited files"],
+  ["standing", "Standing rule and limits"],
   ["helper", "Helper bot"], ["env", "Environment"],
 ];
 
@@ -57,7 +58,7 @@ function draw(tab) {
       "hide-close-button": true, title: "Some files could not be read" },
       h("ul", { class: "problems" }, problems.map((x) => h("li", {}, x)))));
   }
-  const fn = { cluster, goals, fits, baselines, standing, helper, env }[tab];
+  const fn = { cluster, goals, fits, baselines, files, standing, helper, env }[tab];
   body.append(...fn());
 }
 
@@ -297,6 +298,36 @@ function baselines() {
       (body) => body.append(h("p", {}, "The next step shows what changes and its short code.")),
       (v) => act("config-baselines", null, { pool, who: v.who }))) : "")))))),
   ];
+}
+
+// -- Hand-edited files ------------------------------------------------------- //
+
+// Read only: these files have no command after the first write. Each shows
+// what its settings are now and where each value comes from, by the same
+// loader the next run uses.
+const SET_WORDS = { "this pool": "this pool's entry", "file defaults": "the file's defaults",
+  file: "the file", default: "default", empty: "left empty" };
+
+function problemNote(title, words) {
+  return h("cds-inline-notification", { kind: "warning", "low-contrast": true,
+    "hide-close-button": true, title, subtitle: words });
+}
+
+function files() {
+  return (view.config.hand_files || []).map((f) => h("section", { class: "cfg-sec" },
+    h("h2", {}, h("code", {}, f.file)),
+    h("p", {}, cap(f.what), ". ", f.exists ? "" : h("span", { class: "muted" },
+      "No file yet: the defaults apply. ")),
+    h("p", { class: "small muted" }, f.note, f.watched ? " " + f.watched : ""),
+    f.problem ? problemNote(`${f.file} can't be used as it is`, f.problem) : "",
+    ...(f.lines || []).map((x) => h("p", { class: "small" }, x)),
+    ...(f.groups || []).map((g) => h("div", {}, h("h3", {}, g.name),
+      g.problem ? problemNote(`${g.name} can't be read`, g.problem) : "",
+      (g.rows || []).length ? h("table", { class: "grid" },
+        h("thead", {}, h("tr", {}, ["Setting", "Now", "Set by", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, g.rows.map((r) => h("tr", {}, h("td", {}, h("code", {}, r.key)),
+          h("td", {}, r.value), h("td", {}, SET_WORDS[r.set] || r.set),
+          h("td", { class: "small" }, r.note || ""))))) : ""))));
 }
 
 // -- Standing rule and limits ------------------------------------------------ //
