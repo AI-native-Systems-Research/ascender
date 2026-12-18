@@ -131,13 +131,10 @@ older than 3.11. So check these yourself first: `python3 --version` (3.11
 or newer) and `git --version`. If one is missing or too old, tell the owner
 what to install, and stop until they have.
 
-Once the `.venv` is there, the tools check lists the optional tools (BLIS,
-Spotlights, sim2real; kubectl is reported). None is needed for setup.
-Run it from `<repo>`, which must be a git folder:
-`.venv/bin/python -m ascender.investigation.doctor --offline`.
-If BLIS is missing and the owner wants simulator runs, offer `.venv/bin/ascender
-sim install` (it needs `blis_apparatus_root` and Go; run it only on their yes).
-A line it prints for the lock is the owner's own pull request.
+Then, from `<repo>` (a git folder), `.venv/bin/python -m ascender.investigation.doctor --offline`
+lists the optional tools (BLIS, Spotlights, sim2real; none needed for setup).
+No BLIS and the owner wants simulator runs: offer `.venv/bin/ascender sim install`
+(needs `blis_apparatus_root` and Go; only on their yes; a lock line it prints is theirs to PR).
 
 ### install
 
