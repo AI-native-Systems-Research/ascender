@@ -75,9 +75,9 @@ cds-header { position: fixed; top: 0; left: 0; right: 0; z-index: 8000; }
   border-bottom: 1px solid var(--cds-border-subtle); cursor: pointer; background: var(--cds-layer);
   box-shadow: inset 3px 0 0 transparent; }
 .card:hover { background: var(--cds-layer-hover); }
-.card.here { background: var(--cds-layer-selected); box-shadow: inset 3px 0 0 var(--cds-border-interactive, var(--cds-interactive)); }
+/* The open card is shaded only: the blue bar at the left means unread. */
+.card.here { background: var(--cds-layer-selected); }
 .card.red { box-shadow: inset 3px 0 0 var(--cds-support-error); }
-.card.red.here { box-shadow: inset 3px 0 0 var(--cds-support-error), inset 0 0 0 1px var(--cds-border-interactive, var(--cds-interactive)); }
 .card:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: -2px; }
 .c-main { flex: 1; min-width: 0; }
 .card .tick { flex: 0 0 auto; width: auto; inline-size: auto; }
