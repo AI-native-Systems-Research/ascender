@@ -638,7 +638,8 @@ def _router_twin_problem(ws: Path, case: Mapping[str, Any], sc: Mapping[str, Any
     return (f"{setting} is a router setting, and sim_check answers for it only from the "
             f"finding's pool twin of its problem day, which is not built yet: build it first "
             f"(`{cmd}`, from the saved config and `blis run --check` only; `ascender move-on "
-            f"--case {case['case_id']}` names that step), then ask again")
+            f"--case {case['case_id']}` names that step for a router lead: give the lead the "
+            "kind router), then ask again")
 
 
 def _measured(ws: Path, sp: Path, measured: Optional[Mapping[str, Any]],
