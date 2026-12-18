@@ -1070,6 +1070,16 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
                   f"({rec.get('days')} finished day(s) back, never before what Prometheus "
                   "holds)"))
     out.append(f"  - the workspace folder {bundle.get('workspace')}")
+    from ascender.bootstrap import files as bfiles
+    drafted = [n for p in bundle["parts"] if p["name"] == "files" for n in p.get("files") or []]
+    if bfiles.WATCH_ONLY in drafted:
+        out.append("  - the six new checks (SLO, traffic shape, tiers, stalls, routers, busy "
+                   "periods) open findings from day one (rules/watch-only.yaml); take one "
+                   "out of turned_on there to turn it off. After a week, one inbox item "
+                   "shows what each found and asks which to keep on")
+    if bfiles.SHAPE in drafted:
+        out.append("  - shape.yaml with the cautious default bands for every pool (2x for "
+                   "the peak rate and the p95 sizes, 15 points for the tier and model mix)")
     if "cost" in left:
         out.append("  - the cost models are left to the interview (--leave cost)")
     out.append("")

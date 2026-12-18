@@ -1064,8 +1064,8 @@ offline:
    what each found, and for a pool with no shape band, what the default
    bands would have fired. Answer `keep`, `all-on`, or `pick` with
    `value: slo, tiers` (`value: none` turns all six off). A pool's
-   `rules/watch-only.yaml` entry with `source: stalls` and `id: stall` or `id: restart` silences that kind
-   for that pool.
+   `rules/watch-only.yaml` entry with `source: stalls` and `id: stall` or
+   `id: restart` silences that kind for that pool.
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping
