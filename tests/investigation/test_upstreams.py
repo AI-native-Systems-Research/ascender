@@ -76,61 +76,6 @@ class LockAndFacts(unittest.TestCase):
             self.assertRegex(U.entry(name)["commit"], r"\A[0-9a-f]{40}\Z")
 
 
-class SettingsMap(unittest.TestCase):
-    """blis-settings.json, the simulator setting map (Q22), is covered by the
-    lock like blis.json: it names the lock id of every upstream it cites,
-    and a pin change refuses it until it is re-checked."""
-
-    def data(self):
-        return json.loads(U.SETTINGS_MAP.read_text())
-
-    def test_verified_against_every_cited_upstream(self):
-        va = self.data()["verified_against"]
-        self.assertIn("blis", va)
-        self.assertIn("vllm", va)
-        for name, have in va.items():
-            with self.subTest(upstream=name):
-                self.assertEqual(
-                    have, U.lock_id(name),
-                    f"blis-settings.json is stale for {name}: re-check its entries, "
-                    f"then set verified_against.{name} to {U.lock_id(name)!r}")
-        self.assertEqual(U.settings_map()["schema"], "sim-setting-map/1")
-
-    def test_a_pin_change_refuses_it(self):
-        real = U.lock_id
-        try:
-            for name in self.data()["verified_against"]:
-                with self.subTest(upstream=name):
-                    U.lock_id = (lambda bumped: lambda n, ent=None:
-                                 f"{n}@000000000000" if n == bumped else real(n, ent))(name)
-                    with self.assertRaisesRegex(U.UpstreamError, f"stale.*{name}"):
-                        U.settings_map()
-        finally:
-            U.lock_id = real
-
-    def test_cited_commits_are_the_locked_ones(self):
-        # repo@<hex> citations must name a commit the lock holds, so a bump
-        # of that commit is a bump the map was verified against.
-        text = json.dumps(self.data()["entries"])
-        locked = {"inference-sim": {U.entry("blis")["commit"]},
-                  "vllm": {U.entry("vllm")["commit"]}}
-        cites = re.findall(r"\b(inference-sim|vllm)@([0-9a-f]{7,40})\b", text)
-        self.assertTrue(cites)
-        for repo, sha in cites:
-            with self.subTest(repo=repo, sha=sha):
-                self.assertTrue(any(c.startswith(sha) for c in locked[repo]),
-                                f"{repo}@{sha} is not a locked commit")
-
-    def test_generic_only(self):
-        # Cluster-only parts stay in the workspace (Q22).
-        for e in self.data()["entries"]:
-            with self.subTest(entry=e["id"]):
-                for key in ("names_cluster_local", "cluster_evidence", "cluster"):
-                    self.assertNotIn(key, e)
-        self.assertNotIn("cluster_versions", self.data())
-        self.assertEqual(self.data()["status"], "accepted")
-
-
 class GeneratedDocs(unittest.TestCase):
     def test_method_plan_table_is_generated_from_blis_json(self):
         text = (SKILL / "references" / "method-plan.md").read_text()
@@ -296,9 +241,9 @@ class FactValuesAreNotRestated(unittest.TestCase):
         """[(upstream, key, [values])] for every string or string-list fact."""
         out = []
         for path in sorted((SKILL / "references" / "upstreams").glob("*.json")):
-            # The lock, the setting map and the generated BLIS facts file
-            # (ascender sim facts; not a facts file) hold no `facts`.
-            if path.name in ("lock.json", U.SETTINGS_MAP.name, U.entry("blis")["generated"]):
+            # The lock and the generated BLIS facts file (ascender sim
+            # facts; not a facts file) hold no `facts`.
+            if path.name in ("lock.json", U.entry("blis")["generated"]):
                 continue
             facts = json.loads(path.read_text())["facts"]
             for key, entry in sorted(facts.items()):

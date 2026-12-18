@@ -134,28 +134,26 @@ def test_sim_check_of_an_empty_setting_is_a_tool_error(tools, setting):
     _no_refusal(ei)
 
 
-def test_sim_check_reads_the_map_named_in_the_given_environ(tmp_path, monkeypatch):
-    doc = SC.load_default()
-    seen = {}
+def test_sim_check_reads_the_facts_named_in_the_given_environ(tmp_path, monkeypatch):
+    from blis_fakes import write_facts
+    monkeypatch.delenv(SC.FACTS_ENV, raising=False)
+    p = write_facts(tmp_path / "facts.json")
+    t = study_tools.StudyTools(workspace=tmp_path, environ={SC.FACTS_ENV: str(p)})
+    out = t.sim_check("--max-num-seqs", value=4)
+    assert (out["answer"], out["field"]) == ("yes", "max_num_seqs")
+    assert out["warnings"]
+    assert t.sim_check("MADE_UP_PROVEN_ENV")["answer"] == "no effect"
+    # A router setting with no twin waits for the twin; no binary is looked for.
+    out = t.sim_check("flowControl.maxRequests")
+    assert out["answer"] == "not established" and SC.TWIN_LATER in out["why"]
 
-    def load_map(path):
-        seen["path"] = path
-        return doc
-    monkeypatch.setattr(SC, "load_map", load_map)
-    monkeypatch.setattr(SC, "load_default", _raise(AssertionError("default read")))
+
+def test_sim_check_with_missing_facts_answers_not_established(tmp_path):
     t = study_tools.StudyTools(workspace=tmp_path,
-                               environ={SC.MAP_ENV: str(tmp_path / "map.json")})
+                               environ={SC.FACTS_ENV: str(tmp_path / "missing.json")})
     out = t.sim_check("max_num_seqs")
-    assert seen["path"] == tmp_path / "map.json"
-    assert out["map"]["path"] == str(tmp_path / "map.json")
-
-
-def test_sim_check_with_an_unreadable_map_is_a_tool_error(tmp_path):
-    t = study_tools.StudyTools(workspace=tmp_path,
-                               environ={SC.MAP_ENV: str(tmp_path / "missing.json")})
-    with pytest.raises(study_tools.ToolError, match="sim_check: cannot read") as ei:
-        t.sim_check("max_num_seqs")
-    _no_refusal(ei)
+    assert out["answer"] == "not established"
+    assert "missing" in out["why"] and "ascender sim facts" in out["why"]
 
 
 def test_safe_to_remove_cant_tell_is_a_tool_error(tools, tmp_path, monkeypatch):

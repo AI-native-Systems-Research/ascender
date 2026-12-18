@@ -113,8 +113,12 @@ class World:
                 "note: test}\n")
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("INVESTIGATION_", "ASCENDER_"))}
+        # BLIS's field list, made up (tests/blis_fakes.py), so sim_check
+        # answers from it and never reads a machine's own.
+        from blis_fakes import write_facts
         self.env.update(ASCENDER_WORKSPACE=str(self.ws),
                         INVESTIGATION_CONFIG_HOME=str(self.tmp / "cfg"),
+                        ASCENDER_BLIS_FACTS=str(write_facts(self.tmp / "blis-facts.json")),
                         GIT_CONFIG_NOSYSTEM="1")
         self.case_id = self.add_case(case_id)
         self.n = 0

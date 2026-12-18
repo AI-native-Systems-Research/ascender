@@ -1,0 +1,139 @@
+"""Made-up BLIS facts and a fake `blis` for the simulator tests (issue #209).
+
+`facts_doc()` is a made-up `ascender sim facts` file: a few vLLM fields,
+one of each status, and a router index with one made-up plugin. It names
+the lock's own binary sha256 (or the one given), so facts.load accepts it.
+No real field list is read and no real binary is run.
+
+`make_fake_blis()` writes a small Python script that answers `blis run
+--check` the way BLIS v0.26.0 does (cmd/check.go): one JSON document,
+exit 0 valid, 1 refused, 2 could not run. What it answers comes from the
+scenario text: a line `# fake: refuse` refuses, `# fake: broken` could not
+run. Every call is logged to $FAKE_BLIS_LOG when it is set.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import textwrap
+from pathlib import Path
+from typing import Any, Optional
+
+from ascender.investigation import upstreams as U
+
+FIELDS = [
+    {"name": "max_num_seqs", "source": "config", "status": "modelled",
+     "write_as": {"in": "engine", "path": "max_num_seqs"},
+     "evidence": {"traces": ["made/up/one.json", "made/up/two.json"]},
+     "value_classes": {"type": "numeric", "covered_classes": [1, 2],
+                       "thresholds": [{"closed": "above", "value": 8},
+                                      {"closed": "above", "value": 64},
+                                      {"closed": "above", "value": 512}]}},
+    {"name": "enable_prefix_caching", "source": "config", "status": "modelled",
+     "write_as": {"in": "engine", "path": "enable_prefix_caching"},
+     "evidence": {"traces": ["made/up/three.json"]},
+     "value_classes": {"type": "boolean", "covered": ["true"]}},
+    {"name": "api_server_count", "source": "config", "status": "modelled",
+     "write_as": {"in": "flag", "path": "--api-server-count"},
+     "evidence": {"traces": ["made/up/four.json"]},
+     "value_classes": {"type": "numeric", "covered_classes": [1],
+                       "thresholds": [{"closed": "above", "value": 1}]}},
+    {"name": "made_up_unmodelled", "source": "config", "status": "not_modelled",
+     "write_as": {"in": "none"}, "evidence": {"issue": "example-org/sim#11"}},
+    {"name": "MADE_UP_PROVEN_ENV", "source": "env", "status": "proven_inert",
+     "write_as": {"in": "engine.env", "path": "MADE_UP_PROVEN_ENV"},
+     "evidence": {"proof": "made/up/inertness/MADE_UP_PROVEN_ENV.json"}},
+    {"name": "made_up_unproven", "source": "config", "status": "inert_unproven",
+     "write_as": {"in": "none"}, "evidence": {"note": "made-up note: no proof yet"}},
+    {"name": "kv_offloading_size", "source": "config", "status": "not_modelled",
+     "write_as": {"in": "none"}, "evidence": {"issue": "example-org/sim#12"}},
+    {"name": "kv_transfer_config.kv_connector_extra_config", "source": "config",
+     "status": "not_modelled", "write_as": {"in": "none"},
+     "evidence": {"issue": "example-org/sim#13"}},
+    {"name": "kv_transfer_config.kv_connector", "source": "config", "status": "modelled",
+     "write_as": {"in": "derived", "from": "pd_transfer.connector"},
+     "evidence": {"traces": ["made/up/five.json"]},
+     "value_classes": {"type": "enumerated", "covered": ["MadeUpConnector"]}},
+    {"name": "made_up_odd", "source": "config", "status": "made_up_status",
+     "write_as": {"in": "none"}},
+]
+
+ROUTER_INDEX = {"schema": 1, "policies": [
+    {"name": "default", "knobs": [
+        {"id": "weight.made-up-scorer", "kind": "scorer_weight", "plugin": "made-up-scorer"},
+        {"id": "made-up-scorer.threshold", "kind": "plugin_parameter",
+         "plugin": "made-up-scorer", "parameter": "threshold"}]}]}
+
+
+def facts_doc(sha256: Optional[str] = None, fields: Optional[list] = None) -> dict:
+    """A made-up facts file from the lock's binary (or `sha256`)."""
+    ent = U.entry("blis")
+    return {"schema": "blis-facts/1", "_doc": "made up for a test",
+            "binary_sha256": sha256 or ent["binary"]["sha256"], "ref": ent["ref"],
+            "commit": ent["commit"], "engine": {"kind": "vllm", "version": "0.0.1+test"},
+            "router_configs": {"router_module": "example.org/router",
+                               "version": "v0.0.1-test", "index": ROUTER_INDEX,
+                               "files": {"default.yaml": "b" * 64}},
+            "fields": list(FIELDS if fields is None else fields)}
+
+
+def write_facts(path: Path, **kw: Any) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(facts_doc(**kw)), encoding="utf-8")
+    return path
+
+
+FAKE = textwrap.dedent('''\
+    import json, os, sys
+    from pathlib import Path
+    log = os.environ.get("FAKE_BLIS_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(json.dumps(sys.argv[1:]) + "\\n")
+    a = sys.argv[1:]
+    if a[:1] != ["run"] or "--check" not in a:
+        sys.exit(3)
+    text = (Path(a[a.index("--scenarios") + 1]) / a[a.index("--scenario") + 1]).read_text()
+    if "# fake: refuse" in text:
+        print(json.dumps({"valid": False, "refusals": ["made-up refusal: bad router file"],
+                          "warnings": []}))
+        sys.exit(1)
+    if "# fake: broken" in text:
+        print(json.dumps({"valid": False, "refusals": ["made-up: could not read it"],
+                          "warnings": []}))
+        sys.exit(2)
+    if "# fake: garbage" in text:
+        print("not json")
+        sys.exit(0)
+    print(json.dumps({"valid": True, "refusals": [], "warnings": ["made-up warning"]}))
+    ''')
+
+
+def make_fake_blis(folder: Path) -> Path:
+    p = Path(folder) / "bin" / "blis-test"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"#!{sys.executable}\n" + FAKE, encoding="utf-8")
+    p.chmod(0o755)
+    return p
+
+
+def pin_fake(monkeypatch, binary: Path) -> dict:
+    """Patch the lock's BLIS entry to pin this fake binary (the lock file is
+    never edited). Returns the entry."""
+    real = U.entry
+    ent = dict(real("blis"), binary={"file": "bin/blis-test",
+                                     "sha256": U.sha256_file(binary)})
+    monkeypatch.setattr(U, "entry", lambda name: ent if name == "blis" else real(name))
+    return ent
+
+
+def make_twin(folder: Path, *, scenario: str = "kind: Scenario\n",
+              flags: Optional[dict] = None) -> Path:
+    """A made-up pool twin folder: scenario.yaml and flags.json."""
+    t = Path(folder)
+    t.mkdir(parents=True, exist_ok=True)
+    (t / "scenario.yaml").write_text(scenario, encoding="utf-8")
+    if flags is not None:
+        (t / "flags.json").write_text(json.dumps(flags), encoding="utf-8")
+    return t

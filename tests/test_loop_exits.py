@@ -19,7 +19,10 @@ condition is missing:
   says yes, the problem measured on the cluster (a cited fact), a goal. A
   new round at rung 2, approved under the rule's plan step when it is on;
 - can't model it: a rung 3 hand-off when the hand-off check passes, else
-  the answer names the idea as untested, with the reason.
+  the answer names the idea as untested, with the reason;
+- no effect (BLIS proves the setting can't change the result): like no for
+  the exits, and the lead can be ruled out citing BLIS's answer, written to
+  the study by `ascender case sim-check`.
 
 Temp workspaces only (tests/phase4_fakes.World). Made-up leads, check files
 and settings. The simulator check, doctor and the hand-off check are fakes
@@ -665,6 +668,96 @@ def test_the_exit_commands_are_wired(world, monkeypatch, capsys):
     a = run_case_command(w.ws, ["ascender", "case", "untested", w.case_id, "--lead", "4"])
     assert a.func(a) == 0
     assert f"{SETTING} is untested" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# No effect: like no, and the lead can be ruled out with BLIS's proof
+# --------------------------------------------------------------------------- #
+
+
+def test_the_simulator_is_refused_when_blis_says_no_effect(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no effect")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _sim(w), "sim_check says 'no effect'", "rule lead 4 out",
+            f"ascender case sim-check {w.case_id} --lead 4", '"no effect"', "--to rung3",
+            "ascender case untested")
+
+
+def test_no_effect_is_like_no_for_rung3_and_untested(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no effect")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    res = exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
+    assert res["state"] == "recorded"
+    assert res["idea"]["sim_check"]["answer"] == "no effect"
+    assert "sim_check: no effect" in res["idea"]["why"]
+    assert _rung3(w)["rung"] == 3
+
+
+def test_a_no_effect_lead_is_ruled_out_citing_blis_s_answer(world):
+    """End to end with the real sim_check, on the World's made-up BLIS
+    field list (tests/blis_fakes.py)."""
+    w = world
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    cur[3]["setting"] = "MADE_UP_PROVEN_ENV"
+    send(w, cur, after="the first list")
+    res = exits.sim_check_file(w.ws, w.case_id, lead=4, tools=w.tools())
+    assert (res["answer"], res["path"]) == ("no effect", "sim-check/lead-4.json")
+    doc = json.loads((w.study() / res["path"]).read_text())
+    assert (doc["lead"], doc["setting"], doc["answer"]) == (4, "MADE_UP_PROVEN_ENV",
+                                                           "no effect")
+    assert "MADE_UP_PROVEN_ENV.json" in doc["why"]
+    ev = {"file": res["path"], "value": "no effect"}
+    assert leads.evidence_problem(ev, w.study()) is None
+    cur = rows(w)
+    mark(w, cur, 4, state="ruled-out", why="BLIS proves the setting has no effect",
+         evidence=[ev])
+    send(w, cur, after="BLIS's answer")
+    assert next(x for x in rows(w) if x["id"] == 4)["state"] == "ruled-out"
+
+
+def test_sim_check_file_is_refused_for_a_lead_with_no_setting(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, answer="no effect")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    with pytest.raises(exits.ExitError, match="is about traffic.*Nothing was written"):
+        exits.sim_check_file(w.ws, w.case_id, lead=1, tools=w.tools())
+    assert not (w.study() / exits.SIM_CHECK_DIR).exists()
+
+
+def test_the_sim_check_command_is_wired(world, monkeypatch, capsys):
+    w = world
+    fakes(monkeypatch, answer="no effect")
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    a = run_case_command(w.ws, ["ascender", "case", "sim-check", w.case_id, "--lead", "4"])
+    assert a.func(a) == 0
+    out = capsys.readouterr().out
+    assert f"lead 4 ({SETTING}): no effect" in out
+    assert "written: sim-check/lead-4.json" in out and "rule lead 4 out" in out
+    a = run_case_command(w.ws, ["ascender", "case", "sim-check", w.case_id, "--lead", "4",
+                                "--json"])
+    assert a.func(a) == 0
+    assert json.loads(capsys.readouterr().out)["answer"] == "no effect"
+
+
+def test_a_warning_from_sim_check_goes_with_the_exit(world, monkeypatch):
+    w = world
+    monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s: {
+        "setting": s, "answer": "yes", "why": "made-up yes", "field": "max_num_seqs",
+        "warnings": ["4 is outside the values BLIS was tested on"]})
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    _sim(w)
+    esc = _case(w)["escalation"]
+    req = json.loads((w.ws / esc["request"]).read_text())
+    assert req["sim_check"]["warnings"] == ["4 is outside the values BLIS was tested on"]
+    assert req["sim_check"]["field"] == "max_num_seqs"
 
 
 # --------------------------------------------------------------------------- #

@@ -788,7 +788,9 @@ versions against the pool's findings:
     spotlights|simulator|rung3 --lead N` and `ascender case untested ID
     --lead N` when the cheap loop stopped and the list names an exit (they
     approve nothing: an escalation starts a new round back at plan, and
-    its go is asked as any plan's), `ascender case wait-for ID --day D --why
+    its go is asked as any plan's), `ascender case sim-check ID --lead N`
+    to rule out a lead whose setting BLIS says has no effect (it writes
+    BLIS's answer to a file in the study and approves nothing), `ascender case wait-for ID --day D --why
     W` when the plan or the owner says to wait for a day's data (it records
     a wait, not the owner's choice), `ascender case ask-setup ID --need N
     --why W` when a step needs a setup fix, `ascender case checkout ID

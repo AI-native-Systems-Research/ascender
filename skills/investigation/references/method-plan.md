@@ -207,53 +207,39 @@ and BLIS is never quietly approximated. When the repo config says
 Before picking a rung, ask about the exact setting the question turns on:
 
 ```
-python -m ascender.investigation.sim_check [--map FILE] [--json] [--] SETTING
+python -m ascender.investigation.sim_check [--value V] [--json] [--] SETTING
 ```
 
-It prints exactly one of `yes`, `no` or `not established` on its first line,
-then why. It reads two files and nothing else: `references/upstreams/blis.json`
-and a **setting map**, which links serving setting names (vLLM flags, EPP
-parameters) to BLIS's names. The default map is
-`references/upstreams/blis-settings.json`: generic names only, accepted by
-the owner (Q22), and covered by the upstream lock like `blis.json`, so a
-lock change refuses it (exit 2) until it is re-checked. `--map FILE` (or
-`$INVESTIGATION_SIM_MAP`) uses another map instead. A cluster keeps its
-own names and evidence in its workspace, not here. Put `--` before a
-setting that starts with a dash.
+It prints one of four answers on its first line, then why. It answers from
+BLIS's own field list (`blis fields`), which `ascender sim facts` saves
+next to the lock once per machine. No list of settings is kept by hand.
 
-- `no`: the text matches the refused list above (the runtime would refuse any
-  nous-blis request that mentions it, even in passing), or the map names it
-  as `no`. The refused list always wins.
-- `yes`: the map names it as `yes`, and every BLIS `knob` the entry gives is
-  in the representable set. Only a map can say `yes`.
-- `not established`: everything else. A setting the map doesn't list is
-  never `no`.
+- `yes`: a vLLM setting BLIS models (the answer says where BLIS takes it),
+  a server count (the instance run flags), or a router setting that
+  `blis run --check` accepts on the pool's twin.
+- `no`: a vLLM setting BLIS does not model (with its BLIS issue), or a
+  router config BLIS refuses (with BLIS's own message).
+- `no effect`: a vLLM setting BLIS proves can't change the result. For the
+  exits it is like `no`, and the lead can be ruled out with BLIS's proof.
+- `not established`: everything else. BLIS thinks the setting has no
+  effect but has not proven it; vLLM's own KV offload fields (BLIS models
+  KV offload from the scenario's Deployment offload block, and how to use
+  it waits for the owner); a router setting before the pool twin is built
+  (a later step); or a name that is none of these. A name nothing matches
+  is never `no`.
 
-A map that is not `accepted` still answers, and the output says so. Treat a
-`yes` from it as a lead, not a settled fact. Exit code 0 for any answer; 2 for
-a bad map (missing, unreadable, wrong schema, two entries giving one name
-different answers), so nothing is guessed from a broken list.
+Give a vLLM setting as a flag (`--max-num-batched-tokens`) or a field name
+(`max_num_batched_tokens`). A value outside the ones BLIS was tested on
+(`--value V`, or `--flag=V`) still says yes, with a warning that goes
+into the draft. A router setting is any path in the EPP's config, such as
+`flowControl.priorityBands[0].maxRequests`, a plugin parameter, or a name
+after `epp:`.
 
-The setting map (`schema: sim-setting-map/1`, JSON or YAML):
-
-```yaml
-schema: sim-setting-map/1
-status: draft                # draft | accepted; only the owner sets accepted
-entries:
-  - id: some-setting
-    answer: "yes"            # "yes" | "no" | "not established"
-    names: [the names a lookup matches, case and spacing ignored]
-    names_cluster_local: [names that only one cluster uses]   # optional; never in groundwork
-    serving: [{name: ..., defined_at: "repo@sha:path:line"}]  # for people (older maps: cluster)
-    blis:    [{name: ..., knob: "the semantics.blis.knobs value", defined_at: ...}]
-    units: ...
-    conversion: ...
-    caveats: [...]
-```
-
-`sim_check.py` reads `schema`, `status`, `id`, `answer`, `names`,
-`names_cluster_local` and `blis[].knob`. The other keys are for the people
-who keep the list.
+When the field list is missing on this machine, or came from another BLIS
+binary, every answer is `not established`, and the reason says to run
+`ascender sim facts` (doctor says whether it is there). Nothing is
+guessed. Exit code 0 for any answer; 2 for an empty setting. Put `--`
+before a setting that starts with a dash.
 
 ### Pushback
 

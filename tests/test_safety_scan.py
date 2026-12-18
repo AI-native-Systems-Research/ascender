@@ -318,7 +318,9 @@ INVESTIGATION_STARTERS = {
 #: sim/facts.py runs the pinned BLIS binary (`blis version`, `blis fields`,
 #: `blis router-configs`), only after its sha256 matched the lock: an argv
 #: list, no shell, a timeout, and subprocess.run stops it by its own handle
-#: (tests/test_sim_facts.py, with a fake blis).
+#: (tests/test_sim_facts.py, with a fake blis). sim/runcheck.py runs that
+#: binary's `blis run --check` the same way, after the same sha256 check
+#: (tests/investigation/test_sim_check.py, with a fake blis).
 #: ui/helper.py runs the owner's own helper bot command from cluster.yaml
 #: (guide.helper_command), once per question the owner asks in the page: an
 #: argv list checked as the notify command is, no shell, no input, with
@@ -326,7 +328,8 @@ INVESTIGATION_STARTERS = {
 #: stopped after a timeout through its own handle (tests/test_ui_helper.py).
 PROGRAM_STARTERS = {"recorder/lists.py", "detect.py", "collect/kube.py", "rules/promlocal.py",
                     "launcher.py", "checkouts.py", "github.py",
-                    "notify.py", "ui/helper.py", "sim/facts.py"} | INVESTIGATION_STARTERS
+                    "notify.py", "ui/helper.py", "sim/facts.py",
+                    "sim/runcheck.py"} | INVESTIGATION_STARTERS
 
 
 def test_only_known_files_start_programs():

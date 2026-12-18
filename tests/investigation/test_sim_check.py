@@ -1,8 +1,11 @@
-"""ascender/investigation/sim_check.py: "can the simulator model this setting?" (G5).
+"""ascender/investigation/sim_check.py: "can the simulator model this
+setting?", from BLIS's own field list (issue #209, phase 2).
 
-Exactly one of yes / no / not established. Unknown is never "no". The
-runtime's refused list wins over any map entry. A "yes" needs knobs the
-runtime accepts. A bad map is an error, not a guess.
+One of four answers: yes, no, no effect, not established. Unknown is never
+"no". A missing or stale field list is "not established", never a guess.
+KV offload's vLLM fields are "not established" (open question 5). A router
+setting needs the pool twin; with none, "not established". Made-up facts
+(tests/blis_fakes.py) and a fake `blis` only.
 """
 from __future__ import annotations
 
@@ -10,272 +13,300 @@ import contextlib
 import io
 import json
 import re
-import tempfile
-import unittest
+import sys
 from pathlib import Path
 
+import pytest
+
+from ascender.investigation import sim_check as S
+from ascender.sim import facts as F
+from ascender.sim import runcheck as R
+from blis_fakes import facts_doc, make_fake_blis, make_twin, pin_fake, write_facts
+
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = ROOT / "ascender" / "investigation"
-
-from ascender.investigation import sim_check as S  # noqa: E402
-from ascender.investigation import upstreams as U  # noqa: E402
-
-try:
-    import yaml
-    HAVE_YAML = True
-except ImportError:
-    HAVE_YAML = False
 
 
-def a_knob() -> str:
-    """A knob the runtime accepts, taken from blis.json, not spelled here."""
-    for k in U.fact("blis", "representable_knobs"):
-        for f in k.get("flags") or []:
-            return f
-    raise AssertionError("blis.json lists no representable flag")
+@pytest.fixture()
+def facts():
+    return facts_doc()
 
 
-def a_refused_word() -> str:
-    """Text that one of the runtime's refused patterns matches."""
-    for k in U.fact("blis", "not_representable"):
-        if re.search(k["pattern"], k["label"], re.I):
-            return k["label"]
-    raise AssertionError("no refused label matches its own pattern")
+def ask(setting, facts, **kw):
+    return S.check(setting, facts, **kw)
 
 
-def a_map(**over) -> dict:
-    doc = {"schema": S.MAP_SCHEMA, "status": "draft", "entries": [
-        {"id": "good", "answer": "yes", "names": ["Good Setting", "--good-flag"],
-         "names_cluster_local": ["GOOD_ENV"], "blis": [{"name": "x", "knob": a_knob()}]},
-        {"id": "named-no", "answer": "no", "names": ["bad setting"], "blis": []},
-        {"id": "unsure", "answer": "not established", "names": ["fuzzy"]},
-        {"id": "yes-no-knob", "answer": "yes", "names": ["knobless"],
-         "blis": [{"name": "x", "knob": None}]},
-        {"id": "yes-bad-knob", "answer": "yes", "names": ["wrong knob"],
-         "blis": [{"name": "x", "knob": "--not-a-blis-knob"}]},
-    ]}
-    doc.update(over)
-    return doc
+# --- vLLM settings, by BLIS's status -----------------------------------------
 
 
-class Answers(unittest.TestCase):
-    def test_yes_from_the_map_with_an_accepted_knob(self):
-        r = S.check("good setting", a_map())
-        self.assertEqual(r["answer"], S.YES)
-        self.assertEqual(r["entry"], "good")
-        self.assertEqual(r["knobs"], [a_knob()])
-
-    def test_case_spacing_and_quotes_are_ignored(self):
-        for text in ("  GOOD   setting ", "`--good-flag`", "'good_env'"):
-            with self.subTest(text=text):
-                self.assertEqual(S.check(text, a_map())["answer"], S.YES)
-
-    def test_named_no(self):
-        self.assertEqual(S.check("bad setting", a_map())["answer"], S.NO)
-
-    def test_map_says_not_established(self):
-        self.assertEqual(S.check("fuzzy", a_map())["answer"], S.NOT_ESTABLISHED)
-
-    def test_unknown_is_not_established_never_no(self):
-        r = S.check("--some-setting-nobody-listed", a_map())
-        self.assertEqual(r["answer"], S.NOT_ESTABLISHED)
-        self.assertIsNone(r["entry"])
-
-    def test_without_a_map_never_yes(self):
-        self.assertEqual(S.check("good setting")["answer"], S.NOT_ESTABLISHED)
-        self.assertEqual(S.check(a_refused_word())["answer"], S.NO)
-
-    def test_the_runtime_refused_list_wins_over_the_map(self):
-        word = a_refused_word()
-        doc = a_map()
-        doc["entries"].append({"id": "claims-yes", "answer": "yes", "names": [word],
-                               "blis": [{"knob": a_knob()}]})
-        r = S.check(word, doc)
-        self.assertEqual(r["answer"], S.NO)
-        self.assertTrue(r["refused_by_runtime"])
-
-    def test_refused_words_match_in_passing(self):
-        r = S.check(f"tune the {a_refused_word()} a bit", a_map())
-        self.assertEqual(r["answer"], S.NO)
-
-    def test_yes_without_a_knob_drops_to_not_established(self):
-        self.assertEqual(S.check("knobless", a_map())["answer"], S.NOT_ESTABLISHED)
-
-    def test_yes_with_a_knob_the_runtime_rejects_drops_to_not_established(self):
-        r = S.check("wrong knob", a_map())
-        self.assertEqual(r["answer"], S.NOT_ESTABLISHED)
-        self.assertIn("--not-a-blis-knob", r["why"])
-
-    def test_every_answer_is_one_of_three(self):
-        for text in ("good setting", "bad setting", "fuzzy", "knobless", "zzz",
-                     a_refused_word()):
-            self.assertIn(S.check(text, a_map())["answer"], S.ANSWERS)
-
-    def test_status_is_reported(self):
-        self.assertFalse(S.check("good setting", a_map())["map"]["accepted"])
-        self.assertTrue(S.check("good setting", a_map(status="accepted"))["map"]["accepted"])
+def test_modelled_is_yes_with_where_to_write_it(facts):
+    r = ask("max_num_seqs", facts)
+    assert r["answer"] == S.YES and r["kind"] == "vllm" and r["field"] == "max_num_seqs"
+    assert "the scenario's engine: block, as max_num_seqs" in r["why"]
+    assert "tested on 8 to 64; 64 to 512" in r["why"]
+    assert r["write_as"] == {"in": "engine", "path": "max_num_seqs"}
+    assert r["warnings"] == []
+    assert r["facts"]["binary_sha256"] == facts["binary_sha256"]
 
 
-class BadMaps(unittest.TestCase):
-    def bad(self, doc, msg):
-        with self.assertRaisesRegex(S.MapError, msg):
-            S.check_map(doc)
-
-    def test_shapes_refused(self):
-        self.bad([], "not a mapping")
-        self.bad(a_map(schema="other/1"), "schema")
-        self.bad(a_map(status="final"), "status")
-        self.bad(a_map(entries={}), "entries must be a list")
-        self.bad(a_map(entries=["x"]), "not a mapping")
-        self.bad(a_map(entries=[{"answer": "yes", "names": ["a"]}]), "id is required")
-        self.bad(a_map(entries=[{"id": "a", "answer": "maybe", "names": ["a"]}]), "answer")
-        self.bad(a_map(entries=[{"id": "a", "answer": "no", "names": []}]), "names")
-        self.bad(a_map(entries=[{"id": "a", "answer": "no", "names": ["a"], "blis": "x"}]),
-                 "blis must be a list")
-
-    def test_duplicate_id_and_conflicting_name_refused(self):
-        self.bad(a_map(entries=[{"id": "a", "answer": "no", "names": ["x"]},
-                                {"id": "a", "answer": "no", "names": ["y"]}]), "used twice")
-        self.bad(a_map(entries=[{"id": "a", "answer": "no", "names": ["X"]},
-                                {"id": "b", "answer": "yes", "names": ["x "]}]),
-                 "different answer")
+def test_not_modelled_is_no_with_the_blis_issue(facts):
+    r = ask("made_up_unmodelled", facts)
+    assert r["answer"] == S.NO
+    assert "example-org/sim#11" in r["why"]
 
 
-class Cli(unittest.TestCase):
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-
-    def run_main(self, *argv, env=None):
-        out, err = io.StringIO(), io.StringIO()
-        old = dict(S.os.environ)
-        try:
-            S.os.environ.pop(S.MAP_ENV, None)
-            S.os.environ.update(env or {})
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = S.main(list(argv))
-        finally:
-            S.os.environ.clear()
-            S.os.environ.update(old)
-        return code, out.getvalue(), err.getvalue()
-
-    def write_json(self, doc) -> Path:
-        p = self.tmp / "map.json"
-        p.write_text(json.dumps(doc))
-        return p
-
-    def test_first_line_is_the_answer(self):
-        p = self.write_json(a_map())
-        for text, want in (("good setting", "yes"), ("bad setting", "no"),
-                           ("zzz", "not established")):
-            code, out, _ = self.run_main("--map", str(p), "--", text)
-            self.assertEqual(code, 0)
-            self.assertEqual(out.splitlines()[0], want)
-            self.assertIn("not yet accepted", out)
-
-    def test_accepted_map_has_no_note(self):
-        p = self.write_json(a_map(status="accepted"))
-        _, out, _ = self.run_main("--map", str(p), "good setting")
-        self.assertNotIn("not yet accepted", out)
-
-    def test_json_output(self):
-        p = self.write_json(a_map())
-        code, out, _ = self.run_main("--json", "--map", str(p), "good setting")
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["answer"], "yes")
-
-    def test_map_from_the_environment(self):
-        p = self.write_json(a_map())
-        _, out, _ = self.run_main("good setting", env={S.MAP_ENV: str(p)})
-        self.assertEqual(out.splitlines()[0], "yes")
-
-    def test_no_map_uses_the_default_map(self):
-        code, out, _ = self.run_main("good setting")
-        self.assertEqual((code, out.splitlines()[0]), (0, "not established"))
-        # The default map (references/upstreams/blis-settings.json) knows
-        # the generic names, and is accepted, so there is no note.
-        code, out, _ = self.run_main("--json", "--", "--kv-event-delay")
-        res = json.loads(out)
-        self.assertEqual((code, res["answer"]), (0, "yes"))
-        self.assertEqual(res["map"]["path"], str(U.SETTINGS_MAP))
-        self.assertTrue(res["map"]["accepted"])
-        code, out, _ = self.run_main("speculativeIndexing")
-        self.assertEqual(out.splitlines()[0], "yes")
-        self.assertNotIn("not yet accepted", out)
-        self.assertEqual(self.run_main("store_threshold")[1].splitlines()[0], "no")
-
-    def test_a_stale_default_map_is_exit_2(self):
-        real = U.lock_id
-        try:
-            U.lock_id = lambda n, ent=None: f"{n}@000000000000" if n == "blis" else real(n, ent)
-            code, _, err = self.run_main("--", "--kv-event-delay")
-        finally:
-            U.lock_id = real
-        self.assertEqual(code, 2)
-        self.assertIn("stale", err)
+def test_proven_inert_is_no_effect_with_the_proof(facts):
+    r = ask("MADE_UP_PROVEN_ENV", facts)
+    assert r["answer"] == S.NO_EFFECT == "no effect"
+    assert "made/up/inertness/MADE_UP_PROVEN_ENV.json" in r["why"]
+    assert "ruled out" in r["why"]
 
 
-    def test_bad_map_is_exit_2(self):
-        p = self.tmp / "m.json"
-        p.write_text("{not json")
-        self.assertEqual(self.run_main("--map", str(p), "x")[0], 2)
-        self.assertEqual(self.run_main("--map", str(self.tmp / "none.json"), "x")[0], 2)
-        self.assertEqual(self.run_main("--map", str(self.write_json(a_map(status="?"))),
-                                       "x")[0], 2)
-
-    def test_empty_setting_is_exit_2(self):
-        self.assertEqual(self.run_main("  ")[0], 2)
-
-    @unittest.skipUnless(HAVE_YAML, "PyYAML not installed")
-    def test_yaml_map(self):
-        p = self.tmp / "map.yaml"
-        p.write_text(yaml.safe_dump(a_map()))
-        _, out, _ = self.run_main("--map", str(p), "bad setting")
-        self.assertEqual(out.splitlines()[0], "no")
-        p.write_text("schema: [unclosed")
-        self.assertEqual(self.run_main("--map", str(p), "x")[0], 2)
+def test_inert_unproven_is_not_established_with_the_reason(facts):
+    r = ask("made_up_unproven", facts)
+    assert r["answer"] == S.NOT_ESTABLISHED
+    assert "has not proven it" in r["why"] and "made-up note" in r["why"]
 
 
-class DefaultMap(unittest.TestCase):
-    """The shipped map passes the same checks as any map, and every yes in
-    it names knobs the runtime accepts."""
-
-    def test_it_is_a_good_map(self):
-        doc = S.load_default()
-        for e in doc["entries"]:
-            if e["answer"] != S.YES:
-                continue
-            for name in e["names"]:
-                with self.subTest(entry=e["id"], name=name):
-                    self.assertEqual(S.check(name, doc)["answer"], S.YES)
-
-    def test_kv_offload_is_not_a_settled_no(self):
-        # BLIS v0.26.0 dropped the KV offload run flags but still models
-        # offload from the scenario's Deployment offload block. So the map
-        # must not answer a definite "no" for it, which would drop the
-        # simulator exit before the owner decides (issue #209, question 5).
-        # store_threshold stays "no": 0 and 1 do nothing, and >= 2 is refused.
-        doc = S.load_default()
-        for name in ("cpu_bytes_to_use", "eviction_policy", "--kv-offloading-size",
-                     "offload_prompt_only", "SimpleCPUOffloadConnector"):
-            with self.subTest(name=name):
-                self.assertEqual(S.check(name, doc)["answer"], S.NOT_ESTABLISHED)
-        self.assertEqual(S.check("store_threshold", doc)["answer"], S.NO)
-        offload = [e for e in doc["entries"] if e.get("kind") == "KV cache offload"]
-        self.assertTrue(offload)
-        for e in offload:
-            with self.subTest(entry=e["id"]):
-                text = json.dumps(e)
-                self.assertNotIn("does not model KV offload", text)
-                if e["answer"] != S.NO:
-                    self.assertIn("Deployment offload block", text)
+def test_a_status_ascender_does_not_know_is_not_established(facts):
+    r = ask("made_up_odd", facts)
+    assert r["answer"] == S.NOT_ESTABLISHED and "made_up_status" in r["why"]
 
 
-class NoNetwork(unittest.TestCase):
-    def test_imports_nothing_that_talks_to_a_network(self):
-        text = (SCRIPTS / "sim_check.py").read_text()
-        for mod in ("socket", "urllib", "http", "requests", "subprocess"):
-            self.assertNotRegex(text, rf"^\s*(import|from)\s+{mod}\b", mod)
+@pytest.mark.parametrize("text", ["--max-num-seqs", "MAX_NUM_SEQS", "`max_num_seqs`",
+                                  "  max-num-seqs ", "'--max-num-seqs'"])
+def test_a_flag_or_a_field_name_finds_the_field(facts, text):
+    assert ask(text, facts)["field"] == "max_num_seqs"
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_a_no_flag_finds_its_field(facts):
+    assert ask("--no-enable-prefix-caching", facts)["field"] == "enable_prefix_caching"
+
+
+def test_a_value_outside_the_tested_ones_still_says_yes_with_a_warning(facts):
+    r = ask("--max-num-seqs=4", facts)
+    assert (r["answer"], r["value"]) == (S.YES, "4")
+    assert len(r["warnings"]) == 1
+    assert "below 8" in r["warnings"][0] and "8 to 64; 64 to 512 only" in r["warnings"][0]
+    r = ask("max_num_seqs", facts, value=4096)
+    assert r["answer"] == S.YES and "512 and up" in r["warnings"][0]
+    for inside in ("8", "100", "511"):
+        assert ask("max_num_seqs", facts, value=inside)["warnings"] == []
+    r = ask("enable_prefix_caching", facts, value="False")
+    assert r["answer"] == S.YES and "not a value BLIS was tested on (true)" in r["warnings"][0]
+    assert ask("enable_prefix_caching", facts, value="TRUE")["warnings"] == []
+    assert "not a number" in ask("max_num_seqs", facts, value="lots")["warnings"][0]
+
+
+def test_a_threshold_closed_below_keeps_its_own_value_in_the_lower_range():
+    vc = {"type": "numeric", "covered_classes": [0],
+          "thresholds": [{"closed": "below", "value": 8}]}
+    assert S.outside_tested(8, vc) is None
+    assert "8 and up" in S.outside_tested(9, vc)
+
+
+def test_where_words_cover_each_place():
+    assert S.where_words({"in": "flag", "path": "--x"}) == "the run flag --x"
+    assert "environment, as X" in S.where_words({"in": "engine.env", "path": "X"})
+    assert "works it out from pool.role" in S.where_words({"in": "derived",
+                                                           "from": "pool.role"})
+    assert "takes no value" in S.where_words({"in": "none"})
+    assert "does not name" in S.where_words(None)
+
+
+# --- KV offload: not a settled no (open question 5) --------------------------
+
+
+@pytest.mark.parametrize("name", ["kv_offloading_size", "--kv-offloading-size",
+                                  "kv_transfer_config.kv_connector_extra_config"])
+def test_kv_offload_fields_are_not_established_not_no(facts, name):
+    r = ask(name, facts)
+    assert r["answer"] == S.NOT_ESTABLISHED
+    assert "Deployment offload block" in r["why"]
+    assert "open question 5" in r["why"]
+
+
+def test_the_kv_offload_rule_is_only_for_not_modelled_fields(facts):
+    # kv_connector itself is modelled: the rule leaves it alone.
+    assert ask("kv_transfer_config.kv_connector", facts)["answer"] == S.YES
+    assert S.is_kv_offload("kv_offloading_backend")
+    assert S.is_kv_offload("kv_transfer_config.kv_connector_module_path")
+    assert not S.is_kv_offload("made_up_unmodelled")
+
+
+# --- server counts ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, flag", [
+    ("--num-instances", "--num-instances"), ("replicas", "--num-instances"),
+    ("server count", "--num-instances"), ("decode servers", "--decode-instances"),
+    ("--prefill-instances", "--prefill-instances"),
+    ("number of decode replicas", "--decode-instances"),
+    ("prefill_instance_count", "--prefill-instances")])
+def test_a_server_count_is_yes_with_the_instance_flag(facts, text, flag):
+    r = ask(text, facts)
+    assert (r["answer"], r["kind"], r["flag"]) == (S.YES, "server-count", flag)
+
+
+def test_api_server_count_is_the_vllm_field_not_a_server_count(facts):
+    r = ask("--api-server-count", facts)
+    assert (r["kind"], r["field"]) == ("vllm", "api_server_count")
+    assert "the run flag --api-server-count" in r["why"]
+
+
+# --- router settings ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, path", [
+    ("flowControl.priorityBands[0].maxRequests", "flowControl.priorityBands[0].maxRequests"),
+    ("epp:made-up-plugin.someParam", "made-up-plugin.someParam"),
+    ("router: plugins[1].parameters.x", "plugins[1].parameters.x"),
+    ("made-up-scorer.threshold", "made-up-scorer.threshold"),
+    ("weight.made-up-scorer", "weight.made-up-scorer")])
+def test_a_router_setting_with_no_twin_waits_for_the_twin(facts, text, path):
+    r = ask(text, facts)
+    assert (r["answer"], r["kind"], r["path"]) == (S.NOT_ESTABLISHED, "router", path)
+    assert S.TWIN_LATER in r["why"]
+
+
+@pytest.fixture()
+def fake_blis(tmp_path, monkeypatch):
+    binary = make_fake_blis(tmp_path / "apparatus")
+    ent = pin_fake(monkeypatch, binary)
+    log = tmp_path / "blis.log"
+    monkeypatch.setenv("FAKE_BLIS_LOG", str(log))
+    return {"binary": binary, "facts": facts_doc(sha256=ent["binary"]["sha256"]),
+            "log": log}
+
+
+def test_a_router_setting_is_yes_when_blis_accepts_the_twin(tmp_path, fake_blis):
+    twin = make_twin(tmp_path / "twin", flags={"--num-instances": 2, "decode-instances": 3})
+    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=twin,
+            binary=fake_blis["binary"])
+    assert r["answer"] == S.YES and r["check"]["valid"]
+    assert r["warnings"] == ["made-up warning"]
+    argv = json.loads(fake_blis["log"].read_text().splitlines()[-1])
+    assert argv[:5] == ["run", "--scenarios", str(twin), "--scenario", "scenario.yaml"]
+    assert argv[5:] == ["--num-instances", "2", "--decode-instances", "3", "--check"]
+
+
+def test_a_router_setting_is_no_with_blis_s_refusal(tmp_path, fake_blis):
+    twin = make_twin(tmp_path / "twin", scenario="kind: Scenario\n# fake: refuse\n")
+    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=twin,
+            binary=fake_blis["binary"])
+    assert r["answer"] == S.NO and "made-up refusal: bad router file" in r["why"]
+
+
+@pytest.mark.parametrize("mark, words", [("broken", "could not run"),
+                                         ("garbage", "printed no check document")])
+def test_a_twin_check_that_did_not_run_is_not_established(tmp_path, fake_blis, mark, words):
+    twin = make_twin(tmp_path / "twin", scenario=f"# fake: {mark}\n")
+    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=twin,
+            binary=fake_blis["binary"])
+    assert r["answer"] == S.NOT_ESTABLISHED and words in r["why"]
+
+
+def test_a_twin_with_no_scenario_or_no_binary_is_not_established(tmp_path, fake_blis):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=empty,
+            binary=fake_blis["binary"])
+    assert r["answer"] == S.NOT_ESTABLISHED and "holds no scenario.yaml" in r["why"]
+    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=make_twin(tmp_path / "t"))
+    assert r["answer"] == S.NOT_ESTABLISHED and "pinned BLIS binary" in r["why"]
+
+
+def test_a_twin_check_refuses_a_binary_that_is_not_pinned(tmp_path, facts):
+    other = make_fake_blis(tmp_path / "other")
+    r = ask("flowControl.maxRequests", facts, twin=make_twin(tmp_path / "t"), binary=other)
+    assert r["answer"] == S.NOT_ESTABLISHED and "the lock pins" in r["why"]
+
+
+def test_run_check_flag_args():
+    assert R.flag_args({"--a": 1, "b": True}) == ["--a", "1", "--b", "true"]
+    assert R.flag_args(None) == []
+
+
+def test_run_check_refuses_a_document_it_does_not_know(tmp_path, monkeypatch):
+    p = tmp_path / "bin" / "blis-odd"
+    p.parent.mkdir()
+    p.write_text(f"#!{sys.executable}\nprint('[1, 2]')\n")
+    p.chmod(0o755)
+    pin_fake(monkeypatch, p)
+    with pytest.raises(F.FactsError, match="does not know"):
+        R.run_check(p, tmp_path, "x.yaml")
+
+
+# --- no facts, unknown names --------------------------------------------------
+
+
+def test_no_facts_is_not_established_and_says_to_run_sim_facts():
+    r = S.check("max_num_seqs", None, facts_problem="blis-facts.json is missing")
+    assert r["answer"] == S.NOT_ESTABLISHED
+    assert "blis-facts.json is missing" in r["why"] and "ascender sim facts" in r["why"]
+
+
+def test_facts_from_another_binary_are_not_used(tmp_path):
+    doc, why = S.load_facts(write_facts(tmp_path / "f.json", sha256="0" * 64))
+    assert doc is None and "ascender sim facts" in why
+    doc, why = S.load_facts(tmp_path / "none.json")
+    assert doc is None and "missing" in why
+    doc, why = S.load_facts(write_facts(tmp_path / "g.json"))
+    assert why is None and doc["fields"]
+
+
+def test_an_unknown_name_is_not_established_never_no(facts):
+    for text in ("--some-setting-nobody-listed", "a whole sentence about batches", "zzz"):
+        r = ask(text, facts)
+        assert r["answer"] == S.NOT_ESTABLISHED and r["kind"] is None, text
+
+
+def test_every_answer_is_one_of_four(facts):
+    for f in facts["fields"]:
+        assert ask(f["name"], facts)["answer"] in S.ANSWERS
+    assert len(S.ANSWERS) == 4
+
+
+# --- the command --------------------------------------------------------------
+
+
+def run_main(monkeypatch, *argv, env=None):
+    monkeypatch.delenv(S.FACTS_ENV, raising=False)
+    for k, v in (env or {}).items():
+        monkeypatch.setenv(k, v)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = S.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_the_first_line_is_the_answer(tmp_path, monkeypatch):
+    p = write_facts(tmp_path / "f.json")
+    for text, want in (("max_num_seqs", "yes"), ("made_up_unmodelled", "no"),
+                       ("MADE_UP_PROVEN_ENV", "no effect"), ("zzz", "not established")):
+        code, out, _ = run_main(monkeypatch, "--facts", str(p), "--", text)
+        assert (code, out.splitlines()[0]) == (0, want)
+    _, out, _ = run_main(monkeypatch, "--facts", str(p), "--value", "2", "max_num_seqs")
+    assert "  warning: 2 is in the range below 8" in out
+
+
+def test_json_and_facts_from_the_environment(tmp_path, monkeypatch):
+    p = write_facts(tmp_path / "f.json")
+    code, out, _ = run_main(monkeypatch, "--json", "max_num_seqs", env={S.FACTS_ENV: str(p)})
+    assert code == 0 and json.loads(out)["answer"] == "yes"
+
+
+def test_missing_facts_answer_not_established_not_an_error(tmp_path, monkeypatch):
+    code, out, _ = run_main(monkeypatch, "--facts", str(tmp_path / "none.json"),
+                            "max_num_seqs")
+    assert (code, out.splitlines()[0]) == (0, "not established")
+    assert "ascender sim facts" in out
+
+
+def test_an_empty_setting_is_exit_2(monkeypatch):
+    assert run_main(monkeypatch, "  ")[0] == 2
+
+
+def test_imports_nothing_that_talks_to_a_network():
+    text = (ROOT / "ascender" / "investigation" / "sim_check.py").read_text()
+    for mod in ("socket", "urllib", "http", "requests", "subprocess"):
+        assert not re.search(rf"^\s*(import|from)\s+{mod}\b", text, re.M), mod

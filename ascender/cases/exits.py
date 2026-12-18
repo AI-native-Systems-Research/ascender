@@ -66,8 +66,8 @@ with the finding). Its plan is approved under the standing rule's `plan`
 step when that is on, and its run under `launch` when it fits the cost
 limit and is the finding's first run (stages.record_plan, ask_launch).
 
-**Can't model it.** When sim_check says no or not established for the
-setting:
+**Can't model it.** When sim_check says no, no effect or not established
+for the setting:
 
 - a rung 3 hand-off (`--to rung3 --lead N --rung3-case F`), when the
   sim2real hand-off check (G6) passes on the rung 3 case F (it is written to
@@ -77,6 +77,13 @@ setting:
 - otherwise the answer names the idea as untested, with the reason, for the
   operators (`ascender case untested ID --lead N`): the idea is recorded on
   the finding, and the draft answer is refused until it names the setting.
+
+**No effect.** When sim_check says no effect (BLIS proves the setting can't
+change the result), the exits treat it like no, and the lead can also be
+ruled out with BLIS's proof: `ascender case sim-check ID --lead N` writes
+BLIS's answer to the study's sim-check/lead-N.json, a file the leads list
+can cite (value "no effect"). It reads BLIS's field list only, needs no go
+and is safe unattended.
 
 Every escalation first checks that the plan's scope is as approved
 (stages.check_scope). It starts a new round from a rung 1 study at its run:
@@ -128,6 +135,10 @@ ESCALATED_EVENT = "escalated"
 UNTESTED_EVENT = "idea-untested"
 #: Where the new round's request is written, in the study.
 REQUESTS = "exits"
+#: Where BLIS's answer for a lead's setting is written, in the study
+#: (sim_check_file): a file the leads list can cite.
+SIM_CHECK_DIR = "sim-check"
+SIM_CHECK_SCHEMA = "sim-check/1"
 REQUEST_SCHEMA = "exit-request/1"
 #: Where a measured fact may sit, in the study: the floor, a toolbox check,
 #: a capture.
@@ -654,17 +665,24 @@ def spotlights_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: 
 def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
                        measured: Optional[Mapping[str, Any]]
                        ) -> tuple[list[str], dict[str, Any]]:
+    from ascender.investigation import sim_check as SC
     rows = _rows(ws, case) or []
     problems: list[str] = _unread(ws, case, rows)
     setting = _setting_lead(_lead(rows, lead), lead, problems)
     sc: dict[str, Any] = {}
     if setting:
         sc = _sim_check(tools, setting, problems)
-        if sc.get("answer") is not None and sc.get("answer") != "yes":
+        if sc.get("answer") is not None and sc.get("answer") != SC.YES:
+            no_effect = sc.get("answer") == SC.NO_EFFECT
             problems.append(
                 f"sim_check says {sc.get('answer')!r} for {setting}, not yes "
-                f"({leads_mod.one_line(sc.get('why')) or 'no reason given'}). The simulator "
-                "can't model it: a rung 3 hand-off (--to rung3) if its check passes, else "
+                f"({leads_mod.one_line(sc.get('why')) or 'no reason given'}). "
+                + (f"BLIS proves it can't change the result, so rule lead {lead} out with "
+                   f"that proof: `ascender case sim-check {case['case_id']} --lead {lead}` "
+                   "writes it to the study, and the lead cites that file with the value "
+                   "\"no effect\". Or, as for any setting the simulator can't model: "
+                   if no_effect else "The simulator can't model it: ")
+                + "a rung 3 hand-off (--to rung3) if its check passes, else "
                 f"name it as untested (`ascender case untested {case['case_id']} --lead "
                 f"{lead}`)")
     fact = _measured(ws, _study(ws, case), measured, problems)
@@ -674,8 +692,15 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
 
 
 def _sim_text(sc: Mapping[str, Any]) -> dict[str, Any]:
-    return {"answer": sc.get("answer"), "why": leads_mod.one_line(sc.get("why")) or None,
-            "entry": sc.get("entry")} if sc else {}
+    """sim_check's answer as the exit keeps it. Its warnings (a value outside
+    the ones BLIS was tested on) go with it, into the draft."""
+    if not sc:
+        return {}
+    out = {"answer": sc.get("answer"), "why": leads_mod.one_line(sc.get("why")) or None,
+           "field": sc.get("field") or sc.get("flag") or sc.get("path")}
+    if sc.get("warnings"):
+        out["warnings"] = [leads_mod.one_line(w) for w in sc["warnings"]]
+    return out
 
 
 def _rung3_check(ws: Path, case: Mapping[str, Any], r3: Any, setting: Optional[str], *,
@@ -896,8 +921,8 @@ def next_text(case_id: str, to: str) -> str:
 def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
              rung3_case: Any = None) -> dict[str, Any]:
     """Record that the answer names this idea as untested, with the reason,
-    for the operators: the lead's setting can't be modelled (sim_check no or
-    not established) and the rung 3 hand-off check does not pass (or no rung
+    for the operators: the lead's setting can't be modelled (sim_check no,
+    no effect or not established) and the rung 3 hand-off check does not pass (or no rung
     3 case was written). The draft answer is then refused until it names the
     setting (stages.draft_ready). May run unattended: it records the agent's
     own finding. Returns {"state": "recorded" | "already", "idea", "case"}."""
@@ -958,6 +983,45 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
                                       key=[UNTESTED_EVENT, lid, setting, at],
                                       detail=dict(idea))])
     return {"state": "recorded", "idea": idea, "case": case}
+
+
+# --------------------------------------------------------------------------- #
+# BLIS's answer as a file the leads list can cite
+# --------------------------------------------------------------------------- #
+
+def sim_check_path(study: Path, lead_id: int) -> Path:
+    return Path(study) / SIM_CHECK_DIR / f"lead-{int(lead_id)}.json"
+
+
+def sim_check_file(ws: Path, case_id: str, *, lead: Any, tools: Any = None) -> dict[str, Any]:
+    """BLIS's answer for the setting the lead names (sim_check), written to
+    the study's sim-check/lead-N.json: a file the leads list can cite. When
+    the answer is "no effect", the lead can be ruled out citing it with the
+    value "no effect" (BLIS's proof is in it). Reads BLIS's field list only:
+    no go, safe unattended, no event. Refused, writing nothing, when the
+    lead names no one setting. Returns {"path", "answer", "doc"}."""
+    from ascender import study_tools as tools_mod
+    from detectors.core import files
+    ws = Path(ws)
+    case = store.LocalWorkQueue(ws).get(case_id)
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    rows = _rows(ws, case) or []
+    problems: list[str] = _unread(ws, case, rows)
+    setting = _setting_lead(_lead(rows, lead), lead, problems)
+    sc: dict[str, Any] = {}
+    if setting:
+        sc = _sim_check(tools, setting, problems)
+    if problems:
+        raise ExitError("BLIS's answer for the lead's setting is refused: "
+                        + "; ".join(problems) + ". Nothing was written.")
+    lid = int(_lead(rows, lead)["id"])
+    sp = _study(ws, case)
+    doc = {"schema": SIM_CHECK_SCHEMA, "case_id": case_id, "lead": lid, "setting": setting,
+           "at": ledger.now_text(), **{k: v for k, v in sc.items() if k != "setting"}}
+    path = sim_check_path(sp, lid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    files.atomic_write_json(path, doc, indent=1, sort_keys=True)
+    return {"path": str(path.relative_to(sp)), "answer": sc.get("answer"), "doc": doc}
 
 
 def draft_problems(case: Mapping[str, Any], text: str) -> list[str]:
@@ -1025,9 +1089,28 @@ def _untested_cli(ws: Path, a: Any) -> int:
     return 0
 
 
+def _sim_check_cli(ws: Path, a: Any) -> int:
+    from ascender.investigation import sim_check as SC
+    res = sim_check_file(ws, a.case_id, lead=a.lead)
+    doc = res["doc"]
+    if getattr(a, "json", False):
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return 0
+    print(f"{a.case_id}: lead {doc['lead']} ({doc['setting']}): {res['answer']}")
+    print(f"  why: {doc.get('why')}")
+    for w in doc.get("warnings") or []:
+        print(f"  warning: {w}")
+    print(f"  written: {res['path']} (in the study)")
+    if res["answer"] == SC.NO_EFFECT:
+        print(f"next: rule lead {doc['lead']} out, citing {res['path']} with the value "
+              "\"no effect\" (`ascender case leads ID --file F`)")
+    return 0
+
+
 def add_case_commands(cmd: Any) -> None:
-    """`ascender case escalate` and `ascender case untested`, made with the
-    case commands' own maker (ascender/cases/run_cli.py)."""
+    """`ascender case escalate`, `ascender case untested` and `ascender case
+    sim-check`, made with the case commands' own maker
+    (ascender/cases/run_cli.py)."""
     p = cmd("escalate", _escalate_cli, "leave a rung 1 study for a costly step: a Spotlights "
             "search, a simulator run or a rung 3 hand-off, as a new round (each refused "
             "until its conditions are met)")
@@ -1048,3 +1131,8 @@ def add_case_commands(cmd: Any) -> None:
     p.add_argument("--rung3-case", default=None, metavar="FILE",
                    help="the hand-off's reasons (the shape of the plan's rung3_case), "
                         "when they were written")
+    p = cmd("sim-check", _sim_check_cli, "BLIS's answer for a lead's setting (yes, no, no "
+            "effect or not established), written to the study's sim-check/lead-N.json, a "
+            "file the leads list can cite; no go", by=False)
+    p.add_argument("--lead", required=True, metavar="N", help="the software-settings lead")
+    p.add_argument("--json", action="store_true", help="print the full result as JSON")

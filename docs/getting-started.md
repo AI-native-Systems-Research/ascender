@@ -583,6 +583,8 @@ one exit, and the code checks each one first:
   model it. A new round starts, with the same leads.
 - When the simulator can't model it: a rung 3 test on your own test
   cluster, or the answer names the idea as untested, for your operators.
+  When BLIS proves the setting has no effect, the lead is ruled out with
+  that proof.
 
 You can steer the leads: write `pin lead N` or `veto lead N` in the note
 of an answer, and the finding's page shows the list and why each lead

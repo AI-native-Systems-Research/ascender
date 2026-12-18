@@ -164,10 +164,6 @@ def main(argv: list[str] | None = None) -> int:
             U.facts(name)
         except U.UpstreamError as e:
             report["failures"].append(str(e))
-    try:
-        U.settings_map()
-    except U.UpstreamError as e:
-        report["failures"].append(str(e))
     machine: dict | None = None
     if not report["failures"]:
         # Load the machine config once for both machine checks, the way

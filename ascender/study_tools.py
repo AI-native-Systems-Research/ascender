@@ -129,19 +129,21 @@ class StudyTools:
     # -- read only ---------------------------------------------------------- #
 
     @_tool_call
-    def sim_check(self, setting: str) -> dict[str, Any]:
-        from ascender.investigation import sim_check as SC, upstreams as U
+    def sim_check(self, setting: str, *, value: Any = None,
+                  twin: Optional[Path] = None) -> dict[str, Any]:
+        """BLIS's own answer for one setting (ascender.investigation.
+        sim_check): yes, no, no effect or not established. BLIS's field
+        list is the one `ascender sim facts` saved, or the file
+        $ASCENDER_BLIS_FACTS in the environ the tools were given; a missing
+        or stale one answers "not established", with why. A router setting
+        needs the pool's twin (`twin`) and the pinned binary."""
+        from ascender.investigation import sim_check as SC
         if not str(setting).strip():
             raise ToolError("sim_check: the setting is empty")
-        map_path = self.environ.get(SC.MAP_ENV) or None
-        try:
-            if map_path:
-                doc = SC.load_map(Path(map_path).expanduser())
-            else:
-                doc, map_path = SC.load_default(), str(U.SETTINGS_MAP)
-        except (SC.MapError, U.UpstreamError) as exc:
-            raise ToolError(f"sim_check: {exc}") from None
-        return SC.check(setting, doc, map_path)
+        facts, problem = SC.load_facts(SC.facts_file(self.environ))
+        binary = _blis_binary() if twin is not None else None
+        return SC.check(setting, facts, facts_problem=problem, value=value,
+                        twin=Path(twin) if twin is not None else None, binary=binary)
 
     @_tool_call
     def methods(self, checkout: Path) -> dict[str, Any]:
@@ -302,3 +304,15 @@ def _status_error(exc) -> ToolError:
     if getattr(exc, "code", 1) == 1:
         return Refused("study_status", str(exc))
     return ToolError(f"study_status: {exc}")
+
+
+def _blis_binary() -> Optional[Path]:
+    """The pinned BLIS binary on this machine (the lock's file under
+    blis_apparatus_root in the machine config), or None when it can't be
+    told."""
+    from ascender.investigation import _config, upstreams as U
+    try:
+        machine = _config.load_machine_config()
+    except _config.ConfigError:
+        return None
+    return U.blis_binary_path(machine.get("blis_apparatus_root"))

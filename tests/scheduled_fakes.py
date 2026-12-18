@@ -53,7 +53,8 @@ from phase4_fakes import PLAN
 
 UNDER = "about 10 min, $1"
 OVER = "about 3 h, $1"
-SIM_CHECK = "sim_check:\n  - {setting: cpu_bytes_to_use, answer: 'yes'}"
+#: A setting the made-up BLIS field list models (tests/blis_fakes.py).
+SIM_CHECK = "sim_check:\n  - {setting: max_num_seqs, answer: 'yes'}"
 BY = "scheduled session (test)"
 
 

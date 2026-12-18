@@ -397,9 +397,9 @@ knob overlay, plus the printed register command. A config-only finding may get
 a rung 3 hand-off without a simulator win only when
 `python -m ascender.investigation.sim2real_handoff check` passes its five evidence checks; the
 hand-off needs its own go, with the cost shown. For an Ascender finding,
-this is the "can't model it" exit (step 5): when `sim_check` says no or not
-established for the lead's setting, `ascender case escalate ID --to rung3
---lead N --rung3-case F` runs that check on F and, if it passes, starts a
+this is the "can't model it" exit (step 5): when `sim_check` says no, no
+effect or not established for the lead's setting, `ascender case escalate
+ID --to rung3 --lead N --rung3-case F` runs that check on F and, if it passes, starts a
 rung 3 round. If it does not pass, name the idea as untested instead
 (`ascender case untested ID --lead N`), with the reason. Results come back with
 `python -m ascender.investigation.import_sim2real` into a follow-up study. Detail:

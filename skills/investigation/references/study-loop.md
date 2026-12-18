@@ -100,11 +100,15 @@ refusal says which condition is missing:
   check's file, or a capture) holds the value that shows the problem was
   measured on the cluster, and the finding has a goal. The new round is at
   rung 2.
-- **Can't model it**: `sim_check` says no or not established. Then a
-  rung 3 hand-off (`--to rung3 --lead N --rung3-case F`) if its check
-  passes (step 8). Otherwise `ascender case untested ID --lead N`: the
-  answer names the idea as untested, with the reason, for the operators.
-  The draft is refused until it names the setting.
+- **Can't model it**: `sim_check` says no, no effect or not established.
+  Then a rung 3 hand-off (`--to rung3 --lead N --rung3-case F`) if its
+  check passes (step 8). Otherwise `ascender case untested ID --lead N`:
+  the answer names the idea as untested, with the reason, for the
+  operators. The draft is refused until it names the setting.
+- **No effect**: BLIS proves the setting can't change the result. The lead
+  can be ruled out with that proof: `ascender case sim-check ID --lead N`
+  writes BLIS's answer to `sim-check/lead-N.json` in the study (no go),
+  and the lead cites that file with the value `no effect`.
 
 An escalation sets the round aside and starts a new one at its rung, back
 at plan, with the same question and the same leads. The same exit can't

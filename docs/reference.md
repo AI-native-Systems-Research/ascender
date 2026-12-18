@@ -1498,8 +1498,22 @@ list. Its plan is approved under the standing rule's `plan` step if that
 is on, and its run under `launch` if it fits the cost limit and is the
 finding's first run.
 
+`sim_check` answers from BLIS's own field list (`blis fields`, saved by
+`ascender sim facts`): **yes** for a vLLM setting BLIS models (with where
+to write it), a server count (the instance run flags), or a router setting
+`blis run --check` accepts on the pool's twin; **no** for one it does not
+model (with its BLIS issue); **no effect** for one BLIS proves can't change
+the result; **not established** for the rest. With no field list made on
+this machine, every answer is not established. vLLM's own KV offload
+fields are not established, not no: BLIS models KV offload from the
+scenario's Deployment offload block, and how to use it waits for your
+answer (open question 5 on issue #209). A router setting is not
+established until the pool twin is built (a later step of issue #209). A
+value outside the ones BLIS was tested on still says yes, with a warning
+that goes with the exit into the draft.
+
 **Can't model it.** When the simulator can't model the setting (`sim_check`
-says no, or not established):
+says no, no effect, or not established):
 
 - a rung 3 hand-off (`ascender case escalate ID --to rung3 --lead N
   --rung3-case F`), if the sim2real hand-off check passes on the reasons
@@ -1507,6 +1521,12 @@ says no, or not established):
 - otherwise the answer names the idea as untested, with the reason, for
   your operators (`ascender case untested ID --lead N`). The draft answer
   is refused until it names that setting.
+
+**No effect.** When `sim_check` says no effect, the lead can also be ruled
+out with BLIS's proof: `ascender case sim-check ID --lead N` writes BLIS's
+answer to the study's `sim-check/lead-N.json` (it reads the field list
+only and needs no go), and the lead cites that file with the value
+`no effect`.
 
 Each escalation is one `escalated` event, and each untested idea one
 `idea-untested` event.
