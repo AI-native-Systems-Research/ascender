@@ -16,6 +16,7 @@ a test starts is stopped through its own handle.
 """
 from __future__ import annotations
 
+import copy
 import json
 import math
 import threading
@@ -30,6 +31,7 @@ from ascender.investigation.runtime.preparation import PrepareError
 from ascender.sim import (candidates as CA, change as CH, compare as CP, front as FR,
                           lock as LK, run as RUN, twin as T)
 from blis_fakes import FIELDS, facts_doc
+from phase4_fakes import world  # noqa: F401  (fixture)
 from test_sim_check_run import CASE, Popens
 from test_sim_run import World, _adapter, _ctx, _files, _prepare, _request
 
@@ -162,8 +164,8 @@ def test_each_value_s_deployment_is_named_apart(w):
 # --------------------------------------------------------------------------- #
 
 
-def _cand(cid, value, before, after, *, shed=False):
-    g = {"id": "g1", "known": True, "unit": "s", "better": "lower",
+def _cand(cid, value, before, after, *, shed=False, better="lower"):
+    g = {"id": "g1", "known": True, "unit": "s", "better": better,
          **CP.side(before, after)}
     return {"id": cid, "value": value, "what": f"x set to {value}", "goals": [g],
             "requests": {"worse": "yes" if shed else None}, "side_effects": []}
@@ -190,6 +192,33 @@ def test_a_value_after_which_fewer_requests_complete_is_never_the_best():
     got = CP.best("g1", cur, [_cand("v1", 8, [1.0], [0.1], shed=True),
                               _cand("v2", 64, [1.0], [0.9])])
     assert got["value"] == 64 and got["left_out"][0]["value"] == 8
+
+
+def test_sure_means_better_on_every_seed_when_higher_is_better_too():
+    cur = {"value": 16, "words": "x is 16"}
+    # Per-seed differences +2, -5, +4: one seed got worse, so not sure.
+    got = CP.best("g1", cur, [_cand("v1", 8, [10.0, 10.0, 10.0], [12.0, 5.0, 14.0],
+                                    better="higher")])
+    assert got["value"] == 8 and got["difference"]["low"] == -5 and got["sure"] is False
+    assert got["words"].endswith("; the range also holds no gain)")
+    got = CP.best("g1", cur, [_cand("v1", 8, [10.0, 10.0], [12.0, 13.0], better="higher")])
+    assert got["sure"] is True and "no gain" not in got["words"]
+    # Worse on every seed is "yes"; a range that also holds a gain is "maybe".
+    assert CP.worse(CP.side([10.0] * 3, [8.0, 9.0, 7.0]), "higher") == "yes"
+    assert CP.worse(CP.side([10.0] * 3, [8.0, 12.0, 7.0]), "higher") == "maybe"
+    assert CP.worse(CP.side([10.0] * 3, [12.0, 11.0, 13.0]), "lower") == "yes"
+    assert CP.worse(CP.side([10.0] * 3, [12.0, 8.0, 13.0]), "lower") == "maybe"
+
+
+def test_a_best_value_with_no_seed_known_before_and_after_does_not_raise():
+    """Seed 1 has the goal only before, seed 2 only after: before and after
+    are known, but there is no per-seed difference."""
+    cur = {"value": 16, "words": "x is 16"}
+    got = CP.best("g1", cur, [_cand("v1", 8, [1.0, None], [None, 0.5])])
+    assert got["value"] == 8 and got["difference"] is None and got["sure"] is False
+    assert got["words"] == ("x set to 8: goal g1 1 s now, 0.5 s with it (no seed has the "
+                            "goal both now and with it, so there is no difference per seed "
+                            "and the gain is not sure)")
 
 
 def test_with_no_goal_or_an_unreadable_one_there_is_no_best_value():
@@ -226,6 +255,26 @@ def test_record_plan_s_check_keeps_the_candidates_of_a_setting_with_no_value():
     got: dict = {}
     stages.check_plan_fields(doc, tools, candidates=got)
     assert list(got) == ["max_num_seqs"] and got["max_num_seqs"]["values"] == SEQ_VALUES
+
+
+def test_record_plan_keeps_the_candidates_in_the_finding(world, monkeypatch):
+    """The sweep reads the values to try from the finding's plan, so
+    record_plan itself must store them there."""
+    from ascender import study_tools
+    from test_loop_exits import LEADS, SETTING, SIM_PLAN, _case, _running, _sim, fakes, send
+    fakes(monkeypatch)
+    monkeypatch.setattr(study_tools.StudyTools, "sim_check",
+                        lambda self, s, value=None, twin=None: {
+                            "setting": s, "answer": "yes", "kind": "vllm",
+                            "field": "max_num_seqs", "tested": SEQS["value_classes"],
+                            "warnings": []})
+    _running(world)
+    send(world, copy.deepcopy(LEADS), after="the first list")
+    _sim(world)
+    world.write_plan(rung=2, extra=SIM_PLAN)          # sim_check names no value
+    stages.record_plan(world.ws, world.case_id, by="t", tools=world.tools())
+    got = _case(world)["plan"]["sim_candidates"]
+    assert list(got) == [SETTING] and got[SETTING]["values"] == SEQ_VALUES
 
 
 def test_a_sweep_s_values_must_be_the_plan_s_candidates(w):
@@ -438,7 +487,7 @@ def test_a_value_whose_engine_refuses_mid_run_is_left_out(w, monkeypatch):
     assert set(doc["front"]["points"]) == {"current", "v1"}
 
 
-def test_a_failed_candidate_run_fails_the_sweep(w, monkeypatch):
+def test_a_failed_before_run_fails_the_sweep(w, monkeypatch):
     ctx, ad, prep, record = _sweep_prep(w, values=[8])
     monkeypatch.setenv("FAKE_BLIS_RUN", "fail")
     with pytest.raises(RUN.RunFailed, match="the before run"):
@@ -447,6 +496,36 @@ def test_a_failed_candidate_run_fails_the_sweep(w, monkeypatch):
     assert "the before run" in err["why"] and not LK.lock_path(w.ws).exists()
     assert ad.classify({"exit_code": 1, "cancel_requested_at": None}, record,
                        ctx).state == "failed"
+
+
+def test_a_value_s_run_failing_partway_fails_the_sweep_and_keeps_no_result(w, monkeypatch):
+    """The before run and the first value's run finish (each keeps its first
+    seed's Result for `blis front`); the second value's run fails at its
+    second seed. The sweep fails and leaves none of those Results behind."""
+    ctx, ad, prep, record = _sweep_prep(w, values=[8, 36, 64])
+    monkeypatch.setenv("FAKE_BLIS_FAIL_AT", "36:2")
+    with pytest.raises(RUN.RunFailed, match="the after-2 run: the BLIS run with seed 2 failed"):
+        RUN.run(ctx.prep_dir)
+    out = Path(prep.non_material["output_folder"])
+    err = json.loads((out / RUN.ERROR_FILE).read_text())
+    assert err["why"].startswith("the after-2 run") and err["stopped"] is False
+    assert not LK.lock_path(w.ws).exists() and not (out / CP.FILE).exists()
+    assert (out / "after-1-runs" / "blis-seed-5.log").is_file()      # it finished
+    assert (out / "after-2-runs" / "blis-seed-2.log").is_file()
+    assert not (out / "after-3-runs").exists()
+    assert not list(out.rglob("result-seed-*.json"))
+    assert ad.classify({"exit_code": 1, "cancel_requested_at": None}, record,
+                       ctx).state == "failed"
+
+
+def test_a_before_run_the_engine_refuses_keeps_no_result(w, monkeypatch):
+    ctx, _ad, prep, _rec = _sweep_prep(w, values=[8])
+    monkeypatch.setenv("FAKE_BLIS_RUN", "engine-refusal")
+    with pytest.raises(RUN.RunFailed, match="the before run: "):
+        RUN.run(ctx.prep_dir)
+    out = Path(prep.non_material["output_folder"])
+    assert (out / "after-1-runs" / "blis-seed-5.log").is_file()
+    assert not list(out.rglob("result-seed-*.json")) and not LK.lock_path(w.ws).exists()
 
 
 def test_a_cancel_during_blis_front_stops_it_by_its_own_handle(w, monkeypatch):

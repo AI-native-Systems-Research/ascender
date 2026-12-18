@@ -234,7 +234,15 @@ def worse(entry: Mapping[str, Any], better: Optional[str]) -> Optional[str]:
     sign = 1 if better == "lower" else -1        # a rise is bad when lower is better
     if sign * d["value"] <= 0:
         return None
-    return "yes" if sign * d["low"] > 0 else "maybe"
+    return "yes" if _signed(d, sign)[0] > 0 else "maybe"
+
+
+def _signed(d: Mapping[str, Any], sign: int) -> tuple[float, float]:
+    """The lowest and highest per-seed difference times `sign` (+1 when lower
+    is better, -1 when higher is). Above 0 is worse, below 0 better; with
+    sign -1, low and high swap."""
+    a, b = sign * d["low"], sign * d["high"]
+    return min(a, b), max(a, b)
 
 
 def fates(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
@@ -403,13 +411,16 @@ def best(goal_id: Any, current: Mapping[str, Any],
         out["sure"] = None
         return out
     c, g = top["entry"]
-    d = g.get("difference") or {}
+    d = g.get("difference")
     out["difference"] = d
-    out["sure"] = bool(d) and sign * d["high"] < 0
+    # Sure: better on every seed, so even the seed range's worst end is a gain.
+    out["sure"] = bool(d) and _signed(d, sign)[1] < 0
     out["side_effects"] = list(c.get("side_effects") or [])
     out["what"] = c.get("what")
+    how = (f"difference {d['value']:+g} {unit}, from {d['low']:+g} to {d['high']:+g} over "
+           "the seeds" + ("" if out["sure"] else "; the range also holds no gain")
+           if d else "no seed has the goal both now and with it, so there is no difference "
+                     "per seed and the gain is not sure")
     out["words"] = (f"{c.get('what')}: goal {goal_id} {g['before']['value']:g} {unit} now, "
-                    f"{g['after']['value']:g} {unit} with it (difference {d['value']:+g} {unit}, "
-                    f"from {d['low']:+g} to {d['high']:+g} over the seeds"
-                    + ("" if out["sure"] else "; the range also holds no gain") + ")")
+                    f"{g['after']['value']:g} {unit} with it ({how})")
     return out

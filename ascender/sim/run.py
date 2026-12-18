@@ -211,16 +211,28 @@ def _front(spec: Mapping[str, Any], out: Path, runs: Mapping[str, list[BR.SeedRu
         return got
     finally:
         for rs in runs.values():
-            for r in rs:
-                if r.result is not None and Path(r.result).is_file():
-                    Path(r.result).unlink()
-                    r.result = None
+            BR.drop_results(rs)
 
 
 def _sweep(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
            popen: Any = None) -> dict[str, Any]:
     """Before, then each candidate value; compare each with before; `blis
     front`; the best value for the finding's goal (module doc, "A sweep")."""
+    runs: dict[str, list[BR.SeedRun]] = {}
+    try:
+        return _sweep_runs(spec, prep, out, state, popen, runs)
+    finally:
+        # Each run kept its first seed's Result for `blis front`. A sweep that
+        # fails before `blis front` (a value's run failed, the before run was
+        # refused) must not leave them behind either.
+        for rs in runs.values():
+            BR.drop_results(rs)
+
+
+def _sweep_runs(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
+                popen: Any, runs: dict[str, list[BR.SeedRun]]) -> dict[str, Any]:
+    """_sweep's work; `runs` gets each finished run, so _sweep can remove the
+    Results they kept."""
     from ascender.sim import check as CK, lock as LK
     sw = spec["sweep"]
     pts = list(sw["points"])
@@ -228,7 +240,7 @@ def _sweep(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
     try:
         with LK.hold(Path(spec["workspace"]),
                      f"the sweep of {sw.get('setting')} for {spec['case_id']}"):
-            runs = {BEFORE: _side(spec, prep, BEFORE, out, state, popen, keep)}
+            runs[BEFORE] = _side(spec, prep, BEFORE, out, state, popen, keep)
             for p in pts:
                 runs[p["dir"]] = _side(spec, prep, p["dir"], out, state, popen, keep)
     except LK.Busy as e:

@@ -97,6 +97,14 @@ class SeedRun:
                 "engine_refusals": [dict(x) for x in self.refusals]}
 
 
+def drop_results(runs: Sequence[SeedRun]) -> None:
+    """Remove the Result files `runs` kept (they can be large)."""
+    for r in runs:
+        if r.result is not None and Path(r.result).is_file():
+            Path(r.result).unlink()
+        r.result = None
+
+
 def horizon_us(traffic_end_us: int, drain_s: float = DRAIN_S) -> int:
     """The run's horizon: the end of the traffic plus the drain."""
     return int(traffic_end_us) + int(drain_s * 1_000_000)
@@ -186,7 +194,14 @@ class Runner:
         if bad:
             raise RunError("; ".join(bad))
         self.out.mkdir(parents=True, exist_ok=True)
-        return [self._one(s) for s in self.seeds]
+        done: list[SeedRun] = []
+        try:
+            for s in self.seeds:
+                done.append(self._one(s))
+        except BaseException:
+            drop_results(done)          # a failed run keeps no Result
+            raise
+        return done
 
     def _one(self, seed: int) -> SeedRun:
         result = self.out / f"result-seed-{seed}.json"

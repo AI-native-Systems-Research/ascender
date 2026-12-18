@@ -35,7 +35,9 @@ scenario's Deployment name (else "blis-run"), then `.-s<seed>`. With
 $FAKE_BLIS_BEST=N, the TTFT grows by |max_num_seqs - N| ms, where
 max_num_seqs is the first pool's engine value in the scenario (so a sweep
 over it has a best value, N); a pool with max_num_seqs N+1000 refuses
-mid-run, as `engine-refusal` does.
+mid-run, as `engine-refusal` does. $FAKE_BLIS_FAIL_AT=N:S fails (as
+`fail` does) only the run of a pool with max_num_seqs N and seed S, so one
+value of a sweep can fail partway through.
 
 It answers `blis front --context FILE RESULT ...` as BLIS v0.26.0 does
 (cmd/front_command.go): a FrontReport (kind FrontReport, schema_version 2)
@@ -150,6 +152,10 @@ FAKE = textwrap.dedent('''\
         seqs = None
         if dep and dep[0].get("pools"):
             seqs = ((dep[0]["pools"][0].get("engine") or {}).get("max_num_seqs"))
+        fail_at = os.environ.get("FAKE_BLIS_FAIL_AT")
+        if fail_at and fail_at == f"{seqs}:{seed}":
+            print("made-up failure: the run broke", file=sys.stderr)
+            sys.exit(1)
         best = os.environ.get("FAKE_BLIS_BEST")
         extra = abs(int(seqs) - int(best)) if best and isinstance(seqs, int) else 0
         if best and isinstance(seqs, int) and seqs == int(best) + 1000:
