@@ -44,7 +44,9 @@ What gets drafted, and the defaults: every picked pool (prefill/decode
 pairs in one namespace that serve the same model as one pool behind two
 routers), the guard and the skill links, recording.yaml (14 finished days
 back, or the first finished day on a new cluster), repos.yaml with no
-clones yet, collect.yaml with no env values, each pool's fit on today's
+clones yet, collect.yaml with no env values, shape.yaml with the default
+bands and rules/watch-only.yaml turning the six new checks on (issue
+#192), each pool's fit on today's
 data so far, "none yet" baselines, the starter goals with their targets
 unchanged (live data only picks the TTFT metric and flags a goal the pool
 already misses today), and each pool's cost model with every owner value
