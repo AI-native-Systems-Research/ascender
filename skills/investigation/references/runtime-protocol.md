@@ -1,6 +1,6 @@
 # Runtime protocol: governed launches (steps 4–5)
 
-Read this before any Nous, Spotlights static or `blis` launch. Those
+Read this before any Spotlights static or `blis` launch. Those
 methods launch **only** through the runtime,
 `python -m ascender.investigation.runtime`, never by calling the engine.
 Telemetry capture (`capture_prom.py`) is **legacy**: it keeps its own go
@@ -34,8 +34,8 @@ It records requests, prepares an exact invocation, binds the owner's go to
 that invocation's digest, launches it once, tracks it, and collects its
 output read-only. It is **not a sandbox**. It enforces rules on requests sent
 through it. It cannot stop a process that bypasses it, and the engines it
-runs have their own powers (Nous runs its own agent session with
-`bypassPermissions`). The trust boundary is: the owner trusts the engines at
+runs have their own powers (Spotlights runs its own model sessions). The
+trust boundary is: the owner trusts the engines at
 the pinned versions, and the runtime makes sure only the approved invocation
 of them starts.
 
@@ -216,7 +216,6 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 
 | Capability | Required `semantics` | Required elsewhere |
 |---|---|---|
-| `nous` | `target_system{description, name?}` (all domain context), `models.session`, `objective{metric, direction: increase\|decrease}`, `blis{knobs[], limitations[]?}`. Optional: `experiment_commands`, `task_limits{max_runs}`, `locked_workload`, `min_improvement`, `stall_iterations`, `effort`, `session_scope`, `secrets`, `run_id` (8–100 chars, the only non-material key) | `limits.max_iterations`; `locks.blis_binary`, `locks.blis_binary_sha256` (rendered verbatim as `locked_parameters`) |
 | `spotlights-static` | `include[]` (slash-form module names that exist at the commit), `models{claude, codex}` (both always passed). Optional: `hints[]`, `repo_url`, `secrets` | non-blank `objective`; `limits.max_cost_usd` is advisory |
 | `blis` | `case` (the finding's ID: its study holds the pool twin), `change{setting, value, role?}` (the one change: a setting sim_check says yes to, its value, and `role` prefill, decode or colocated for one side of a split pool), `workspace` (the workspace folder, absolute; the only non-material key) | `locks` empty or `{blis_binary_sha256}` (the lock's); `limits` empty: the seeds and each seed's timeout are fixed |
 
@@ -224,21 +223,19 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 
 | Field | Source |
 |---|---|
-| `message_id`, `work_id`, `revision`, `semantics.run_id` | you make them up (long, unique; `revision` 1, then +1 per change) |
+| `message_id`, `work_id`, `revision` | you make them up (long, unique; `revision` 1, then +1 per change) |
 | `target.repo_name`, `target.commit` | `doctor.py --json` repo block / `git rev-parse HEAD` |
 | `question`, `task_type`, `objective`, `baseline`, `hypothesis` | `question.md` and the approved `plan.md` |
-| `semantics.target_system.description`, `blis.knobs`, `objective{metric, direction}` | you write them from the plan (`nous-blis.md`) |
-| `locks.blis_binary`, `.blis_binary_sha256` | the pinned binary under `blis_apparatus_root` (`references/upstreams/lock.json` names its file): `shasum -a 256` |
+| `locks.blis_binary_sha256` (`blis`, optional) | the lock's `blis.binary.sha256` (`references/upstreams/lock.json`); doctor's `blis.binary` says the binary on this machine has it |
 | `semantics.include` (Spotlights) | module dirs at the commit, from the plan |
-| `semantics.models.session` (Nous), `semantics.models{claude, codex}` (Spotlights) | machine config `models: {nous_session, spotlights_claude, spotlights_codex}`; if absent, ask the owner in plain words and offer to save it |
+| `semantics.models{claude, codex}` (Spotlights) | machine config `models: {spotlights_claude, spotlights_codex}`; if absent, ask the owner in plain words and offer to save it |
 | `limits` | the plan's cost/size section; keep them small unless the owner said otherwise |
 | `next_step` | the latest `plan.md` step-log entry |
 | `semantics.secrets` | names of env vars the engine needs as credentials, e.g. `OPENAI_API_KEY` (see below) |
 | `semantics.case`, `.change`, `.workspace` (`blis`) | the finding's ID, the plan's `sim_check` entry (its setting and value), and the workspace folder |
 
-Every `blis.knobs` entry must be in the representable set (`method-plan.md`).
-The adapter also scans the question text for unrepresentable topics; that
-scan is a guard, the knob list is the contract.
+A `blis` run's change must be the plan's: a setting `sim_check` says yes
+to, with the plan's value when it gives one. The adapter refuses any other.
 
 `next_step{interpretation_of_prior, remaining_uncertainty,
 expected_information_gain, rationale}` is copied from the latest `plan.md`
@@ -332,26 +329,20 @@ simulator run (Spotlights static), the owner's go is needed, rule or not.
 Every limit is labelled `enforced_by: runtime | engine | advisory`.
 
 - **Runtime:** one approval per invocation; no automatic retry or chaining;
-  no second equivalent invocation without `repeat_of`; Nous requests must
-  carry `max_iterations`.
-- **Engine:** Nous `max_iterations`, `stall_iterations`, and its failure
-  breaker. A `blis` run's seeds (5, the same before and after), each BLIS
+  no second equivalent invocation without `repeat_of`.
+- **Engine:** a `blis` run's seeds (5, the same before and after), each BLIS
   process's timeout (it is stopped through its own handle), and one BLIS
   process at a time (the workspace's lock, `sim/blis.lock`, also held by
   `ascender sim check`).
 - **Advisory:** money (Spotlights `--max-cost` and any budget are reported,
   never caps) and time (elapsed time is reported against a stated budget;
-  nothing is ever killed for time). Nous `task_limits.max_runs` marks an
-  iteration partial; it is not a stop.
+  nothing is ever killed for time).
 - No invocation-count caps (D8). The count is on every card.
 
 ## Cancellation
 
 Only when the owner asks: `RT cancel <inv-id> --reason "<why>"`.
 
-- **Nous:** `nous stop` (the STOP sentinel). It takes effect only after the
-  current iteration's EXECUTE phase, and REPORT then still runs (a full model
-  turn). `--interrupt` sends SIGINT instead (exit 130, resumable).
 - **Spotlights static:** no native stop. The runtime signals every process
   group of the engine and its descendants (SIGTERM, then SIGKILL). Best
   effort; final reports are not written, and survivors are listed.
@@ -387,8 +378,7 @@ any new attempt needs a new preparation and a new go.
 | `outcome` | `supported \| not_supported \| inconclusive \| other \| unavailable`, `classified_by: runtime \| coordinator` | the runtime never infers a verdict |
 | `validation` | `not_run \| passed \| failed` | `validate_answer.py`, report linked as `report_ref` |
 
-- **Outcome.** Nous comes back `unavailable` (Nous records no study-level
-  verdict); Spotlights `candidates_found` / `no_opportunity` come back
+- **Outcome.** Spotlights `candidates_found` / `no_opportunity` come back
   `other`; a `blis` run comes back `other`, with each goal's before, after
   and difference as claims citing `sim/<inv-id>/compare.json` (and the
   check's level citing `sim/<inv-id>/check.json`), copied into the study,
@@ -396,11 +386,11 @@ any new attempt needs a new preparation and a new go.
   completed, collected run, and `supported` / `not_supported` /
   `inconclusive` only when the request stated a hypothesis.
 - **Validation.** The answer checked is `--answer`, else
-  `$STUDY/final/answer.json`, else the engine's own `answer.json` (Nous).
+  `$STUDY/final/answer.json`.
   `failed` means **fix the answer** and run `result` again. Never rerun the
   experiment because validation failed.
 - **Findings** appear only for collected runs: completed, or failed /
-  cancelled with native evidence labelled `partial` (a Nous halt). Claims
+  cancelled with native evidence labelled `partial`. Claims
   carry the answer contract's five keys only. A Spotlights estimate is never
   a claim value; a claim matching one fails the collection.
 
@@ -414,7 +404,8 @@ information gain, and the limits that apply. Then one of:
   Stopping needs no launch.
 - **Clarify.** Ask the owner; launch nothing.
 - **Propose one next step.** For example, a Spotlights candidate becomes a
-  Nous request whose `target_system.description` cites the candidate id.
+  `blis` run whose change is the candidate's setting, with the candidate id
+  in its `next_step` block.
   It is a new request with its own `next_step` block, its own card and its
   own go. Never chain automatically.
 
@@ -423,19 +414,6 @@ information gain, and the limits that apply. Then one of:
 This section documents the commands the **runtime's adapters** build and the
 supervisor spawns. They are here so the owner can read the card's `argv`.
 **Never run them yourself.**
-
-Nous (cwd: the target toplevel; env `NOUS_CAMPAIGN_PARENT=$RUNS`):
-
-```
-nous run <prepared>/campaign.yaml --run-id <run_id>
-nous stop <work_dir> --reason "ains-runtime cancel <inv-id>"     # on cancel
-```
-
-`campaign.yaml` is rendered by the adapter from the request (no `prompts.*`,
-`metadata`, `human_gates`). There is no `nous validate` step at prepare: at
-the pin it needs a work dir (`nous validate {baseline|design|execute|report}
---dir D`) and has no dry-run mode. A resume (`nous resume`) is not offered;
-it would be a new preparation.
 
 Spotlights static:
 

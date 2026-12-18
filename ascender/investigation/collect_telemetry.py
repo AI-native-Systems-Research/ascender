@@ -39,7 +39,8 @@ capture.json keys (query_sources, source.auth / token_env, ...) are ignored.
 A claim is verified:true only when the capture's integrity check passed for
 the files that claim depends on (the query's prom file and summary.json is
 regenerated from it) and its value string is literally in summary.json;
-otherwise verified:false, matching collect.py's draft-claim convention.
+otherwise verified:false, the same draft-claim rule collect_spotlights.py
+uses.
 
 Usage: python -m ascender.investigation.collect_telemetry --study DIR --capture-id ID
 

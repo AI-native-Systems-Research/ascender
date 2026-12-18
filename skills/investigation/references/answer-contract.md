@@ -8,9 +8,9 @@ The contract below is copied word for word from the mlsys study: branch
 
 We did not invent this shape, and we are not the only ones using it. Nous v2
 (branch `origin/nous-v2-fixes`, `orchestrator/v2/schemas/answer.schema.json`)
-independently adopted the same schema. That means a study's answer and a
-Nous v2 campaign's own `answer.json` speak the same language — one set of
-tools, tolerances, and habits covers both.
+independently adopted the same schema. Nous has since been removed from
+Ascender (issue #209); an old study's Nous `answer.json` still reads with
+the same tools.
 
 ## The contract, verbatim
 
@@ -53,8 +53,8 @@ bug, not a claim.
 
 Nobody has to take that on trust. `python -m ascender.investigation.validate_answer` mechanically
 re-opens every evidence file and confirms the value is really there: numbers
-are compared with a relative tolerance of 1e-3, strings must match exactly —
-the same tolerances as Nous v2's own check. If the validator exits non-zero,
+are compared with a relative tolerance of 1e-3, strings must match exactly.
+If the validator exits non-zero,
 the answer is not done.
 
 ## Evidence kinds (v2)
@@ -65,7 +65,7 @@ drift. The claim shape stays the same five keys. What v2 adds is what an evidenc
 
 | Kind | Evidence file | Allowed when |
 |---|---|---|
-| **measured** (sim) | a `blis` run's `sim/<inv-id>/compare.json` (each goal's before, after and difference, with its range over the seeds) and `sim/<inv-id>/check.json` (the pool twin's check), copied into the study by the run's collect; or Nous work-dir artifacts copied into the study | always; `condition` names the pool twin, its day, the BLIS version and the seeds, and says "measured (sim)" |
+| **measured** (sim) | a `blis` run's `sim/<inv-id>/compare.json` (each goal's before, after and difference, with its range over the seeds) and `sim/<inv-id>/check.json` (the pool twin's check), copied into the study by the run's collect (an old study may cite Nous work-dir files copied into it) | always; `condition` names the pool twin, its day, the BLIS version and the seeds, and says "measured (sim)" |
 | **measured** (telemetry) | `telemetry/<id>/summary.json` or `prom/<q>.json` | always; `condition` must name cluster, window, query |
 | **code citation** | `citations/<claim-id>.txt` | qualitative questions only (set at intake) |
 

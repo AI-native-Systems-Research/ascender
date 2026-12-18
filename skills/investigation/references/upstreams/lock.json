@@ -1,15 +1,7 @@
 {
-  "_doc": "The only place upstream versions live. Bump an entry here, then re-verify the facts file for that upstream and set its verified_against to the new lock id. <repo>/tests/investigation/test_upstreams.py fails until both agree. See README.md.",
+  "_doc": "The only place upstream versions live. Bump an entry here, then re-verify the facts file for that upstream (the entry's `facts`) and set its verified_against to the new lock id. BLIS has no facts file: `ascender sim facts` makes blis-facts.json from the pinned binary. <repo>/tests/investigation/test_upstreams.py fails until both agree. See README.md.",
   "schema": 1,
   "upstreams": {
-    "nous": {
-      "repo": "git@github.com:AI-native-Systems-Research/agentic-strategy-evolution.git",
-      "ref": "nous-v2-fixes",
-      "commit": "e224cc1694941957083238359c2bfbe8688ad71b",
-      "executable": "nous",
-      "dist": "nous",
-      "facts": "nous.json"
-    },
     "spotlights": {
       "repo": "https://github.com/AI-native-Systems-Research/spotlights.git",
       "ref": "v0.1.1",
@@ -22,7 +14,6 @@
       "repo": "https://github.com/inference-sim/inference-sim.git",
       "ref": "v0.26.0",
       "commit": "93da4b49d15c542ff60cadecf950b0f4f56d1aa2",
-      "facts": "blis.json",
       "binary": {
         "file": "bin/blis-v0.26.0",
         "sha256": "9803ce0ac25ef8dc3e420e63bf9807d0b49569fef18208ec533ebd89a3e13847",

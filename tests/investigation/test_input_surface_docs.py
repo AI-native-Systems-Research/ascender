@@ -141,7 +141,7 @@ class AdapterSemanticsSurface(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.doc = doc_text("runtime-protocol.md")
-        # Capability rows look like: | `nous` | <semantics> | <elsewhere> |
+        # Capability rows look like: | `blis` | <semantics> | <elsewhere> |
         cls.rows = {}
         for line in cls.doc.splitlines():
             m = re.match(r"^\|\s*`([a-z-]+)`\s*\|", line)

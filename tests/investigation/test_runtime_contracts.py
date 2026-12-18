@@ -31,9 +31,7 @@ MALFORMED = [
     ("experiment-request", "empty objective", lambda m: m["body"].update(objective=" ")),
     ("experiment-request", "unknown capability", lambda m: m["body"].update(capability="bash")),
     ("experiment-request", "bad task_type", lambda m: m["body"].update(task_type="explore")),
-    ("experiment-request", "nous without max_iterations", lambda m: m["body"].update(limits={})),
-    ("experiment-request", "max_iterations zero", lambda m: m["body"].update(limits={"max_iterations": 0})),
-    ("experiment-request", "max_iterations bool", lambda m: m["body"].update(limits={"max_iterations": True})),
+    ("experiment-request", "a removed capability (nous)", lambda m: m["body"].update(capability="nous")),
     ("experiment-request", "unknown body field", lambda m: m["body"].update(approved=True)),
     ("experiment-request", "repeat_of without reason", lambda m: m["body"].update(repeat_of="inv-1")),
     ("experiment-request", "incomplete next_step", lambda m: m["body"].update(

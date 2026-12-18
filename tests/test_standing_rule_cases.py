@@ -454,7 +454,7 @@ def test_the_go_card_shows_the_past_runs_cost_history(world):
     w = world
     for n in (1, 2):
         guide.append_run_cost(w.ws, guide.run_cost_line(
-            case_id=f"p1-old-{n}", kind="nous", inv_id=f"inv-old-{n}", state="completed",
+            case_id=f"p1-old-{n}", kind="blis", inv_id=f"inv-old-{n}", state="completed",
             estimate_text="about 1 h", started_at="2026-10-20T10:00:00Z",
             ended_at=f"2026-10-20T1{n}:30:00Z", recorded_by="test"))
     rows = guide.read_run_costs(w.ws)

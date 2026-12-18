@@ -18,8 +18,8 @@ NOENV = {}
 
 
 def prep_record(**material):
-    m = {"capability": "nous", "question": "q", "commit": "c" * 40, **material}
-    return {"capability": "nous", "material": m, "argv": ["nous", "run", "x"]}
+    m = {"capability": "blis", "question": "q", "commit": "c" * 40, **material}
+    return {"capability": "blis", "material": m, "argv": ["blis", "run", "x"]}
 
 
 class StoreCase(unittest.TestCase):
@@ -262,7 +262,7 @@ class Grants(StoreCase):
         self.approved_prep("prep-2", question="q2")
         self.store.reserve_invocation("inv-1", "prep-1")
         self.store.reserve_invocation("inv-2", "prep-2")
-        self.assertEqual(self.store.count_invocations("nous"), 2)
+        self.assertEqual(self.store.count_invocations("blis"), 2)
 
     def test_expected_digest_mismatch(self):
         self.approved_prep()

@@ -3,8 +3,8 @@
 What this module does, and no more:
 
   - labels every limit with who enforces it: `runtime | engine | advisory`
-  - checks the bounds the runtime requires before launch (every Nous
-    request carries `max_iterations`; Nous enforces it)
+  - checks the bounds the runtime requires before launch (REQUIRED_BOUNDS;
+    no shipped capability needs one now)
   - refuses a label that over-promises: the runtime never enforces time or
     money (D7), and a monetary figure is never an engine-enforced cap at
     the pinned engines (plan §1 Q3: `--max-cost` is advisory)
@@ -32,8 +32,9 @@ RUNTIME_GUARDS = (
 )
 
 # Request limits a capability must carry (plan §4.5). The engine enforces
-# them; the runtime only refuses a launch without them.
-REQUIRED_BOUNDS: Mapping[str, tuple[str, ...]] = {"nous": ("max_iterations",)}
+# them; the runtime only refuses a launch without them. None now: the only
+# one was Nous's max_iterations, and Nous is gone (issue #209).
+REQUIRED_BOUNDS: Mapping[str, tuple[str, ...]] = {}
 
 _MONEY_RE = re.compile(r"(usd|cost|budget|spend|dollar|price)", re.IGNORECASE)
 _TIME_RE = re.compile(r"(?:^|_)(wall|time|duration|elapsed|deadline)|"

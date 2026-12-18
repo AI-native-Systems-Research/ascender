@@ -1,7 +1,7 @@
 {
   "schema": "ains.experiment-request/v1",
   "message_id": "req-0001",
-  "work_id": "w-kv-event-delay-01",
+  "work_id": "w-batched-tokens-01",
   "revision": 1,
   "target": {
     "repo_name": "llm-d-inference-scheduler",
@@ -10,50 +10,27 @@
   "artifacts": [
     {
       "kind": "question-md",
-      "location": "investigations/kv-event-delay/question.md",
+      "location": "investigations/batched-tokens/question.md",
       "digest": "sha256:abababababababababababababababababababababababababababababababab",
       "provisional": false
     }
   ],
   "body": {
-    "capability": "nous",
-    "question": "Does a 5 ms delay on KV-cache events, from the vLLM step to the router's prefix index, raise p99 TTFT on the shared-prefix workload?",
+    "capability": "blis",
+    "question": "Does max_num_batched_tokens 8192 lower p90 TTFT on pool-a in the problem's busy hour?",
     "task_type": "verify",
-    "objective": "minimize p99 TTFT",
-    "baseline": "--kv-event-delay 0 (events reach the router before its next decision, B-zero)",
-    "hypothesis": "--kv-event-delay 5000 raises p99 TTFT by more than 2x the noise SD",
-    "locks": {
-      "blis_binary": "bin/blis",
-      "blis_binary_sha256": "sha256:cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
-    },
-    "limits": {
-      "max_iterations": 3,
-      "budget_usd_advisory": 20
-    },
+    "objective": "minimize p90 TTFT",
+    "baseline": "the pool twin as measured on the problem's day (max_num_batched_tokens 2048)",
+    "hypothesis": "max_num_batched_tokens 8192 lowers p90 TTFT by more than the range over the seeds",
+    "locks": {},
+    "limits": {},
     "semantics": {
-      "target_system": {
-        "name": "llm-d inference scheduler in BLIS",
-        "description": "llm-d inference scheduler simulated in BLIS. Arms: --kv-event-delay 0 vs 5000 (microseconds). Metric: p99 TTFT over the measurement window, warm-up excluded. Never modify the BLIS binary."
+      "case": "case-0001",
+      "change": {
+        "setting": "max_num_batched_tokens",
+        "value": 8192
       },
-      "models": {
-        "session": "claude-sonnet-4-5"
-      },
-      "objective": {
-        "metric": "p99_ttft_ms",
-        "direction": "decrease"
-      },
-      "blis": {
-        "knobs": [
-          "--kv-event-delay"
-        ],
-        "limitations": [
-          "the workload's working set fits in cache"
-        ]
-      },
-      "experiment_commands": [
-        "blis run .*"
-      ],
-      "run_id": "kv-event-delay-5ms"
+      "workspace": "/path/to/workspace"
     }
   }
 }

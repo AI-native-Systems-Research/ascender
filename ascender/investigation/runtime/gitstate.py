@@ -4,8 +4,9 @@ Policy, enforced at prepare and again before launch:
 
   1. The target is clean: `git status --porcelain --untracked-files=normal`
      over the whole tree, excluding `investigations/` (the study is written
-     there, and committed in fork mode) and `.nous-experiments/` (Nous
-     worktrees). Any other change -- modified, staged, untracked -- blocks.
+     there, and committed in fork mode) and `.nous-experiments/` (the
+     worktrees old Nous runs left; Nous is gone, issue #209). Any other
+     change -- modified, staged, untracked -- blocks.
   2. HEAD at launch equals the prepared commit.
   3. The material record stores the commit and the clean-tree result.
 
@@ -19,13 +20,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ascender.investigation import _config  # noqa: E402
-from ascender.investigation import upstreams as U  # noqa: E402  (references/upstreams/: the only home of upstream facts)
 
-# D4: the only paths a dirty target may have changes under. The Nous
-# worktree dir is the nous.json worktree_dir fact — the same value
-# adapters/nous.py sources — so a Nous bump renaming it changes the
-# exclusion with the adapter, not apart from it.
-IGNORED_PATHS = ("investigations", U.fact("nous", "worktree_dir"))
+# D4: the only paths a dirty target may have changes under. Old Nous runs
+# left their worktrees in `.nous-experiments/` (Nous is gone, issue #209);
+# a checkout that still has them is not dirty for that, as before.
+IGNORED_PATHS = ("investigations", ".nous-experiments")
 DIRTY_SAMPLE = 20
 
 

@@ -35,7 +35,7 @@ def _t(minutes: float) -> str:
     return (T0 + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _line(inv_id: str = "inv-1", *, case_id: str = "case-a", kind: str = "nous",
+def _line(inv_id: str = "inv-1", *, case_id: str = "case-a", kind: str = "spotlights-static",
           estimate: object = "30 min", took_min: float | None = 30,
           dollars: object = None, tokens: object = None, state: str = "completed") -> dict:
     return guide.run_cost_line(
@@ -183,7 +183,7 @@ def test_run_cost_line_has_every_key():
     row = _line(estimate="about 1 h, $4", took_min=90, dollars=3.5, tokens=120000)
     assert set(row) == set(guide.COST_KEYS)
     assert row["schema"] == guide.COST_SCHEMA == "run-cost/1"
-    assert row["case_id"] == "case-a" and row["kind"] == "nous"
+    assert row["case_id"] == "case-a" and row["kind"] == "spotlights-static"
     assert row["inv_id"] == "inv-1" and row["state"] == "completed"
     assert row["recorded_at"] == AT and row["recorded_by"] == "test"
     assert row["estimate"] == {"text": "about 1 h, $4", "hours": 1.0, "dollars": 4.0}
@@ -212,7 +212,7 @@ def test_run_cost_line_wall_time_is_from_start_to_end():
     ("2026-11-01T10:40:00Z", "2026-11-01T10:00:00Z"),     # the end before the start
 ])
 def test_run_cost_line_wall_time_not_known(start, end):
-    row = guide.run_cost_line(case_id="c", kind="nous", inv_id="i", state="completed",
+    row = guide.run_cost_line(case_id="c", kind="spotlights-static", inv_id="i", state="completed",
                               estimate_text="1 h", started_at=start, ended_at=end,
                               recorded_by="test", at=AT)
     assert row["took"]["hours"] == guide.NOT_KNOWN
@@ -234,7 +234,7 @@ def test_run_cost_line_zero_is_a_real_number():
 @pytest.mark.parametrize("field", ["case_id", "kind", "inv_id", "state", "recorded_by"])
 @pytest.mark.parametrize("empty", ["", "   ", None])
 def test_run_cost_line_needs_each_name(field, empty):
-    kw = dict(case_id="c", kind="nous", inv_id="i", state="completed", estimate_text="1 h",
+    kw = dict(case_id="c", kind="spotlights-static", inv_id="i", state="completed", estimate_text="1 h",
               started_at=_t(0), ended_at=_t(60), recorded_by="test", at=AT)
     kw[field] = empty
     with pytest.raises(guide.GuideError, match=field):
@@ -378,15 +378,15 @@ def test_append_run_cost_refuses_a_symlinked_file(tmp_path):
 
 def test_cost_summary():
     rows = [
-        _line("i1", kind="nous", estimate="1 h", took_min=30, dollars=4),     # ratio 0.5
-        _line("i2", kind="nous", estimate="1 h, $5", took_min=60, dollars=6,
+        _line("i1", kind="spotlights-static", estimate="1 h", took_min=30, dollars=4),     # ratio 0.5
+        _line("i2", kind="spotlights-static", estimate="1 h, $5", took_min=60, dollars=6,
               tokens=1000),                                                 # ratio 1.0
         _line("i3", kind="blis", estimate="none", took_min=120),             # no compare
-        _line("i4", kind="nous", estimate="2 h", took_min=None),             # took not known
+        _line("i4", kind="spotlights-static", estimate="2 h", took_min=None),             # took not known
     ]
     s = guide.cost_summary(rows)
     assert s["runs"] == 4
-    assert s["kinds"] == {"blis": 1, "nous": 3}
+    assert s["kinds"] == {"blis": 1, "spotlights-static": 3}
     assert s["typical_hours"] == pytest.approx(1.0)       # median of 0.5, 1, 2
     assert s["hours_known"] == 3
     assert s["typical_dollars"] == pytest.approx(5.0)     # median of 4, 6
@@ -580,7 +580,7 @@ def test_cli_costs_prints_the_summary_and_sets_no_limit(ws_with_runs, capsys):
     assert rc == 0
     assert "Simulator runs recorded (guide/run-costs.jsonl): 5" in out
     assert "Typical time:" in out and "Typical cost:" in out
-    assert "Time estimates:" in out and "By kind: nous 5." in out
+    assert "Time estimates:" in out and "By kind: spotlights-static 5." in out
     assert "Nothing here sets one." in out
     assert "would have skipped" not in out
     assert _tree(ws_with_runs) == before

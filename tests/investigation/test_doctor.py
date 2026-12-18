@@ -26,7 +26,7 @@ from ._cov_child_env import covsite_env  # noqa: E402
 from ._runtime_util import tool_argv  # noqa: E402
 
 METHODS = {"code-reading", "telemetry-snapshot", "spotlights-static",
-           "spotlights-telemetry", "nous-blis", "sim2real-prep", "sim2real-handoff"}
+           "spotlights-telemetry", "blis", "sim2real-prep", "sim2real-handoff"}
 
 try:
     import yaml  # noqa: F401
@@ -100,11 +100,11 @@ class TestJsonShape(DoctorEnv):
             if not m["available"]:
                 self.assertTrue(m.get("reason"), f"{name} unavailable without a reason")
         self.assertEqual(set(r["engines"]),
-                         {"nous", "spotlights-engine", "signal-pipeline", "sim2real"})
+                         {"spotlights-engine", "signal-pipeline", "sim2real"})
         self.assertTrue(r["methods"]["code-reading"]["available"])
         self.assertEqual(Path(r["repo"]["toplevel"]).resolve(), repo.resolve())
         self.assertEqual(r["repo"]["name"], "target")
-        self.assertEqual(r["pins"].get("nous-pin"), "nous-v2-fixes@e224cc1")
+        self.assertNotIn("nous-pin", r["pins"])
         self.assertEqual(r["pins"].get("spotlights-pin"), "v0.1.1@cccc290")
         self.assertFalse(r["config"]["machine"]["present"])
         self.assertTrue(r["offline"])
@@ -134,12 +134,11 @@ class TestMissingEngines(DoctorEnv):
         m = r["methods"]
         self.assertFalse(m["spotlights-static"]["available"])
         self.assertIn("spotlights-engine not found", m["spotlights-static"]["reason"])
-        self.assertFalse(m["nous-blis"]["available"])
-        self.assertIn("nous not found", m["nous-blis"]["reason"])
-        self.assertIn("no BLIS apparatus configured", m["nous-blis"]["reason"])
+        self.assertFalse(m["blis"]["available"])
+        self.assertIn("no BLIS apparatus configured", m["blis"]["reason"])
         self.assertFalse(m["sim2real-prep"]["available"])
         self.assertFalse(m["telemetry-snapshot"]["available"])  # no kubectl, no url cluster
-        self.assertIn("engine nous", r["unconfigured"])
+        self.assertIn("engine sim2real", r["unconfigured"])
 
     def test_configured_path_missing(self):
         repo = make_repo(self.tmp / "target")
@@ -188,8 +187,10 @@ class TestConfiguredEngines(DoctorEnv):
         self.assertEqual((r["runs"]["source"], r["runs"]["root"]),
                          ("workspace", str(self.tmp / "ws" / "runs")))
         self.assertTrue(any("spotlights-engine:" in w for w in r["warnings"]))
-        # nous still missing -> nous-blis unavailable, but not for the apparatus
-        self.assertNotIn("BLIS apparatus", r["methods"]["nous-blis"]["reason"])
+        # The apparatus is there but the pinned binary is not: blis is
+        # unavailable for the binary, not for the apparatus.
+        self.assertNotIn("BLIS apparatus", r["methods"]["blis"]["reason"])
+        self.assertIn("pinned BLIS binary", r["methods"]["blis"]["reason"])
 
     def test_unparseable_machine_config(self):
         self.write_machine("engines: [unclosed\n")
@@ -208,7 +209,7 @@ class TestConfiguredEngines(DoctorEnv):
         self.assertEqual(r["config"]["repo"]["location"], "committed")
         self.assertEqual(r["config"]["repo"]["keys"],
                          ["blis_applicable", "tracking", "upstream_remote"])
-        self.assertIn("blis_applicable: false", r["methods"]["nous-blis"]["reason"])
+        self.assertIn("blis_applicable: false", r["methods"]["blis"]["reason"])
 
 
 class TestUpstreamHeuristic(DoctorEnv):
@@ -267,7 +268,7 @@ class TestWithoutPyYAML(DoctorEnv):
 
 
 RUNTIME_INIT = SCRIPTS / "runtime/__init__.py"
-GOVERNED = ("nous-blis", "spotlights-static")
+GOVERNED = ("blis", "spotlights-static")
 
 
 def runtime_version_from_text() -> str:
@@ -313,7 +314,7 @@ class TestRuntime(DoctorEnv):
             self.assertFalse(r["methods"][name]["available"])
             self.assertIn("runtime unavailable", r["methods"][name]["reason"])
         # an already-unavailable method keeps its own reason too
-        self.assertIn("nous not found", r["methods"]["nous-blis"]["reason"])
+        self.assertIn("no BLIS apparatus configured", r["methods"]["blis"]["reason"])
         # not governed yet (D10)
         self.assertNotIn("runtime", r["methods"]["spotlights-telemetry"]["reason"])
 
@@ -379,12 +380,12 @@ class TestRuntimeHelpers(unittest.TestCase):
         self.assertIsNone(doctor.start_time_method("linux", self.tmp / "no", none))
 
     def test_gate_on_runtime(self):
-        m = {"nous-blis": {"available": False, "reason": "nous not found"},
+        m = {"blis": {"available": False, "reason": "no BLIS apparatus"},
              "spotlights-static": {"available": True},
              "spotlights-telemetry": {"available": False, "reason": "x"},
              "sim2real-prep": {"available": True}}
         doctor.gate_on_runtime(m, {"available": False, "reason": "no ps"})
-        self.assertEqual(m["nous-blis"]["reason"], "nous not found; runtime unavailable: no ps")
+        self.assertEqual(m["blis"]["reason"], "no BLIS apparatus; runtime unavailable: no ps")
         self.assertEqual(m["spotlights-static"],
                          {"available": False, "reason": "runtime unavailable: no ps"})
         self.assertEqual(m["spotlights-telemetry"]["reason"], "x")
@@ -406,7 +407,7 @@ class TestRuntimeHelpers(unittest.TestCase):
 class TestHelpers(unittest.TestCase):
     def test_read_pins_from_skill_md(self):
         pins = doctor.read_pins()
-        self.assertEqual(pins["nous-pin"], "nous-v2-fixes@e224cc1")
+        self.assertNotIn("nous-pin", pins)
         self.assertEqual(pins["spotlights-pin"], "v0.1.1@cccc290")
         self.assertEqual(pins["sim2real-pin"], "main@28a8e98")
         self.assertEqual(pins["version"], "3.0.0")

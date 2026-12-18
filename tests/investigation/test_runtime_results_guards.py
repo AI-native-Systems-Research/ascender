@@ -2,14 +2,14 @@
 
 Two layers, on purpose:
 
-  * harness tests reuse the Nous fixtures exactly as test_runtime_results.py
+  * harness tests reuse the fake adapter's runs exactly as test_runtime_results.py
     drives them (prepared + approved + reserved + exited, nothing launched) to
     cover the failure faces that only a real invocation row can reach —
     `_collect`'s post-failure secret re-check, `run_validator`'s
     answer-missing face, and the CLI-visible shape of `_outcome`'s refusals;
   * unit tests exercise the pure helpers directly (`_outcome`, `_ref`,
     `_execution`, `_limitations`, `_limits`, `_pick_answer`,
-    `_merge_nous_bundle`, `spotlights_estimates`) and the two defensive
+    `spotlights_estimates`) and the two defensive
     guards that public flow cannot reach (`_collect`'s adapter_output scrub,
     `build`'s contracts refusal) through their documented injection points.
 
@@ -39,7 +39,7 @@ SECRET = "sk-planted-results-guards-4f5a6b7c8d9e0f"
 
 # --- harness: failure faces of a real invocation row --------------------------------
 
-class CollectGuards(R7.NousResults):
+class CollectGuards(R7.FakeResults):
     """`_collect`'s after-the-failure secret re-check and the output scrub."""
 
     def test_secret_echoed_in_a_failure_reason_is_not_recorded(self):
@@ -49,7 +49,7 @@ class CollectGuards(R7.NousResults):
         # that fails with a secret in its reason must fail SECRET-FREE, with
         # no adapter output recorded.
         self.env["FAKE_API_TOKEN"] = SECRET
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         with mock.patch.object(self.adapter, "collect",
                                side_effect=OSError(f"engine died with {SECRET}")):
             out = RS.collect(self.store, inv, env=self.env, study=self.study)
@@ -66,15 +66,18 @@ class CollectGuards(R7.NousResults):
         # itself would miss it (a future regression in find_secret_values).
         # The guard must scrub adapter_output and still record the collect
         # event, never crash.
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(dict(R7.COMPLETED, **{"collect.json": dict(
+            self.collected(), marker="scrub-me")}))
         real = RS.find_secret_values
+        seen = []
 
         def hit_only_the_output(obj, env):
-            # the scrub input is the raw output minus "bundle": it keeps
-            # native_run_id but loses the bundle the line-314 check saw.
-            if (isinstance(obj, dict) and "native_run_id" in obj
-                    and "bundle" not in obj):
-                return ["$: contains the value of $FAKE_API_TOKEN"]
+            # The raw output is checked first (no hit); the scrub input is a
+            # copy of it, checked after: only that one is a hit.
+            if isinstance(obj, dict) and obj.get("marker") == "scrub-me":
+                seen.append(1)
+                if len(seen) > 1:
+                    return ["$: contains the value of $FAKE_API_TOKEN"]
             return real(obj, env)
 
         with mock.patch.object(RS, "find_secret_values", side_effect=hit_only_the_output):
@@ -87,13 +90,13 @@ class CollectGuards(R7.NousResults):
         self.assertIn("collect:result", evs)
 
 
-class ValidatorGuards(R7.NousResults):
+class ValidatorGuards(R7.FakeResults):
     """`run_validator`'s not_run / crashed faces through a real invocation."""
 
     def test_missing_answer_file_is_not_run_with_the_reason(self):
         # Line 363: --answer names a path that does not exist. Never a pass:
         # not_run with the path in the reason.
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         with R7.NoLaunch(self):
             res = RS.build(self.store, inv, env=self.env,
                            answer=str(self.study / "final" / "gone.json"))
@@ -107,7 +110,7 @@ class ValidatorGuards(R7.NousResults):
         # Lines 376-379: TimeoutExpired and OSError both become `failed` with
         # "did not finish" reasons, and the report file is still written (the
         # evidence of the attempt is kept, spec §6).
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         (self.study / "final").mkdir(exist_ok=True)
         ans = self.study / "final" / "answer.json"
         ans.write_text("{}")
@@ -133,12 +136,13 @@ class ValidatorGuards(R7.NousResults):
         # result:built event, so the record is never written at all). The
         # answer_ref is omitted instead, the validator's own exit-2 reason is
         # surfaced, and the writable report file still gets its ref.
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         (self.study / "final").mkdir(exist_ok=True)
         ans = self.study / "final" / "answer.json"
         ans.write_text("{}")
         os.chmod(ans, 0)                          # unreadable to this process
-        self.addCleanup(lambda: os.chmod(ans, 0o600))   # let the tmpdir cleanup run
+        # let the tmpdir cleanup run (tearDown may have removed it already)
+        self.addCleanup(lambda: ans.exists() and os.chmod(ans, 0o600))
         try:
             with R7.NoLaunch(self):
                 res = RS.build(self.store, inv, env=self.env, answer=str(ans))
@@ -155,11 +159,11 @@ class ValidatorGuards(R7.NousResults):
         self.assertIn("Permission denied", Path(v["report_ref"]["location"]).read_text())
 
 
-class OutcomeRefusals(R7.NousResults):
+class OutcomeRefusals(R7.FakeResults):
     """`_outcome`'s three coordinator-refusal arms, CLI-visible."""
 
     def invoke_completed(self):
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         return inv
 
     def test_bad_outcome_class_is_refused(self):
@@ -182,7 +186,7 @@ class OutcomeRefusals(R7.NousResults):
         # classify. A completed execution whose collection failed (the
         # adapter crashed mid-collect) passes the completion pre-check, then
         # the real _outcome call refuses on the collection state.
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         with mock.patch.object(self.adapter, "collect", side_effect=OSError("boom")):
             with R7.NoLaunch(self), self.assertRaises(RS.ResultError) as cm:
                 RS.build(self.store, inv, env=self.env, outcome=("other", "no data"))
@@ -193,7 +197,7 @@ class OutcomeRefusals(R7.NousResults):
         # Line 545: an explicit --answer path wins over both the study's
         # final/answer.json and the engine's answer — and its --root is None
         # (the validator's default root applies).
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         (self.study / "final").mkdir(exist_ok=True)
         mine = self.study / "final" / "mine.json"
         mine.write_text("{}")
@@ -205,13 +209,13 @@ class OutcomeRefusals(R7.NousResults):
         self.assertNotIn("workdir", v["answer_ref"]["location"])
 
 
-class BuildContractRefusal(R7.NousResults):
+class BuildContractRefusal(R7.FakeResults):
     def test_a_contract_refusal_raises_store_error_and_records_no_result(self):
         # Line 613 — build()'s last line of defence: the record it assembled
         # was refused by contracts.py. Public flow cannot reach it (build
         # constructs a valid message by construction); the guard is covered
         # at its injection point. Nothing may be recorded when it fires.
-        inv, _ = self.run_fixture("workdir-max-iterations")
+        inv, _ = self.run_native(R7.completed_files())
         RS.collect(self.store, inv, env=self.env)   # classify first: exited -> completed
         before = [e["event"] for e in self.store.list_events(entity_id=inv)]
         with mock.patch.object(RS, "validate_message",
@@ -403,14 +407,6 @@ class LimitsHelpers(unittest.TestCase):
 
 
 class SmallGuards(unittest.TestCase):
-    def test_merge_nous_bundle_needs_a_study_a_dir_and_a_bundle(self):
-        # Line 288: no study / a missing study dir / no bundle each mean
-        # "nothing to merge", returned as None (the collect note is skipped).
-        self.assertIsNone(RS._merge_nous_bundle({"bundle": {}}, None))
-        self.assertIsNone(RS._merge_nous_bundle(
-            {"bundle": {}}, Path(tempfile.gettempdir()) / "no-such-dir"))
-        self.assertIsNone(RS._merge_nous_bundle({"state": "collected"}, "/tmp"))
-
     def test_spotlights_estimates_tolerates_a_non_dict_result(self):
         # Line 199: a result.json that parses to a list (or no result.json at
         # all, or no output folder) yields an empty guard set rather than a

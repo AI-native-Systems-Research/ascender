@@ -1,10 +1,8 @@
 """references/upstreams/ is the only home of upstream versions and facts.
 
 1. Every facts file was verified against the current lock entry.
-2. Generated docs (method-plan.md's representability table) match blis.json.
-3. No code outside upstreams/ restates an upstream version or cites upstream
+2. No code outside upstreams/ restates an upstream version or cites upstream
    source by line number.
-4. The Nous adapter accepts only the BLIS binary the lock pins.
 """
 from __future__ import annotations
 
@@ -22,7 +20,8 @@ from ascender.investigation import upstreams as U  # noqa: E402
 
 class LockAndFacts(unittest.TestCase):
     def test_every_facts_file_matches_its_lock_entry(self):
-        for name, ent in U.lock().items():
+        for name in U.with_facts():
+            ent = U.entry(name)
             with self.subTest(upstream=name):
                 data = json.loads((U.UPSTREAMS_DIR / ent["facts"]).read_text())
                 self.assertEqual(
@@ -31,15 +30,15 @@ class LockAndFacts(unittest.TestCase):
                     f"then set verified_against to {U.lock_id(name)!r}")
 
     def test_every_fact_has_a_value_and_a_source(self):
-        for name in U.lock():
+        for name in U.with_facts():
             for key, f in U.facts(name)["facts"].items():
                 with self.subTest(upstream=name, fact=key):
                     self.assertIn("value", f)
                     self.assertTrue(str(f.get("source") or "").strip())
 
     def test_editing_a_lock_entry_changes_its_id(self):
-        ent = dict(U.entry("nous"), commit="0" * 40)
-        self.assertNotEqual(U.lock_id("nous", ent), U.lock_id("nous"))
+        ent = dict(U.entry("spotlights"), commit="0" * 40)
+        self.assertNotEqual(U.lock_id("spotlights", ent), U.lock_id("spotlights"))
 
     def test_stale_facts_are_refused(self):
         real = U.lock_id
@@ -47,7 +46,7 @@ class LockAndFacts(unittest.TestCase):
         try:
             U.lock_id = lambda name, ent=None: f"{name}@000000000000"
             with self.assertRaisesRegex(U.UpstreamError, "re-verify"):
-                U.facts("nous")
+                U.facts("spotlights")
         finally:
             U.lock_id = real
             U.facts.cache_clear()
@@ -66,22 +65,18 @@ class LockAndFacts(unittest.TestCase):
         self.assertIn(e["commit"], b["build"]["command"])
         self.assertIn(e["commit"], e["version"]["inference_sim"])
         self.assertTrue(e["generated"].endswith(".json"))
+        # No hand-written facts file: `ascender sim facts` makes the
+        # generated one from the pinned binary.
+        self.assertNotIn("facts", e)
+        self.assertNotIn("blis", U.with_facts())
         for k in ("engine", "model", "chip"):
             self.assertTrue(e["fields_scenario"][k])
         self.assertNotIn("catalog", e)
         self.assertNotIn("binaries", e)
 
     def test_engine_commits_are_full(self):
-        for name in ("nous", "spotlights", "sim2real", "vllm", "llm-d-router"):
+        for name in ("spotlights", "sim2real", "vllm", "llm-d-router"):
             self.assertRegex(U.entry(name)["commit"], r"\A[0-9a-f]{40}\Z")
-
-
-class GeneratedDocs(unittest.TestCase):
-    def test_method_plan_table_is_generated_from_blis_json(self):
-        text = (SKILL / "references" / "method-plan.md").read_text()
-        self.assertIn(U.representability_table_md(), text,
-                      "method-plan.md's representability table differs from blis.json; "
-                      "regenerate it: python -m ascender.investigation.verify_upstreams --write-docs")
 
 
 class NoRestatedUpstreamFacts(unittest.TestCase):
@@ -92,7 +87,7 @@ class NoRestatedUpstreamFacts(unittest.TestCase):
     LINE_CITE = re.compile(r"\b[A-Za-z_][\w/]*\.(py|go):\d+")
 
     def test_no_locked_commit_outside_upstreams(self):
-        shas = {U.entry(n)["commit"][:7] for n in ("nous", "spotlights")}
+        shas = {U.entry(n)["commit"][:7] for n in ("spotlights",)}
         shas.add(U.entry("blis")["binary"]["sha256"][:12])
         shas.add(U.entry("blis")["commit"][:12])
         for path in self.SCAN:
@@ -138,63 +133,6 @@ class NoRestatedUpstreamFacts(unittest.TestCase):
             hits = self.LINE_CITE.findall(path.read_text())
             with self.subTest(file=str(path.relative_to(ROOT))):
                 self.assertEqual(hits, [], "cite upstream source in the facts file instead")
-
-
-class FactSourcedConstants(NoRestatedUpstreamFacts):
-    """Code constants that restate an upstream enum must be read from the
-    facts file instead, so a lock bump that changes the enum fails loudly
-    here rather than drifting silently in code. The structural tests above
-    (LINE_CITE, no locked commits) cannot see this class of drift: an enum
-    restated as a bare tuple cites nothing and pins no version."""
-
-    def test_contracts_task_types_is_the_nous_fact(self):
-        # runtime.contracts enforces body.task_type on every
-        # experiment-request via v.enum("task_type", TASK_TYPES); the enum
-        # is Nous v2's, so it must come from nous.json, not a restatement.
-        from ascender.investigation.runtime import contracts
-        self.assertEqual(tuple(U.fact("nous", "task_types")),
-                         contracts.TASK_TYPES)
-
-    def test_nous_task_types_fact_is_not_restated_in_code(self):
-        # The restated-tuple shape this fact replaced: a literal spelling of
-        # the enum in any scanned file means someone bypassed the fact.
-        enum_re = re.compile(
-            r'["\'](?:debug|verify|optimize|policy|explain|other)["\']'
-            r'[^)\n]*["\'](?:debug|verify|optimize|policy|explain|other)["\']')
-        for path in self.SCAN:
-            hits = enum_re.findall(path.read_text())
-            with self.subTest(file=str(path.relative_to(ROOT))):
-                self.assertEqual(
-                    hits, [],
-                    "restate the Nous task_type enum in code; read "
-                    "upstreams.fact('nous', 'task_types') instead")
-
-
-class LockEnforced(unittest.TestCase):
-    def setUp(self):
-        from ascender.investigation.runtime.adapters import nous as N
-        self.N = N
-        self.binary = U.entry("blis")["binary"]
-
-    def problems(self, **locks):
-        facts: dict = {}
-        return self.N.NousAdapter.lockfile_problems(locks, facts), facts
-
-    def test_the_locked_binary_passes(self):
-        out, facts = self.problems(blis_binary_sha256="sha256:" + self.binary["sha256"])
-        self.assertEqual(out, [])
-        self.assertEqual(facts["lock_binary_id"], U.entry("blis")["ref"])
-
-    def test_unlocked_binary_is_refused(self):
-        out, _ = self.problems(blis_binary_sha256="ab" * 32)
-        self.assertTrue(any("not the BLIS binary in references/upstreams/lock.json" in p
-                            for p in out), out)
-
-    def test_a_catalog_lock_is_refused(self):
-        # The pinned BLIS has its catalog built in; there is none to lock.
-        out, _ = self.problems(blis_binary_sha256=self.binary["sha256"],
-                               catalog_commit="1" * 40)
-        self.assertTrue(any("catalog built in" in p for p in out), out)
 
 
 class FactValuesAreNotRestated(unittest.TestCase):
@@ -341,11 +279,9 @@ class FactSourcedReason(unittest.TestCase):
     coupled to the fact so a lock bump that changes the fact's value fails
     loudly instead of leaving prose in code or docs drifting silently.
 
-    Named FactSourcedReason, not FactSourcedConstants: the parallel class in
-    this file that tests constants read from facts (the Nous task_types gate)
-    owns that name on another branch, and two same-named classes in one
-    module make Python bind only the later one — the other's tests silently
-    stop running while CI stays green. Distinct gate, distinct name."""
+    Two same-named classes in one module make Python bind only the later
+    one, and the other's tests silently stop running while CI stays green:
+    keep each gate's class name distinct."""
 
     def test_doctor_reason_uses_the_spotlights_stage01_fact(self):
         # doctor's spotlights-telemetry unavailability reason is built from

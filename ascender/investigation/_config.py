@@ -5,9 +5,9 @@ Two layers (see SKILL.md / references):
   machine  ~/.config/investigation/config.yaml        never committed
            keys: blis_apparatus_root, runs_dir (read only to find an old
                  study's runs; new output always goes to <workspace>/runs),
-                 engines: {nous, spotlights-engine, signal-pipeline, sim2real}  (checkout paths)
+                 engines: {spotlights-engine, signal-pipeline, sim2real}  (checkout paths)
                  repos:   {<repo-name>: <path>}         (for --check-citations)
-                 models:  {nous_session, spotlights_claude, spotlights_codex}
+                 models:  {spotlights_claude, spotlights_codex}
                           (defaults the agent puts in runtime requests)
   repo     <toplevel>/investigations/config.yaml      committed (tracking: fork)
            or ~/.config/investigation/repos/<repo>.yaml (tracking: untracked)
@@ -33,14 +33,6 @@ DEFAULT_RUNS = "~/.cache/investigation"   # before the merge; read-only now
 
 class ConfigError(Exception):
     """A config file exists but can't be read or parsed, or PyYAML is missing."""
-
-
-def yaml_available() -> bool:
-    try:
-        import yaml  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 def load_yaml(path: Path) -> Any:

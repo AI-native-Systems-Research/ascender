@@ -4,8 +4,8 @@ description: >-
   Answer a one-off engineering question about the repo you're in (e.g. llm-d,
   vLLM) with evidence someone else can check. Plans which methods fit
   (code reading, a Prometheus telemetry snapshot, Spotlights static or
-  telemetry-driven discovery, a before/after run or a Nous campaign in the
-  BLIS simulator, sim2real prep), pushes back when none fit, and writes an answer.json where every
+  telemetry-driven discovery, a before/after run in the BLIS simulator,
+  sim2real prep), pushes back when none fit, and writes an answer.json where every
   number or code citation points at a file that provably contains it. Use when
   asked to investigate a question, check whether a shipped default still
   holds, explain where/why something happens under load, or answer an
@@ -16,7 +16,7 @@ compatibility: >-
   Designed for Claude Code or similar agents run from inside a git repo.
   Requires git and the Ascender clone's .venv (Python 3.11+, with PyYAML).
   Optional per method: kubectl or network access to Prometheus;
-  spotlights-engine; Nous v2 and a BLIS apparatus; a sim2real checkout.
+  spotlights-engine; a BLIS apparatus with the pinned binary; a sim2real checkout.
 metadata:
   version: "3.0.0"
   runtime-version: "0.2.0"
@@ -53,7 +53,7 @@ target repo, unless a step says otherwise.
 
 These override everything else in this file.
 
-1. **Never launch without a go.** No Nous run/resume/reconfigure, Spotlights
+1. **Never launch without a go.** No simulator run, Spotlights
    run, or telemetry capture unless the owner gave a go for *that* launch: in
    this conversation, or in an inbox answer they wrote themselves. Approving
    the plan is not a go for the launches in it. One go per launch. Never run
@@ -73,18 +73,18 @@ These override everything else in this file.
    go. A capture under the rule: step 3. Never turn the rule on or off:
    only the owner does that, in a session they are in. With the rule off
    (the default), this gate holds with no exception.
-2. **Governed launches go through the runtime only.** Nous and Spotlights
-   static launch only via the runtime,
+2. **Governed launches go through the runtime only.** The `blis` run and
+   Spotlights static launch only via the runtime,
    `python -m ascender.investigation.runtime` (submit → prepare → approve →
-   launch). Never call `nous run`/`nous resume` or `spotlights-engine`
-   yourself. Run `approve` or `reconcile` only right after the owner's
-   explicit go in chat for *that* card, quoting the owner's reply and the
-   card's short code. The go must name the card's ID, and `--who` gives the
-   owner's name. For a card in the inbox, `approve --source inbox` reads the
+   launch). Never call `blis` or `spotlights-engine` yourself. Run
+   `approve` or `reconcile` only right after the owner's explicit go in
+   chat for *that* card, quoting the owner's reply and the
+   card's short code. The go must name the card's ID, and `--who` gives
+   the owner's name. For a card in the inbox, `approve --source inbox` reads the
    owner's answer file itself. Never write or edit an inbox answer file.
    Never infer a go or carry one over.
-3. **Read-only over engine state.** Never edit a running or finished Nous work
-   dir or Spotlights run dir. Never re-run a simulator job to "fix" a result.
+3. **Read-only over engine state.** Never edit a running or finished `blis`
+   run folder or Spotlights run dir. Never re-run a simulator job to "fix" a result.
    Never tune anything after seeing results.
 4. **Show before writing.** Nothing is written into a study's `final/` until
    the owner has seen the draft.
@@ -112,7 +112,7 @@ module name or a run id. Derive them: the commit and repo from git, engine and
 apparatus facts from `python -m ascender.investigation.doctor --json`, the binary sha256 by
 hashing the apparatus binary, module names from the tree, ids you make
 up. Model ids come from the machine config's `models` key; if one is
-missing, ask in plain words ("which model should Nous's session use?") and
+missing, ask in plain words ("which model should Spotlights use?") and
 offer to save the answer there. Ask the owner only for real decisions (the
 question, the arms, a go), never for fields. The approval card is how the
 owner reviews what you wrote.
@@ -170,8 +170,8 @@ Scaffold with `python -m ascender.investigation.new_study --slug <slug> --questi
 owner). Fill `question.md`: the question, where it came from, the falsifiable
 form ("this is wrong if…"), the baseline (usually the shipped default,
 "B-ship"), and whether it is **qualitative** or **quantitative**. First grep
-earlier `investigations/` and Nous `principles.json` files under the runs dir
-for prior learnings. Detail: `references/method-plan.md`.
+earlier `investigations/` (and any `principles.json` files old Nous runs left
+under the runs dir) for prior learnings. Detail: `references/method-plan.md`.
 
 ### 2. Method plan — GATE
 
@@ -207,8 +207,8 @@ study). Its plan names the exit's setting in `sim_check` (rung 2) or
 `ascender case plan` refuses one that doesn't.
 It is revised after every result in its `## Step log`. Pushing back is
 allowed and can end the study here: unfalsifiable as posed, data we can't
-get, already answered, or a pure lookup. BLIS-unrepresentable questions
-exclude `nous-blis`; they never get approximated. Ask `python -m ascender.investigation.sim_check` whether
+get, already answered, or a pure lookup. A setting BLIS can't model
+excludes `blis`; it is never approximated. Ask `python -m ascender.investigation.sim_check` whether
 the simulator can model the setting before picking a rung. **Show the plan and wait
 for approval.** Approving it grants no launch. To record that go, `RT go-card
 --kind plan --subject plan.md` gives its card and code and `RT go-check`
@@ -236,7 +236,7 @@ Detail: `references/telemetry.md`.
 
 ### 4. Run methods — GATE per launch
 
-**Nous and Spotlights static** go through the runtime, one step at a time:
+**The `blis` run and Spotlights static** go through the runtime, one step at a time:
 write an `experiment-request` JSON, `RT submit`, `RT prepare`,
 **paste the approval card verbatim into your reply** and wait (for an
 Ascender finding under the standing rule, see gate 1). On the owner's
@@ -245,12 +245,8 @@ go naming the card's ID and short code, `RT approve … --source chat --who "…
 chat, `RT inbox-item <prep-id> --inbox DIR` puts the card in the
 owner's inbox instead; after they answer it, `RT approve <prep-id> --source
 inbox`. (`--source ui` is only for the owner's local page, `ascender ui`;
-never run it yourself.) One request, one card, one go per launch. For
-Nous, you describe the experiment and lock the tool (BLIS binary path and
-sha256); the adapter renders `campaign.yaml`, and Nous
-designs, calibrates and runs the experiments itself. Don't pre-build configs,
-workloads or a driver. Detail: `references/runtime-protocol.md`,
-`references/nous-blis.md`, `references/spotlights.md`.
+never run it yourself.) One request, one card, one go per launch. Detail:
+`references/runtime-protocol.md`, `references/spotlights.md`.
 
 For an Ascender finding, a Spotlights run or a simulator run comes from an
 exit of a rung 1 study (step 5, "The exits"): a new round whose plan names
@@ -263,7 +259,7 @@ under the rule when it covers launches (gate 1).
 **The `blis` run** (an Ascender finding at rung 2). BLIS runs the
 finding's pool twin as it is (before) and with the plan's one change
 (after), with the same seeds, one BLIS process at a time, and compares
-every goal of the pool. No Nous and no agent run inside it. Before it,
+every goal of the pool. No agent runs inside it. Before it,
 Ascender's own commands build its parts, each named in turn by `ascender
 move-on`: `ascender sim twin` (the twin, from the config saved on the
 problem's day), `ascender sim traffic` (the problem's hours) and `ascender
@@ -430,9 +426,9 @@ again so the result record carries the passing validation. Detail:
 
 ### 8. sim2real prep (optional)
 
-After a Nous win, if the owner wants a path to a real validation, prepare
-(never deploy) a bundle under `sim2real/`: algorithm bootstrap or `--byo`
-knob overlay, plus the printed register command. A config-only finding may get
+After a `blis` run's win, if the owner wants a path to a real validation,
+prepare (never deploy) a bundle under `sim2real/`: the `--byo` knob overlay,
+plus the printed register command. A config-only finding may get
 a rung 3 hand-off without a simulator win only when
 `python -m ascender.investigation.sim2real_handoff check` passes its five evidence checks; the
 hand-off needs its own go, with the cost shown. For an Ascender finding,
@@ -455,7 +451,7 @@ record their scores, then write them for programs with
 
 ## What this skill will never do
 
-- Launch, resume or reconfigure Nous, Spotlights, or a telemetry capture
+- Launch a simulator run, Spotlights, or a telemetry capture
   without an explicit go for that launch, or Ascender's own approval under
   the owner's standing rule (gate 1, step 3).
 - Approve anything under the standing rule itself, or turn the rule on or
@@ -463,10 +459,10 @@ record their scores, then write them for programs with
   on or off.
 - Run signal-pipeline, at any stage.
 - Write or edit an inbox answer file. Only the owner writes those.
-- Launch Nous or Spotlights static around the runtime, or chain one method's
+- Launch a `blis` run or Spotlights static around the runtime, or chain one method's
   result into another launch without a new request and a new go.
 - Deploy anything (sim2real deploy, Tekton).
-- Edit anything inside a Nous work dir, a Spotlights run dir, or the BLIS
+- Edit anything inside a `blis` run folder, a Spotlights run dir, or the BLIS
   apparatus.
 - Cite a live endpoint, or invent, round, or estimate a value that isn't in an
   evidence file.

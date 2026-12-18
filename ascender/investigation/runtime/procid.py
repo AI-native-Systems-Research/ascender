@@ -398,7 +398,8 @@ def stop_process_groups(engine_pid: int | None, engine_start: str | None,
 
 def signal_if_match(pid: int | None, start: str | None, argv: Sequence[str] | None,
                     sig: int) -> bool:
-    """Send sig to one process only if its identity matches (e.g. Nous SIGINT)."""
+    """Send sig to one process only if its identity matches (e.g. a SIGINT
+    interrupt)."""
     if not matches(pid, start, argv):
         return False
     try:

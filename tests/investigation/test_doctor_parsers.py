@@ -247,14 +247,14 @@ class EngineInfo(unittest.TestCase):
 
     def test_configured_checkout_is_found_with_git_facts(self):
         head = make_repo(self.tmp / "eng")
-        e = self.engine("nous", {"engines": {"nous": str(self.tmp / "eng")}})
+        e = self.engine("sim2real", {"engines": {"sim2real": str(self.tmp / "eng")}})
         self.assertTrue(e["found"])
         self.assertEqual(e["source"], "config")
         self.assertEqual(e["sha"], head)
         self.assertEqual(e["ref"], "main")
 
     def test_configured_path_that_does_not_exist_warns(self):
-        e = self.engine("nous", {"engines": {"nous": str(self.tmp / "nope")}})
+        e = self.engine("sim2real", {"engines": {"sim2real": str(self.tmp / "nope")}})
         self.assertFalse(e["found"])
         self.assertTrue(any("does not exist" in w for w in e["warnings"]))
 
@@ -278,48 +278,48 @@ class EngineInfo(unittest.TestCase):
 
     def test_matching_pin_gives_no_mismatch_warning(self):
         head = make_repo(self.tmp / "eng")
-        e = self.engine("nous", {"engines": {"nous": str(self.tmp / "eng")}},
-                        {"nous-pin": f"main@{head[:7]}"})
+        e = self.engine("sim2real", {"engines": {"sim2real": str(self.tmp / "eng")}},
+                        {"sim2real-pin": f"main@{head[:7]}"})
         self.assertFalse(any("differs from the pin" in w for w in e["warnings"]))
 
     def test_pin_mismatch_warns_with_installed_and_pin(self):
         make_repo(self.tmp / "eng")
-        e = self.engine("nous", {"engines": {"nous": str(self.tmp / "eng")}},
-                        {"nous-pin": "main@0000000"})
+        e = self.engine("sim2real", {"engines": {"sim2real": str(self.tmp / "eng")}},
+                        {"sim2real-pin": "main@0000000"})
         self.assertTrue(any("differs from the pin main@0000000" in w
                             for w in e["warnings"]))
 
     def test_unpushed_head_warns(self):
         make_repo(self.tmp / "eng")  # no remote branch contains HEAD
-        e = self.engine("nous", {"engines": {"nous": str(self.tmp / "eng")}})
+        e = self.engine("sim2real", {"engines": {"sim2real": str(self.tmp / "eng")}})
         self.assertTrue(any("not on any remote branch" in w for w in e["warnings"]))
 
     def test_path_install_is_found_with_installed_facts(self):
-        with mock.patch.object(doctor.shutil, "which", return_value="/fake/bin/nous"), \
+        with mock.patch.object(doctor.shutil, "which", return_value="/fake/bin/sim2real"), \
              mock.patch.object(doctor, "installed_info",
-                               return_value={"path": "/fake/bin/nous", "sha": "a" * 40,
+                               return_value={"path": "/fake/bin/sim2real", "sha": "a" * 40,
                                              "version": "1.0.0", "ref": None,
                                              "upstream_url": None, "pushed": None}):
-            e = self.engine("nous", {})
+            e = self.engine("sim2real", {})
         self.assertTrue(e["found"])
         self.assertEqual(e["source"], "PATH")
         self.assertEqual(e["sha"], "a" * 40)
 
     def test_pin_with_unreadable_sha_warns(self):
-        with mock.patch.object(doctor.shutil, "which", return_value="/fake/bin/nous"), \
+        with mock.patch.object(doctor.shutil, "which", return_value="/fake/bin/sim2real"), \
              mock.patch.object(doctor, "installed_info",
-                               return_value={"path": "/fake/bin/nous", "sha": None,
+                               return_value={"path": "/fake/bin/sim2real", "sha": None,
                                              "version": None, "ref": None,
                                              "upstream_url": None, "pushed": None}):
-            e = self.engine("nous", {}, {"nous-pin": "main@0000000"})
+            e = self.engine("sim2real", {}, {"sim2real-pin": "main@0000000"})
         self.assertEqual(e["warnings"], ["can't read the installed sha to compare with pin main@0000000"])
 
     def test_online_check_reports_a_stale_pin(self):
         head = make_repo(self.tmp / "eng")
-        machine = {"engines": {"nous": str(self.tmp / "eng")}}
+        machine = {"engines": {"sim2real": str(self.tmp / "eng")}}
         rel = {"tag": "v9.9.9", "sha": "b" * 40}
         with mock.patch.object(doctor, "latest_release", return_value=rel):
-            e = self.engine("nous", machine, {"nous-pin": f"v1.0.0@{'a' * 7}"}, offline=False)
+            e = self.engine("sim2real", machine, {"sim2real-pin": f"v1.0.0@{'a' * 7}"}, offline=False)
         self.assertEqual(e["latest_release"], rel)
         self.assertTrue(e["latest_checked"])
         self.assertTrue(any("differs from the latest upstream release v9.9.9" in w
@@ -328,19 +328,19 @@ class EngineInfo(unittest.TestCase):
                             for w in e["warnings"]))
         # The pin matches the checkout head, so only staleness (not drift) is flagged.
         with mock.patch.object(doctor, "latest_release", return_value=rel):
-            fresh = self.engine("nous", machine, {"nous-pin": f"main@{head[:7]}"},
+            fresh = self.engine("sim2real", machine, {"sim2real-pin": f"main@{head[:7]}"},
                                 offline=False)
         self.assertFalse(any("differs from the pin" in w for w in fresh["warnings"]))
         self.assertFalse(any("is not the latest release" in w for w in fresh["warnings"]))
 
     def test_online_release_lookup_is_cached_per_url(self):
         make_repo(self.tmp / "eng")
-        machine = {"engines": {"nous": str(self.tmp / "eng")}}
+        machine = {"engines": {"sim2real": str(self.tmp / "eng")}}
         cache = {}
         rel = {"tag": "v9.9.9", "sha": "b" * 40}
         with mock.patch.object(doctor, "latest_release", return_value=rel) as lr:
             for _ in range(2):
-                self.engine("nous", machine, offline=False, cache=cache)
+                self.engine("sim2real", machine, offline=False, cache=cache)
         self.assertEqual(lr.call_count, 1)
 
     def test_install_matching_latest_release_only_reports_the_stale_pin(self):
@@ -348,10 +348,10 @@ class EngineInfo(unittest.TestCase):
         # upstream release" drift warning, but a version-pattern pin that is
         # not the release tag is still stale and still warns.
         head = make_repo(self.tmp / "eng")
-        machine = {"engines": {"nous": str(self.tmp / "eng")}}
+        machine = {"engines": {"sim2real": str(self.tmp / "eng")}}
         rel = {"tag": "v9.9.9", "sha": head}
         with mock.patch.object(doctor, "latest_release", return_value=rel):
-            e = self.engine("nous", machine, {"nous-pin": "v1.0.0@zzzzzzz"},
+            e = self.engine("sim2real", machine, {"sim2real-pin": "v1.0.0@zzzzzzz"},
                             offline=False)
         self.assertEqual(e["latest_release"], rel)
         self.assertTrue(e["latest_checked"])

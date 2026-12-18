@@ -57,11 +57,9 @@ def _first_word(node: ast.AST) -> str | None:
 #: group, and stops only that group (tests/investigation/test_capture_prom.py,
 #: test_safety_scan.py ALLOWED). doctor.py only looks kubectl up on PATH and
 #: reports it (tool("kubectl") passes no arguments, so nothing runs).
-#: adapters/nous.py only names it as a dict key with no path.
 CLI_ALLOWED = {"collect/kube.py": {"kubectl"}, "github.py": {"gh"},
                "investigation/capture_prom.py": {"kubectl"},
-               "investigation/doctor.py": {"kubectl"},
-               "investigation/runtime/adapters/nous.py": {"kubectl"}}
+               "investigation/doctor.py": {"kubectl"}}
 
 #: Network modules a file may import anyway: none. Since merge step 3,
 #: capture_prom.py asks Prometheus only through the recorder's client
@@ -152,8 +150,7 @@ def test_the_cli_allow_list_is_exactly_kubectl_in_the_collector_and_gh_in_github
     kubectl only (see CLI_ALLOWED)."""
     assert CLI_ALLOWED == {"collect/kube.py": {"kubectl"}, "github.py": {"gh"},
                            "investigation/capture_prom.py": {"kubectl"},
-                           "investigation/doctor.py": {"kubectl"},
-                           "investigation/runtime/adapters/nous.py": {"kubectl"}}
+                           "investigation/doctor.py": {"kubectl"}}
     assert IMPORT_ALLOWED == {}
     # capture_prom.py sends only through the recorder's client: every
     # .send( call names "GET" and the range path, it builds the client only
@@ -293,22 +290,21 @@ def test_no_secrets_in_snapshot_outputs(recorded):
 #   _config.py, collect_spotlights.py, validate_answer.py: git (read-only
 #     lookups, with a timeout)
 #   doctor.py: `git --version` (kubectl and npx are only looked up on PATH)
-#   verify_upstreams.py: `<engine> run --help`
 #   capture_prom.py: kubectl port-forward (see CLI_ALLOWED)
 #   runtime/procid.py: ps, read-only, to read start times (identity)
 #   runtime/supervisor.py: the runtime's own supervisor and the engine a
 #     go approved (tests/investigation/test_runtime_*.py)
 #   runtime/results.py: the answer validator
-#   runtime/adapters/nous.py, adapters/spotlights_static.py: the engine's
+#   runtime/adapters/spotlights_static.py: the engine's
 #     dry run / doctor check before a launch
 # Stopping what they start goes through procid's identity checks; the kill
 # scan below holds them to groundwork's ALLOWED lines.
 INVESTIGATION_STARTERS = {
     "investigation/_config.py", "investigation/collect_spotlights.py",
     "investigation/validate_answer.py", "investigation/doctor.py",
-    "investigation/verify_upstreams.py", "investigation/capture_prom.py",
+    "investigation/capture_prom.py",
     "investigation/runtime/procid.py", "investigation/runtime/supervisor.py",
-    "investigation/runtime/results.py", "investigation/runtime/adapters/nous.py",
+    "investigation/runtime/results.py",
     "investigation/runtime/adapters/spotlights_static.py"}
 #: notify.py (findings guide design, owner 2026-11-25, "Telling you") runs
 #: the owner's own notify command from cluster.yaml, once per decision that

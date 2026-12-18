@@ -35,19 +35,18 @@ D10 = "D10: R6a/R6 on hold (Spotlights telemetry-driven adapter not built)"
 
 # (spec §14 bullet, status, [tests by dotted name], note)
 MATRIX = [
-    ("Nous / Spotlights static: a valid approved preparation launches through the "
+    ("Spotlights static / blis: a valid approved preparation launches through the "
      "real adapter; a material mutation is rejected", "pass+real-run", [
-        "test_runtime_nous.MaterialMutation.test_each_material_field_mutation_is_rejected_after_approval",
-        "test_runtime_nous.MaterialMutation.test_every_material_field_is_covered",
-        "test_runtime_nous.MaterialMutation.test_apparatus_change_after_approval_blocks_launch",
-        "test_runtime_nous.MaterialMutation.test_engine_upgrade_after_approval_blocks_launch",
+        "test_sim_run.test_the_run_s_change_must_be_the_plan_s",
+        "test_sim_run.test_a_check_made_with_another_blis_binary_stops_the_run",
+        "test_sim_run.test_after_a_pin_move_the_run_waits_for_the_recheck_and_the_owner_s_yes",
         "test_runtime_spotlights_static.Prepare.test_material_mutation_rejected_after_approval",
         "test_runtime_spotlights_static.Prepare.test_each_material_field_changes_the_digest",
         "test_runtime_spotlights_static.Exec.test_launch_classify_collect_end_to_end",
         "test_runtime_exec.Launch.test_succeed_end_to_end",
         "test_runtime_exec.Launch.test_drift_after_approval_blocks_launch",
         "test_runtime_prepare.Revalidate.test_material_change_after_approval_leaves_old_approval_unusable",
-    ], "real Nous + Spotlights static runs: not run yet (owner approval)"),
+    ], "real Spotlights static and blis runs: not run yet (owner approval)"),
     ("Spotlights telemetry-driven: approved preparation launches through the real "
      "adapter; material mutation rejected", "open-D10", [], D10),
     ("Spotlights static preserves native artifacts, collects evidence and candidate "
@@ -67,13 +66,13 @@ MATRIX = [
     ("Spotlights telemetry-driven preserves artifacts, distinguishes no-opportunity "
      "from failure, no estimate as claim", "open-D10", [], D10),
     ("A Spotlights result can lead to stopping, clarification, or a separately "
-     "justified and approved Nous request; no automatic chaining", "pass", [
+     "justified and approved simulator (blis) request; no automatic chaining", "pass", [
         "test_runtime_docs.SpotlightsResultLaunchesNothing.test_candidates_result_creates_nothing_next",
         "test_runtime_docs.NoAutoChainingDocs.test_docs_say_stop_clarify_or_a_separately_approved_request",
         "test_runtime_docs.NoAutoChainingCode.test_result_paths_never_call_launch_reserve_prepare_or_submit",
         "test_runtime_docs.NoAutoChainingCode.test_cli_collect_and_result_handlers_never_launch",
         "test_runtime_exec.Launch.test_supervisor_never_chains_or_classifies",
-        "test_runtime_acceptance.SpotlightsToNous.test_follow_on_nous_request_needs_justification_and_its_own_go",
+        "test_runtime_acceptance.SpotlightsToBlis.test_follow_on_blis_request_needs_justification_and_its_own_go",
     ], ""),
     ("The telemetry-driven Spotlights path rejects missing or incompatible inputs and "
      "cannot execute signal-pipeline stage 05", "open-D10", [
@@ -105,10 +104,10 @@ MATRIX = [
     ], ""),
     ("Missing requirements and unavailable/version-mismatched capabilities fail "
      "before launch", "pass", [
-        "test_runtime_nous.Validate.test_required_semantics",
-        "test_runtime_nous.Validate.test_availability_and_pin",
-        "test_runtime_nous.Validate.test_apparatus_locks",
-        "test_runtime_nous.Validate.test_non_blis_questions_rejected_with_reason",
+        "test_sim_run.test_validate_names_every_missing_part",
+        "test_sim_run.test_a_check_that_did_not_pass_stops_the_run",
+        "test_sim_run.test_a_held_lock_stops_validate",
+        "test_sim_run.test_prepare_refuses_a_change_that_changes_nothing_or_blis_refuses",
         "test_runtime_spotlights_static.Prepare.test_required_semantics",
         "test_runtime_spotlights_static.Prepare.test_engine_sha_must_equal_pin",
         "test_runtime_spotlights_static.Prepare.test_include_must_exist_at_the_commit",
@@ -124,26 +123,26 @@ MATRIX = [
         "test_runtime_exec.Cancel.test_cancel_receipt_is_not_a_stop",
         "test_runtime_exec.Cancel.test_cancel_before_spawn",
         "test_runtime_exec.Cancel.test_survivors_keep_cancel_unconfirmed",
-        "test_runtime_nous.Classify.test_stop_sentinel_with_cancel",
-        "test_runtime_nous.Classify.test_sigint_after_cancel_is_cancelled",
+        "test_sim_run.test_a_cancel_stops_the_blis_process_by_its_own_handle",
+        "test_sim_run.test_sigterm_to_the_run_stops_its_blis_process_and_says_so",
         "test_runtime_spotlights_static.Classify.test_cancelled_without_result",
         "test_runtime_spotlights_static.Classify.test_cancel_requested_but_finished_reports_real_state",
-        "test_runtime_results.NousResults.test_halt_is_failed_with_partial_findings",
+        "test_runtime_results.FakeResults.test_halt_is_failed_with_partial_findings",
         "test_runtime_results.SpotlightsResults.test_partial_is_labelled",
     ], ""),
     ("Negative and inconclusive findings remain successful executions when "
      "justified", "pass", [
-        "test_runtime_results.NousResults.test_inconclusive_and_negative_findings_are_completed_executions",
-        "test_runtime_results.NousResults.test_coordinator_negative_and_inconclusive_outcomes_stay_completed",
-        "test_runtime_results.NousResults.test_coordinator_outcome_refused_without_hypothesis_or_completion",
+        "test_runtime_results.FakeResults.test_inconclusive_and_negative_findings_are_completed_executions",
+        "test_runtime_results.FakeResults.test_coordinator_negative_and_inconclusive_outcomes_stay_completed",
+        "test_runtime_results.FakeResults.test_coordinator_outcome_refused_without_hypothesis_or_completion",
         "test_runtime_results.SpotlightsResults.test_no_opportunity_is_a_completed_execution",
     ], ""),
     ("Collection and validation failures preserve native evidence and do not rerun "
      "the experiment", "pass", [
-        "test_runtime_results.NousResults.test_collection_failure_preserves_evidence_and_never_reruns",
-        "test_runtime_results.NousResults.test_validation_failure_preserves_evidence_and_never_reruns",
+        "test_runtime_results.FakeResults.test_collection_failure_preserves_evidence_and_never_reruns",
+        "test_runtime_results.FakeResults.test_validation_failure_preserves_evidence_and_never_reruns",
         "test_runtime_results.SpotlightsResults.test_adapter_guard_failure_is_a_collection_failure",
-        "test_runtime_nous.Classify.test_collect_is_read_only",
+        "test_runtime_spotlights_static.Collect.test_collect_is_read_only_over_native_output",
     ], ""),
     ("A next step requires fresh justification and approval; stopping requires no "
      "follow-on launch", "pass", [
@@ -178,6 +177,13 @@ MATRIX = [
 
 
 def resolve(dotted: str):
+    """`module.Class.method` in this package, or `module.function` in the
+    top-level tests folder (a pytest test, e.g. test_sim_run's blis tests;
+    tests/conftest.py puts that folder on sys.path)."""
+    parts = dotted.split(".")
+    if len(parts) == 2:
+        mod, fn = parts
+        return getattr(importlib.import_module(mod), fn)
     mod, cls, meth = dotted.rsplit(".", 2)
     c = getattr(importlib.import_module(f"{__package__}.{mod}"), cls)
     return getattr(c, meth)
@@ -303,16 +309,17 @@ class NextStep(R2.Base):
                          ["completed"])
 
 
-class SpotlightsToNous(R7.Mixin, R7.SpotBase):
+class SpotlightsToBlis(R7.Mixin, R7.SpotBase):
     """Spec §14: a Spotlights result -> a separately justified, separately
-    approved Nous request. The Spotlights result starts nothing; the Nous
-    request is refused without next_step, and with it gets its own card."""
+    approved simulator request (capability blis; the fake adapter stands in
+    for it). The Spotlights result starts nothing; the blis request is
+    refused without next_step, and with it gets its own card."""
 
     def setUp(self):
         super().setUp()
         (self.repo / "investigations" / "s1").mkdir(parents=True)
 
-    def test_follow_on_nous_request_needs_justification_and_its_own_go(self):
+    def test_follow_on_blis_request_needs_justification_and_its_own_go(self):
         prep = self.prepare()
         self.place(self.record(prep), "candidates-found")
         inv = self.invoke(prep)
@@ -320,23 +327,23 @@ class SpotlightsToNous(R7.Mixin, R7.SpotBase):
         cand = b["findings"]["candidates"][0]
         self.assertEqual(len(self.store.list_preparations()), 1)
 
-        fa, restore = fake.use()            # the follow-on capability is nous
+        fa, restore = fake.use(fake.FakeAdapter("blis"))   # the follow-on is blis
         self.addCleanup(restore)
-        sem = {"models": {"session": "model-x"}, "run_id": "spot-to-nous-0001"}
-        m = R2.request("req-nous", work_id="w-nous", semantics=sem,
+        sem = {"models": {"session": "model-x"}, "run_id": "spot-to-blis-0001"}
+        m = R2.request("req-blis", work_id="w-blis", semantics=sem, capability="blis",
                        question=f"Does candidate {cand['id']} matter in BLIS?")
         m["target"]["commit"] = self.commit
         self.assertTrue(self.store.submit(m, env=self.env).ok)
         with self.assertRaises(P.PrepareError) as cm:
-            P.prepare(self.store, "w-nous", target=self.repo, env=self.env)
+            P.prepare(self.store, "w-blis", target=self.repo, env=self.env)
         self.assertTrue(any("next_step" in r for r in cm.exception.reasons))
 
         ns = dict(R7.NEXT_STEP, interpretation_of_prior=f"Spotlights found {cand['id']}")
-        m2 = R2.request("req-nous-2", work_id="w-nous", revision=2, semantics=sem,
-                        question=m["body"]["question"], next_step=ns)
+        m2 = R2.request("req-blis-2", work_id="w-blis", revision=2, semantics=sem,
+                        capability="blis", question=m["body"]["question"], next_step=ns)
         m2["target"]["commit"] = self.commit
         self.assertTrue(self.store.submit(m2, env=self.env).ok)
-        res = P.prepare(self.store, "w-nous", target=self.repo, env=self.env)
+        res = P.prepare(self.store, "w-blis", target=self.repo, env=self.env)
         self.assertIn(cand["id"], res.card)
         self.assertNotEqual(res.short_code, prep.short_code)
         rv = P.revalidate(self.store, res.prep_id, env=self.env)

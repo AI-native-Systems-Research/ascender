@@ -24,7 +24,7 @@ reference explains what each item means.
 8. **Repro** — does running `repro` (or inspecting why not) support the headline number?
 9. **Negatives** — are null or negative results reported as results, not smoothed over?
 10. **Caveats** — do the known simulator limits appear in the answer text?
-11. **Method plan** — was the method plan right in hindsight? Did we over- or under-spend (a Nous campaign where code reading would have answered it, or a lookup that needed a measurement), and should the agent have pushed back at step 2 instead of running anything?
+11. **Method plan** — was the method plan right in hindsight? Did we over- or under-spend (a simulator run where code reading would have answered it, or a lookup that needed a measurement), and should the agent have pushed back at step 2 instead of running anything?
 
 ## Score template
 

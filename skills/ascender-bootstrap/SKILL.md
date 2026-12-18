@@ -131,8 +131,8 @@ older than 3.11. So check these yourself first: `python3 --version` (3.11
 or newer) and `git --version`. If one is missing or too old, tell the owner
 what to install, and stop until they have.
 
-Once the `.venv` is there, the tools check lists the optional tools (Nous,
-BLIS, Spotlights, sim2real; kubectl is reported). None is needed for setup.
+Once the `.venv` is there, the tools check lists the optional tools (BLIS,
+Spotlights, sim2real; kubectl is reported). None is needed for setup.
 Run it from `<repo>`, which must be a git folder:
 `.venv/bin/python -m ascender.investigation.doctor --offline`.
 

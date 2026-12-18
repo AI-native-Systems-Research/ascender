@@ -503,7 +503,7 @@ Each step, with one example (made-up names):
 
 ## The cost limit
 
-A simulator run (Nous, BLIS) under the limit starts with no go. The limit
+A simulator run (BLIS) under the limit starts with no go. The limit
 is yours, in `cluster.yaml`:
 
 ```yaml
@@ -1892,9 +1892,9 @@ run it again to go on: twins already rechecked on this binary are not run
 again.
 
 Until you have seen the recheck and said yes, no question run uses the new
-binary: `ascender sim check --case ID` and `ascender sim twin` refuse,
-`sim_check` gives no answer for a router setting (its answer runs `blis
-run --check`), `ascender move-on` stops a rung 2 round before its pool
+binary: `ascender sim check --case ID` and `ascender sim twin --case ID
+--day D` refuse, `sim_check` gives no answer for a router setting (its
+answer runs `blis run --check`), `ascender move-on` stops a rung 2 round before its pool
 twin, its check and its run (a question for you), and the `blis` run's
 validate refuses. Each names `ascender sim recheck`.
 `ascender sim recheck --show` shows where the move stands and the newest

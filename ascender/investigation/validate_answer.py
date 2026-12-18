@@ -18,8 +18,8 @@ the way Python scripts print numbers) as a standalone number — no
 digit, '.' or '-' may touch the match, so a date like 2026-11-10
 satisfies no claim of 10, 11 or 2026 — plus a recursive scan of all
 numeric scalars in JSON files comparing with math.isclose(rel_tol=1e-3,
-abs_tol=1e-9) — Nous v2's check_evidence_item tolerances, so a claim
-that passes here passes Nous's own check; an int in the file satisfies
+abs_tol=1e-9) — the tolerances of Nous v2's check_evidence_item, kept
+when Nous was removed (issue #209); an int in the file satisfies
 a float claim and vice versa. Files over 50 MB are scanned line by
 line, never loaded whole. A file whose name ends in `.gz` is read unpacked.
 
@@ -78,7 +78,7 @@ TOP_KEYS = ("answer", "deliverable", "repro", "claims")
 CLAIM_KEYS = ("id", "metric", "value", "condition", "evidence")
 
 LARGE_FILE_BYTES = 50 * 1024 * 1024  # above this: line-by-line scanning only
-REL_TOL, ABS_TOL = 1e-3, 1e-9        # Nous v2 check_evidence_item tolerances
+REL_TOL, ABS_TOL = 1e-3, 1e-9        # first taken from Nous v2's check_evidence_item
 MAX_FIXED_PRECISION = 12             # widest "%.Nf" spelling tried
 SNAPSHOT_FILE = "snapshot.json"      # ascender/snapshot/manifest.py FILE
 SNAPSHOT_SCHEMA = "snapshot/1"       # ascender/snapshot/manifest.py SCHEMA
@@ -124,7 +124,7 @@ def numeric_forms(v) -> list[str]:
 
 def scalar_matches(scalar, value) -> bool:
     """Does one JSON scalar satisfy the iron rule for `value`? Strings match
-    exactly; numbers compare with the Nous v2 tolerances. Bools are not
+    exactly; numbers compare with REL_TOL and ABS_TOL. Bools are not
     numbers, so JSON true never satisfies a claim of 1. A comparison
     involving an int beyond float range (which OverflowErrors inside
     math.isclose) falls back to exact equality — no huge int can be within

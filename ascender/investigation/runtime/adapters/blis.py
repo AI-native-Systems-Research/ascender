@@ -4,7 +4,7 @@ Capability `blis`. One run is one process, `python -m ascender.sim.run
 PREP`, that runs BLIS on the pool twin as it is (before) and with one
 change (after), with the same seeds, one BLIS process at a time, and writes
 `compare.json` (ascender/sim/run.py). Ascender runs the pinned `blis`
-binary itself; there is no Nous and no agent in the run.
+binary itself; there is no agent in the run.
 
 Request (experiment-request body; `capability: blis`):
 

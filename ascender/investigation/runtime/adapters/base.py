@@ -119,7 +119,7 @@ class LaunchSpec:
 class NativeState:
     """An adapter's classification of a finished (or lost) engine run."""
     state: str                                  # completed|failed|cancelled|unknown
-    native_stop_reason: str | None = None       # e.g. Nous ledger stop_reason
+    native_stop_reason: str | None = None       # e.g. blis "compared"
     reason: str | None = None                   # why (failed/unknown), plain text
     partial: bool = False                       # findings must be labelled partial
     evidence: list[dict] = field(default_factory=list)   # {kind, location}
@@ -185,7 +185,8 @@ class Adapter(abc.ABC):
 
     @staticmethod
     def interrupt_engine(invocation: dict) -> dict:
-        """SIGINT the engine process only (Nous --interrupt: exit 130, resumable)."""
+        """SIGINT the engine process only (an adapter's --interrupt, for an
+        engine that stops cleanly on SIGINT)."""
         import signal
         from .. import procid
         sent = procid.signal_if_match(invocation.get("engine_pid"),

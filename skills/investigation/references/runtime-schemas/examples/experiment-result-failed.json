@@ -1,7 +1,7 @@
 {
   "schema": "ains.experiment-result/v1",
   "message_id": "res-0002",
-  "work_id": "w-prefix-cache-01",
+  "work_id": "w-batched-tokens-01",
   "revision": 1,
   "target": {
     "repo_name": "llm-d-inference-scheduler",
@@ -12,8 +12,8 @@
     "invocation_id": "inv-0002",
     "execution": {
       "state": "failed",
-      "native_stop_reason": "no_baseline",
-      "exit_code": 0,
+      "native_stop_reason": null,
+      "exit_code": 1,
       "started_at": "2026-11-09T20:00:00Z",
       "ended_at": "2026-11-09T20:03:00Z",
       "diagnostics": []
@@ -25,7 +25,7 @@
     "outcome": {
       "classification": "unavailable",
       "hypothesis_ref": null,
-      "explanation": "execution failed (no_baseline): no baseline measurement exists",
+      "explanation": "execution failed: BLIS refused the after-twin",
       "partial": false,
       "classified_by": "runtime"
     },
@@ -38,7 +38,7 @@
     "limitations": [
       {
         "source": "runtime:classify",
-        "text": "state.json stop_reason no_baseline"
+        "text": "error.json: BLIS refused the after-twin"
       }
     ],
     "limits": [],
@@ -49,8 +49,8 @@
     },
     "versions": {
       "runtime": "0.1.0",
-      "adapter": "nous/0.1.0",
-      "engine_sha": "e224cc1"
+      "adapter": "blis/blis-adapter-0.1.0",
+      "engine_sha": null
     }
   },
   "reply_to": "req-0002"

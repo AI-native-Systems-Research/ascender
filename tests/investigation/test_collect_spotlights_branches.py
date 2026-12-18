@@ -10,7 +10,7 @@ quote), the source_root alternate-path retry, the missing-manifest and
 missing-sha notes, and collect_run's four CouldNotRun refusals.
 
 These tests import the module in-process (the house pattern of
-tests/test_doctor_inprocess.py / tests/test_collect_guards.py — no
+tests/test_doctor_inprocess.py / tests/test_collection_guards.py — no
 subprocess, no env scrubbing, every line counts) and build minimal
 deep-research-shaped run dirs in a tempdir git repo, so every skip tier
 is reached without fabricating a whole engine output. Each test pins the

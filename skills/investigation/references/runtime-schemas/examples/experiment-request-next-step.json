@@ -27,10 +27,10 @@
       }
     },
     "next_step": {
-      "interpretation_of_prior": "Nous found 16 vs 64 tokens inconclusive at 3 iterations",
+      "interpretation_of_prior": "the blis run found block size 16 vs 64 inconclusive: the difference was inside the range over the seeds",
       "remaining_uncertainty": "whether block size matters through hashing cost or through hit rate",
-      "expected_information_gain": "a code-level candidate list to test or rule out in a later Nous request",
-      "rationale": "cheap static pass before another simulator campaign; a later Nous run needs its own request and approval"
+      "expected_information_gain": "a code-level candidate list to test or rule out in a later blis run",
+      "rationale": "cheap static pass before another simulator run; a later blis run needs its own request and approval"
     }
   }
 }

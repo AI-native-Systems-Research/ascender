@@ -33,10 +33,6 @@ from . import SCHEMA_VERSIONS
 from .artifacts import validate_artifact_ref
 from detectors.core.safety import find_secret_values
 
-# references/upstreams/ is the only home of upstream facts; the adapters do
-# the same (adapters/nous.py).
-from ascender.investigation import upstreams as U  # noqa: E402
-
 SCHEMA_RE = re.compile(r"^ains\.([a-z][a-z-]*)/v([0-9]+)$")
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -57,11 +53,11 @@ ENVELOPE_REQUIRED = ("schema", "message_id", "work_id", "revision", "target",
                      "artifacts", "body")
 ENVELOPE_OPTIONAL = ("reply_to",)
 
-CAPABILITIES = ("nous", "spotlights-static", "spotlights-telemetry",
-                "telemetry-capture", "blis")
-# The Nous v2 task_type enum, fact-sourced (references/upstreams/nous.json)
-# so a lock bump that changes it fails here instead of drifting silently.
-TASK_TYPES = tuple(U.fact("nous", "task_types"))
+CAPABILITIES = ("spotlights-static", "spotlights-telemetry", "telemetry-capture",
+                "blis")
+# What kind of question a request asks. The list came from Nous v2's
+# task_type enum; it is the runtime's own since Nous went (issue #209).
+TASK_TYPES = ("debug", "verify", "optimize", "policy", "explain", "other")
 
 # Lifecycle states reported to the coordinator (spec §8, plan §4.3/§4.4).
 LIFECYCLE_STATES = ("accepted", "running", "waiting_for_answer", "completed",
@@ -250,12 +246,6 @@ def _experiment_request(body, path, errs, env_msg):
         v.text("repeat_reason")
     if has_of != has_reason:
         errs.append(f"{path}: repeat_of and repeat_reason must be given together")
-    # Runtime-enforced bound (plan §1 Q3, §4.5): every Nous request carries
-    # max_iterations; Nous enforces it.
-    if body.get("capability") == "nous" and isinstance(body.get("limits"), dict):
-        mi = body["limits"].get("max_iterations")
-        if not isinstance(mi, int) or isinstance(mi, bool) or mi < 1:
-            errs.append(f"{path}.limits.max_iterations: required integer >= 1 for nous")
 
 
 def _receipt(body, path, errs, env_msg):

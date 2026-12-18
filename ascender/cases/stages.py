@@ -244,8 +244,7 @@ LOOP_LIMITS = standing_rule.LOOP_PARTS
 #: (ascender.cases.loop, which keeps the table light for ascender move-on).
 LOOP_STEP_METHODS = loop_mod.LOOP_STEP_METHODS
 #: The capabilities that run the simulator: one at a time on this machine.
-#: `blis`: the before/after run on a finding's pool twin (issue #209); the
-#: Nous adapter is no simulator run any more (it goes in phase 10).
+#: `blis`: the before/after run on a finding's pool twin (issue #209).
 SIM_CAPABILITIES = ("blis",)
 IN_FLIGHT = ("accepted", "running", "cancel_requested", "recovery_required")
 #: Fields a verdict needs, set or with a reason.

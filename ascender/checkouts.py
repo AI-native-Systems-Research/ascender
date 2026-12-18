@@ -352,8 +352,7 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
 # hold:
 #
 #   1. it is a linked git worktree, not the repo's main checkout (the main
-#      checkout holds the branches, such as Nous's nous/<run> branches, and
-#      the other worktrees);
+#      checkout holds the branches and the other worktrees);
 #   2. it has no uncommitted or untracked changes;
 #   3. it holds no study (`investigations/<slug>/` inside it would go with it);
 #   4. no runtime invocation whose target is this checkout is still in flight
@@ -361,8 +360,9 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
 #      recovery), and every completed Spotlights static run on it has been
 #      collected (its citations are read from the checkout's code).
 #
-# Nous worktrees inside the checkout (.nous-experiments/<run>) are listed as
-# notes; removing the checkout removes them too. A path that no longer exists
+# Worktrees old Nous runs left inside the checkout (.nous-experiments/<run>;
+# Nous is gone, issue #209) are listed as notes; removing the checkout
+# removes them too. A path that no longer exists
 # is reported as gone (safe). The runtime DBs read are those of every study
 # under <workspace>/runs/<repo>/ and under <old root>/<repo>/ for each
 # pre-merge run root (the repo name is from the checkout's origin remote),
@@ -374,6 +374,8 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
 # git runs only through git() above: rev-parse and status --porcelain.
 
 IN_FLIGHT_STATES = ("reserved", "spawning", "running", "exited", "recovery_required")
+#: Where old Nous runs left their worktrees (Nous is gone, issue #209).
+OLD_NOUS_WORKTREES = ".nous-experiments"
 COLLECT_EVENT = "collect:result"
 NEEDS_CODE_TO_COLLECT = ("spotlights-static",)
 
@@ -465,7 +467,6 @@ def _repo_name(top: Path) -> str:
 def safe_to_remove(checkout: Path, studies: Sequence[Path] = (), *,
                    runs_root: Optional[Path] = None) -> dict[str, Any]:
     """Whether `checkout` is safe to remove, and why not. Raises CantTell."""
-    from ascender.investigation import upstreams
     checkout = Path(checkout).expanduser()
     if not checkout.exists():
         return {"checkout": str(checkout), "safe": True, "state": "gone",
@@ -485,8 +486,8 @@ def safe_to_remove(checkout: Path, studies: Sequence[Path] = (), *,
     linked = Path(git_dir).resolve() != common_p.resolve()
     if not linked:
         reasons.append("this is the repo's main checkout, not a linked worktree: removing "
-                       "it removes the branches (including nous/<run>) and other worktrees")
-    wt_name = upstreams.fact("nous", "worktree_dir")
+                       "it removes the branches and other worktrees")
+    wt_name = OLD_NOUS_WORKTREES
     dirty = _git_out(top, "status", "--porcelain", "--untracked-files=normal", "--",
                      ":(top)", f":(exclude,top){wt_name}")
     if dirty is None:
@@ -503,8 +504,8 @@ def safe_to_remove(checkout: Path, studies: Sequence[Path] = (), *,
     if wt.is_dir():
         runs = sorted(p.name for p in wt.iterdir() if p.is_dir())
         if runs:
-            notes.append(f"Nous worktrees that go with it: {', '.join(runs)} (their "
-                         "nous/<run> branches stay in the main repo)")
+            notes.append(f"worktrees old Nous runs left, which go with it: "
+                         f"{', '.join(runs)} (their branches stay in the main repo)")
     invs = []
     for db in candidate_dbs(_repo_name(top), [Path(s) for s in studies], runs_root):
         invs += runs_using(db, top)

@@ -25,8 +25,8 @@ BAD_ID = "not a valid id!"
 
 
 def prep_record(**material):
-    m = {"capability": "nous", "question": "q", "commit": "c" * 40, **material}
-    return {"capability": "nous", "material": m, "argv": ["nous", "run", "x"]}
+    m = {"capability": "blis", "question": "q", "commit": "c" * 40, **material}
+    return {"capability": "blis", "material": m, "argv": ["blis", "run", "x"]}
 
 
 def cancel_msg(message_id, work_id, reply_to, inv_id="inv-1"):
@@ -113,7 +113,7 @@ class PreparationGuards(GuardCase):
     def test_record_without_a_material_mapping_is_refused(self):
         with self.assertRaisesRegex(S.StoreError, "material mapping"):
             self.store.insert_preparation("prep-1", "w-1",
-                                          {"capability": "nous"}, env=NOENV)
+                                          {"capability": "blis"}, env=NOENV)
 
     def test_duplicate_prep_id_is_refused(self):
         self.store.insert_preparation("prep-1", "w-1", prep_record(), env=NOENV)

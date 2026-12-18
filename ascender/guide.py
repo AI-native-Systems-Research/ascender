@@ -52,7 +52,7 @@ cost limit, never the limit itself. One line:
 
     {"schema": "run-cost/1",
      "case_id": "<the finding>",
-     "kind": "<kind of run: the launch's capability, e.g. nous>",
+     "kind": "<kind of run: the launch's capability, e.g. blis>",
      "inv_id": "<the runtime's invocation ID; one line per run>",
      "state": "<how the run ended: completed, failed, cancelled>",
      "estimate": {"text": "<the plan's cost_estimate, as written>",

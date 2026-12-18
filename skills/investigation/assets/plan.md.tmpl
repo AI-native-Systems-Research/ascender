@@ -2,7 +2,7 @@
 
 Status: **draft — awaiting owner approval.** This is a provisional method outline. Nothing
 that costs money or touches an external system runs until the owner approves it, and approving
-it grants no launch: each launch still gets its own go (for nous-blis and spotlights-static,
+it grants no launch: each launch still gets its own go (for blis and spotlights-static,
 its own runtime approval card).
 
 ## In plain words
@@ -44,7 +44,7 @@ Unavailable: {{unavailable_methods}}.
 ## Methods chosen
 
 <!-- Any of: code-reading, telemetry-snapshot, spotlights-static, spotlights-telemetry,
-     nous-blis, sim2real-prep, sim2real-handoff. Only methods doctor.py reports as available. -->
+     blis, sim2real-prep, sim2real-handoff. Only methods doctor.py reports as available. -->
 
 ## Why each, why not the others
 
@@ -54,19 +54,19 @@ Unavailable: {{unavailable_methods}}.
 | telemetry-snapshot | | |
 | spotlights-static | | |
 | spotlights-telemetry | | |
-| nous-blis | | |
+| blis | | |
 | sim2real-prep | | |
 | sim2real-handoff | | |
 
 ## Likely order (provisional)
 
-<!-- e.g. telemetry -> spotlights-static on the module the metrics point at -> nous-blis tests a fix.
+<!-- e.g. telemetry -> spotlights-static on the module the metrics point at -> blis tests a fix.
      Only the first step is planned here; each later step is decided in the step log after a
      result. Each hand-off is a file in the study (capture id, candidate id). -->
 
 ## Launch gates
 
-<!-- Runtime-governed (python -m ascender.investigation.runtime, one approval card per launch): nous-blis,
+<!-- Runtime-governed (python -m ascender.investigation.runtime, one approval card per launch): blis,
      spotlights-static. Legacy gate, not runtime-enforced (a go in chat per launch):
      telemetry-snapshot, spotlights-telemetry. -->
 
@@ -78,7 +78,8 @@ Unavailable: {{unavailable_methods}}.
 ## Cost and time
 
 <!-- Estimates. Money and time are advisory: no engine stops at a cost or a time budget
-     (Spotlights --max-cost is reported, not a cap). Nous max_iterations is engine-enforced. -->
+     (Spotlights --max-cost is reported, not a cap). A blis run's cost is computed by Ascender
+     when the run is prepared. -->
 
 | Method | Rough $ (advisory) | Wall-clock (advisory) | Disk (runs dir) |
 |---|---|---|---|
@@ -110,5 +111,5 @@ Unavailable: {{unavailable_methods}}.
 - Leads: <for an Ascender finding: how the finding's leads list changed, if it did
   (`ascender case leads ID --file F`; the list is cases/ID/leads.json, not this plan)>
 - Expected information gain: <what the next step could change in the answer>
-- Limits: <max_iterations (engine), cost and time (advisory)>
+- Limits: <cost and time (advisory)>
 -->

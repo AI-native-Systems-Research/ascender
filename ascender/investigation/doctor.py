@@ -11,13 +11,14 @@ Exit 0 always, unless the current directory is not inside a git repo (exit 2).
 
 The core output is `methods`: {name: {available: bool, reason?: str}} for
 code-reading, telemetry-snapshot, spotlights-static, spotlights-telemetry,
-nous-blis, sim2real-prep and sim2real-handoff. A method plan may only pick
-available methods.
+blis, sim2real-prep and sim2real-handoff. A method plan may only pick
+available methods. `blis` is the before/after run on a finding's pool twin
+(issue #209); it is there when the pinned BLIS binary is.
 
 `runtime` reports the AINS local runtime (the runtime/ package, started as
 `python -m ascender.investigation.runtime`): version, store and message schema versions (read from the
 package's __init__.py as text; doctor never imports the package),
-the SKILL.md pin, and the process start-time method. nous-blis and
+the SKILL.md pin, and the process start-time method. blis and
 spotlights-static launch only through the runtime, so they are unavailable
 when it is.
 
@@ -49,12 +50,11 @@ DOCTOR_VERSION = 1
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SKILL_DIR = SCRIPTS_DIR.parents[1] / "skills" / "investigation"
 METHODS = ("code-reading", "telemetry-snapshot", "spotlights-static",
-           "spotlights-telemetry", "nous-blis", "sim2real-prep", "sim2real-handoff")
+           "spotlights-telemetry", "blis", "sim2real-prep", "sim2real-handoff")
 
 # name -> (executable on PATH, python dist name for PATH installs, pin key; pins come
 # from references/upstreams/lock.json via read_pins)
 ENGINES = {
-    "nous": ("nous", "nous", "nous-pin"),
     "spotlights-engine": ("spotlights-engine", "spotlights_engine", "spotlights-pin"),
     "signal-pipeline": ("signal-pipeline", "spotlights_engine", "spotlights-pin"),
     "sim2real": ("sim2real", None, "sim2real-pin"),
@@ -103,7 +103,7 @@ RUNTIME_CONSTS = ("RUNTIME_VERSION", "STORE_SCHEMA_VERSION", "SCHEMA_VERSIONS",
                   "EXPORT_SCHEMA")
 # Methods that launch only through the runtime. spotlights-telemetry
 # stays on its legacy path for now (owner decision D10).
-RUNTIME_GOVERNED = ("nous-blis", "spotlights-static")
+RUNTIME_GOVERNED = ("blis", "spotlights-static")
 
 
 # --- small helpers ----------------------------------------------------------
@@ -119,7 +119,7 @@ def run(cmd: list[str], cwd=None, timeout=15, env=None) -> str | None:
 
 def read_pins(skill_md: Path = SKILL_DIR / "SKILL.md") -> dict:
     """The engine pins, from references/upstreams/lock.json (the only place
-    upstream versions live), as {nous-pin, spotlights-pin: "<ref>@<sha7>"},
+    upstream versions live), as {spotlights-pin, sim2real-pin: "<ref>@<sha7>"},
     plus the skill's own `metadata:` keys from SKILL.md (version,
     runtime-version). A pin key left in SKILL.md is ignored: lock.json wins."""
     pins = _frontmatter_meta(skill_md)
@@ -127,7 +127,7 @@ def read_pins(skill_md: Path = SKILL_DIR / "SKILL.md") -> dict:
         del pins[key]
     try:
         from ascender.investigation import upstreams
-        for name in ("nous", "spotlights", "sim2real"):
+        for name in ("spotlights", "sim2real"):
             pins[f"{name}-pin"] = upstreams.pin(name)
     except Exception:  # an unreadable lock: engine checks then report "no pin"
         pass
@@ -465,7 +465,8 @@ def runtime_info(pins: dict, pyyaml: bool, pkg: Path = RUNTIME_PKG,
                        "and no `ps` on PATH); the runtime blocks every launch "
                        "(a pid alone is never trusted)")
     if not pyyaml:
-        reasons.append("PyYAML missing (the Nous adapter renders campaign.yaml with it)")
+        reasons.append("PyYAML missing (the blis adapter writes the pool twin's YAML "
+                       "with it)")
     if rt["pin"] and rt["version"] and rt["pin"] != rt["version"]:
         rt["warnings"].append(f"runtime version {rt['version']} differs from the "
                               f"SKILL.md pin runtime-version {rt['pin']}")
@@ -484,9 +485,9 @@ def gate_on_runtime(m: dict, rt: dict) -> dict:
         e = m[name]
         e["reason"] = f"{e['reason']}; {why}" if not e["available"] and e.get("reason") else why
         e["available"] = False
-    if m["sim2real-prep"]["available"] and not m["nous-blis"]["available"]:
-        m["sim2real-prep"] = {"available": False, "reason": "needs nous-blis (sim2real prep "
-                              "follows a Nous win only)"}
+    if m["sim2real-prep"]["available"] and not m["blis"]["available"]:
+        m["sim2real-prep"] = {"available": False, "reason": "needs blis (sim2real prep "
+                              "follows a blis run's win only)"}
     return m
 
 
@@ -581,34 +582,38 @@ def methods(tools: dict, engines: dict, blis: dict, repo_cfg: dict, cfgs: dict) 
         m["spotlights-telemetry"] = {"available": False,
                                      "reason": _spotlights_telemetry_reason()}
 
+    # blis: the before/after run on a finding's pool twin (issue #209). It
+    # needs the pinned BLIS binary with the lock's sha256 and the field list
+    # `ascender sim facts` made from it (blis_binary_info).
     reasons = []
-    if not engines["nous"]["found"]:
-        reasons.append("nous not found")
+    binary = blis.get("binary") or {}
     if not blis["configured"]:
         reasons.append("no BLIS apparatus configured (blis_apparatus_root in the machine config)")
     elif not blis["exists"]:
         reasons.append(f"BLIS apparatus root {blis['apparatus_root']} does not exist")
+    elif binary.get("problem"):
+        reasons.append(binary["problem"])
     if not tools["pyyaml"]["available"]:
-        reasons.append("PyYAML missing (collect.py and campaign.yaml need it)")
+        reasons.append("PyYAML missing (the pool twin is YAML)")
     if repo_cfg.get("blis_applicable") is False:
         reasons.append("repo config says blis_applicable: false")
-    m["nous-blis"] = {"available": not reasons}
+    m["blis"] = {"available": not reasons}
     if reasons:
-        m["nous-blis"]["reason"] = "; ".join(reasons)
+        m["blis"]["reason"] = "; ".join(reasons)
 
     s2r = engines["sim2real"]
     if not s2r["found"]:
         m["sim2real-prep"] = {"available": False, "reason": "no sim2real checkout configured "
                               "(engines.sim2real in the machine config)"}
-    elif not m["nous-blis"]["available"]:
-        m["sim2real-prep"] = {"available": False, "reason": "needs nous-blis (sim2real prep "
-                              "follows a Nous win only)"}
+    elif not m["blis"]["available"]:
+        m["sim2real-prep"] = {"available": False, "reason": "needs blis (sim2real prep "
+                              "follows a blis run's win only)"}
     else:
         m["sim2real-prep"] = {"available": True}
 
-    # A15: a config-only case may get a rung 3 hand-off without a Nous win,
-    # so this needs the sim2real checkout and PyYAML (objective.yaml), not
-    # nous-blis.
+    # A15: a config-only case may get a rung 3 hand-off without a simulator
+    # win, so this needs the sim2real checkout and PyYAML (objective.yaml),
+    # not blis.
     if not s2r["found"]:
         m["sim2real-handoff"] = {"available": False, "reason": "no sim2real checkout "
                                  "configured (engines.sim2real in the machine config)"}
@@ -685,8 +690,8 @@ def collect(cwd: str | os.PathLike | None = None, offline: bool = False) -> dict
     if not py["ok"]:
         warnings.append(f"Python {py['version']} is older than 3.10")
     if not pyyaml["available"]:
-        warnings.append("PyYAML missing: pip install pyyaml (needed by collect.py, "
-                        "capture_prom.py and every config file)")
+        warnings.append("PyYAML missing: pip install pyyaml (needed by capture_prom.py, "
+                        "the pool twin and every config file)")
     if runs["error"]:
         warnings.append(f"runs dir unknown: {runs['error']}")
     for c in cfgs.values():
