@@ -447,6 +447,13 @@ SIM_LAUNCH_WORK = ("The pool twin passed its check. Write the experiment request
                    "workspace), then submit and prepare it (the investigation skill, step 4, "
                    "and its runtime-protocol.md). Ascender computes the run's cost at prepare. "
                    "Use the prep ID it gives in the command.")
+#: Added when the plan names a vLLM setting with no value (#209, phase 6):
+#: one run tries every value the plan lists for it (a sweep).
+SIM_SWEEP_WORK = (" The plan names {setting} with no value, so Ascender listed the values "
+                  "to try ({values}): give them as the change's `values` (a list), not "
+                  "`value`, and one run tries them all against the twin's current value, "
+                  "then `blis front` ranks them, and compare.json names the best value for "
+                  "the finding's goal.")
 #: The rung 2 round's answer when its pool twin failed (#209; exits.twin_failed).
 SIM_FAILED_WORK = ("The simulator can't answer this round: {why}. That is the round's "
                    "answer. Name the plan's idea as untested, with that reason "
@@ -562,6 +569,20 @@ def _redraft_work(note: Optional[str]) -> str:
     return REDRAFT_WORK.format(said=" (with no note)", from_="")
 
 
+def _sweep_work(case: Mapping[str, Any]) -> str:
+    """SIM_SWEEP_WORK for each setting the plan lists candidate values for
+    (the plan's `sim_candidates`, stages.record_plan), or ""."""
+    out = []
+    for setting, c in (((case.get("plan") or {}).get("sim_candidates")) or {}).items():
+        vals = c.get("values") if isinstance(c, Mapping) else None
+        if vals:
+            out.append(SIM_SWEEP_WORK.format(
+                setting=setting, values=", ".join(
+                    ("true" if v else "false") if isinstance(v, bool) else str(v)
+                    for v in vals)))
+    return "".join(out)
+
+
 def _has_study(ws: Path, case: Mapping[str, Any]) -> bool:
     """Whether the finding's study folder is there (ascender.sim.twin)."""
     from ascender.sim import twin as T
@@ -653,7 +674,7 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                         step, why = chain["step"], chain["why"]
                         sim_day, sim_work = chain.get("day"), chain.get("work")
                     elif _has_study(ws, case):
-                        sim_work = SIM_LAUNCH_WORK.format(id=cid)
+                        sim_work = SIM_LAUNCH_WORK.format(id=cid) + _sweep_work(case)
                 if step is None:
                     return _stop(e, stop or "unclear", why)
                 if step == "study":

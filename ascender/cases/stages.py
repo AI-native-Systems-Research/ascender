@@ -179,7 +179,11 @@ value outside the ones BLIS was tested on), and the draft of any rung 2
 round that does not carry each warning sim_check gave the plan's settings
 (record_plan keeps them as the plan's `sim_check_warnings`), or the
 warning the `blis` adapter gave the value a launched run of the round set
-(ask_launch keeps them as the plan's `run_warnings`).
+(ask_launch keeps them as the plan's `run_warnings`). When a rung 2 plan
+names a vLLM setting with no value, record_plan keeps the values one run
+may try for it (`sim_candidates`, issue #209 phase 6: "what value is
+best?"), picked by Ascender from the ranges BLIS tested
+(ascender/sim/candidates.py); the `blis` run's go covers those values only.
 
 **The cost record.** sync() is the run's collect step on Ascender's side:
 the runtime knows no case and no plan estimate. For each finished simulator
@@ -1733,13 +1737,18 @@ def _check_scope_fields(doc: Mapping[str, Any]) -> list[str]:
 
 def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyTools] = None,
                       *, twin: Optional[Path] = None,
-                      warnings: Optional[list[str]] = None) -> list[str]:
+                      warnings: Optional[list[str]] = None,
+                      candidates: Optional[dict[str, Any]] = None) -> list[str]:
     """The plan's ledger fields, checked. A rung 2 plan's settings are asked
     of sim_check again, with the study's pool twin (`twin`) when one was
     built, so a router setting gets BLIS's own answer. Each warning sim_check
     gives on a yes (say, a value outside the ones BLIS was tested on) is
     added to `warnings`, when given: record_plan keeps them, and draft_ready
-    refuses a draft that does not carry them (issue #209)."""
+    refuses a draft that does not carry them (issue #209). For a vLLM
+    setting the plan names with no value, the values a sweep may try,
+    picked from the ranges BLIS tested (ascender/sim/candidates.py), go in
+    `candidates` by setting, when given: record_plan keeps them as the
+    plan's `sim_candidates` (issue #209, phase 6)."""
     errs = []
     rung = doc.get("rung")
     if rung not in (1, 2, 3):
@@ -1773,10 +1782,16 @@ def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyToo
                     if got.get("answer") != "yes":
                         errs.append(f"rung 2: sim_check says {got.get('answer')!r} for "
                                     f"{s!r}, not yes")
-                    elif warnings is not None:
-                        for w in got.get("warnings") or []:
-                            if str(w).strip() and str(w) not in warnings:
-                                warnings.append(str(w))
+                    else:
+                        if warnings is not None:
+                            for w in got.get("warnings") or []:
+                                if str(w).strip() and str(w) not in warnings:
+                                    warnings.append(str(w))
+                        if candidates is not None and v is None:
+                            from ascender.sim import candidates as cand_mod
+                            got_c = cand_mod.from_answer(got)
+                            if got_c is not None:
+                                candidates[s] = got_c
     from ascender.cases import followup
     errs += followup.check_fields(doc.get("gain_check"))
     if rung == 3:
@@ -1849,7 +1864,9 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     doc = read_ledger_block(plan_md)
     from ascender.sim import twin as twin_mod
     sim_warnings: list[str] = []
-    errs = check_plan_fields(doc, tools, twin=twin_mod.found(sp), warnings=sim_warnings)
+    sim_candidates: dict[str, Any] = {}
+    errs = check_plan_fields(doc, tools, twin=twin_mod.found(sp), warnings=sim_warnings,
+                             candidates=sim_candidates)
     from ascender.cases import exits as exits_mod
     errs += exits_mod.plan_problems(case, doc)    # a round started by an escalation
     if errs:
@@ -1936,6 +1953,7 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
                     "drafted_at": ledger.now_text(), "drafted_by": by, "item_id": iid,
                     "short_code": card.get("short_code"), "approved": None,
                     **({"sim_check_warnings": sim_warnings} if sim_warnings else {}),
+                    **({"sim_candidates": sim_candidates} if sim_candidates else {}),
                     "history": list(old.get("history") or [])
                     + ([{"sha256": old["sha256"], "item_id": old.get("item_id")}]
                        if old.get("sha256") else [])}

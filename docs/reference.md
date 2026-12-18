@@ -1745,6 +1745,37 @@ word, and the warning for the value the run set, when that value is
 outside the ones BLIS was tested on. A cancel stops the one BLIS process
 the run started, through its own handle.
 
+**"What value is best?" (a sweep).** When a lead names a vLLM setting but
+no value, the rung 2 plan's `sim_check` row names the setting with no
+value, and `ascender case plan ID` lists the values to try in the plan's
+record (`sim_candidates`). Ascender picks them from the ranges BLIS says it
+tested the setting on (`blis fields`), never from a guess: for a number,
+each tested range gives its lowest value and its middle (a range open at
+the top gives its lowest value and twice that; one open at the bottom, its
+highest value and half of it); a true/false setting tries both (one BLIS
+did not test carries the out-of-range warning); a setting with named
+values tries the ones BLIS tested. At most 5 are kept, evenly spread, so
+with the twin's current value at most 6 are compared. A setting BLIS gives
+no tested values for, a server count and a router setting get none: the
+lead must name the value. The request then gives `change` {setting,
+values} instead of a value, each one of the plan's values (anything else is
+refused). It is one launch and one run (the rule's one simulator run per
+finding still holds): BLIS runs the twin as it is, then the twin with each
+value, with the same seeds, and the computed cost counts every one of
+those runs. At prepare, a value the twin already has is the before run,
+and a value `blis run --check` refuses is left out, with BLIS's message.
+The first seed's Result of each value goes to `blis front`, which says
+which values are on each front (throughput, interactivity and TTFT, in
+pairs and all three) with a front score; Ascender gives it the workload's
+lengths (`--context`), never the model's or chip's figures, so when BLIS's
+own artifact lacks those it refuses and the sweep says so. `compare.json`
+then holds each value's before and after on every goal, the front, and
+the best value for the finding's goal (the best median over the seeds; a
+value after which fewer requests complete is never the best; on a tie the
+current value wins). The answer must say that `blis front`'s scores only
+rank the values tried in this run: that sentence is one of the run's
+warnings, so the draft is refused until it carries it.
+
 ## Tests
 
 One run, from the root of the checkout, runs every test: the runner and

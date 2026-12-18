@@ -152,12 +152,14 @@ class Runner:
     """Runs one twin folder in BLIS with each seed, one process at a time.
 
     `out`: the folder the Results and logs go in (made if missing).
-    `keep`: keep the Result files after reading them (they can be large).
+    `keep`: keep the Result files after reading them (they can be large):
+    True for every seed, or the seeds whose Result to keep (a sweep keeps
+    its first seed's, for `blis front`; ascender/sim/front.py).
     `popen`: for tests; the default is subprocess.Popen."""
 
     def __init__(self, binary: Path, twin: Path, out: Path, *, horizon: int,
                  flags: Optional[Mapping[str, Any]] = None, seeds: Sequence[int] = SEEDS,
-                 timeout: float = TIMEOUT_S, keep: bool = False,
+                 timeout: float = TIMEOUT_S, keep: Any = False,
                  popen: Callable[..., subprocess.Popen] = subprocess.Popen) -> None:
         self.binary, self.twin, self.out = Path(binary), Path(twin), Path(out)
         self.horizon, self.flags, self.seeds = int(horizon), dict(flags or {}), list(seeds)
@@ -228,7 +230,8 @@ class Runner:
         if not result.is_file():
             raise RunError(f"the BLIS run with seed {seed} wrote no Result: {_tail(log)}")
         run.requests, run.rows, run.refusals = read_result(result)
-        if not self.keep:
+        if not (self.keep is True or (not isinstance(self.keep, bool)
+                                      and seed in self.keep)):
             result.unlink()
             run.result = None
         return run

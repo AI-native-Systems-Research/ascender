@@ -27,6 +27,11 @@ it is; the place comes from BLIS's own field list, `blis fields`):
 
 A value BLIS was not tested on still makes a change, with sim_check's
 warning kept beside it (twin.json's warnings and the answer carry it).
+
+For a sweep (phase 6, "what value is best?"), current() reads the value a
+vLLM setting has in the twin now (the before run's), and rename() names
+each value's Deployment apart, so each value's Result has its own name for
+`blis front`.
 """
 from __future__ import annotations
 
@@ -227,6 +232,70 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
                      "value": v, "role": None, "what": f"{path} set to {v!r} in {rname}"}
     raise ChangeError(f"{setting} is not a vLLM setting BLIS lists, a server count or a router "
                       "setting, so the twin can't take it")
+
+
+def _get_path(block: Any, path: str) -> tuple[bool, Any]:
+    for k in str(path).split("."):
+        if not isinstance(block, Mapping) or k not in block:
+            return False, None
+        block = block[k]
+    return True, block
+
+
+def current(files: Mapping[str, str], setting: str, *, facts: Mapping[str, Any],
+            role: Optional[str] = None) -> dict[str, Any]:
+    """The value a vLLM setting has in the twin now (the before run's), for
+    a sweep (#209, phase 6): {"value", "set", "words"}. `set` is False when
+    the twin does not set it (BLIS then uses its own default, which Ascender
+    does not know) or its servers' roles set it to different values."""
+    from ascender.investigation import sim_check as SC
+    name, _given = SC._split(setting)
+    f = SC.find_field(name, facts)
+    if f is None:
+        raise ChangeError(f"{setting} is not a vLLM setting BLIS lists, so it has no current "
+                          "value in the twin to read")
+    w = f.get("write_as") or {}
+    where, path = w.get("in"), str(w.get("path") or "")
+    fname = f.get("name")
+    if where == "flag":
+        flags = json.loads(files[T.FLAGS]) if files.get(T.FLAGS) else {}
+        if path in flags:
+            return {"value": flags[path], "set": True,
+                    "words": f"{fname} is {flags[path]!r} in the twin (the run flag {path})"}
+        return {"value": None, "set": False,
+                "words": f"the twin does not set {fname} (the run flag {path}), so BLIS uses "
+                         "its own default"}
+    if where not in ("engine", "pool.parallel"):
+        raise ChangeError(f"{fname} is written {SC.where_words(w)}; the twin has no value of "
+                          "it to read")
+    got = []
+    for pool in _deployment(_docs(files[T.SCENARIO]))["pools"]:
+        if role is not None and pool.get("role") != role:
+            continue
+        block = pool.get("engine" if where == "engine" else "parallel") or {}
+        got.append(_get_path(block, path) if where == "engine"
+                   else (path in block, block.get(path)))
+    vals = [v for ok, v in got if ok]
+    if got and len(vals) == len(got) and all(v == vals[0] for v in vals):
+        return {"value": vals[0], "set": True, "words": f"{fname} is {vals[0]!r} in the twin"}
+    if vals:
+        return {"value": None, "set": False,
+                "words": f"the twin's servers set {fname} to different values "
+                         f"({', '.join(map(repr, vals))}), or not at all"}
+    return {"value": None, "set": False,
+            "words": f"the twin does not set {fname}, so BLIS uses its own default"}
+
+
+def rename(scenario_text: str, suffix: str) -> str:
+    """The scenario with its Deployment named apart (`<name>-<suffix>`), so
+    each candidate's Result has its own name (BLIS names a Result after its
+    Deployment; `blis front` refuses two points with one name). The name
+    changes nothing BLIS simulates."""
+    docs = _docs(scenario_text)
+    dep = _deployment(docs)
+    base = str(dep.get("name") or "twin")
+    dep["name"] = f"{base}-{suffix}"
+    return _dump(docs, _head(scenario_text))
 
 
 def describe(change: Optional[Mapping[str, Any]]) -> str:

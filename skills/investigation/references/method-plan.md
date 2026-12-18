@@ -212,7 +212,11 @@ run is prepared (CPU minutes from the traffic's requests, the seeds, the
 two runs and the speed the twin's check measured; dollars 0), so the
 plan's `cost_estimate` may say "computed by Ascender at prepare". The
 twin's check is part of the run, not a second one. Name one setting per
-plan: the run changes one thing.
+plan: the run changes one thing. When the lead names the setting but no
+value, leave the value out of its `sim_check` row: Ascender lists up to 5
+values to try, from the ranges BLIS tested (the plan's `sim_candidates`),
+and one run tries them all against the twin's current value ("what value
+is best?").
 
 ### Can the simulator model this setting?
 

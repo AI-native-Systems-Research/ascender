@@ -334,3 +334,82 @@ def build(before: Sequence[Sequence[Mapping[str, Any]]],
         measures[mid] = m
     return {"goals": goals_out, "measures": measures, "requests": reqs,
             "side_effects": effects}
+
+
+# --------------------------------------------------------------------------- #
+# A sweep: the best value for the finding's goal (#209, phase 6)
+# --------------------------------------------------------------------------- #
+
+
+def best(goal_id: Any, current: Mapping[str, Any],
+         candidates: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The best value of a sweep for the finding's goal: the value whose
+    median over the seeds is best by the goal's target (lower or higher).
+
+    `current` is the before run ({"value", "words"}); each candidate is
+    {"id", "value", "what", **build(...)} against that before run. A
+    candidate after which fewer requests complete (requests `worse: "yes"`)
+    is left out: its time goals count only the requests that finished, so
+    its gain can come from requests left unfinished. On a tie the current
+    value wins (no change), then the first candidate. `sure` is True when
+    the best candidate's difference from the current value is on the better
+    side over every seed. Never raises: when nothing can be picked, "value"
+    is None and "why" says why."""
+    out: dict[str, Any] = {"goal_id": goal_id, "value": None, "is_current": None}
+    if not goal_id:
+        out["why"] = "the finding names no goal, so there is no goal to pick the best value for"
+        return out
+    if not candidates:
+        out["why"] = "no value tried finished its run, so there is nothing to compare"
+        return out
+    entries = [(c, next((g for g in c.get("goals") or [] if g.get("id") == goal_id), None))
+               for c in candidates]
+    known = [(c, g) for c, g in entries if g is not None and g.get("known")]
+    if not known:
+        g0 = next((g for _c, g in entries if g is not None), None)
+        out["why"] = (f"the simulator can't read goal {goal_id}: {g0.get('why')}"
+                      if g0 is not None and g0.get("why") else
+                      f"goal {goal_id} is not one of the pool's goals the run compared")
+        return out
+    better = known[0][1].get("better")
+    if better not in ("lower", "higher"):
+        out["why"] = f"goal {goal_id}'s target does not say whether lower or higher is better"
+        return out
+    unit = known[0][1].get("unit")
+    sign = 1 if better == "lower" else -1
+    left_out = []
+    rows = [{"id": "current", "value": current.get("value"), "is_current": True,
+             "goal_value": known[0][1]["before"]["value"], "entry": None}]
+    for c, g in known:
+        if (c.get("requests") or {}).get("worse") == "yes":
+            left_out.append({"id": c.get("id"), "value": c.get("value"),
+                             "why": "fewer requests complete after it, so its time goals "
+                                    "leave those requests out"})
+            continue
+        rows.append({"id": c.get("id"), "value": c.get("value"), "is_current": False,
+                     "goal_value": g["after"]["value"], "entry": (c, g)})
+    top = min(rows, key=lambda r: sign * r["goal_value"])    # first wins a tie: the current
+    out.update(value=top["value"], is_current=top["is_current"], id=top["id"],
+               goal_value=top["goal_value"], unit=unit, better=better,
+               ranked=[{"id": r["id"], "value": r["value"], "goal_value": r["goal_value"]}
+                       for r in sorted(rows, key=lambda r: sign * r["goal_value"])],
+               left_out=left_out,
+               how=(f"the value with the {better} median of goal {goal_id} over the seeds; "
+                    "a value after which fewer requests complete is left out; on a tie the "
+                    "current value wins"))
+    if top["entry"] is None:
+        out["words"] = (f"keep the current value ({current.get('words')}): no value tried "
+                        f"gives goal {goal_id} a {better} median")
+        out["sure"] = None
+        return out
+    c, g = top["entry"]
+    d = g.get("difference") or {}
+    out["difference"] = d
+    out["sure"] = bool(d) and sign * d["high"] < 0
+    out["side_effects"] = list(c.get("side_effects") or [])
+    out["what"] = c.get("what")
+    out["words"] = (f"{c.get('what')}: goal {goal_id} {g['before']['value']:g} {unit} now, "
+                    f"{g['after']['value']:g} {unit} with it (difference {d['value']:+g} {unit}, "
+                    f"from {d['low']:+g} to {d['high']:+g} over the seeds"
+                    + ("" if out["sure"] else "; the range also holds no gain") + ")")
+    return out

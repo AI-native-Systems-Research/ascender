@@ -30,6 +30,20 @@ ms; rows past --horizon are left out. $FAKE_BLIS_RUN picks a failure:
 (writes no --output), `old-result` (schema_version 3), `engine-refusal`
 (exit 0, but instance_1's engine refuses at the second half of the rows,
 which are dropped as unservable, as BLIS does with `engine_refusals`).
+The Result is named as BLIS names it (cmd/result_build.go resultName): the
+scenario's Deployment name (else "blis-run"), then `.-s<seed>`. With
+$FAKE_BLIS_BEST=N, the TTFT grows by |max_num_seqs - N| ms, where
+max_num_seqs is the first pool's engine value in the scenario (so a sweep
+over it has a best value, N); a pool with max_num_seqs N+1000 refuses
+mid-run, as `engine-refusal` does.
+
+It answers `blis front --context FILE RESULT ...` as BLIS v0.26.0 does
+(cmd/front_command.go): a FrontReport (kind FrontReport, schema_version 2)
+on stdout, one point per Result, named by the Result's name. The point
+with the lowest mean TTFT is on every front with score 1.0; every other
+is off them with score 0.5. Two Results with one name are refused (exit
+1). $FAKE_BLIS_FRONT=refuse refuses as BLIS does when the case figures
+can't be filled (exit 1, the message on stderr); `garble` prints no JSON.
 
 `make_twin()` writes a made-up pool twin: scenario.yaml naming router.yaml,
 a made-up EndpointPickerConfig (ROUTER_CONFIG), and flags.json.
@@ -129,13 +143,25 @@ FAKE = textwrap.dedent('''\
             time.sleep(120)
         seed, horizon = int(a[a.index("--seed") + 1]), int(a[a.index("--horizon") + 1])
         spec = yaml.safe_load(Path(a[a.index("--workload-spec") + 1]).read_text())
+        scen = Path(a[a.index("--scenarios") + 1]) / a[a.index("--scenario") + 1]
+        dep = [d for d in yaml.safe_load_all(scen.read_text()) if isinstance(d, dict)
+               and d.get("kind") == "Deployment"]
+        dname = (dep[0].get("name") if dep else None) or "blis-run"
+        seqs = None
+        if dep and dep[0].get("pools"):
+            seqs = ((dep[0]["pools"][0].get("engine") or {}).get("max_num_seqs"))
+        best = os.environ.get("FAKE_BLIS_BEST")
+        extra = abs(int(seqs) - int(best)) if best and isinstance(seqs, int) else 0
+        if best and isinstance(seqs, int) and seqs == int(best) + 1000:
+            mode = "engine-refusal"
+            extra = 0
         rows, k = [], 0
         for w in spec["clients"][0]["lifecycle"]["windows"]:
             rate = float(w["trace_rate"])
             n = math.ceil(rate * 300 - 1e-9)
             for j in range(n):
                 arrival = w["start_us"] + int((j + 0.5) * (w["end_us"] - w["start_us"]) / n)
-                ttft = int((100 + 20 * rate + seed) * 1000)
+                ttft = int((100 + 20 * rate + seed + extra) * 1000)
                 tpot = (20 + 5 * rate) * 1000.0
                 e2e = ttft + int(tpot * 49)
                 k += 1
@@ -158,7 +184,7 @@ FAKE = textwrap.dedent('''\
                              "cause": "made-up: a behaviour this engine does not model",
                              "held_requests": 0, "dropped_requests": len(dropped)})
         doc = {"kind": "Result", "schema_version": 3 if mode == "old-result" else 4,
-               "name": f"fake-run-s{seed}",
+               "name": f"{dname}.-s{seed}",
                "requests": {"generated": len(rows), "completed": len(rows) - len(dropped),
                             "timed_out": 0, "in_flight_at_horizon": 0,
                             "queued_at_horizon": 0, "not_started": 0, "length_capped": 0},
@@ -172,6 +198,43 @@ FAKE = textwrap.dedent('''\
         sys.exit(0)
 
 
+    def front(a):
+        """`blis front`: a made-up FrontReport (see make_fake_blis)."""
+        mode = os.environ.get("FAKE_BLIS_FRONT", "")
+        if mode == "refuse":
+            print("Error: front: the case figures m_tot, m_act cannot be filled for point "
+                  "made-up (model model-x is not in the artifact's case context)",
+                  file=sys.stderr)
+            sys.exit(1)
+        if mode == "garble":
+            print("made-up crash, not a report")
+            sys.exit(0)
+        files = [x for i, x in enumerate(a[1:], 1) if not x.startswith("--")
+                 and a[i - 1] != "--context"]
+        pts, means = [], {}
+        for f in files:
+            doc = json.loads(Path(f).read_text())
+            if doc["name"] in means:
+                print(f"Error: front: two documents name the point {doc['name']!r}",
+                      file=sys.stderr)
+                sys.exit(1)
+            t = [r["ttft_us"] for r in doc["request_rows"] if "ttft_us" in r]
+            means[doc["name"]] = sum(t) / len(t) if t else float("inf")
+        top = min(means, key=means.get)
+        for n in means:
+            on = n == top
+            pts.append({"name": n, "basis": "simulated",
+                        "fronts": {f: {"answered": True, "on_front": on,
+                                       "front_score": 1.0 if on else 0.5}
+                                   for f in ("XI", "XT", "IT", "XIT")}})
+        print(json.dumps({"kind": "FrontReport", "schema_version": 2,
+                          "artifact": {"dir": "the shipped artifact"}, "epsilon": 0.05,
+                          "points": pts, "certification": {"available": False}}))
+        sys.exit(0)
+
+
+    if a[:1] == ["front"]:
+        front(a)
     if a[:2] == ["catalog", "resolve"]:
         kind, name = a[2].lstrip("-"), a[3]
         if name == "made-up-twice":

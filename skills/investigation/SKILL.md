@@ -272,7 +272,12 @@ the request with capability `blis`: `semantics` holds `case` (the
 finding's ID), `change` (`setting`, `value`, and `role` for one side of a
 split pool: the plan's `sim_check` setting, with the plan's value when it
 gives one; any other change is refused) and `workspace` (the workspace
-folder). `RT prepare` writes the
+folder). When the plan names the setting with no value, Ascender lists
+the values to try in the plan's record (`sim_candidates`, picked from the
+ranges BLIS tested): give them as `change.values` instead of `value`, and
+one run tries them all, ranks them with `blis front` and names the best
+value for the finding's goal; the answer must say that `blis front`'s
+scores only rank the values tried in this run. `RT prepare` writes the
 after-twin, runs `blis run --check` on it, and computes the run's cost from
 the check's measured speed (dollars 0: it runs on this computer's CPU).
 That computed cost is what the limit is checked against. If the twin or

@@ -7,7 +7,8 @@ Ascender works it out from what it measured:
 
   requests  the requests in the twin's traffic (traffic.json `requests`)
   seeds     the seeds of each run (blisrun.SEEDS)
-  runs      2: before and after
+  runs      2: before and after; for a sweep (#209, phase 6), 1 + the
+            candidate values (the twin as it is, then each value)
   speed     the requests per second BLIS simulated on this computer in
             the twin's check (check.json `speed.requests_per_second`)
 
@@ -36,8 +37,10 @@ def estimate(*, requests: Any, seeds: int, speed: Any, runs: int = RUNS) -> dict
     ok_req = isinstance(requests, (int, float)) and not isinstance(requests, bool) \
         and requests >= 0
     ok_speed = isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0
-    how = (f"{requests if ok_req else 'unknown'} requests x {seeds} seeds x {runs} runs (before "
-           f"and after) / {speed if ok_speed else 'an unknown'} requests per second (the "
+    which = ("before and after" if runs == RUNS else
+             f"the twin as it is and {runs - 1} candidate values")
+    how = (f"{requests if ok_req else 'unknown'} requests x {seeds} seeds x {runs} runs "
+           f"({which}) / {speed if ok_speed else 'an unknown'} requests per second (the "
            "speed BLIS ran at in the twin's check, on this computer)")
     if not (ok_req and ok_speed):
         return {"computed": True, "text": None, "hours": guide.NOT_KNOWN, "dollars": 0,

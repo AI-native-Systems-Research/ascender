@@ -19,7 +19,13 @@ check     does the twin match the day it was built from? (`ascender sim
 lock      one BLIS run at a time in a workspace (sim/blis.lock).
 change    the after-twin: the twin with one change written in.
 cost      a before/after run's cost, computed by Ascender.
-compare   every goal of the pool before and after (compare.json).
-run       the before/after run (`python -m ascender.sim.run PREP`), started
-          by the investigation runtime's `blis` adapter once approved.
+compare   every goal of the pool before and after (compare.json), and a
+          sweep's best value for the finding's goal.
+candidates  the values a sweep tries when a lead names a setting but no
+            value, picked from the ranges BLIS tested ("what value is
+            best?").
+front     `blis front` on a sweep's values (which are on each front).
+run       the before/after run, or a sweep (`python -m ascender.sim.run
+          PREP`), started by the investigation runtime's `blis` adapter once
+          approved.
 """

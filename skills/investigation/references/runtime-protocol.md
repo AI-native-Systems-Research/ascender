@@ -465,3 +465,20 @@ the after-twin, and computes the run's cost (CPU minutes from the traffic's
 requests, the seeds, two runs and the check's measured speed; dollars 0).
 That computed cost is in the approved material, and the standing rule's
 cost limit is checked against it.
+
+A sweep ("what value is best?": `change` {setting, values}, for a vLLM
+setting the plan names with no value; each value one of the plan's
+`sim_candidates`) prepares one folder per value (`after-1/`, `after-2/`,
+...), each with its Deployment named apart, and checks each with `blis
+run --check` (a refused value is left out, with BLIS's message; a value
+the twin already has is the before run). The run takes the lock once and
+runs `before/`, then each value's folder, seed by seed. Then it runs:
+
+```
+blis front --context <out>/front-context.json <first seed's Result of each value>
+```
+
+and writes `compare.json` with each value's before and after, the front,
+and the best value for the finding's goal. The cost counts every run
+(1 + the values). `blis front`'s scores only rank the values tried in
+this run; that sentence is one of the run's warnings, so the answer carries it.

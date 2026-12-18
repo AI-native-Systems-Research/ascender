@@ -15,7 +15,11 @@ Request (experiment-request body; `capability: blis`):
     case         the finding's ID (material): its study holds the twin
     change       {setting, value, role?} (material): the one change. The
                  setting is one sim_check says yes to: a vLLM setting BLIS
-                 models, a server count, or a router setting path
+                 models, a server count, or a router setting path.
+                 Or {setting, values: [...], role?}: a sweep (#209, phase
+                 6, "what value is best?"), for a vLLM setting the plan
+                 names with no value: each value one of the candidates the
+                 plan lists for it (ascender/sim/candidates.py)
     workspace    the workspace folder (NOT material: where it is does not
                  change the run; the twin's files are copied into the
                  preparation, and their digests are material)
@@ -58,6 +62,24 @@ with its range (compare.json). compare.json and check.json are copied into
 the study (`sim/<inv-id>/`), and the draft claims cite them: they are the
 answer's "measured (sim)" evidence. A goal that gets worse is a side
 effect, named in the collection and the answer.
+
+**A sweep** (#209, phase 6). When the plan's sim_check row names a vLLM
+setting with no value, record_plan lists up to 5 candidate values for it
+from the ranges BLIS tested (the plan's `sim_candidates`; ascender/sim/
+candidates.py), and the run may try them all: `change.values`. The plan's
+go covers those values only. prepare reads the twin's current value of the
+setting (the before run: so at most 6 values are compared), writes one
+after-twin per other value (`after-1/`, ...; a value the twin already has
+is the before run), each with its Deployment named apart so each Result
+has its own name, and runs `blis run --check` on each: a value BLIS
+refuses is left out, with BLIS's message (all refused: prepare stops). The
+cost covers every run (1 + the values). Each value outside the tested
+ones carries its warning, and the material's warnings carry front.NOTE:
+`blis front`'s scores only rank the values tried in this run, and the answer must say
+so. It is still one launch and one run (the standing rule's one simulator
+run per finding). The run feeds the first seed's Result of each value to
+`blis front`, and compare.json holds every candidate's before/after, the
+front and the best value for the finding's goal (ascender/sim/run.py).
 """
 from __future__ import annotations
 
@@ -68,6 +90,8 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+
+from ascender.sim import candidates as CA
 
 from .base import Adapter, AdapterContext, LaunchSpec, NativeState, Prepared
 
@@ -120,6 +144,20 @@ def _load(path: Path) -> Any:
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def plan_candidates(case: Mapping[str, Any], setting: str) -> dict[str, Any]:
+    """The candidate values the finding's plan lists for a setting (the
+    plan's `sim_candidates`, written by stages.record_plan), or
+    {"values": [], "why"} when it lists none."""
+    from ascender.investigation import sim_check as SC
+    want = SC._key(SC._split(str(setting))[0])
+    got = ((case.get("plan") or {}).get("sim_candidates")) or {}
+    for k, v in got.items():
+        if SC._key(SC._split(str(k))[0]) == want and isinstance(v, Mapping):
+            return dict(v)
+    return {"values": [], "why": "the plan was recorded with no candidate values for it "
+                                 "(record the plan again, or name the value)"}
 
 
 def default_binary(ctx: AdapterContext) -> Optional[Path]:
@@ -190,14 +228,28 @@ class BlisAdapter(Adapter):
             out.append("semantics.change: required, {setting, value} (one change: the after "
                        "run's)")
         else:
-            extra = sorted(set(ch) - {"setting", "value", "role"})
+            extra = sorted(set(ch) - {"setting", "value", "values", "role"})
             if extra:
-                out.append(f"semantics.change: unknown keys {extra} (only setting, value, role)")
+                out.append(f"semantics.change: unknown keys {extra} (only setting, value, "
+                           "values, role)")
             if not (isinstance(ch.get("setting"), str) and ch["setting"].strip()):
                 out.append("semantics.change.setting: required")
-            v = ch.get("value")
-            if v is None or (isinstance(v, str) and not v.strip()) \
-                    or isinstance(v, (dict, list)):
+
+            def bad(v: Any) -> bool:
+                return v is None or (isinstance(v, str) and not v.strip()) \
+                    or isinstance(v, (dict, list))
+            if "values" in ch:
+                vs = ch.get("values")
+                if "value" in ch:
+                    out.append("semantics.change: give value (one change) or values (a sweep), "
+                               "not both")
+                elif not isinstance(vs, list) or not vs or any(bad(v) for v in vs):
+                    out.append("semantics.change.values: a list of one or more values (each a "
+                               "number, text or true/false): the plan's candidate values")
+                elif len(vs) > CA.PICK:
+                    out.append(f"semantics.change.values: at most {CA.PICK} values (with the "
+                               f"twin's current value, {CA.LIMIT} are compared)")
+            elif bad(ch.get("value")):
                 out.append("semantics.change.value: required, one value (a number, text or "
                            "true/false)")
             if ch.get("role") is not None and ch["role"] not in ("prefill", "decode",
@@ -237,6 +289,23 @@ class BlisAdapter(Adapter):
                 v = SC._split(str(x.get("setting") or ""))[1]
             if v is not None:
                 values.append(v)
+        if "values" in change:
+            if values:
+                return [f"semantics.change.values: the finding's plan names the value for "
+                        f"{setting} ({', '.join(map(repr, values))}), so the run tests that "
+                        "value (change.value), not a sweep"]
+            cands = plan_candidates(case, setting)
+            if not cands.get("values"):
+                return [f"semantics.change.values: the finding's plan lists no candidate values "
+                        f"for {setting}: {cands.get('why') or 'none were picked'}"]
+            off = [v for v in change.get("values") or []
+                   if not any(_same_value(v, c) for c in cands["values"])]
+            if off:
+                return [f"semantics.change.values {', '.join(map(repr, off))} "
+                        f"{'is' if len(off) == 1 else 'are'} not among the candidate values the "
+                        f"finding's plan lists for {setting} ({CA.words(cands['values'])}); the "
+                        "run tests the plan's values only"]
+            return []
         if values and not any(_same_value(change.get("value"), v) for v in values):
             return [f"semantics.change.value {change.get('value')!r} is not the value the "
                     f"finding's plan names for {setting} ({', '.join(map(repr, values))}); the "
@@ -351,8 +420,7 @@ class BlisAdapter(Adapter):
         from ascender import goals as G
         from ascender.investigation import sim_check as SC
         from ascender.sim import (blisrun as BR, change as CH, check as CK, compare as CP,
-                                  cost as CO, facts as F, runcheck, run as RUN, traffic as TR,
-                                  twin as T)
+                                  cost as CO, facts as F, run as RUN, traffic as TR, twin as T)
         from ..preparation import PrepareError
         sem = _sem(request)
         ws = Path(sem["workspace"])
@@ -373,38 +441,24 @@ class BlisAdapter(Adapter):
             rname = CH.router_name((twin / T.SCENARIO).read_text(encoding="utf-8"))
             names = [T.SCENARIO, rname, T.FLAGS, TR.TRAFFIC]
             before = {n: (twin / n).read_text(encoding="utf-8") for n in names}
-            after, what = CH.apply(before, dict(sem["change"]), facts=facts, record=rec)
         except (OSError, CH.ChangeError, ValueError) as e:
             raise PrepareError(f"the change can't be written into the twin: {e}") from None
-        if _same_files(before, after):
-            raise PrepareError("the change leaves the twin as it is (the twin already has that "
-                               "value), so before and after would be the same run")
-        try:
-            with tempfile.TemporaryDirectory(prefix="ascender-blis-after-") as td:
-                for n, text in after.items():
-                    (Path(td) / n).write_text(text, encoding="utf-8")
-                res = runcheck.run_check(Path(binary), Path(td), T.SCENARIO,  # type: ignore
-                                         flags=json.loads(after[T.FLAGS]))
-        except (F.FactsError, OSError, ValueError) as e:
-            raise PrepareError(f"`blis run --check` did not run on the after-twin: {e}") from None
-        if not res["valid"]:
-            msg = "; ".join(res["refusals"]) or "no message"
-            how = "refuses" if res["exit"] == 1 else "could not run on"
-            raise PrepareError(f"`blis run --check` {how} the twin with {what['what']} (exit "
-                               f"{res['exit']}): {msg}")
-        warnings = []
-        f = SC.find_field(SC._split(str(sem["change"]["setting"]))[0], facts)
-        if f is not None:
-            w = SC.outside_tested(what.get("value"), f.get("value_classes"))
-            if w:
-                warnings.append(f"{w}, so BLIS's answer for it is less sure")
+        if "values" in sem["change"]:
+            sides, what, warnings, sweep, checks = self._sweep_sides(
+                before, dict(sem["change"]), case, facts=facts, record=rec,
+                binary=Path(binary))  # type: ignore[arg-type]
+        else:
+            sides, what, warnings, checks = self._one_side(
+                before, dict(sem["change"]), facts=facts, record=rec,
+                binary=Path(binary))  # type: ignore[arg-type]
+            sweep = None
         day = str(rec.get("day"))
         wins = [w for w in CK.windows_of(traffic, day) if not w["warm_up"]]
         objective, _digest = G.objective_doc(ws)
         specs = CP.goal_specs(objective, str(case["pool_id"]),
                               pd="prefill" in (rec.get("servers") or {}))
         seeds = list(BR.SEEDS)
-        est = CO.for_twin(traffic, check, len(seeds))
+        est = CO.for_twin(traffic, check, len(seeds), runs=1 + len(sides))
         pin = F.pin()
         out = self.out_dir(ctx)
         run = {"schema": RUN.SCHEMA, "case_id": case["case_id"], "pool_id": case["pool_id"],
@@ -417,7 +471,7 @@ class BlisAdapter(Adapter):
                "windows": [{"start": w["start"], "end": w["end"], "hhmm": w["hhmm"]}
                            for w in wins],
                "flags": {RUN.BEFORE: json.loads(before[T.FLAGS]),
-                         RUN.AFTER: json.loads(after[T.FLAGS])},
+                         **{d: json.loads(f[T.FLAGS]) for d, f in sides.items()}},
                "change": what,
                "check": {"check_id": check.get("check_id"), "outcome": "passed",
                          "by": CK.outcome(case, check).get("by"),
@@ -426,20 +480,41 @@ class BlisAdapter(Adapter):
                                               "shape_measure")}},
                "goals": specs, "warnings": warnings,
                "known_gaps": list(check.get("known_gaps") or []),
-               "after_check": {"warnings": res.get("warnings") or []},
-               "cost_estimate": est}
+               "after_check": checks,
+               "cost_estimate": est,
+               **({"sweep": sweep} if sweep is not None else {})}
         files = {RUN.RUN_FILE: (json.dumps(run, indent=1, sort_keys=True) + "\n").encode(),
                  RUN.CHECK_COPY: (twin / CK.CHECK).read_bytes()}
-        for side_name, side in ((RUN.BEFORE, before), (RUN.AFTER, after)):
+        for side_name, side in ((RUN.BEFORE, before), *sides.items()):
             for n, text in side.items():
                 files[f"{side_name}/{n}"] = text.encode("utf-8")
         from ascender.investigation import _module
         known = [s for s in specs if not s.get("why")]
+        if sweep is None:
+            how = [f"the change: {what['what']}",
+                   f"the twin of {case['pool_id']} on {day}, its check {check.get('check_id')} "
+                   "passed",
+                   f"before and after with seeds {', '.join(map(str, seeds))}, one BLIS "
+                   "process at a time"]
+        else:
+            how = [f"a sweep: {what['what']}",
+                   f"the twin of {case['pool_id']} on {day}, its check {check.get('check_id')} "
+                   "passed",
+                   f"the twin as it is ({sweep['current']['words']}), then each value, with "
+                   f"seeds {', '.join(map(str, seeds))}, one BLIS process at a time; then "
+                   "`blis front` on the values, and the best value for goal "
+                   f"{sweep.get('goal_id') or '(none named)'}"]
+            how += [f"left out: {x['value']!r}: {x['why']}" for x in sweep["left_out"]]
         return Prepared(
             material={"engine": "blis", "blis": run["blis"], "change": what,
                       "check_id": check.get("check_id"), "seeds": seeds,
                       "goals": [s.get("id") for s in specs], "cost_estimate": est,
-                      "warnings": warnings},
+                      "warnings": warnings,
+                      **({"sweep": {"values": [p["value"] for p in sweep["points"]],
+                                    "current": sweep["current"],
+                                    "goal_id": sweep.get("goal_id"),
+                                    "left_out": sweep["left_out"]}}
+                         if sweep is not None else {})},
             # abspath: the spelling a child process sees too, so the argv in
             # the digest is the same when the launch prepares it again.
             argv=[os.path.abspath(sys.executable), "-m", RUN_MODULE, str(ctx.prep_dir)],
@@ -459,14 +534,128 @@ class BlisAdapter(Adapter):
             non_material={"output_folder": str(out), "workspace": str(ws),
                           "blis_binary": str(binary)},
             native_run_id=f"{OUTPUT_PREFIX}{ctx.prep_dir.name}",
-            summary=[f"the change: {what['what']}",
-                     f"the twin of {case['pool_id']} on {day}, its check {check.get('check_id')} "
-                     "passed",
-                     f"before and after with seeds {', '.join(map(str, seeds))}, one BLIS "
-                     "process at a time",
-                     f"goals compared: {len(known)} of {len(specs)}",
-                     f"cost: {CO.text(est)}"] + [f"warning: {w}" for w in warnings],
+            summary=how + [f"goals compared: {len(known)} of {len(specs)}",
+                           f"cost: {CO.text(est)}"] + [f"warning: {w}" for w in warnings],
         )
+
+    @staticmethod
+    def _check_after(binary: Path, after: Mapping[str, str]) -> dict[str, Any]:
+        """`blis run --check` on one after-twin. Raises PrepareError when it
+        did not run."""
+        from ascender.sim import facts as F, runcheck, twin as T
+        from ..preparation import PrepareError
+        try:
+            with tempfile.TemporaryDirectory(prefix="ascender-blis-after-") as td:
+                for n, text in after.items():
+                    (Path(td) / n).write_text(text, encoding="utf-8")
+                return runcheck.run_check(binary, Path(td), T.SCENARIO,
+                                          flags=json.loads(after[T.FLAGS]))
+        except (F.FactsError, OSError, ValueError) as e:
+            raise PrepareError(f"`blis run --check` did not run on the after-twin: {e}") from None
+
+    def _one_side(self, before: Mapping[str, str], change: dict[str, Any], *,
+                  facts: Mapping[str, Any], record: Mapping[str, Any], binary: Path
+                  ) -> tuple[dict[str, dict[str, str]], dict[str, Any], list[str],
+                             dict[str, Any]]:
+        """The one after-twin of a before/after run: ({"after": files}, what
+        changed, warnings, its check)."""
+        from ascender.investigation import sim_check as SC
+        from ascender.sim import change as CH, run as RUN
+        from ..preparation import PrepareError
+        try:
+            after, what = CH.apply(before, change, facts=facts, record=record)
+        except (CH.ChangeError, ValueError) as e:
+            raise PrepareError(f"the change can't be written into the twin: {e}") from None
+        if _same_files(before, after):
+            raise PrepareError("the change leaves the twin as it is (the twin already has that "
+                               "value), so before and after would be the same run")
+        res = self._check_after(binary, after)
+        if not res["valid"]:
+            msg = "; ".join(res["refusals"]) or "no message"
+            how = "refuses" if res["exit"] == 1 else "could not run on"
+            raise PrepareError(f"`blis run --check` {how} the twin with {what['what']} (exit "
+                               f"{res['exit']}): {msg}")
+        warnings = []
+        f = SC.find_field(SC._split(str(change["setting"]))[0], facts)
+        if f is not None:
+            w = SC.outside_tested(what.get("value"), f.get("value_classes"))
+            if w:
+                warnings.append(f"{w}, so BLIS's answer for it is less sure")
+        return {RUN.AFTER: after}, what, warnings, {"warnings": res.get("warnings") or []}
+
+    def _sweep_sides(self, before: Mapping[str, str], change: dict[str, Any],
+                     case: Mapping[str, Any], *, facts: Mapping[str, Any],
+                     record: Mapping[str, Any], binary: Path
+                     ) -> tuple[dict[str, dict[str, str]], dict[str, Any], list[str],
+                                dict[str, Any], dict[str, Any]]:
+        """A sweep's after-twins (module doc, "A sweep"): ({dir: files}, the
+        sweep as one change, warnings, run.json's `sweep`, each one's
+        check)."""
+        from ascender.investigation import sim_check as SC
+        from ascender.sim import change as CH, front as FR, twin as T
+        from ..preparation import PrepareError
+        setting, role = str(change["setting"]), change.get("role")
+        f = SC.find_field(SC._split(setting)[0], facts)
+        if f is None:
+            raise PrepareError(f"a sweep tries values of a vLLM setting BLIS lists; {setting} is "
+                               "not one")
+        try:
+            cur = CH.current(before, setting, facts=facts, role=role)
+        except (CH.ChangeError, ValueError) as e:
+            raise PrepareError(f"the twin's current value can't be read: {e}") from None
+        cands = plan_candidates(case, setting)
+        sides: dict[str, dict[str, str]] = {}
+        points, left_out, warnings, checks = [], [], [], {}
+        for v in change["values"]:
+            try:
+                after, what = CH.apply(before, {"setting": setting, "value": v, "role": role},
+                                       facts=facts, record=record)
+            except (CH.ChangeError, ValueError) as e:
+                raise PrepareError(f"the value {v!r} can't be written into the twin: {e}") \
+                    from None
+            if _same_files(before, after):
+                left_out.append({"value": v, "why": "the twin already has it, so the before "
+                                                    "run stands for it"})
+                continue
+            d = f"after-{len(points) + 1}"
+            after = dict(after)
+            after[T.SCENARIO] = CH.rename(after[T.SCENARIO], f"v{len(points) + 1}")
+            res = self._check_after(binary, after)
+            if not res["valid"]:
+                msg = "; ".join(res["refusals"]) or "no message"
+                how = "refuses" if res["exit"] == 1 else "could not run on"
+                left_out.append({"value": v, "why": f"`blis run --check` {how} the twin with "
+                                                    f"{what['what']} (exit {res['exit']}): "
+                                                    f"{msg}"})
+                continue
+            sides[d] = after
+            checks[d] = {"warnings": res.get("warnings") or []}
+            points.append({"id": f"v{len(points) + 1}", "dir": d, "value": what.get("value"),
+                           "change": what})
+            off = SC.outside_tested(CA.text(what.get("value")), f.get("value_classes"))
+            w = f"{off}, so BLIS's answer for it is less sure" if off else None
+            if w and w not in warnings:
+                warnings.append(w)
+        if not points:
+            raise PrepareError("no value of the sweep is left to run: "
+                               + "; ".join(f"{x['value']!r}: {x['why']}" for x in left_out))
+        if cur["set"]:
+            w = SC.outside_tested(CA.text(cur["value"]), f.get("value_classes"))
+            if w:
+                warnings.append(f"the twin's current value: {w}, so BLIS's answer for it is "
+                                "less sure")
+        warnings.append(FR.NOTE)
+        vals = CA.words([p["value"] for p in points])
+        what = {"kind": "sweep", "setting": setting, "field": f.get("name"), "role": role,
+                "values": [p["value"] for p in points],
+                "what": f"{f.get('name')} set to each of {vals}"
+                        + (f" on the {role} servers" if role else "")
+                        + f" ({cur['words']})"}
+        gid = (case.get("goal") or {}).get("goal_id")
+        sweep = {"setting": setting, "field": f.get("name"), "role": role, "current": cur,
+                 "goal_id": gid, "points": points, "left_out": left_out,
+                 "how": cands.get("how"), "front": {"timeout_s": FR.TIMEOUT_S}}
+        return sides, what, warnings, sweep, checks
 
     def execute(self, record: dict, ctx: AdapterContext) -> LaunchSpec:
         argv = list(record["argv"])
@@ -613,6 +802,10 @@ class BlisAdapter(Adapter):
         else:
             notes.append("the finding's study was not found, so compare.json and check.json "
                          "were not copied; cite them from the run's output folder")
+        if doc.get("sweep"):
+            return self._collect_sweep(base, doc, check, rel_cmp or str(o / CP.FILE),
+                                       rel_check or str(o / RUN.CHECK_COPY), rel_cmp,
+                                       rel_check, notes)
         claims = self.claims(doc, check, rel_cmp or str(o / CP.FILE),
                              rel_check or str(o / RUN.CHECK_COPY))
         effects = list(doc.get("side_effects") or [])
@@ -632,3 +825,84 @@ class BlisAdapter(Adapter):
                     check=rel_check, limitations=lims, notes=notes,
                     outcome={"classification": "other", "reason": expl},
                     goals=doc.get("goals"), measures=doc.get("measures"))
+
+    @staticmethod
+    def sweep_claims(doc: Mapping[str, Any], check: Mapping[str, Any], rel_cmp: str,
+                     rel_check: str) -> list[dict[str, Any]]:
+        """A sweep's draft claims: each goal's value with the current value
+        (once), and with each value tried, and the difference; the check's
+        level score."""
+        sw = doc.get("sweep") or {}
+        cond = (f"pool twin of {doc.get('pool_id')} on {doc.get('day')}, BLIS "
+                f"{(doc.get('blis') or {}).get('ref')}, seeds "
+                f"{', '.join(map(str, doc.get('seeds') or []))}, measured (sim)")
+        out, seen = [], set()
+        cur = (sw.get("current") or {}).get("words") or "the twin as it is"
+        for c in doc.get("candidates") or []:
+            for g in c.get("goals") or []:
+                if not g.get("known"):
+                    continue
+                gid = str(g.get("id"))
+                metric = f"goal {gid} ({g.get('metric')}), {g.get('unit')}"
+                v = (g.get("before") or {}).get("value")
+                if gid not in seen and v is not None:
+                    seen.add(gid)
+                    out.append({"id": f"sim-{gid}-current", "metric": metric, "value": v,
+                                "condition": f"the current value ({cur}); median over the "
+                                             f"seeds; {cond}", "evidence": rel_cmp})
+                for part, words in (("after", f"with {c.get('what')}"),
+                                    ("difference", f"with {c.get('what')}, minus the current "
+                                                   "value")):
+                    v = (g.get(part) or {}).get("value")
+                    if v is None:
+                        continue
+                    out.append({"id": f"sim-{gid}-{c.get('id')}-{part}", "metric": metric,
+                                "value": v, "condition": f"{words}; median over the seeds; "
+                                                         f"{cond}", "evidence": rel_cmp})
+        lv = (check.get("scores") or {}).get("level")
+        if isinstance(lv, (int, float)):
+            out.append({"id": "sim-check-level",
+                        "metric": "the twin's check: level (median error, worst measure)",
+                        "value": lv, "condition": f"the twin replayed against its day; {cond}",
+                        "evidence": rel_check})
+        return out
+
+    def _collect_sweep(self, base: dict, doc: Mapping[str, Any], check: Mapping[str, Any],
+                       cmp_path: str, check_path: str, rel_cmp: Optional[str],
+                       rel_check: Optional[str], notes: list[str]) -> dict:
+        """collect for a sweep (module doc, "A sweep")."""
+        from ascender.sim import front as FR
+        claims = self.sweep_claims(doc, check, cmp_path, check_path)
+        effects = list(doc.get("side_effects") or [])
+        best, front = doc.get("best") or {}, doc.get("front") or {}
+        sw = doc.get("sweep") or {}
+        lims = [{"source": "blis", "text": t} for t in doc.get("known_gaps") or []]
+        lims += [{"source": "sim_check", "text": t} for t in doc.get("warnings") or []
+                 if t != FR.NOTE]
+        lims.append({"source": "blis front", "text": FR.NOTE})
+        if not front.get("ran"):
+            lims.append({"source": "blis front", "text": "`blis front` gave no answer: "
+                         f"{front.get('why')}"})
+        lims.append({"source": "adapter", "text": "the numbers are the pool twin's, simulated "
+                     "by BLIS on the problem's day; they are measured (sim), not measured on "
+                     "the cluster"})
+        first = (doc.get("candidates") or [{}])[0]
+        not_known = [f"goal {g.get('id')}: {g.get('why')}" for g in first.get("goals") or []
+                     if not g.get("known")]
+        not_known += [f"value {x.get('value')!r} left out: {x.get('why')}"
+                      for x in sw.get("left_out") or []]
+        pick = (f"best for goal {best.get('goal_id')}: {best.get('words')}"
+                if best.get("value") is not None or best.get("is_current") else
+                f"no best value: {best.get('why')}")
+        notes = list(notes) + [pick, FR.NOTE]
+        expl = (f"tried {len(doc.get('candidates') or [])} value(s) of {sw.get('field')} "
+                f"against the current one; {pick}"
+                + (f"; side effects: {'; '.join(effects)}" if effects else
+                   "; no goal gets worse with any value"))
+        return dict(base, state="collected", partial=False, claims=claims,
+                    side_effects=effects, not_known=not_known, compare=rel_cmp,
+                    check=rel_check, limitations=lims, notes=notes,
+                    outcome={"classification": "other", "reason": expl},
+                    best=best, front=front, candidates=[
+                        {k: c.get(k) for k in ("id", "value", "what", "goals", "side_effects")}
+                        for c in doc.get("candidates") or []])
