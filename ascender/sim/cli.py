@@ -491,7 +491,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     t = sub.add_parser(
         "twin", help="build a finding's pool twin (the BLIS copy of its pool) from the config "
                      "saved on a day, in the finding's study folder; reads saved data only")
-    t.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    t.add_argument("--case", required=True, metavar="ID", help="the finding (its ID or short ID)")
     t.add_argument("--day", required=True,
                    help="the problem's day (YYYY-MM-DD): the config saved that day, else the "
                         "newest saved before it, is used")
@@ -505,7 +505,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
         "traffic", help="rebuild the traffic of the problem's hours on a day from the saved "
                         "series, as a BLIS workload spec in the twin/ folder of the finding's "
                         "study; reads saved data only")
-    tr.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    tr.add_argument("--case", required=True, metavar="ID", help="the finding (its ID or short ID)")
     tr.add_argument("--day", required=True,
                     help="the problem's day (YYYY-MM-DD); its saved series are read")
     tr.add_argument("--workspace", default=None)
@@ -517,7 +517,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                       "another, on this computer's CPU: no GPU, no money, no go needed) and "
                       "compare it with what was measured that day. Each run takes from "
                       "seconds to many minutes, by the requests in the span")
-    c.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    c.add_argument("--case", required=True, metavar="ID", help="the finding (its ID or short ID)")
     c.add_argument("--binary", default=None,
                    help="the BLIS binary to run; default the lock's file under "
                         "blis_apparatus_root. Its sha256 must be the lock's")
@@ -531,7 +531,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
         "prediction", help="show the prediction a finding kept at its verdict, and its check "
                            "against the days after the change went live; reads saved data "
                            "only")
-    pr.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    pr.add_argument("--case", required=True, metavar="ID", help="the finding (its ID or short ID)")
     pr.add_argument("--day", default=None,
                     help="run the check as of this day (YYYY-MM-DD) first; the tick does this "
                          "every day for a shipped change")

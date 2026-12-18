@@ -298,6 +298,10 @@ OTHER_EVENTS = (
     ("prediction-checked", "the prediction checked against the days after the change went "
      "live: compared, changed to another value, or not seen", "the tick "
      "(ascender.sim.prediction)"),
+    # Issue #209, phase 9: the owner's yes to a new BLIS release after the recheck.
+    ("blis-move-approved", "the owner said yes to the new BLIS binary after seeing the "
+     "recheck summary: who, their words, the summary's short code", "`ascender sim recheck "
+     "--approve` (chat)"),
 )
 #: Every official event kind.
 EVENT_KINDS = tuple(sorted({k for _m, _q, kinds, _w in METRICS for k in kinds}
