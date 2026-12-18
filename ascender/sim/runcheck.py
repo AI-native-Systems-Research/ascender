@@ -12,8 +12,9 @@ and exits 0 valid, 1 refused, 2 could not run.
 The scenario names its router file itself (`router:
 {endpoint_picker_config: <file>}` in the Deployment), so a router setting
 is checked by checking the scenario whose router file holds the change.
-The pool twin that holds these files is built in phase 3 of issue #209;
-sim_check calls this once a twin exists.
+The pool twin that holds these files is built by `ascender sim twin`
+(ascender/sim/twin.py), which checks it with this; sim_check calls this
+once a twin exists.
 
 The binary must be the pinned one (its sha256 is the lock's). One process,
 started and waited for here; on a timeout, subprocess.run stops the

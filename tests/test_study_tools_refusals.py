@@ -145,7 +145,7 @@ def test_sim_check_reads_the_facts_named_in_the_given_environ(tmp_path, monkeypa
     assert t.sim_check("MADE_UP_PROVEN_ENV")["answer"] == "no effect"
     # A router setting with no twin waits for the twin; no binary is looked for.
     out = t.sim_check("flowControl.maxRequests")
-    assert out["answer"] == "not established" and SC.TWIN_LATER in out["why"]
+    assert out["answer"] == "not established" and SC.NO_TWIN in out["why"]
 
 
 @pytest.mark.parametrize("how", ["missing", "another binary"])

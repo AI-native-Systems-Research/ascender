@@ -531,16 +531,21 @@ def _setting_lead(x: Optional[Mapping[str, Any]], lead: Any, problems: list[str]
     return setting
 
 
-def _sim_check(tools: Any, setting: str, problems: list[str], x: Optional[Mapping[str, Any]]
-               ) -> dict[str, Any]:
+def _sim_check(tools: Any, setting: str, problems: list[str], x: Optional[Mapping[str, Any]],
+               *, ws: Path, case: Mapping[str, Any]) -> dict[str, Any]:
     """sim_check's answer for the lead's setting, with the value the lead
-    would set (its `value`, when it names one). No answer (a ToolError: say,
-    BLIS's field list was not made on this machine) is a problem, so the
-    exit is refused: a setup gap is never "can't model it"."""
+    would set (its `value`, when it names one), and the finding's pool twin
+    when one was built in its study (`ascender sim twin`), so a router
+    setting gets BLIS's own answer. No answer (a ToolError: say, BLIS's
+    field list was not made on this machine) is a problem, so the exit is
+    refused: a setup gap is never "can't model it"."""
     from ascender import study_tools as tools_mod
+    from ascender.sim import twin as twin_mod
     value = leads_mod.one_line((x or {}).get("value")) or None
+    twin = twin_mod.for_case(ws, case)
     try:
-        return dict(tools.sim_check(setting, value=value))
+        return dict(tools.sim_check(setting, value=value,
+                                    **({"twin": twin} if twin is not None else {})))
     except (tools_mod.ToolError, tools_mod.Refused) as exc:
         problems.append(f"sim_check could not answer for {setting}: {exc}")
         return {"setting": setting, "answer": None, "why": str(exc)}
@@ -689,7 +694,7 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
     setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
     if setting:
-        sc = _sim_check(tools, setting, problems, x)
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         if sc.get("answer") is not None and sc.get("answer") != SC.YES:
             no_effect = sc.get("answer") == SC.NO_EFFECT
             problems.append(
@@ -784,7 +789,7 @@ def rung3_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
     setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
     if setting:
-        sc = _sim_check(tools, setting, problems, x)
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         if sc.get("answer") == "yes":
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             "the exit is a simulator run (--to simulator)")
@@ -960,7 +965,7 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
     if setting:
-        sc = _sim_check(tools, setting, problems, x)
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         if sc.get("answer") == "yes":
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             f"the exit is a simulator run (`ascender case escalate {case_id} "
@@ -1038,7 +1043,7 @@ def sim_check_file(ws: Path, case_id: str, *, lead: Any, tools: Any = None) -> d
     setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
     if setting:
-        sc = _sim_check(tools, setting, problems, x)
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         if sc.get("answer") is not None and sc.get("answer") != SC.NO_EFFECT:
             problems.append(
                 f"sim_check says {sc.get('answer')!r} for {setting}, not \"no effect\" "

@@ -316,7 +316,8 @@ INVESTIGATION_STARTERS = {
 #: stops it by its own handle), and never a shell, kubectl, the GitHub CLI or
 #: ascender itself (tests/test_notify.py pins each).
 #: sim/facts.py runs the pinned BLIS binary (`blis version`, `blis fields`,
-#: `blis router-configs`), only after its sha256 matched the lock: an argv
+#: `blis router-configs`, and `blis catalog resolve` for the pool twin,
+#: sim/twin.py), only after its sha256 matched the lock: an argv
 #: list, no shell, a timeout, and subprocess.run stops it by its own handle
 #: (tests/test_sim_facts.py, with a fake blis). sim/runcheck.py runs that
 #: binary's `blis run --check` the same way, after the same sha256 check

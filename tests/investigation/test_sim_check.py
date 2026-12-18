@@ -168,7 +168,7 @@ def test_api_server_count_is_the_vllm_field_not_a_server_count(facts):
 def test_a_router_setting_with_no_twin_waits_for_the_twin(facts, text, path):
     r = ask(text, facts)
     assert (r["answer"], r["kind"], r["path"]) == (S.NOT_ESTABLISHED, "router", path)
-    assert S.TWIN_LATER in r["why"]
+    assert S.NO_TWIN in r["why"]
 
 
 @pytest.fixture()

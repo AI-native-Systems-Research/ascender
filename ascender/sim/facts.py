@@ -40,6 +40,12 @@ SCHEMA = "blis-facts/1"
 # What each field keeps from `blis fields` (see the module doc).
 FIELD_KEYS = ("name", "source", "status", "write_as", "evidence", "value_classes")
 RUN_TIMEOUT = 300   # seconds for one `blis` call; each takes under a second
+#: The registry's coefficient sets a scenario names, as BLIS's own example
+#: scenarios at the pinned release name them (examplescenarios/ at v0.26.0).
+#: A cluster of more than one node names its fabric, and adds FABRIC_SET.
+COEFFICIENTS = ("cost-model-primitives", "cost-model-collectives", "cost-model-host-overheads",
+                "cost-model-attention", "cost-model-recurrent", "cost-model-memory")
+FABRIC_SET = "cost-model-fabric"
 
 
 class FactsError(Exception):
@@ -89,6 +95,34 @@ def _json(binary: Path, *args: str):
         raise FactsError(f"`blis {' '.join(args)}` did not print JSON: {e}") from e
 
 
+def catalog_resolve(binary: Path, kind: str, name: str) -> dict:
+    """`blis catalog resolve --<kind> NAME --json` (kind: model or chip),
+    from the catalog built into the binary: {"query", "identity": the
+    catalog's name or None, "reason", and for a chip "packaging"}. A name
+    BLIS refuses (two entries claim it) has identity None, `refused`, and
+    BLIS's own message as the reason. The caller checks the binary's
+    sha256 first. Raises FactsError when BLIS did not run or printed a
+    shape Ascender does not know."""
+    argv = [str(binary), "catalog", "resolve", f"--{kind}", str(name), "--json"]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=RUN_TIMEOUT,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise FactsError(f"`blis catalog resolve --{kind}` did not run: {e}") from e
+    if r.returncode != 0:
+        why = (r.stderr or r.stdout).strip().splitlines()
+        return {"query": name, "identity": None, "refused": True,
+                "reason": why[-1] if why else f"exit {r.returncode}, no message"}
+    try:
+        doc = json.loads(r.stdout)
+    except ValueError as e:
+        raise FactsError(f"`blis catalog resolve --{kind}` did not print JSON: {e}") from e
+    if not isinstance(doc, dict) or "identity" not in doc:
+        raise FactsError(f"`blis catalog resolve --{kind}` printed a shape Ascender does not "
+                         "know")
+    return doc
+
+
 def scenario_text(entry: dict | None = None) -> str:
     """The smallest scenario `blis fields` accepts for the lock's engine."""
     s = pin(entry)["fields_scenario"]
@@ -97,9 +131,7 @@ def scenario_text(entry: dict | None = None) -> str:
         "name: ascender-fields\n"
         f"engine: {{kind: {s['engine']}}}\n"
         f"model: {s['model']}\n"
-        "coefficients: [cost-model-primitives, cost-model-collectives, "
-        "cost-model-host-overheads, cost-model-attention, cost-model-recurrent, "
-        "cost-model-memory]\n"
+        f"coefficients: [{', '.join(COEFFICIENTS)}]\n"
         "cluster:\n"
         f"  hardware: {s['chip']}\n"
         "  nodes: 1\n"

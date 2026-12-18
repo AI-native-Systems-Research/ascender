@@ -1,0 +1,471 @@
+"""The pool twin: the BLIS copy of one pool, built from a saved day
+(ascender/sim/twin.py, `ascender sim twin`; issue #209, phase 3).
+
+Everything is made up and lives under tmp_path: a workspace with pool
+`pool-a` serving `model-x` on chip `chip-y`, a saved day's pod specs,
+Deployments and ConfigMaps, a finding with a study folder, BLIS's field
+list (tests/blis_fakes.py) and a fake `blis` that answers `catalog
+resolve` and `run --check`. No real binary runs and no workspace is read.
+The only processes are the fake's own, each waited for.
+"""
+from __future__ import annotations
+
+import io
+import json
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+import pytest
+import yaml
+
+from ascender import cli, inbox, study_tools
+from ascender.cases import exits, stages, store
+from ascender.sim import twin as T
+from blis_fakes import FIELDS, ROUTER_CONFIG, facts_doc, make_fake_blis, pin_fake, write_facts
+
+DAY, CASE = "2026-01-10", "pool-a-20260110-x"
+NS = "ns-a"
+
+#: More made-up fields, for the twin: a block and parallel setting, a
+#: setting BLIS takes nowhere, one it derives, and a whole JSON setting.
+EXTRA = [
+    {"name": "block_size", "source": "config", "status": "modelled",
+     "write_as": {"in": "engine", "path": "block_size"},
+     "evidence": {"traces": ["made/up/six.json"]},
+     "value_classes": {"type": "numeric", "covered_classes": [0, 1],
+                       "thresholds": [{"closed": "above", "value": 32}]}},
+    {"name": "tensor_parallel_size", "source": "config", "status": "modelled",
+     "write_as": {"in": "pool.parallel", "path": "tp"},
+     "evidence": {"traces": ["made/up/seven.json"]}},
+    {"name": "served_model_name", "source": "config", "status": "proven_inert",
+     "write_as": {"in": "none"}, "evidence": {"proof": "made/up/proof"}},
+    {"name": "kv_transfer_config.kv_role", "source": "config", "status": "modelled",
+     "write_as": {"in": "derived", "from": "pool.role"},
+     "evidence": {"traces": ["made/up/eight.json"]}},
+    {"name": "compilation_config.cudagraph_mode", "source": "config", "status": "modelled",
+     "write_as": {"in": "engine", "path": "compilation_config.cudagraph_mode"},
+     "evidence": {"traces": ["made/up/nine.json"]}},
+]
+
+CLUSTER = {"cluster_id": "c1",
+           "pools": [{"id": "pool-a", "namespace": NS, "gpu_type": "chip-y-packed"}],
+           "epps": [{"name": "pool-a-epp", "pool": "pool-a", "role": "active",
+                     "since": None}]}
+
+SERVE = ["vllm", "serve", "model-x", "--max-num-seqs", "64", "--block-size", "16",
+         "--tensor-parallel-size", "2", "--api-server-count", "2", "--made-up-unmodelled", "3",
+         "--made-up-new-flag", "1", "--api-key", "made-up-secret", "--served-model-name", "a",
+         "--kv-offloading-size", "8", "--compilation-config",
+         '{"cudagraph_mode": "PIECEWISE"}']
+
+
+def _pod(name, role=None, args=None, phase="Running", app=None):
+    labels = {"app": "pool-a"}
+    if role:
+        labels["llm-d.ai/role"] = role
+    if app:
+        labels["app.kubernetes.io/name"] = app
+    c = ({"name": "router", "image": "made-up/router", "args": ["--config-file",
+                                                                "/etc/epp/config.yaml"]}
+         if app else {"name": "vllm", "image": "made-up/vllm", "command": args[:2],
+                      "args": args[2:]})
+    return {"metadata": {"name": name, "labels": labels},
+            "spec": {"containers": [c], "nodeName": "node-1"}, "status": {"phase": phase}}
+
+
+def _epp_deployment():
+    return {"metadata": {"name": "pool-a-epp"},
+            "spec": {"template": {"spec": {
+                "containers": [{"name": "epp", "args": ["--config-file",
+                                                        "/etc/epp/config.yaml"],
+                                "volumeMounts": [{"name": "cfg", "mountPath": "/etc/epp"}]}],
+                "volumes": [{"name": "cfg", "configMap": {"name": "epp-config"}}]}}}}
+
+
+class Ws:
+    def __init__(self, tmp: Path, monkeypatch, *, cluster=None, pods=None, day=DAY,
+                 router=ROUTER_CONFIG):
+        self.tmp = tmp
+        self.ws = tmp / "ws"
+        self.ws.mkdir()
+        (self.ws / "cluster.yaml").write_text(yaml.safe_dump(cluster or CLUSTER))
+        self.save_day(day, pods if pods is not None else [
+            _pod("pool-a-vllm-5d9f-aaaaa", args=SERVE), _pod("pool-a-vllm-5d9f-bbbbb", args=SERVE),
+            _pod("pool-a-vllm-5d9f-ccccc", args=SERVE, phase="Pending"),
+            _pod("pool-a-epp-6c8d-ddddd", app="pool-a-epp")], router)
+        q = store.LocalWorkQueue(self.ws)
+        c = store.new_case(case_id=CASE, cluster_id="c1", pool_id="pool-a", namespace=NS,
+                           title="Made-up finding", cause_label="x-cause",
+                           baseline={"snapshot_id": DAY, "note": "made up"},
+                           goal={"goal_id": "ttft-p95", "priority": 1, "why": None},
+                           opened_by="test", opened_from="signals")
+        c["studies"] = [{"slug": "s1", "path": "studies/s1"}]
+        q.save(c)
+        self.study = self.ws / "studies" / "s1"
+        self.study.mkdir(parents=True)
+        self.facts = facts_doc(fields=FIELDS + EXTRA)
+        self.binary = make_fake_blis(tmp / "apparatus")
+        pin_fake(monkeypatch, self.binary)
+        self.log = tmp / "blis.log"
+        monkeypatch.setenv("FAKE_BLIS_LOG", str(self.log))
+
+    def save_day(self, day, pods, router=ROUTER_CONFIG):
+        f = self.ws / "snapshots" / day / "cluster-config" / NS
+        f.mkdir(parents=True)
+        (f / "pods.json").write_text(json.dumps({"items": pods}))
+        (f / "deployments.json").write_text(json.dumps({"items": [_epp_deployment()]}))
+        (f / "configmaps.json").write_text(json.dumps({"items": [
+            {"metadata": {"name": "epp-config"}, "data": {"config.yaml": router}}]}))
+
+    def build(self, day=DAY):
+        return T.build(self.ws, CASE, day, binary=self.binary, facts=self.facts, by="test")
+
+    def case(self):
+        return store.LocalWorkQueue(self.ws).get(CASE)
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(x) for x in self.log.read_text().splitlines()]
+
+
+@pytest.fixture
+def w(tmp_path, monkeypatch):
+    return Ws(tmp_path, monkeypatch)
+
+
+def _scenario(twin):
+    docs = list(yaml.safe_load_all((twin / T.SCENARIO).read_text()))
+    return docs[0], docs[1]
+
+
+def test_the_twin_of_a_colocated_pool(w):
+    res = w.build()
+    assert res["state"] == "built", res
+    twin = w.study / "twin"
+    sc, dep = _scenario(twin)
+    assert sc["model"] == "model-x" and sc["engine"] == {"kind": "vllm"}
+    # Two running servers, two GPUs each; the chip's catalog entry fixes 4
+    # GPUs per node, so one node, which the scenario does not restate.
+    assert sc["cluster"] == {"hardware": "chip-y-packed", "nodes": 1}
+    assert "cost-model-fabric" not in sc["coefficients"]
+    pool = dep["pools"][0]
+    assert pool["role"] == "colocated"
+    assert pool["parallel"] == {"tp": 2, "pp": 1, "dp": 1, "enable_expert_parallel": False}
+    assert pool["engine"] == {"max_num_seqs": 64, "block_size": 16,
+                              "compilation_config": {"cudagraph_mode": "PIECEWISE"}}
+    assert dep["router"] == {"endpoint_picker_config": "router.yaml"}
+    assert "offload" not in dep and "pd_transfer" not in dep
+    assert (twin / T.ROUTER).read_text() == ROUTER_CONFIG
+    assert json.loads((twin / T.FLAGS).read_text()) == {"--num-instances": 2,
+                                                        "--api-server-count": 2}
+    rec = json.loads((twin / T.RECORD).read_text())
+    left = {x["arg"]: x["reason"] for x in rec["left_out"]}
+    assert left == {"--made-up-unmodelled": T.NOT_MODELLED, "--made-up-new-flag": T.UNKNOWN,
+                    "--api-key": T.REDACTED, "--served-model-name": T.NO_PLACE,
+                    "--kv-offloading-size": T.OFFLOAD_REASON}
+    assert "made-up-secret" not in (twin / T.RECORD).read_text()
+    assert "made-up-secret" not in (twin / T.SCENARIO).read_text()
+    assert rec["check"]["valid"] is True and rec["config_day"] == DAY
+    assert rec["model"]["from"].startswith("the servers' args (positional")
+    assert rec["chip"]["from"] == "cluster.yaml (`gpu_type`)"
+    assert rec["servers"]["colocated"]["pods"] == ["pool-a-vllm-5d9f-aaaaa",
+                                                   "pool-a-vllm-5d9f-bbbbb"]
+    assert any("Pending" in n for n in rec["notes"])
+    by_what = {v["what"]: v for v in rec["values"]}
+    assert by_what["engine.max_num_seqs"]["from"].startswith(
+        f"snapshots/{DAY}/cluster-config/{NS}/pods.json: pod pool-a-vllm-5d9f-aaaaa")
+    assert by_what["parallel.pp"]["from"].startswith("vLLM's default")
+    assert rec["router"]["epps"] == ["pool-a-epp"]
+    assert rec["blis"]["binary_sha256"] == w.facts["binary_sha256"]
+    # BLIS was asked for the model and chip, then checked the twin.
+    calls = w.calls()
+    assert calls[0][:4] == ["catalog", "resolve", "--model", "model-x"]
+    assert calls[1][:4] == ["catalog", "resolve", "--chip", "chip-y-packed"]
+    assert calls[-1][:5] == ["run", "--scenarios", str(twin), "--scenario", "scenario.yaml"]
+    assert calls[-1][-1] == "--check"
+
+
+def test_a_twin_of_more_than_one_node_asks_the_owner_for_the_fabric(tmp_path, monkeypatch):
+    # chip-y's catalog entry leaves GPUs per node open: they come from the
+    # parallel widths (one 2-GPU server per node), so two nodes, and BLIS
+    # needs the fabric, which the saved config does not hold.
+    cl = json.loads(json.dumps(CLUSTER))
+    cl["pools"][0]["gpu_type"] = "chip-y"
+    w = Ws(tmp_path, monkeypatch, cluster=cl)
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:fabric"
+    assert "2 nodes" in res["question"]
+    stages.supply_value(w.ws, CASE, key="twin:fabric", choice="supply", who="Avery",
+                        source="chat", value="made-up-fabric")
+    res = w.build()
+    assert res["state"] == "built", res
+    sc, dep = _scenario(w.study / "twin")
+    assert sc["cluster"] == {"hardware": "chip-y", "fabric": "made-up-fabric", "nodes": 2,
+                             "gpus_per_node": 2}
+    assert sc["coefficients"][-1] == "cost-model-fabric"
+    assert dep["pools"][0]["nodes"] == 2
+    assert res["record"]["gpus_per_node"]["from"] == "the parallel widths (one server's GPUs)"
+
+
+def test_a_missing_gpu_type_asks_the_owner_one_question(tmp_path, monkeypatch):
+    cl = json.loads(json.dumps(CLUSTER))
+    del cl["pools"][0]["gpu_type"]
+    w = Ws(tmp_path, monkeypatch, cluster=cl)
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:chip"
+    assert "gpu_type" in res["question"]
+    assert not (w.study / "twin").exists()
+    case = w.case()
+    b = [x for x in case["blind_spots"] if x["key"] == "twin:chip"]
+    assert len(b) == 1 and b[0]["item_id"] == res["item"]
+    item = inbox.find_item(w.ws, res["item"])
+    assert item["kind"] == "blind-spot" and item["case_id"] == CASE
+    # Asked once: the next run waits on the same question.
+    again = w.build()
+    assert again["state"] == "waits" and again["item"] == res["item"]
+    assert len([x for x in w.case()["blind_spots"] if x["key"] == "twin:chip"]) == 1
+    # The owner gives a catalog name; the next run uses it.
+    stages.supply_value(w.ws, CASE, key="twin:chip", choice="supply", who="Avery",
+                        source="chat", value="chip-y-packed")
+    done = w.build()
+    assert done["state"] == "built"
+    assert done["record"]["chip"]["from"] == "the owner (twin:chip)"
+    assert inbox.find_item(w.ws, res["item"])["kind"] == "blind-spot"
+
+
+def test_the_owner_s_unknown_stops_the_twin(tmp_path, monkeypatch):
+    cl = json.loads(json.dumps(CLUSTER))
+    del cl["pools"][0]["gpu_type"]
+    w = Ws(tmp_path, monkeypatch, cluster=cl)
+    assert w.build()["state"] == "asked"
+    stages.supply_value(w.ws, CASE, key="twin:chip", choice="unknown", who="Avery",
+                        source="chat")
+    with pytest.raises(T.TwinError, match="nobody can tell the twin's chip"):
+        w.build()
+
+
+def test_a_model_the_catalog_does_not_have_is_asked_never_guessed(tmp_path, monkeypatch):
+    other = [x if x != "model-x" else "example-org/Unknown-Model" for x in SERVE]
+    w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=other)])
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:model"
+    assert "example-org/Unknown-Model" in res["question"] and "made-up: no entry" in \
+        res["question"]
+    # A name the owner gives that BLIS does not have either is refused.
+    stages.supply_value(w.ws, CASE, key="twin:model", choice="supply", who="Avery",
+                        source="chat", value="not-in-the-catalog")
+    with pytest.raises(T.TwinError, match="not in BLIS's catalog"):
+        w.build()
+    stages.supply_value(w.ws, CASE, key="twin:model", choice="supply", who="Avery",
+                        source="chat", value="model-x")
+    res = w.build()
+    assert res["state"] == "built" and res["record"]["model"]["from"] == \
+        "the owner (twin:model)"
+
+
+def test_a_model_blis_refuses_is_asked(tmp_path, monkeypatch):
+    other = [x if x != "model-x" else "made-up-twice" for x in SERVE]
+    w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=other)])
+    res = w.build()
+    assert res["state"] == "asked" and "2 catalog entries" in res["question"]
+
+
+def test_no_model_anywhere_asks(tmp_path, monkeypatch):
+    args = ["vllm", "serve", "--max-num-seqs", "8"]
+    w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=args)])
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:model"
+    assert "neither the servers' args nor cluster.yaml" in res["question"]
+
+
+def test_a_prefill_decode_pool(tmp_path, monkeypatch):
+    kv = '{"kv_connector": "MadeUpConnector", "kv_role": "kv_both"}'
+    base = ["vllm", "serve", "model-x", "--block-size", "16", "--kv-transfer-config", kv]
+    pods = [_pod("pool-a-prefill-5d9f-aaaaa", role="prefill", args=base),
+            _pod("pool-a-decode-7a1b-aaaaa", role="decode", args=base + ["--max-num-seqs", "8"]),
+            _pod("pool-a-decode-7a1b-bbbbb", role="decode", args=base + ["--max-num-seqs", "8"]),
+            _pod("pool-a-epp-6c8d-ddddd", app="pool-a-epp")]
+    w = Ws(tmp_path, monkeypatch, pods=pods)
+    # Each role's pool has its own node, so two nodes: the fabric is asked.
+    assert w.build()["key"] == "twin:fabric"
+    stages.supply_value(w.ws, CASE, key="twin:fabric", choice="supply", who="Avery",
+                        source="chat", value="made-up-fabric")
+    res = w.build()
+    assert res["state"] == "built", res
+    sc, dep = _scenario(w.study / "twin")
+    assert sc["cluster"]["nodes"] == 2
+    assert [(p["role"], p["nodes"]) for p in dep["pools"]] == [("prefill", 1), ("decode", 1)]
+    assert dep["pd_transfer"] == {"connector": "MadeUpConnector"}
+    assert dep["pools"][1]["engine"] == {"block_size": 16, "max_num_seqs": 8}
+    assert json.loads((w.study / "twin" / T.FLAGS).read_text()) == {
+        "--num-instances": 3, "--prefill-instances": 1, "--decode-instances": 2}
+    left = {(x["role"], x["field"]): x["reason"] for x in res["record"]["left_out"]}
+    assert left[("decode", "kv_transfer_config.kv_role")] == T.NO_PLACE
+
+
+def test_a_colocated_pool_s_kv_connector_waits_for_question_5(tmp_path, monkeypatch):
+    kv = '{"kv_connector": "MadeUpOffloadConnector"}'
+    args = ["vllm", "serve", "model-x", "--kv-transfer-config", kv]
+    w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=args)])
+    res = w.build()
+    left = res["record"]["left_out"]
+    assert [(x["field"], x["reason"]) for x in left] == [
+        ("kv_transfer_config.kv_connector", T.OFFLOAD_REASON)]
+    assert "offload" not in _scenario(w.study / "twin")[1]
+
+
+def test_servers_of_one_role_that_disagree_are_refused(tmp_path, monkeypatch):
+    pods = [_pod("pool-a-vllm-5d9f-aaaaa", args=SERVE),
+            _pod("pool-a-vllm-7e2c-bbbbb", args=SERVE[:3] + ["--max-num-seqs", "8"])]
+    w = Ws(tmp_path, monkeypatch, pods=pods)
+    with pytest.raises(T.TwinError, match="do not all run the same vLLM command line"):
+        w.build()
+
+
+def test_the_newest_config_on_or_before_the_day(w):
+    with pytest.raises(T.TwinError, match="no saved day on or before 2026-01-09"):
+        w.build("2026-01-09")
+    res = w.build("2026-01-12")
+    assert res["record"]["config_day"] == DAY and res["record"]["day"] == "2026-01-12"
+    assert any("saved on 2026-01-10 is used" in n for n in res["record"]["notes"])
+
+
+def test_blis_s_refusal_stops_with_its_own_message(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch, router=ROUTER_CONFIG + "# refuse-me\n")
+    res = w.build()
+    assert res["state"] == "refused" and res["why"] == "made-up refusal: bad router value"
+    rec = json.loads((w.study / "twin" / T.RECORD).read_text())
+    assert rec["check"]["refusals"] == ["made-up refusal: bad router value"]
+
+
+def test_no_router_config_is_refused(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch)
+    (w.ws / "snapshots" / DAY / "cluster-config" / NS / "configmaps.json").write_text(
+        json.dumps({"items": []}))
+    with pytest.raises(T.TwinError, match="no EPP config of the pool could be read"):
+        w.build()
+
+
+def test_a_wrong_binary_is_refused(w):
+    other = w.tmp / "other-blis"
+    other.write_text("#!/bin/sh\nexit 0\n")
+    with pytest.raises(T.TwinError, match="sha256"):
+        T.build(w.ws, CASE, DAY, binary=other, facts=w.facts)
+
+
+# --------------------------------------------------------------------------- #
+# The command
+# --------------------------------------------------------------------------- #
+
+
+def run_cli(w, *more):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = cli.main(["sim", "twin", "--case", CASE, "--day", DAY, "--workspace", str(w.ws),
+                         "--binary", str(w.binary), *more])
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture
+def cli_ws(w, monkeypatch):
+    monkeypatch.setenv("ASCENDER_BLIS_FACTS", str(write_facts(
+        w.tmp / "facts.json", fields=FIELDS + EXTRA)))
+    return w
+
+
+def test_the_command_builds_the_twin(cli_ws):
+    code, out, err = run_cli(cli_ws)
+    assert code == 0, err
+    assert "colocated: 2 servers, 2 GPUs each, 1 nodes" in out
+    assert "`blis run --check` accepts it" in out
+    code, out, _err = run_cli(cli_ws, "--json")
+    assert code == 0 and json.loads(out)["state"] == "built"
+
+
+def _facts_env(w, monkeypatch):
+    monkeypatch.setenv("ASCENDER_BLIS_FACTS", str(write_facts(
+        w.tmp / "facts.json", fields=FIELDS + EXTRA)))
+
+
+def test_the_command_exits_1_on_a_question(tmp_path, monkeypatch):
+    cl = json.loads(json.dumps(CLUSTER))
+    del cl["pools"][0]["gpu_type"]
+    w = Ws(tmp_path, monkeypatch, cluster=cl)
+    _facts_env(w, monkeypatch)
+    code, out, _err = run_cli(w)
+    assert code == 1 and "Ascender asked the owner (twin:chip" in out
+    code, out, _err = run_cli(w)
+    assert code == 1 and "still waits on the owner" in out
+
+
+def test_the_command_exits_1_when_blis_refuses(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch, router=ROUTER_CONFIG + "# refuse-me\n")
+    _facts_env(w, monkeypatch)
+    code, out, _err = run_cli(w)
+    assert code == 1 and "refuses it: made-up refusal: bad router value" in out
+
+
+def test_the_command_exits_2_when_it_can_t_build(cli_ws, monkeypatch):
+    stages.supply_value(cli_ws.ws, CASE, key="twin:model", choice="supply", who="Avery",
+                        source="chat", value="not-in-the-catalog")
+    code, _out, err = run_cli(cli_ws)
+    assert code == 2 and "not in BLIS's catalog" in err
+    monkeypatch.setenv("ASCENDER_BLIS_FACTS", str(cli_ws.tmp / "missing.json"))
+    code, _out, err = run_cli(cli_ws)
+    assert code == 2 and "field list can't be used" in err
+
+
+def test_the_command_is_in_the_parser():
+    p = cli.build_parser()
+    a = p.parse_args(["sim", "twin", "--case", "F-3", "--day", DAY])
+    assert a.case == "F-3" and a.day == DAY
+
+
+# --------------------------------------------------------------------------- #
+# The exits find the twin
+# --------------------------------------------------------------------------- #
+
+
+class FakeTools:
+    def __init__(self):
+        self.calls = []
+
+    def sim_check(self, setting, value=None, **kw):
+        self.calls.append(dict(kw, setting=setting, value=value))
+        return {"setting": setting, "answer": "yes", "why": "made up", "warnings": []}
+
+
+def test_the_exits_pass_the_study_s_twin_to_sim_check(w):
+    tools = FakeTools()
+    case = w.case()
+    exits._sim_check(tools, "epp: a.b", [], {}, ws=w.ws, case=case)
+    assert tools.calls[-1] == {"setting": "epp: a.b", "value": None}
+    assert w.build()["state"] == "built"
+    exits._sim_check(tools, "epp: a.b", [], {"value": "5"}, ws=w.ws, case=case)
+    assert tools.calls[-1] == {"setting": "epp: a.b", "value": "5",
+                               "twin": w.study / "twin"}
+
+
+def test_the_rung_2_plan_check_passes_the_twin(w):
+    tools = FakeTools()
+    doc = {"rung": 2, "rung_why": "x", "predicted_gain": "x", "cost_estimate": "x",
+           "side_effects_to_watch": ["x"], "sim_check": [{"setting": "s", "answer": "yes"}]}
+    stages.check_plan_fields(doc, tools, twin=w.study / "twin")
+    assert tools.calls[-1]["twin"] == w.study / "twin"
+    stages.check_plan_fields(doc, tools)
+    assert "twin" not in tools.calls[-1]
+
+
+def test_a_router_setting_gets_blis_s_answer_on_the_built_twin(w, monkeypatch):
+    """End to end: the twin built here is the one sim_check reads."""
+    assert w.build()["state"] == "built"
+    monkeypatch.setenv("ASCENDER_BLIS_FACTS", str(write_facts(w.tmp / "facts.json")))
+    monkeypatch.setattr(study_tools, "_blis_binary", lambda: w.binary)
+    t = study_tools.StudyTools(workspace=w.ws)
+    twin = T.for_case(w.ws, w.case())
+    assert twin == w.study / "twin"
+    r = t.sim_check("flowControl.priorityBands[0].maxRequests", value="50", twin=twin)
+    assert r["answer"] == "yes" and r["router_file"] == "router.yaml"
+    r = t.sim_check("flowControl.priorityBands[0].maxRequests", value="refuse-me", twin=twin)
+    assert r["answer"] == "no"

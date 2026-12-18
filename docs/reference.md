@@ -1511,7 +1511,8 @@ facts`. vLLM's own KV offload
 fields are not established, not no: BLIS models KV offload from the
 scenario's Deployment offload block, and how to use it waits for your
 answer (open question 5 on issue #209). A router setting is not
-established until the pool twin is built (a later step of issue #209). A
+established until the finding's pool twin is built (`ascender sim twin`,
+below); once it is in the study, the exits use it. A
 lead names the value it would set in `value`. A value outside the ones BLIS
 was tested on still says yes, with a warning that goes with the exit; the
 simulator round's draft answer is refused until it carries each warning,
@@ -1548,6 +1549,37 @@ write it, its evidence and tested values) and its router configs to
 makes its own, and Ascender refuses it when it came from another binary.
 `ascender sim facts --check` says whether it is current. The investigation
 doctor says whether the pinned binary is there with the right sha256.
+
+**The pool twin.** `ascender sim twin --case ID --day D` builds the BLIS
+copy of the finding's pool from the config saved on day D (or the newest
+saved before it), and writes `twin/` in the finding's study folder:
+
+- `scenario.yaml`: BLIS's Scenario and Deployment. The servers and their
+  roles come from the saved pod specs. Each server's vLLM settings come
+  from its container args; only the ones BLIS's field list writes in the
+  `engine:` block or the pool's `parallel:` block are kept. The model
+  comes from the args (or cluster.yaml `model`) and the chip from
+  cluster.yaml `gpu_type`, each looked up in BLIS's catalog (`blis catalog
+  resolve`). GPUs per node come from the chip's catalog entry, otherwise
+  from one server's GPUs.
+- `router.yaml`: the EPP's config, as it was saved.
+- `flags.json`: the server counts and the settings BLIS takes as run flags
+  (`--api-server-count`).
+- `twin.json`: every value with the saved file it came from, and every arg
+  left out and why: not modelled, unknown, redacted (a value that looks
+  secret is never kept), no place in BLIS, or KV offload, which waits for
+  your answer to open question 5 on issue #209.
+
+Then it runs `blis run --check`. A refusal stops there, with BLIS's own
+message (in twin.json too). When Ascender can't tell a fact from the saved
+config (no model, a model or chip BLIS's catalog does not have, no
+`gpu_type`, or the network between nodes for a twin of more than one
+node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
+`twin:fabric`), and never guesses. Answer with a name from BLIS's catalog
+(`ascender case supply ID --key twin:chip --value NAME --who <your name>`),
+then run it again. It reads saved data only and needs no go. Exit 0: built,
+and BLIS accepts it; 1: BLIS refuses it, or a question waits on you; 2: it
+can't be built, with why.
 
 ## Tests
 

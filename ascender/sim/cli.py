@@ -14,6 +14,16 @@ sha256 must be the lock's.
 pinned binary. Exit 0 yes, 1 no.
 
 Exit 2: the facts can't be made (no binary, a wrong sha256, BLIS failed).
+
+    ascender sim twin --case ID --day D [--binary PATH] [--workspace W] [--json]
+
+`twin` builds the finding's pool twin from the config saved on day D (or
+the newest saved before it) and writes twin/ in the finding's study folder
+(ascender/sim/twin.py), then runs `blis run --check` on it. It reads saved
+data only, runs only the pinned binary, and needs no go. Exit 0: built,
+and BLIS accepts it. Exit 1: BLIS refuses it (its own message), or a fact
+is missing and one question went to the owner (or still waits). Exit 2:
+the twin can't be built, with why.
 """
 from __future__ import annotations
 
@@ -85,6 +95,48 @@ def _cmd_facts(args) -> int:
     return 0
 
 
+def _cmd_twin(args) -> int:
+    import os
+    from ascender.investigation import sim_check as SC
+    from ascender.recorder import cli as rcli
+    from ascender.sim import twin as T
+    if not rcli.resolve_workspace(args):
+        return 2
+    ws = Path(os.path.expanduser(args.workspace))
+    facts, problem = SC.load_facts(SC.facts_file())
+    try:
+        if facts is None:
+            raise T.TwinError(f"BLIS's field list can't be used: {problem}")
+        binary = _binary(args)
+        if binary is None:
+            raise T.TwinError("no blis_apparatus_root in the machine config, and no --binary; "
+                              "Ascender can't find the pinned BLIS binary")
+        res = T.build(ws, args.case, args.day, binary=binary, facts=facts)
+    except (T.TwinError, F.FactsError) as e:
+        print(f"ascender sim twin: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True, default=str))
+    elif res["state"] in ("asked", "waits"):
+        verb = "asked the owner" if res["state"] == "asked" else "still waits on the owner"
+        print(f"The twin needs a fact the saved config does not hold; Ascender {verb} "
+              f"({res['key']}, inbox item {res['item']}):")
+        print(f"  {res['question']}")
+    else:
+        rec = res["record"]
+        print(f"wrote {res['twin']} (pool {rec['pool_id']}, config saved on "
+              f"{rec['config_day']})")
+        for role, s in rec["servers"].items():
+            print(f"  {role}: {s['count']} servers, {s['width']} GPUs each, {s['nodes']} nodes")
+        print(f"  {len(rec['values'])} values kept, {len(rec['left_out'])} args left out "
+              "(twin.json says which and why)")
+        if res["state"] == "built":
+            print("  `blis run --check` accepts it")
+        else:
+            print(f"  `blis run --check` refuses it: {res['why']}")
+    return 0 if res["state"] == "built" else 1
+
+
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("sim", help="the BLIS simulator, run by Ascender itself")
     sub = p.add_subparsers(dest="sim_command", required=True)
@@ -101,3 +153,16 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                         "binary (exit 0 yes, 1 no)")
     f.add_argument("--json", action="store_true", help="print JSON")
     f.set_defaults(func=_cmd_facts)
+    t = sub.add_parser(
+        "twin", help="build a finding's pool twin (the BLIS copy of its pool) from the config "
+                     "saved on a day, in the finding's study folder; reads saved data only")
+    t.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    t.add_argument("--day", required=True,
+                   help="the problem's day (YYYY-MM-DD): the config saved that day, else the "
+                        "newest saved before it, is used")
+    t.add_argument("--binary", default=None,
+                   help="the BLIS binary to run; default the lock's file under "
+                        "blis_apparatus_root. Its sha256 must be the lock's")
+    t.add_argument("--workspace", default=None)
+    t.add_argument("--json", action="store_true", help="print JSON")
+    t.set_defaults(func=_cmd_twin)

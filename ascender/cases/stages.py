@@ -470,7 +470,7 @@ def _ask_cant_tell(ws: Path, case_id: str, *, reason: Optional[str],
 def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: str,
               by: str, day: Optional[str] = None,
               evidence: Optional[Mapping[str, Any]] = None, lead: Any = None,
-              about_checkout: bool = False,
+              about_checkout: bool = False, about_twin: bool = False,
               environ: Optional[Mapping[str, str]] = None) -> tuple[Path, list[dict]]:
     """Write a blind-spot item; the owner answers `choice: supply` with
     `value: ...`, or `choice: unknown`. `evidence` is what the question
@@ -483,10 +483,13 @@ def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: s
     one blocked because only a person knows it. Refused (StageError)
     otherwise, naming what is missing; nothing is written. A question at
     Open about the checkout (`about_checkout`: the commit, the clone) is not
-    about a lead, and asks as before."""
-    gate = None if about_checkout else _fact_gate(ws, case, lead, need_lead=True,
-                                                  what="asking the owner for a value",
-                                                  environ=environ)
+    about a lead, and asks as before. Nor is a fact the pool twin needs and
+    the saved config does not hold (`about_twin`: the model, the chip, the
+    fabric; ascender.sim.twin)."""
+    not_a_lead = about_checkout or about_twin
+    gate = None if not_a_lead else _fact_gate(ws, case, lead, need_lead=True,
+                                              what="asking the owner for a value",
+                                              environ=environ)
     day = day or ledger.now_text()[:10]
     if evidence:
         if_unknown = ("If nobody can tell, answer `choice: unknown`: the finding is parked, "
@@ -496,7 +499,7 @@ def ask_value(ws: Path, case: dict[str, Any], *, key: str, question: str, why: s
     else:
         if_unknown = ("If nobody can tell, answer `choice: unknown`; the finding may then "
                       "end as done, \"can't tell from here\", naming what is missing.")
-    found = leads_mod.read(ws, case["case_id"]) if not about_checkout else None
+    found = leads_mod.read(ws, case["case_id"]) if not not_a_lead else None
     path, written = inbox.write_item(
         ws, day=day, kind="blind-spot", key=[case["case_id"], key],
         title=f"A value this finding needs: {key}",
@@ -1722,8 +1725,11 @@ def _check_scope_fields(doc: Mapping[str, Any]) -> list[str]:
     return errs
 
 
-def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyTools] = None
-                      ) -> list[str]:
+def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyTools] = None,
+                      *, twin: Optional[Path] = None) -> list[str]:
+    """The plan's ledger fields, checked. A rung 2 plan's settings are asked
+    of sim_check again, with the study's pool twin (`twin`) when one was
+    built, so a router setting gets BLIS's own answer."""
     errs = []
     rung = doc.get("rung")
     if rung not in (1, 2, 3):
@@ -1749,7 +1755,8 @@ def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyToo
                 elif tools is not None:
                     v = (x or {}).get("value")
                     try:
-                        got = tools.sim_check(s, value=None if v is None else str(v)
+                        got = tools.sim_check(s, value=None if v is None else str(v),
+                                              **({"twin": twin} if twin is not None else {})
                                               ).get("answer")
                     except (tools_mod.ToolError, tools_mod.Refused) as exc:
                         errs.append(f"rung 2: sim_check could not answer for {s!r}: {exc}")
@@ -1826,7 +1833,8 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     sp = study_path(ws, case, study)
     plan_md = sp / "plan.md"
     doc = read_ledger_block(plan_md)
-    errs = check_plan_fields(doc, tools)
+    from ascender.sim import twin as twin_mod
+    errs = check_plan_fields(doc, tools, twin=twin_mod.found(sp))
     from ascender.cases import exits as exits_mod
     errs += exits_mod.plan_problems(case, doc)    # a round started by an escalation
     if errs:

@@ -5,4 +5,7 @@ facts  what the pinned BLIS binary says about itself: its field list
        saved next to the lock by `ascender sim facts`.
 runcheck  `blis run --check` on a scenario: does BLIS accept it, without
           simulating it? (sim_check's answer for a router setting.)
+vllm_args  a vLLM server's container args, read as vLLM's parser reads them.
+twin      the pool twin: the BLIS copy of one pool, built from one saved
+          day's config (`ascender sim twin`).
 """

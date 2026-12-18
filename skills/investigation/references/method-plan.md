@@ -226,9 +226,10 @@ next to the lock once per machine. No list of settings is kept by hand.
   effect but has not proven it; vLLM's own KV offload fields (BLIS models
   KV offload from the scenario's Deployment offload block, and how to use
   it waits for the owner); a router setting that can't be checked yet (no
-  pool twin, which a later step builds; no value; a path the twin's router
-  config does not have; or a twin BLIS refuses as it is); or a name that is
-  none of these. A name nothing matches is never `no`.
+  pool twin, which `ascender sim twin` builds in the study; no value; a
+  path the twin's router config does not have; or a twin BLIS refuses as
+  it is); or a name that is none of these. A name nothing matches is
+  never `no`.
 
 Give a vLLM setting as a flag (`--max-num-batched-tokens`) or a field name
 (`max_num_batched_tokens`). A value outside the ones BLIS was tested on

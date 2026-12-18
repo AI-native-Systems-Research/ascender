@@ -11,7 +11,11 @@ exit 0 valid, 1 refused, 2 could not run. What it answers comes from the
 scenario text: a line `# fake: refuse` refuses, `# fake: broken` could not
 run. It also reads the router config file the scenario names
 (`endpoint_picker_config: FILE`): a value `refuse-me` in it refuses.
-Every call is logged to $FAKE_BLIS_LOG when it is set.
+Every call is logged to $FAKE_BLIS_LOG when it is set. It also answers
+`blis catalog resolve --model|--chip NAME --json` from a made-up catalog:
+models model-x (also by the source name example-org/Model-X), chips
+chip-y (packaging leaves GPUs per node open) and chip-y-packed (4 per node);
+`made-up-twice` is refused, as a name two entries claim.
 
 `make_twin()` writes a made-up pool twin: scenario.yaml naming router.yaml,
 a made-up EndpointPickerConfig (ROUTER_CONFIG), and flags.json.
@@ -97,6 +101,21 @@ FAKE = textwrap.dedent('''\
         with open(log, "a") as f:
             f.write(json.dumps(sys.argv[1:]) + "\\n")
     a = sys.argv[1:]
+    if a[:2] == ["catalog", "resolve"]:
+        kind, name = a[2].lstrip("-"), a[3]
+        if name == "made-up-twice":
+            print(f"Error: {kind} {name!r} is the source repository of 2 catalog entries",
+                  file=sys.stderr)
+            sys.exit(1)
+        known = {"model": {"model-x": "model-x", "example-org/Model-X": "model-x"},
+                 "chip": {"chip-y": "chip-y", "chip-y-packed": "chip-y-packed"}}[kind]
+        doc = {"query": name, "identity": known.get(name),
+               "reason": "made-up: known" if name in known else "made-up: no entry"}
+        if kind == "chip" and name in known:
+            doc["packaging"] = {"gpus_per_node": 4 if name == "chip-y-packed" else None,
+                                "gpus_per_rack": None}
+        print(json.dumps(doc))
+        sys.exit(0)
     if a[:1] != ["run"] or "--check" not in a:
         sys.exit(3)
     folder = Path(a[a.index("--scenarios") + 1])

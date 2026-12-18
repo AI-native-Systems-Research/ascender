@@ -65,9 +65,10 @@ The path must be there already; only a plugin parameter BLIS's router index
 names may be new. First the twin as it is is checked: when BLIS refuses
 it, the change can't be checked (not established). Then a copy of the twin,
 in a temporary folder, with the value written at the path: yes when BLIS
-accepts it, no when it refuses it. The twin itself is never changed. The
-twin is built in a later step (issue #209, phase 3); until a twin is
-given, the answer is "not established".
+accepts it, no when it refuses it. The twin itself is never changed.
+`ascender sim twin --case ID --day D` builds the twin in the finding's
+study folder (ascender/sim/twin.py), and the exits pass it here when it is
+there; until a twin is given, the answer is "not established".
 
 Reads no network. Runs no process, except `blis run --check` (twice) for a
 router setting with a twin.
@@ -97,11 +98,12 @@ STATUS_ANSWER = {"modelled": YES, "not_modelled": NO, "proven_inert": NO_EFFECT,
 #: the pinned release).
 INSTANCE_FLAGS = {None: "--num-instances", "prefill": "--prefill-instances",
                   "decode": "--decode-instances"}
-#: The pool twin's files (issue #209, phase 3). The scenario names its
+#: The pool twin's files (ascender/sim/twin.py). The scenario names its
 #: router config file itself (`router: {endpoint_picker_config: FILE}`).
 TWIN_SCENARIO, TWIN_FLAGS = "scenario.yaml", "flags.json"
 ROUTER_FILE_KEY = "endpoint_picker_config"
-TWIN_LATER = "the pool twin is built in a later step"
+NO_TWIN = ("no pool twin was given (`ascender sim twin --case ID --day D` builds one in the "
+           "finding's study folder)")
 OFFLOAD_WHY = (
     "BLIS models KV offload from the scenario's Deployment offload block (tiers, "
     "connector, spec, eviction_policy, connector_options), not from vLLM's own "
@@ -455,8 +457,8 @@ def _router_answer(out: dict, path: str, value: Any, facts: Mapping[str, Any],
     head = f"{path} is a router setting"
     if twin is None:
         out["why"] = (f"{head}: BLIS runs the router's own code, and `blis run --check` on "
-                      f"this pool's twin, with the change, says whether it takes it, but "
-                      f"{TWIN_LATER}")
+                      f"this pool's twin, with the change, says whether it takes it, and "
+                      f"{NO_TWIN}")
         return out
     twin = Path(twin)
     if not (twin / TWIN_SCENARIO).is_file():
@@ -608,7 +610,7 @@ def main(argv=None) -> int:
                     "outside the ones BLIS was tested on adds a warning; a router setting "
                     "needs it")
     ap.add_argument("--twin", default=None, help="the pool twin's folder, for a router "
-                    "setting (built in a later step)")
+                    "setting (`ascender sim twin` builds it)")
     ap.add_argument("--binary", default=None, help="the pinned BLIS binary, for --twin")
     ap.add_argument("--json", action="store_true", help="print the full result as JSON")
     args = ap.parse_args(argv)
