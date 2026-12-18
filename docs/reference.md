@@ -1689,8 +1689,9 @@ be read), or no shape score, every check is shown to you as one inbox
 question (`twin:check:CHECK`, CHECK being the check's ID): answer `pass`
 or `fail` (`ascender case supply ID --key twin:check:CHECK --value pass
 --who NAME`). Your answer holds for that check only; a rebuilt twin or traffic is
-a new check. Exit 0: it passed; 1: it failed, waits on you, or nothing
-could be scored; 2: it can't run, with why (no twin or traffic, BLIS failed
+a new check. So is a new pinned BLIS binary: a check made with another
+binary is not current, and move-on names the check again. Exit 0: it
+passed; 1: it failed, waits on you, or nothing could be scored; 2: it can't run, with why (no twin or traffic, BLIS failed
 or took too long, or another BLIS run holds the workspace's lock).
 
 **One BLIS run at a time.** The check and the before/after run each hold
@@ -1703,16 +1704,22 @@ that is gone is cleared by the next run. Nothing is ever stopped to get it.
 `ascender move-on` names the boxes in turn: the twin (of the problem's day,
 the finding's baseline snapshot), its traffic, its check, then the run.
 Each box writes its file in the study, so a later session picks up there.
-A box that can't be done (exit 2) while move-on offers it holds the
-finding as stuck until something changes. If BLIS refuses the twin, or the
-check fails or scores nothing, the simulator can't answer this round: the
-reason is the round's answer, and the idea is named untested with it
-(`ascender case untested ID --lead N`).
+A box that can't be done yet (exit 2) while move-on offers it holds the
+finding as stuck until something changes. If the twin or its traffic
+can't represent the pool at all (exit 1: say, its servers disagree, its
+roles serve different models, or the saved day has no usable request
+rate; recorded in the study as `twin-unfit.json`), BLIS refuses the twin,
+or the check fails or scores nothing, the simulator can't answer this
+round: the reason is the round's answer, and the idea is named untested
+with it (`ascender case untested ID --lead N`).
 
 The run is a launch of the investigation runtime, with capability `blis`
 (the request's `semantics`: `case`, `change` {setting, value, role} and
-`workspace`). At prepare it writes the after-twin (the twin with the one
-change: a vLLM setting in the engine block or a run flag, a server count,
+`workspace`). The change must be the plan's: a setting the finding's rung
+2 plan names in `sim_check`, with the plan's value when the plan gives
+one, and the run is prepared in that finding's own study; anything else
+is refused at prepare and again at launch. At prepare it writes the
+after-twin (the twin with the one change: a vLLM setting in the engine block or a run flag, a server count,
 or a router setting), runs `blis run --check` on it, and computes the
 run's cost: CPU minutes = requests x 5 seeds x 2 runs / the requests per
 second the check measured, and $0. That estimate is part of what is
@@ -1724,12 +1731,19 @@ ascender.sim.run PREP`: BLIS on the twin before and after, with the same 5
 seeds, one process at a time. It writes `compare.json`: for every goal of
 the pool (`objective.yaml`) the value before, after and the difference,
 each with its range over the seeds; a goal BLIS can't read (a counter
-ratio, one tier) is "not known", with why. A goal that gets worse is named
-as a side effect. Collect copies `compare.json` and `check.json` into the
+ratio, one tier, a vLLM server histogram in a prefill/decode pool) is "not
+known", with why. The EPP's normalized time per output token is read as
+end-to-end time / output tokens, and vLLM's queue time as the wait in the
+server's own queue. A goal that gets worse is named as a side effect. So
+is a rise in the share of requests that did not complete (dropped, timed
+out, or still queued or running at the end): the time goals count only
+requests that finished, so a change that sheds load would otherwise look
+like a gain. Collect copies `compare.json` and `check.json` into the
 study (`sim/<run>/`), and the draft answer cites them as "measured (sim)".
 The draft must also carry each sim_check warning of the plan word for
-word. A cancel stops the one BLIS process the run started, through its
-own handle.
+word, and the warning for the value the run set, when that value is
+outside the ones BLIS was tested on. A cancel stops the one BLIS process
+the run started, through its own handle.
 
 ## Tests
 

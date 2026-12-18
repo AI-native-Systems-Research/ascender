@@ -652,7 +652,10 @@ def ask(ws: Path, case_id: str, doc: Mapping[str, Any], rel: str, *, by: str
 
 def current(twin: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """(check.json, None) when it was made from the twin's files as they are
-    now; (None, why) otherwise."""
+    now, with the BLIS binary the lock pins now; (None, why) otherwise. A
+    check made with another binary says nothing about the pinned one, so
+    after the pin moves the check is due again (plan decision 4: every run
+    stands on a check of the binary it runs)."""
     p = Path(twin) / CHECK
     if not p.is_file():
         return None, f"no {CHECK} in the twin folder: run `ascender sim check`"
@@ -665,6 +668,12 @@ def current(twin: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     if doc.get("inputs") != input_files(twin):
         return None, (f"the twin or its traffic changed since {CHECK} was written: run "
                       "`ascender sim check` again")
+    made = str((doc.get("blis") or {}).get("binary_sha256") or "")
+    pinned = str((F.pin().get("binary") or {}).get("sha256") or "")
+    if not made or made != pinned:
+        return None, (f"{CHECK} was made with BLIS binary {made[:12] or '(not named)'}, and "
+                      f"the lock now pins {pinned[:12] or '(none)'}: run `ascender sim check` "
+                      "again on the pinned binary")
     return doc, None
 
 

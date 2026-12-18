@@ -151,8 +151,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if r is not None:
             r.stop()
 
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, _stop)
+    old = {sig: signal.signal(sig, _stop) for sig in (signal.SIGTERM, signal.SIGINT)}
     try:
         doc = run(Path(args[0]), state=state)
     except (OSError, ValueError, KeyError, TypeError) as e:
@@ -161,6 +160,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     except RunFailed as e:
         print(f"ascender.sim.run: {e}", file=sys.stderr)
         return 1
+    finally:
+        for sig, h in old.items():      # as they were (main is also called in-process)
+            signal.signal(sig, h)
     print(json.dumps({"compared": True, "goals": len(doc["goals"]),
                       "side_effects": len(doc["side_effects"])}))
     return 0

@@ -405,8 +405,21 @@ def test_servers_of_one_role_that_disagree_are_refused(tmp_path, monkeypatch):
     pods = [_pod("pool-a-vllm-5d9f-aaaaa", args=SERVE),
             _pod("pool-a-vllm-7e2c-bbbbb", args=SERVE[:3] + ["--max-num-seqs", "8"])]
     w = Ws(tmp_path, monkeypatch, pods=pods)
-    with pytest.raises(T.TwinError, match="do not all run the same vLLM command line"):
+    with pytest.raises(T.Unfit, match="do not all run the same vLLM command line"):
         w.build()
+    # A pool that can't be a twin is recorded in the study: the reason is the
+    # round's answer (cases/exits.twin_failed), not a step to try again.
+    rec = T.read_unfit(w.study)
+    assert (rec["box"], rec["day"], rec["case_id"]) == ("twin", DAY, CASE)
+    assert "do not all run the same vLLM command line" in rec["why"]
+    _facts_env(w, monkeypatch)
+    code, _out, err = run_cli(w)
+    assert code == 1 and "round's answer" in err and "stuck" not in err
+    # Once a twin is built, the record goes.
+    (tmp_path / "again").mkdir()
+    w2 = Ws(tmp_path / "again", monkeypatch)
+    (w2.study / T.UNFIT).write_text((w.study / T.UNFIT).read_text())
+    assert w2.build()["state"] == "built" and T.read_unfit(w2.study) is None
 
 
 def test_the_newest_config_on_or_before_the_day(w):

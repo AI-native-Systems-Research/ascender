@@ -21,10 +21,13 @@ Exit 2: the facts can't be made (no binary, a wrong sha256, BLIS failed).
 the newest saved before it) and writes twin/ in the finding's study folder
 (ascender/sim/twin.py), then runs `blis run --check` on it. It reads saved
 data only, runs only the pinned binary, and needs no go. Exit 0: built,
-and BLIS accepts it. Exit 1: BLIS refuses it (its own message), or a fact
-is missing and one question went to the owner (or still waits). Exit 2:
-the twin can't be built, with why, or it was written but `blis run
---check` could not run on it (a setup gap, never a refusal).
+and BLIS accepts it. Exit 1: BLIS refuses it (its own message), the pool
+as saved can't be a twin (its servers disagree, a layout BLIS has no
+place for, a fact the owner said nobody can tell: recorded in the study,
+twin-unfit.json), or a fact is missing and one question went to the owner
+(or still waits). Exit 2: the twin can't be built yet, with why, or it was
+written but `blis run --check` could not run on it (a setup gap, never a
+refusal).
 
     ascender sim traffic --case ID --day D [--workspace W] [--json]
 
@@ -32,9 +35,11 @@ the twin can't be built, with why, or it was written but `blis run
 saved series and writes traffic.yaml (a BLIS workload spec, for `blis run
 --workload-spec`) and traffic.json (where each number came from) in the
 twin/ folder of the finding's study (ascender/sim/traffic.py). It reads
-saved data only, runs nothing, and needs no go. Exit 0: written. Exit 2:
-it can't be built, with why (no problem window that day, no usable request
-rate or sizes, or the folder holds the twin of another day).
+saved data only, runs nothing, and needs no go. Exit 0: written. Exit 1:
+the saved day has no usable request rate or sizes for the pool (recorded
+in the study, twin-unfit.json). Exit 2: it can't be built yet, with why
+(no series or no problem window that day, or the folder holds the twin of
+another day).
 
     ascender sim check --case ID [--binary PATH] [--timeout S] [--workspace W] [--json]
 
@@ -53,10 +58,13 @@ another BLIS run holds the workspace's lock: one at a time).
 
 At a rung 2 round, `twin`, `traffic` and `check` are the boxes before the
 finding's `blis` run, and `ascender move-on` names each in turn
-(ascender/moving_on.py). When one of them can't be done (exit 2) while
-move-on offers it, the finding is held as stuck at that step until
-something changes (ascender.cases.holds). The owner may still run any of
-them by hand.
+(ascender/moving_on.py). When one of them can't be done yet (exit 2)
+while move-on offers it, the finding is held as stuck at that step until
+something changes (ascender.cases.holds). When the twin or its traffic
+can't represent the pool at all (exit 1, twin-unfit.json), or BLIS refuses
+the twin, or its check fails, that reason is the round's answer and the
+idea is named untested (ascender.cases.exits.twin_failed). The owner may
+still run any of them by hand.
 
 The `blis` run itself (the twin before and after one change, with the same
 seeds) is a launch of the investigation runtime, with capability `blis`
@@ -102,6 +110,18 @@ def _stopped(ws: Path, case_id: str, command: str, text: str) -> None:
         print(f"recorded: finding {case_id} is stuck at this step until something changes "
               "(a change to the finding, to repos.yaml, or a new day's snapshot)",
               file=sys.stderr)
+
+
+def _unfit(box: str, ws: Path, case_id: str, why: str) -> int:
+    """A box that can't represent the pool (twin.Unfit, traffic.Unfit):
+    recorded in the study by the build, so the round's answer is this
+    reason (`ascender move-on` names the draft step), not a stuck step.
+    Exit 1, as for a twin BLIS refuses."""
+    print(f"ascender sim {box}: {why}", file=sys.stderr)
+    print(f"This can't change by trying again, so it is the round's answer: the simulator "
+          f"can't answer it. `ascender move-on --case {case_id}` names the next step (name "
+          "the idea untested, with this reason).", file=sys.stderr)
+    return 1
 
 
 def _say(args, out: dict) -> None:
@@ -169,6 +189,8 @@ def _cmd_twin(args) -> int:
             raise T.TwinError("no blis_apparatus_root in the machine config, and no --binary; "
                               "Ascender can't find the pinned BLIS binary")
         res = T.build(ws, args.case, args.day, binary=binary, facts=facts)
+    except T.Unfit as e:
+        return _unfit("twin", ws, args.case, str(e))
     except (T.TwinError, F.FactsError) as e:
         print(f"ascender sim twin: {e}", file=sys.stderr)
         _stopped(ws, args.case, "sim-twin", str(e))
@@ -210,6 +232,8 @@ def _cmd_traffic(args) -> int:
     ws = Path(os.path.expanduser(args.workspace))
     try:
         res = TR.build(ws, args.case, args.day)
+    except TR.Unfit as e:
+        return _unfit("traffic", ws, args.case, str(e))
     except TR.TrafficError as e:
         print(f"ascender sim traffic: {e}", file=sys.stderr)
         _stopped(ws, args.case, "sim-traffic", str(e))

@@ -9,13 +9,30 @@ over the seeds.
 
 **Which goals the simulator can answer.** A goal on a latency histogram:
 TTFT (`time_to_first_token`, `ttft`), time per output token
-(`time_per_output_token`, `inter_token_latency`, `tpot`), end-to-end time
-(`e2e_request_latency`, the EPP's request `duration`) or the queue time
-(`request_queue_time`). Its quantile is read from the simulated requests
+(`time_per_output_token`, `inter_token_latency`, `tpot`), the EPP's
+normalized time per output token (`normalized_time_per_output_token`: the
+request's whole time divided by its output tokens, so TTFT is in it; read
+as a row's `e2e_us / output_tokens`, never as `tpot_us`), end-to-end time
+(`e2e_request_latency`, the EPP's request `duration`) or vLLM's queue time
+(`request_queue_time`: the wait in the server's own queue; read as a row's
+`scheduling_delay_us - gateway_queue_delay_us`, because BLIS counts the
+scheduling delay from the client's arrival, so it holds the router's
+flow-control queue too). Its quantile is read from the simulated requests
 that arrived in the problem's windows (the traffic's windows that are not
 warm-up), over every server: a Result row says no role. Any other goal (a
 counter ratio, a headroom figure, an EPP histogram of one tier or of the
-prefill side) is "not known" here, with why: never guessed.
+prefill side) is "not known" here, with why: never guessed. So is a goal
+on a vLLM server histogram in a prefill/decode pool: it measures one
+role's servers, and a Result row gives the request's times end to end
+(the KV transfer and the other role's part are in them).
+
+**Requests that did not finish.** The time goals count only the requests
+that have the time: a request BLIS dropped, timed out, or left queued or
+running at the end of the run has none. So a change that sheds load can
+look like a gain. Each seed's fates (how each request in the problem's
+windows ended) are counted before and after, and when the share of
+requests that did not complete goes up, that is a side effect too, and
+each time goal says its value leaves those requests out.
 
 **Ranges.** Each seed gives one value before and one after. "before" and
 "after" are the medians over the seeds, with the lowest and highest. The
@@ -41,16 +58,23 @@ from typing import Any, Mapping, Optional, Sequence
 SCHEMA = "blis-compare/1"
 FILE = "compare.json"
 
-#: Row fields of a Result (blisrun.read_result), in microseconds.
+#: Row fields of a Result (blisrun.read_result), in microseconds. "ntpot"
+#: and "queue" are worked out from two fields each (row_value).
 FIELDS = {"ttft": "ttft_us", "tpot": "tpot_us", "e2e": "e2e_us",
-          "queue": "scheduling_delay_us"}
+          "ntpot": "e2e_us", "queue": "scheduling_delay_us"}
 WORDS = {"ttft": "TTFT", "tpot": "time per output token", "e2e": "end-to-end time",
-         "queue": "queue time"}
-#: Words in a histogram's name -> the row field it is.
+         "ntpot": "normalized time per output token (end-to-end time / output tokens)",
+         "queue": "queue time in the server's own queue (scheduling delay minus the wait in "
+                  "the router's queue)"}
+#: Words in a histogram's name -> the row field it is. The first that
+#: matches wins, so the normalized one comes before time_per_output_token.
 _NAMES = (("time_to_first_token", "ttft"), ("ttft", "ttft"),
+          ("normalized_time_per_output_token", "ntpot"),
           ("time_per_output_token", "tpot"), ("inter_token_latency", "tpot"),
           ("tpot", "tpot"), ("e2e_request_latency", "e2e"), ("request_duration", "e2e"),
           ("request_queue_time", "queue"))
+#: The fate of a request that finished (BLIS Result, result.go FateCompleted).
+COMPLETED = "completed"
 #: The check's measures, compared too (ms).
 MEASURES = (("ttft_p50", "ttft", 0.5), ("ttft_p90", "ttft", 0.9),
             ("tpot_p50", "tpot", 0.5), ("tpot_p90", "tpot", 0.9),
@@ -74,8 +98,10 @@ def _field_of(name: str) -> Optional[str]:
     return None
 
 
-def goal_specs(objective: Optional[Mapping[str, Any]], pool_id: str) -> list[dict[str, Any]]:
-    """Every goal of the pool, with how the simulator reads it (or why not)."""
+def goal_specs(objective: Optional[Mapping[str, Any]], pool_id: str, *,
+               pd: bool = False) -> list[dict[str, Any]]:
+    """Every goal of the pool, with how the simulator reads it (or why not).
+    `pd`: the pool twin has prefill and decode servers."""
     from ascender import goals as G
     gl = ((((objective or {}).get("pools") or {}).get(pool_id) or {}).get("goals")) or []
     out = []
@@ -105,6 +131,12 @@ def goal_specs(objective: Optional[Mapping[str, Any]], pool_id: str) -> list[dic
             out.append(dict(spec, why="the simulated requests carry no tier or prefill-side "
                                       "label, so a goal on one tier or side can't be read"))
             continue
+        if pd and m.kind == "histogram":
+            out.append(dict(spec, why="in a prefill/decode pool a vLLM server histogram "
+                                      "measures one role's servers, and a simulated request's "
+                                      "times are end to end (with the KV transfer and the "
+                                      "other role's part), so this goal can't be read"))
+            continue
         field = _field_of(m.a)
         if field is None:
             out.append(dict(spec, why=f"{m.a} is not a request time the simulator gives "
@@ -132,12 +164,29 @@ def in_windows(rows: Sequence[Mapping[str, Any]], *, t0: float,
     return out
 
 
+def _num(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def row_value(r: Mapping[str, Any], field: str) -> Optional[float]:
+    """One request's value of a field, in microseconds, or None when the row
+    does not have it (a request that did not finish has no times)."""
+    v = r.get(FIELDS[field])
+    if not _num(v):
+        return None
+    if field == "ntpot":
+        n = r.get("output_tokens")
+        return float(v) / n if _num(n) and n > 0 else None
+    if field == "queue":
+        gw = r.get("gateway_queue_delay_us")
+        return max(float(v) - (float(gw) if _num(gw) else 0.0), 0.0)
+    return float(v)
+
+
 def seed_value(rows: Sequence[Mapping[str, Any]], field: str, q: float,
                unit: str = "ms") -> Optional[float]:
     """One seed's quantile of a row field, in ms or s."""
-    xs = [float(r[FIELDS[field]]) for r in rows
-          if isinstance(r.get(FIELDS[field]), (int, float))
-          and not isinstance(r.get(FIELDS[field]), bool)]
+    xs = [x for x in (row_value(r, field) for r in rows) if x is not None]
     v = percentile(xs, q)
     if v is None:
         return None
@@ -188,14 +237,64 @@ def worse(entry: Mapping[str, Any], better: Optional[str]) -> Optional[str]:
     return "yes" if sign * d["low"] > 0 else "maybe"
 
 
+def fates(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """How many requests ended each way (a row's `fate`)."""
+    out: dict[str, int] = {}
+    for r in rows:
+        f = str(r.get("fate") or "not given")
+        out[f] = out.get(f, 0) + 1
+    return out
+
+
+def _share_not_completed(rows: Sequence[Mapping[str, Any]]) -> Optional[float]:
+    if not rows:
+        return None
+    return sum(1 for r in rows if r.get("fate") != COMPLETED) / len(rows)
+
+
+def requests_side(b_rows: Sequence[Sequence[Mapping[str, Any]]],
+                  a_rows: Sequence[Sequence[Mapping[str, Any]]]) -> dict[str, Any]:
+    """The requests in the problem's windows, before and after: each seed's
+    fates, and the share that did not complete (before, after, difference,
+    each with its range; `worse` when it goes up)."""
+    e: dict[str, Any] = {
+        "what": "requests in the problem's windows that did not complete (dropped, timed "
+                "out, or still queued or running at the end of the run)",
+        "unit": "share", "better": "lower",
+        "fates": {"before": [fates(r) for r in b_rows], "after": [fates(r) for r in a_rows]},
+        **side([_share_not_completed(r) for r in b_rows],
+               [_share_not_completed(r) for r in a_rows])}
+    e.pop("difference_share", None)
+    e["worse"] = worse(e, "lower")
+    return e
+
+
+def _pct(x: float) -> str:
+    return f"{x * 100:.3g}%"
+
+
 def build(before: Sequence[Sequence[Mapping[str, Any]]],
           after: Sequence[Sequence[Mapping[str, Any]]], *, specs: Sequence[Mapping[str, Any]],
           t0: float, wins: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """{"goals", "measures", "side_effects"} from each seed's rows (in the
-    same seed order for before and after)."""
+    """{"goals", "measures", "requests", "side_effects"} from each seed's
+    rows (in the same seed order for before and after)."""
     b_rows = [in_windows(r, t0=t0, wins=wins) for r in before]
     a_rows = [in_windows(r, t0=t0, wins=wins) for r in after]
+    reqs = requests_side(b_rows, a_rows)
     goals_out, effects = [], []
+    shed = None
+    if reqs["worse"]:
+        b, a, d = reqs["before"], reqs["after"], reqs["difference"]
+        effects.append(
+            f"fewer requests complete: {_pct(a['value'])} of the requests in the problem's "
+            f"windows did not complete after the change, {_pct(b['value'])} before (from "
+            f"{d['low'] * 100:+.3g} to {d['high'] * 100:+.3g} points over the seeds"
+            + ("" if reqs["worse"] == "yes" else "; the range also holds no change")
+            + "). The time goals count only the requests that finished, so they leave these "
+              "out")
+        shed = ("the after run finished fewer of the requests; this value counts only the "
+                "requests that finished, so a gain here can come from requests left "
+                "unfinished")
     for s in specs:
         e: dict[str, Any] = {k: s.get(k) for k in ("id", "what", "metric", "target")}
         if s.get("why"):
@@ -214,6 +313,8 @@ def build(before: Sequence[Sequence[Mapping[str, Any]]],
         e["result_before"] = _met(e["before"]["value"], s.get("op"), s.get("target_value"))
         e["result_after"] = _met(e["after"]["value"], s.get("op"), s.get("target_value"))
         e["worse"] = worse(e, s.get("better"))
+        if shed:
+            e["note"] = shed
         if e["worse"]:
             d = e["difference"]
             effects.append(
@@ -231,4 +332,5 @@ def build(before: Sequence[Sequence[Mapping[str, Any]]],
         m = dict(what=f"{WORDS[field]} p{q * 100:g}", unit="ms", better="lower", **side(bv, av))
         m["worse"] = worse(m, "lower")
         measures[mid] = m
-    return {"goals": goals_out, "measures": measures, "side_effects": effects}
+    return {"goals": goals_out, "measures": measures, "requests": reqs,
+            "side_effects": effects}

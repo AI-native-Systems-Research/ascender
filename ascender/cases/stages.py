@@ -177,7 +177,9 @@ that does not name it. It also refuses the draft of a simulator round that
 does not carry, word for word, each warning sim_check gave its exit (a
 value outside the ones BLIS was tested on), and the draft of any rung 2
 round that does not carry each warning sim_check gave the plan's settings
-(record_plan keeps them as the plan's `sim_check_warnings`).
+(record_plan keeps them as the plan's `sim_check_warnings`), or the
+warning the `blis` adapter gave the value a launched run of the round set
+(ask_launch keeps them as the plan's `run_warnings`).
 
 **The cost record.** sync() is the run's collect step on Ascender's side:
 the runtime knows no case and no plan estimate. For each finished simulator
@@ -2487,6 +2489,30 @@ def _write_estimate(case: dict[str, Any], prep_id: str, est: Any) -> bool:
     return True
 
 
+def run_warnings(prep: Mapping[str, Any]) -> list[str]:
+    """The warnings the blis adapter gave the value a simulator run sets (a
+    value outside the ones BLIS was tested on), from its preparation's
+    material."""
+    mat = ((prep.get("record") or {}).get("material") or {}).get("adapter_material") or {}
+    return [str(w) for w in mat.get("warnings") or [] if str(w).strip()]
+
+
+def _write_run_warnings(case: dict[str, Any], prep_id: str, prep: Mapping[str, Any]) -> bool:
+    """Write a simulator run's own warnings into the plan's record
+    (case["plan"]["run_warnings"][prep_id]): the draft answer of the round
+    must carry them once the run was launched (exits.draft_warning_problems),
+    whatever value the plan named. True when it changed."""
+    plan = case.get("plan")
+    warns = run_warnings(prep)
+    if not isinstance(plan, dict) or not warns:
+        return False
+    got = plan.setdefault("run_warnings", {})
+    if got.get(prep_id) == warns:
+        return False
+    got[prep_id] = warns
+    return True
+
+
 def _capability(prep: Mapping[str, Any]) -> Any:
     return (prep.get("record") or {}).get("capability") or prep.get("capability")
 
@@ -2585,7 +2611,10 @@ def ask_launch(ws: Path, case_id: str, prep_id: str, *, study: Optional[str] = N
     why = grant.why
     prep = appr.show(sp, prep_id)
     est = _estimate(case, prep)
-    if _write_estimate(case, prep_id, est):
+    wrote = _write_estimate(case, prep_id, est)
+    if _capability(prep) in SIM_CAPABILITIES:
+        wrote = _write_run_warnings(case, prep_id, prep) or wrote
+    if wrote:
         q.save(case)
     if grant.ok:
         try:
@@ -2797,6 +2826,10 @@ def _draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str],
     if not draft.is_file():
         raise StageError(f"no draft answer at {draft}")
     from ascender.cases import exits as exits_mod
+    # The run was collected before its answer was drafted: copy it in now,
+    # so its cost line is written (module docstring, "The cost record"), and
+    # so the warnings of a run launched this round are checked below.
+    case = sync(ws, case_id, appr=appr, by=f"ascender case draft ({by})")
     unnamed = exits_mod.draft_problems(case, draft.read_text(encoding="utf-8"))
     if unnamed:
         raise StageError(f"{draft} does not name each idea this round could not test "
@@ -2806,13 +2839,11 @@ def _draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str],
     if unwarned:
         esc = case.get("escalation") or {}
         for_what = (f"the simulator run this round is for (lead {esc.get('lead')})"
-                    if esc.get("to") == "simulator" else "the plan's settings")
+                    if esc.get("to") == "simulator"
+                    else "the plan's settings and the value its run set")
         raise StageError(f"{draft} does not carry each warning sim_check gave {for_what}: "
                          "copy each into the answer, word for word, so the operators see "
                          "how sure BLIS's answer is: " + "; ".join(unwarned))
-    # The run was collected before its answer was drafted: copy it in now,
-    # so its cost line is written (module docstring, "The cost record").
-    case = sync(ws, case_id, appr=appr, by=f"ascender case draft ({by})")
     digest = _sha(draft)
     for r in case.get("rounds") or []:
         if (r.get("draft") or {}).get("sha256") == digest:

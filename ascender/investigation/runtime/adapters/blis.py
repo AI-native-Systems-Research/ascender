@@ -22,10 +22,15 @@ Request (experiment-request body; `capability: blis`):
 
 validate: the semantics; the pinned binary is there and its sha256 is the
 lock's; BLIS's field list (`ascender sim facts`) is from that binary; the
-finding's twin, its traffic and its check exist; the check is current
-(made from the twin's files as they are now) and passed (by the owner's
-tolerance or the owner's own answer); the run's output folder does not
-exist yet; and no other BLIS run holds the workspace's lock.
+finding is the one whose study this run is prepared in; the change is the
+plan's (its setting is one the finding's rung 2 plan names in sim_check,
+and its value is the plan's when the plan gives one: the plan's go covers
+that change only); the finding's twin, its traffic and its check exist;
+the check is current (made from the twin's files as they are now, with the
+binary the lock pins now) and passed (by the owner's tolerance or the
+owner's own answer); the run's output folder does not exist yet; and no
+other BLIS run holds the workspace's lock. The runtime validates again at
+launch, so a plan or pin that changed after the preparation stops it.
 
 prepare: the before files (the twin as checked), the after files (the same
 files with the change, ascender/sim/change.py), check.json and run.json, as
@@ -33,7 +38,10 @@ the preparation's input files (so their digests are material). Then `blis
 run --check` on the after files: a refusal stops here, with BLIS's own
 message. The cost estimate is computed here (ascender/sim/cost.py: the
 traffic's requests, the seeds, two runs, the check's measured speed;
-dollars 0) and goes in the material, so the approval is bound to it.
+dollars 0) and goes in the material, so the approval is bound to it. So
+does any warning for the value the run sets (outside the values BLIS was
+tested on): Ascender copies it into the finding at the launch's ask
+(stages.ask_launch), and the draft answer must carry it.
 
 classify: compare.json written and exit 0 -> completed (`compared`);
 a cancel and no compare.json -> cancelled; anything else -> failed, with
@@ -92,6 +100,15 @@ def _same_files(before: Mapping[str, str], after: Mapping[str, str]) -> bool:
         except yaml.YAMLError:
             return False
     return True
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """Whether two values of a setting are the same (as numbers when both
+    read as numbers; else as text, case and outer spaces not counted)."""
+    try:
+        return float(str(a).strip()) == float(str(b).strip())
+    except (TypeError, ValueError):
+        return str(a).strip().strip("`'\"").lower() == str(b).strip().strip("`'\"").lower()
 
 
 def _sem(request: Mapping[str, Any]) -> dict[str, Any]:
@@ -193,6 +210,52 @@ class BlisAdapter(Adapter):
             out.append(f"semantics.workspace: {ws} is not a folder")
         return out
 
+    @staticmethod
+    def plan_problems(case: Mapping[str, Any], change: Mapping[str, Any]) -> list[str]:
+        """Why the change is not the one the finding's plan names: the plan
+        must be at rung 2, the setting one its sim_check says yes to, and the
+        value the plan's when the plan gives one. [] = it is the plan's."""
+        from ascender.investigation import sim_check as SC
+        fields = ((case.get("plan") or {}).get("fields")) or {}
+        cid = case.get("case_id")
+        if fields.get("rung") != 2:
+            return [f"finding {cid} has no rung 2 plan, so no simulator run is planned for it"]
+        rows = [x for x in fields.get("sim_check") or []
+                if isinstance(x, Mapping) and str(x.get("answer")) == "yes"]
+        setting = str(change.get("setting") or "")
+        want = SC._key(SC._split(setting)[0])
+        hits = [x for x in rows if SC._key(SC._split(str(x.get("setting") or ""))[0]) == want]
+        if not hits:
+            names = ", ".join(repr(str(x.get("setting"))) for x in rows) or "none"
+            return [f"semantics.change.setting {setting!r} is not a setting the finding's plan "
+                    f"names in sim_check ({names}); the run tests the plan's change only, so "
+                    "another setting needs a new plan"]
+        values = []
+        for x in hits:
+            v = x.get("value")
+            if v is None:
+                v = SC._split(str(x.get("setting") or ""))[1]
+            if v is not None:
+                values.append(v)
+        if values and not any(_same_value(change.get("value"), v) for v in values):
+            return [f"semantics.change.value {change.get('value')!r} is not the value the "
+                    f"finding's plan names for {setting} ({', '.join(map(repr, values))}); the "
+                    "run tests the plan's change only, so another value needs a new plan"]
+        return []
+
+    @staticmethod
+    def study_problems(ws: Path, case: Mapping[str, Any], ctx: AdapterContext) -> list[str]:
+        """Why this run is not prepared in the finding's own study (the
+        runtime's folder, ctx.runs_dir, is the study the run belongs to)."""
+        from ascender.sim import twin as T
+        sp = T.study_of(ws, case)
+        here = Path(ctx.runs_dir)
+        if sp is None or sp.resolve() != here.resolve():
+            return [f"semantics.case: finding {case.get('case_id')}'s study is "
+                    f"{sp if sp is not None else 'not known'}, and this run is prepared in "
+                    f"{here}; a run is prepared in its own finding's study"]
+        return []
+
     def _binary_problems(self, request: Mapping[str, Any], ctx: AdapterContext
                          ) -> tuple[list[str], Optional[Path]]:
         from ascender.sim import facts as F
@@ -268,7 +331,11 @@ class BlisAdapter(Adapter):
             return out
         sem = _sem(request)
         ws = Path(sem["workspace"])
-        out += self.twin_state(ws, str(sem["case"]))["problems"]
+        st = self.twin_state(ws, str(sem["case"]))
+        if st["case"] is not None:
+            out += self.study_problems(ws, st["case"], ctx)
+            out += self.plan_problems(st["case"], sem["change"])
+        out += st["problems"]
         o = self.out_dir(ctx)
         if o.exists():
             out.append(f"the run's output folder {o} already exists; every run needs a fresh "
@@ -290,8 +357,12 @@ class BlisAdapter(Adapter):
         sem = _sem(request)
         ws = Path(sem["workspace"])
         st = self.twin_state(ws, str(sem["case"]))
-        if st["problems"]:
-            raise PrepareError(st["problems"])
+        bad = st["problems"]
+        if st["case"] is not None:
+            bad = (self.study_problems(ws, st["case"], ctx)
+                   + self.plan_problems(st["case"], sem["change"]) + bad)
+        if bad:
+            raise PrepareError(bad)
         twin, rec, traffic, check, case = (st["twin"], st["record"], st["traffic"],
                                            st["check"], st["case"])
         facts, why = SC.load_facts(SC.facts_file())
@@ -330,7 +401,8 @@ class BlisAdapter(Adapter):
         day = str(rec.get("day"))
         wins = [w for w in CK.windows_of(traffic, day) if not w["warm_up"]]
         objective, _digest = G.objective_doc(ws)
-        specs = CP.goal_specs(objective, str(case["pool_id"]))
+        specs = CP.goal_specs(objective, str(case["pool_id"]),
+                              pd="prefill" in (rec.get("servers") or {}))
         seeds = list(BR.SEEDS)
         est = CO.for_twin(traffic, check, len(seeds))
         pin = F.pin()

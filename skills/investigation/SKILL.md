@@ -270,11 +270,14 @@ problem's day), `ascender sim traffic` (the problem's hours) and `ascender
 sim check` (the twin replayed against its day; it must pass). Then write
 the request with capability `blis`: `semantics` holds `case` (the
 finding's ID), `change` (`setting`, `value`, and `role` for one side of a
-split pool) and `workspace` (the workspace folder). `RT prepare` writes the
+split pool: the plan's `sim_check` setting, with the plan's value when it
+gives one; any other change is refused) and `workspace` (the workspace
+folder). `RT prepare` writes the
 after-twin, runs `blis run --check` on it, and computes the run's cost from
 the check's measured speed (dollars 0: it runs on this computer's CPU).
-That computed cost is what the limit is checked against. If BLIS refuses
-the twin or its check fails, the simulator can't answer this round: say
+That computed cost is what the limit is checked against. If the twin or
+its traffic can't represent the pool (the command exits 1 and says so),
+BLIS refuses the twin, or its check fails, the simulator can't answer this round: say
 so in the answer, with the reason, and name the idea untested (`ascender
 case untested ID --lead N`). Detail: `references/runtime-protocol.md`.
 
@@ -288,7 +291,8 @@ Runtime launches: `RT collect <inv-id>`, then `RT result <inv-id>` (add `--outco
 never infers one). A `blis` run's collect copies `compare.json` and
 `check.json` into the study's `sim/<inv-id>/`: cite them for each goal's
 before, after and difference as "measured (sim)", and name each goal that
-gets worse as a side effect. Legacy paths: `python -m ascender.investigation.collect_spotlights`
+gets worse as a side effect, and a rise in requests that did not complete
+(compare.json `requests`). Legacy paths: `python -m ascender.investigation.collect_spotlights`
 (`spotlights`), `python -m ascender.investigation.collect_telemetry` (`telemetry`). All are
 read-only and merge their own key into `collection.json`. After each result,
 add a `## Step log` entry to `plan.md` (interpretation, remaining

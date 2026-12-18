@@ -952,16 +952,30 @@ def next_text(case_id: str, to: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+#: What a box that can't represent the pool (twin.UNFIT) means, by box.
+UNFIT_WORDS = {"twin": "the pool can't be made into a BLIS twin",
+               "traffic": "the problem's traffic can't be rebuilt for BLIS"}
+
+
 def twin_failed(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
-    """Why a rung 2 round's pool twin can't answer it (issue #209): BLIS
-    refused the twin when it was built, or the twin's check failed or could
-    score nothing (ascender/sim/check.py, with the owner's answer read).
-    None when it did not fail: no twin yet, a twin not checked, a check
-    that is not current or still waits, or a passed one. Reads files only."""
+    """Why a rung 2 round's pool twin can't answer it (issue #209): the
+    twin or its traffic can't represent the pool on the problem's day (the
+    study's twin.UNFIT record: servers that disagree, no usable request
+    rate, ...), BLIS refused the twin when it was built, or the twin's
+    check failed or could score nothing (ascender/sim/check.py, with the
+    owner's answer read). None when it did not fail: no twin yet, a twin
+    not checked, a check that is not current or still waits, or a passed
+    one. Reads files only."""
     if case.get("rung") != 2:
         return None
     from ascender.sim import check as CK, runcheck, twin as T
-    twin = T.found(T.study_of(ws, case))
+    sp = T.study_of(ws, case)
+    bad = T.read_unfit(sp)
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    if bad is not None and (not day or bad.get("day") == day):
+        return (f"{UNFIT_WORDS.get(str(bad.get('box')), 'a box before the run failed')} "
+                f"({bad.get('day')}): {bad.get('why')}")
+    twin = T.found(sp)
     if twin is None:
         return None
     try:
@@ -1161,14 +1175,24 @@ def draft_warning_problems(case: Mapping[str, Any], text: str) -> list[str]:
     does not carry word for word: the simulator exit's that started the
     round, and a rung 2 plan's for its settings (the plan's
     `sim_check_warnings`, stages.record_plan). The exit's are none once the
-    owner sent the round's plan back (its shape is the owner's call then)."""
+    owner sent the round's plan back (its shape is the owner's call then).
+    Also each warning the `blis` adapter gave the value a launched run of
+    this round actually set (the plan's `run_warnings`, written at the
+    launch's ask, stages.ask_launch), so a value the plan did not name is
+    warned about too."""
     from ascender.investigation import sim_check as SC
     warns: list[str] = []
     esc = case.get("escalation")
     if isinstance(esc, Mapping) and esc.get("to") == "simulator" and not esc.get("sent_back"):
         warns += [str(w) for w in (esc.get("sim_check") or {}).get("warnings") or []]
     if case.get("rung") == 2:
-        warns += [str(w) for w in (case.get("plan") or {}).get("sim_check_warnings") or []]
+        plan = case.get("plan") or {}
+        warns += [str(w) for w in plan.get("sim_check_warnings") or []]
+        ran = {str(x.get("prep_id")) for x in case.get("launches") or []
+               if isinstance(x, Mapping)}
+        for pid, ws_ in (plan.get("run_warnings") or {}).items():
+            if str(pid) in ran:
+                warns += [str(w) for w in ws_ or []]
     low = _draft_text(text)
     out: list[str] = []
     for w in warns:

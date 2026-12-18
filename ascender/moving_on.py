@@ -462,8 +462,9 @@ def _sim_chain(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     that writes its own file, so a later session picks up where this one
     stopped. Then the run itself (None: the launch step, as before).
     {"step", "why", "day", "work"} for the next box, or {"stop", "why"}.
-    A failed box (BLIS refused the twin, its check failed or scored
-    nothing) makes the round's answer: the draft step, with the reason.
+    A failed box (the twin or its traffic can't represent the pool, BLIS
+    refused the twin, its check failed or scored nothing) makes the round's
+    answer: the draft step, with the reason.
     With no study folder, None (the launch step, as before). Reads only."""
     from ascender.cases import exits
     from ascender.sim import check as CK, traffic as TR, twin as T
@@ -475,14 +476,14 @@ def _sim_chain(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     if not day:
         return {"stop": "unclear", "why": "the simulator run needs the pool twin of the "
                 "problem's day, and the finding names no day (no baseline snapshot)"}
-    twin = T.found(sp)
-    if twin is None:
-        return {"step": "twin", "day": day, "why": "the simulator run needs the finding's pool "
-                f"twin, built from the config saved on the problem's day ({day})"}
     failed = exits.twin_failed(ws, case)
     if failed is not None:
         return {"step": "draft", "why": f"the simulator can't answer this round: {failed}",
                 "work": SIM_FAILED_WORK.format(why=failed, id=cid)}
+    twin = T.found(sp)
+    if twin is None:
+        return {"step": "twin", "day": day, "why": "the simulator run needs the finding's pool "
+                f"twin, built from the config saved on the problem's day ({day})"}
     try:
         rec = json.loads((twin / T.RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):

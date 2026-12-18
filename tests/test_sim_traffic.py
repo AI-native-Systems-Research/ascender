@@ -537,9 +537,15 @@ def test_no_usable_rate_stops_with_why_and_writes_nothing(w):
         w.build()
     assert "no usable request rate" in str(e.value)
     assert "vllm:request_success_total): none saved" in str(e.value)
+    assert isinstance(e.value, TR.Unfit)
     code, out, err = _cli("sim", "traffic", "--case", CASE, "--day", DAY,
                           "--workspace", str(w.ws))
-    assert code == 2 and "no usable request rate" in err and out == ""
+    # The saved day can't give it, and never will: the round's answer, not
+    # a stuck step (exit 1, recorded in the study).
+    assert code == 1 and "no usable request rate" in err and out == ""
+    assert "round's answer" in err and "stuck" not in err
+    rec = T.read_unfit(w.study)
+    assert (rec["box"], rec["day"]) == ("traffic", DAY)
     assert not (w.study / "twin").exists()
 
 

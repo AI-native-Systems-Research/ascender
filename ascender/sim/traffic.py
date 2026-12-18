@@ -156,6 +156,14 @@ class TrafficError(Exception):
     """The traffic can't be built; the message says why."""
 
 
+class Unfit(TrafficError):
+    """The saved day can't give the traffic BLIS needs (no usable request
+    rate or sizes for the pool), and trying again will not change that: the
+    day's series are saved once. The reason is the round's answer
+    (cases/exits.twin_failed), never a stuck step. build() records it in
+    the study (twin.UNFIT)."""
+
+
 # --------------------------------------------------------------------------- #
 # BLIS's workload spec, v0.26.0 (inference-sim sim/workload/spec.go)
 # --------------------------------------------------------------------------- #
@@ -632,7 +640,7 @@ def rates(series: wr.Series, view: Any, day: str, wins: list, config: Config
                          "file": f"snapshots/{day}/series/{folder}/", "over": words,
                          "router_not_used": tried[0]}, got)
         tried.append(f"vLLM ({VLLM_REQUESTS}): {why}")
-    raise TrafficError("the saved day has no usable request rate for the pool, so no traffic "
+    raise Unfit("the saved day has no usable request rate for the pool, so no traffic "
                        "is built: " + "; ".join(tried))
 
 
@@ -680,7 +688,7 @@ def size_tables(series: wr.Series, view: Any, day: str, wins: list, which: str,
                          "router_not_used": tried[0]}, row)
             why = why or "no request in the span"
         tried.append(f"vLLM ({VLLM_SIZES[which]}): {why}")
-    raise TrafficError(f"the saved day has no {which} sizes for the pool in the span, and "
+    raise Unfit(f"the saved day has no {which} sizes for the pool in the span, and "
                        "sizes are never invented: " + "; ".join(tried))
 
 
@@ -765,8 +773,24 @@ def write(target: Path, doc: Mapping[str, Any], head: str, record: Mapping[str, 
 
 def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
           ) -> dict[str, Any]:
+    """_build, and the study's record of traffic the saved day can't give
+    (twin.UNFIT): written when Unfit is raised, dropped once traffic is
+    built."""
+    from ascender.sim import twin as T
+    try:
+        out = _build(ws, case_id, day, by=by)
+    except Unfit as e:
+        T.note_unfit(ws, case_id, "traffic", day, str(e), by=by)
+        raise
+    T.clear_unfit(Path(out["traffic"]).parent.parent, "traffic")
+    return out
+
+
+def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
+           ) -> dict[str, Any]:
     """Build the finding's traffic for `day`. Returns {"traffic", "record"}.
-    Raises TrafficError when it can't be built, with why."""
+    Raises TrafficError when it can't be built, with why (Unfit when the
+    saved day can't give it)."""
     from ascender import goals
     from ascender.cases import store
     from ascender.sim import facts as F, twin as T
@@ -822,7 +846,7 @@ def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
         added, dropped = wr.add_buckets(r.value for r in row if r.known)
         whole[k] = empirical(added)
         if whole[k] is None:
-            raise TrafficError(f"the {k} sizes of the span ({src['metric']}) give no table, and "
+            raise Unfit(f"the {k} sizes of the span ({src['metric']}) give no table, and "
                                "sizes are never invented")
         if dropped:
             src["edges_note"] = wr.edges_note(dropped)

@@ -29,6 +29,7 @@ from ascender.investigation.runtime.adapters.blis import BlisAdapter
 from ascender.investigation.runtime.preparation import PrepareError
 from ascender.sim import (change as CH, check as CK, compare as CP, cost as CO, lock as LK,
                           run as RUN, twin as T)
+from ascender.cases import store
 from blis_fakes import FIELDS, write_facts
 from test_sim_check_run import CASE, DAY, Popens, Ws
 
@@ -53,9 +54,21 @@ GOALS = {"pools": {"pool-a": {"goals": [
 ]}}}
 
 
+#: The finding's rung 2 plan: the settings its sim_check says yes to.
+PLAN_SIM_CHECK = [{"setting": "max_num_seqs", "answer": "yes"},
+                  {"setting": "made-up-scorer.threshold", "answer": "yes"}]
+
+
 class World(Ws):
     """Ws, with a twin whose scenario has a Deployment (a change needs
-    one), BLIS's made-up field list, the pool's goals, and a passed check."""
+    one), BLIS's made-up field list, the pool's goals, a rung 2 plan, and a
+    passed check."""
+
+    def plan(self, sim_check):
+        q = store.LocalWorkQueue(self.ws)
+        c = q.get(CASE)
+        c["plan"] = {"fields": {"rung": 2, "sim_check": sim_check}}
+        q.save(c)
 
     def make_twin(self, servers):
         from blis_fakes import make_twin
@@ -68,6 +81,7 @@ class World(Ws):
     def ready(self, monkeypatch):
         monkeypatch.setenv("ASCENDER_BLIS_FACTS", str(write_facts(self.tmp / "facts.json")))
         (self.ws / "objective.yaml").write_text(yaml.safe_dump(GOALS))
+        self.plan(PLAN_SIM_CHECK)
         self.measured()
         self.tolerance({"level": 100.0, "shape": -1.0})
         assert self.run()["doc"]["outcome"] == "passed"
@@ -268,6 +282,66 @@ def test_a_goal_that_gets_worse_is_a_side_effect():
     assert set(got["measures"]) == {m for m, _f, _q in CP.MEASURES}
 
 
+def test_requests_that_do_not_finish_after_the_change_are_a_side_effect():
+    """A change that sheds load: the after run drops a third of the requests.
+    Those rows have no times, so the TTFT goal looks better; the fates are
+    compared, and the drop is a side effect each time goal points at."""
+    specs = CP.goal_specs(GOALS, "pool-a")
+    wins = [{"start": 0.0, "end": 100.0}]
+
+    def done(ttfts):
+        return [dict(r, fate="completed") for r in _rows(ttfts)]
+    before = [done([300, 310, 320]), done([301, 311, 321])]
+    after = []
+    for b in before:
+        a = [dict(r) for r in b]
+        a[2] = {"arrival_us": a[2]["arrival_us"], "fate": "dropped",
+                "drop_reason": "made-up reason"}
+        a[0]["ttft_us"], a[1]["ttft_us"] = 100_000, 110_000
+        after.append(a)
+    got = CP.build(before, after, specs=specs, t0=0.0, wins=wins)
+    g = got["goals"][0]
+    assert g["worse"] is None and g["difference"]["value"] < 0      # looks like a gain
+    assert "counts only the requests that finished" in g["note"]
+    r = got["requests"]
+    assert r["worse"] == "yes" and r["before"]["value"] == 0
+    assert r["after"]["value"] == pytest.approx(1 / 3, abs=1e-6)
+    assert r["fates"]["after"][0] == {"completed": 2, "dropped": 1}
+    assert len(got["side_effects"]) == 1
+    assert got["side_effects"][0].startswith("fewer requests complete: 33.3% of the requests")
+    same = CP.build(before, before, specs=specs, t0=0.0, wins=wins)
+    assert same["requests"]["worse"] is None and "note" not in same["goals"][0]
+
+
+def test_each_goal_metric_reads_the_row_value_that_means_the_same():
+    """The EPP's normalized time per output token holds TTFT (end-to-end /
+    output tokens), never BLIS's tpot; vLLM's queue time is the wait in the
+    server's own queue, without the router's; a vLLM server goal in a
+    prefill/decode pool is not known."""
+    goals = {"pools": {"pool-a": {"goals": [
+        {"id": "ntpot", "target": "< 0.05 s",
+         "metric": "inference_objective_normalized_time_per_output_token_seconds p90"},
+        {"id": "queue", "target": "< 1 s",
+         "metric": "vllm:request_queue_time_seconds (role decode) p90"},
+        {"id": "pre-ttft", "target": "< 1 s",
+         "metric": "vllm:time_to_first_token_seconds (role prefill) p90"}]}}}
+    ntpot, queue, pre = CP.goal_specs(goals, "pool-a")
+    assert (ntpot["field"], queue["field"], pre["field"]) == ("ntpot", "queue", "ttft")
+    row = {"arrival_us": 0, "ttft_us": 400_000, "tpot_us": 10_000, "e2e_us": 900_000,
+           "output_tokens": 51, "scheduling_delay_us": 300_000,
+           "gateway_queue_delay_us": 250_000}
+    assert CP.row_value(row, "ntpot") == pytest.approx(900_000 / 51)
+    assert CP.row_value(row, "queue") == 50_000
+    assert CP.row_value(dict(row, output_tokens=0), "ntpot") is None
+    assert CP.row_value({"arrival_us": 0, "scheduling_delay_us": 7}, "queue") == 7
+    # 17.6 ms per token: over the 10 ms tpot would say, so the goal is missed.
+    got = CP.build([[row]], [[row]], specs=[ntpot], t0=0.0, wins=[{"start": 0, "end": 9}])
+    assert got["goals"][0]["after"]["value"] == pytest.approx(0.017647, abs=1e-6)
+    _n, _q, pre_pd = CP.goal_specs(goals, "pool-a", pd=True)
+    assert "prefill/decode pool" in pre_pd["why"] and "field" not in pre_pd
+    assert all("field" not in x for x in CP.goal_specs(goals, "pool-a", pd=True)[1:])
+
+
 def test_requests_outside_the_problem_s_windows_are_left_out():
     rows = _rows([100]) + _rows([900], t=500.0)
     assert len(CP.in_windows(rows, t0=0.0, wins=[{"start": 0, "end": 100}])) == 1
@@ -278,8 +352,10 @@ def test_requests_outside_the_problem_s_windows_are_left_out():
 # --------------------------------------------------------------------------- #
 
 
-def _ctx(w, name="prep-made-up-1"):
-    runs = w.tmp / "runs"
+def _ctx(w, name="prep-made-up-1", runs=None):
+    """The runtime's context: its folder is the finding's study, as the
+    runtime's DB lives in the study (runs/<repo>/<slug>/.runtime/)."""
+    runs = runs or w.study
     runs.mkdir(exist_ok=True)
     return AdapterContext(target=w.tmp, runs_dir=runs,
                           prep_dir=runs / ".runtime" / "prepared" / name, env={})
@@ -329,6 +405,51 @@ def test_validate_names_every_missing_part(w, tmp_path):
         assert words in text
     (w.twin / CK.CHECK).unlink()
     assert any("the twin's check: no check.json" in p for p in ad.validate(_request(w), ctx))
+
+
+def test_a_check_made_with_another_blis_binary_stops_the_run(w):
+    """The pin moved after the check: the check is not current, so the run
+    does not stand on it (check.current compares check.json's binary)."""
+    doc = json.loads((w.twin / CK.CHECK).read_text())
+    assert CK.current(w.twin)[0] is not None
+    doc["blis"]["binary_sha256"] = "e" * 64
+    (w.twin / CK.CHECK).write_text(json.dumps(doc))
+    got, why = CK.current(w.twin)
+    assert got is None and "made with BLIS binary eeeeeeeeeeee" in why
+    probs = _adapter(w).validate(_request(w), _ctx(w))
+    assert any("made with BLIS binary eeeeeeeeeeee" in p for p in probs)
+
+
+def test_the_run_s_change_must_be_the_plan_s(w):
+    """The plan's go covers its change only: another setting, another value
+    than the plan names, or no rung 2 plan stops validate (and prepare)."""
+    ad, ctx = _adapter(w), _ctx(w)
+    probs = ad.validate(_request(w, {"setting": "api_server_count", "value": 4}), ctx)
+    assert any("'api_server_count' is not a setting the finding's plan names" in p
+               for p in probs)
+    with pytest.raises(PrepareError, match="not a setting the finding's plan names"):
+        ad.prepare(_request(w, {"setting": "api_server_count", "value": 4}), ctx)
+    w.plan([{"setting": "--max-num-seqs", "answer": "yes", "value": "64"}])
+    assert ad.validate(_request(w, {"setting": "max_num_seqs", "value": 64}), ctx) == []
+    probs = ad.validate(_request(w, {"setting": "max_num_seqs", "value": 4096}), ctx)
+    assert any("4096 is not the value the finding's plan names" in p for p in probs)
+    w.plan([{"setting": "max_num_seqs=32", "answer": "yes"}])
+    assert any("not the value" in p for p in ad.validate(_request(w), ctx))
+    w.plan([{"setting": "max_num_seqs", "answer": "no"}])
+    assert any("not a setting the finding's plan names" in p
+               for p in ad.validate(_request(w), ctx))
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(CASE)
+    c["plan"]["fields"]["rung"] = 1
+    q.save(c)
+    assert any("has no rung 2 plan" in p for p in ad.validate(_request(w), ctx))
+
+
+def test_the_run_is_prepared_in_its_own_finding_s_study(w):
+    other = w.tmp / "runs" / "another-study"
+    other.mkdir(parents=True)
+    probs = _adapter(w).validate(_request(w), _ctx(w, runs=other))
+    assert any("a run is prepared in its own finding's study" in p for p in probs)
 
 
 def test_a_check_that_did_not_pass_stops_the_run(w):
@@ -477,6 +598,69 @@ def test_a_cancel_stops_the_blis_process_by_its_own_handle(w, monkeypatch):
                      record, ctx)
     assert ns.state == "cancelled"
     assert not LK.lock_path(w.ws).exists()
+
+
+def test_sigterm_to_the_run_stops_its_blis_process_and_says_so(w, monkeypatch):
+    """The runtime's cancel sends SIGTERM to the run. main()'s handler marks
+    the run stopped and kills the one BLIS process it started, by its own
+    handle: the run ends at once, writes error.json, and restores the
+    handlers it found. The signal goes to this test's own main thread (the
+    thread main() runs in); nothing else is signalled."""
+    import signal
+    ctx = _ctx(w)
+    _ad, prep, _rec = _prepare(w, ctx)
+    spec_path = ctx.prep_dir / RUN.RUN_FILE
+    spec = json.loads(spec_path.read_text())
+    spec["timeout_s"] = 20          # without the handler, the hang ends here, not at once
+    spec_path.write_text(json.dumps(spec))
+    monkeypatch.setenv("FAKE_BLIS_RUN", "hang")
+    calls = len(w.log.read_text().splitlines()) if w.log.exists() else 0
+    seen: list = []
+    def mine(*_a):           # stands in for whatever handler the caller had
+        seen.append("not main's handler")
+    before = signal.signal(signal.SIGTERM, mine)
+    main_id = threading.main_thread().ident
+
+    def send():
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            lines = w.log.read_text().splitlines() if w.log.exists() else []
+            if any("--seed" in x for x in lines[calls:]):
+                break
+            time.sleep(0.05)
+        time.sleep(0.3)
+        signal.pthread_kill(main_id, signal.SIGTERM)
+    th = threading.Thread(target=send)
+    try:
+        th.start()
+        start = time.monotonic()
+        code = RUN.main([str(ctx.prep_dir)])
+        took = time.monotonic() - start
+        th.join(30)
+        after = signal.getsignal(signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert seen == [] and after is mine          # main's handler ran, then was undone
+    assert code == 1 and took < 15
+    err = json.loads((Path(prep.non_material["output_folder"]) / RUN.ERROR_FILE).read_text())
+    assert err["stopped"] is True and err["why"].startswith("stopped by a cancel")
+    assert not LK.lock_path(w.ws).exists()
+
+
+def test_stop_from_inside_the_runner_s_own_lock_does_not_hang(w):
+    """A signal handler can run while the same thread holds the runner's lock
+    (starting a process): stop() must take it again, not wait for itself."""
+    from ascender.sim import blisrun as BR
+    r = BR.Runner(w.binary, w.twin, w.tmp / "out", horizon=10)
+    done = threading.Event()
+
+    def inside():
+        with r._lock:
+            r.stop()
+        done.set()
+    th = threading.Thread(target=inside, daemon=True)
+    th.start()
+    assert done.wait(5) and r._stopped
 
 
 def test_the_module_says_how_to_use_it_and_refuses_a_bad_folder(tmp_path, capsys):

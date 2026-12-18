@@ -670,14 +670,24 @@ def _rung(case: Mapping[str, Any]) -> Any:
 
 
 def _estimate(case: Mapping[str, Any]) -> Any:
-    """The plan's cost estimate; for a simulator run, the newest one Ascender
-    computed and wrote into the plan's record (stages._write_estimate)."""
+    """The plan's cost estimate (its text); for a simulator run, the newest
+    one Ascender computed and wrote into the plan's record
+    (stages._write_estimate), as it is: a mapping parse_estimate takes
+    whole, never re-read from its words. _estimate_text gives its words."""
     plan = case.get("plan") or {}
     computed = [e for e in (plan.get("cost_computed") or {}).values()
-                if isinstance(e, Mapping) and e.get("text")]
+                if isinstance(e, Mapping) and e.get("computed") is True]
     if computed:
-        return computed[-1]["text"]
+        return dict(computed[-1])
     return (plan.get("fields") or {}).get("cost_estimate")
+
+
+def _estimate_text(est: Any) -> Optional[str]:
+    """The words of an estimate _estimate gave: a computed one's text (or why
+    it has no figure), else the plan's text."""
+    if isinstance(est, Mapping) and est.get("computed") is True:
+        return str(est.get("text") or est.get("why_not") or "") or None
+    return str(est) if est is not None and str(est).strip() else None
 
 
 def _launch_text(launches: Sequence[Mapping[str, Any]]) -> str:
@@ -751,7 +761,7 @@ def _steps(case: Mapping[str, Any], events: Sequence[Mapping[str, Any]], *, done
     # Test plan
     plan = case.get("plan") or {}
     rung = _rung(case)
-    est = _estimate(case)
+    est = _estimate_text(_estimate(case))
     method = METHODS.get(rung, "the method is not chosen yet")
     desc = method + (f" ({est})" if est else "")
     plan_ok = _approval(case, events, ("plan",), ("plan-approved",))
@@ -1593,9 +1603,12 @@ def _go_card(f: Mapping[str, Any], case: Mapping[str, Any], ref: Mapping[str, An
                             "hours": None, "dollars": None}
     if costed:
         p = parse_estimate(est)
-        cost.update(estimate=_short(est, 400) if str(est or "").strip() else None,
+        words = _estimate_text(est)
+        computed = isinstance(est, Mapping) and est.get("computed") is True
+        cost.update(estimate=_short(words, 400) if words else None,
                     hours=p["hours"], dollars=p["dollars"])
-        cost["text"] = (f"the plan's estimate: {cost['estimate']}" if cost["estimate"]
+        whose = "Ascender's computed estimate" if computed else "the plan's estimate"
+        cost["text"] = (f"{whose}: {cost['estimate']}" if cost["estimate"]
                         else "the plan gives no cost estimate")
     return {"item_id": ref["item_id"], "kind": kind, "ask": GO_ASK.get(kind, "give your go?"),
             "label": GO_LABEL.get(kind, "Give the go"),

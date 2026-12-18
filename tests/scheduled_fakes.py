@@ -151,7 +151,7 @@ def write_sim_box(ws: Path, cid: str, step: str, *, outcome: str = "passed") -> 
     finding's study (the commands themselves are tested in
     tests/test_sim_*.py). The check's `outcome` is passed, failed, waits or
     not-scored. Returns the twin folder."""
-    from ascender.sim import check as CK, traffic as TR, twin as T
+    from ascender.sim import check as CK, facts as F, traffic as TR, twin as T
     from blis_fakes import make_twin
     case = store.LocalWorkQueue(ws).get(cid)
     twin = T.study_of(ws, case) / T.TWIN_DIR
@@ -170,7 +170,8 @@ def write_sim_box(ws: Path, cid: str, step: str, *, outcome: str = "passed") -> 
             "schema": CK.SCHEMA, "case_id": cid, "check_id": f"chk-{cid}",
             "inputs": CK.input_files(twin), "outcome": outcome, "decided_by": "tolerance",
             "why": f"made up: the check {outcome}", "speed": {"requests_per_second": 100.0},
-            "scores": {"level": 0.1}}))
+            "scores": {"level": 0.1},
+            "blis": {"binary_sha256": (F.pin().get("binary") or {}).get("sha256")}}))
     return twin
 
 

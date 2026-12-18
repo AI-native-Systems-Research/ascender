@@ -175,12 +175,13 @@ class World:
                               stdin=subprocess.DEVNULL, timeout=120)
 
     def prepared(self, case_id: str | None = None, experiment: str = "succeed",
-                 cost: str | None = None) -> dict:
+                 cost: str | None = None, warnings: list[str] | None = None) -> dict:
         """Submit and prepare a no-cost launch, as the skill would. It is a
         simulator run (capability `blis`, issue #209), and as the blis
         adapter computes its cost into the preparation, the fake adapter puts
         the plan's cost estimate there (semantics `cost`), or `cost` when
-        given."""
+        given. `warnings`: the warnings the blis adapter would give the
+        value the run sets (semantics `warnings`, into the material)."""
         study = self.study(case_id)
         sj = json.loads((study / "study.json").read_text())
         case = store.LocalWorkQueue(self.ws).get(case_id or self.case_id)
@@ -199,7 +200,8 @@ class World:
                         "semantics": {"models": {"session": "model-x"},
                                       "run_id": f"fakerun{self.n:04d}{study.name[-6:]}",
                                       "experiment": experiment,
-                                      **({"cost": str(cost)} if cost is not None else {})}}}
+                                      **({"cost": str(cost)} if cost is not None else {}),
+                                      **({"warnings": list(warnings)} if warnings else {})}}}
         f = self.tmp / f"req-{self.n}.json"
         f.write_text(json.dumps(msg))
         r = self.rt(study, "submit", str(f))

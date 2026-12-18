@@ -21,9 +21,10 @@ import pytest
 
 from ascender import moving_on as M, standing_rule as SR, study_tools
 from ascender.cases import exits, holds, stages, store
+from ascender.seams import approvals as approvals_mod
 from ascender.sim import lock as LK, twin as T
 from phase4_fakes import world  # noqa: F401  (fixture)
-from scheduled_fakes import write_sim_box
+from scheduled_fakes import set_limit, write_sim_box
 from test_loop_exits import (ANSWER, LEADS, SETTING, SIM_PLAN, _case, _running, _sim, fakes,
                              refused, send)
 
@@ -166,6 +167,45 @@ def test_blis_refusing_the_twin_is_a_failed_box_too(world, monkeypatch):
     assert e["step"] == "twin" and "could not run" in e["why"]
 
 
+def test_a_check_made_with_another_blis_binary_is_due_again(world, monkeypatch):
+    """The pin moved after the check passed: the check says nothing about
+    the binary that would run, so move-on names the check again."""
+    from ascender.investigation import upstreams as U
+    w = world
+    _rung2(w, monkeypatch)
+    for step in ("twin", "traffic", "check"):
+        write_sim_box(w.ws, w.case_id, step)
+    assert _entry(w)["step"] == "launch"
+    real = U.entry
+    moved = dict(real("blis"), binary={"file": "bin/blis", "sha256": "f" * 64})
+    monkeypatch.setattr(U, "entry", lambda name: moved if name == "blis" else real(name))
+    e = _entry(w)
+    assert e["step"] == "check" and "the lock now pins ffffffffffff" in e["why"]
+    assert exits.twin_failed(w.ws, _case(w)) is None
+
+
+@pytest.mark.parametrize("box", ["twin", "traffic"])
+def test_a_box_that_can_t_represent_the_pool_is_the_round_s_answer(world, monkeypatch, box):
+    """A twin or traffic that can't represent the pool (twin.Unfit,
+    traffic.Unfit) is never offered again: its reason is the round's answer,
+    and the idea can be named untested with it."""
+    w = world
+    c = _rung2(w, monkeypatch)
+    day = c["baseline"]["snapshot_id"]
+    if box == "traffic":
+        write_sim_box(w.ws, w.case_id, "twin")
+    T.note_unfit(w.ws, w.case_id, box, "2000-01-01", "made up: another day", by="t")
+    assert exits.twin_failed(w.ws, _case(w)) is None       # another day's: not this round's
+    T.note_unfit(w.ws, w.case_id, box, day, "made up: the roles serve different models",
+                 by="t")
+    why = exits.twin_failed(w.ws, _case(w))
+    assert why.startswith(exits.UNFIT_WORDS[box]) and "different models" in why
+    e = _entry(w)
+    assert e["step"] == "draft" and why in e["why"]
+    res = exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
+    assert res["state"] == "recorded" and "different models" in res["idea"]["why"]
+
+
 def test_untested_still_refuses_while_the_twin_has_not_failed(world, monkeypatch):
     w = world
     _rung2(w, monkeypatch)
@@ -198,6 +238,31 @@ def test_the_plan_s_sim_check_warnings_must_be_in_the_draft(world, monkeypatch):
     assert exits.draft_warning_problems(_case(w), (d / "answer.json").read_text()) == []
 
 
+def test_the_warning_for_the_value_a_run_set_must_be_in_the_draft(world, monkeypatch):
+    """The plan named no value, so sim_check gave no warning; the run's own
+    value is outside what BLIS was tested on. The blis adapter's warning is
+    copied into the finding at the launch's ask, and once that run was
+    launched the draft must carry it."""
+    w = world
+    _rung2(w, monkeypatch)
+    run_warn = f"{SETTING} 4096 is above the values BLIS was tested on, so BLIS's answer " \
+               "for it is less sure"
+    set_limit(w, {"hours": 1, "dollars": 5})
+    prep = w.prepared(cost="about 5 min, $0", warnings=[run_warn])
+    assert exits.draft_warning_problems(_case(w), json.dumps(ANSWER)) == []
+    res = stages.ask_launch(w.ws, w.case_id, prep["prep_id"],
+                            appr=approvals_mod.local(w.ws, w.tools()), by="t")
+    assert res["state"] == "approved-under-rule" and res["launched"]
+    c = _case(w)
+    assert c["plan"]["run_warnings"] == {prep["prep_id"]: [run_warn]}
+    assert exits.draft_warning_problems(c, json.dumps(ANSWER)) == [run_warn]
+    said = dict(ANSWER, answer=f"{ANSWER['answer']} {run_warn}")
+    assert exits.draft_warning_problems(c, json.dumps(said)) == []
+    # A preparation that was never launched asks nothing of the draft.
+    c["launches"] = []
+    assert exits.draft_warning_problems(c, json.dumps(ANSWER)) == []
+
+
 def test_the_plan_check_collects_sim_check_warnings():
     class Tools:
         def sim_check(self, s, value=None, **kw):
@@ -227,9 +292,30 @@ def test_ask_launch_writes_ascender_s_estimate_into_the_plan_and_the_card(world)
     est = c["plan"]["cost_computed"][prep["prep_id"]]
     assert est["computed"] is True and est["text"] == "about 5 min, $0"
     assert c["plan"]["fields"]["cost_estimate"] != est["text"]
-    assert guide._estimate(c) == "about 5 min, $0"
+    assert guide._estimate(c) == est and guide._estimate_text(est) == "about 5 min, $0"
     body = Path(w.item(res["item_id"])["path"]).read_text()
     assert "- Ascender's computed estimate: about 5 min, $0" in body
+
+
+def test_the_go_card_and_the_map_read_ascender_s_figures_not_its_words():
+    """guide._estimate gives Ascender's computed estimate whole, so its hours
+    and dollars are read as they are, never parsed again from its text."""
+    from ascender import guide
+    from ascender.sim import cost as CO
+    est = CO.estimate(requests=600, seeds=5, speed=100.0)
+    case = {"plan": {"fields": {"cost_estimate": "about 30 min, $0"},
+                     "cost_computed": {"prep-made-up": est}}}
+    got = guide.parse_estimate(guide._estimate(case))
+    assert (got["hours"], got["dollars"]) == (est["hours"], 0)
+    f = {"case_id": "made-up", "title": "t", "pool_id": "pool-a", "steps": []}
+    card = guide._go_card(f, case, {"kind": "launch-approval", "item_id": "i"}, cost_rows=[],
+                          limit=None)
+    assert card["cost"]["hours"] == est["hours"] and card["cost"]["dollars"] == 0
+    assert card["cost"]["text"] == f"Ascender's computed estimate: {est['text']}"
+    plain = guide._go_card(f, {"plan": {"fields": {"cost_estimate": "about 30 min, $0"}}},
+                           {"kind": "launch-approval", "item_id": "i"}, cost_rows=[], limit=None)
+    assert plain["cost"]["text"] == "the plan's estimate: about 30 min, $0"
+    assert plain["cost"]["hours"] == 0.5
 
 
 def test_a_sim_command_that_can_t_do_its_box_records_it(world, monkeypatch, capsys):

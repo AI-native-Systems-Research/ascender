@@ -8,10 +8,11 @@ simulate drift:
   engine_sha        returned by versions(); change it to simulate an engine
                     upgrade between prepare and launch
   problems          extra validate() reasons
-  MATERIAL_FIELDS   semantics keys "models", "experiment", "secrets", "cost"
-                    ("cost": a cost estimate's text; prepare puts it in the
-                    material as the computed estimate a `blis` run carries,
-                    ascender/sim/cost.py)
+  MATERIAL_FIELDS   semantics keys "models", "experiment", "secrets", "cost",
+                    "warnings" ("cost": a cost estimate's text; prepare puts
+                    it in the material as the computed estimate a `blis` run
+                    carries, ascender/sim/cost.py; "warnings": the warnings
+                    a `blis` run's material carries for the value it sets)
   NON_MATERIAL      "run_id" (only names the native work dir)
 
 prepare() renders `campaign.yaml` from the semantics (run_id inside it, so
@@ -55,7 +56,7 @@ def engine_argv(experiment) -> list[str]:
 
 class FakeAdapter(Adapter):
     version = "fake-0.1"
-    MATERIAL_FIELDS = ("models", "experiment", "secrets", "cost")
+    MATERIAL_FIELDS = ("models", "experiment", "secrets", "cost", "warnings")
     NON_MATERIAL_FIELDS = {"run_id": "names the native work dir only; the generated "
                                      "input differs only in the run_id line"}
 
@@ -97,6 +98,8 @@ class FakeAdapter(Adapter):
             est = guide.parse_estimate(str(sem["cost"]))
             material["cost_estimate"] = {"computed": True, "text": est["text"],
                                          "hours": est["hours"], "dollars": est["dollars"]}
+        if sem.get("warnings"):
+            material["warnings"] = [str(x) for x in sem["warnings"]]
         return Prepared(
             material=material,
             argv=[*engine_argv(sem.get("experiment")), "run", campaign, "--run-id", run_id],

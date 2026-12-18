@@ -105,6 +105,57 @@ class TwinError(Exception):
     """The twin can't be built; the message says why."""
 
 
+class Unfit(TwinError):
+    """The pool, as its config was saved for the day, can't be made into a
+    BLIS twin, and trying again will not change that (servers that
+    disagree, a layout BLIS has no place for, a fact the owner said nobody
+    can tell). Not a missing input that may come later: the reason is the
+    round's answer (cases/exits.twin_failed), never a stuck step. build()
+    records it in the study (UNFIT)."""
+
+
+#: A box that can't represent the pool, recorded in the finding's study:
+#: {"schema", "case_id", "box" (twin | traffic), "day", "why", "at", "by"}.
+UNFIT, UNFIT_SCHEMA = "twin-unfit.json", "pool-twin-unfit/1"
+
+
+def read_unfit(study: Optional[Path]) -> Optional[dict[str, Any]]:
+    """The study's record of a box that can't represent the pool, or None."""
+    if study is None:
+        return None
+    try:
+        doc = json.loads((Path(study) / UNFIT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and doc.get("schema") == UNFIT_SCHEMA else None
+
+
+def note_unfit(ws: Path, case_id: str, box: str, day: str, why: str, *, by: str) -> None:
+    """Record that `box` (twin or traffic) can't represent the finding's pool
+    on `day`, in its study. Never raises: the error itself is the outcome."""
+    from ascender.cases import store
+    try:
+        case = store.LocalWorkQueue(Path(ws)).get(case_id)
+        study = study_of(ws, case)
+        if study is None or not study.is_dir():
+            return
+        doc = {"schema": UNFIT_SCHEMA, "case_id": case["case_id"], "box": box, "day": day,
+               "why": why, "at": ledger.now_text(), "by": by}
+        (study / UNFIT).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    except Exception:          # noqa: BLE001 - recording never changes the outcome
+        return
+
+
+def clear_unfit(study: Path, box: str) -> None:
+    """Drop the study's record for `box` once that box was built."""
+    doc = read_unfit(study)
+    if doc is not None and doc.get("box") == box:
+        try:
+            (Path(study) / UNFIT).unlink()
+        except OSError:
+            pass
+
+
 # --------------------------------------------------------------------------- #
 # Where the twin is
 # --------------------------------------------------------------------------- #
@@ -194,7 +245,7 @@ def router_config(ws: Path, cluster: Any, pool_id: str, day: str, folder: Path
                         "can't be told")
     texts = {t for t, _w in got.values()}
     if len(texts) > 1:
-        raise TwinError(f"the pool's EPPs ({', '.join(sorted(got))}) have different configs; "
+        raise Unfit(f"the pool's EPPs ({', '.join(sorted(got))}) have different configs; "
                         "a twin takes one router config")
     text, where = next(iter(got.values()))
     return text, where, sorted(got)
@@ -248,7 +299,7 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
             continue
         runs = [c.get("name") for c in cs for _cmd in A.vllm_commands(c)]
         if len(runs) > 1:
-            raise TwinError(f"pod {name} runs {len(runs)} vLLM servers (containers "
+            raise Unfit(f"pod {name} runs {len(runs)} vLLM servers (containers "
                             f"{', '.join(sorted({str(x) for x in runs}))}, in {src}); the "
                             "twin counts one server per pod, so it can't tell how many "
                             "servers the pool has or which settings they run")
@@ -256,14 +307,14 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
         r = roles.setdefault(role, {"pods": [], "container": cs[0].get("name"),
                                     "parsed": parsed, "role_label": label})
         if _same(parsed) != _same(r["parsed"]):
-            raise TwinError(f"the {role} servers do not all run the same vLLM command line "
+            raise Unfit(f"the {role} servers do not all run the same vLLM command line "
                             f"(pod {r['pods'][0]} and pod {name} differ, in {src}); a twin "
                             "pool runs one set of settings")
         r["pods"].append(name)
     if not roles:
         raise TwinError(f"no running vLLM server of pool {pool.id} is in {src}")
     if "colocated" in roles and len(roles) > 1:
-        raise TwinError(f"pool {pool.id} has servers with a prefill or decode role and servers "
+        raise Unfit(f"pool {pool.id} has servers with a prefill or decode role and servers "
                         f"with neither ({', '.join(sorted(roles))}); Ascender can't tell which "
                         "layout the twin takes")
     if set(roles) == {"decode"} and one_profile:
@@ -272,7 +323,7 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
                      "one scheduling profile, so the pool has no prefill/decode split: the twin "
                      "is colocated")
     if set(roles) in ({"prefill"}, {"decode"}):
-        raise TwinError(f"pool {pool.id} has only {next(iter(roles))} servers, and the EPP "
+        raise Unfit(f"pool {pool.id} has only {next(iter(roles))} servers, and the EPP "
                         "config does not have one scheduling profile; a prefill/decode twin "
                         "needs both prefill and decode servers")
     return roles, notes
@@ -349,7 +400,7 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
         if arg.get("unknown_value"):
             f = idx.get(str(arg["name"]).lower()) or {}
             if (f.get("write_as") or {}).get("in") == "pool.parallel":
-                raise TwinError(f"the {role} servers' {arg['flag']} is {arg.get('value')!r} "
+                raise Unfit(f"the {role} servers' {arg['flag']} is {arg.get('value')!r} "
                                 f"({where}), which the saved spec does not resolve; the twin "
                                 "can't tell how many GPUs a server uses")
             leave(arg, arg["name"], UNKNOWN, "its value is a Kubernetes variable ($(NAME)), or "
@@ -424,7 +475,7 @@ def width(parallel: Mapping[str, Any]) -> int:
         try:
             n *= max(int(parallel.get(k) or 1), 1)
         except (TypeError, ValueError):
-            raise TwinError(f"parallel.{k} is {parallel.get(k)!r}, not a whole number") from None
+            raise Unfit(f"parallel.{k} is {parallel.get(k)!r}, not a whole number") from None
     return n
 
 
@@ -461,7 +512,7 @@ def _owner_gave(case: Mapping[str, Any], what: str) -> Optional[str]:
     if f is None:
         return None
     if f.get("choice") != "supply" or not f.get("value"):
-        raise TwinError(f"the owner said nobody can tell the twin's {what} "
+        raise Unfit(f"the owner said nobody can tell the twin's {what} "
                         f"({FACT_KEYS[what]}), so the twin can't be built")
     return str(f["value"]).strip()
 
@@ -547,6 +598,21 @@ def _rel(ws: Path, p: Path) -> str:
 
 def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str, Any],
           by: str = "ascender sim twin") -> dict[str, Any]:
+    """_build, and the study's record of a twin that can't represent the
+    pool (UNFIT): written when Unfit is raised, dropped once a twin is
+    built."""
+    try:
+        out = _build(ws, case_id, day, binary=binary, facts=facts, by=by)
+    except Unfit as e:
+        note_unfit(ws, case_id, "twin", day, str(e), by=by)
+        raise
+    if out.get("twin"):
+        clear_unfit(Path(out["twin"]).parent, "twin")
+    return out
+
+
+def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str, Any],
+           by: str = "ascender sim twin") -> dict[str, Any]:
     """Build the finding's pool twin for `day`. Returns {"state", ...}:
 
       built        the files are written and `blis run --check` accepts them
@@ -559,7 +625,8 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
       waits    that question is still open; nothing new is asked
 
     Raises TwinError when the twin can't be built (no study, no saved
-    config, servers that disagree, ...), with why."""
+    config, ...), with why; Unfit when the pool as saved can't be a twin
+    (servers that disagree, ...)."""
     from ascender.cases import store
     from ascender.sim import runcheck
     from detectors.core import scope
@@ -599,21 +666,21 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
                                  container=str(r["container"]), pd=pd)
     flag_sets = {json.dumps(s["flags"], sort_keys=True, default=str) for s in per.values()}
     if len(flag_sets) > 1:
-        raise TwinError("the roles give different values for settings BLIS takes as run flags ("
+        raise Unfit("the roles give different values for settings BLIS takes as run flags ("
                         + "; ".join(f"{r}: {s['flags']}" for r, s in per.items())
                         + "); a run has one value for each")
     connector = None
     if pd:
         conns = {str(s["connector"]) for s in per.values() if s["connector"] is not None}
         if len(conns) != 1:
-            raise TwinError("a prefill/decode twin needs the KV connector the servers use "
+            raise Unfit("a prefill/decode twin needs the KV connector the servers use "
                             "(kv_transfer_config's kv_connector), and the args give "
                             + (f"{len(conns)}: {', '.join(sorted(conns))}" if conns else "none"))
         connector = conns.pop()
     try:
         models = {(r["parsed"]["model"], r["parsed"]["model_from"]) for r in roles.values()}
         if len({m for m, _f in models}) > 1:
-            raise TwinError("the roles serve different models ("
+            raise Unfit("the roles serve different models ("
                             + ", ".join(sorted(str(m) for m, _f in models)) + ")")
         arg_model, how = next(iter(models))
         if arg_model:
