@@ -10,6 +10,8 @@ twin      the pool twin: the BLIS copy of one pool, built from one saved
           day's config (`ascender sim twin`).
 traffic   the day's traffic for the twin: a BLIS workload spec rebuilt from
           the saved series (`ascender sim traffic`).
+metrics   the vLLM size metrics the traffic reads, a leaf module the
+          recorder can import without the twin's code.
 blisrun   run the twin in BLIS with each seed, one process at a time, and
           read the Results' request rows.
 check     does the twin match the day it was built from? (`ascender sim

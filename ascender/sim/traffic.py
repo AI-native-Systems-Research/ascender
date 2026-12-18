@@ -113,6 +113,7 @@ import yaml
 
 from ascender import ledger
 from ascender import windows as wr
+from ascender.sim.metrics import VLLM_SIZES
 
 SCHEMA = "pool-traffic/1"
 TRAFFIC, RECORD = "traffic.yaml", "traffic.json"
@@ -134,14 +135,12 @@ VLLM_REQUESTS = "vllm:request_success_total"
 ROUTER_SIZES = {"prompt": ("llm_d_epp_request_input_tokens", "inference_objective_input_tokens"),
                 "output": ("llm_d_epp_request_output_tokens",
                            "inference_objective_output_tokens")}
-VLLM_SIZES = {"prompt": "vllm:request_prompt_tokens", "output": "vllm:request_generation_tokens"}
 CACHE_QUERIES = ("vllm:prefix_cache_queries_total", "vllm:gpu_prefix_cache_queries_total")
 CACHE_HITS = ("vllm:prefix_cache_hits_total", "vllm:gpu_prefix_cache_hits_total")
 
-#: What this reads raw from a saved day that no other check asks for:
-#: vLLM's own size histograms, the fallback when the router has none. The
-#: recorder exports these for every pool (rawdata.check_metrics).
-RAW_INPUTS: dict[str, str] = {f"{VLLM_SIZES[k]}_bucket": "namespace" for k in ("prompt", "output")}
+#: VLLM_SIZES, and the raw series this reads that no other check asks for
+#: (metrics.RAW_INPUTS), live in ascender/sim/metrics.py, so the recorder
+#: can list them without importing this module.
 
 ROUGH = ("rough: one shared prefix for every request, sized from the pool's whole hit rate "
          "over the span; real prompts share many prefixes of many lengths")

@@ -87,6 +87,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 sys.dont_write_bytecode = True   # an installed skill must not leave __pycache__ behind
+from ascender.investigation import upstreams as U  # noqa: E402
 
 YES, NO, NO_EFFECT, NOT_ESTABLISHED = "yes", "no", "no effect", "not established"
 ANSWERS = (YES, NO, NO_EFFECT, NOT_ESTABLISHED)
@@ -145,7 +146,6 @@ def facts_file(environ: Optional[Mapping[str, str]] = None,
 def load_facts(path: Optional[Path] = None) -> tuple[Optional[dict], Optional[str]]:
     """(the facts, None), or (None, why they can't be used). Never raises
     for a missing or stale file: check() then raises NoFacts, with why."""
-    from ascender.investigation import upstreams as U
     from ascender.sim import facts as F
     try:
         return F.load(path), None
