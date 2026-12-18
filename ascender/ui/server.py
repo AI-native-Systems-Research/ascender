@@ -71,7 +71,7 @@ from ascender.ui import actions, api, data, helper as helper_mod
 WEB = Path(__file__).resolve().parent / "web"
 #: The window's own files (the vendored ones are listed in their manifest).
 WEB_FILES = ("index.html", "app.css", "app.js", "dom.js", "inbox.js", "pane.js",
-             "config.js", "helper.js", "plex.css", "favicon.svg")
+             "config.js", "helper.js", "split.js", "plex.css", "favicon.svg")
 COOKIE = "ascender_ui"     # the port is added: one cookie per running server
 TOKEN_HEADER = "X-Ascender-Token"
 MAX_BODY = 64 * 1024

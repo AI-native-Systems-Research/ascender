@@ -101,9 +101,11 @@ Ctrl-C to stop.
 ```
 
 It is laid out like a mail program: the folders on the left, the cards
-of one folder in the middle, and the reading pane on the right. On a
-narrow screen the folders go on top and the pane opens in place of the
-list. The window uses IBM's Carbon design, in a light or a dark theme
+of one folder in the middle, and the reading pane on the right. Drag
+the border on either side of the cards to make a column wider or
+narrower (double-click a border to put it back); the widths are kept in
+this browser only. On a narrow screen the folders go on top and the pane
+opens in place of the list. The window uses IBM's Carbon design, in a light or a dark theme
 (the moon button, top right).
 
 - **The folders.** Each shows how many cards it holds.

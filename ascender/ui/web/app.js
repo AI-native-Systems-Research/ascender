@@ -22,6 +22,7 @@ import * as inbox from "/web/inbox.js";
 import * as pane from "/web/pane.js";
 import * as config from "/web/config.js";
 import * as helper from "/web/helper.js";
+import * as split from "/web/split.js";
 
 // How often the window asks whether anything changed (the old pages: 15 s).
 const POLL_MS = 5000;
@@ -75,6 +76,7 @@ async function route() {
   }
   inboxView.hidden = false;
   configView.hidden = true;
+  split.fit();
   const folderChanged = app.state.view !== "inbox" || app.state.folder !== r.folder;
   app.state.view = "inbox";
   if (folderChanged) app.state.page = 1;
@@ -313,6 +315,7 @@ async function boot() {
   pane.init(app);
   config.init(app);
   helper.init(app);
+  split.init();
   try { app.prints = await getJSON("/api/changed"); } catch (_) { /* the poll says so */ }
   window.addEventListener("hashchange", route);
   await route();
