@@ -103,6 +103,50 @@ def test_router_errors_rising_at_the_same_time_add_a_fourth_sign(ws):
     assert "router_errors" in ev["clip"]["rows"]
 
 
+def test_ready_servers_falling_at_the_same_time_add_a_router_sign(ws):
+    low = sf.between("03:11:00", "03:14:00")
+    sf.write_day(ws, [hung()] + peers(), ready=lambda t: 2.0 if low(t) else 3.0)
+    _doc, p = check(ws)
+    (ev,) = p["events"]
+    assert sign_names(ev) == ["no_progress", "router", "metrics_gap", "restart"]
+    router = [s for s in ev["signs"] if s["sign"] == "router"][0]
+    assert router["detail"] == "ready servers fell from 3 to 2"
+    assert (router["start"], router["end"]) == ("03:11:00", "03:14:00")
+    assert "The router saw fewer ready servers at the same time." in sm.event_text(ev)
+
+
+def test_a_lasting_fall_in_ready_servers_is_a_sign_for_follow_minutes_only(ws):
+    # After follow_minutes (10) the lower count is the new normal, not a sign.
+    low = sf.between("03:11:00", "23:59:59")
+    sf.write_day(ws, [hung()] + peers(), ready=lambda t: 2.0 if low(t) else 3.0)
+    _doc, p = check(ws)
+    (ev,) = p["events"]
+    router = [s for s in ev["signs"] if s["sign"] == "router"][0]
+    assert router["detail"] == "ready servers fell from 3 to 2"
+    assert (router["start"], router["end"]) == ("03:11:00", "03:21:00")
+
+
+def test_stale_servers_at_the_same_time_add_a_router_sign(ws):
+    up = sf.between("03:11:00", "03:14:00")
+    sf.write_day(ws, [hung()] + peers(), stale=lambda t: 2.0 if up(t) else 0.0)
+    _doc, p = check(ws)
+    (ev,) = p["events"]
+    assert sign_names(ev) == ["no_progress", "router", "metrics_gap", "restart"]
+    router = [s for s in ev["signs"] if s["sign"] == "router"][0]
+    assert router["detail"] == "2 stale servers"
+    assert (router["start"], router["end"]) == ("03:11:00", "03:14:00")
+    assert "The router marked servers stale at the same time." in sm.event_text(ev)
+
+
+def test_a_router_sign_alone_is_no_event(ws):
+    # D is pool-wide: with every server making tokens it joins nothing.
+    low = sf.between("03:11:00", "03:14:00")
+    sf.write_day(ws, peers(), ready=lambda t: 2.0 if low(t) else 3.0,
+                 stale=lambda t: 1.0 if low(t) else 0.0)
+    _doc, p = check(ws)
+    assert p["result"] == "checked" and p["events"] == []
+
+
 def test_an_idle_pod_is_nothing(ws):
     sf.write_day(ws, [sf.Server("oak-decode-1", running=lambda t: 0.0, gen=lambda t: 0.0)])
     _doc, p = check(ws)
