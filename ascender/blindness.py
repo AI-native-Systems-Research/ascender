@@ -1,4 +1,4 @@
-"""The daily blindness number (issue 177 step 1, watch only).
+"""The daily blindness number (issue 177, watch only).
 
 "% of the cluster's requests whose pool was not fully judged." A request
 counts as judged only when its pool's checks ran with every selector they
@@ -11,12 +11,20 @@ detectors.core.scope.pool_scope) available. Not judged:
 - requests to a pool whose checks did not run that day (still onboarding,
   left out of the day's list, or a detector gave no output).
 
+A provisional pool (issue 177 step 2: an InferencePool with traffic that no
+pool holds, watched from its first day with generic rules and early
+baselines) is a pool: its requests are judged when its checks ran with every
+selector, and its share is shown on its own line, so the owner sees how
+much traffic is watched but not set up yet.
+
 The unit is the requests the EPPs counted, summed per router (the traffic
 check's `cluster.epps` rows). A request two routers both count (prefill
 and decode) is counted twice. The selectors are worked out as the recorder
-scopes a pool: `pool_scope` from cluster.yaml and the day's traffic check,
-with no server names, so a pool in a namespace with several pools has no
-GPU selector.
+scopes a pool: `pool_scope` from cluster.yaml and the day's traffic check.
+On a day scoped by the endpoint lists (issue 177 step 2) the traffic block
+carries each pool's servers, so the vLLM and GPU selectors are there in
+every namespace. On any other day there are no server names, so a pool in
+a namespace with several pools has no GPU selector.
 
 Missing data is never zero: when the number cannot be worked out (a
 traffic input not read, a router with no request count, a run of only some
@@ -28,14 +36,17 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional, Union
 
+from ascender import provisional as prov_mod
 from detectors.core import scope
 
 SCHEMA = "blindness/1"
 UNIT = "requests the EPPs counted"
 SELECTORS_FROM = ("pool_scope from cluster.yaml and the day's traffic check, as the recorder "
                   "scopes a pool (no server names)")
-KINDS = ("in_no_pool", "checks_did_not_run", "scope_error", "vllm_selector", "gpu_selector",
-         "epp_selector")
+SELECTORS_FROM_LISTS = ("pool_scope from cluster.yaml and the day's traffic check, as the "
+                        "recorder scopes a pool, and the day's endpoint lists")
+KINDS = ("in_no_pool", "checks_did_not_run", "scope_error",
+         "vllm_selector", "gpu_selector", "epp_selector")
 
 
 def _num(x: float) -> str:
@@ -52,9 +63,11 @@ def _router(row: Mapping[str, Any]) -> str:
 
 
 def _pool_verdict(cluster: scope.Cluster, pid: str, checks: Mapping[str, Any],
-                  entry: Optional[Mapping[str, Any]], left_out: Mapping[str, str]
-                  ) -> Optional[tuple[str, str]]:
-    """None when the pool was fully judged, else (kind, words)."""
+                  entry: Optional[Mapping[str, Any]], left_out: Mapping[str, str],
+                  block: Optional[Mapping[str, Any]] = None) -> Optional[tuple[str, str]]:
+    """None when the pool was fully judged, else (kind, words). `block`:
+    the pool's traffic block, when it is not under the check's `pools` (a
+    provisional pool's)."""
     from ascender.detect import GOOD_OUTCOMES
     if entry is None:
         return "checks_did_not_run", f"pool {pid}: its checks did not run"
@@ -67,7 +80,8 @@ def _pool_verdict(cluster: scope.Cluster, pid: str, checks: Mapping[str, Any],
         outcome = (rec or {}).get("outcome")
         if outcome not in GOOD_OUTCOMES:
             return "checks_did_not_run", f"pool {pid}: {tool} gave no output ({outcome})"
-    block = ((checks.get("traffic") or {}).get("pools") or {}).get(pid)
+    if block is None:
+        block = ((checks.get("traffic") or {}).get("pools") or {}).get(pid)
     try:
         ps = scope.pool_scope(cluster, pid, traffic=block)
     except scope.ScopeError as exc:
@@ -85,7 +99,8 @@ def _pool_verdict(cluster: scope.Cluster, pid: str, checks: Mapping[str, Any],
 
 
 def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mapping[str, Any], *,
-            full_run: bool, left_out: Union[Mapping[str, str], str]) -> dict[str, Any]:
+            full_run: bool, left_out: Union[Mapping[str, str], str],
+            provisional_out: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """The day's blindness summary.
 
     checks     ascender.detect.cluster_checks' result
@@ -94,6 +109,8 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
     full_run   every declared pool and every detector ran
     left_out   {pool: why} the day's list left out (recorder.lists
                .pools_left_out), or the reason it could not be read
+    provisional_out  the run summary's "provisional_pools" (each
+               provisional pool's detectors)
 
     Status "ok" (with the numbers), "no_requests", "not_worked_out" (only
     some pools or detectors ran) or "cannot_tell" (data missing)."""
@@ -121,6 +138,18 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
         return {**base, "status": "no_requests", "why": "no requests that day"}
 
     verdicts: dict[str, Optional[tuple[str, str]]] = {}
+    prov_blocks = (checks.get("traffic") or {}).get("provisional_pools") or {}
+    with_prov = prov_mod.with_provisional(cluster, checks.get("traffic"))
+
+    def prov_verdict(pid: str) -> Optional[tuple[str, str]]:
+        key = "provisional:" + pid
+        if key not in verdicts:
+            # The day's list may leave a provisional pool out too (its dry
+            # run failed): then its checks did not run, as for a pool.
+            v = _pool_verdict(with_prov, pid, checks, (provisional_out or {}).get(pid),
+                              left_out, block=prov_blocks.get(pid) or {})
+            verdicts[key] = (v[0], "provisional " + v[1]) if v else None
+        return verdicts[key]
 
     def verdict(pid: str) -> Optional[tuple[str, str]]:
         if pid not in verdicts:
@@ -133,6 +162,8 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
     blind = 0.0
     groups: dict[tuple[str, ...], dict[str, Any]] = {}
     provisional: dict[tuple[str, ...], float] = {}
+    prov_pools: dict[tuple[str, ...], float] = {}
+    found: Optional[tuple[str, Optional[str], str]]
     for r in rows:
         t = float(r["traffic"])
         total += t
@@ -145,7 +176,21 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
         unplaced = names if not pools else (
             [n for n in names if (r.get("namespace"), n) in ips
              and not ips[(r.get("namespace"), n)].get("pool")] if pods_form else [])
-        if not pools or unplaced:
+        prov_of = {n: ips[(r.get("namespace"), n)]["provisional_pool"] for n in unplaced
+                   if (ips.get((r.get("namespace"), n)) or {}).get("provisional_pool")}
+        if not pools and unplaced and len(prov_of) == len(unplaced):
+            # Watched as provisional pools: judged like a pool, and shown on
+            # their own line (not set up yet).
+            pids = sorted(set(prov_of.values()))
+            key = tuple(pids)
+            prov_pools[key] = prov_pools.get(key, 0.0) + t
+            found = None
+            for pid in pids:
+                v = prov_verdict(pid)
+                if v is not None:
+                    found = (v[0], pid, v[1])
+                    break
+        elif not pools or unplaced:
             if unplaced:
                 what = (f"InferencePool{'s' if len(unplaced) > 1 else ''} {', '.join(unplaced)} "
                         f"{'are' if len(unplaced) > 1 else 'is'} in no pool")
@@ -154,7 +199,12 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
                              "cannot be split by InferencePool)")
             else:
                 what = "it reports no InferencePool, so it is in no pool"
-            found: Optional[tuple[str, Optional[str], str]] = (
+            unwatched = sorted({str(ips[(r.get("namespace"), n)]["unwatched_why"])
+                                for n in unplaced
+                                if (ips.get((r.get("namespace"), n)) or {}).get("unwatched_why")})
+            if unwatched:
+                what += f"; not watched: {'; '.join(unwatched)}"
+            found = (
                 "in_no_pool", None, f"{_router(r)} in namespace {r.get('namespace')}: {what}")
             if pods_form:
                 # Rule d: a pool runs on this InferencePool provisionally.
@@ -188,9 +238,14 @@ def compute(cluster: scope.Cluster, checks: Mapping[str, Any], pools_out: Mappin
         g["share"] = g["requests"] / total
     prov = [{"pools": list(k), "requests": v, "share": v / total}
             for k, v in sorted(provisional.items(), key=lambda kv: (-kv[1], kv[0]))]
-    return {**base, "status": "ok", "requests": total, "not_judged": blind,
-            "share": blind / total, "by_reason": by_reason, "provisional": prov,
-            "selectors_from": SELECTORS_FROM}
+    out = {**base, "status": "ok", "requests": total, "not_judged": blind,
+           "share": blind / total, "by_reason": by_reason, "provisional": prov,
+           "selectors_from": SELECTORS_FROM_LISTS if "endpoint_lists" in cl else SELECTORS_FROM}
+    if prov_pools:
+        out["provisional_pools"] = [
+            {"pools": list(k), "requests": v, "share": v / total}
+            for k, v in sorted(prov_pools.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -207,6 +262,11 @@ def blindness_lines(b: Mapping[str, Any]) -> list[str]:
                 for g in b.get("by_reason") or []]
         out += [f"  - Of these, {_num(p['requests'])} ({_pct(p['share'])}) ran provisionally on "
                 f"pool {', '.join(p['pools'])} (watch only)." for p in b.get("provisional") or []]
+        prov = b.get("provisional_pools") or []
+        if prov:
+            out.append("- Watched as provisional pools, not set up yet: " + "; ".join(
+                f"{_num(p['requests'])} ({_pct(p['share'])}): {', '.join(p['pools'])}"
+                for p in prov) + ".")
         return out
     if status == "no_requests":
         return [f"{head}no requests that day."]
@@ -225,15 +285,69 @@ def endpoint_lines(ep: Mapping[str, Any]) -> list[str]:
     return ["- Endpoint lists (do the names map to pods?):"] + [f"  - {w}" for w in items]
 
 
+def member_lines(checks: Mapping[str, Any], summary: Mapping[str, Any]) -> list[str]:
+    """Where each pool's servers came from that day (issue 177 step 2), the
+    provisional pools, and the InferencePools carrying traffic that are not
+    watched. For a summary with endpoint lists only."""
+    result = checks.get("traffic") or {}
+    cl = result.get("cluster") or {}
+    if not cl:
+        return []
+    if cl.get("form") != "pods":
+        return ["- Pool members: by label for every pool (legacy traffic form)."]
+    lists = cl.get("endpoint_lists")
+    if not isinstance(lists, Mapping):
+        return ["- Pool members: by label for every pool (endpoint lists not used this day)."]
+    if lists.get("status") != "ok":
+        return [f"- Pool members: by label for every pool (endpoint lists not read: "
+                f"{lists.get('status')})."]
+    servers = (checks.get("servers") or {}).get("pools") or {}
+    out = ["- Pool members:"]
+    for pid, b in sorted((result.get("pools") or {}).items()):
+        ns = b.get("namespace")
+        if b.get("servers_from") == "endpoint_lists":
+            n = len(b.get("endpoint_servers") or [])
+            out.append(f"  - {pid} ({ns}): from endpoint lists, {n} server{'s' if n != 1 else ''}.")
+        else:
+            got = (servers.get(pid) or {}).get("servers_counted")
+            count = f", {got} counted" if isinstance(got, int) else ""
+            out.append(f"  - {pid} ({ns}): by label{count}: "
+                       f"{b.get('servers_why') or 'no usable endpoint list'}.")
+    prov = result.get("provisional_pools") or {}
+    if prov:
+        ran = (summary.get("provisional_pools") or {})
+        out.append("- Provisional pools (watch only; never in cluster.yaml):")
+        for pid, b in sorted(prov.items()):
+            n = len(b.get("endpoint_servers") or [])
+            tools = sorted((ran.get(pid) or {}).get("detectors") or {})
+            did = (f" {' and '.join(tools)} ran; headroom did not (no cost model)."
+                   if tools else "")
+            out.append(f"  - {pid} (namespace {b.get('namespace')}, InferencePool "
+                       f"{b.get('inference_pool')}): watched since {b.get('since')} from its "
+                       f"endpoint list ({n} server{'s' if n != 1 else ''}).{did} Name it, or "
+                       "merge it into a pool, in cluster.yaml.")
+    for row in cl.get("inference_pools") or []:
+        if row.get("unwatched_why"):
+            t = row.get("traffic")
+            how = f"{t:.0f}" if isinstance(t, (int, float)) else "an unknown number of"
+            out.append(f"- Not watched: InferencePool {row.get('name')} in namespace "
+                       f"{row.get('namespace')} carries {how} requests, but "
+                       f"{row['unwatched_why']}.")
+    return out
+
+
 def lines(summary: Mapping[str, Any]) -> list[str]:
     """The watch-only lines of a run summary, as markdown list items: the
-    blindness number, then each EPP's endpoint list. Nothing for a summary
-    that has neither (an older day)."""
+    blindness number, then each EPP's endpoint list, then (issue 177 step 2)
+    where each pool's servers came from. Nothing for a summary that has
+    none of these (an older day)."""
     out: list[str] = []
     b = summary.get("blindness")
     if isinstance(b, Mapping):
         out += blindness_lines(b)
-    ep = (summary.get("cluster_checks") or {}).get("endpoints")
+    checks = summary.get("cluster_checks") or {}
+    ep = checks.get("endpoints")
     if isinstance(ep, Mapping):
         out += endpoint_lines(ep)
+        out += member_lines(checks, summary)
     return out

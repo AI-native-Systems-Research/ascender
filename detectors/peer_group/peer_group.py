@@ -2248,9 +2248,10 @@ class Analyzer:
         result = core_traffic.check_traffic(
             self.cluster, sources["traffic"],
             [sources["epp_pools"], sources["epp_pools_fallback"]],
-            previous=self.traffic_previous, form=form, carry=carry)
+            previous=self.traffic_previous, form=form, carry=carry,
+            endpoints=sources.get("endpoints"))
         self.traffic_result = result
-        self.traffic = result["pools"][self.pool_id]
+        self.traffic = core_traffic.pool_block(result, self.pool_id)
         if not self.dry_run:
             self.scope = self._scope_for(self.traffic)
         else:

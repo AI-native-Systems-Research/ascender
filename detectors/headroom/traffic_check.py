@@ -99,7 +99,8 @@ def check(cluster: Any, pool_id: str, sources: dict[str, Any], *,
     return core_traffic.check_traffic(
         cluster, sources.get("traffic"),
         [sources.get("epp_pools"), sources.get("epp_pools_fallback")],
-        previous=previous, min_share=min_share, form=form, carry=carry)
+        previous=previous, min_share=min_share, form=form, carry=carry,
+        endpoints=sources.get("endpoints"))
 
 
 def seen_epps(result: dict[str, Any]) -> tuple[tuple[str, str], ...]:

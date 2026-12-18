@@ -7,13 +7,19 @@ One run does this, in order:
    - Is Prometheus reachable? From a snapshot: are the replies there?
    - The traffic check over every EPP (core.traffic.check_traffic): which
      EPPs carry each pool's traffic, and EPPs that report a pool nobody
-     declared. Those are possible new pools: reported, never watched. Watching
-     one widens the daily reads, so it needs your go (A6).
+     declared. Those are possible new pools. On a day scoped by the
+     endpoint lists, one in a namespace that holds a declared pool is
+     watched as a provisional pool (step 3 below); any other is reported,
+     never watched: watching a new namespace widens the daily reads, so it
+     needs your go (A6).
    - Which servers belong to which pool (core.traffic.infer_servers, C2). A
      server in no pool or in two is reported. An inferred label is marked
      "inferred, not confirmed".
-   - Each EPP's endpoint list (core.traffic.endpoint_report, watch only),
-     from a recorded day only: a live run sends no such question.
+   - Each EPP's endpoint list (core.traffic.endpoint_report), from a
+     recorded day only: a live run sends no such question. On a day whose
+     carry says so (scope_by_endpoints), the traffic check takes each
+     pool's servers from them (issue 177 step 2), and the servers check
+     uses those in place of the server label.
 3. For each declared pool, one at a time (to pace load on a shared
    Prometheus): start each detector in its OWN process, as
    `python -I ascender/detector_boot.py <entry point> run ...` with an
@@ -28,6 +34,12 @@ One run does this, in order:
    prometheus block; PROM_URL only when that has no url), so every answer
    comes from one server. The headroom tool keeps settings in memory, so two
    pools never share a process. One pool's failure never stops another's.
+   On a run of every pool, each provisional pool of the day (issue 177 step
+   2: an InferencePool with traffic that no pool holds) then gets the rule
+   pack and the peer group, from a temporary cluster.yaml that names it
+   (ascender.provisional), into `provisional_pools` of the summary. It is
+   never in `pools`, so nothing it finds opens a case yet. Headroom does
+   not run on it (no cost model). `--pool` cannot name one.
 4. Work out the share of requests not fully judged (ascender.blindness,
    watch only). Write the run summary (temp file, then rename; running
    twice gives the same file) and update tool-state/_cluster/traffic-discovery.json for the
@@ -70,7 +82,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from ascender import blindness
+from ascender import blindness, provisional
 from detectors.core import files, scope, timing, traffic
 from detectors.core.replies import CLUSTER, ReplyNotRecorded, SnapshotClient
 from detectors.core.safety import ConfigError, SafetyError
@@ -499,8 +511,8 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
                 src = traffic.Unavailable(f"not asked: {type(exc).__name__}: {exc}")
         sources[key] = src
         questions[q.label] = traffic.read_rows(src)[1]
-    # Each EPP's endpoint list (issue 177 step 1, watch only): read from a
-    # recorded day only, so a live run sends no new question. It is not in
+    # Each EPP's endpoint list (issue 177): read from a recorded day only,
+    # so a live run sends no new question (and is scoped by label). It is not in
     # `questions`: a day recorded before the question was asked gets no
     # new problem from it.
     endpoints_src: Any
@@ -517,9 +529,12 @@ def cluster_checks(cluster: scope.Cluster, *, rm: timing.RunMoment,
         client.close()
 
     carry, carry_note = day_carry(snapshot) if form == "pods" else (None, None)
+    # The endpoint lists scope the pools only on a day whose carry says so
+    # (core.traffic.SCOPE_BY_ENDPOINTS): its questions were asked that way.
     result = traffic.check_traffic(cluster, sources["traffic"],
                                    [sources["epp_pools"], sources["epp_pools_fallback"]],
-                                   previous=previous, form=form, carry=carry)
+                                   previous=previous, form=form, carry=carry,
+                                   endpoints=endpoints_src)
     servers = traffic.infer_servers(cluster, by_label=sources["servers_by_label"],
                                     traffic_result=result)
     out = {"cluster_id": cluster.cluster_id, "pool_id": CLUSTER, "prometheus": prometheus,
@@ -802,6 +817,20 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
                 f"{rec['traffic_status']})")
         pools_out[pid] = entry
 
+    # Provisional pools (issue 177 step 2): an InferencePool with traffic
+    # that no pool holds, watched from its first day with generic rules and
+    # early baselines. Only on a run of every pool; never in `pools`, so
+    # nothing it finds opens a case or a card yet.
+    prov_out: dict[str, Any] = {}
+    prov_blocks = provisional.pools_of(checks["traffic"])
+    if prov_blocks and chosen == list(cluster.pool_ids()):
+        prov_out, recs = _run_provisional(
+            cid=cid, workspace=workspace, cluster_path=cluster_path, result=checks["traffic"],
+            tools=[t for t in tool_list if t in provisional.TOOLS], table=table, rm=rm,
+            kind=kind, snapshot=snapshot, prev_path=prev_path, state_root=state_root,
+            run_root=run_root, tag=tag, timeout=tool_timeout, env=tool_env, say=say)
+        problems += recs
+
     # The share of the day's requests whose pool was not fully judged
     # (issue 177 step 1, watch only): no case, no problem, no exit code.
     left_out: Any = {}
@@ -814,7 +843,7 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
     blind = blindness.compute(cluster, checks, pools_out,
                               full_run=(chosen == list(cluster.pool_ids())
                                         and tool_list == list(TOOLS)),
-                              left_out=left_out)
+                              left_out=left_out, provisional_out=prov_out)
 
     written_discovery: list[str] = []
     traffic_ok = checks["traffic"]["cluster"]["inputs"]["traffic"] == "ok" and \
@@ -854,6 +883,7 @@ def run_detect(*, workspace: Path, cluster_path: Optional[Path] = None,
         "traffic_discovery": {"status": discovery_note, "written": written_discovery},
         "cluster_checks": checks,
         "pools": pools_out,
+        **({"provisional_pools": prov_out} if prov_out else {}),
         "blindness": blind,
         "changes": changes,
         "problems": _dedupe(problems),
@@ -876,6 +906,50 @@ def summary_name(tag: str, *, pools: Sequence[str], all_pools: Sequence[str],
     if list(tools) != list(TOOLS):
         parts.append("tools-" + "+".join(tools))
     return "summary-" + tag + "".join("." + x for x in parts) + ".json"
+
+
+def _run_provisional(*, cid: str, workspace: Path, cluster_path: Path, result: Mapping[str, Any],
+                     tools: Sequence[str], table: Mapping[str, Path], rm: timing.RunMoment,
+                     kind: str, snapshot: Optional[Path], prev_path: Optional[Path],
+                     state_root: Path, run_root: Path, tag: str, timeout: Optional[float],
+                     env: Optional[Mapping[str, str]], say: Callable[[str], None]
+                     ) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """Run the rule pack and the peer group on each provisional pool, from a
+    temporary workspace (ascender.provisional.effective_dir) under
+    runs/detect/<kind>/_provisional/<tag>/: cluster.yaml plus the pools,
+    generic fits, and early baselines from the pool's stored verdicts.
+    The workspace's own cluster.yaml, fits and baselines are not changed."""
+    blocks = provisional.pools_of(result)
+    try:
+        base = {pid: provisional.early_baselines(workspace, pid, rm.day) for pid in blocks}
+        eff_path = provisional.effective_dir(cluster_path, result,
+                                             run_root / "_provisional" / tag, baselines=base)
+        eff = scope.load_cluster(eff_path)
+    except (OSError, ValueError, scope.ScopeError) as exc:
+        return {}, [_record(cid, CLUSTER, "provisional_pools",
+                            f"the provisional pools could not be run: {exc}")]
+    out: dict[str, Any] = {}
+    problems: list[dict[str, str]] = []
+    for pid, block in sorted(blocks.items()):
+        entry: dict[str, Any] = {
+            "cluster_id": cid, "pool_id": pid, "namespace": block.get("namespace"),
+            "provisional_pool": True, "inference_pool": block.get("inference_pool"),
+            "since": block.get("since"), "traffic_status": block.get("status"),
+            "epps_in_use": block.get("epps"),
+            "epp_rules_stopped": block.get("epp_rules_stopped"),
+            "early_baselines": sorted(base.get(pid) or {}), "detectors": {},
+        }
+        for tool in tools:
+            say(f"{pid} (provisional): {tool} ...")
+            rec, recs = _run_one(cluster=eff, cluster_path=eff_path, pool_id=pid, tool=tool,
+                                 table=table, rm=rm, kind=kind, snapshot=snapshot,
+                                 prev_path=prev_path, state_root=state_root,
+                                 run_root=run_root, tag=tag, timeout=timeout,
+                                 cluster_block=block, env=env)
+            entry["detectors"][tool] = rec
+            problems += recs
+        out[pid] = entry
+    return out, problems
 
 
 def _run_one(*, cluster: scope.Cluster, cluster_path: Path, pool_id: str, tool: str,

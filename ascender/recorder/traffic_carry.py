@@ -132,7 +132,8 @@ def day_result(workspace: Path, day: str, cluster: core_scope.Cluster, *,
     return core_traffic.check_traffic(
         cluster, sources["traffic"], [sources["epp_pools"], sources["epp_pools_fallback"]],
         previous=previous if form == "legacy" else pods_previous,
-        form=form, carry=carry if form == "pods" else None)
+        form=form, carry=carry if form == "pods" else None,
+        endpoints=sources.get("endpoints"))
 
 
 def _verdict_result(workspace: Path, day: str) -> Optional[dict[str, Any]]:
@@ -244,13 +245,19 @@ def replay_inputs(workspace: Path, day: str, folder: Path
     return form, path, None
 
 
-def write_carry(workspace: Path, day: str, *, wait_for_verdict: bool = False
-                ) -> Optional[Path]:
+def write_carry(workspace: Path, day: str, *, wait_for_verdict: bool = False,
+                scope_by_endpoints: bool = False) -> Optional[Path]:
     """Write `snapshots/<day>/traffic-carry.json` for a pods-form day, once.
     Returns its path, or None when nothing was written: the file is there
     already (it is never rewritten), the day is not a pods day, or
     (`wait_for_verdict`, the recorder) its seed waits for the last legacy
-    day's verdict (seed_waits); the verdict run then writes it."""
+    day's verdict (seed_waits); the verdict run then writes it.
+
+    `scope_by_endpoints` (the recorder, before the day's list, on a day that
+    asks the endpoint-list question and has its answer saved): the carry says so
+    (core.traffic.SCOPE_BY_ENDPOINTS), and every copy of the check scopes
+    the day's pools by the endpoint lists. A carry written later (the
+    verdict run) never says so: that day's list was built without them."""
     workspace = Path(workspace)
     path = workspace / "snapshots" / day / CARRY_FILE
     if path.exists():
@@ -259,4 +266,7 @@ def write_carry(workspace: Path, day: str, *, wait_for_verdict: bool = False
         return None
     if wait_for_verdict and seed_waits(workspace, day) is not None:
         return None
-    return files.atomic_write_json(path, build_carry(workspace, day))
+    carry = build_carry(workspace, day)
+    if scope_by_endpoints:
+        carry[core_traffic.SCOPE_BY_ENDPOINTS] = True
+    return files.atomic_write_json(path, carry)

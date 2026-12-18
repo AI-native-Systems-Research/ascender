@@ -3088,7 +3088,9 @@ def check_pool_traffic(
     form: str = "legacy",
     carry: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """(the whole check_traffic result, this pool's traffic block)."""
+    """(the whole check_traffic result, this pool's traffic block). A
+    recorded day's endpoint lists (`sources["endpoints"]`) are passed on: the
+    check uses them only when the day's carry says so."""
     result = core_traffic.check_traffic(
         cluster,
         sources.get("traffic"),
@@ -3096,8 +3098,9 @@ def check_pool_traffic(
         previous=previous,
         form=form,
         carry=carry,
+        endpoints=sources.get("endpoints"),
     )
-    return result, result["pools"][pool_id]
+    return result, core_traffic.pool_block(result, pool_id)
 
 
 def load_traffic_previous(path: Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -5382,7 +5385,7 @@ def pool_dirs(args: argparse.Namespace) -> str | None:
             cluster = None  # the command reports it when it loads the cluster
         if cluster is not None and len(cluster.pool_ids()) > 1:
             pool_id = getattr(args, "pool", None)
-            if pool_id in cluster.pool_ids():
+            if pool_id in cluster.watched_pool_ids():
                 sub = (pool_id,)
             else:
                 problem = (

@@ -80,23 +80,28 @@ def read(folder: Path) -> Optional[dict[str, Any]]:
 def pool_variables(cluster: scope.Cluster, folder: Path, moment: str) -> dict[str, Any]:
     """pool id -> the variables the detectors use from this snapshot: the
     pool's scope worked out from cluster.yaml and the day's saved traffic
-    replies, offline. A pool with no saved replies: "not collected"."""
-    from ascender import detect   # the runner's own offline checks
+    replies, offline. A pool with no saved replies: "not collected".
+    The day's provisional pools (issue 177 step 2) follow the declared
+    ones; their variables say `provisional_pool`."""
+    from ascender import detect, provisional   # the runner's own offline checks
     if not (folder / "replies" / "replies.jsonl").is_file():
         return {p: {"not_collected": "no saved replies"} for p in cluster.pool_ids()}
     rm = timing.fixed_moment(at=moment)
     checks = detect.cluster_checks(cluster, rm=rm, snapshot=folder)
+    prov = provisional.pools_of(checks["traffic"])
+    every = provisional.with_provisional(cluster, checks["traffic"])
     out: dict[str, Any] = {}
-    for pid in cluster.pool_ids():
-        block = checks["traffic"]["pools"].get(pid)
+    for pid in every.watched_pool_ids():
+        block = checks["traffic"]["pools"].get(pid) if pid not in prov else prov[pid]
         try:
-            ps = scope.pool_scope(cluster, pid, traffic=block)
+            ps = scope.pool_scope(every, pid, traffic=block)
         except scope.ScopeError as exc:
             out[pid] = {"not_collected": f"{type(exc).__name__}: {exc}"}
             continue
         doc = ps.as_dict()
         doc["traffic_status"] = (block or {}).get("status")
-        doc["from"] = "cluster.yaml and the snapshot's traffic replies"
+        doc["from"] = ("the snapshot's traffic replies and endpoint lists (provisional pool)"
+                       if pid in prov else "cluster.yaml and the snapshot's traffic replies")
         out[pid] = doc
     return out
 
@@ -204,6 +209,11 @@ def build(folder: Path, cluster: scope.Cluster, *, kind: str,
                       "variables": variables.get(pid),
                       "state_before": (verdict or {}).get("state_before"),
                       "state_after": state_after(folder, pid)})
+    from ascender.provisional import TOOLS as prov_tools
+    provisional = [{"pool_id": pid, "namespace": v.get("namespace"), "variables": v,
+                    "state_after": state_after(folder, pid, prov_tools)}
+                   for pid, v in variables.items()
+                   if isinstance(v, dict) and v.get("provisional_pool")]
     items = nc.build(folder, pools=cluster.pool_ids(), reasons=reasons, forbidden=forbidden,
                      extra=extra_not_collected, manifest_items=rec.get("not_collected") or [])
     inferred_list = [dict(x, inferred=True) for x in inferred]
@@ -223,6 +233,7 @@ def build(folder: Path, cluster: scope.Cluster, *, kind: str,
         "prometheus_version": rec.get("prometheus_version"),
         "partial_7d": rec.get("partial_7d"),
         "pools": pools,
+        **({"provisional_pools": provisional} if provisional else {}),
         "code": code.code_versions(code_root),
         "parts": parts,
         "not_collected": items,

@@ -757,7 +757,7 @@ provisionally: that pool-day's flags are watch-only, and the day raises
 one item, a possible new pool. See "The pods form" in
 `detectors/core/README.md`.
 
-**Endpoint lists (watch only).** From the day `endpoint_lists_from` in
+**Endpoint lists.** From the day `endpoint_lists_from` in
 `recording.yaml` names, the daily run also asks each EPP's endpoint list:
 the servers it routes to, per InferencePool. It is one question over every
 namespace, like the other extra questions:
@@ -774,7 +774,58 @@ parallel), IP addresses, or something else, or that the EPP gave no
 endpoint list. This is how you check, on your own cluster, that the names
 map to pods. A day recorded without the question says "not recorded this
 day", never "no endpoint list"; a live run says "not read in a live run".
-Nothing else uses the lists yet (issue 177, step 1).
+
+**Pool members from the endpoint lists (issue 177 step 2).** On a pods day
+that asks the endpoint-list question and has its answer saved before the
+day's list is built, the day's carry says so
+(`scope_by_endpoints`), and the traffic check takes each pool's servers
+from the lists: pod to InferencePool (its EPPs' lists) to pool. Only names
+that are pod names, or pod names with a rank suffix (the suffix is
+dropped), are used. A pool gets its servers from the lists only when every
+InferencePool it holds that day has a usable list; else it is scoped by its
+server label as before, and the daily check says why ("by label: ...").
+When the endpoint-list question failed before the list was built, the whole
+day stays by label, even if a later retry gets the answer. A pool that lost
+its router and runs on an unplaced InferencePool takes that one's list
+only when it is the only such InferencePool and the pool its only
+candidate; else the pool stays by label ("cannot tell which unplaced
+InferencePool is the pool's").
+A pool whose EPP rules stopped is scoped by label too. With the lists, the
+vLLM selector is `namespace="ns", pod=~"p1|p2"` and the GPU selector
+`exported_namespace="ns", exported_pod=~"p1|p2"` in every namespace (the
+names are escaped for PromQL), so a pool in a namespace with several pools
+has both. The server label is then a hint, not a gate: the servers check
+counts the listed servers, and a pod in the lists of two pools is "in two
+pools". A server the lists name is never reported as "in no pool" by its
+label, and a namespace where every pool and InferencePool with traffic has
+a list reports no label rows. Days before the switch, legacy days, live runs and so-far captures
+stay label-based. The daily recorder's list, the snapshot record, the rule
+pack, the peer group and headroom all read the same lists.
+
+**Provisional pools (issue 177 step 2).** On such a day, an InferencePool
+that carries traffic, that no pool holds and the traffic check cannot
+place (rule d with no candidate pool, or waiting its one day for a pool
+that may take it over, and no single name match), in a
+namespace that has a declared pool, and that has a usable endpoint list, is
+watched from that day as a provisional pool. Its id is the InferencePool's
+name (or `<namespace>-<name>` when that is taken). It is never written to
+`cluster.yaml`: naming it, or merging it into a pool, stays your
+`cluster.yaml` change. The carry keeps it (`provisional_pools`), so it
+keeps its name while it is quiet. The rule pack and the peer group run on it
+with generic rules (every rule fitted as onboarding fits it with no data
+checked) and early baselines from its own stored verdicts (at most 7
+days); headroom does not (no cost model). This runs from a temporary
+folder under `runs/detect/<kind>/_provisional/<day>/`; the workspace's own
+`cluster.yaml`, `rules/fitted.yaml` and `baselines/` are not changed. Its
+outputs and state are kept with the day's verdict like a pool's
+(`verdict/<pool>/`, `state-after/<pool>/`; the ledger line keeps them under
+`provisional_outcomes`); on a day it is quiet its state is still copied
+to `state-after/<pool>/`, so a later rerun starts from it. `snapshot.json`
+lists it under
+`provisional_pools`. Nothing it finds opens a finding yet. An InferencePool
+with traffic in a namespace with no declared pool is not watched: the daily
+check says "Not watched" and why (watching a new namespace needs your go,
+A6 and A7).
 
 The same section gives the share of requests not fully judged: of the
 requests the EPPs counted that day (summed per router; a request that two
@@ -783,13 +834,16 @@ share whose pool was not fully judged. A request counts as judged only when
 its pool's checks ran (not onboarding, not left out of the day's list,
 every detector gave an output) with its vLLM, GPU and router selectors
 (`$VLLM_SELECTOR`, `$DCGM_SELECTOR`, `$EPP_SELECTOR`) available, worked
-out as the recorder
-scopes the pool (`pool_scope` from cluster.yaml and the day's traffic
-check, with no server names). So a pool in a namespace with several pools
-counts its GPU selector as unavailable, and a pool whose router the
-traffic check could not tell apart counts its router selector as
-unavailable (the rule pack stops its EPP rules). Requests to an InferencePool in no
-pool are not judged either. Each reason has its own line, and a pool that
+out as the recorder scopes the pool (`pool_scope` from cluster.yaml and the day's traffic
+check). On a day without the endpoint lists there are no server names, so a
+pool in a namespace with several pools counts its GPU selector as
+unavailable; on a day scoped by the lists it has both, so the number drops.
+A pool whose router the traffic check could not tell apart counts its
+router selector as unavailable (the rule pack stops its EPP rules), on any
+day. Requests to an InferencePool in no pool are not judged either. A
+provisional pool counts as judged when its checks ran with every selector,
+and its share is shown on its own line ("Watched as provisional pools, not
+set up yet"). Each reason has its own line, and a pool that
 runs provisionally (rule d) has a line of its own. Missing data is never
 0: when a traffic input was not read, a router has no request count, or
 only some pools or detectors ran, the line says it cannot be worked out.
@@ -1069,8 +1123,10 @@ offline:
    then each pool side by side, grouped by namespace, with the traffic
    split between pools as context only. A day checked since issue 177
    step 1 also has a watch-only section: the share of requests not fully
-   judged, and each EPP's endpoint list (see "Endpoint lists (watch
-   only)").
+   judged, and each EPP's endpoint list (see "Endpoint lists"). From
+   step 2 on it also says where each pool's servers came from, the
+   provisional pools, and the InferencePools with traffic that are not
+   watched.
 
 The agent then groups the waiting flags into findings, as the grouping
 playbook says (`references/grouping.md`): `ascender group draft`, edit,
