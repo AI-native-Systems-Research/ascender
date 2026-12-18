@@ -861,6 +861,14 @@ def _summed_plan(day: date, counts: dict[str, int], unit: Unit, bpr: float,
                        pool=unit.pool, qualified=unit.qualified, query_for=summed.export_query)
 
 
+def _count_failed(exc: StopExport, stats: dict[str, Any]) -> None:
+    """A series count the server answered with an error is a failed request
+    for the row, so the run does not read as a success. A request cap
+    reached sent nothing, so it is not counted."""
+    if str(exc).startswith("series count failed"):
+        stats["failed"] += 1
+
+
 def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, stats, budget,
                  *, pause_s, out, sleep, gzip, several: bool, raw: bool = True,
                  count_file: Optional[Path] = None, count_label: str = "series_count",
@@ -883,6 +891,7 @@ def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, st
             plan = export_plan(day, counts, _metrics(unit), unit.namespace, bpr,
                                pool=unit.pool, qualified=unit.qualified)
     except StopExport as exc:
+        _count_failed(exc, stats)
         raise StopUnit(str(exc)) from exc
     asked_before = raw
     for g in groups:
@@ -895,6 +904,7 @@ def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, st
             plan += _summed_plan(day, _summed_count(client, day, unit, folder, g), unit, bpr, g)
         except StopExport as exc:
             if not raw:
+                _count_failed(exc, stats)
                 raise StopUnit(str(exc)) from exc
             # The raw data goes on: the detectors need it. The day stays
             # incomplete (no count for the group), so the next run asks again.
@@ -1581,6 +1591,7 @@ def backfill_summed(workspace: Path, days: list[date], *, client=None, pause_s: 
                                 except StopExport as exc:
                                     if not str(exc).startswith("series count failed"):
                                         raise
+                                    _count_failed(exc, stats)
                                     raise StopUnit(str(exc)) from exc
                                 n = sum(got.values())
                                 row["series"] = n
