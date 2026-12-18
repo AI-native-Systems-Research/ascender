@@ -82,16 +82,22 @@ def test_set_then_clear_the_helper(ws, tmp_path):
     assert s["problem"] is None
 
     res = _draft(ws, clear_helper_command=True)
-    assert any("Takes the helper bot's command out" in x for x in res["explain"]["lines"])
+    assert any("Turns the helper bot off" in x for x in res["explain"]["lines"])
     _approve(ws, res)
     g = _guide(ws)
-    assert "helper_command" not in g and "helper_folder" not in g
+    # Off is written: left out, the page would use the setup agent again.
+    assert g["helper_command"] is False and "helper_folder" not in g
     assert g["notify_command"] == ["echo", "hi"]
-    assert helper.settings(ws)["command"] is None
+    assert "# keep me" in (ws / "cluster.yaml").read_text()
+    assert helper.settings(ws)["source"] == "off"
 
 
-def test_clearing_when_nothing_is_set_is_refused(ws):
-    with pytest.raises(cc.ClusterChangeError, match="no helper command to clear"):
+def test_turning_off_the_setup_agent_with_nothing_named(ws):
+    res = _draft(ws, clear_helper_command=True)
+    assert any("was the agent setup was run with" in x for x in res["explain"]["lines"])
+    _approve(ws, res)
+    assert _guide(ws)["helper_command"] is False
+    with pytest.raises(cc.ClusterChangeError, match="already off"):
         _draft(ws, clear_helper_command=True)
 
 

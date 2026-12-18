@@ -1,10 +1,16 @@
 """The helper bot: a read-only chat with the owner's own agent, in the page.
 
-The owner names their agent's command in cluster.yaml:
+It works from the start: with no helper named in cluster.yaml, it asks the
+agent setup was run with (the host whose guard is in the workspace,
+guard.HELPER_COMMANDS: Claude Code and Codex), in the workspace. Nothing is
+written for that, so nothing waits on a go; the helper runs only when the
+owner asks it a question in the page. The owner can name another agent, or
+turn it off, in cluster.yaml:
 
     guide:
       helper_command: ["<agent>", "<arg>", ...]   an argv list, no shell
       helper_folder: <folder>                     where it runs (its guards)
+      helper_command: false                       the helper is off
 
 For each question the page sends, the helper runs that command once, with
 the prompt as its last argument, in `helper_folder`, and streams what it
@@ -41,6 +47,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 import yaml
 
 from ascender import unattended
+from ascender.bootstrap.guard import HELPER_COMMANDS
 
 SECTION = "guide"
 COMMAND_KEY = "helper_command"
@@ -58,14 +65,16 @@ MAX_CARD_CHARS = 8 * 1024
 MAX_REPLY_CHARS = 64 * 1024
 #: The general conversation's key (findings use their case ID).
 GENERAL = "general"
-#: The examples the page and the docs give.
-EXAMPLES = (["claude", "-p", "--permission-mode", "dontAsk"],
-            ["codex", "exec", "--sandbox", "read-only"])
+#: The examples the page and the docs give: the known hosts' commands.
+EXAMPLES = tuple(list(argv) for argv in HELPER_COMMANDS.values())
 #: The one line both ways in show.
 ONLY_BUTTONS = "The helper can explain; only the buttons in the pane act."
-NOT_SET = ("No helper command is set. Set one in Configuration, Helper bot: your agent's "
+NOT_SET = ("No helper command is set, and Ascender knows no command for the agent setup "
+           "was run with. Set one in Configuration, Helper bot: your agent's "
            "command as a list, such as [\"claude\", \"-p\", \"--permission-mode\", \"dontAsk\"]. "
            "Your go on its card in Needs you puts it in cluster.yaml.")
+OFF = ("The helper bot is off (cluster.yaml has guide.helper_command: false). Turn it on in "
+       "Configuration, Helper bot.")
 SKILL = Path(__file__).resolve().parents[2] / "skills" / "ascender-helper" / "SKILL.md"
 
 
@@ -91,13 +100,37 @@ def check_argv(argv: Any) -> Optional[str]:
     return notify.check_argv(argv, where=f"the helper command ({SECTION}.{COMMAND_KEY})")
 
 
+def default(ws: Path) -> Optional[dict[str, Any]]:
+    """The helper used while cluster.yaml names none: the agent setup was
+    run with (the host whose guard is in the workspace, guard.detect_host),
+    its command, and the workspace as the folder. None for a host with no
+    known command."""
+    from ascender.bootstrap import guard
+    try:
+        host = guard.detect_host(ws)
+    except (OSError, ValueError):
+        return None
+    return guard.helper_for(host, ws)
+
+
 def settings(ws: Path) -> dict[str, Any]:
-    """What cluster.yaml says: {"command": [...] | None, "folder": str |
-    None, "problem": why the command is refused | None, "examples",
-    "only_buttons", "not_set"}."""
+    """The helper in use: {"command": [...] | None, "folder": str | None,
+    "source": "cluster.yaml" | "setup" (the default) | "off" | None,
+    "host": the setup agent's host (source "setup") | None, "problem": why
+    the command is refused | None, "examples", "only_buttons", "not_set"
+    (why there is no command: NOT_SET, or OFF)}."""
     g = _guide(ws)
     argv = g.get(COMMAND_KEY)
     folder = g.get(FOLDER_KEY)
+    base = {"examples": [list(x) for x in EXAMPLES], "only_buttons": ONLY_BUTTONS}
+    if argv is False:
+        return dict(base, command=None, folder=None, source="off", host=None, problem=None,
+                    not_set=OFF)
+    if COMMAND_KEY not in g and folder is None:
+        d = default(ws)
+        if d is not None:
+            return dict(base, command=d["command"], folder=d["folder"], source="setup",
+                        host=d["host"], problem=None, not_set=NOT_SET)
     problem = None
     if argv is not None:
         problem = check_argv(argv)
@@ -105,10 +138,10 @@ def settings(ws: Path) -> dict[str, Any]:
         problem = problem or f"{SECTION}.{FOLDER_KEY} must be a folder's path"
     elif isinstance(folder, str) and not Path(folder).expanduser().is_dir():
         problem = problem or f"{SECTION}.{FOLDER_KEY} is not a folder: {folder}"
-    return {"command": [str(a) for a in argv] if isinstance(argv, list) else None,
-            "folder": folder if isinstance(folder, str) else None, "problem": problem,
-            "examples": [list(x) for x in EXAMPLES], "only_buttons": ONLY_BUTTONS,
-            "not_set": NOT_SET}
+    return dict(base, command=[str(a) for a in argv] if isinstance(argv, list) else None,
+                folder=folder if isinstance(folder, str) else None,
+                source="cluster.yaml" if argv is not None else None, host=None,
+                problem=problem, not_set=NOT_SET)
 
 
 def _card_text(ws: Path, case_id: Optional[str], card: Optional[Mapping[str, Any]]) -> str:
@@ -228,7 +261,7 @@ class Helper:
                 raise HelperError(str(exc)) from None
         s = settings(self.ws)
         if not s["command"]:
-            raise HelperError(NOT_SET)
+            raise HelperError(s["not_set"])
         if s["problem"]:
             raise HelperError(s["problem"])
         key = case_id or GENERAL

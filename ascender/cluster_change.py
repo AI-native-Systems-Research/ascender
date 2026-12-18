@@ -108,7 +108,9 @@ writes a command that is then refused), and `--clear-notify-command`
 takes it out. `--set-helper-command '["prog", "arg"]'` writes
 `guide.helper_command`, the agent the local page's helper bot runs (checked
 the same way), `--set-helper-folder PATH` writes `guide.helper_folder`,
-the folder it runs in, and `--clear-helper-command` takes both out. Each
+the folder it runs in, and `--clear-helper-command` turns the helper off
+(it writes `helper_command: false` and takes the folder out: with no
+helper named, the page uses the agent setup was run with). Each
 widens what Ascender reads or runs, so the card says so. These are the owner's alone (OWNER_ONLY_OPS): the standing rule
 never applies them (apply_under_rule refuses, by the draft's ops and by
 what the files say, OWNER_ONLY_KEYS, so a `--file` draft is held too),
@@ -659,14 +661,14 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]], *, whole: bool = Tr
         elif kind == "set_helper_folder":
             _guide_of(out, make=True)[HELPER_FOLDER_KEY] = helper_folder_value(op["path"])
         elif kind == "clear_helper_command":
-            g = _guide_of(out, make=False)
-            if g is None or not (HELPER_KEY in g or HELPER_FOLDER_KEY in g):
-                raise ClusterChangeError("there is no helper command to clear (cluster.yaml has "
-                                         f"no {GUIDE}.{HELPER_KEY})")
-            g.pop(HELPER_KEY, None)
+            # Off is written, not left out: with no helper named, the page
+            # uses the agent setup was run with (ascender.ui.helper.default).
+            g = _guide_of(out, make=True)
+            if g.get(HELPER_KEY) is False:
+                raise ClusterChangeError("the helper bot is already off (cluster.yaml has "
+                                         f"{GUIDE}.{HELPER_KEY}: false)")
+            g[HELPER_KEY] = False
             g.pop(HELPER_FOLDER_KEY, None)
-            if not g:
-                del out[GUIDE]
         elif kind == "retire_pool":
             _pool_of(out, op["pool"])
             out["pools"] = [p for p in out["pools"]
@@ -968,9 +970,9 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
         elif kind == "set_helper_folder":
             t.set_top_key(GUIDE, HELPER_FOLDER_KEY, op["path"], make=True)
         elif kind == "clear_helper_command":
-            for key in (HELPER_KEY, HELPER_FOLDER_KEY):
-                if key in (doc.get(GUIDE) or {}):
-                    t.drop_top_key(GUIDE, key)
+            t.set_top_key(GUIDE, HELPER_KEY, False, make=True)
+            if HELPER_FOLDER_KEY in (doc.get(GUIDE) or {}):
+                t.drop_top_key(GUIDE, HELPER_FOLDER_KEY)
         doc = apply_to_doc(doc, [op], whole=False)
     new = t.text()
     try:
@@ -1156,10 +1158,15 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
         widens.append(f"the notify command: Ascender runs "
                       f"{_flow(_plain(ng.get('notify_command')))} once per decision that waits "
                       "on you")
-    if og.get(HELPER_KEY) != ng.get(HELPER_KEY) and ng.get(HELPER_KEY) is None:
+    if og.get(HELPER_KEY) != ng.get(HELPER_KEY) and ng.get(HELPER_KEY) is False:
+        was_h = og.get(HELPER_KEY)
+        lines.append("Turns the helper bot off (was "
+                     + (_flow(_plain(was_h)) if was_h else "the agent setup was run with")
+                     + "): the page's chat asks no agent until you turn it on again.")
+    elif og.get(HELPER_KEY) != ng.get(HELPER_KEY) and ng.get(HELPER_KEY) is None:
         lines.append(f"Takes the helper bot's command out (was "
-                     f"{_flow(_plain(og.get(HELPER_KEY)))}): the page's helper answers "
-                     "\"not set\".")
+                     f"{_flow(_plain(og.get(HELPER_KEY)))}): the page's helper goes back to "
+                     "the agent setup was run with.")
     elif og.get(HELPER_KEY) != ng.get(HELPER_KEY):
         was_h = og.get(HELPER_KEY)
         lines.append(f"Helper bot command (guide.helper_command): "
@@ -2112,7 +2119,7 @@ def add_parser(top: Any) -> None:
     c.add_argument("--set-helper-folder", default=None, metavar="PATH",
                    help="set guide.helper_folder, the folder the helper's agent runs in")
     c.add_argument("--clear-helper-command", action="store_true",
-                   help="take the helper bot's command and folder out")
+                   help="turn the helper bot off (helper_command: false; the folder is taken out)")
     c = ws(csub.add_parser("approve",help="the owner's go on a draft (chat)"))
     c.add_argument("name")
     c.add_argument("--digest", required=True, help="the draft's sha256 (12+ characters)")

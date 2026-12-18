@@ -114,6 +114,7 @@ async function poll() {
   const cases = p.fingerprint !== app.prints.fingerprint;
   const cfg = p.config !== app.prints.config;
   app.prints = p;
+  if (cfg) await helper.refresh();
   if (cases && app.state.view === "inbox") {
     await inbox.refresh({ keep: true });
     await pane.changed();
@@ -123,6 +124,7 @@ async function poll() {
 
 export async function refreshAll() {
   try { app.prints = await getJSON("/api/changed"); } catch (_) { /* the poll says so */ }
+  await helper.refresh();
   if (app.state.view === "inbox") {
     await inbox.refresh({ keep: true });
     await pane.reload();

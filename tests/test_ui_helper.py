@@ -19,6 +19,7 @@ import yaml
 
 import guide_fakes as gf
 from ascender import unattended
+from ascender.bootstrap import guard
 from ascender.ui import helper, server
 from detectors.core import facts
 
@@ -110,6 +111,49 @@ def test_not_set_says_how_to_set_it(gws, helpers):
     s = helper.settings(gws)
     assert s["command"] is None and s["not_set"] == helper.NOT_SET
     with pytest.raises(helper.HelperError, match="No helper command is set"):
+        helpers(gws).ask("what is this?")
+
+
+def _guard(ws: Path) -> None:
+    """The Claude Code guard file, as setup's guard step writes it."""
+    (ws / ".claude").mkdir()
+    (ws / ".claude" / "settings.json").write_text("{}\n")
+
+
+def test_with_none_named_the_helper_asks_the_setup_agent(gws, helpers):
+    # Nothing to set up: the agent setup was run with answers, in the
+    # workspace, with nothing written to cluster.yaml for it.
+    _guard(gws)
+    s = helper.settings(gws)
+    assert s["command"] == list(guard.HELPER_COMMANDS["claude-code"]) and s["problem"] is None
+    assert s["source"] == "setup" and s["host"] == "claude-code"
+    assert s["folder"] == str(gws.resolve())
+    seen = []
+
+    def popen(argv, **kw):                       # never runs a real agent
+        seen.append((list(argv), kw.get("cwd"), kw["env"].get(unattended.ENV)))
+        raise OSError("not run in a test")
+    h = helpers(gws, popen=popen)
+    _, end = _reply(h, h.ask("what is this?")["turn"])
+    assert end["state"] == "failed"
+    argv, cwd, mark = seen[0]
+    assert argv[:-1] == list(guard.HELPER_COMMANDS["claude-code"])
+    assert cwd == str(gws.resolve()) and mark == "1"
+
+
+def test_a_named_helper_wins_over_the_setup_agent(gws):
+    _guard(gws)
+    _set(gws, ["codex", "exec"])
+    s = helper.settings(gws)
+    assert s["command"] == ["codex", "exec"] and s["source"] == "cluster.yaml"
+
+
+def test_off_is_off_even_with_a_setup_agent(gws, helpers):
+    _guard(gws)
+    _set(gws, False)
+    s = helper.settings(gws)
+    assert s["command"] is None and s["source"] == "off" and s["not_set"] == helper.OFF
+    with pytest.raises(helper.HelperError, match="helper bot is off"):
         helpers(gws).ask("what is this?")
 
 

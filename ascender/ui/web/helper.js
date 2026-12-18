@@ -24,6 +24,16 @@ export function init(a) {
   bot.addEventListener("click", () => toggle());
 }
 
+// Read the helper's settings again (after a change to cluster.yaml, from
+// this page or a terminal) and redraw every thread: no reload needed.
+export async function refresh() {
+  try {
+    const s = await getJSON("/api/session");
+    app.session.helper = s.helper;
+  } catch (_) { return; /* the poll says so */ }
+  for (const key of talks.keys()) redraw(key);
+}
+
 // The pane says which card is open: the floating panel follows it.
 export function context_(open) { current = open; }
 export { context_ as context };
@@ -89,7 +99,9 @@ function draw(key, el) {
     s.only_buttons || "The helper can explain; only the buttons in the pane act."));
   if (!s.command || s.problem) {
     el.appendChild(h("cds-inline-notification", { kind: "info", "low-contrast": true,
-      "hide-close-button": true, title: s.problem ? "The helper command is refused" : "No helper is set up",
+      "hide-close-button": true,
+      title: s.problem ? "The helper command is refused"
+        : s.source === "off" ? "The helper bot is off" : "No helper is set up",
       subtitle: s.problem || s.not_set || "" },
     h("cds-button", { slot: "actions", kind: "ghost", size: "sm",
       onclick: () => go("#/config/helper") }, "Open Configuration")));

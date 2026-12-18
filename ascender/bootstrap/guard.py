@@ -134,6 +134,26 @@ FILES: dict[str, Path] = {
     "codex": CODEX_RULES / "ascender.rules",
 }
 
+#: The helper bot's command for each known host (`guide.helper_command`):
+#: the host's agent, run once per question, read-only. Setup drafts it into
+#: cluster.yaml with the workspace as its folder, so the owner's yes on
+#: cluster.yaml covers it. Another host has none: the owner names theirs.
+HELPER_COMMANDS: dict[str, tuple[str, ...]] = {
+    "claude-code": ("claude", "-p", "--permission-mode", "dontAsk"),
+    "codex": ("codex", "exec", "--sandbox", "read-only"),
+}
+
+
+def helper_for(host: Optional[str], folder: Path) -> Optional[dict[str, Any]]:
+    """The helper bot setup drafts for this host: {"host", "command",
+    "folder"} with the folder's full path, or None for a host with no
+    known command."""
+    argv = HELPER_COMMANDS.get(str(host or ""))
+    if argv is None:
+        return None
+    return {"host": str(host), "command": list(argv),
+            "folder": str(Path(folder).expanduser().resolve())}
+
 def _lead(rule: str) -> tuple[str, ...]:
     """The words before the `*` of a rule such as `Bash(NAME *)`. (The
     program's name is not written out on its own: the safety scans keep any

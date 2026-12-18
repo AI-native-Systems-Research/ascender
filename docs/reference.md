@@ -273,11 +273,21 @@ pane, with two or three quick questions drawn from the finding's open
 leads and its next step. Each finding has its own thread; the button's
 panel shows the same thread when that finding is open.
 
-- **Set it up** in Configuration, Helper bot, or with `ascender cluster
+- **It works from the start.** With no helper named in `cluster.yaml`,
+  it asks the agent you ran setup with (the one the workspace's guard
+  file is for), in the workspace: `["claude", "-p", "--permission-mode",
+  "dontAsk"]` for Claude Code, `["codex", "exec", "--sandbox",
+  "read-only"]` for Codex. Nothing is written for that, so there is
+  nothing to approve. For another agent, name yours as below.
+  Configuration, Helper bot, says which one is in use and where it comes
+  from.
+- **Change it** in Configuration, Helper bot, or with `ascender cluster
   change draft --why TEXT --by NAME --set-helper-command '["claude", "-p",
   "--permission-mode", "dontAsk"]'` (or `["codex", "exec", "--sandbox",
   "read-only"]`), with `--set-helper-folder PATH` for its folder.
-  `--clear-helper-command` takes both out.
+  `--clear-helper-command` turns the helper off: it writes
+  `helper_command: false` and takes the folder out (in the page: "Turn
+  the helper bot off"). Name a command again to turn it back on.
   These write `guide.helper_command` and `guide.helper_folder` in
   `cluster.yaml`, only on your go on the `cluster-change` card. The
   standing rule never applies them. The command is a list, checked as the
@@ -292,7 +302,8 @@ panel shows the same thread when that finding is open.
   time; a reply is stopped after 3 minutes, or when you press Stop.
 - The conversation is kept only in the running window's memory. It is
   never written to disk, and it is gone when you stop `ascender ui`.
-- With no command set, the helper says how to set one.
+- With no command (another agent, or turned off), the helper says how
+  to set one. A change shows in the page without a reload.
 
 How it runs:
 
