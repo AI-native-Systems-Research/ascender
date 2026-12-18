@@ -9,7 +9,7 @@ action's Done names it).
 
 One made-up workspace, with the standing rule off, holds a finding in each
 of the 11 states (guide.STATES), one for each of the 10 ways a finding ends
-(store.CLOSED_AS), and an item of each of the 32 kinds (inbox.KINDS). Each
+(store.CLOSED_AS), and an item of each of the 33 kinds (inbox.KINDS). Each
 test starts its own server on a free port, in a thread, and stops only that
 server, through the handle it kept (Running.stop), never anything by name.
 """
@@ -136,7 +136,7 @@ def test_the_workspace_has_every_state_ending_and_kind_with_the_rule_off(made):
     doc = guide.build_map(ws.root)
     assert {f["state"] for f in every_finding(doc)} == set(guide.STATES)
     assert {f["ended"]["as"] for f in doc["done"] if f.get("ended")} >= set(store.CLOSED_AS)
-    assert set(kinds) == set(inbox.KINDS) and len(kinds) == 32
+    assert set(kinds) == set(inbox.KINDS) and len(kinds) == 33
 
 
 def test_the_lists_are_the_maps_lists_and_states():

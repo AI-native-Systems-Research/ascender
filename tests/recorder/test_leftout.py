@@ -391,6 +391,128 @@ def test_a_day_changed_by_hand_is_refused_so_the_back_fill_never_blesses_it(ws):
 
 
 # --------------------------------------------------------------------------- #
+# 2b. The slow-down rules stop the run, as the export's do
+# --------------------------------------------------------------------------- #
+
+
+class Answering(Client):
+    """A fake Prometheus whose every reply is `ok`, `status` and `elapsed_s`."""
+
+    def __init__(self, *, ok=True, status=200, elapsed_s=0.01):
+        super().__init__()
+        self.reply = dict(ok=ok, http_status=status, elapsed_s=elapsed_s)
+
+    def ask(self, x):
+        self.asked.append(x)
+        body = {"status": "success", "data": {"resultType": "vector", "result": []}}
+        return Reply(question=x, captured_at=MOMENT, body=body if self.reply["ok"] else None,
+                     error=None if self.reply["ok"] else "turned down", **self.reply)
+
+
+def test_a_token_turned_down_stops_the_whole_run_after_one_request(ws):
+    (row,) = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    later = dict(row)                       # a second row the run reaches after the stop
+    c = Answering(ok=False, status=401)
+    res = leftout.fetch(ws, [row, later], who="Avery", client=c, pause_s=0, out=quiet,
+                        environ={})
+    assert len(c.asked) == 1 and res["sent"] == 1
+    assert res["stopped"] == "the server turned the token down (HTTP 401)"
+    first, second = res["rows"]
+    assert first["result"] == f"stopped: {res['stopped']}"
+    assert first["failed"] == 1 and first["ok"] == 0        # the count survives the stop
+    assert second["result"] == f"not asked: the run stopped ({res['stopped']})"
+    assert "sent" not in second
+    folder = ws / "snapshots" / str(DAY)
+    assert "turned down" in (folder / "left-out" / "errors.jsonl").read_text()
+    (ev,) = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == leftout.EVENT]
+    assert ev["detail"]["stopped"] == first["result"] and ev["detail"]["requests_sent"] == 1
+    assert ev["detail"]["failed"] == 1 and ev["detail"]["ok"] == 0
+    assert leftout.plan(ws, ["alpha"], [DAY], build=fake_build)[0]["ask"] == row["ask"]
+
+
+def test_a_slow_request_stops_the_whole_run(ws):
+    (row,) = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    slow = rawdata.SLOW_REQUEST_S + 1
+    c = Answering(elapsed_s=slow)
+    res = leftout.fetch(ws, [row, dict(row)], who="Avery", client=c, pause_s=0, out=quiet,
+                        environ={})
+    assert len(c.asked) == 1
+    assert res["stopped"] == f"a request took {slow}s (limit {rawdata.SLOW_REQUEST_S}s)"
+    assert res["rows"][1]["result"].startswith("not asked: the run stopped")
+    # The slow reply was ok, so it is kept and not asked again.
+    left = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)[0]
+    assert len(left["ask"]) == len(row["ask"]) - 1
+
+
+def test_the_error_budget_spent_stops_this_pool_but_not_the_run(ws):
+    (row,) = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    assert len(row["ask"]) == rawdata.MAX_ERRORS
+    c = Answering(ok=False, status=500)
+    res = leftout.fetch(ws, [row], who="Avery", client=c, pause_s=0, out=quiet, environ={})
+    # Every question failed: the raw series count and chunks are never asked.
+    assert len(c.asked) == rawdata.MAX_ERRORS
+    assert all(x.kind == "instant" and x.label != leftout.COUNT_LABEL for x in c.asked)
+    assert res["stopped"] is None
+    (got,) = res["rows"]
+    assert got["result"] == (f"stopped for this pool: {rawdata.MAX_ERRORS} failed requests; "
+                             "last: turned down")
+    assert got["failed"] == rawdata.MAX_ERRORS and got["ok"] == 0
+    errs = (ws / "snapshots" / str(DAY) / "left-out" / "errors.jsonl").read_text()
+    assert len(errs.splitlines()) == rawdata.MAX_ERRORS
+    (ev,) = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == leftout.EVENT]
+    assert ev["detail"]["failed"] == rawdata.MAX_ERRORS
+
+
+class CountRefused(Client):
+    """Answers like Client, but the raw part's series count gets HTTP 500."""
+
+    def ask(self, x):
+        if x.label == leftout.COUNT_LABEL:
+            self.asked.append(x)
+            return Reply(question=x, captured_at=MOMENT, ok=False, http_status=500,
+                         error="HTTP 500", elapsed_s=0.01)
+        return super().ask(x)
+
+
+def test_a_failed_series_count_is_counted_as_a_failed_request(ws):
+    (row,) = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    assert row["metrics"]
+    c = CountRefused()
+    res = leftout.fetch(ws, [row], who="Avery", client=c, pause_s=0, out=quiet, environ={})
+    (got,) = res["rows"]
+    assert res["stopped"] is None
+    assert got["result"].startswith("stopped for this pool: series count failed")
+    assert got["failed"] == 1
+
+
+@pytest.mark.parametrize("client", [lambda: Answering(ok=False, status=500), CountRefused])
+def test_confirm_exits_1_when_a_stop_ends_the_pool(ws, capsys, monkeypatch, client):
+    c = client()
+    monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
+    rc = cli.main(["record", "left-out", "--pool", "alpha", "--from", str(DAY), "--confirm",
+                   "--who", "Avery", "--workspace", str(ws), "--pause", "0"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "stopped for this pool" in out
+
+
+def test_files_changed_after_the_preview_are_checked_again_before_any_request(ws):
+    (row,) = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    assert row["status"] in ("to_fetch", "to_count")
+    folder = ws / "snapshots" / str(DAY)
+    before = _files(folder)
+    (folder / "variables.json").write_text('{"edited": "by hand"}\n')
+    res = leftout.fetch(ws, [row], who="Avery", client=NoNetwork(), pause_s=0, out=quiet,
+                        environ={})
+    assert res["sent"] == 0 and res["stopped"] is None
+    (got,) = res["rows"]
+    assert got["result"].startswith("skipped: the day's files no longer match snapshot.json")
+    assert "variables.json" in got["result"]
+    after = _files(folder)
+    assert set(after) == set(before) and not (folder / "left-out").exists()
+    assert not [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == leftout.EVENT]
+
+
+# --------------------------------------------------------------------------- #
 # 3. `ascender snapshot check` after a back-fill
 # --------------------------------------------------------------------------- #
 

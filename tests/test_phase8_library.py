@@ -110,3 +110,46 @@ def test_the_cli_checks_the_library(capsys):
     from ascender import cli
     assert cli.main(["rules", "library"]) == 0
     assert "not found in the source checked" in capsys.readouterr().out
+
+
+def _doc():
+    return yaml.safe_load(library.LIBRARY.read_text(encoding="utf-8"))
+
+
+def test_a_library_rule_the_rule_pack_does_not_have_is_caught():
+    doc = _doc()
+    doc["rules"]["made-up-rule"] = copy.deepcopy(doc["rules"]["preemptions"])
+    assert "made-up-rule: in the library, not in the rule pack" in \
+        libcheck.check(library.from_dict(doc))
+
+
+@pytest.mark.parametrize("rid, when_absent, problem", [
+    ("latency-predictor-absent", "off",
+     "latency-predictor-absent: when_absent off, but the rule has explain_absent"),
+    ("prom-reachable", "report",
+     "prom-reachable: when_absent report, but the rule has no explain_absent"),
+])
+def test_when_absent_must_match_the_rules_explain_absent(rid, when_absent, problem):
+    doc = _doc()
+    doc["rules"][rid]["when_absent"] = when_absent
+    assert problem in libcheck.check(library.from_dict(doc))
+
+
+@pytest.mark.parametrize("rid, when_zero, problem", [
+    ("mfu-metrics-structurally-dead", "normal",
+     "mfu-metrics-structurally-dead: when_zero normal, but the rule is tagged standing-known"),
+    ("nixl-kv-expired-reqs", "report",
+     "nixl-kv-expired-reqs: when_zero report, but the rule is not tagged standing-known"),
+])
+def test_when_zero_report_must_match_the_standing_known_tag(rid, when_zero, problem):
+    doc = _doc()
+    doc["rules"][rid]["when_zero"] = when_zero
+    assert problem in libcheck.check(library.from_dict(doc))
+
+
+def test_a_rule_that_expects_zero_must_take_zero_as_normal():
+    doc = _doc()
+    assert doc["rules"]["preemptions"]["default"]["levels"].get("expect_zero")
+    doc["rules"]["preemptions"]["when_zero"] = "blind"
+    assert "preemptions: expects zero, so zero must be normal" in \
+        libcheck.check(library.from_dict(doc))

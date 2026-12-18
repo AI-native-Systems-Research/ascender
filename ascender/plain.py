@@ -157,7 +157,8 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"declare": "Start watching it: add it to the settings file (name a pool "
                                "in the value to add it to that pool)",
                     "not-watched": "Leave it out: don't watch it",
-                    "fix": "The settings file is wrong: make the fix you name in the value",
+                    "fix": "The settings file is wrong: make the fix you name in the value "
+                           "(the card shows its form)",
                     "retire": "It is gone: take it out of the settings file",
                     "active-active": "These routers serve together on purpose: record that in "
                                      "the settings file",
@@ -251,6 +252,13 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"refit": "Yes, re-tune the checks: Ascender writes them into "
                              "rules/fitted.yaml, keeping the ones you changed",
                     "keep": "No, keep the checks as they are"}},
+    "checks-review": {
+        "ask": "Six checks start only watching. Which of them should open findings? The item "
+               "shows what each one found in the last week.",
+        "affects": "Which checks open findings, on every pool.",
+        "choices": {"keep": "Leave each check as it is now",
+                    "all-on": "Turn all six on",
+                    "pick": "Turn on only the ones I list"}},
     "baselines-update": {
         "ask": "A pool's baselines (what a typical day looks like) are still early. A new "
                "day of data gives a better guess. Use it?",
@@ -347,6 +355,7 @@ NEED_TAG = {
     **{k: "Check" for k in ("change-recheck", "metric-change", "pool-change", "epp-rollout",
                             "follow-up", "code-review", "objective-change", "due",
                             "early-refit")},
+    "checks-review": "Choose",
     **{k: "Tell" for k in ("blind-spot", "traffic-stop", "goal-not-known", "rung3-results",
                            "hand-score")},
     "handoff": "Pass on",

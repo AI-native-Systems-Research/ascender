@@ -39,7 +39,11 @@ FINGERPRINT_DIRS = ("cases", "inbox", "guide/requests")
 #: The files and folders whose names, sizes and times make the Configuration
 #: view's fingerprint (`config_fingerprint`): what it shows, and the
 #: workspace's events, where the standing rule is turned on and off.
-CONFIG_FINGERPRINT = ("cluster.yaml", "objective.yaml", "rules", "baselines", "events.jsonl")
+CONFIG_FINGERPRINT = ("cluster.yaml", "objective.yaml", "rules", "baselines", "events.jsonl",
+                      # the hand-edited files (hand_files.view)
+                      "cost-models", "tiers.yaml", "shape.yaml", "stalls.yaml", "routers.yaml",
+                      "windows.yaml", "recording.yaml", "repos.yaml", "collect.yaml",
+                      "supplied-versions.yaml")
 
 
 class NotFound(LookupError):
@@ -1754,13 +1758,17 @@ def config_view(workspace: Path, environ: Optional[Mapping[str, str]] = None
     in rules/fitted.yaml (`ascender rules change`; the Goals and rules tab
     has every rule), the cluster rules in rules/approved/ (`ascender rules
     propose` / `approve`), each pool's baselines, and which environment
-    variables are set (the token file as a path only). A file that can't be
-    read is named in "problems"; the rest still shows."""
+    variables are set (the token file as a path only). The files with no
+    command, edited by hand, are in "hand_files" (hand_files.view). A file
+    that can't be read is named in "problems"; the rest still shows."""
     ws = Path(workspace)
     problems: list[str] = []
     cluster = _cluster_config(ws, problems)
     pools = [p["id"] for p in (cluster or {}).get("pools") or []]
     from detectors.core import facts, scope
+    from ascender.ui import hand_files
+    hand = hand_files.view(ws, pools)
+    problems += [f"{x['file']}: {x['problem']}" for x in hand if x["problem"]]
     return {"cluster": cluster, "fitted": _fitted_config(ws, pools, problems),
             "approved": _approved_config(ws, problems),
             "baselines": _baselines_config(ws, pools, problems),
@@ -1768,7 +1776,7 @@ def config_view(workspace: Path, environ: Optional[Mapping[str, str]] = None
             "cluster_sha": cluster_sha(ws), "fitted_sha": fitted_sha(ws),
             "drafts": config_drafts(ws, problems), "level_keys": list(facts.LEVEL_KEYS),
             "epp_modes": list(scope.EPP_MODES),
-            "flag_levels": list(facts.FLAG_LEVELS)}
+            "flag_levels": list(facts.FLAG_LEVELS), "hand_files": hand}
 
 
 def fitted_sha(workspace: Path) -> str:

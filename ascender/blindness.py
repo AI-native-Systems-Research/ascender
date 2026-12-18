@@ -333,14 +333,75 @@ def member_lines(checks: Mapping[str, Any], summary: Mapping[str, Any]) -> list[
             out.append(f"- Not watched: InferencePool {row.get('name')} in namespace "
                        f"{row.get('namespace')} carries {how} requests, but "
                        f"{row['unwatched_why']}.")
+    return out + unrouted_lines(checks.get("servers") or {})
+
+
+def _hours(x: Any) -> str:
+    return f"{float(x):.1f}"
+
+
+def unrouted_lines(servers: Mapping[str, Any]) -> list[str]:
+    """The servers in no endpoint list (issue 177 step 3, Rule 2): a
+    footnote per namespace, never a card, and the cluster's unrouted GPU
+    waste. Nothing on a day without the endpoint lists."""
+    un = servers.get("unrouted")
+    if not isinstance(un, Mapping):
+        return []
+    out: list[str] = []
+    shown = False
+    for ns, e in sorted((un.get("namespaces") or {}).items()):
+        st = e.get("state")
+        if st == "unrouted":
+            pods = list(e.get("pods") or [])
+            n = len(pods)
+            shown = True
+            line = (f"- {n} pod{'s' if n != 1 else ''} in no endpoint list we saw (namespace "
+                    f"{ns}): {', '.join(pods)}. No router Ascender sees sends "
+                    f"{'them' if n != 1 else 'it'} requests, so {'they are' if n != 1 else 'it is'}"
+                    " in no pool.")
+            if isinstance(e.get("gpu_hours"), (int, float)):
+                g = e.get("gpus")
+                line += (f" {'They' if n != 1 else 'It'} held {g} GPU{'s' if g != 1 else ''} for "
+                         f"{_hours(e['gpu_hours'])} GPU-hours, counted as unrouted waste, not "
+                         "as any pool's.")
+            elif e.get("gpu_why"):
+                line += (f" {'Their' if n != 1 else 'Its'} GPU-hours are not known "
+                         f"({e['gpu_why']}).")
+            out.append(line)
+        elif st == "not_placed":
+            n = int(e.get("servers") or 0)
+            where = f"namespace {ns}"
+            vals = [v for v in e.get("label_values") or []]
+            if vals and not e.get("pods"):
+                where += (f", label {e.get('label_name') or 'value'}="
+                          + ", ".join(v or "(none)" for v in vals))
+            named = f": {', '.join(e['pods'])}" if e.get("pods") else ""
+            why = "; ".join(f"EPP {x.get('epp')} {x.get('why')}" for x in e.get("epps") or [])
+            out.append(f"- {n} server{'s' if n != 1 else ''} not placed ({where}){named}. "
+                       f"{why[:1].upper()}{why[1:]}. They are not counted as strays or as "
+                       "waste.")
+        elif st == "names_not_known":
+            shown = True
+            out.append(f"- Pods in no endpoint list (namespace {ns}): not known; "
+                       f"{e.get('why') or 'no pod names for this day'}.")
+    if shown:
+        if isinstance(un.get("gpu_hours"), (int, float)):
+            nss = sorted(ns for ns, e in (un.get("namespaces") or {}).items()
+                         if e.get("state") == "unrouted")
+            out.append(f"- Unrouted waste, whole cluster: {_hours(un['gpu_hours'])} GPU-hours"
+                       f" ({', '.join(nss)}). Not part of any pool's numbers.")
+        else:
+            out.append(f"- Unrouted waste, whole cluster: not known "
+                       f"({un.get('gpu_why') or 'no GPU figures'}).")
     return out
 
 
 def lines(summary: Mapping[str, Any]) -> list[str]:
     """The watch-only lines of a run summary, as markdown list items: the
     blindness number, then each EPP's endpoint list, then (issue 177 step 2)
-    where each pool's servers came from. Nothing for a summary that has
-    none of these (an older day)."""
+    where each pool's servers came from, then (step 3) the servers in no
+    endpoint list and the cluster's unrouted waste. Nothing for a summary
+    that has none of these (an older day)."""
     out: list[str] = []
     b = summary.get("blindness")
     if isinstance(b, Mapping):

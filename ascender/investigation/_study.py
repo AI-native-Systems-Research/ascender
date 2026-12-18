@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ascender.investigation import _config
+from detectors.core import files
 
 STUDY_FILE = "study.json"
 SCHEMA = "investigation.study/v1"
@@ -169,8 +170,7 @@ def read_owner(runs_dir: str | os.PathLike) -> dict | None:
 
 
 def write_json_atomic(path: Path, data: dict) -> None:
-    """Write, then rename: a crash never leaves half a file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    """Write, then rename: a crash never leaves half a file. The shared
+    helper syncs the data before the rename and removes its temp file when
+    the write fails."""
+    files.atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n")

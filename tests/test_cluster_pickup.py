@@ -256,15 +256,15 @@ def test_servers_two_pools_claim_ask(ws):
 # --------------------------------------------------------------------------- #
 
 
-def _quiet_day(ws, day, *, loose=False):
-    _summary(ws, day, servers={"inputs": {"by_label": "ok"},
-                               "pools": {"other": {"servers_counted": 0,
-                                                   "namespace": "other-serving"},
-                                         "main": {"servers_counted": 4,
-                                                  "namespace": "main-serving"}},
-                               "unassigned": ([{"namespace": "other-serving", "pod": "p1",
-                                                "message": "m", "servers": 1}]
-                                              if loose else [])})
+def _quiet_day(ws, day, *, loose=False, unrouted=None):
+    servers = {"inputs": {"by_label": "ok"},
+               "pools": {"other": {"servers_counted": 0, "namespace": "other-serving"},
+                         "main": {"servers_counted": 4, "namespace": "main-serving"}},
+               "unassigned": ([{"namespace": "other-serving", "pod": "p1",
+                                "message": "m", "servers": 1}] if loose else [])}
+    if unrouted is not None:
+        servers["unrouted"] = {"namespaces": {"other-serving": unrouted}}
+    _summary(ws, day, servers=servers)
 
 
 def test_a_pool_with_no_servers_is_retired_on_the_third_day(ws):
@@ -295,6 +295,24 @@ def test_a_quiet_pool_whose_namespace_has_loose_servers_is_not_retired(ws):
                      "namespace": "other-serving"}, choices=("retire", "fix", "wait", "say"))
     doc = _pick(ws)
     assert [a["item"] for a in doc["asked"]] == [iid] and "label" in doc["asked"][0]["why"]
+    assert "other" in _cluster(ws).pool_ids()
+
+
+@pytest.mark.parametrize("unrouted", [
+    {"state": "unrouted", "pods": ["p1"]},
+    {"state": "not_placed", "servers": 1, "epps": [{"epp": "e", "why": "gave no endpoint list"}]},
+], ids=["in-no-list", "not-placed"])
+def test_a_quiet_pool_whose_namespace_has_servers_in_no_endpoint_list_is_not_retired(
+        ws, unrouted):
+    """Issue 177 step 3: servers in no endpoint list are a footnote, not a
+    card, but they still keep pick-up from taking the pool as gone."""
+    _rule_on(ws)
+    for d in ("2026-11-26", "2026-11-27", "2026-11-28"):
+        _quiet_day(ws, d, unrouted=unrouted)
+    _item(ws, {"kind": "pool-no-servers", "key": ["other"], "pool_id": "other",
+               "namespace": "other-serving"}, choices=("retire", "fix", "wait", "say"))
+    doc = _pick(ws)
+    assert len(doc["asked"]) == 1 and "label" in doc["asked"][0]["why"]
     assert "other" in _cluster(ws).pool_ids()
 
 

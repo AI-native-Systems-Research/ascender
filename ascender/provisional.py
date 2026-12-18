@@ -2,7 +2,7 @@
 
 An InferencePool that carries traffic but is in no pool, and that the
 traffic check cannot place, is watched as a provisional pool
-(detectors/core/traffic.py, `provisional_pools`). It has no line in
+(detectors/core/traffic/endpoints.py, `provisional_pools`). It has no line in
 cluster.yaml, no fitted rules, no baselines and no cost model. To run the
 detectors on it, the recorder (its day's list) and the runner (its verdict)
 make a temporary folder that looks like a workspace:

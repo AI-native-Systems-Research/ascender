@@ -202,6 +202,16 @@ list. The window uses IBM's Carbon design, in a light or a dark theme
     and their alert levels.
   - **Baselines**: each pool's baselines (how many Ascender learned, how
     old, how many early).
+  - **Hand-edited files**: the files that have no command after the
+    first write, read only: `rules/watch-only.yaml`, `objective.yaml`,
+    each `cost-models/<pool>.yaml`, `tiers.yaml`, `shape.yaml`,
+    `stalls.yaml`, `routers.yaml`, `windows.yaml` (`busy:`),
+    `recording.yaml`, `repos.yaml`, `collect.yaml` and
+    `supplied-versions.yaml`. For each setting, pool by pool: its value
+    now, and whether the file sets it or it is the default. Each file is
+    read by the loader the next run uses, so the page and the run agree. A
+    file that can't be read is named with the loader's reason, and the
+    rest still shows. Edit these files by hand; the next run reads them.
   - **Standing rule and limits**: what `ascender standing-rule show`
     says. Is the rule on, who turned it on, when, and the event. Each
     step of the list, marked covered, not covered, or "needs turning on
@@ -585,7 +595,9 @@ Whatever the standing rule says, these still wait for you:
   (a new pool or router, a new active EPP, a pool with no servers 3 days
   in a row) are put in by `ascender cluster pick-up` while the standing
   rule's `cluster-change` step is on (owner, 2026-12-03), with a dated copy
-  of the old file; they never wait on you. One it can't tell (servers two
+  of the old file; they never wait on you. A pool is not retired while its
+  namespace has servers in no endpoint list, or servers it could not
+  place. One it can't tell (servers two
   pools claim, say) stays in the inbox: your `declare`, `retire` or `fix`
   there, on the page or in chat, makes the edit at once. An agent drafts
   any other change with `ascender cluster change draft`: a proposed file
@@ -849,6 +861,59 @@ runs provisionally (rule d) has a line of its own. Missing data is never
 only some pools or detectors ran, the line says it cannot be worked out.
 The number is watch only: it opens no finding and adds no problem.
 
+**Fewer questions (issue 177 step 3).** On a day scoped by the endpoint
+lists, a server is in a pool when an EPP's list names it, so Ascender no
+longer asks about it:
+
+- A server in an endpoint list gets no "in no pool" card, also when the
+  list's InferencePool is not in a pool yet (that InferencePool has its
+  own card, or is watched as a provisional pool).
+- A server in no endpoint list, in a namespace where every EPP gave a
+  usable list, gets no inbox card. The daily view names it in a footnote
+  ("in no endpoint list we saw"), and its GPU-hours are counted as
+  unrouted waste for the whole cluster, not as any pool's. They come from
+  the day's stored GPU series; no new Prometheus question is asked. When
+  the day has no stored vLLM series, the footnote says the pods are not
+  known.
+- When an EPP in that namespace gave no usable list (also one no
+  traffic row names), its servers cannot be placed: the footnote says so
+  and names the EPP ("not placed: EPP X gave no endpoint list"), and they
+  are not counted as strays or waste.
+- `ascender cluster pick-up` does not retire a pool as empty in a
+  namespace that has such servers.
+- A new InferencePool that is watched as a provisional pool, or that the
+  one pool that lost its router runs on (when no other new InferencePool
+  names that pool), gets no card. One that matches several pools gets a
+  card that names them. A provisional pool whose list names a server
+  another pool's list names too gets its card, so the owner can add it
+  to that pool.
+- Servers in two pools' endpoint lists are still a card ("in two pools"),
+  with only `wait`. When both are declared pools, nothing in
+  `cluster.yaml` can settle it: the InferencePools' pod selectors
+  overlap. When one is a provisional pool, adding its InferencePool to
+  the other pool settles it (its possible-new-pool card's `declare` with
+  `value:` that pool, or `ascender cluster change draft
+  --why TEXT --by NAME --add-inference-pool POOL=IP`); the card says so.
+
+On a day scoped by label, the cards stay, but each offers only choices
+that can be acted on. A `fix` shows the form its value needs in the
+answer template. A declared pool with no servers counted is a headline
+in the daily view ("Declared pool empty"); it says the card closes by
+itself only while that card is still open.
+
+An earlier day's server card (`server-in-no-pool`, `server-in-two-pools`,
+`pool-no-servers`) closes by itself on the first later day whose servers
+check was read and no longer shows it, and no later stored day shows it
+again. A day that cannot place the servers (an EPP in the namespace gave
+no usable list, or the pods' names are not known) closes nothing, and a
+card about a server in two pools' endpoint lists closes only on a day
+whose lists were read and usable for both pools. A `possible-new-pool` card closes once its InferencePool is
+watched as a provisional pool. Only open cards with no answer close, and
+a day ticked again out of order closes nothing newer than itself. The
+card is marked handled by the tick, with why; nothing in `cluster.yaml`
+changes and no answer is written, so this runs with the standing rule on
+or off.
+
 **What a day left out.** A day's question list is built once, from
 `cluster.yaml` as it was that day. When `cluster.yaml` was wrong then (a
 namespace counted as holding several pools, so a pool's GPU questions
@@ -994,11 +1059,15 @@ offline:
    number fires when it is outside its band 2 days in a row; a tier or
    model newly over 1% of requests fires too. Bands are yours to set, in
    `shape.yaml` (see `ascender/shape.py`); a number with no band fires
-   nothing. `ascender shape check --day D` runs it alone.
-   `ascender shape replay [--from D --to D] [--bands F] [--out F]` shows
-   what both checks would have fired on every stored day, and how far each
-   number moved from its normal, so you can choose bands. It writes
-   nothing.
+   nothing. Bands under `defaults:` apply to every pool; a pool's own
+   `bands:` replace them for that pool. `ascender shape check --day D`
+   runs it alone.
+   `ascender shape replay [--from D --to D] [--bands F|--default-bands]
+   [--out F]` shows what both checks would have fired on every stored day,
+   and how far each number moved from its normal, so you can choose bands.
+   `--default-bands` tries the cautious default bands on every pool (2x
+   for the busiest hour's request rate and the p95 prompt and answer
+   sizes, 15 points for the tier and model mix). It writes nothing.
    **The tier check** (`verdict/tiers.json`, `ascender/tiers.py`) then asks,
    per pool, whether each priority tier was served as its priority says
    when the pool was busy. It reads the flow-control saturation per 30 s
@@ -1106,9 +1175,16 @@ offline:
    busy most of the day gets none), and one per rule the busy rules pass
    flags. These are only for watching (they open no finding) until you
    turn them on: `turned_on: [slo, shape, tiers, routers, stalls, busy]`
-   in `rules/watch-only.yaml`. A pool's `rules/watch-only.yaml` entry with
-   `source: stalls` and `id: stall` or `id: restart` silences that kind
-   for that pool.
+   in `rules/watch-only.yaml`. To turn one off again, take it out of
+   `turned_on`. Setup's files step writes that line, and `shape.yaml`
+   with default bands, on your yes (`--checks-off` leaves the checks only
+   watching). Once a week of days with flags is stored, the tick asks once
+   (a `checks-review` inbox item) which checks open findings: it lists
+   what each found, and for a pool with no shape band, what the default
+   bands would have fired. Answer `keep`, `all-on`, or `pick` with
+   `value: slo, tiers` (`value: none` turns all six off). A pool's
+   `rules/watch-only.yaml` entry with `source: stalls` and `id: stall` or
+   `id: restart` silences that kind for that pool.
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping
@@ -1126,7 +1202,8 @@ offline:
    judged, and each EPP's endpoint list (see "Endpoint lists"). From
    step 2 on it also says where each pool's servers came from, the
    provisional pools, and the InferencePools with traffic that are not
-   watched.
+   watched. From step 3 on it also names the servers in no endpoint list
+   and the cluster's unrouted waste (see "Fewer questions").
 
 The agent then groups the waiting flags into findings, as the grouping
 playbook says (`references/grouping.md`): `ascender group draft`, edit,

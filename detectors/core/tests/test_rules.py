@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 CORE = Path(__file__).resolve().parents[1]
-SOURCES = sorted(p for p in CORE.glob("*.py"))
+SOURCES = sorted(p for p in [*CORE.glob("*.py"), *(CORE / "traffic").glob("*.py")])
 ALL_FILES = sorted(p for p in CORE.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
 
 FORBIDDEN_IMPORTS = {"subprocess", "kubernetes", "openshift", "kubernetes_asyncio", "httpx",
@@ -41,9 +41,9 @@ def _imports(tree: ast.AST) -> list[str]:
 
 
 def test_sources_found():
-    names = {p.name for p in SOURCES}
-    assert {"prom.py", "safety.py", "scope.py", "traffic.py", "replies.py", "timing.py",
-            "files.py", "__init__.py"} <= names
+    names = {p.relative_to(CORE).as_posix() for p in SOURCES}
+    assert {"prom.py", "safety.py", "scope.py", "traffic/__init__.py", "traffic/check.py",
+            "replies.py", "timing.py", "files.py", "__init__.py"} <= names
 
 
 def test_no_forbidden_imports():
@@ -59,7 +59,8 @@ def test_only_prom_imports_requests():
 
 
 def test_pure_modules_do_not_import_the_client():
-    for name in ("traffic.py", "scope.py", "timing.py", "replies.py", "safety.py", "files.py"):
+    traffic = sorted(p.relative_to(CORE).as_posix() for p in (CORE / "traffic").glob("*.py"))
+    for name in (*traffic, "scope.py", "timing.py", "replies.py", "safety.py", "files.py"):
         mods = _imports(_tree(CORE / name))
         assert "detectors.core.prom" not in mods, name
 

@@ -34,10 +34,14 @@ In order:
      changed, a new llm-d or vLLM image, and an edit to objective.yaml get
      inbox items. It opens no case and launches nothing.
    - **Traffic stop**: a pool whose EPP rules stopped gets an inbox item.
-     An earlier day's traffic-stop item is closed once the pool's router
-     checks run again; an earlier day's which-pool item (unmapped-epp,
-     possible-new-pool) once the day's traffic check places its
-     InferencePools with one pool (ascender/changes/placed.py).
+   - **Card expiry** (ascender/changes/expiry.py): an earlier day's card
+     whose question the day shows is gone closes itself and says why: a
+     traffic-stop item once the pool's router checks run again; a
+     which-pool item (unmapped-epp, possible-new-pool) once the day's
+     traffic check places its InferencePools with one pool, or watches it
+     as a provisional pool; a server-in-no-pool, server-in-two-pools or
+     pool-no-servers item once the day's servers check no longer shows it.
+     Only open items (no answer) of an earlier day; never cluster.yaml.
    - **Due dates**: dates whose day has come get an inbox item.
    - **Follow-ups** (Phase 6, ascender.cases.followup): a shipped change
      whose check is due is compared with its predicted gain and its side
@@ -94,7 +98,7 @@ from ascender import goals as goalmod, inbox, ledger, notices, signals as sigmod
 from ascender.cases import followup, group, measured, numbers
 from ascender.rules import costkey
 from ascender.sim import prediction as predmod
-from ascender.changes import objective_watch, placed as placedmod, run as changes_run
+from ascender.changes import expiry, objective_watch, run as changes_run
 from ascender.seams import signals_in, work_queue
 from detectors.core import files, scope
 
@@ -202,36 +206,6 @@ def _traffic_items(ws: Path, cluster: scope.Cluster, snap_id: str, at: Optional[
             cluster_id=cluster.cluster_id, pool_id=pid, at=at,
             refs=[f"snapshots/{snap_id}/verdict/summary.json"])
         out.append(str(path))
-    return out
-
-
-def _end_settled_traffic_stops(ws: Path, snap_id: str, at: Optional[str]) -> list[str]:
-    """Mark handled each open traffic-stop item of an earlier day whose pool's
-    router checks ran on `snap_id` (the check could tell its router again),
-    so the owner is not asked about a stop that is over. Returns the item IDs.
-
-    Only items still waiting (no answer file, not handled) and only earlier
-    days: an answer the owner wrote is left to that answer, and a day ticked
-    again out of order closes nothing newer than itself. An onboarding pool
-    runs no EPP rule, so its day says nothing either way. Safe to run twice."""
-    summary_p = ws / "snapshots" / snap_id / "verdict" / "summary.json"
-    if not summary_p.is_file():
-        return []
-    summary = json.loads(summary_p.read_text(encoding="utf-8"))
-    pools = summary.get("pools") or {}
-    out = []
-    for it in inbox.walk(ws):
-        pid = str(it.get("pool_id") or "")
-        p = pools.get(pid)
-        if (it["state"] != "open" or it.get("kind") != "traffic-stop" or p is None
-                or not str(it.get("day") or "") < snap_id
-                or p.get("epp_rules_stopped") or p.get("onboarding")):
-            continue
-        inbox.mark_handled(ws, str(it["item_id"]), by="ascender tick", answer_digest=None,
-                           at=at, result=f"not needed: on {snap_id} the traffic check could "
-                           f"tell pool {pid}'s router again (status "
-                           f"{p.get('traffic_status')}) and its router checks ran")
-        out.append(str(it["item_id"]))
     return out
 
 
@@ -350,6 +324,24 @@ def _change_check(ws: Path, cluster: scope.Cluster, snap_id: str, res: dict[str,
     return paths
 
 
+def _checks_question(ws: Path, cluster: scope.Cluster, snap_id: str, res: dict[str, Any],
+                     at: Optional[str], out: Callable[[str], None]) -> list[str]:
+    """The one-time checks question (issue #192), once a week of days is
+    stored: which of the six new checks open findings."""
+    from ascender import checks_review
+    try:
+        iid = checks_review.ask(ws, snap_id, cluster=cluster, at=at)
+    except (checks_review.ChecksError, sigmod.SignalError, shapemod.ShapeError,
+            inbox.InboxError, OSError, ValueError) as exc:
+        res["problems"].append(f"checks question: {exc}")
+        out(f"  checks question: STOPPED: {exc}")
+        return []
+    if iid is None:
+        return []
+    out(f"  checks question: a week of days is stored; {iid} asks which checks open findings.")
+    return [iid]
+
+
 def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: str = "agent",
                 at: Optional[str] = None, out: Callable[[str], None] = print,
                 run_timings: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
@@ -432,19 +424,19 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     items += _change_check(ws, cluster, snap_id, res, at, out)
     timer.lap("change check")
     items += _traffic_items(ws, cluster, snap_id, at)
-    ended = _end_settled_traffic_stops(ws, snap_id, at)
-    if ended:
-        res["traffic_stops_ended"] = ended
-        out(f"  traffic check: {_n(len(ended), 'router question')} of an earlier day closed, "
-            "not needed: the pool's router was found again and its checks ran")
-    placed_ended = placedmod.end_placed_items(ws, snap_id, at)
-    if placed_ended:
-        res["placed_items_ended"] = placed_ended
-        out(f"  traffic check: {_n(len(placed_ended), 'which-pool question')} of an earlier "
-            "day closed, not needed: the traffic check placed its InferencePools")
+    # Card expiry (issue 177 step 3): an earlier day's card whose question
+    # this day shows is gone closes itself, with the standing rule on or off.
+    ended = expiry.end_cleared(ws, snap_id, cluster, at)
+    for part, key in (("traffic_stops", "traffic_stops_ended"),
+                      ("placed", "placed_items_ended"), ("cleared", "cleared_items_ended")):
+        if ended[part]:
+            res[key] = ended[part]
+    for line in expiry.lines(ended, _n):
+        out(line)
     items += _due_items(ws, snap_id, at)
     _prediction_checks(ws, snap_id, res, at, out)
     items += _follow_ups(ws, snap_id, res, at, out)
+    items += _checks_question(ws, cluster, snap_id, res, at, out)
     timer.lap("follow-ups and inbox items")
     for pid, p in sdoc["pools"].items():
         for nj in p.get("not_judged") or []:

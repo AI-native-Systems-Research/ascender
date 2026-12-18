@@ -287,6 +287,9 @@ OTHER_EVENTS = (
     # Early baselines and the traffic check.
     ("baselines-adopted", "a pool's new baselines put in use: what changed, what was kept, "
      "and the backup of the old file", "`ascender rules baselines-refresh` or the owner's yes"),
+    ("checks-changed", "the checks that open findings changed (rules/watch-only.yaml "
+     "turned_on): which went on or off, who chose, the backup of the old file",
+     "the owner's answer to the checks question (ascender.checks_review)"),
     ("so-far-captured", "a capture of the day so far saved, after the owner's yes: who, "
      "their words, the hours read", "`ascender record so-far` (chat)"),
     ("epps-measured-widened", "the first day the traffic check measured every EPP of a pool "

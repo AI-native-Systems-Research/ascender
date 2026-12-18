@@ -1098,3 +1098,119 @@ def test_every_changes_command_stops_when_no_workspace_can_be_found(argv, tmp_pa
     assert cli_main(argv) == 2
     assert "no workspace named" in capsys.readouterr().err
     assert not any(tmp_path.iterdir())
+
+
+# --------------------------------------------------------------------------- #
+# Issue 177 step 3: pool cards that can be answered, and quiet ones
+# --------------------------------------------------------------------------- #
+
+STRAY, BOTH = "pine-stray-0", "pine-both-0"
+
+
+def _server_checks(*, stray=False, both=False, both_from=None, empty=()):
+    c = f5.cluster_checks(no_servers=empty)
+    ns = fk.NS["pine"]
+    if stray:
+        c["servers"]["unassigned"] = [{"namespace": ns, "pod": STRAY, "servers": 1,
+                                       "message": f"server {STRAY} is in no pool"}]
+    if both:
+        c["servers"]["in_two_pools"] = [dict(
+            {"namespace": ns, "pod": BOTH, "servers": 1, "pools": ["pine", "oak"],
+             "message": f"server {BOTH} is in two pools"},
+            **({"from": both_from} if both_from else {}))]
+    return c
+
+
+def _pool_cards(ws, day):
+    """{thing kind: inbox record} for the day's pool cards."""
+    return {r["key"][0]: r for r in _day(ws, day)["inbox"] if r["kind"] == "pool-change"}
+
+
+def _template_value(ws, iid):
+    """The answer template's lines with its commented value line taken in,
+    as the owner would: the reader's `value`."""
+    text = (inbox.inbox_dir(ws) / f"{iid}.md").read_text()
+    block = text.split("```yaml\n", 1)[1].split("```", 1)[0]
+    [hint] = [ln for ln in block.splitlines() if ln.startswith("# value: ")]
+    assert inbox.parse_answer(block.encode()).get("value") is None    # skipped as written
+    return inbox.parse_answer(block.replace(hint, hint[2:]).encode())["value"]
+
+
+def test_every_choice_a_server_card_offers_can_be_acted_on(ws):
+    f5.write_snapshot(ws, D1, checks=_server_checks())
+    f5.write_snapshot(ws, D2, checks=_server_checks(stray=True, both=True, empty=["elm"]))
+    _run(ws)
+    cards = _pool_cards(ws, D2)
+    got = {k: [c["choice"] for c in cards[k]["choices"]]
+           for k in ("server-in-no-pool", "server-in-two-pools", "pool-no-servers")}
+    assert got == {"server-in-no-pool": ["fix", "wait", "say"],
+                   "server-in-two-pools": ["fix", "wait", "say"],
+                   "pool-no-servers": ["retire", "fix", "wait", "say"]}
+    no_pool = cards["server-in-no-pool"]
+    assert "closes this card by itself" in no_pool["body"]
+    assert "ascender cluster change draft --add-pool" in no_pool["body"]
+    assert _template_value(ws, no_pool["item_id"]) == "server_label <POOL>=<LABEL>=<VALUE>"
+    assert _template_value(ws, cards["pool-no-servers"]["item_id"]) == \
+        "server_label elm=<LABEL>=<VALUE>"
+    assert _template_value(ws, cards["server-in-two-pools"]["item_id"]) == \
+        "server_label <POOL>=<LABEL>=<VALUE>"
+
+
+def test_servers_in_two_endpoint_lists_offer_no_edit(ws):
+    f5.write_snapshot(ws, D1, checks=_server_checks())
+    f5.write_snapshot(ws, D2, checks=_server_checks(both=True, both_from="endpoint_lists"))
+    _run(ws)
+    card = _pool_cards(ws, D2)["server-in-two-pools"]
+    assert [c["choice"] for c in card["choices"]] == ["wait", "say"]
+    assert "Nothing in cluster.yaml can settle this" in card["body"]
+    text = (inbox.inbox_dir(ws) / f"{card['item_id']}.md").read_text()
+    assert "# value:" not in text
+
+
+def _lists_checks(findings, *, lists=True):
+    c = f5.cluster_checks()
+    cl = c["traffic"]["cluster"]
+    if lists:
+        cl["endpoint_lists"] = {"status": "ok"}
+    cl["findings"] = [dict({"kind": "possible_new_pool", "epps": [], "traffic": 10.0,
+                            "message": f"possible new pool {f['inference_pool']}"}, **f)
+                      for f in findings]
+    return c
+
+
+def test_a_new_inference_pool_ascender_can_place_asks_nothing(ws):
+    far = "far-serving"
+    watched = {"namespace": far, "inference_pool": "far-a", "provisional_pool": "far-a"}
+    single = {"namespace": far, "inference_pool": "far-b", "provisional_for": ["pine"]}
+    several = {"namespace": far, "inference_pool": "far-c", "provisional_for": ["oak", "elm"]}
+    f5.write_snapshot(ws, D1, checks=_lists_checks([]))
+    f5.write_snapshot(ws, D2, checks=_lists_checks([watched, single, several]))
+    # D3 is a label day: the single-candidate one is asked about now.
+    f5.write_snapshot(ws, D3, checks=_lists_checks([watched, single, several], lists=False))
+    _run(ws)
+    new2 = {tuple(t["key"]): t for t in _day(ws, D2)["pools"]["new"]}
+    assert new2[(far, "far-a")]["quiet"] and new2[(far, "far-b")]["quiet"]
+    assert not new2[(far, "far-c")].get("quiet")
+    asked2 = [r["key"] for r in _day(ws, D2)["inbox"] if r["kind"] == "pool-change"]
+    assert asked2 == [["possible-new-pool", far, "far-c"]]
+    asked3 = sorted(tuple(r["key"]) for r in _day(ws, D3)["inbox"]
+                    if r["kind"] == "pool-change")
+    assert ("possible-new-pool", far, "far-b") in asked3
+    assert ("possible-new-pool", far, "far-c") not in asked3       # asked once, on D2
+
+
+def test_a_declared_pool_with_no_servers_is_a_headline():
+    from ascender import view
+    sv = {"inputs": {"by_label": "ok"},
+          "pools": {"elm": {"namespace": "shared-serving", "servers_counted": 0,
+                            "expected_servers": 2},
+                    "oak": {"namespace": "oak-serving", "servers_counted": 2}}}
+    head = (f"- **Declared pool empty:** pool elm (namespace shared-serving) had no vLLM "
+            f"server counted on {D2}; cluster.yaml expects 2.")
+    # The card sentence only while the pool's card is still open.
+    assert view.empty_pool_lines({"cluster_checks": {"servers": sv}}, D2,
+                                 open_cards={"elm"}) == [
+        head + " Its inbox card closes by itself when servers come back."]
+    assert view.empty_pool_lines({"cluster_checks": {"servers": sv}}, D2) == [head]
+    sv["inputs"]["by_label"] = "reply not recorded"
+    assert view.empty_pool_lines({"cluster_checks": {"servers": sv}}, D2) == []

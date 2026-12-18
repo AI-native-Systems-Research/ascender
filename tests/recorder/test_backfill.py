@@ -153,3 +153,113 @@ def test_an_undeclared_pool_and_a_day_not_over_are_refused(ws, capsys):
     assert cli.main(["record", "backfill", "--pool", "beta", "--from", today,
                      "--workspace", str(ws), "--confirm"]) == 2
     assert "not over yet" in capsys.readouterr().out
+
+
+THREE = TWO + "  - id: gamma\n    namespace: ns-c\n"
+
+
+class Refusing(Client):
+    """Replies like Client, but each question about `ns` that matches `what`
+    gets `status` back."""
+
+    def __init__(self, ns, what, status):
+        super().__init__()
+        self.ns, self.what, self.status = ns, what, status
+        self.closed = False
+
+    def ask(self, q):
+        if f'"{self.ns}"' in q.query and self.what(q):
+            self.asked.append(q)
+            return Reply(question=q, captured_at=MOMENT, ok=False, http_status=self.status,
+                         error=f"HTTP {self.status}", elapsed_s=0.01)
+        return super().ask(q)
+
+    def close(self):
+        self.closed = True
+
+
+def _chunk(q):
+    return q.label != "series_count"
+
+
+def _count(q):
+    return q.label == "series_count"
+
+
+def test_a_token_turned_down_stops_the_run_and_a_later_pool_is_not_asked(ws):
+    (ws / "cluster.yaml").write_text(THREE)
+    c = Refusing("ns-b", _chunk, 401)
+    naps = []
+    res = rawdata.backfill(ws, ["beta", "gamma"], [DAY], client=c, pause_s=0.25, out=quiet,
+                           sleep=naps.append)
+    beta, gamma = res["rows"]
+    assert "turned the token down (HTTP 401)" in res["stopped"]
+    assert beta["result"].startswith("stopped: ") and beta["failed"] == 1
+    assert gamma["result"] == f"not asked: the run stopped ({res['stopped']})"
+    assert not any('"ns-c"' in q.query for q in c.asked)            # gamma: no request
+    assert res["sent"] == len(c.asked) == beta["sent"]
+    assert naps == []                       # one pool asked, and it stopped at its first chunk
+    log = json.loads((ws / "snapshots" / "_backfill" / f"{DAY}..{DAY}.json").read_text())
+    assert log["stopped"] == res["stopped"]
+
+
+def test_a_failed_count_stops_only_that_pool_and_the_next_waits_its_pause(ws):
+    (ws / "cluster.yaml").write_text(THREE)
+    c = Refusing("ns-b", _count, 500)
+    naps = []
+    res = rawdata.backfill(ws, ["beta", "gamma"], [DAY], client=c, pause_s=0.25, out=quiet,
+                           sleep=lambda s: naps.append((len(c.asked), s)))
+    beta, gamma = res["rows"]
+    assert res["stopped"] is None
+    assert beta["result"].startswith("stopped for this pool: series count failed")
+    assert beta["sent"] == 1 and beta["failed"] == 1
+    assert gamma["result"].startswith("fetched ") and gamma["failed"] == 0
+    assert gamma["sent"] >= 1 and any('"ns-c"' in q.query for q in c.asked)
+    assert naps[0] == (1, 0.25)             # after beta's one request, before gamma's first
+
+
+def test_the_client_it_opens_is_closed_even_when_the_run_stops(ws, monkeypatch):
+    c = Refusing("ns-b", _chunk, 403)
+    monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
+    res = rawdata.backfill(ws, ["beta"], [DAY], pause_s=0, out=quiet)
+    assert "HTTP 403" in res["stopped"] and c.closed
+    passed = Refusing("ns-x", _chunk, 500)
+    rawdata.backfill(ws, ["beta"], [DAY], client=passed, pause_s=0, out=quiet)
+    assert not passed.closed                                        # the caller's to close
+
+
+@pytest.mark.parametrize("ns,status,code,said", [
+    ("ns-x", 500, 0, "Sent 2 GET requests (cap 2)."),              # nothing fails
+    ("ns-b", 401, 1, "STOPPED: the server turned the token down (HTTP 401)"),
+    ("ns-b", 500, 1, "Sent 2 GET requests (cap 2)."),              # two chunks failed
+])
+def test_confirm_sends_up_to_the_preview_and_the_exit_code_says_how_it_went(
+        ws, capsys, monkeypatch, ns, status, code, said):
+    rawdata.backfill(ws, ["beta"], [DAY], client=Client(), pause_s=0, out=quiet, max_requests=1)
+    assert rawdata.backfill_plan(ws, ["beta"], [DAY])[0]["requests"] == 2   # the count is saved
+    c = Refusing(ns, _chunk, status)
+    monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
+    assert cli.main(["record", "backfill", "--pool", "beta", "--from", str(DAY),
+                     "--workspace", str(ws), "--confirm", "--pause", "0"]) == code
+    out = capsys.readouterr().out
+    assert said in out and c.closed
+    assert len(c.asked) == (1 if status == 401 and ns == "ns-b" else 2)
+
+
+def test_confirm_exits_1_when_the_series_count_fails(ws, capsys, monkeypatch):
+    c = Refusing("ns-b", _count, 500)
+    monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
+    assert cli.main(["record", "backfill", "--pool", "beta", "--from", str(DAY),
+                     "--workspace", str(ws), "--confirm", "--pause", "0"]) == 1
+    assert "stopped for this pool: series count failed" in capsys.readouterr().out
+    log = json.loads((ws / "snapshots" / "_backfill" / f"{DAY}..{DAY}.json").read_text())
+    assert [r["failed"] for r in log["rows"]] == [1]
+
+
+def test_an_undeclared_pool_is_refused_by_the_command_before_anything_is_sent(ws, capsys,
+                                                                              monkeypatch):
+    monkeypatch.setattr(record, "client_from_workspace",
+                        lambda _ws: pytest.fail("no client may be made"))
+    assert cli.main(["record", "backfill", "--pool", "nope", "--from", str(DAY),
+                     "--workspace", str(ws), "--confirm"]) == 2
+    assert "refusing: pool 'nope' is not declared in cluster.yaml" in capsys.readouterr().out

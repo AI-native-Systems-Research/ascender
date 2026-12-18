@@ -191,6 +191,15 @@ def test_a_goal_missed_only_in_busy_periods_is_a_watch_only_busy_flag(ws):
     assert not [x for x in doc["signals"] if x["source"] == "goal"]
 
 
+def test_with_no_watch_only_file_every_new_source_is_off_and_says_how_to_turn_it_on(ws):
+    assert not (ws / signals.WATCH_ONLY).exists()
+    assert signals.load_turned_on(ws) == set()
+    assert set(signals.NEW_SOURCES) == {"slo", "shape", "tiers", "busy", "stalls", "routers"}
+    for k, why in signals.NEW_SOURCES.items():
+        assert "is off" in why and "is new" not in why
+        assert f"add {k} to turned_on in rules/watch-only.yaml" in why
+
+
 def test_turned_on_lets_a_busy_flag_open_a_case(ws):
     fk.write_day(ws, "2026-11-14")
     _busy_goals(ws, "2026-11-14")

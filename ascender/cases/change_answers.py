@@ -52,6 +52,10 @@ handled once this returns.
                     days) goes into rules/fitted.yaml, as for metric-change
                     (ascender.rules.early_refit; owner, 2026-12-09). keep:
                     recorded. Refused unattended.
+    checks-review   all-on, pick: rules/watch-only.yaml's turned_on becomes
+                    all six, or the checks `value:` lists, keeping its
+                    other entries (ascender.checks_answer; issue #192).
+                    keep: recorded. Refused unattended.
     traffic-stop    confirm-epp: `ascender pool confirm-epp` for the pool and
                     the item's day, with the router the owner names in
                     `value:` (or a one-word note). wait / say: recorded.
@@ -73,7 +77,7 @@ from typing import Any, Mapping, Optional
 from ascender import ledger
 
 KINDS = ("epp-rollout", "change-recheck", "metric-change", "pool-change", "objective-change",
-         "traffic-stop", "merge-offer", "baselines-update", "early-refit")
+         "traffic-stop", "merge-offer", "baselines-update", "early-refit", "checks-review")
 #: Choices that only make sense with a note saying what.
 NEEDS_NOTE = ("say",)
 
@@ -481,6 +485,12 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
         result = _merge_offer(ws, item, ans, src, environ)
     elif kind == "early-refit":
         result = _early_refit(ws, item, ans, src, environ)
+    elif kind == "checks-review":
+        from ascender import checks_answer
+        try:
+            result = checks_answer.answer(ws, item, ans, src, environ)
+        except checks_answer.ChecksError as exc:
+            raise AnswerError(str(exc)) from None
     elif kind == "baselines-update":
         from ascender.rules import baselines_update
         try:

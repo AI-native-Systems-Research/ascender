@@ -236,7 +236,7 @@ missing, unreadable or not writable. Apart from `5`, these are disjoint from the
 - Missing data is UNKNOWN, never LOW or 0. If saturation, capacity waiting or
   preemptions is missing, no HEADROOM verdict is given.
 - Which EPPs serve the pool is worked out on every run by the shared traffic
-  check (`detectors/core/traffic.py`, the same three questions in all three
+  check (`detectors/core/traffic/`, the same three questions in all three
   detectors): traffic per EPP over the day, and which pool each EPP reports.
   Shares are counted within the pool's own EPPs. The result is in
   `findings.json` as `traffic`, with `changes`, `to_confirm` and `reasons`.

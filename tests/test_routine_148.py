@@ -53,7 +53,8 @@ TABLE = {
     "either-way": {"staleness", "try-again", "change-recheck", "follow-up", "draft-approval",
                    "grouping-unsure", "which-case", "merge-offer", "due"},
     "daily-checks": {"metric-change", "rule-change", "rule-promotion", "early-refit",
-                     "objective-change", "pool-change", "rule-approval", "baselines-update"},
+                     "objective-change", "pool-change", "rule-approval", "baselines-update",
+                     "checks-review"},
     "handoffs": {"handoff"},
 }
 
