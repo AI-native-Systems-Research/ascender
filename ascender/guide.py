@@ -399,6 +399,7 @@ INPUT_WHAT = {
     "baselines-update": "approve better early baselines",
     "early-refit": "re-tune checks set up from little data",
     "setup": "fix something on this machine or in its access",
+    "checks-review": "choose which checks open findings",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -422,6 +423,7 @@ AFFECTS = {
     "baselines-update": "how far from typical a day must be before Ascender warns",
     "early-refit": "what the pool's daily checks warn about",
     "setup": "the findings it lists wait until it is fixed",
+    "checks-review": "which checks open findings, on every pool",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.
@@ -1931,7 +1933,8 @@ KIND_LIST = {
                                  "merge-offer", "due", "plan-approval")},
     **{k: "daily-checks" for k in ("metric-change", "rule-change", "rule-promotion",
                                    "early-refit", "objective-change", "pool-change",
-                                   "rule-approval", "baselines-update", "fact-approval")},
+                                   "rule-approval", "baselines-update", "fact-approval",
+                                   "checks-review")},
     "handoff": "handoffs",
 }
 #: The list of the findings whose next step needs a session with you (state

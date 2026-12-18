@@ -321,6 +321,24 @@ def _change_check(ws: Path, cluster: scope.Cluster, snap_id: str, res: dict[str,
     return paths
 
 
+def _checks_question(ws: Path, cluster: scope.Cluster, snap_id: str, res: dict[str, Any],
+                     at: Optional[str], out: Callable[[str], None]) -> list[str]:
+    """The one-time checks question (issue #192), once a week of days is
+    stored: which of the six new checks open findings."""
+    from ascender import checks_review
+    try:
+        iid = checks_review.ask(ws, snap_id, cluster=cluster, at=at)
+    except (checks_review.ChecksError, sigmod.SignalError, shapemod.ShapeError,
+            inbox.InboxError, OSError, ValueError) as exc:
+        res["problems"].append(f"checks question: {exc}")
+        out(f"  checks question: STOPPED: {exc}")
+        return []
+    if iid is None:
+        return []
+    out(f"  checks question: a week of days is stored; {iid} asks which checks open findings.")
+    return [iid]
+
+
 def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: str = "agent",
                 at: Optional[str] = None, out: Callable[[str], None] = print,
                 run_timings: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
@@ -415,6 +433,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
             "day closed, not needed: the traffic check placed its InferencePools")
     items += _due_items(ws, snap_id, at)
     items += _follow_ups(ws, snap_id, res, at, out)
+    items += _checks_question(ws, cluster, snap_id, res, at, out)
     timer.lap("follow-ups and inbox items")
     for pid, p in sdoc["pools"].items():
         for nj in p.get("not_judged") or []:
