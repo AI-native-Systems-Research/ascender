@@ -15,11 +15,13 @@ Checks:
   vllm, llm-d-router locked as metric-name sources only (see their lock
                      entries): nothing is installed, so they are reported as
                      notes, never checked against a machine
-  blis binaries      every locked binary under blis_apparatus_root exists and
-                     its sha256 matches; every `flags` entry in a representable
-                     knob is in that binary's `blis run --help`; knobs with a
+  blis binary        the pinned binary under blis_apparatus_root exists and
+                     its sha256 matches; `blis version --json` equals the
+                     lock's `version`; every `flags` entry in a representable
+                     knob is in its `blis run --help`; knobs with a
                      `flag_prefix` match at least one flag
-  blis catalog       the catalog checkout's HEAD equals the locked commit
+  blis facts         the generated file (`ascender sim facts`) came from the
+                     pinned binary
   facts              entries marked `verify_note` are listed for the owner
 
 Exit 0 when nothing failed, 1 otherwise. Warnings (a binary that isn't on this
@@ -28,7 +30,6 @@ machine, a knob marked STALE) do not fail.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import re
 import subprocess
@@ -42,14 +43,6 @@ from ascender.investigation import upstreams as U  # noqa: E402
 
 METHOD_PLAN = U.UPSTREAMS_DIR.parent / "method-plan.md"
 TABLE_MARK = "<!-- generated from references/upstreams/blis.json"
-
-
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with p.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def help_flags(binary: Path) -> set[str] | None:
@@ -85,46 +78,49 @@ def check_engines(report: dict, machine: dict | None = None) -> None:
 def check_blis(report: dict, machine: dict | None = None) -> None:
     if machine is None:
         machine = _config.load_machine_config()
-    root = machine.get("blis_apparatus_root")
     blis = U.entry("blis")
-    if not root:
+    bid = blis["ref"]
+    p = U.blis_binary_path(machine.get("blis_apparatus_root"))
+    if p is None:
         report["warnings"].append("blis: no blis_apparatus_root in the machine config; "
-                                  "binaries and catalog not checked")
+                                  "the binary was not checked")
         return
-    root = Path(str(root)).expanduser()
-    knobs = U.fact("blis", "representable_knobs")
-    for bid, b in blis["binaries"].items():
-        p = root / b["file"]
-        if not p.is_file():
-            report["warnings"].append(f"blis/{bid}: {p} not on this machine")
-            continue
-        have = sha256(p)
-        if have != b["sha256"]:
-            report["failures"].append(f"blis/{bid}: {p} sha256 {have[:12]} is not the locked "
-                                      f"{b['sha256'][:12]}")
-            continue
-        flags = help_flags(p)
-        if flags is None:
-            report["failures"].append(f"blis/{bid}: `run --help` failed")
-            continue
-        for k in knobs:
-            for f in k.get("flags", ()):
-                if f not in flags:
-                    report["stale"].append(f"blis/{bid}: knob {k['label']!r}: {f} is not a "
-                                           "flag of this binary")
-            pre = k.get("flag_prefix")
-            if pre and not any(f.startswith(pre) for f in flags):
-                report["stale"].append(f"blis/{bid}: knob {k['label']!r}: no {pre}* flag")
-        report["ok"].append(f"blis/{bid}: sha256 matches; flags checked")
-    cat = root / blis["catalog"]["default_dir"]
-    head = doctor.run(["git", "rev-parse", "HEAD"], cwd=cat) if cat.is_dir() else None
-    if head is None:
-        report["warnings"].append(f"blis catalog: {cat} is not a git checkout here")
-    elif head != blis["catalog"]["commit"]:
-        report["failures"].append(f"blis catalog: {cat} is at {head[:12]}, the lock says "
-                                  f"{blis['catalog']['commit'][:12]}")
+    if not p.is_file():
+        report["warnings"].append(f"blis/{bid}: {p} not on this machine")
+        return
+    have = U.sha256_file(p)
+    if have != blis["binary"]["sha256"]:
+        report["failures"].append(f"blis/{bid}: {p} sha256 {have[:12]} is not the locked "
+                                  f"{blis['binary']['sha256'][:12]}")
+        return
+    ver = doctor.run([str(p), "version", "--json"], timeout=30)
+    try:
+        ver = json.loads(ver) if ver is not None else None
+    except ValueError:
+        ver = None
+    if ver != blis["version"]:
+        report["failures"].append(f"blis/{bid}: `blis version --json` differs from the "
+                                  "lock's blis.version")
+    flags = help_flags(p)
+    if flags is None:
+        report["failures"].append(f"blis/{bid}: `run --help` failed")
+        return
+    for k in U.fact("blis", "representable_knobs"):
+        for f in k.get("flags", ()):
+            if f not in flags:
+                report["stale"].append(f"blis/{bid}: knob {k['label']!r}: {f} is not a "
+                                       "flag of this binary")
+        pre = k.get("flag_prefix")
+        if pre and not any(f.startswith(pre) for f in flags):
+            report["stale"].append(f"blis/{bid}: knob {k['label']!r}: no {pre}* flag")
+    report["ok"].append(f"blis/{bid}: sha256 and version match; flags checked")
+    from ascender.sim import facts as F
+    try:
+        F.load()
+    except F.FactsError as e:
+        report["warnings"].append(f"blis facts: {e}")
     else:
-        report["ok"].append("blis catalog: HEAD equals the lock")
+        report["ok"].append("blis facts: made from the pinned binary")
 
 
 def check_notes(report: dict) -> None:

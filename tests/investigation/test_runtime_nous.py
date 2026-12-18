@@ -2,7 +2,7 @@
 
 Never runs Nous: availability, the engine sha, the process list and `nous
 stop` go through the adapter's injectable hooks. The BLIS apparatus is a
-throwaway dir (a fake binary + a git catalog) in a temp dir.
+throwaway dir (a fake binary) in a temp dir.
 """
 import copy
 import json
@@ -35,27 +35,20 @@ ENGINE_SHA = "e224cc1694941957083238359c2bfbe8688ad71b"
 BINARY = b"#!/bin/sh\necho fake blis\n"
 
 
-def make_apparatus(root: Path) -> tuple[Path, str, str]:
+def make_apparatus(root: Path) -> tuple[Path, str]:
     (root / "bin").mkdir(parents=True)
     b = root / "bin" / "blis-test"
     b.write_bytes(BINARY)
-    cat = root / "blis-catalog"
-    cat.mkdir()
-    git(cat, "init", "-q", "-b", "main")
-    (cat / "c.yaml").write_text("x: 1\n")
-    git(cat, "add", "c.yaml")
-    git(cat, "commit", "-qm", "c")
-    sha, commit = N.sha256_file(b), git(cat, "rev-parse", "HEAD")
-    lock_test_apparatus(sha, commit)
-    return b, sha, commit
+    sha = N.sha256_file(b)
+    lock_test_apparatus(sha)
+    return b, sha
 
 
-def lock_test_apparatus(sha: str, commit: str) -> None:
-    """Add the fake binary and catalog to the lock for this test process only
+def lock_test_apparatus(sha: str) -> None:
+    """Add the fake binary to the lock for this test process only
     (lock.json itself is never edited by tests)."""
     from ascender.investigation import upstreams as U
     U._TEST_BLIS_BINARIES["test-fake"] = {"file": "bin/blis-test", "sha256": sha}
-    U._TEST_CATALOG_COMMITS.add(commit)
 
 
 class FakeHooks:
@@ -85,7 +78,7 @@ class Base(unittest.TestCase):
         self.repo = make_repo(self.tmp)
         self.commit = git(self.repo, "rev-parse", "HEAD")
         self.app = self.tmp / "apparatus"
-        self.binary, self.bsha, self.cat_commit = make_apparatus(self.app)
+        self.binary, self.bsha = make_apparatus(self.app)
         self.hooks = FakeHooks(self.app)
         self.adapter = N.NousAdapter(probe=self.hooks.probe,
                                      list_processes=self.hooks.list_processes,
@@ -111,7 +104,7 @@ class Base(unittest.TestCase):
                                  "Metric: capacity = max sustained req/s."},
                "models": {"session": "model-x"},
                "objective": {"metric": "capacity", "direction": "increase"},
-               "blis": {"knobs": ["--kv-cpu-blocks"],
+               "blis": {"knobs": ["--kv-event-delay"],
                         "limitations": ["BLIS does not model scorer weights"]},
                "run_id": "nousfixture-run-0001"}
         sem.update(over.pop("semantics", {}))
@@ -119,7 +112,7 @@ class Base(unittest.TestCase):
              "objective": "maximize capacity", "baseline": "block size 16",
              "hypothesis": "32 raises capacity by > 2 noise sd",
              "locks": {"blis_binary": "bin/blis-test", "blis_binary_sha256": self.bsha,
-                       "catalog_commit": self.cat_commit, "model": "llama-3-8b"},
+                       "model": "llama-3-8b"},
              "limits": {"max_iterations": 2}, "semantics": sem}
         b.update(over)
         return b
@@ -198,8 +191,9 @@ class Validate(Base):
                 self.assertProblem(self.msg(locks=lk), f"locks.{drop}: required")
         self.assertProblem(self.msg(locks={**locks, "blis_binary_sha256": "0" * 64}),
                            "sha256 is")
+        # The pinned BLIS has its catalog built in: a catalog lock is refused.
         self.assertProblem(self.msg(locks={**locks, "catalog_commit": "0" * 40}),
-                           "the lock says")
+                           "locks.catalog_commit: the pinned BLIS has its catalog built in")
         self.assertProblem(self.msg(locks={**locks, "blis_binary": "bin/nope"}),
                            "does not exist")
         # sha256: prefix accepted; absolute path accepted
@@ -223,11 +217,11 @@ class Validate(Base):
                                     for p in probs), probs)
         probs = self.validate(self.msg(semantics={"blis": {"knobs": ["--scorer-weight"]}}))
         self.assertTrue(any("knob '--scorer-weight'" in p for p in probs), probs)
-        for k in ("--kv-cpu-blocks", "--kv-offload-threshold", "--kv-offload-config"):
-            self.assertEqual(self.validate(self.msg(semantics={"blis": {"knobs": [k]}})), [])
-        # Not flags of any locked BLIS binary (removed from blis.json 2026-11-10).
+        # Not flags of the locked BLIS binary (removed from blis.json
+        # 2026-11-10; the KV offload flags at the v0.26.0 pin).
         for k in ("--pd-prefix-threshold", "--pd-decider", "--block-size-in-tokens",
-                  "--hash-chain-block-tokens"):
+                  "--hash-chain-block-tokens", "--kv-cpu-blocks", "--kv-offload-threshold",
+                  "--kv-offload-config"):
             with self.subTest(removed=k):
                 probs = self.validate(self.msg(semantics={"blis": {"knobs": [k]}}))
                 self.assertTrue(any(f"knob {k!r}" in p for p in probs), probs)
@@ -283,7 +277,7 @@ class Validate(Base):
         Each row names a branch semantics_problems() guards: the request is
         refused with that exact reason, not with a generic one (and never
         crashes on the wrong type)."""
-        knobs = {"knobs": ["--kv-cpu-blocks"]}
+        knobs = {"knobs": ["--kv-event-delay"]}
         for over, text in (
                 ({"semantics": {"models": {"session": "model-x", "extra": 1}}},
                  "semantics.models: only `session` is supported"),
@@ -331,14 +325,11 @@ class Validate(Base):
         locks = self.body()["locks"]
         self.assertProblem(self.msg(locks={**locks, "blis_binary_sha256": "zz"}),
                            "locks.blis_binary_sha256: must be 64 hex digits")
-        self.assertProblem(self.msg(locks={**locks, "catalog_commit": "zz"}),
-                           "locks.catalog_commit: must be a full 40-hex commit")
-        # A catalog dir that exists but is not a git checkout: the commit is
-        # lock-shaped, so the failure is reported against the catalog itself.
-        (self.app / "plain").mkdir()
-        self.assertProblem(self.msg(semantics={"blis": {"knobs": ["--kv-cpu-blocks"],
+        # The catalog is built into the pinned binary, so the old
+        # `semantics.blis.catalog` key is unknown now.
+        self.assertProblem(self.msg(semantics={"blis": {"knobs": ["--kv-event-delay"],
                                                         "catalog": "plain"}}),
-                           "is not a git checkout")
+                           "semantics.blis: unknown keys ['catalog']")
 
     def test_collision_flags_a_legacy_campaign_and_skips_own_pid(self):
         rid = "nousfixture-run-0001"
@@ -477,7 +468,7 @@ MUTATIONS = {
     "target_system": {"name": "blis", "description": "a different description"},
     "models": {"session": "model-y"},
     "objective": {"metric": "capacity", "direction": "decrease"},
-    "blis": {"knobs": ["--kv-offload-threshold"]},
+    "blis": {"knobs": ["epp:precise-prefix-cache-producer.speculativeIndexing"]},
     "experiment_commands": [r"\bblis\s+run\b"],
     "task_limits": {"max_runs": 7},
     "locked_workload": {"pods": 4},

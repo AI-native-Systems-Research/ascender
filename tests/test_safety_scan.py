@@ -315,6 +315,10 @@ INVESTIGATION_STARTERS = {
 #: starts waiting: an argv list, no shell, no input, a timeout (subprocess.run
 #: stops it by its own handle), and never a shell, kubectl, the GitHub CLI or
 #: ascender itself (tests/test_notify.py pins each).
+#: sim/facts.py runs the pinned BLIS binary (`blis version`, `blis fields`,
+#: `blis router-configs`), only after its sha256 matched the lock: an argv
+#: list, no shell, a timeout, and subprocess.run stops it by its own handle
+#: (tests/test_sim_facts.py, with a fake blis).
 #: ui/helper.py runs the owner's own helper bot command from cluster.yaml
 #: (guide.helper_command), once per question the owner asks in the page: an
 #: argv list checked as the notify command is, no shell, no input, with
@@ -322,7 +326,7 @@ INVESTIGATION_STARTERS = {
 #: stopped after a timeout through its own handle (tests/test_ui_helper.py).
 PROGRAM_STARTERS = {"recorder/lists.py", "detect.py", "collect/kube.py", "rules/promlocal.py",
                     "launcher.py", "checkouts.py", "github.py",
-                    "notify.py", "ui/helper.py"} | INVESTIGATION_STARTERS
+                    "notify.py", "ui/helper.py", "sim/facts.py"} | INVESTIGATION_STARTERS
 
 
 def test_only_known_files_start_programs():

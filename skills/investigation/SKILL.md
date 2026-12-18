@@ -107,8 +107,8 @@ report negative results as results.
 **The owner speaks plain language; you write every structured input.** Never
 ask the owner for JSON, YAML, a file path to a request, a sha256, a commit, a
 module name or a run id. Derive them: the commit and repo from git, engine and
-apparatus facts from `python -m ascender.investigation.doctor --json`, binary sha256 and catalog commit by
-hashing and reading the apparatus, module names from the tree, ids you make
+apparatus facts from `python -m ascender.investigation.doctor --json`, the binary sha256 by
+hashing the apparatus binary, module names from the tree, ids you make
 up. Model ids come from the machine config's `models` key; if one is
 missing, ask in plain words ("which model should Nous's session use?") and
 offer to save the answer there. Ask the owner only for real decisions (the
@@ -244,7 +244,7 @@ owner's inbox instead; after they answer it, `RT approve <prep-id> --source
 inbox`. (`--source ui` is only for the owner's local page, `ascender ui`;
 never run it yourself.) One request, one card, one go per launch. For
 Nous, you describe the experiment and lock the tool (BLIS binary path and
-sha256, catalog commit); the adapter renders `campaign.yaml`, and Nous
+sha256); the adapter renders `campaign.yaml`, and Nous
 designs, calibrates and runs the experiments itself. Don't pre-build configs,
 workloads or a driver. Detail: `references/runtime-protocol.md`,
 `references/nous-blis.md`, `references/spotlights.md`.

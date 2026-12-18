@@ -4,7 +4,7 @@
 2. Generated docs (method-plan.md's representability table) match blis.json.
 3. No code outside upstreams/ restates an upstream version or cites upstream
    source by line number.
-4. The Nous adapter accepts only BLIS builds and catalog commits in the lock.
+4. The Nous adapter accepts only the BLIS binary the lock pins.
 """
 from __future__ import annotations
 
@@ -52,14 +52,24 @@ class LockAndFacts(unittest.TestCase):
             U.lock_id = real
             U.facts.cache_clear()
 
-    def test_binaries_are_fully_described(self):
-        for bid, b in U.entry("blis")["binaries"].items():
-            with self.subTest(binary=bid):
-                self.assertRegex(b["sha256"], r"\A[0-9a-f]{64}\Z")
-                self.assertRegex(b["source_commit"], r"\A[0-9a-f]{40}\Z")
-                self.assertTrue(b["file"] and b["router"])
-                self.assertIsInstance(b["patches"], list)
-        self.assertRegex(U.entry("blis")["catalog"]["commit"], r"\A[0-9a-f]{40}\Z")
+    def test_the_blis_pin_is_fully_described(self):
+        # One pinned release: its tag and commit, the binary's file, sha256
+        # and how to build it again, and what `blis version --json` printed.
+        # The catalog is built in, so nothing else is pinned.
+        e = U.entry("blis")
+        self.assertRegex(e["ref"], r"\Av\d+\.\d+\.\d+\Z")
+        self.assertRegex(e["commit"], r"\A[0-9a-f]{40}\Z")
+        b = e["binary"]
+        self.assertRegex(b["sha256"], r"\A[0-9a-f]{64}\Z")
+        self.assertTrue(b["file"].startswith("bin/"))
+        self.assertIn(e["ref"], b["build"]["source"])
+        self.assertIn(e["commit"], b["build"]["command"])
+        self.assertIn(e["commit"], e["version"]["inference_sim"])
+        self.assertTrue(e["generated"].endswith(".json"))
+        for k in ("engine", "model", "chip"):
+            self.assertTrue(e["fields_scenario"][k])
+        self.assertNotIn("catalog", e)
+        self.assertNotIn("binaries", e)
 
     def test_engine_commits_are_full(self):
         for name in ("nous", "spotlights", "sim2real", "vllm", "llm-d-router"):
@@ -102,8 +112,7 @@ class SettingsMap(unittest.TestCase):
         # repo@<hex> citations must name a commit the lock holds, so a bump
         # of that commit is a bump the map was verified against.
         text = json.dumps(self.data()["entries"])
-        locked = {"inference-sim": {b["source_commit"] for b in
-                                    U.entry("blis")["binaries"].values()},
+        locked = {"inference-sim": {U.entry("blis")["commit"]},
                   "vllm": {U.entry("vllm")["commit"]}}
         cites = re.findall(r"\b(inference-sim|vllm)@([0-9a-f]{7,40})\b", text)
         self.assertTrue(cites)
@@ -139,8 +148,8 @@ class NoRestatedUpstreamFacts(unittest.TestCase):
 
     def test_no_locked_commit_outside_upstreams(self):
         shas = {U.entry(n)["commit"][:7] for n in ("nous", "spotlights")}
-        shas |= {b["sha256"][:12] for b in U.entry("blis")["binaries"].values()}
-        shas.add(U.entry("blis")["catalog"]["commit"][:12])
+        shas.add(U.entry("blis")["binary"]["sha256"][:12])
+        shas.add(U.entry("blis")["commit"][:12])
         for path in self.SCAN:
             text = path.read_text()
             for s in shas:
@@ -220,28 +229,27 @@ class LockEnforced(unittest.TestCase):
     def setUp(self):
         from ascender.investigation.runtime.adapters import nous as N
         self.N = N
-        self.binary = U.entry("blis")["binaries"]["stock"]
-        self.catalog = U.entry("blis")["catalog"]["commit"]
+        self.binary = U.entry("blis")["binary"]
 
     def problems(self, **locks):
         facts: dict = {}
         return self.N.NousAdapter.lockfile_problems(locks, facts), facts
 
-    def test_locked_binary_and_catalog_pass(self):
-        out, facts = self.problems(blis_binary_sha256="sha256:" + self.binary["sha256"],
-                                   catalog_commit=self.catalog)
+    def test_the_locked_binary_passes(self):
+        out, facts = self.problems(blis_binary_sha256="sha256:" + self.binary["sha256"])
         self.assertEqual(out, [])
-        self.assertEqual(facts["lock_binary_id"], "stock")
+        self.assertEqual(facts["lock_binary_id"], U.entry("blis")["ref"])
 
     def test_unlocked_binary_is_refused(self):
-        out, _ = self.problems(blis_binary_sha256="ab" * 32, catalog_commit=self.catalog)
-        self.assertTrue(any("not a BLIS binary in references/upstreams/lock.json" in p
+        out, _ = self.problems(blis_binary_sha256="ab" * 32)
+        self.assertTrue(any("not the BLIS binary in references/upstreams/lock.json" in p
                             for p in out), out)
 
-    def test_unlocked_catalog_is_refused(self):
+    def test_a_catalog_lock_is_refused(self):
+        # The pinned BLIS has its catalog built in; there is none to lock.
         out, _ = self.problems(blis_binary_sha256=self.binary["sha256"],
                                catalog_commit="1" * 40)
-        self.assertTrue(any("not the catalog commit" in p for p in out), out)
+        self.assertTrue(any("catalog built in" in p for p in out), out)
 
 
 class FactValuesAreNotRestated(unittest.TestCase):
@@ -288,7 +296,9 @@ class FactValuesAreNotRestated(unittest.TestCase):
         """[(upstream, key, [values])] for every string or string-list fact."""
         out = []
         for path in sorted((SKILL / "references" / "upstreams").glob("*.json")):
-            if path.name in ("lock.json", U.SETTINGS_MAP.name):
+            # The lock, the setting map and the generated BLIS facts file
+            # (ascender sim facts; not a facts file) hold no `facts`.
+            if path.name in ("lock.json", U.SETTINGS_MAP.name, U.entry("blis")["generated"]):
                 continue
             facts = json.loads(path.read_text())["facts"]
             for key, entry in sorted(facts.items()):

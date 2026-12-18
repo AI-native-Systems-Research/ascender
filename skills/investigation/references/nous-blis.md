@@ -12,8 +12,8 @@ Paths below:
 - Tools run as `python -m ascender.investigation.<tool>` (SKILL.md, "Where
   things live"). `RT` means `python -m ascender.investigation.runtime --study $STUDY`.
 - `ROOT`: the BLIS apparatus root, `blis_apparatus_root` in the machine config
-  (doctor prints it). It holds the pinned BLIS binary, the catalog (a git repo
-  pinned at a commit), the traces and `env.sh`. Referenced by absolute path,
+  (doctor prints it). It holds the pinned BLIS binary (its catalog is built
+  in), the traces and `env.sh`. Referenced by absolute path,
   **never copied and never modified**.
 - `$STUDY`: `<target>/investigations/<slug>/`.
 - `$RUNS`: `<workspace>/runs/<repo-name>/<slug>/` (doctor prints `runs.root`).
@@ -65,9 +65,9 @@ The native fields:
 - `locked_parameters` is a flat map, enforced against every planned run. Runs
   in `plan.json` must spell locked keys exactly as they appear here, with values
   copied verbatim (or list the key in `workload_changes`). The swept variable is
-  **not** locked. Lock the BLIS binary path and its sha256, and the catalog
-  commit (`locks.blis_binary`, `locks.blis_binary_sha256`,
-  `locks.catalog_commit`; all three are required). Lock workload facts the question fixes (model, pod count, durations)
+  **not** locked. Lock the BLIS binary path and its sha256
+  (`locks.blis_binary`, `locks.blis_binary_sha256`; both are required). The
+  pinned BLIS has its catalog built in, so there is no catalog commit to lock. Lock workload facts the question fixes (model, pod count, durations)
   so the agent can't drift them.
 - `models.session` names the session model. `max_iterations` caps iterations.
   `run_id` names the work dir.
@@ -94,9 +94,9 @@ you before launch. That duplicates Nous and fights its plan validator.
 
 Your job is three things:
 
-1. **Make sure the tool exists.** If an arm needs behaviour the stock BLIS
-   binary doesn't have (a patched router, a new flag), build it before
-   launch and add it to `references/upstreams/lock.json` (that's a change to
+1. **Make sure the tool exists.** If an arm needs behaviour the pinned BLIS
+   binary doesn't have (a patched router, a new flag), the pin in
+   `references/upstreams/lock.json` has to move first (that's a change to
    the skill, so it's the owner's call; `references/upstreams/README.md`).
    Nous measures with the tool; it never modifies it mid-campaign.
 2. **Write the request** (above), with the question, the arms, the seeds
@@ -123,11 +123,9 @@ hold. It runs them again at `launch`.
 - Nous is available and its sha equals the locked commit (`references/upstreams/lock.json`).
 - The request carries the required semantics and `limits.max_iterations`,
   and every `blis.knobs` flag is representable.
-- `sha256` of the locked BLIS binary equals `locks.blis_binary_sha256`, and
-  the catalog's HEAD equals `locks.catalog_commit`.
-- That sha256 is one of the BLIS binaries in `references/upstreams/lock.json`,
-  and that commit is its catalog commit. A new or patched build goes into the
-  lock first (sha256, source commit, router, patches).
+- `sha256` of the locked BLIS binary equals `locks.blis_binary_sha256`.
+- That sha256 is the BLIS binary `references/upstreams/lock.json` pins. A new
+  build goes into the lock first (`references/upstreams/README.md`).
 - No work dir, `.nous-experiments/<run_id>` worktree or `nous/<run_id>`
   branch exists for the run id, and no `nous run|resume` or BLIS process is
   already running (one campaign at a time).

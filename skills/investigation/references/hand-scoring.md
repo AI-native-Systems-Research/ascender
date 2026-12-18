@@ -17,7 +17,7 @@ reference explains what each item means.
 1. **Question** — was it falsifiable, and written down before anything ran?
 2. **Grounding** — does `grounding.md` tie the question to real llm-d code, or honestly justify skipping?
 3. **Baseline** — was the comparator named before the runs, not picked after?
-4. **Apparatus** — did the locked tool (binary sha, catalog commit, any locked analysis script) verify before launch, and stay unchanged after?
+4. **Apparatus** — did the locked tool (binary sha, any locked analysis script) verify before launch, and stay unchanged after?
 5. **Guards** — did the collector's guards pass; and if not, is the failure carried into the answer?
 6. **Claims** — does every number in the prose answer appear as a claim?
 7. **Evidence** — did the validator exit 0 (every evidence file contains its value)?

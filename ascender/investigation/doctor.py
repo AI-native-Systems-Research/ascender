@@ -20,6 +20,10 @@ package's __init__.py as text; doctor never imports the package),
 the SKILL.md pin, and the process start-time method. nous-blis and
 spotlights-static launch only through the runtime, so they are unavailable
 when it is.
+
+`blis.binary` says whether the pinned BLIS binary (references/upstreams/
+lock.json) is under the apparatus root with the lock's sha256, and whether
+`ascender sim facts` was run for it. It never runs the binary.
 """
 from __future__ import annotations
 
@@ -483,6 +487,46 @@ def gate_on_runtime(m: dict, rt: dict) -> dict:
     return m
 
 
+# --- the pinned BLIS binary -------------------------------------------------
+
+def blis_binary_info(root) -> dict:
+    """The pinned BLIS binary (references/upstreams/lock.json) under the
+    apparatus root: is it there, and is its sha256 the lock's? Also whether
+    `ascender sim facts` was run for it. Never runs the binary."""
+    out = {"tag": None, "path": None, "present": False, "sha256_ok": None,
+           "facts_ok": None, "problem": None}
+    try:
+        from ascender.investigation import upstreams
+        ent = upstreams.entry("blis")
+        out["tag"] = ent.get("ref")
+        want = ent["binary"]["sha256"]
+        path = upstreams.blis_binary_path(root)
+    except Exception as e:  # an unreadable lock: say so, don't crash
+        out["problem"] = f"no BLIS pin in references/upstreams/lock.json ({e})"
+        return out
+    if path is None:
+        out["problem"] = "no blis_apparatus_root in the machine config"
+        return out
+    out["path"] = str(path)
+    if not path.is_file():
+        out["problem"] = (f"the pinned BLIS binary {path} is not there; build it as "
+                          "lock.json's blis.binary.build says")
+        return out
+    out["present"] = True
+    out["sha256_ok"] = upstreams.sha256_file(path) == want
+    if not out["sha256_ok"]:
+        out["problem"] = f"{path} is not the pinned BLIS binary (its sha256 differs)"
+        return out
+    try:
+        from ascender.sim import facts as F
+        F.load(entry=ent)
+        out["facts_ok"] = True
+    except Exception as e:
+        out["facts_ok"] = False
+        out["problem"] = f"BLIS facts: {e}"
+    return out
+
+
 # --- methods ----------------------------------------------------------------
 
 def methods(tools: dict, engines: dict, blis: dict, repo_cfg: dict, cfgs: dict) -> dict:
@@ -605,7 +649,8 @@ def collect(cwd: str | os.PathLike | None = None, offline: bool = False) -> dict
     root = machine.get("blis_apparatus_root")
     blis = {"apparatus_root": str(Path(str(root)).expanduser()) if root else None,
             "configured": bool(root),
-            "exists": bool(root) and Path(str(root)).expanduser().is_dir()}
+            "exists": bool(root) and Path(str(root)).expanduser().is_dir(),
+            "binary": blis_binary_info(root)}
     try:
         rroot = _config.runs_root()
         runs = {"root": str(rroot), "study_runs": str(rroot / repo["name"] / "<slug>"),
@@ -640,6 +685,11 @@ def collect(cwd: str | os.PathLike | None = None, offline: bool = False) -> dict
         unconfigured.append("no repo config yet (new_study.py writes it on the first study)")
     if not blis["configured"]:
         unconfigured.append("blis_apparatus_root")
+    elif not blis["binary"]["present"]:
+        unconfigured.append(f"BLIS binary {blis['binary']['tag'] or '?'} "
+                            "(references/upstreams/lock.json blis.binary.build)")
+    elif blis["binary"]["problem"]:
+        warnings.append(f"blis: {blis['binary']['problem']}")
     for n, e in engines.items():
         if not e["found"]:
             unconfigured.append(f"engine {n}")
@@ -711,6 +761,11 @@ def human(r: dict) -> str:
     b = r["blis"]
     L.append(f"BLIS apparatus  {b['apparatus_root'] or 'not configured'}"
              + ("" if not b["configured"] or b["exists"] else "  (MISSING)"))
+    bb = b["binary"]
+    state = ("ok" if bb["sha256_ok"] and bb["facts_ok"] else
+             "ok; facts not made (ascender sim facts)" if bb["sha256_ok"] else
+             "WRONG SHA256" if bb["present"] else "MISSING" if bb["path"] else "unknown")
+    L.append(f"BLIS binary     {bb['tag'] or '?'}  {bb['path'] or ''}  {state}".rstrip())
     ru = r["runs"]
     L.append(f"Runs dir        {ru['root'] or 'UNKNOWN'} ({ru['source']}); free "
              f"{ru['free_gb'] if ru['free_gb'] is not None else '?'} GB")

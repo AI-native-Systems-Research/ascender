@@ -12,8 +12,7 @@ Request semantics (`body.semantics`; everything else in the body is common):
   models          {session: <model>}                           (required; no
                   implicit default: Nous would use claude-opus-4-6, Q5)
   objective       {metric, direction: increase|decrease}       (required)
-  blis            {knobs: [flag, ...], catalog?: <dir under the apparatus
-                  root, default "blis-catalog">, limitations?: [text]}
+  blis            {knobs: [flag, ...], limitations?: [text]}
                   knobs are the BLIS flags the question varies; each must be
                   BLIS-representable (method-plan.md). `limitations` are
                   coordinator-written and carried into collect() with
@@ -26,8 +25,9 @@ Request semantics (`body.semantics`; everything else in the body is common):
 
 `body.locks` becomes `locked_parameters` verbatim and must carry the
 apparatus locks: `blis_binary` (path, absolute or relative to the apparatus
-root), `blis_binary_sha256`, `catalog_commit`. validate() checks them
-against the apparatus (nous-blis.md pre-launch checks).
+root) and `blis_binary_sha256`. validate() checks them against the apparatus
+and lock.json (nous-blis.md pre-launch checks). The pinned BLIS has its
+catalog built in, so a `catalog_commit` lock is refused.
 
 `body.question` -> research_question, `body.task_type` -> task_type,
 `limits.max_iterations` -> max_iterations. `body.objective`, `baseline` and
@@ -78,7 +78,6 @@ NOT_REPRESENTABLE = tuple((re.compile(k["pattern"], re.I), k["label"])
 REPRESENTABLE_SUMMARY = "; ".join(k["doc"] for k in U.fact("blis", "representable_knobs"))
 
 RUN_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{7,99}\Z")
-HEX40_RE = re.compile(r"\A[0-9a-f]{40}\Z")
 HEX64_RE = re.compile(r"\A(sha256:)?[0-9a-f]{64}\Z")
 
 COMPLETED_STOPS = tuple(U.fact("nous", "completed_stop_reasons"))
@@ -215,13 +214,12 @@ class NousAdapter(Adapter):
     def _apparatus_problems(self, request: dict, root: str | None) -> tuple[list[str], dict]:
         body = request["body"]
         locks = body.get("locks") or {}
-        blis = _sem(request).get("blis")
         out: list[str] = []
         facts: dict = {}
         missing = [k for k in REQUIRED_LOCKS if not locks.get(k)]
         if missing:
             out += [f"locks.{k}: required (nous-blis.md: lock the BLIS binary path and "
-                    "sha256, and the catalog commit)" for k in missing]
+                    "sha256)" for k in missing]
         out += self.lockfile_problems(locks, facts)
         if not root:
             out.append("no BLIS apparatus root (blis_apparatus_root in the machine config)")
@@ -243,42 +241,25 @@ class NousAdapter(Adapter):
                 if want and HEX64_RE.fullmatch(want) and want.split(":")[-1] != have:
                     out.append(f"BLIS binary {b} sha256 is {have}, the lock says "
                                f"{want.split(':')[-1]}")
-        cat_rel = (blis.get("catalog") if isinstance(blis, dict) else None) or "blis-catalog"
-        cat = Path(str(cat_rel)).expanduser()
-        cat = cat if cat.is_absolute() else root_p / cat
-        facts["catalog"] = str(cat)
-        if locks.get("catalog_commit"):
-            want = str(locks["catalog_commit"])
-            if not HEX40_RE.fullmatch(want):
-                out.append("locks.catalog_commit: must be a full 40-hex commit")
-            have = _git("rev-parse", "HEAD", cwd=cat) if cat.is_dir() else None
-            if have is None:
-                out.append(f"BLIS catalog {cat} is not a git checkout")
-            else:
-                facts["catalog_commit"] = have
-                if HEX40_RE.fullmatch(want) and have != want:
-                    out.append(f"BLIS catalog {cat} is at {have}, the lock says {want}")
         return out, facts
 
     @staticmethod
     def lockfile_problems(locks: dict, facts: dict) -> list[str]:
-        """The request's BLIS binary and catalog must be ones lock.json names
+        """The request's BLIS binary must be the one lock.json pins
         (references/upstreams/lock.json, upstreams.blis)."""
         out = []
         sha = str(locks.get("blis_binary_sha256") or "")
         if sha and HEX64_RE.fullmatch(sha):
             hit = U.blis_binary(sha)
             if hit is None:
-                out.append(f"locks.blis_binary_sha256 {sha.split(':')[-1][:12]} is not a BLIS "
-                           "binary in references/upstreams/lock.json; add the build there "
-                           "(with its source commit, router and patches) before using it")
+                out.append(f"locks.blis_binary_sha256 {sha.split(':')[-1][:12]} is not the BLIS "
+                           "binary in references/upstreams/lock.json; only the pinned "
+                           "build may be used")
             else:
                 facts["lock_binary_id"] = hit[0]
-        cat = str(locks.get("catalog_commit") or "")
-        want = U.entry("blis").get("catalog", {}).get("commit")
-        if cat and HEX40_RE.fullmatch(cat) and not U.blis_catalog_locked(cat):
-            out.append(f"locks.catalog_commit {cat[:12]} is not the catalog commit in "
-                       f"references/upstreams/lock.json ({(want or '?')[:12]})")
+        if locks.get("catalog_commit"):
+            out.append("locks.catalog_commit: the pinned BLIS has its catalog built in "
+                       "(references/upstreams/lock.json); drop this lock")
         return out
 
     @staticmethod
@@ -381,7 +362,7 @@ class NousAdapter(Adapter):
         if blis is not None and not isinstance(blis, dict):
             out.append("semantics.blis: must be a mapping")
         elif isinstance(blis, dict):
-            extra = sorted(set(blis) - {"knobs", "catalog", "limitations"})
+            extra = sorted(set(blis) - {"knobs", "limitations"})
             if extra:
                 out.append(f"semantics.blis: unknown keys {extra}")
             lim = blis.get("limitations")
@@ -464,7 +445,7 @@ class NousAdapter(Adapter):
         if body.get("hypothesis"):
             extra.append(f"- Hypothesis under test: {body['hypothesis']}")
         extra.append("- The locked parameters below are the approved apparatus; never "
-                     "modify the BLIS binary or the catalog.")
+                     "modify the BLIS binary.")
         target = {}
         if ts.get("name"):
             target["name"] = ts["name"]

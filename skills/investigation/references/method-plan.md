@@ -190,9 +190,9 @@ Notes:
 <!-- generated from references/upstreams/blis.json by ascender/investigation/upstreams.py; edit that file, not this table -->
 | Representable | Not representable |
 |---|---|
-| KV offload knobs (`--kv-cpu-blocks`, `--kv-offload-threshold`, `--kv-offload-config`) | EPP scorer weights |
-| KV-event delay (`--kv-event-delay`) | batch gateway |
-| Speculative indexing and its TTL (`epp:precise-prefix-cache-producer.speculativeIndexing`, `.speculativeTTL`, set in the scenario's EndpointPickerConfig) | WVA autoscaling |
+| KV-event delay (`--kv-event-delay`) | EPP scorer weights |
+| Speculative indexing and its TTL (`epp:precise-prefix-cache-producer.speculativeIndexing`, `.speculativeTTL`, set in the scenario's EndpointPickerConfig) | batch gateway |
+| | WVA autoscaling |
 | | RL time-slicing |
 | | wide-EP |
 | | approximate-prefix LRU, `maxPrefixTokensToMatch` |

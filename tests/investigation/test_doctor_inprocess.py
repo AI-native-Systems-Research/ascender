@@ -81,7 +81,10 @@ def fake_report(**overrides) -> dict:
                               "pin": "main@aaaaaaa",
                               "latest_release": {"tag": "v9.9.9", "sha": "b" * 40},
                               "latest_checked": True, "warnings": []}},
-         "blis": {"apparatus_root": "/blis", "configured": True, "exists": True},
+         "blis": {"apparatus_root": "/blis", "configured": True, "exists": True,
+                  "binary": {"tag": "v9.9.9", "path": "/blis/bin/blis-v9.9.9",
+                             "present": True, "sha256_ok": True, "facts_ok": True,
+                             "problem": None}},
          "runs": {"root": "/runs", "study_runs": "/runs/t/<slug>", "source": "default",
                   "free_bytes": 5_000_000_000, "free_gb": 5.0},
          "runtime": {"present": True, "package": "/p", "cli": "/c", "version": "0.1.0",
@@ -293,7 +296,10 @@ class TestCollectEngines(InProcessEnv):
             self.assertTrue(e["found"], name)
             self.assertEqual(e["source"], "config")
         self.assertTrue(r["blis"]["exists"])
-        self.assertEqual(r["unconfigured"], [])
+        # The apparatus root holds no pinned BLIS binary: the one thing left.
+        self.assertFalse(r["blis"]["binary"]["present"])
+        self.assertEqual(len(r["unconfigured"]), 1)
+        self.assertTrue(r["unconfigured"][0].startswith("BLIS binary "), r["unconfigured"])
         m = r["methods"]
         self.assertTrue(m["code-reading"]["available"])
         self.assertTrue(m["telemetry-snapshot"]["available"])
@@ -537,6 +543,7 @@ class TestHuman(unittest.TestCase):
         self.assertIn("UPSTREAM: commit guard will refuse", out)
         self.assertIn("free 5.0 GB", out)
         self.assertIn("start-time method proc-stat", out)
+        self.assertIn("BLIS binary     v9.9.9  /blis/bin/blis-v9.9.9  ok", out)
 
     def test_missing_state_renders_fallbacks(self):
         r = fake_report(
@@ -566,7 +573,10 @@ class TestHuman(unittest.TestCase):
                            "sha": None, "ref": None, "pin": None,
                            "latest_release": None, "latest_checked": False,
                            "warnings": []}},
-            blis={"apparatus_root": "/nope", "configured": True, "exists": False},
+            blis={"apparatus_root": "/nope", "configured": True, "exists": False,
+                  "binary": {"tag": "v9.9.9", "path": "/nope/bin/blis-v9.9.9",
+                             "present": False, "sha256_ok": None, "facts_ok": None,
+                             "problem": "not there"}},
             runs={"root": "/runs", "study_runs": "/runs/t/<slug>", "source": "default",
                   "free_bytes": None, "free_gb": None},
             runtime={"present": True, "package": "/p", "cli": "/c", "version": None,
@@ -594,6 +604,7 @@ class TestHuman(unittest.TestCase):
         self.assertIn("latest release: unknown (ls-remote failed or no tags)", out)
         self.assertIn("c                  not found", out)
         self.assertIn("BLIS apparatus  /nope  (MISSING)", out)
+        self.assertIn("BLIS binary     v9.9.9  /nope/bin/blis-v9.9.9  MISSING", out)
         self.assertIn("free ? GB", out)
         self.assertIn("Runtime  ?  UNAVAILABLE", out)
         self.assertIn("store schema ?; export ?; start-time method NONE", out)

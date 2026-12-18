@@ -216,7 +216,7 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 
 | Capability | Required `semantics` | Required elsewhere |
 |---|---|---|
-| `nous` | `target_system{description, name?}` (all domain context), `models.session`, `objective{metric, direction: increase\|decrease}`, `blis{knobs[], catalog?, limitations[]?}`. Optional: `experiment_commands`, `task_limits{max_runs}`, `locked_workload`, `min_improvement`, `stall_iterations`, `effort`, `session_scope`, `secrets`, `run_id` (8–100 chars, the only non-material key) | `limits.max_iterations`; `locks.blis_binary`, `locks.blis_binary_sha256`, `locks.catalog_commit` (rendered verbatim as `locked_parameters`) |
+| `nous` | `target_system{description, name?}` (all domain context), `models.session`, `objective{metric, direction: increase\|decrease}`, `blis{knobs[], limitations[]?}`. Optional: `experiment_commands`, `task_limits{max_runs}`, `locked_workload`, `min_improvement`, `stall_iterations`, `effort`, `session_scope`, `secrets`, `run_id` (8–100 chars, the only non-material key) | `limits.max_iterations`; `locks.blis_binary`, `locks.blis_binary_sha256` (rendered verbatim as `locked_parameters`) |
 | `spotlights-static` | `include[]` (slash-form module names that exist at the commit), `models{claude, codex}` (both always passed). Optional: `hints[]`, `repo_url`, `secrets` | non-blank `objective`; `limits.max_cost_usd` is advisory |
 
 ### Where each field comes from
@@ -227,7 +227,7 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 | `target.repo_name`, `target.commit` | `doctor.py --json` repo block / `git rev-parse HEAD` |
 | `question`, `task_type`, `objective`, `baseline`, `hypothesis` | `question.md` and the approved `plan.md` |
 | `semantics.target_system.description`, `blis.knobs`, `objective{metric, direction}` | you write them from the plan (`nous-blis.md`) |
-| `locks.blis_binary`, `.blis_binary_sha256`, `.catalog_commit` | the apparatus under `blis_apparatus_root` (or the one the plan names): `shasum -a 256`, `git -C <catalog> rev-parse HEAD` |
+| `locks.blis_binary`, `.blis_binary_sha256` | the pinned binary under `blis_apparatus_root` (`references/upstreams/lock.json` names its file): `shasum -a 256` |
 | `semantics.include` (Spotlights) | module dirs at the commit, from the plan |
 | `semantics.models.session` (Nous), `semantics.models{claude, codex}` (Spotlights) | machine config `models: {nous_session, spotlights_claude, spotlights_codex}`; if absent, ask the owner in plain words and offer to save it |
 | `limits` | the plan's cost/size section; keep them small unless the owner said otherwise |
