@@ -48,6 +48,9 @@ derives them from past data. A number with no band is still compared and
 written, and fires nothing. `ascender shape replay` shows what each band
 would have fired on the stored days:
 
+    defaults:                   # for every pool, each optional
+      bands:
+        request_rate_peak: 2.0
     pools:
       <pool id>:
         bands:                  # any of DIMENSIONS, each optional
@@ -55,6 +58,16 @@ would have fired on the stored days:
           tier_mix: 0.10             # share: more than 10 points away
         new_share: 0.01
         min_requests: 100            # per tier, for the token sizes
+
+A pool's own setting replaces the one in `defaults:`, as in tiers.yaml: a
+pool with its own `bands:` uses only those bands, not the default ones.
+
+DEFAULT_BANDS are cautious bands for five numbers, round on purpose. They
+are used only when the owner puts them in shape.yaml, or asks the replay to
+try them (`ascender shape replay --default-bands`). The other numbers have
+none: request_rate_mean and peak_to_mean move with the peak rate, the p50
+sizes are coarse (a small change can look like 2x), and cached_share and
+api_mix move with routing and server settings, not only with traffic.
 
 Fingerprint (`ascender/signals.py`, source `shape`): dimension + part (the
 tier, model or API type; `all` for the pool) + pool + cluster.
@@ -87,6 +100,8 @@ NORMAL_DAYS = 7
 MIN_NORMAL_DAYS = 4
 DEFAULT_NEW_SHARE = 0.01
 DEFAULT_MIN_REQUESTS = 100
+#: The `defaults:` settings, under a key no pool id can take (scope.SAFE_POOL_ID).
+DEFAULTS_KEY = "*"
 _ROUND = 6
 
 REQUESTS = ("llm_d_epp_request_total", "inference_objective_request_total")
@@ -101,6 +116,9 @@ NEW = {"new_tier": "tier_mix", "new_model": "model_mix"}
 DIMENSIONS = RATIO + SHARE
 #: Labels of the request counter for the mixes.
 MIX_LABELS = {"tier_mix": "priority", "model_mix": "model_name", "api_mix": "api_surface"}
+#: Cautious bands for five numbers; see the module notes.
+DEFAULT_BANDS = {"request_rate_peak": 2.0, "prompt_tokens_p95": 2.0, "answer_tokens_p95": 2.0,
+                 "tier_mix": 0.15, "model_mix": 0.15}
 
 
 class ShapeError(ValueError):
@@ -117,7 +135,8 @@ def _r(x: Optional[float]) -> Optional[float]:
 
 
 def load_config(workspace: Path) -> tuple[dict[str, Any], Optional[str]]:
-    """({pool: {bands, new_share, min_requests}}, sha256 of shape.yaml or None)."""
+    """({pool: {bands, new_share, min_requests}}, sha256 of shape.yaml or None).
+    The `defaults:` settings, when shape.yaml has them, are under DEFAULTS_KEY."""
     p = Path(workspace) / CONFIG
     if not p.is_file():
         return {}, None
@@ -125,45 +144,60 @@ def load_config(workspace: Path) -> tuple[dict[str, Any], Optional[str]]:
     return pool_settings(doc), hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _check(where: str, p: Any, base: Mapping[str, Any]) -> dict[str, Any]:
+    """One pool's (or the defaults') settings, each one not given taken from `base`."""
+    p = p or {}
+    if not isinstance(p, Mapping):
+        raise ShapeError(f"{where} must be a mapping")
+    bands = p.get("bands", base["bands"]) or {}
+    if not isinstance(bands, Mapping):
+        raise ShapeError(f"{where}.bands must be a mapping of dimension to band")
+    clean = {}
+    for dim, band in bands.items():
+        if dim not in DIMENSIONS:
+            raise ShapeError(f"{where}.bands.{dim}: not one of {', '.join(DIMENSIONS)}")
+        if isinstance(band, bool) or not isinstance(band, (int, float)):
+            raise ShapeError(f"{where}.bands.{dim}: a number")
+        if dim in RATIO and not band > 1:
+            raise ShapeError(f"{where}.bands.{dim}: a ratio band is over 1 (2.0: double "
+                             "or half)")
+        if dim in SHARE and not 0 < band < 1:
+            raise ShapeError(f"{where}.bands.{dim}: a share band is between 0 and 1 "
+                             "(0.10: ten points)")
+        clean[str(dim)] = float(band)
+    ns = p.get("new_share", base["new_share"])
+    if isinstance(ns, bool) or not isinstance(ns, (int, float)) or not 0 < ns < 1:
+        raise ShapeError(f"{where}.new_share: a share between 0 and 1")
+    mr = p.get("min_requests", base["min_requests"])
+    if isinstance(mr, bool) or not isinstance(mr, int) or mr < 1:
+        raise ShapeError(f"{where}.min_requests: a whole number, 1 or more")
+    return {"bands": dict(sorted(clean.items())), "new_share": float(ns), "min_requests": mr}
+
+
+def _plain() -> dict[str, Any]:
+    return {"bands": {}, "new_share": DEFAULT_NEW_SHARE, "min_requests": DEFAULT_MIN_REQUESTS}
+
+
 def pool_settings(doc: Any) -> dict[str, Any]:
     if not isinstance(doc, Mapping) or not isinstance(doc.get("pools") or {}, Mapping):
         raise ShapeError(f"{CONFIG}: pools must be a mapping of pool id to its bands")
     out = {}
+    base = _plain()
+    if doc.get("defaults") is not None:
+        base = _check(f"{CONFIG}: defaults", doc["defaults"], base)
+        out[DEFAULTS_KEY] = base
     for pid, p in (doc.get("pools") or {}).items():
-        where = f"{CONFIG}: pools.{pid}"
-        p = p or {}
-        if not isinstance(p, Mapping):
-            raise ShapeError(f"{where} must be a mapping")
-        bands = p.get("bands") or {}
-        if not isinstance(bands, Mapping):
-            raise ShapeError(f"{where}.bands must be a mapping of dimension to band")
-        clean = {}
-        for dim, band in bands.items():
-            if dim not in DIMENSIONS:
-                raise ShapeError(f"{where}.bands.{dim}: not one of {', '.join(DIMENSIONS)}")
-            if isinstance(band, bool) or not isinstance(band, (int, float)):
-                raise ShapeError(f"{where}.bands.{dim}: a number")
-            if dim in RATIO and not band > 1:
-                raise ShapeError(f"{where}.bands.{dim}: a ratio band is over 1 (2.0: double "
-                                 "or half)")
-            if dim in SHARE and not 0 < band < 1:
-                raise ShapeError(f"{where}.bands.{dim}: a share band is between 0 and 1 "
-                                 "(0.10: ten points)")
-            clean[str(dim)] = float(band)
-        ns = p.get("new_share", DEFAULT_NEW_SHARE)
-        if isinstance(ns, bool) or not isinstance(ns, (int, float)) or not 0 < ns < 1:
-            raise ShapeError(f"{where}.new_share: a share between 0 and 1")
-        mr = p.get("min_requests", DEFAULT_MIN_REQUESTS)
-        if isinstance(mr, bool) or not isinstance(mr, int) or mr < 1:
-            raise ShapeError(f"{where}.min_requests: a whole number, 1 or more")
-        out[str(pid)] = {"bands": dict(sorted(clean.items())), "new_share": float(ns),
-                         "min_requests": mr}
+        out[str(pid)] = _check(f"{CONFIG}: pools.{pid}", p, base)
     return out
 
 
+def default_bands_config() -> dict[str, Any]:
+    """Settings with DEFAULT_BANDS for every pool, as `pool_settings` gives them."""
+    return pool_settings({"defaults": {"bands": DEFAULT_BANDS}})
+
+
 def _settings(config: Mapping[str, Any], pool_id: str) -> dict[str, Any]:
-    return config.get(pool_id) or {"bands": {}, "new_share": DEFAULT_NEW_SHARE,
-                                   "min_requests": DEFAULT_MIN_REQUESTS}
+    return config.get(pool_id) or config.get(DEFAULTS_KEY) or _plain()
 
 
 # --------------------------------------------------------------------------- #
@@ -661,9 +695,12 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     if not pick:
         print("STOPPED: no stored day in that range")
         return 1
+    if args.bands and args.default_bands:
+        print("STOPPED: give --bands or --default-bands, not both")
+        return 2
     try:
         config = (pool_settings(yaml.safe_load(Path(args.bands).read_text(encoding="utf-8")))
-                  if args.bands else None)
+                  if args.bands else default_bands_config() if args.default_bands else None)
     except (OSError, ShapeError) as exc:
         print(f"STOPPED: {exc}")
         return 1
@@ -693,5 +730,8 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     r.add_argument("--to", dest="until", default=None, help="last day, YYYY-MM-DD")
     r.add_argument("--bands", default=None, help="a shape.yaml to try instead of the "
                                                  "workspace's")
+    r.add_argument("--default-bands", action="store_true",
+                   help="try the cautious default bands on every pool instead of the "
+                        "workspace's shape.yaml")
     r.add_argument("--out", default=None, help="write the table to this file, not the screen")
     r.set_defaults(func=_cmd_replay)

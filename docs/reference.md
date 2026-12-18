@@ -1059,11 +1059,15 @@ offline:
    number fires when it is outside its band 2 days in a row; a tier or
    model newly over 1% of requests fires too. Bands are yours to set, in
    `shape.yaml` (see `ascender/shape.py`); a number with no band fires
-   nothing. `ascender shape check --day D` runs it alone.
-   `ascender shape replay [--from D --to D] [--bands F] [--out F]` shows
-   what both checks would have fired on every stored day, and how far each
-   number moved from its normal, so you can choose bands. It writes
-   nothing.
+   nothing. Bands under `defaults:` apply to every pool; a pool's own
+   `bands:` replace them for that pool. `ascender shape check --day D`
+   runs it alone.
+   `ascender shape replay [--from D --to D] [--bands F|--default-bands]
+   [--out F]` shows what both checks would have fired on every stored day,
+   and how far each number moved from its normal, so you can choose bands.
+   `--default-bands` tries the cautious default bands on every pool (2x
+   for the busiest hour's request rate and the p95 prompt and answer
+   sizes, 15 points for the tier and model mix). It writes nothing.
    **The tier check** (`verdict/tiers.json`, `ascender/tiers.py`) then asks,
    per pool, whether each priority tier was served as its priority says
    when the pool was busy. It reads the flow-control saturation per 30 s
@@ -1171,7 +1175,8 @@ offline:
    busy most of the day gets none), and one per rule the busy rules pass
    flags. These are only for watching (they open no finding) until you
    turn them on: `turned_on: [slo, shape, tiers, routers, stalls, busy]`
-   in `rules/watch-only.yaml`. A pool's `rules/watch-only.yaml` entry with
+   in `rules/watch-only.yaml`. To turn one off again, take it out of
+   `turned_on`. A pool's `rules/watch-only.yaml` entry with
    `source: stalls` and `id: stall` or `id: restart` silences that kind
    for that pool.
 3. **Sorting.** A flag that belongs to a finding in progress is attached

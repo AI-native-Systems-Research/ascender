@@ -61,6 +61,9 @@ turns it on by naming it in that file (NEW_SOURCES):
 
     turned_on: [slo, shape]
 
+Taking a source out of `turned_on` turns it off again: its flags are only
+for watching once more. A workspace with no such file has every one off.
+
 `signals/<snap-id>.json` holds no clock time, so the same day always gives
 the same file.
 """
@@ -85,21 +88,14 @@ RULES_DIR = Path(__file__).resolve().parents[1] / "detectors" / "rule_pack" / "r
 RULE_LEVELS = ("warn", "crit", "absent")
 SOURCES = ("rule_pack", "peer_group", "headroom", "goal", "slo", "shape", "tiers",
            "routers", "stalls", "busy")
-#: Watch-only until the owner names them under `turned_on` in watch-only.yaml.
-NEW_SOURCES = {"slo": "the SLO check is new: its flags are only for watching until the owner "
-                      "turns it on (turned_on: [slo] in rules/watch-only.yaml)",
-               "shape": "the workload shape alert is new: its flags are only for watching "
-                        "until the owner turns it on (turned_on: [shape] in "
-                        "rules/watch-only.yaml)",
-               "tiers": "the tier check is new: its flags are only for watching until the "
-                        "owner turns it on (turned_on: [tiers] in rules/watch-only.yaml)",
-               "stalls": "the stall check is new: its flags are only for watching until the "
-                         "owner turns it on (turned_on: [stalls] in rules/watch-only.yaml)",
-               "routers": "the router check is new: its flags are only for watching until "
-                          "the owner turns it on (turned_on: [routers] in "
-                          "rules/watch-only.yaml)",
-               "busy": "the busy-period check is new: its flags are only for watching until "
-                       "the owner turns it on (turned_on: [busy] in rules/watch-only.yaml)"}
+#: Watch-only until the owner names them under `turned_on` in watch-only.yaml;
+#: taking one out of `turned_on` makes it watch-only again.
+NEW_SOURCES = {k: f"{what} is off, so its flags are only for watching. To turn it on, add "
+                  f"{k} to turned_on in rules/watch-only.yaml (turned_on: [{k}])"
+               for k, what in (("slo", "the SLO check"), ("shape", "the workload shape alert"),
+                               ("tiers", "the tier check"), ("stalls", "the stall check"),
+                               ("routers", "the router check"),
+                               ("busy", "the busy-period check"))}
 TOOLS = ("rule_pack", "peer_group", "headroom")
 
 
