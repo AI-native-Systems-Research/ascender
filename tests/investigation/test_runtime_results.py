@@ -133,7 +133,7 @@ class FakeRuns(Mixin, FakeBase):
         self.study.mkdir(parents=True)
         self.n = 0
 
-    def run_native(self, files, *, rc=0, cancel=False, **body_over):
+    def run_native(self, files, *, rc=0, cancel=False, state=SV.EXITED, **body_over):
         """Submit, prepare, approve and reserve a run, put `files` in its work
         dir, and record its exit. Returns (inv_id, work_dir)."""
         self.n += 1
@@ -150,7 +150,7 @@ class FakeRuns(Mixin, FakeBase):
         wd.mkdir(parents=True, exist_ok=True)
         for name, body in files.items():
             (wd / name).write_text(body if isinstance(body, str) else json.dumps(body))
-        return self.invoke(prep, rc=rc, cancel=cancel), wd
+        return self.invoke(prep, rc=rc, cancel=cancel, state=state), wd
 
     def collected(self, **over):
         return dict({"state": "collected", "claims": [CLAIM]}, **over)
@@ -613,12 +613,17 @@ class Registry(unittest.TestCase):
 
 class GoneAdapterRuns(FakeRuns):
     """A stored run whose adapter is gone (as an old study's Nous runs are)
-    still reads: status, collect and the result say why, and nothing raises."""
+    still reads: status, collect and the result say why, and nothing raises.
+    A run left in flight is never stuck: it ends once its engine has
+    stopped, and cancel stops a live engine by its recorded process."""
 
     def gone(self):
+        # Base.tearDown's restore (fake.use()) puts the registry back as it
+        # was before the test, so there is nothing to re-register here: an
+        # addCleanup(A.register, ...) would run AFTER that restore and leave
+        # the fake registered for the rest of the session.
         cap = self.adapter.capability
         A.unregister(cap)
-        self.addCleanup(A.register, self.adapter, replace=True)
         p = mock.patch.dict(A.GONE, {cap: "the made-up simulator is gone"})
         p.start()
         self.addCleanup(p.stop)
@@ -632,17 +637,68 @@ class GoneAdapterRuns(FakeRuns):
         self.assertEqual(b["collection"]["state"], "failed")
         self.assertIn("the made-up simulator is gone", b["collection"]["reason"])
 
-    def test_an_unclassified_run_says_why_and_never_raises(self):
+    def test_an_exited_run_ends_failed_and_says_why(self):
         from ascender.investigation.runtime import recovery as RC
         inv, _ = self.run_native(completed_files())
         self.gone()
         with NoLaunch(self):
-            out = RC.reconcile(self.store, inv, env=self.env)
             st = RC.status(self.store, inv, env=self.env)
-        self.assertIn("classification pending: the made-up simulator is gone",
-                      json.dumps(out))
         self.assertEqual(st["inv_id"], inv)
-        self.assertEqual(self.store.get_invocation(inv)["state"], "exited")
+        self.assertEqual(st["state"], "failed")
+        self.assertTrue(st["terminal"])
+        self.assertIn("the made-up simulator is gone", st["native"]["reason"])
+        self.assertEqual(self.store.get_invocation(inv)["state"], "failed")
+        # The result reads too, and says why.
+        b, _ = self.build(inv)
+        self.assertEqual(b["execution"]["state"], "failed")
+
+    def test_a_cancelled_run_ends_cancelled(self):
+        from ascender.investigation.runtime import recovery as RC
+        inv, _ = self.run_native(completed_files(), cancel=True)
+        self.gone()
+        with NoLaunch(self):
+            st = RC.status(self.store, inv, env=self.env)
+        self.assertEqual(st["state"], "cancelled")
+        self.assertIn("the made-up simulator is gone", st["native"]["reason"])
+
+    def test_cancel_stops_a_live_engine_by_its_recorded_process(self):
+        from ascender.investigation.runtime import recovery as RC
+        inv, _ = self.run_native(completed_files(), state=SV.RUNNING)
+        self.gone()
+        stop = mock.Mock(return_value={"mechanism": "process-groups",
+                                       "requested": True, "groups": [],
+                                       "signalled": [], "survivors": [],
+                                       "error": None})
+        with NoLaunch(self), \
+                mock.patch.object(RC, "_engine_alive", return_value=True), \
+                mock.patch.object(A.Adapter, "stop_process_tree", stop):
+            out = RC.cancel(self.store, inv, reason="test", env=self.env)
+        stop.assert_called_once()
+        self.assertEqual(stop.call_args.args[0]["inv_id"], inv)
+        self.assertEqual(out["cancel"]["mechanism"], "process-groups")
+        self.assertTrue(out["cancel"]["requested"])
+        self.assertIn("the made-up simulator is gone", out["cancel"]["note"])
+        self.assertNotIn("error", {k for k, v in out["cancel"].items() if v})
+        # Still running until the engine is seen gone; then it ends cancelled.
+        self.assertEqual(out["lifecycle"], "cancel_requested")
+        with NoLaunch(self):
+            st = RC.status(self.store, inv, env=self.env)
+        self.assertEqual(st["state"], "cancelled")
+
+
+class GoneAdapterLeavesNoTrace(unittest.TestCase):
+    """GoneAdapterRuns puts the adapter registry back as it found it, so a
+    later test in the same process (an xdist worker, --lf, another order)
+    sees the shipped adapters only."""
+
+    def test_registry_is_as_before(self):
+        before = A.names()
+        for name in ("test_a_collected_run_still_reads",
+                     "test_an_exited_run_ends_failed_and_says_why"):
+            r = unittest.TestResult()
+            GoneAdapterRuns(name).run(r)
+            self.assertTrue(r.wasSuccessful(), r.errors + r.failures)
+            self.assertEqual(A.names(), before)
 
 
 if __name__ == "__main__":
