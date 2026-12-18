@@ -76,7 +76,12 @@ body.resizing { cursor: col-resize; user-select: none; }
 .search, .pool { height: 32px; border: 0; border-bottom: 1px solid var(--cds-border-strong);
   background: var(--cds-field); color: var(--cds-text-primary); font: inherit; padding: 0 var(--u); }
 .search { flex: 1; min-width: 0; }
-.list-head { display: flex; align-items: baseline; gap: var(--u); padding: calc(2 * var(--u)) calc(2 * var(--u)) var(--u); }
+/* The list's head: the folder's name (and a count while filtered) on the
+   left, the filters on the right. */
+.list-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--u);
+  padding: calc(2 * var(--u)) calc(2 * var(--u)) var(--u); }
+.list-title { display: flex; align-items: baseline; gap: var(--u); min-width: 0; }
+.list-filters { display: flex; align-items: center; gap: var(--u); margin-left: auto; }
 .list-head h2 { font-size: 20px; }
 .cards { flex: 1; min-height: 0; overflow-y: auto; outline: none; padding-bottom: calc(10 * var(--u)); }
 .none { padding: calc(3 * var(--u)) calc(2 * var(--u)); color: var(--cds-text-secondary); }

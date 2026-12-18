@@ -213,7 +213,7 @@ function cardEl(c, group) {
 
 function cards() {
   const list = clear(document.getElementById("cards"));
-  const head = clear(document.getElementById("list-head"));
+  const head = clear(document.getElementById("list-title"));
   const name = view.folders.find((f) => f.key === app.state.folder).name;
   // The folder's count is on its pill at the left; the head counts only
   // while a pool or a search narrows the list.

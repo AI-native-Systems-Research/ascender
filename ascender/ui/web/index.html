@@ -30,10 +30,14 @@
       <cds-button kind="primary" size="sm" id="new-question">New question</cds-button>
       <div class="filters">
         <input type="search" class="search" id="search" placeholder="Search" aria-label="Search the cards">
+      </div>
+    </div>
+    <div class="list-head">
+      <div class="list-title" id="list-title"></div>
+      <div class="list-filters" id="list-filters" role="group" aria-label="Filter the cards">
         <select class="pool" id="pool" aria-label="Pool"><option value="">All pools</option></select>
       </div>
     </div>
-    <div class="list-head" id="list-head"></div>
     <div class="cards" id="cards" role="listbox" aria-label="Cards" tabindex="0"></div>
     <div class="ship-bar" id="ship-bar" hidden></div>
   </section>

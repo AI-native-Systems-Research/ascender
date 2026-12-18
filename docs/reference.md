@@ -134,9 +134,10 @@ opens in place of the list. The window uses IBM's Carbon design, in a light or a
   a blue bar at its left. Hover a card for its two buttons: mark it read
   or unread, and pin it to the top or unpin it. Pinned cards come first,
   in a "Pinned" group, with a pin on each. Read, unread and pins are kept
-  in this browser only. Above the list: "New question", a search box
-  (it matches a title, a short ID such as `F-33`, an ID or a pool) and
-  the pool to show. ↑ and ↓ move along the list; Enter opens the card.
+  in this browser only. Above the list: "New question" and a search box
+  (it matches a title, a short ID such as `F-33`, an ID or a pool). On
+  the right of the folder's name: the filters, for now the pool to show
+  (or "Whole cluster"). ↑ and ↓ move along the list; Enter opens the card.
 - **Titles**: when the notes give a "Short title:", the cards and the
   pane show it in place of the full title (the full title stays under
   it in the pane). Every title ends with what was first measured ("... at
