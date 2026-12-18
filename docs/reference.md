@@ -1176,9 +1176,15 @@ offline:
    flags. These are only for watching (they open no finding) until you
    turn them on: `turned_on: [slo, shape, tiers, routers, stalls, busy]`
    in `rules/watch-only.yaml`. To turn one off again, take it out of
-   `turned_on`. A pool's `rules/watch-only.yaml` entry with
-   `source: stalls` and `id: stall` or `id: restart` silences that kind
-   for that pool.
+   `turned_on`. Setup's files step writes that line, and `shape.yaml`
+   with default bands, on your yes (`--checks-off` leaves the checks only
+   watching). Once a week of days with flags is stored, the tick asks once
+   (a `checks-review` inbox item) which checks open findings: it lists
+   what each found, and for a pool with no shape band, what the default
+   bands would have fired. Answer `keep`, `all-on`, or `pick` with
+   `value: slo, tiers` (`value: none` turns all six off). A pool's
+   `rules/watch-only.yaml` entry with `source: stalls` and `id: stall` or
+   `id: restart` silences that kind for that pool.
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping
