@@ -542,6 +542,12 @@ def test_a_plan_with_no_value_holds_one_value_to_its_candidates(w):
     assert BlisAdapter.plan_problems(load, {"setting": "load", "value": "x1.5"}) == []
     assert "not among" in BlisAdapter.plan_problems(load, {"setting": "load",
                                                            "value": 7})[0]
+    # A plan value written as load xk ("x1.5") is the same load as 1.5.
+    named = {"case_id": CASE, "plan": {"fields": {"rung": 2, "sim_check": [
+        {"setting": "load", "answer": "yes", "value": "x1.5"}]}}}
+    assert BlisAdapter.plan_problems(named, {"setting": "load", "value": 1.5}) == []
+    assert "not the value" in BlisAdapter.plan_problems(named, {"setting": "load",
+                                                                "value": 2})[0]
 
 
 def test_a_twin_of_another_day_than_the_problem_s_stops_the_run(w):

@@ -86,8 +86,14 @@ and the finding's pool twin of its problem day is not built yet, the
 study's end is the `twin` step first (`ascender sim twin`, under the same
 approval as a rung 2 round's twin box): sim_check answers for a router
 setting only from the twin, and the simulator exit and its rung 2 plan
-need that yes (_router_twin). A round an exit started shows, at its plan
-step, what the exit found and what its plan needs. With no loop
+need that yes (_router_twin). When the twin can't be built for now (its
+last try was refused since the newest day, or this session may not build
+it: unattended, with the rule's launch step not covered), the study goes
+on without it, and the idea may be named untested with that reason
+(exits.twin_blocked). A round an exit started shows, at its plan
+step, what the exit found and what its plan needs; a round for a router
+setting whose problem day has no pool twin (say, after a re-baseline)
+builds it before its plan (_plan_twin). With no loop
 (a limit of 0, or a plan that names none), the study is done as before.
 
 **A rung 2 round's run** (issue #209) is the `blis` run on the finding's
@@ -487,28 +493,63 @@ ROUTER_TWIN_WORK = ("Lead {lead} names the router setting {setting}. sim_check a
                     "--measured FILE --value V`.")
 
 
-def _router_twin(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+def _router_twin(ws: Path, case: Mapping[str, Any],
+                 environ: Optional[Mapping[str, str]] = None) -> Optional[dict[str, Any]]:
     """At a rung 1 study: the first lead that names one router setting (a
     router lead's, or a software-settings lead's setting shaped like a
-    router path; not ruled out or vetoed), when the
+    router path; not ruled out, vetoed or named untested already), when the
     finding's pool twin of its problem day is not built yet. sim_check
     answers for a router setting only from the twin, and the simulator exit
     and the rung 2 plan need its yes, so the twin comes first (exits.
-    twin_step). {"lead", "setting", "day"}, or None. Reads only."""
+    twin_step). Not when the twin can't be built for now (exits.
+    twin_blocked: its last try was refused since the newest day, or this
+    session may not build it): then the study goes on without it, and the
+    idea may be named untested with that reason. {"lead", "setting",
+    "day"}, or None. Reads only."""
     if case.get("rung") != 1:
         return None
     from ascender.cases import exits, leads as leads_mod
     rows = (leads_mod.read(ws, case["case_id"]) or {}).get("leads") or []
+    named = {str(i.get("lead")) for i in case.get("untested") or [] if isinstance(i, Mapping)}
     for x in rows:
         setting = exits.router_lead(x) if isinstance(x, Mapping) else None
-        if setting is None:
+        if setting is None or str(x.get("id")) in named:
             continue
         # Only now the twin's files are read (ascender.sim loads BLIS's lock).
-        if exits.twin_step(ws, case) is None:
+        if exits.twin_step(ws, case) is None or exits.twin_blocked(ws, case, environ):
             return None
         return {"lead": x.get("id"), "setting": setting,
                 "day": (case.get("baseline") or {}).get("snapshot_id")}
     return None
+
+
+#: The agent work when a round the simulator exit started for a router
+#: setting has no pool twin of its problem day before its plan (#209).
+PLAN_TWIN_WORK = ("This round is for the router setting {setting}. Its rung 2 plan asks "
+                  "sim_check for it again on the pool twin of the finding's problem day, "
+                  "and that twin is not built (say, the problem day changed with a "
+                  "re-baseline): run the command (the saved config and `blis run --check` "
+                  "only). Then draft the plan (`ascender case plan {id}`).")
+
+
+def _plan_twin(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Before the plan of a round the simulator exit started for a router
+    setting (exits.router_escalation): the pool twin of the problem's day,
+    when it is not built yet (exits.twin_step). record_plan asks sim_check
+    for the setting on that twin only (plan decision 3), so after a
+    re-baseline the twin is built again first. {"setting", "day", "why"},
+    or None. Reads only."""
+    if case.get("stage") != "plan":
+        return None
+    from ascender.cases import exits
+    setting = exits.router_escalation(ws, case)
+    if setting is None or exits.twin_step(ws, case) is None:
+        return None
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    return {"setting": setting, "day": day,
+            "why": (f"this round is for the router setting {setting}, and its plan's "
+                    f"sim_check answers for it only from the pool twin of the problem's day "
+                    f"({day}), not built yet")}
 
 
 def _loop_at_exit(lp: Optional[Mapping[str, Any]]) -> bool:
@@ -770,7 +811,7 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                                               rule_covers=rule_covers)
                     if loop_now["on"]:
                         why = loop_now["why"]
-                    rt = _router_twin(ws, case) if _loop_at_exit(loop_now) else None
+                    rt = _router_twin(ws, case, environ) if _loop_at_exit(loop_now) else None
                     if rt is not None:
                         # A router setting's sim_check answer comes from the
                         # pool twin: build it before the simulator exit (#209).
@@ -786,6 +827,11 @@ def _entry(ws: Path, f: Mapping[str, Any], case: Mapping[str, Any], *,
                     due = survey.floor_due(ws, case)
                     if due is not None:
                         step, why = "floor", due
+                    else:
+                        pt = _plan_twin(ws, case)
+                        if pt is not None:
+                            step, sim_day, why = "twin", pt["day"], pt["why"]
+                            sim_work = PLAN_TWIN_WORK.format(setting=pt["setting"], id=cid)
                 wait = holds.setup_hold(ws, case) or holds.waiting(ws, case)
                 if parked is not None and step == "open":
                     why = parked["why"]

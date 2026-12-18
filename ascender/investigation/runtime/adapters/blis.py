@@ -381,7 +381,8 @@ class BlisAdapter(Adapter):
                         "run tests the plan's values only"]
             return []
         if values:
-            if not any(_same_value(change.get("value"), v) for v in values):
+            if not any(_same_value(change.get("value"), v)
+                       or _same_load(setting, change.get("value"), v) for v in values):
                 return [f"semantics.change.value {change.get('value')!r} is not the value the "
                         f"finding's plan names for {setting} ({', '.join(map(repr, values))});"
                         " the run tests the plan's change only, so another value needs a new "

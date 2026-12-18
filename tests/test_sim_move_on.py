@@ -26,7 +26,7 @@ from ascender.sim import lock as LK, twin as T
 from phase4_fakes import world  # noqa: F401  (fixture)
 from scheduled_fakes import set_limit, write_sim_box
 from test_loop_exits import (ANSWER, LEADS, SETTING, SIM_PLAN, _case, _running, _sim, fakes,
-                             refused, send)
+                             refused, rows, send)
 
 WARN = f"{SETTING} 4 is below the values BLIS was tested on, so BLIS's answer for it is less sure"
 
@@ -511,6 +511,110 @@ def test_a_router_setting_goes_from_the_study_to_its_rung_2_run(world, monkeypat
     assert (c["stage"], c["rung"]) == ("run", 2)
     e = _entry(w)
     assert e["step"] == "traffic" and f"--day {day}" in e["command"]
+
+
+def _router_study(w, monkeypatch):
+    """A rung 1 study at its end whose lead 7 names a router setting, with
+    no pool twin yet. sim_check (faked) says "not established" for it with
+    no twin, as BLIS's router answer does, and yes on a twin."""
+    fakes(monkeypatch)
+    monkeypatch.setattr(study_tools.StudyTools, "sim_check",
+                        lambda self, s, value=None, twin=None: {
+                            "setting": s, "kind": "router",
+                            "answer": "yes" if twin is not None else "not established",
+                            "why": "made-up: " + ("the twin takes it" if twin is not None
+                                                  else "no pool twin was given")})
+    _running(w)
+    cur = copy.deepcopy(LEADS) + [dict(LEADS[2], look="the router's queue limit",
+                                       cost="simulator", setting=ROUTER_SETTING,
+                                       value=ROUTER_VALUE)]
+    for k in ("module", "look_for"):
+        cur[-1].pop(k)
+    send(w, cur, after="the first list")
+    return _case(w)["baseline"]["snapshot_id"]
+
+
+def test_a_router_twin_the_session_may_not_build_leaves_the_study_going(world, monkeypatch):
+    """Unattended, with the standing rule's launch step not covered, the
+    twin step (which rests on launch) can't be done. The study goes on under
+    its own step (draft) instead of stopping as "session", and the router
+    idea may be named untested, saying why the twin is not there (#209)."""
+    w = world
+    _router_study(w, monkeypatch)
+    SR.turn_on(w.ws, who="Avery", environ={}, only=[s for s in SR.LIST if s != SR.LAUNCH])
+    night = {"ASCENDER_UNATTENDED": "1"}
+    e = _entry(w, night)
+    assert (e["step"], e["may_go_on"]) == ("study", True), e
+    assert _entry(w)["step"] == "twin"                       # with the owner here
+    monkeypatch.setenv("ASCENDER_UNATTENDED", "1")
+    res = exits.untested(w.ws, w.case_id, lead=7, by="t", tools=w.tools())
+    assert res["state"] == "recorded"
+    assert "the pool twin was not built" in res["idea"]["why"]
+    assert "needs a session with you here" in res["idea"]["why"]
+    monkeypatch.delenv("ASCENDER_UNATTENDED")
+    # Named untested, the lead no longer asks for the twin.
+    assert _entry(w)["step"] == "study"
+
+
+def test_a_router_twin_that_was_refused_leaves_the_study_going(world, monkeypatch):
+    """`ascender sim twin` refused (say, no BLIS binary pinned): the twin is
+    not tried again until a new day, and meanwhile the study goes on
+    (not held as stuck at the twin), even after its own later steps. The
+    router idea may be named untested, with the twin's refusal (#209)."""
+    from test_loop_exits import cite
+    w = world
+    day = _router_study(w, monkeypatch)
+    twin_cmd = f"ascender sim twin --case {w.case_id} --day {day}"
+    with pytest.raises(store.CaseError, match="not built yet"):
+        exits.untested(w.ws, w.case_id, lead=7, by="t", tools=w.tools())
+    ev = holds.record_refusal(w.ws, w.case_id, "sim twin",
+                              "made-up: no pinned BLIS binary", by="t")
+    assert ev is not None and ev["detail"]["step"] == "twin"
+    e = _entry(w)
+    assert (e["step"], e["stop"], e["may_go_on"]) == ("study", None, True), e
+    assert e["command"] != twin_cmd
+    cur = rows(w)
+    cur[0]["state"] = "ruled-out"
+    cur[0].update(evidence=[cite(w, "lead-1", 2.0)], why="made up: the mix held")
+    send(w, cur, after="a later step")                      # the study's own step
+    assert holds.stuck(w.ws, _case(w), "twin") is None      # a stuck hold would clear
+    assert _entry(w)["step"] == "study"
+    refused(lambda: _sim_lead(w, 7), "not established", "untested")
+    res = exits.untested(w.ws, w.case_id, lead=7, by="t", tools=w.tools())
+    assert "no pinned BLIS binary" in res["idea"]["why"]
+
+
+def test_a_router_round_after_a_re_baseline_builds_the_new_day_s_twin_first(world,
+                                                                            monkeypatch):
+    """A router lead went to the simulator on the twin of day D1. After a
+    re-baseline to D2 the old twin does not count for the plan (plan
+    decision 3), so move-on names the twin of D2 before the plan, and the
+    plan's refusal says to build it (#209)."""
+    from datetime import date, timedelta
+    w = world
+    old = _router_study(w, monkeypatch)
+    write_sim_box(w.ws, w.case_id, "twin")
+    assert _sim_lead(w, 7)["rung"] == 2
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    assert c["stage"] == "plan"
+    new = (date.fromisoformat(old) + timedelta(days=3)).isoformat()
+    c["baseline"] = dict(c["baseline"], snapshot_id=new)
+    q.save(c)
+    assert _entry(w)["step"] == "floor"              # the floor comes first, as before
+    monkeypatch.setattr("ascender.survey.floor_due", lambda ws, case: None)   # done
+    e = _entry(w)
+    assert e["step"] == "twin", e
+    assert e["command"] == f"ascender sim twin --case {w.case_id} --day {new}"
+    assert ROUTER_SETTING in e["why"] and ROUTER_SETTING in e["agent_work"]
+    w.write_plan(rung=2, extra=f"sim_check:\n  - {{setting: \"{ROUTER_SETTING}\", answer: "
+                               f"\"yes\", value: \"{ROUTER_VALUE}\"}}")
+    refused(lambda: stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools()),
+            "not established", f"ascender sim twin --case {w.case_id} --day {new}")
+    write_sim_box(w.ws, w.case_id, "twin")                  # the twin of D2
+    assert _entry(w)["step"] == "plan"
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    assert out["state"] == "drafted", out
 
 
 def _sim_lead(w, lead_id):

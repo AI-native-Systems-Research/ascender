@@ -1744,7 +1744,8 @@ def _check_scope_fields(doc: Mapping[str, Any]) -> list[str]:
 def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyTools] = None,
                       *, twin: Optional[Path] = None,
                       warnings: Optional[list[str]] = None,
-                      candidates: Optional[dict[str, Any]] = None) -> list[str]:
+                      candidates: Optional[dict[str, Any]] = None,
+                      twin_cmd: Optional[str] = None) -> list[str]:
     """The plan's ledger fields, checked. A rung 2 plan's settings are asked
     of sim_check again, with the study's pool twin (`twin`) when one was
     built, so a router setting gets BLIS's own answer. Each warning sim_check
@@ -1754,7 +1755,9 @@ def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyToo
     setting the plan names with no value, the values a sweep may try,
     picked from the ranges BLIS tested (ascender/sim/candidates.py), go in
     `candidates` by setting, when given: record_plan keeps them as the
-    plan's `sim_candidates` (issue #209, phase 6)."""
+    plan's `sim_candidates` (issue #209, phase 6). A router setting with no
+    twin given is refused with `twin_cmd`, the command that builds it, when
+    given."""
     errs = []
     rung = doc.get("rung")
     if rung not in (1, 2, 3):
@@ -1786,8 +1789,15 @@ def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyToo
                         errs.append(f"rung 2: sim_check could not answer for {s!r}: {exc}")
                         continue
                     if got.get("answer") != "yes":
+                        build = ""
+                        if got.get("kind") == "router" and twin is None and twin_cmd:
+                            build = (f": it is a router setting, and sim_check answers for "
+                                     f"it only from the pool twin of the finding's problem "
+                                     f"day, which is not built; build it first (`{twin_cmd}`; "
+                                     "`ascender move-on` names that step), then record the "
+                                     "plan again")
                         errs.append(f"rung 2: sim_check says {got.get('answer')!r} for "
-                                    f"{s!r}, not yes")
+                                    f"{s!r}, not yes{build}")
                     else:
                         if warnings is not None:
                             for w in got.get("warnings") or []:
@@ -1873,9 +1883,12 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     sim_candidates: dict[str, Any] = {}
     # The twin of the finding's problem day only (plan decision 3): one built
     # for another day, before a re-baseline, says nothing about this one.
-    twin = twin_mod.of_day(sp, (case.get("baseline") or {}).get("snapshot_id"))
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    twin = twin_mod.of_day(sp, day)
     errs = check_plan_fields(doc, tools, twin=twin, warnings=sim_warnings,
-                             candidates=sim_candidates)
+                             candidates=sim_candidates,
+                             twin_cmd=(f"ascender sim twin --case {case_id} --day {day}"
+                                       if day else None))
     from ascender.cases import exits as exits_mod
     errs += exits_mod.plan_problems(case, doc)    # a round started by an escalation
     if errs:

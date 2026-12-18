@@ -108,7 +108,10 @@ refusal says which condition is missing:
   setting gets sim_check's answer only from the pool twin, so when a lead
   names one and the twin of the problem's day is not built yet,
   `ascender move-on` names `ascender sim twin` at the study's end, before
-  this exit. If BLIS refuses the twin, or refuses part of it in its check,
+  this exit. When the twin can't be built for now (its last try was
+  refused since the newest day, or this session may not build it), the
+  study goes on: sim_check says not established, and the idea may be
+  named untested with that reason. If BLIS refuses the twin, or refuses part of it in its check,
   or its check fails, the simulator can't answer: that reason
   is the round's answer, and the idea is named untested with it
   (`ascender case untested ID --lead N`). The draft answer carries each

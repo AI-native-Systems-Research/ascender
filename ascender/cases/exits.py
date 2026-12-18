@@ -262,6 +262,26 @@ def router_lead(x: Mapping[str, Any]) -> Optional[str]:
     return setting
 
 
+def router_escalation(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
+    """The router setting a round started by the simulator exit is for, or
+    None: its plan must ask sim_check for it on the pool twin of the
+    problem's day (stages.record_plan), so, after a re-baseline, that twin
+    is built again before the plan (`ascender move-on`). A round the owner
+    sent back is the owner's to shape. Reads only."""
+    esc = case.get("escalation")
+    if not isinstance(esc, Mapping) or esc.get("to") != "simulator" or esc.get("sent_back") \
+            or not esc.get("setting"):
+        return None
+    rows = (leads_mod.read(ws, case["case_id"]) or {}).get("leads") or []
+    x = next((r for r in rows if isinstance(r, Mapping)
+              and str(r.get("id")) == str(esc.get("lead"))), None)
+    if x is not None and x.get("kind") == "router":
+        return str(esc["setting"])
+    setting = str(esc["setting"])
+    name = setting.split("=", 1)[0] if " " not in setting else setting
+    return setting if router_shaped(name) else None
+
+
 def _one_setting(setting: str) -> bool:
     """One setting, not a list of them."""
     low = f" {setting.lower()} "
@@ -626,14 +646,35 @@ def twin_step(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
     return f"ascender sim twin --case {case['case_id']} --day {day}"
 
 
+def twin_blocked(ws: Path, case: Mapping[str, Any],
+                 environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Why a rung 1 study can't have the pool twin of its problem day for
+    now, or None: its last try (`ascender sim twin`) was refused since the
+    newest snapshot day and repos.yaml (a setup gap, say no pinned BLIS
+    binary, or a BLIS release move waiting for the owner's recheck), or
+    this session may not build it (unattended, with the standing rule's
+    launch step not covered; standing_rule.session_may). Then the study
+    goes on without it, as before the twin step: sim_check's answer for a
+    router setting stays "not established", and the idea may be named
+    untested with this reason. Reads only."""
+    from ascender import standing_rule
+    from ascender.cases import holds
+    tried = holds.refused_since(ws, case, "twin")
+    if tried is not None:
+        return f"building it was refused ({tried['since'] or 'its last try'}): {tried['refusal']}"
+    ok, why = standing_rule.session_may(ws, "twin", environ)
+    return None if ok else why
+
+
 def _router_twin_problem(ws: Path, case: Mapping[str, Any], sc: Mapping[str, Any],
                          setting: str) -> Optional[str]:
     """Why the answer for a router setting is not BLIS's yet: no pool twin
-    of the problem's day was built to check it on. None otherwise."""
+    of the problem's day was built to check it on, and it can be built now
+    (twin_blocked). None otherwise."""
     if sc.get("kind") != "router" or sc.get("answer") not in (None, "not established"):
         return None
     cmd = twin_step(ws, case)
-    if cmd is None:
+    if cmd is None or twin_blocked(ws, case) is not None:
         return None
     return (f"{setting} is a router setting, and sim_check answers for it only from the "
             f"finding's pool twin of its problem day, which is not built yet: build it first "
@@ -1155,11 +1196,17 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
                 f"so the exit is a rung 3 hand-off (`ascender case escalate {case_id} --to "
                 f"rung3 --lead {lead} --rung3-case F`). Nothing was written.")
         r3_why = "; ".join(failed)
+    # A router setting with no pool twin to check it on (twin_blocked):
+    # say why the twin is not there, so the operators know it was not tried.
+    no_twin = (twin_blocked(ws, case) if sc.get("kind") == "router"
+               and twin_step(ws, case) is not None else None)
     return _record_untested(ws, q, case_id, rows, lead, setting, sc, sp, by=by, r3_why=r3_why,
                             why=(f"the simulator can't model {setting} (sim_check: "
                                  f"{sc.get('answer')}"
                                  + (f", {_sim_text(sc).get('why')}"
-                                    if _sim_text(sc).get("why") else "") + ")"))
+                                    if _sim_text(sc).get("why") else "") + ")"
+                                 + (f"; the pool twin was not built: {no_twin}"
+                                    if no_twin else "")))
 
 
 def _record_untested(ws: Path, q: Any, case_id: str, rows: Sequence[Mapping[str, Any]],
