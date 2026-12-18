@@ -943,7 +943,7 @@ offline:
    nothing. Bands under `defaults:` apply to every pool; a pool's own
    `bands:` replace them for that pool. `ascender shape check --day D`
    runs it alone.
-   `ascender shape replay [--from D --to D] [--bands F | --default-bands]
+   `ascender shape replay [--from D --to D] [--bands F|--default-bands]
    [--out F]` shows what both checks would have fired on every stored day,
    and how far each number moved from its normal, so you can choose bands.
    `--default-bands` tries the cautious default bands on every pool (2x
