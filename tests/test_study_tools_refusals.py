@@ -148,12 +148,17 @@ def test_sim_check_reads_the_facts_named_in_the_given_environ(tmp_path, monkeypa
     assert out["answer"] == "not established" and SC.TWIN_LATER in out["why"]
 
 
-def test_sim_check_with_missing_facts_answers_not_established(tmp_path):
-    t = study_tools.StudyTools(workspace=tmp_path,
-                               environ={SC.FACTS_ENV: str(tmp_path / "missing.json")})
-    out = t.sim_check("max_num_seqs")
-    assert out["answer"] == "not established"
-    assert "missing" in out["why"] and "ascender sim facts" in out["why"]
+@pytest.mark.parametrize("how", ["missing", "another binary"])
+def test_sim_check_with_missing_or_stale_facts_is_a_tool_error(tmp_path, how):
+    """A setup gap is no answer: the exits refuse on it, and never take it
+    for "the simulator can't model it"."""
+    from blis_fakes import write_facts
+    p = (tmp_path / "missing.json" if how == "missing"
+         else write_facts(tmp_path / "facts.json", sha256="0" * 64))
+    t = study_tools.StudyTools(workspace=tmp_path, environ={SC.FACTS_ENV: str(p)})
+    with pytest.raises(study_tools.ToolError, match="ascender sim facts") as ei:
+        t.sim_check("max_num_seqs")
+    _no_refusal(ei)
 
 
 def test_safe_to_remove_cant_tell_is_a_tool_error(tools, tmp_path, monkeypatch):

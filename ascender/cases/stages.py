@@ -50,7 +50,8 @@ section `## Case ledger` holds one YAML block, read here:
     side_effects_to_watch: [metric or behaviour, ...]
     cost_estimate: what each launch costs, and the time ("none" at rung 1)
     sim_check:              # rung 2: each setting, and the simulator check's answer
-      - {setting: <name>, answer: "yes"}
+      - {setting: <name>, answer: "yes"}   # optional value: <the value it would set>,
+                                            # checked against what BLIS was tested on
     rung3_case:             # rung 3, config-only cases: G6's case (ascender.cases.rung3)
       kind: config
       problem: {measured: true, summary: ..., evidence: [<file in the study>]}
@@ -172,7 +173,9 @@ finding), each only when its conditions hold; record_plan checks the new
 plan against it, and a Spotlights round's plan is never approved under the
 standing rule. An idea the simulator can't model, with no rung 3 hand-off,
 is named as untested (exits.untested), and draft_ready refuses a draft
-that does not name it.
+that does not name it. It also refuses the draft of a simulator round that
+does not carry, word for word, each warning sim_check gave its exit (a
+value outside the ones BLIS was tested on).
 
 **The cost record.** sync() is the run's collect step on Ascender's side:
 the runtime knows no case and no plan estimate. For each finished simulator
@@ -1744,7 +1747,13 @@ def check_plan_fields(doc: Mapping[str, Any], tools: Optional[tools_mod.StudyToo
                     errs.append(f"rung 2: the simulator can't model {s!r} ({a or 'no answer'});"
                                 " drop to rung 1 and say so, or wait for the owner")
                 elif tools is not None:
-                    got = tools.sim_check(s).get("answer")
+                    v = (x or {}).get("value")
+                    try:
+                        got = tools.sim_check(s, value=None if v is None else str(v)
+                                              ).get("answer")
+                    except (tools_mod.ToolError, tools_mod.Refused) as exc:
+                        errs.append(f"rung 2: sim_check could not answer for {s!r}: {exc}")
+                        continue
                     if got != "yes":
                         errs.append(f"rung 2: sim_check says {got!r} for {s!r}, not yes")
     from ascender.cases import followup
@@ -2722,6 +2731,12 @@ def _draft_ready(ws: Path, case_id: str, *, by: str, study: Optional[str],
         raise StageError(f"{draft} does not name each idea this round could not test "
                          "(`ascender case untested`): name it as untested, with the reason, "
                          "for the operators: " + "; ".join(unnamed))
+    unwarned = exits_mod.draft_warning_problems(case, draft.read_text(encoding="utf-8"))
+    if unwarned:
+        raise StageError(f"{draft} does not carry each warning sim_check gave the simulator "
+                         f"run this round is for (lead {(case.get('escalation') or {}).get('lead')}"
+                         "): copy each into the answer, word for word, so the operators see "
+                         "how sure BLIS's answer is: " + "; ".join(unwarned))
     # The run was collected before its answer was drafted: copy it in now,
     # so its cost line is written (module docstring, "The cost record").
     case = sync(ws, case_id, appr=appr, by=f"ascender case draft ({by})")

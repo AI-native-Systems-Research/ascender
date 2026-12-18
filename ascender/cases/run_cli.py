@@ -62,9 +62,10 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender case untested ID --lead N [--rung3-case F]   the simulator can't model the
                      lead's setting and there is no rung 3 hand-off: the answer names it as
                      untested, with the reason (the draft is refused until it does)
-    ascender case sim-check ID --lead N [--json]   BLIS's answer for the lead's setting,
-                     written to the study's sim-check/lead-N.json: with "no effect", the
-                     lead can be ruled out citing it; reads BLIS's field list only, no go
+    ascender case sim-check ID --lead N [--json]   BLIS's proof that the lead's setting
+                     has no effect, written to the study's sim-check/lead-N.json for the
+                     lead to be ruled out citing it; any other answer is refused, nothing
+                     written; reads BLIS's field list only, no go
     ascender case try-again ID --key K --choice supply|try-again|end [--value V] [--note N]
                      --who W     the owner's answer to it, in chat
     ascender case hand-score ID --who W            after the owner filled hand-score.md

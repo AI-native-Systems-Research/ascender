@@ -9,7 +9,12 @@ No real field list is read and no real binary is run.
 --check` the way BLIS v0.26.0 does (cmd/check.go): one JSON document,
 exit 0 valid, 1 refused, 2 could not run. What it answers comes from the
 scenario text: a line `# fake: refuse` refuses, `# fake: broken` could not
-run. Every call is logged to $FAKE_BLIS_LOG when it is set.
+run. It also reads the router config file the scenario names
+(`endpoint_picker_config: FILE`): a value `refuse-me` in it refuses.
+Every call is logged to $FAKE_BLIS_LOG when it is set.
+
+`make_twin()` writes a made-up pool twin: scenario.yaml naming router.yaml,
+a made-up EndpointPickerConfig (ROUTER_CONFIG), and flags.json.
 """
 from __future__ import annotations
 
@@ -94,7 +99,15 @@ FAKE = textwrap.dedent('''\
     a = sys.argv[1:]
     if a[:1] != ["run"] or "--check" not in a:
         sys.exit(3)
-    text = (Path(a[a.index("--scenarios") + 1]) / a[a.index("--scenario") + 1]).read_text()
+    folder = Path(a[a.index("--scenarios") + 1])
+    text = (folder / a[a.index("--scenario") + 1]).read_text()
+    for line in text.splitlines():
+        if "endpoint_picker_config:" in line:
+            name = line.split("endpoint_picker_config:", 1)[1].strip(" {}")
+            if "refuse-me" in (folder / name).read_text():
+                print(json.dumps({"valid": False, "refusals": [
+                    "made-up refusal: bad router value"], "warnings": []}))
+                sys.exit(1)
     if "# fake: refuse" in text:
         print(json.dumps({"valid": False, "refusals": ["made-up refusal: bad router file"],
                           "warnings": []}))
@@ -128,12 +141,40 @@ def pin_fake(monkeypatch, binary: Path) -> dict:
     return ent
 
 
-def make_twin(folder: Path, *, scenario: str = "kind: Scenario\n",
-              flags: Optional[dict] = None) -> Path:
-    """A made-up pool twin folder: scenario.yaml and flags.json."""
+#: A made-up pool twin's scenario: it names its router config file.
+TWIN_SCENARIO = "kind: Scenario\nrouter: {endpoint_picker_config: router.yaml}\n"
+#: A made-up EndpointPickerConfig.
+ROUTER_CONFIG = """\
+kind: EndpointPickerConfig
+plugins:
+- type: made-up-scorer
+  parameters:
+    threshold: 4
+- type: other-scorer
+- name: picker-a
+  type: made-up-picker
+flowControl:
+  priorityBands:
+  - priority: 0
+    maxRequests: 100
+schedulingProfiles:
+- name: default
+  plugins:
+  - pluginRef: made-up-scorer
+    weight: 2
+  - pluginRef: picker-a
+"""
+
+
+def make_twin(folder: Path, *, scenario: str = TWIN_SCENARIO,
+              router: Optional[str] = ROUTER_CONFIG, flags: Optional[dict] = None) -> Path:
+    """A made-up pool twin folder: scenario.yaml, router.yaml (unless
+    `router` is None) and flags.json."""
     t = Path(folder)
     t.mkdir(parents=True, exist_ok=True)
     (t / "scenario.yaml").write_text(scenario, encoding="utf-8")
+    if router is not None:
+        (t / "router.yaml").write_text(router, encoding="utf-8")
     if flags is not None:
         (t / "flags.json").write_text(json.dumps(flags), encoding="utf-8")
     return t

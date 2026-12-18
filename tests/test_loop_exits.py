@@ -137,8 +137,9 @@ def closed(w, *, person=True, keep_open=()):
 
 def fakes(monkeypatch, *, answer="yes", spotlights=True, enough=True):
     """The study tools' simulator check, doctor and hand-off check, faked."""
-    monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s: {
-        "setting": s, "answer": answer, "why": f"made-up map says {answer}", "entry": "x"})
+    monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s, value=None: {
+        "setting": s, "answer": answer, "why": f"made-up map says {answer}", "entry": "x",
+        **({"value": value} if value is not None else {})})
     monkeypatch.setattr(study_tools.StudyTools, "methods", lambda self, c: {
         "spotlights-static": {"available": True} if spotlights else
         {"available": False, "reason": "spotlights-engine not found"}})
@@ -746,9 +747,94 @@ def test_the_sim_check_command_is_wired(world, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["answer"] == "no effect"
 
 
+@pytest.mark.parametrize("setting, answer", [("made_up_unproven", "not established"),
+                                             ("max_num_seqs", "yes"),
+                                             ("made_up_unmodelled", "no")])
+def test_sim_check_file_writes_only_blis_s_proof_of_no_effect(world, setting, answer):
+    """Only "no effect" rules a lead out. BLIS's "has no effect, but not
+    proven" (inert_unproven) is not established: its file would hold the
+    words "no effect", and the leads check would take it as the proof."""
+    w = world
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    cur[3]["setting"] = setting
+    send(w, cur, after="the first list")
+    with pytest.raises(exits.ExitError) as exc:
+        exits.sim_check_file(w.ws, w.case_id, lead=4, tools=w.tools())
+    text = str(exc.value)
+    assert f"sim_check says '{answer}' for {setting}, not \"no effect\"" in text
+    assert "Nothing was written" in text
+    assert not (w.study() / exits.SIM_CHECK_DIR).exists()
+
+
+def test_a_setup_gap_is_no_answer_so_every_exit_that_reads_it_is_refused(world, tmp_path):
+    """No BLIS field list on this machine is not "the simulator can't model
+    it": naming the idea untested, the rung 3 hand-off, the simulator run and
+    the sim-check file are each refused, saying to run `ascender sim facts`."""
+    w = world
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    tools = w.tools(ASCENDER_BLIS_FACTS=str(tmp_path / "missing.json"))
+    with pytest.raises(store.CaseError) as exc:
+        exits.untested(w.ws, w.case_id, lead=4, by="t", tools=tools)
+    assert "sim_check could not answer" in str(exc.value)
+    assert "ascender sim facts" in str(exc.value)
+    assert not _case(w).get("untested")
+    (w.ws / "objective.yaml").write_text(yaml.safe_dump({"goals": []}))
+    for to, more in (("rung3", {"rung3_case": _r3()}),
+                     ("simulator", {"measured": cite(w, "onset", 2.5)})):
+        refused(lambda: stages.escalate(w.ws, w.case_id, to=to, lead=4, by="t", tools=tools,
+                                        **more),
+                "sim_check could not answer", "ascender sim facts")
+    assert _case(w)["stage"] == "run"
+    assert not (w.study() / "sim2real" / "rung3-case.json").exists()
+    with pytest.raises(exits.ExitError, match="sim_check could not answer"):
+        exits.sim_check_file(w.ws, w.case_id, lead=4, tools=tools)
+
+
+def test_the_lead_s_value_goes_to_sim_check_and_its_warning_into_the_draft(world):
+    """End to end with the real sim_check: the lead names the value it would
+    set, BLIS was not tested on it, so the exit keeps the warning, and the
+    round's draft answer is refused until it carries it."""
+    w = world
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    cur[3]["value"] = "8192"
+    send(w, cur, after="the first list")
+    _sim(w)
+    esc = _case(w)["escalation"]
+    warn = esc["sim_check"]["warnings"]
+    assert esc["sim_check"]["value"] == "8192" and len(warn) == 1
+    assert "8192 is in the range 512 and up" in warn[0]
+    req = json.loads((w.ws / esc["request"]).read_text())
+    assert req["lead"]["value"] == "8192" and req["sim_check"]["warnings"] == warn
+    SR.turn_on(w.ws, who="Avery", environ={})
+    w.write_plan(rung=2, extra=SIM_PLAN)
+    assert stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())["state"] == \
+        "approved-under-rule"
+    d = w.study() / "draft"
+    d.mkdir(exist_ok=True)
+    (d / "answer.json").write_text(json.dumps(ANSWER))
+    refused(lambda: stages.draft_ready(w.ws, w.case_id, by="t", tools=w.tools()),
+            "does not carry each warning sim_check gave", warn[0])
+    (d / "answer.json").write_text(json.dumps(dict(ANSWER, caveats=[warn[0]])))
+    # The standing rule is on, so the draft is also approved under it.
+    assert stages.draft_ready(w.ws, w.case_id, by="t", tools=w.tools())["state"] == \
+        "approved-under-rule"
+
+
+def test_a_rung_2_plan_whose_setting_sim_check_cant_answer_is_refused(world, tmp_path):
+    w = world
+    assert stages.open_case(w.ws, w.case_id, by="t", tools=w.tools())["state"] == "opened"
+    w.write_plan(rung=2, extra=SIM_PLAN)
+    tools = w.tools(ASCENDER_BLIS_FACTS=str(tmp_path / "missing.json"))
+    refused(lambda: stages.record_plan(w.ws, w.case_id, by="t", tools=tools),
+            f"rung 2: sim_check could not answer for '{SETTING}'", "ascender sim facts")
+
+
 def test_a_warning_from_sim_check_goes_with_the_exit(world, monkeypatch):
     w = world
-    monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s: {
+    monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s, value=None: {
         "setting": s, "answer": "yes", "why": "made-up yes", "field": "max_num_seqs",
         "warnings": ["4 is outside the values BLIS was tested on"]})
     _running(w)

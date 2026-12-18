@@ -216,30 +216,36 @@ next to the lock once per machine. No list of settings is kept by hand.
 
 - `yes`: a vLLM setting BLIS models (the answer says where BLIS takes it),
   a server count (the instance run flags), or a router setting that
-  `blis run --check` accepts on the pool's twin.
+  `blis run --check` accepts on the pool's twin with the change written in.
 - `no`: a vLLM setting BLIS does not model (with its BLIS issue), or a
-  router config BLIS refuses (with BLIS's own message).
+  router change BLIS refuses while it accepts the twin as it is (with
+  BLIS's own message).
 - `no effect`: a vLLM setting BLIS proves can't change the result. For the
   exits it is like `no`, and the lead can be ruled out with BLIS's proof.
 - `not established`: everything else. BLIS thinks the setting has no
   effect but has not proven it; vLLM's own KV offload fields (BLIS models
   KV offload from the scenario's Deployment offload block, and how to use
-  it waits for the owner); a router setting before the pool twin is built
-  (a later step); or a name that is none of these. A name nothing matches
-  is never `no`.
+  it waits for the owner); a router setting that can't be checked yet (no
+  pool twin, which a later step builds; no value; a path the twin's router
+  config does not have; or a twin BLIS refuses as it is); or a name that is
+  none of these. A name nothing matches is never `no`.
 
 Give a vLLM setting as a flag (`--max-num-batched-tokens`) or a field name
 (`max_num_batched_tokens`). A value outside the ones BLIS was tested on
 (`--value V`, or `--flag=V`) still says yes, with a warning that goes
-into the draft. A router setting is any path in the EPP's config, such as
-`flowControl.priorityBands[0].maxRequests`, a plugin parameter, or a name
-after `epp:`.
+into the draft. In the leads list, a software-settings lead names that
+value in `value`, next to its `setting`, so the exits check it too. A
+router setting is any path in the EPP's config, such as
+`flowControl.priorityBands[0].maxRequests`, a plugin parameter
+(`<plugin>.<parameter>`), a scorer's weight (`weight.<plugin>`), or a name
+after `epp:`; it needs the value.
 
 When the field list is missing on this machine, or came from another BLIS
-binary, every answer is `not established`, and the reason says to run
-`ascender sim facts` (doctor says whether it is there). Nothing is
-guessed. Exit code 0 for any answer; 2 for an empty setting. Put `--`
-before a setting that starts with a dash.
+binary, there is no answer: the command exits 1, and the reason says to
+run `ascender sim facts` (doctor says whether it is there). That is a
+setup gap, not BLIS's answer, so the exits refuse until it is fixed.
+Nothing is guessed. Exit code 0 for any answer; 1 for no field list; 2
+for an empty setting. Put `--` before a setting that starts with a dash.
 
 ### Pushback
 

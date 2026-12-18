@@ -2,9 +2,11 @@
 setting?", from BLIS's own field list (issue #209, phase 2).
 
 One of four answers: yes, no, no effect, not established. Unknown is never
-"no". A missing or stale field list is "not established", never a guess.
-KV offload's vLLM fields are "not established" (open question 5). A router
-setting needs the pool twin; with none, "not established". Made-up facts
+"no". A missing or stale field list is no answer at all (NoFacts), never a
+guess. KV offload's vLLM fields are "not established" (open question 5). A
+router setting needs the pool twin and a value; with none, "not
+established". Its answer is `blis run --check` on a copy of the twin with
+the change written in, after the twin as it is passes. Made-up facts
 (tests/blis_fakes.py) and a fake `blis` only.
 """
 from __future__ import annotations
@@ -21,7 +23,8 @@ import pytest
 from ascender.investigation import sim_check as S
 from ascender.sim import facts as F
 from ascender.sim import runcheck as R
-from blis_fakes import facts_doc, make_fake_blis, make_twin, pin_fake, write_facts
+from blis_fakes import (ROUTER_CONFIG, TWIN_SCENARIO, facts_doc, make_fake_blis, make_twin, pin_fake,
+                        write_facts)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -177,49 +180,122 @@ def fake_blis(tmp_path, monkeypatch):
     return {"binary": binary, "facts": facts_doc(sha256=ent["binary"]["sha256"]),
             "log": log}
 
+def calls(fake_blis):
+    return [json.loads(x) for x in fake_blis["log"].read_text().splitlines()]
 
-def test_a_router_setting_is_yes_when_blis_accepts_the_twin(tmp_path, fake_blis):
+def router_ask(fake_blis, twin, text, value):
+    return ask(text, fake_blis["facts"], twin=twin, binary=fake_blis["binary"], value=value)
+
+def test_a_router_setting_is_yes_when_blis_accepts_the_changed_twin(tmp_path, fake_blis):
     twin = make_twin(tmp_path / "twin", flags={"--num-instances": 2, "decode-instances": 3})
-    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=twin,
-            binary=fake_blis["binary"])
-    assert r["answer"] == S.YES and r["check"]["valid"]
+    before = (twin / "router.yaml").read_text()
+    r = router_ask(fake_blis, twin, "flowControl.priorityBands[0].maxRequests", "50")
+    assert r["answer"] == S.YES and r["check"]["valid"] and r["baseline_check"]["valid"]
+    assert "maxRequests set to 50 in router.yaml" in r["why"]
     assert r["warnings"] == ["made-up warning"]
-    argv = json.loads(fake_blis["log"].read_text().splitlines()[-1])
-    assert argv[:5] == ["run", "--scenarios", str(twin), "--scenario", "scenario.yaml"]
-    assert argv[5:] == ["--num-instances", "2", "--decode-instances", "3", "--check"]
+    base, changed = calls(fake_blis)
+    assert base[:5] == ["run", "--scenarios", str(twin), "--scenario", "scenario.yaml"]
+    assert base[5:] == ["--num-instances", "2", "--decode-instances", "3", "--check"]
+    # The change is checked on a copy of the twin; the twin is never changed.
+    assert changed[2] != str(twin) and changed[3:] == base[3:]
+    assert not Path(changed[2]).exists()
+    assert (twin / "router.yaml").read_text() == before
 
+def test_a_router_setting_is_no_when_blis_refuses_the_change_only(tmp_path, fake_blis):
+    twin = make_twin(tmp_path / "twin")
+    r = router_ask(fake_blis, twin, "flowControl.priorityBands[0].maxRequests", "refuse-me")
+    assert r["answer"] == S.NO and r["baseline_check"]["valid"]
+    assert "accepts this pool's twin as it is" in r["why"]
+    assert "made-up refusal: bad router value" in r["why"]
 
-def test_a_router_setting_is_no_with_blis_s_refusal(tmp_path, fake_blis):
-    twin = make_twin(tmp_path / "twin", scenario="kind: Scenario\n# fake: refuse\n")
-    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=twin,
-            binary=fake_blis["binary"])
-    assert r["answer"] == S.NO and "made-up refusal: bad router file" in r["why"]
+def test_a_twin_blis_refuses_as_it_is_is_not_established_not_no(tmp_path, fake_blis):
+    """A refusal that has nothing to do with the change (a catalog miss, a
+    capacity gate) says nothing about the router setting."""
+    twin = make_twin(tmp_path / "twin", scenario=TWIN_SCENARIO + "# fake: refuse\n")
+    r = router_ask(fake_blis, twin, "flowControl.priorityBands[0].maxRequests", "50")
+    assert r["answer"] == S.NOT_ESTABLISHED and "as it is" in r["why"]
+    assert "made-up refusal: bad router file" in r["why"] and "can't be checked" in r["why"]
+    assert len(calls(fake_blis)) == 1
 
+@pytest.mark.parametrize("text", ["flowControl.prorityBands[0].maxRequests",
+                                  "flowControl.priorityBands[3].maxRequests",
+                                  "epp: flowControl.priorityBands[0].maxRequest",
+                                  "made-up-scorer.thresh0ld", "epp: weight.nobody-uses-it",
+                                  "epp: made-up-picker", "epp: nowhere.atAll"])
+def test_a_router_path_the_twin_does_not_have_is_not_established(tmp_path, fake_blis, text):
+    twin = make_twin(tmp_path / "twin")
+    r = router_ask(fake_blis, twin, text, "-5")
+    assert r["answer"] == S.NOT_ESTABLISHED and r["kind"] == "router", r["why"]
+    assert "no change to check" in r["why"]
+    assert not fake_blis["log"].exists()
+
+def test_a_router_setting_with_no_value_is_not_established(tmp_path, fake_blis):
+    r = router_ask(fake_blis, make_twin(tmp_path / "twin"),
+                   "flowControl.priorityBands[0].maxRequests", None)
+    assert r["answer"] == S.NOT_ESTABLISHED and "give the value" in r["why"]
+    assert not fake_blis["log"].exists()
+
+@pytest.mark.parametrize("text, value, want", [
+    ("weight.made-up-scorer", "refuse-me", S.NO),           # a scorer's weight
+    ("made-up-scorer.threshold", "refuse-me", S.NO),        # a parameter that is there
+    ("picker-a.newKnob", "refuse-me", S.NOT_ESTABLISHED),   # not there, not in the index
+    ("flowControl.priorityBands[0].maxRequests=refuse-me", None, S.NO)])
+def test_where_a_router_change_is_written(tmp_path, fake_blis, text, value, want):
+    r = router_ask(fake_blis, make_twin(tmp_path / "twin"), text, value)
+    assert r["answer"] == want, r["why"]
+
+def test_a_parameter_blis_s_index_names_may_be_new(tmp_path, fake_blis):
+    cfg = ROUTER_CONFIG.replace("  parameters:\n    threshold: 4\n", "")
+    r = router_ask(fake_blis, make_twin(tmp_path / "twin", router=cfg),
+                   "made-up-scorer.threshold", "refuse-me")
+    assert r["answer"] == S.NO, r["why"]
+
+def test_router_places_writes_the_value_where_the_path_says():
+    import yaml
+    cfg = yaml.safe_load(ROUTER_CONFIG)
+    for path in ("flowControl.priorityBands[0].maxRequests", "weight.made-up-scorer",
+                 "picker-a.x", "made-up-picker.x"):
+        places, why = S.router_places(cfg, path, facts_doc())
+        if path.endswith(".x"):
+            assert places == [] and why, path
+            continue
+        assert why is None and len(places) == 1, path
+        block, key = places[0]
+        block[key] = 7
+    assert cfg["flowControl"]["priorityBands"][0]["maxRequests"] == 7
+    assert cfg["schedulingProfiles"][0]["plugins"][0]["weight"] == 7
 
 @pytest.mark.parametrize("mark, words", [("broken", "could not run"),
                                          ("garbage", "printed no check document")])
 def test_a_twin_check_that_did_not_run_is_not_established(tmp_path, fake_blis, mark, words):
-    twin = make_twin(tmp_path / "twin", scenario=f"# fake: {mark}\n")
-    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=twin,
-            binary=fake_blis["binary"])
+    twin = make_twin(tmp_path / "twin", scenario=TWIN_SCENARIO + f"# fake: {mark}\n")
+    r = router_ask(fake_blis, twin, "flowControl.priorityBands[0].maxRequests", "50")
     assert r["answer"] == S.NOT_ESTABLISHED and words in r["why"]
 
-
-def test_a_twin_with_no_scenario_or_no_binary_is_not_established(tmp_path, fake_blis):
+def test_a_twin_with_no_scenario_router_file_or_binary_is_not_established(tmp_path, fake_blis):
     empty = tmp_path / "empty"
     empty.mkdir()
-    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=empty,
-            binary=fake_blis["binary"])
+    path = "flowControl.priorityBands[0].maxRequests"
+    r = router_ask(fake_blis, empty, path, "50")
     assert r["answer"] == S.NOT_ESTABLISHED and "holds no scenario.yaml" in r["why"]
-    r = ask("flowControl.maxRequests", fake_blis["facts"], twin=make_twin(tmp_path / "t"))
+    r = ask(path, fake_blis["facts"], twin=make_twin(tmp_path / "t"), value="50")
     assert r["answer"] == S.NOT_ESTABLISHED and "pinned BLIS binary" in r["why"]
-
+    r = router_ask(fake_blis, make_twin(tmp_path / "u", scenario="kind: Scenario\n"), path,
+                   "50")
+    assert r["answer"] == S.NOT_ESTABLISHED and "names no router config file" in r["why"]
+    r = router_ask(fake_blis, make_twin(tmp_path / "v", router=None), path, "50")
+    assert r["answer"] == S.NOT_ESTABLISHED and "which is not there" in r["why"]
+    out = make_twin(tmp_path / "w", scenario="router: {endpoint_picker_config: ../x.yaml}\n")
+    (tmp_path / "x.yaml").write_text(ROUTER_CONFIG)
+    r = router_ask(fake_blis, out, path, "50")
+    assert r["answer"] == S.NOT_ESTABLISHED and "not in the twin" in r["why"]
+    assert not fake_blis["log"].exists()
 
 def test_a_twin_check_refuses_a_binary_that_is_not_pinned(tmp_path, facts):
     other = make_fake_blis(tmp_path / "other")
-    r = ask("flowControl.maxRequests", facts, twin=make_twin(tmp_path / "t"), binary=other)
+    r = ask("flowControl.priorityBands[0].maxRequests", facts, twin=make_twin(tmp_path / "t"),
+            binary=other, value="50")
     assert r["answer"] == S.NOT_ESTABLISHED and "the lock pins" in r["why"]
-
 
 def test_run_check_flag_args():
     assert R.flag_args({"--a": 1, "b": True}) == ["--a", "1", "--b", "true"]
@@ -239,10 +315,13 @@ def test_run_check_refuses_a_document_it_does_not_know(tmp_path, monkeypatch):
 # --- no facts, unknown names --------------------------------------------------
 
 
-def test_no_facts_is_not_established_and_says_to_run_sim_facts():
-    r = S.check("max_num_seqs", None, facts_problem="blis-facts.json is missing")
-    assert r["answer"] == S.NOT_ESTABLISHED
-    assert "blis-facts.json is missing" in r["why"] and "ascender sim facts" in r["why"]
+def test_no_facts_is_no_answer_and_says_to_run_sim_facts():
+    """A setup gap is not BLIS's answer: never "not established", which the
+    exits read as "the simulator can't model it"."""
+    with pytest.raises(S.NoFacts) as e:
+        S.check("max_num_seqs", None, facts_problem="blis-facts.json is missing")
+    assert "blis-facts.json is missing" in str(e.value)
+    assert "ascender sim facts" in str(e.value)
 
 
 def test_facts_from_another_binary_are_not_used(tmp_path):
@@ -295,11 +374,11 @@ def test_json_and_facts_from_the_environment(tmp_path, monkeypatch):
     assert code == 0 and json.loads(out)["answer"] == "yes"
 
 
-def test_missing_facts_answer_not_established_not_an_error(tmp_path, monkeypatch):
-    code, out, _ = run_main(monkeypatch, "--facts", str(tmp_path / "none.json"),
-                            "max_num_seqs")
-    assert (code, out.splitlines()[0]) == (0, "not established")
-    assert "ascender sim facts" in out
+def test_missing_facts_give_no_answer_and_exit_1(tmp_path, monkeypatch):
+    code, out, err = run_main(monkeypatch, "--facts", str(tmp_path / "none.json"),
+                              "max_num_seqs")
+    assert (code, out) == (1, "")
+    assert "no answer" in err and "ascender sim facts" in err
 
 
 def test_an_empty_setting_is_exit_2(monkeypatch):

@@ -135,15 +135,20 @@ class StudyTools:
         sim_check): yes, no, no effect or not established. BLIS's field
         list is the one `ascender sim facts` saved, or the file
         $ASCENDER_BLIS_FACTS in the environ the tools were given; a missing
-        or stale one answers "not established", with why. A router setting
-        needs the pool's twin (`twin`) and the pinned binary."""
+        or stale one is a ToolError, with why: a setup gap is no answer, so
+        an exit that reads it is refused, never taken as "can't model it".
+        A router setting needs the pool's twin (`twin`), the pinned binary
+        and the value (`value`)."""
         from ascender.investigation import sim_check as SC
         if not str(setting).strip():
             raise ToolError("sim_check: the setting is empty")
         facts, problem = SC.load_facts(SC.facts_file(self.environ))
         binary = _blis_binary() if twin is not None else None
-        return SC.check(setting, facts, facts_problem=problem, value=value,
-                        twin=Path(twin) if twin is not None else None, binary=binary)
+        try:
+            return SC.check(setting, facts, facts_problem=problem, value=value,
+                            twin=Path(twin) if twin is not None else None, binary=binary)
+        except SC.NoFacts as exc:
+            raise ToolError(f"sim_check: {exc}") from None
 
     @_tool_call
     def methods(self, checkout: Path) -> dict[str, Any]:

@@ -108,7 +108,12 @@ refusal says which condition is missing:
 - **No effect**: BLIS proves the setting can't change the result. The lead
   can be ruled out with that proof: `ascender case sim-check ID --lead N`
   writes BLIS's answer to `sim-check/lead-N.json` in the study (no go),
-  and the lead cites that file with the value `no effect`.
+  and the lead cites that file with the value `no effect`. Any other answer
+  is refused there, and nothing is written.
+- **No answer**: when sim_check can't answer (BLIS's field list was not
+  made on this machine, or came from another binary), each exit that
+  needs its answer is refused. Run `ascender sim facts` first; a setup gap
+  is never "can't model it".
 
 An escalation sets the round aside and starts a new one at its rung, back
 at plan, with the same question and the same leads. The same exit can't

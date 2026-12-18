@@ -1501,16 +1501,21 @@ finding's first run.
 `sim_check` answers from BLIS's own field list (`blis fields`, saved by
 `ascender sim facts`): **yes** for a vLLM setting BLIS models (with where
 to write it), a server count (the instance run flags), or a router setting
-`blis run --check` accepts on the pool's twin; **no** for one it does not
-model (with its BLIS issue); **no effect** for one BLIS proves can't change
-the result; **not established** for the rest. With no field list made on
-this machine, every answer is not established. vLLM's own KV offload
+`blis run --check` accepts on the pool's twin with the change written in;
+**no** for one it does not model (with its BLIS issue), or a router change
+BLIS refuses while it accepts the twin as it is; **no effect** for one BLIS
+proves can't change the result; **not established** for the rest. With no
+field list made on this machine (or one from another binary), there is no
+answer: each exit that needs one is refused, saying to run `ascender sim
+facts`. vLLM's own KV offload
 fields are not established, not no: BLIS models KV offload from the
 scenario's Deployment offload block, and how to use it waits for your
 answer (open question 5 on issue #209). A router setting is not
 established until the pool twin is built (a later step of issue #209). A
-value outside the ones BLIS was tested on still says yes, with a warning
-that goes with the exit into the draft.
+lead names the value it would set in `value`. A value outside the ones BLIS
+was tested on still says yes, with a warning that goes with the exit; the
+simulator round's draft answer is refused until it carries each warning,
+word for word.
 
 **Can't model it.** When the simulator can't model the setting (`sim_check`
 says no, no effect, or not established):
@@ -1526,7 +1531,8 @@ says no, no effect, or not established):
 out with BLIS's proof: `ascender case sim-check ID --lead N` writes BLIS's
 answer to the study's `sim-check/lead-N.json` (it reads the field list
 only and needs no go), and the lead cites that file with the value
-`no effect`.
+`no effect`. It writes only that answer: any other, such as "BLIS thinks it
+has no effect but has not proven it", is refused, and nothing is written.
 
 Each escalation is one `escalated` event, and each untested idea one
 `idea-untested` event.
