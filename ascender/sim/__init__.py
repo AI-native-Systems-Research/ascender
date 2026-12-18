@@ -8,4 +8,6 @@ runcheck  `blis run --check` on a scenario: does BLIS accept it, without
 vllm_args  a vLLM server's container args, read as vLLM's parser reads them.
 twin      the pool twin: the BLIS copy of one pool, built from one saved
           day's config (`ascender sim twin`).
+traffic   the day's traffic for the twin: a BLIS workload spec rebuilt from
+          the saved series (`ascender sim traffic`).
 """

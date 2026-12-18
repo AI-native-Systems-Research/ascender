@@ -29,6 +29,11 @@ writes `twin/` in the finding's study folder (its run folder):
                  5 on issue #209), the BLIS pin, and `blis run --check`'s
                  answer.
 
+The same folder holds the day's traffic (`traffic.yaml`, `traffic.json`),
+which `ascender sim traffic` writes (ascender/sim/traffic.py). A rebuild
+keeps traffic built for the same day and drops traffic built for another
+day; twin.json's notes say which.
+
 The config is the one saved on the day, else the newest saved before it
 (flow_control.config_days). It is the config live on the problem's day,
 not today's.
@@ -512,6 +517,27 @@ def _ask(ws: Path, case_id: str, ask: Ask, *, by: str) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
+def carry_traffic(old: Path, new: Path, day: str) -> Optional[str]:
+    """Keep the traffic `ascender sim traffic` built in the old twin folder
+    when it is for the same day (copied into the new one); drop it when it
+    is for another day. Words for twin.json's notes, or None."""
+    from ascender.sim import traffic as TR
+    rec = old / TR.RECORD
+    if not rec.is_file() and not (old / TR.TRAFFIC).is_file():
+        return None
+    try:
+        tday = json.loads(rec.read_text(encoding="utf-8")).get("day")
+    except (OSError, ValueError, AttributeError):
+        tday = None
+    if tday == day:
+        for name in TR.FILES:
+            if (old / name).is_file():
+                shutil.copy2(old / name, new / name)
+        return f"the traffic built for {day} ({TR.TRAFFIC}) is kept"
+    return (f"the traffic built for {tday or 'an unknown day'} was dropped: the twin is now "
+            f"for {day}, so build its traffic again (`ascender sim traffic`)")
+
+
 def _rel(ws: Path, p: Path) -> str:
     try:
         return Path(p).relative_to(Path(ws)).as_posix()
@@ -682,6 +708,9 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
                                                            sort_keys=False), encoding="utf-8")
     (fresh / ROUTER).write_text(text, encoding="utf-8")
     (fresh / FLAGS).write_text(json.dumps(flags, indent=1) + "\n", encoding="utf-8")
+    note = carry_traffic(target, fresh, day)
+    if note:
+        notes.append(note)
     if target.exists():
         shutil.rmtree(target)
     fresh.rename(target)

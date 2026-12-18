@@ -1511,8 +1511,8 @@ facts`. vLLM's own KV offload
 fields are not established, not no: BLIS models KV offload from the
 scenario's Deployment offload block, and how to use it waits for your
 answer (open question 5 on issue #209). A router setting is not
-established until the finding's pool twin is built (`ascender sim twin`,
-below); once it is in the study, the exits use it. A
+established until the finding's pool twin is built (`ascender sim twin
+--case ID --day D`, below); once it is in the study, the exits use it. A
 lead names the value it would set in `value`. A value outside the ones BLIS
 was tested on still says yes, with a warning that goes with the exit; the
 simulator round's draft answer is refused until it carries each warning,
@@ -1588,10 +1588,51 @@ config (no model, a model or chip BLIS's catalog does not have, no
 `gpu_type`, or the network between nodes for a twin of more than one
 node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
 `twin:fabric`), and never guesses. Answer with a name from BLIS's catalog
-(`ascender case supply ID --key twin:chip --value NAME --who <your name>`),
+(`ascender case supply ID --key twin:chip --value CHIP --who NAME`),
 then run it again. It reads saved data only and needs no go. Exit 0: built,
 and BLIS accepts it; 1: BLIS refuses it, or a question waits on you; 2: it
 can't be built, with why, or the check could not run.
+
+**The day's traffic.** `ascender sim traffic --case ID --day D` rebuilds the
+traffic of the problem's hours from the series saved on day D, and writes
+two files in the same `twin/` folder:
+
+- `traffic.yaml`: a BLIS workload spec (the format of the pinned release,
+  v0.26.0). A run reads it with `blis run --workload-spec traffic.yaml`. It
+  has one client with one window per 5 minutes; each window has its own
+  request rate (`trace_rate`, in requests per second) and, when it has
+  size data, its own prompt and output size tables (`empirical`: token
+  count -> share of requests).
+- `traffic.json`: where each number came from. The span and why, each
+  window's request count with the saved series it was read from (or why
+  it was filled), which size table each window uses, and the shared prompt
+  start, with how rough it is.
+
+The span is the problem's windows plus one warm-up hour before. The
+problem's windows are the ones the finding's goal missed that day
+(`verdict/goals.json`), else the hours the floor's onset found off that
+day (`ascender case floor ID`). The request rate comes from the router's
+request counter (`llm_d_epp_request_total`) for the pool's EPPs, else from
+vLLM's `request_success_total` over the pool's servers (the decode servers
+only, in a pool with prefill and decode servers). A counter that restarts
+counts its new value. A few missed scrapes are fine; a gap longer than 5
+minutes leaves the windows it touches not read, and each of those takes the
+mean of the nearest read windows, marked "filled". The sizes come from the
+router's prompt and output size histograms, else vLLM's
+(`request_prompt_tokens`, `request_generation_tokens`, which the recorder
+now saves for every pool). A window with no size data takes the whole
+span's table. The shared prompt start (`prefix_group`) is sized from the
+measured prefix-cache hit rate times the mean prompt size. It is rough, and
+BLIS v0.26.0 does not yet add it for a client with per-window rates, so it
+has no effect for now; `traffic.json` says both.
+
+It stops, with why, and writes nothing when the day has no problem window,
+no usable request rate, or no size data: it never builds empty traffic and
+never invents sizes. It also stops when `twin/` holds a twin built for
+another day; build the twin and its traffic for one day. A twin rebuild
+keeps the traffic of the same day and drops another day's. It reads saved
+data only, runs nothing, and needs no go. Exit 0: written; 2: it can't be
+built, with why.
 
 ## Tests
 

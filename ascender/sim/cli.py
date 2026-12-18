@@ -25,6 +25,16 @@ and BLIS accepts it. Exit 1: BLIS refuses it (its own message), or a fact
 is missing and one question went to the owner (or still waits). Exit 2:
 the twin can't be built, with why, or it was written but `blis run
 --check` could not run on it (a setup gap, never a refusal).
+
+    ascender sim traffic --case ID --day D [--workspace W] [--json]
+
+`traffic` rebuilds the traffic of the problem's hours on day D from the
+saved series and writes traffic.yaml (a BLIS workload spec, for `blis run
+--workload-spec`) and traffic.json (where each number came from) in the
+twin/ folder of the finding's study (ascender/sim/traffic.py). It reads
+saved data only, runs nothing, and needs no go. Exit 0: written. Exit 2:
+it can't be built, with why (no problem window that day, no usable request
+rate or sizes, or the folder holds the twin of another day).
 """
 from __future__ import annotations
 
@@ -141,6 +151,46 @@ def _cmd_twin(args) -> int:
     return {"built": 0, "not-checked": 2}.get(res["state"], 1)
 
 
+def _cmd_traffic(args) -> int:
+    import os
+    from ascender.recorder import cli as rcli
+    from ascender.sim import traffic as TR
+    if not rcli.resolve_workspace(args):
+        return 2
+    ws = Path(os.path.expanduser(args.workspace))
+    try:
+        res = TR.build(ws, args.case, args.day)
+    except TR.TrafficError as e:
+        print(f"ascender sim traffic: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2, sort_keys=True, default=str))
+        return 0
+    rec = res["record"]
+    sp, rate, pre = rec["span"], rec["rate"], rec["prefix"]
+    print(f"wrote {res['traffic']} (pool {rec['pool_id']}, {sp['start']} to {sp['end']} UTC "
+          f"on {rec['day']}: {sp['windows']} windows of {sp['window_seconds'] // 60} minutes, "
+          f"{rec['requests']:g} requests)")
+    print(f"  span: {sp['from']['what']}, plus {sp['warm_up_minutes']} minutes of warm-up")
+    print(f"  rate: {rate['metric']} ({rate['over']})"
+          + (f"; {rate['filled']} windows not read, filled (traffic.json says why)"
+             if rate["filled"] else ""))
+    for k, s in rec["sizes"].items():
+        print(f"  {k} sizes: {s['metric']}; {s['own_windows']} windows have their own, the "
+              "rest take the whole span's")
+    if pre.get("group"):
+        print(f"  shared prompt start: {pre['length']} tokens (rough; traffic.json says how, "
+              "and that BLIS " + rec["format"]["blis"] + " does not use it yet)")
+    else:
+        print(f"  no shared prompt start: {pre.get('why_none')}")
+    for n in sp["notes"]:
+        print(f"  note: {n}")
+    if rec.get("warning"):
+        print(f"  warning: {rec['warning']}")
+    print(f"  run it with: {rec['format']['run_with']}")
+    return 0
+
+
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("sim", help="the BLIS simulator, run by Ascender itself")
     sub = p.add_subparsers(dest="sim_command", required=True)
@@ -170,3 +220,13 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     t.add_argument("--workspace", default=None)
     t.add_argument("--json", action="store_true", help="print JSON")
     t.set_defaults(func=_cmd_twin)
+    tr = sub.add_parser(
+        "traffic", help="rebuild the traffic of the problem's hours on a day from the saved "
+                        "series, as a BLIS workload spec in the twin/ folder of the finding's "
+                        "study; reads saved data only")
+    tr.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    tr.add_argument("--day", required=True,
+                    help="the problem's day (YYYY-MM-DD); its saved series are read")
+    tr.add_argument("--workspace", default=None)
+    tr.add_argument("--json", action="store_true", help="print JSON")
+    tr.set_defaults(func=_cmd_traffic)

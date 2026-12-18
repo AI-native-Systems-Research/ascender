@@ -443,6 +443,23 @@ def test_no_router_config_is_refused(tmp_path, monkeypatch):
         w.build()
 
 
+def test_a_rebuild_keeps_the_same_days_traffic_and_drops_another_days(w):
+    from ascender.sim import traffic as TR
+    assert w.build()["state"] == "built"
+    twin = w.study / "twin"
+    (twin / TR.TRAFFIC).write_text("version: '2'\n")
+    (twin / TR.RECORD).write_text(json.dumps({"day": DAY}))
+    rec = w.build()["record"]
+    assert (twin / TR.TRAFFIC).read_text() == "version: '2'\n"
+    assert json.loads((twin / TR.RECORD).read_text()) == {"day": DAY}
+    assert f"the traffic built for {DAY} (traffic.yaml) is kept" in rec["notes"]
+    # A twin for another day drops it, and says so.
+    rec = w.build("2026-01-12")["record"]
+    assert not (twin / TR.TRAFFIC).exists() and not (twin / TR.RECORD).exists()
+    assert any(n.startswith(f"the traffic built for {DAY} was dropped") for n in rec["notes"])
+    assert not (w.study / "twin.new").exists()
+
+
 def test_a_wrong_binary_is_refused(w):
     other = w.tmp / "other-blis"
     other.write_text("#!/bin/sh\nexit 0\n")
@@ -523,6 +540,8 @@ def test_the_command_is_in_the_parser():
     p = cli.build_parser()
     a = p.parse_args(["sim", "twin", "--case", "F-3", "--day", DAY])
     assert a.case == "F-3" and a.day == DAY
+    a = p.parse_args(["sim", "traffic", "--case", "F-3", "--day", DAY])
+    assert a.case == "F-3" and a.sim_command == "traffic"
 
 
 # --------------------------------------------------------------------------- #

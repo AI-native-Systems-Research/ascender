@@ -366,11 +366,15 @@ def test_an_onboarding_pool_records_the_checks_inputs(tmp_path):
 def test_the_checks_inputs_never_take_a_summed_or_flow_control_metric(tmp_path):
     from ascender import routers, stalls
     from ascender.recorder import summed
+    from ascender.sim import traffic
     got = rawdata.check_metrics()
     assert not set(got) & (set(summed.METRICS) | set(summed.FLOW_METRICS))
     # the router check's TTFT histogram is saved summed over fairness_id, never raw
     assert routers.TTFT + "_bucket" not in got
-    assert set(got) == set(stalls.RAW_INPUTS) | set(routers.RAW_INPUTS)
+    # the pool twin's traffic falls back to vLLM's own size histograms (issue #209)
+    assert set(got) == set(stalls.RAW_INPUTS) | set(routers.RAW_INPUTS) | set(traffic.RAW_INPUTS)
+    assert set(traffic.RAW_INPUTS) == {"vllm:request_prompt_tokens_bucket",
+                                       "vllm:request_generation_tokens_bucket"}
 
 
 def test_a_day_counted_before_the_checks_inputs_is_never_due_for_them(tmp_path, monkeypatch):
