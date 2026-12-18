@@ -38,13 +38,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
 from ascender.investigation.runtime import gocheck as G
+from detectors.core import files
 
 SCHEMA = "investigation.review/v1"
 DIR = "reviews"
@@ -200,10 +200,7 @@ def write(study: Path, rec: dict) -> Path:
             return rp
         raise ReviewError(f"{rp} already exists with other content; it is never "
                           "overwritten")
-    rp.parent.mkdir(parents=True, exist_ok=True)
-    tmp = rp.with_name(f".{rp.name}.tmp-{os.getpid()}")
-    tmp.write_bytes(data)
-    os.replace(tmp, rp)
+    files.atomic_write_bytes(rp, data)
     return rp
 
 
