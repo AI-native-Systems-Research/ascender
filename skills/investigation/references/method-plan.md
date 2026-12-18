@@ -216,7 +216,10 @@ plan: the run changes one thing. When the lead names the setting but no
 value, leave the value out of its `sim_check` row: Ascender lists up to 5
 values to try, from the ranges BLIS tested (the plan's `sim_candidates`),
 and one run tries them all against the twin's current value ("what value
-is best?").
+is best?"). A capacity question names `load` (today's traffic times k;
+with no k the run tries 1.2, 1.5 and 2) or `one server fewer` (or more; in
+a pool with prefill and decode servers, say which side). `sim_check` says
+yes to `load` once the twin and its traffic are built.
 
 ### Can the simulator model this setting?
 

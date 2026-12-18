@@ -43,6 +43,23 @@ with why; an engine refusal in the before run fails the run, as in a
 before/after run. compare.json then holds `sweep`, `candidates`, `front`
 and `best` instead of one change's `goals`.
 
+**Load xk** (#209, phase 7). When run.json has `load`, PREP holds
+`before/` and one folder per k (`after-1/`, ...), each the twin with its
+traffic times k (ascender/sim/capacity.py). Every run has `--detectors
+settle` among its flags, so each seed's Result carries BLIS's settle
+verdict. It runs before, then each k, with the same seeds, one BLIS
+process at a time, all under the one lock: one launch, one run. Each k is
+compared with before, on every goal, and compare.json holds `load` (the
+loads tried and the settle verdicts of today's load), `candidates` (each
+k's comparison and settle verdicts) and `limit` (capacity.limit: the first
+k where a goal met today is missed, or the twin overloads). A k whose
+engine refused part of the twin mid-run is left out, with why.
+
+**One server fewer or more** (#209, phase 7) is a before/after run whose
+traffic is the busiest window and its warm-up only (the adapter trims it);
+run.json's `windows` is that one window, and `windows_how` and `busiest`
+say so in compare.json.
+
 On SIGTERM or SIGINT (the runtime's cancel), it stops the BLIS process it
 started, through that process's own handle, starts no other, and writes
 error.json. It never stops anything else.
@@ -112,6 +129,8 @@ def run(prep: Path, *, popen: Any = None, state: Optional[dict] = None) -> dict[
     state = state if state is not None else {}
     if spec.get("sweep"):
         return _sweep(spec, prep, out, state, popen)
+    if spec.get("load"):
+        return _load(spec, prep, out, state, popen)
     try:
         with LK.hold(Path(spec["workspace"]), f"the before/after run of {spec['case_id']}"):
             runs = {name: _side(spec, prep, name, out, state, popen) for name in (BEFORE, AFTER)}
@@ -151,9 +170,11 @@ def _head(spec: Mapping[str, Any], runs: Mapping[str, list], reqs: int,
             "windows": {"compared": len(spec["windows"]),
                         "from": spec["windows"][0].get("hhmm") if spec["windows"] else None,
                         "to": spec["windows"][-1].get("hhmm") if spec["windows"] else None,
-                        "how": "the problem's 5-minute windows (the traffic's windows that "
-                               "are not warm-up); a request counts in the window it arrived "
-                               "in"},
+                        "how": spec.get("windows_how")
+                        or "the problem's 5-minute windows (the traffic's windows that "
+                           "are not warm-up); a request counts in the window it arrived "
+                           "in"},
+            **({"busiest": spec["busiest"]} if spec.get("busiest") else {}),
             "runs": {name: [r.summary() for r in rs] for name, rs in runs.items()},
             "speed": {"requests": reqs, "seconds": round(secs, 3),
                       "requests_per_second": round(reqs / secs, 3) if secs > 0 else None},
@@ -294,6 +315,61 @@ def _sweep_runs(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
     return _finish(prep, out, doc)
 
 
+def _load(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
+          popen: Any = None) -> dict[str, Any]:
+    """Before, then each k; compare each with before; the settle verdicts;
+    the limit (module doc, "Load xk")."""
+    from ascender.sim import capacity as CAP, check as CK, lock as LK
+    ld = spec["load"]
+    pts = list(ld["points"])
+    runs: dict[str, list[BR.SeedRun]] = {}
+    try:
+        with LK.hold(Path(spec["workspace"]), f"the load run of {spec['case_id']}"):
+            runs[BEFORE] = _side(spec, prep, BEFORE, out, state, popen)
+            for p in pts:
+                runs[p["dir"]] = _side(spec, prep, p["dir"], out, state, popen)
+    except LK.Busy as e:
+        _fail(out, str(e))
+        raise RunFailed(str(e)) from None
+    except RunFailed as e:
+        _fail(out, str(e) if not state.get("stopped") else f"stopped by a cancel: {e}",
+              stopped=bool(state.get("stopped")))
+        raise
+    refused = CK.refusals_text(runs[BEFORE])
+    if refused:
+        why = f"the before run: {refused}"
+        _fail(out, why)
+        raise RunFailed(why)
+    t0, wins, specs = float(spec["t0"]), spec["windows"], spec.get("goals") or []
+    b_rows = [r.rows for r in runs[BEFORE]]
+    today = CAP.settle([r.saturation for r in runs[BEFORE]])
+    cands, left_out = [], list(ld.get("left_out") or [])
+    for p in pts:
+        refused = CK.refusals_text(runs[p["dir"]])
+        if refused:
+            left_out.append({"id": p["id"], "value": p["value"],
+                             "why": f"an engine refused part of the twin in its run: {refused}"})
+            continue
+        got = CP.build(b_rows, [r.rows for r in runs[p["dir"]]], specs=specs, t0=t0,
+                       wins=wins)
+        cands.append({"id": p["id"], "value": p["value"], "what": p["change"]["what"],
+                      "change": p["change"],
+                      "settle": CAP.settle([r.saturation for r in runs[p["dir"]]]), **got})
+    lim = CAP.limit(today, cands)
+    secs = sum(r.seconds for rs in runs.values() for r in rs)
+    reqs = sum(len(r.rows) for rs in runs.values() for r in rs)
+    doc = _head(spec, runs, reqs, secs)
+    doc.update(load={"setting": ld.get("setting"), "values": [p["value"] for p in pts],
+                     "how": ld.get("how"), "detector": CAP.DETECTOR, "today": today,
+                     "left_out": left_out},
+               candidates=cands, limit=lim,
+               side_effects=[f"with {c['what']}: {e}" for c in cands
+                             for e in c.get("side_effects") or []],
+               warnings=list(spec.get("warnings") or []),
+               known_gaps=list(spec.get("known_gaps") or []))
+    return _finish(prep, out, doc)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if len(args) != 1:
@@ -319,7 +395,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     finally:
         for sig, h in old.items():      # as they were (main is also called in-process)
             signal.signal(sig, h)
-    if doc.get("sweep"):
+    if doc.get("load"):
+        print(json.dumps({"compared": True, "loads": len(doc["candidates"]),
+                          "limit": (doc.get("limit") or {}).get("k"),
+                          "side_effects": len(doc["side_effects"])}, default=str))
+    elif doc.get("sweep"):
         print(json.dumps({"compared": True, "candidates": len(doc["candidates"]),
                           "best": (doc.get("best") or {}).get("value"),
                           "front": bool((doc.get("front") or {}).get("ran")),

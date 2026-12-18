@@ -37,7 +37,11 @@ max_num_seqs is the first pool's engine value in the scenario (so a sweep
 over it has a best value, N); a pool with max_num_seqs N+1000 refuses
 mid-run, as `engine-refusal` does. $FAKE_BLIS_FAIL_AT=N:S fails (as
 `fail` does) only the run of a pool with max_num_seqs N and seed S, so one
-value of a sweep can fail partway through.
+value of a sweep can fail partway through. With `--detectors settle` the
+Result has `reports.saturation` as BLIS v0.26.0 writes it (cmd/
+result_emit.go): `final.settle` and `detail` (state, reason, ...). The
+state is OVERLOADED when a window's trace_rate is above
+$FAKE_BLIS_OVERLOAD (a number), else SETTLED.
 
 It answers `blis front --context FILE RESULT ...` as BLIS v0.26.0 does
 (cmd/front_command.go): a FrontReport (kind FrontReport, schema_version 2)
@@ -198,6 +202,18 @@ FAKE = textwrap.dedent('''\
         if dropped:
             doc["requests"]["dropped"] = {"unservable": len(dropped)}
             doc["engine_refusals"] = refusals
+        if "--detectors" in a and a[a.index("--detectors") + 1] == "settle":
+            top = max(float(w["trace_rate"]) for w in spec["clients"][0]["lifecycle"]["windows"])
+            limit = os.environ.get("FAKE_BLIS_OVERLOAD")
+            over = limit is not None and top > float(limit)
+            state = "OVERLOADED" if over else "SETTLED"
+            reason = ("made-up: the backlog grows by 9.0 requests across the window" if over
+                      else "made-up: the backlog has no trend")
+            doc["reports"] = {"saturation": {
+                "final": {"settle": state},
+                "detail": {"state": state, "reason": reason, "completions": len(rows),
+                           "mean_in_system": 1.5, "growth_requests": 9.0 if over else 0.0,
+                           "p_value": 0.001 if over else 0.5, "tail_index": 3.0}}}
         if mode != "no-result":
             Path(a[a.index("--output") + 1]).write_text(json.dumps(doc))
         print(json.dumps(doc))

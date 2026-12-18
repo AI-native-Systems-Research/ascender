@@ -1500,7 +1500,9 @@ finding's first run.
 
 `sim_check` answers from BLIS's own field list (`blis fields`, saved by
 `ascender sim facts`): **yes** for a vLLM setting BLIS models (with where
-to write it), a server count (the instance run flags), or a router setting
+to write it), a server count (the instance run flags; also one server
+fewer or more), load xk once the pool twin and its traffic are built
+(see "Capacity questions" below), or a router setting
 `blis run --check` accepts on the pool's twin with the change written in;
 **no** for one it does not model (with its BLIS issue), or a router change
 BLIS refuses while it accepts the twin as it is; **no effect** for one BLIS
@@ -1775,6 +1777,40 @@ value after which fewer requests complete is never the best; on a tie the
 current value wins). The answer must say that `blis front`'s scores only
 rank the values tried in this run: that sentence is one of the run's
 warnings, so the draft is refused until it carries it.
+
+**Capacity questions.** Two changes are not a vLLM setting:
+
+- **Load xk** (the lead's `setting` is `load`, or `load xk`): every
+  5-minute window of the twin's traffic carries k times its requests,
+  rounded to whole requests, with the prompt and output sizes kept.
+  `sim_check` says yes once the finding's twin and its traffic are built
+  (`ascender sim twin --case ID --day D`, then `ascender sim traffic --case
+  ID --day D`), and not established before. With no k in the plan, the run tries k = 1.2, 1.5 and 2 (the
+  plan's `sim_candidates`; give them as `change.values`). Every run, today's
+  load too, uses BLIS's settle detector (`--detectors settle`), which says
+  whether the backlog of requests keeps growing (overloaded). It is one
+  launch and one run, and the cost counts each run's own requests.
+  `compare.json` holds each k against today's load on every goal, the
+  settle verdicts, and `limit`: the first k where a goal the pool meets
+  today is missed (its median over the seeds) or the twin overloads (more
+  than half the seeds say so). Goals already missed today are listed apart.
+  The answer says that the twin was checked at today's load only.
+- **One server fewer, or more** (`one server fewer`, `one decode server
+  more`, ...): the instance run flag one down or up from the twin's count.
+  In a pool with prefill and decode servers, say which side. It takes no
+  value. Before and after both run on the busiest 5-minute window of the
+  problem's windows only (the one with the most requests in
+  `traffic.json`), with the hour before it as warm-up, and the cost counts
+  those requests. The answer says so.
+
+Both are bound to the plan like any change: the request's setting must be
+the one the plan's `sim_check` row names, and a k the plan names is the
+one the run sets. A capacity lead may be a traffic or hardware lead, not
+only a software-settings lead. Two flags point to them: a headroom or
+peer-group flag that servers sit idle points to "one server fewer", and a
+workload shape flag that the request rate rose above its normal (the
+median of the 7 days before) points to "load". The finding's question names
+these leads; they are leads only, and a flag never starts a run.
 
 ## Tests
 

@@ -482,3 +482,14 @@ and writes `compare.json` with each value's before and after, the front,
 and the best value for the finding's goal. The cost counts every run
 (1 + the values). `blis front`'s scores only rank the values tried in
 this run; that sentence is one of the run's warnings, so the answer carries it.
+
+Capacity questions. `change` {setting: "load", values: [1.2, 1.5, 2]}
+(or one `value`, the plan's k) prepares one folder per k, each with the
+twin's traffic times k (whole requests, the sizes kept); every run gets
+`--detectors settle`, and `compare.json` holds each k against today's
+load and `limit`, the first k where a goal met today is missed or the twin
+overloads. The cost counts each run's own requests. `change` {setting:
+"one server fewer"} (or more; `role` or the name says the side in a
+prefill/decode pool; no value) steps the instance flag by one and runs
+before and after on the busiest window of the problem's windows, with its
+warm-up hour, only.

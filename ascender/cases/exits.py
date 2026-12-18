@@ -57,7 +57,9 @@ prepare, `ascender case ask-launch`), not the cheap loop's study.
 
 **Simulator (BLIS)** (`--to simulator --lead N --measured F --value V`).
 Allowed when a software-settings lead names one setting to change
-(`setting`, with the value it would set in `value` when it names one),
+(`setting`, with the value it would set in `value` when it names one; a
+capacity question, "load" or "one server fewer" or more, may also be a
+traffic or hardware lead: #209, phase 7),
 sim_check says yes for it, the problem was measured on the
 real cluster (a cited fact: a saved snapshot file, the floor's or a
 check's file, or a capture in the study's telemetry/, holding the value,
@@ -141,6 +143,8 @@ EXIT_WORDS = {"fact": "asking the owner a fact", "spotlights": "a Spotlights sea
 SPOTLIGHTS_METHOD = "spotlights-static"
 #: The kinds of cause ruled out or blocked before Spotlights.
 SPOTLIGHTS_KINDS = ("traffic", "hardware", "software-settings", "measurement")
+#: The kinds of lead a capacity question may be (#209, phase 7).
+CAPACITY_KINDS = ("traffic", "hardware", "software-settings")
 #: The lead costs that point at the code.
 CODE_COSTS = ("code", "spotlights")
 #: The states a lead is closed in, for a fact asked of the owner.
@@ -519,13 +523,19 @@ def _code_lead(ws: Path, case: Mapping[str, Any], x: Optional[Mapping[str, Any]]
 
 def _setting_lead(x: Optional[Mapping[str, Any]], lead: Any, problems: list[str]
                   ) -> Optional[str]:
-    """The one setting the software-settings lead names."""
+    """The one setting the software-settings lead names. A capacity question
+    (load xk, one server fewer or more; #209, phase 7) may also be a
+    traffic or hardware lead's."""
+    from ascender.investigation import sim_check as SC
     if x is None:
         problems.append(f"lead {lead} is not on the leads list")
         return None
-    if x.get("kind") != "software-settings":
+    cap = SC.capacity(SC._split(leads_mod.one_line(x.get("setting")))[0])
+    kinds = CAPACITY_KINDS if cap is not None else ("software-settings",)
+    if x.get("kind") not in kinds:
+        also = " (or, for a capacity question, a traffic or hardware lead)" if cap else ""
         problems.append(f"the lead is a software-settings lead that names one setting to "
-                        f"change; {_name(x)} is about {x.get('kind')}")
+                        f"change{also}; {_name(x)} is about {x.get('kind')}")
     if _vetoed(x) or x.get("state") == "ruled-out":
         problems.append(f"{_name(x)} is {'vetoed' if _vetoed(x) else 'ruled out'}")
     setting = leads_mod.one_line(x.get("setting"))

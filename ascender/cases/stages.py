@@ -1282,6 +1282,13 @@ def _question(case: Mapping[str, Any], ws: Optional[Path] = None) -> str:
     if said:
         q += (f" Its leads list carries over: {said} "
               f"(cases/{case['case_id']}/{leads_mod.LEADS_FILE}).")
+    # Issue #209, phase 7: flags that say servers sit idle, or traffic grew,
+    # point to a capacity lead. A lead only: it starts nothing.
+    if ws is not None:
+        from ascender.sim import capacity
+        cap = capacity.leads_words(capacity.leads_for(ws, case))
+        if cap:
+            q += f" {cap}"
     return q
 
 

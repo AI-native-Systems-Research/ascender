@@ -40,7 +40,9 @@ BLIS does not model mid-run and stopped scheduling (its `member`, `pool`,
 `at_us`, `cause`, `held_requests`, `dropped_requests`). The run still
 exits 0 then, and every request that server held or got later is dropped
 as unservable, so the reader must look at it. read_result refuses a
-document of another kind or version.
+document of another kind or version. A run with `--detectors settle` (a
+load xk run, #209 phase 7) also has `reports.saturation`: the settle
+detector's verdict (capacity.verdict_of), kept as the seed's `saturation`.
 
 **Processes.** One BLIS process at a time, started here with its own
 Popen handle, waited for with a timeout. On a timeout, or when stop() is
@@ -89,12 +91,16 @@ class SeedRun:
     requests: dict[str, Any] = field(default_factory=dict)
     rows: list[dict[str, Any]] = field(default_factory=list)
     refusals: list[dict[str, Any]] = field(default_factory=list)
+    saturation: Optional[dict[str, Any]] = None
 
     def summary(self) -> dict[str, Any]:
         """For a record: no rows, no paths."""
-        return {"seed": self.seed, "exit": self.exit, "seconds": round(self.seconds, 3),
-                "requests": dict(self.requests), "rows": len(self.rows),
-                "engine_refusals": [dict(x) for x in self.refusals]}
+        out = {"seed": self.seed, "exit": self.exit, "seconds": round(self.seconds, 3),
+               "requests": dict(self.requests), "rows": len(self.rows),
+               "engine_refusals": [dict(x) for x in self.refusals]}
+        if self.saturation is not None:
+            out["saturation"] = dict(self.saturation)
+        return out
 
 
 def drop_results(runs: Sequence[SeedRun]) -> None:
@@ -121,14 +127,22 @@ def argv(binary: Path, twin: Path, *, seed: int, horizon: int, output: Path,
             "--output", str(Path(output).resolve()), "--log", "error"]
 
 
+def _read_doc(path: Path) -> Any:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RunError(f"the Result {Path(path).name} can't be read: {e}") from None
+
+
 def read_result(path: Path
                 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """(the fate counts, the request rows, the engine refusals) of a Result
     file. Raises RunError for a file that is not a Result Ascender knows."""
-    try:
-        doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise RunError(f"the Result {Path(path).name} can't be read: {e}") from None
+    return _parse(_read_doc(path), path)
+
+
+def _parse(doc: Any, path: Path
+           ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     if not isinstance(doc, Mapping) or doc.get("kind") != RESULT_KIND:
         raise RunError(f"{Path(path).name} is not a BLIS Result")
     if doc.get("schema_version") != RESULT_VERSION:
@@ -244,7 +258,10 @@ class Runner:
                            f"{_tail(log)}")
         if not result.is_file():
             raise RunError(f"the BLIS run with seed {seed} wrote no Result: {_tail(log)}")
-        run.requests, run.rows, run.refusals = read_result(result)
+        doc = _read_doc(result)
+        run.requests, run.rows, run.refusals = _parse(doc, result)
+        from ascender.sim import capacity
+        run.saturation = capacity.verdict_of(doc)
         if not (self.keep is True or (not isinstance(self.keep, bool)
                                       and seed in self.keep)):
             result.unlink()

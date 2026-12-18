@@ -770,7 +770,9 @@ def _check_schema(value, schema, defs, where, problems):
 def test_the_fake_result_matches_the_pinned_binary_s_schema(w):
     """`blis schema result` (the real binary) holds the fake's Result: every
     key the fake writes, and every key check.py reads, is in BLIS's Result
-    schema with the same type, and the rows have what BLIS requires."""
+    schema with the same type, and the rows have what BLIS requires. The
+    run has `--detectors settle`, so the fake's settle block (#209, phase
+    7) is checked too."""
     real = Path(os.environ["ASCENDER_BLIS_BINARY"]).expanduser()
     out = subprocess.run([str(real), "schema", "result"], capture_output=True, text=True,
                          timeout=60, stdin=subprocess.DEVNULL, check=True).stdout
@@ -779,9 +781,12 @@ def test_the_fake_result_matches_the_pinned_binary_s_schema(w):
     result = defs[schema["$ref"].rsplit("/", 1)[-1]]
     w.measured()
     r = BR.Runner(w.binary, w.twin, w.tmp / "out", horizon=BR.horizon_us(2 * H * 10**6),
-                  seeds=(1,), keep=True)
+                  seeds=(1,), keep=True, flags={"--detectors": "settle"})
     (run,) = r.run()
     doc = json.loads(run.result.read_text())
+    assert "saturation" in doc["reports"] and run.saturation["state"] == "SETTLED"
+    assert "saturation" in defs[result["properties"]["reports"]["$ref"].rsplit("/", 1)[-1]][
+        "properties"]
     assert doc["kind"] == result["properties"]["kind"]["const"]
     assert doc["schema_version"] == result["properties"]["schema_version"]["const"]
     problems: list[str] = []

@@ -24,6 +24,13 @@ it is; the place comes from BLIS's own field list, `blis fields`):
                    prefill and decode servers, say which side.
   a router setting a path in the EPP's config (sim_check.router_places): the
                    router file the scenario names gets the new value there.
+  load xk          (#209, phase 7) traffic.yaml: every window's requests
+                   times k, whole requests, the size tables kept
+                   (capacity.scale). The value is k.
+  one server fewer (#209, phase 7) the instance run flag one down or up from
+  or more          the twin's count, and the nodes counted again. It takes
+                   no value. In a pool with prefill and decode servers, the
+                   setting's name or the change's role says which side.
 
 A value BLIS was not tested on still makes a change, with sim_check's
 warning kept beside it (twin.json's warnings and the answer carry it).
@@ -143,9 +150,6 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
     role = change.get("role")
     if not setting:
         raise ChangeError("the change names no setting")
-    if value is None or (isinstance(value, str) and not value.strip()):
-        raise ChangeError(f"the change gives no value for {setting}: a before/after run "
-                          "needs the value the after-run sets")
     name, given = SC._split(setting)
     if given is not None:
         raise ChangeError(f"give the setting ({name}) and its value apart, not {setting!r}")
@@ -154,6 +158,14 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
     docs = _docs(scen)
     flags = json.loads(files[T.FLAGS]) if files.get(T.FLAGS) else {}
     roles = [p.get("role") for p in _deployment(docs)["pools"]]
+    cap = SC.capacity(name)
+    if cap is not None and cap["kind"] == "server-step":
+        return _server_step(out, docs, flags, roles, cap, setting, role, value, record, scen)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ChangeError(f"the change gives no value for {setting}: a before/after run "
+                          "needs the value the after-run sets")
+    if cap is not None:
+        return _load(out, files, setting, value)
     if role is not None and role not in roles:
         raise ChangeError(f"the twin has no {role} servers (it has {', '.join(map(str, roles))})")
     f = SC.find_field(name, facts)
@@ -232,6 +244,71 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
                      "value": v, "role": None, "what": f"{path} set to {v!r} in {rname}"}
     raise ChangeError(f"{setting} is not a vLLM setting BLIS lists, a server count or a router "
                       "setting, so the twin can't take it")
+
+
+def _load(out: dict[str, str], files: Mapping[str, str], setting: str, value: Any
+          ) -> tuple[dict[str, str], dict[str, Any]]:
+    """load xk: traffic.yaml with every window's requests times k."""
+    from ascender.investigation import sim_check as SC
+    from ascender.sim import capacity as CAP, traffic as TR
+    k = SC.load_k(value)
+    if k is None:
+        raise ChangeError(f"load xk takes k, a number above 0, not {value!r}")
+    if k == 1:
+        raise ChangeError("load x1 is today's traffic, the before run itself")
+    if TR.TRAFFIC not in files:
+        raise ChangeError(f"the twin's {TR.TRAFFIC} is not there")
+    try:
+        out[TR.TRAFFIC], got = CAP.scale(files[TR.TRAFFIC], k)
+    except CAP.CapacityError as e:
+        raise ChangeError(str(e)) from None
+    return out, {"kind": "load", "setting": setting, "value": k, "role": None,
+                 "requests": {"before": got["before"], "after": got["after"]},
+                 "what": (f"load x{k:g}: every window's requests times {k:g}, rounded to whole "
+                          f"requests ({got['before']} to {got['after']} requests in all), the "
+                          "sizes kept")}
+
+
+def _server_step(out: dict[str, str], docs: list[Any], flags: dict[str, Any], roles: list,
+                 cap: Mapping[str, Any], setting: str, role: Any, value: Any,
+                 record: Mapping[str, Any], scen: str
+                 ) -> tuple[dict[str, str], dict[str, Any]]:
+    """One server fewer or more: the instance flag one down or up."""
+    from ascender.investigation import sim_check as SC
+    if value is not None and not (isinstance(value, str) and not value.strip()):
+        raise ChangeError(f"{setting} takes no value: it is one server, from the twin's count")
+    named = cap.get("role")
+    if named and role is not None and role != named:
+        raise ChangeError(f"{setting} names the {named} servers, and the change's role is {role}")
+    role = named or role
+    pd = "prefill" in roles
+    if pd and role not in ("prefill", "decode"):
+        raise ChangeError("the twin has prefill and decode servers: say which side gets one "
+                          "server fewer or more (one prefill server fewer, one decode server "
+                          "fewer, ...)")
+    if not pd and role in ("prefill", "decode"):
+        raise ChangeError(f"the twin has no prefill/decode split, so {setting} does not apply; "
+                          "say one server fewer or more")
+    flag = SC.INSTANCE_FLAGS[role if pd else None]
+    n = flags.get(flag)
+    if not isinstance(n, int) or isinstance(n, bool):
+        raise ChangeError(f"flags.json gives no server count ({flag}), so one server fewer or "
+                          "more can't be counted from it")
+    new = n + int(cap["step"])
+    if new < 1:
+        raise ChangeError(f"the twin has only {n} {role + ' ' if pd else ''}server ({flag}), "
+                          "so one fewer leaves none")
+    flags[flag] = new
+    if pd:
+        flags["--num-instances"] = (int(flags.get("--prefill-instances") or 0)
+                                    + int(flags.get("--decode-instances") or 0))
+    _recount(docs, flags, record)
+    out[T.FLAGS] = json.dumps(flags, indent=1) + "\n"
+    out[T.SCENARIO] = _dump(docs, _head(scen))
+    words = SC.step_words(int(cap["step"]), role if pd else None)
+    return out, {"kind": "server-step", "setting": setting, "flag": flag, "step": cap["step"],
+                 "value": new, "from": n, "role": role if pd else None,
+                 "what": f"{words}: {flag} {n} to {new}"}
 
 
 def _get_path(block: Any, path: str) -> tuple[bool, Any]:

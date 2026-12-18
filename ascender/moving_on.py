@@ -454,6 +454,13 @@ SIM_SWEEP_WORK = (" The plan names {setting} with no value, so Ascender listed t
                   "`value`, and one run tries them all against the twin's current value, "
                   "then `blis front` ranks them, and compare.json names the best value for "
                   "the finding's goal.")
+#: Added when the plan names load xk with no k (#209, phase 7): one run tries
+#: the default loads.
+SIM_LOAD_WORK = (" The plan names {setting} with no k, so the run tries the loads {values} "
+                 "(today's requests times each): give them as the change's `values` (a list), "
+                 "and one run tries them all against today's load, each with BLIS's settle "
+                 "detector, and compare.json names the first k where a goal met today is "
+                 "missed or the twin overloads.")
 #: The rung 2 round's answer when its pool twin failed (#209; exits.twin_failed).
 SIM_FAILED_WORK = ("The simulator can't answer this round: {why}. That is the round's "
                    "answer. Name the plan's idea as untested, with that reason "
@@ -575,7 +582,10 @@ def _sweep_work(case: Mapping[str, Any]) -> str:
     out = []
     for setting, c in (((case.get("plan") or {}).get("sim_candidates")) or {}).items():
         vals = c.get("values") if isinstance(c, Mapping) else None
-        if vals:
+        if vals and c.get("type") == "load":
+            out.append(SIM_LOAD_WORK.format(setting=setting,
+                                            values=", ".join(f"{v:g}" for v in vals)))
+        elif vals:
             out.append(SIM_SWEEP_WORK.format(
                 setting=setting, values=", ".join(
                     ("true" if v else "false") if isinstance(v, bool) else str(v)

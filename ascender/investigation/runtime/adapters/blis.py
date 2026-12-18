@@ -80,6 +80,30 @@ so. It is still one launch and one run (the standing rule's one simulator
 run per finding). The run feeds the first seed's Result of each value to
 `blis front`, and compare.json holds every candidate's before/after, the
 front and the best value for the finding's goal (ascender/sim/run.py).
+
+**Capacity questions** (#209, phase 7; ascender/sim/capacity.py). The
+change's setting may also be:
+
+  load xk           {setting: "load", values: [k, ...]} (the plan's
+                    candidate loads, 1.2, 1.5 and 2 when it names no k) or
+                    {setting: "load", value: k} (the plan's k). prepare writes
+                    one after-twin per k (`after-1/`, ...): the twin's traffic
+                    with every window's requests times k, whole requests, the
+                    sizes kept. The scenario is not changed, so there is no
+                    `blis run --check` of its own. Every run gets `--detectors
+                    settle`. The cost counts each run's own requests. The
+                    answer is the first k where a goal met today is missed or
+                    the twin overloads (compare.json `limit`).
+  one server fewer  {setting: "one decode server fewer", role?} (no value):
+  or more           the instance flag one down or up, checked with `blis run
+                    --check`. Before and after both run on the busiest window
+                    of the problem's hours only, with its warm-up hour (the
+                    traffic trimmed to it); the cost counts those requests.
+
+Both are bound to the plan as any change is: the setting is one the plan's
+sim_check row names (matched by sim_check.setting_key, so "load xk" is
+"load", and a server step's role is part of it), and a k the plan names is
+the one the run sets. Each is one launch and one run.
 """
 from __future__ import annotations
 
@@ -102,6 +126,11 @@ OUTPUT_PREFIX = "blis-"
 RUN_MODULE = "ascender.sim.run"
 
 BinaryProbe = Callable[[AdapterContext], Optional[Path]]
+#: What a load xk answer can't stand on (#209, phase 7): it goes in the
+#: run's known gaps, so the answer's limitations carry it.
+LOAD_GAP = ("the twin's check compared it with today's load only: no measured day had the "
+            "higher loads, so the answers for k above 1 are the twin's, not checked against "
+            "the cluster")
 
 
 class BlisError(Exception):
@@ -151,10 +180,10 @@ def plan_candidates(case: Mapping[str, Any], setting: str) -> dict[str, Any]:
     plan's `sim_candidates`, written by stages.record_plan), or
     {"values": [], "why"} when it lists none."""
     from ascender.investigation import sim_check as SC
-    want = SC._key(SC._split(str(setting))[0])
+    want = SC.setting_key(str(setting))
     got = ((case.get("plan") or {}).get("sim_candidates")) or {}
     for k, v in got.items():
-        if SC._key(SC._split(str(k))[0]) == want and isinstance(v, Mapping):
+        if SC.setting_key(str(k)) == want and isinstance(v, Mapping):
             return dict(v)
     return {"values": [], "why": "the plan was recorded with no candidate values for it "
                                  "(record the plan again, or name the value)"}
@@ -234,6 +263,13 @@ class BlisAdapter(Adapter):
                            "values, role)")
             if not (isinstance(ch.get("setting"), str) and ch["setting"].strip()):
                 out.append("semantics.change.setting: required")
+            from ascender.investigation import sim_check as SC
+            cap = SC.capacity(SC._split(str(ch.get("setting") or ""))[0])
+            step = cap is not None and cap["kind"] == "server-step"
+            load = cap is not None and cap["kind"] == "load"
+            if step and "values" in ch:
+                out.append(f"semantics.change.values: {ch.get('setting')} is one server, not "
+                           "a list of values")
 
             def bad(v: Any) -> bool:
                 return v is None or (isinstance(v, str) and not v.strip()) \
@@ -249,9 +285,19 @@ class BlisAdapter(Adapter):
                 elif len(vs) > CA.PICK:
                     out.append(f"semantics.change.values: at most {CA.PICK} values (with the "
                                f"twin's current value, {CA.LIMIT} are compared)")
+            elif step:
+                if not bad(ch.get("value")):
+                    out.append(f"semantics.change.value: {ch.get('setting')} takes no value "
+                               "(it is one server, from the twin's count)")
             elif bad(ch.get("value")):
                 out.append("semantics.change.value: required, one value (a number, text or "
                            "true/false)")
+            if load:
+                for v in (ch.get("values") if isinstance(ch.get("values"), list)
+                          else [ch.get("value")]):
+                    if v is not None and SC.load_k(v) is None:
+                        out.append(f"semantics.change: a load's k is a number above 0, not "
+                                   f"{v!r}")
             if ch.get("role") is not None and ch["role"] not in ("prefill", "decode",
                                                                    "colocated"):
                 out.append("semantics.change.role: prefill, decode or colocated")
@@ -275,8 +321,9 @@ class BlisAdapter(Adapter):
         rows = [x for x in fields.get("sim_check") or []
                 if isinstance(x, Mapping) and str(x.get("answer")) == "yes"]
         setting = str(change.get("setting") or "")
-        want = SC._key(SC._split(setting)[0])
-        hits = [x for x in rows if SC._key(SC._split(str(x.get("setting") or ""))[0]) == want]
+        want = SC.setting_key(setting, change.get("role"))
+        hits = [x for x in rows
+                if SC.setting_key(str(x.get("setting") or ""), x.get("role")) == want]
         if not hits:
             names = ", ".join(repr(str(x.get("setting"))) for x in rows) or "none"
             return [f"semantics.change.setting {setting!r} is not a setting the finding's plan "
@@ -443,7 +490,38 @@ class BlisAdapter(Adapter):
             before = {n: (twin / n).read_text(encoding="utf-8") for n in names}
         except (OSError, CH.ChangeError, ValueError) as e:
             raise PrepareError(f"the change can't be written into the twin: {e}") from None
-        if "values" in sem["change"]:
+        from ascender.sim import capacity as CAP
+        cap = SC.capacity(SC._split(str(sem["change"].get("setting") or ""))[0])
+        day = str(rec.get("day"))
+        wins = [w for w in CK.windows_of(traffic, day) if not w["warm_up"]]
+        seeds = list(BR.SEEDS)
+        horizon = BR.horizon_us(CK.traffic_end_us(traffic))
+        gaps = list(check.get("known_gaps") or [])
+        sweep = load = busy = est = None
+        extra_flags: dict[str, Any] = {}
+        if cap is not None and cap["kind"] == "load":
+            sides, what, warnings, load, checks = self._load_sides(before, dict(sem["change"]),
+                                                                   case)
+            extra_flags = dict(CAP.DETECTOR_FLAGS)
+            est = CO.for_twin(traffic, check, len(seeds), per_run=[
+                load["requests"]] + [p["requests"] for p in load["points"]],
+                which="today's load and k = " + ", ".join(f"{p['value']:g}"
+                                                          for p in load["points"]))
+            gaps.append(LOAD_GAP)
+        elif cap is not None:
+            before, sides, what, warnings, checks, busy = self._step_sides(
+                before, dict(sem["change"]), traffic, facts=facts, record=rec,
+                binary=Path(binary))  # type: ignore[arg-type]
+            wins = [w for w in CK.windows_of(traffic, day) if w["hhmm"] == busy["start"]
+                    and not w["warm_up"]]
+            horizon = BR.horizon_us(busy["end_us"])
+            est = CO.for_twin(traffic, check, len(seeds), requests=busy["kept_requests"],
+                              which="before and after, on the busiest window and its warm-up")
+            gaps.append(f"the run covers only the busiest 5-minute window of the problem's "
+                        f"hours ({busy['start']} to {busy['end']} UTC, {busy['requests']} "
+                        f"requests), with its warm-up from {busy['from']}; the other windows "
+                        "were not run")
+        elif "values" in sem["change"]:
             sides, what, warnings, sweep, checks = self._sweep_sides(
                 before, dict(sem["change"]), case, facts=facts, record=rec,
                 binary=Path(binary))  # type: ignore[arg-type]
@@ -451,27 +529,25 @@ class BlisAdapter(Adapter):
             sides, what, warnings, checks = self._one_side(
                 before, dict(sem["change"]), facts=facts, record=rec,
                 binary=Path(binary))  # type: ignore[arg-type]
-            sweep = None
-        day = str(rec.get("day"))
-        wins = [w for w in CK.windows_of(traffic, day) if not w["warm_up"]]
+        if est is None:
+            est = CO.for_twin(traffic, check, len(seeds), runs=1 + len(sides))
         objective, _digest = G.objective_doc(ws)
         specs = CP.goal_specs(objective, str(case["pool_id"]),
                               pd="prefill" in (rec.get("servers") or {}))
-        seeds = list(BR.SEEDS)
-        est = CO.for_twin(traffic, check, len(seeds), runs=1 + len(sides))
         pin = F.pin()
         out = self.out_dir(ctx)
         run = {"schema": RUN.SCHEMA, "case_id": case["case_id"], "pool_id": case["pool_id"],
                "day": day, "workspace": str(ws), "out": str(out), "binary": str(binary),
                "blis": {"ref": pin.get("ref"), "commit": pin.get("commit"),
                         "binary_sha256": (pin.get("binary") or {}).get("sha256")},
-               "seeds": seeds, "horizon_us": BR.horizon_us(CK.traffic_end_us(traffic)),
+               "seeds": seeds, "horizon_us": horizon,
                "timeout_s": BR.TIMEOUT_S,
                "t0": TR._at(day, str((traffic.get("span") or {}).get("start"))),
                "windows": [{"start": w["start"], "end": w["end"], "hhmm": w["hhmm"]}
                            for w in wins],
-               "flags": {RUN.BEFORE: json.loads(before[T.FLAGS]),
-                         **{d: json.loads(f[T.FLAGS]) for d, f in sides.items()}},
+               "flags": {RUN.BEFORE: {**json.loads(before[T.FLAGS]), **extra_flags},
+                         **{d: {**json.loads(f[T.FLAGS]), **extra_flags}
+                            for d, f in sides.items()}},
                "change": what,
                "check": {"check_id": check.get("check_id"), "outcome": "passed",
                          "by": CK.outcome(case, check).get("by"),
@@ -479,10 +555,16 @@ class BlisAdapter(Adapter):
                                     for k in ("level", "level_measure", "shape",
                                               "shape_measure")}},
                "goals": specs, "warnings": warnings,
-               "known_gaps": list(check.get("known_gaps") or []),
+               "known_gaps": gaps,
                "after_check": checks,
                "cost_estimate": est,
-               **({"sweep": sweep} if sweep is not None else {})}
+               **({"sweep": sweep} if sweep is not None else {}),
+               **({"load": load} if load is not None else {}),
+               **({"busiest": busy,
+                   "windows_how": "the busiest 5-minute window of the problem's windows "
+                                  "(traffic.json), with its warm-up hour before it; a request "
+                                  "counts in the window it arrived in"}
+                  if busy is not None else {})}
         files = {RUN.RUN_FILE: (json.dumps(run, indent=1, sort_keys=True) + "\n").encode(),
                  RUN.CHECK_COPY: (twin / CK.CHECK).read_bytes()}
         for side_name, side in ((RUN.BEFORE, before), *sides.items()):
@@ -490,7 +572,15 @@ class BlisAdapter(Adapter):
                 files[f"{side_name}/{n}"] = text.encode("utf-8")
         from ascender.investigation import _module
         known = [s for s in specs if not s.get("why")]
-        if sweep is None:
+        if load is not None:
+            how = [f"load xk: {what['what']}",
+                   f"the twin of {case['pool_id']} on {day}, its check {check.get('check_id')} "
+                   "passed",
+                   f"today's load, then each k, with seeds {', '.join(map(str, seeds))} and "
+                   "BLIS's settle detector, one BLIS process at a time; the answer is the first "
+                   "k where a goal met today is missed or the twin overloads"]
+            how += [f"left out: k = {x['value']!r}: {x['why']}" for x in load["left_out"]]
+        elif sweep is None:
             how = [f"the change: {what['what']}",
                    f"the twin of {case['pool_id']} on {day}, its check {check.get('check_id')} "
                    "passed",
@@ -510,6 +600,12 @@ class BlisAdapter(Adapter):
                       "check_id": check.get("check_id"), "seeds": seeds,
                       "goals": [s.get("id") for s in specs], "cost_estimate": est,
                       "warnings": warnings,
+                      **({"load": {"values": [p["value"] for p in load["points"]],
+                                   "detector": CAP.DETECTOR, "left_out": load["left_out"]}}
+                         if load is not None else {}),
+                      **({"busiest": {k: busy[k] for k in ("start", "end", "from",
+                                                           "requests", "kept_requests")}}
+                         if busy is not None else {}),
                       **({"sweep": {"values": [p["value"] for p in sweep["points"]],
                                     "current": sweep["current"],
                                     "goal_id": sweep.get("goal_id"),
@@ -657,6 +753,79 @@ class BlisAdapter(Adapter):
                  "how": cands.get("how"), "front": {"timeout_s": FR.TIMEOUT_S}}
         return sides, what, warnings, sweep, checks
 
+    def _load_sides(self, before: Mapping[str, str], change: dict[str, Any],
+                    case: Mapping[str, Any]
+                    ) -> tuple[dict[str, dict[str, str]], dict[str, Any], list[str],
+                               dict[str, Any], dict[str, Any]]:
+        """Load xk's after-twins (module doc, "Capacity questions"): ({dir:
+        files}, the loads as one change, warnings, run.json's `load`, each
+        one's check: none, as the scenario is not changed)."""
+        from ascender.investigation import sim_check as SC
+        from ascender.sim import capacity as CAP, change as CH, traffic as TR
+        from ..preparation import PrepareError
+        setting = str(change["setting"])
+        ks = list(change["values"]) if "values" in change else [change.get("value")]
+        sides: dict[str, dict[str, str]] = {}
+        points, left_out = [], []
+        try:
+            today = sum(CAP.window_count(w) for w in CAP._windows(
+                CAP._load(before[TR.TRAFFIC])))
+        except CAP.CapacityError as e:
+            raise PrepareError(f"the twin's traffic can't be read: {e}") from None
+        for v in ks:
+            k = SC.load_k(v)
+            if k is not None and k == 1:
+                left_out.append({"value": v, "why": "k = 1 is today's load: the before run "
+                                                    "stands for it"})
+                continue
+            try:
+                after, what = CH.apply(before, {"setting": setting, "value": v},
+                                       facts={}, record={})
+            except (CH.ChangeError, ValueError) as e:
+                raise PrepareError(f"the load {v!r} can't be written into the twin: {e}") \
+                    from None
+            d = f"after-{len(points) + 1}"
+            sides[d] = after
+            points.append({"id": f"k{len(points) + 1}", "dir": d, "value": what["value"],
+                           "change": what, "requests": what["requests"]["after"]})
+        if not points:
+            raise PrepareError("no load is left to run: "
+                               + "; ".join(f"{x['value']!r}: {x['why']}" for x in left_out))
+        vals = ", ".join(f"{p['value']:g}" for p in points)
+        what = {"kind": "load", "setting": setting, "values": [p["value"] for p in points],
+                "role": None,
+                "what": (f"every window's requests times each of k = {vals} (whole requests; "
+                         "the sizes kept), each run with BLIS's settle detector")}
+        cands = plan_candidates(case, setting)
+        load = {"setting": setting, "points": points, "left_out": left_out,
+                "requests": today,
+                "how": cands.get("how") or "the k the plan names"}
+        return sides, what, [], load, {}
+
+    def _step_sides(self, before: Mapping[str, str], change: dict[str, Any],
+                    traffic: Mapping[str, Any], *, facts: Mapping[str, Any],
+                    record: Mapping[str, Any], binary: Path
+                    ) -> tuple[dict[str, str], dict[str, dict[str, str]], dict[str, Any],
+                               list[str], dict[str, Any], dict[str, Any]]:
+        """One server fewer or more (module doc, "Capacity questions"): (the
+        before files with the busiest window's traffic, {"after": files},
+        what changed, warnings, its check, the busiest window)."""
+        from ascender.sim import capacity as CAP, run as RUN, traffic as TR
+        from ..preparation import PrepareError
+        try:
+            busy = CAP.busiest(traffic)
+            trimmed, _n = CAP.trim(before[TR.TRAFFIC], busy["from_us"], busy["end_us"])
+        except CAP.CapacityError as e:
+            raise PrepareError(f"the busiest window can't be cut from the traffic: {e}") \
+                from None
+        before = dict(before)
+        before[TR.TRAFFIC] = trimmed
+        sides, what, warnings, checks = self._one_side(before, change, facts=facts,
+                                                       record=record, binary=binary)
+        what = dict(what, what=f"{what['what']}, on the busiest window ({busy['start']} UTC) "
+                               "and its warm-up")
+        return before, {RUN.AFTER: sides[RUN.AFTER]}, what, warnings, checks, busy
+
     def execute(self, record: dict, ctx: AdapterContext) -> LaunchSpec:
         argv = list(record["argv"])
         if argv[1:3] != ["-m", RUN_MODULE]:
@@ -802,6 +971,10 @@ class BlisAdapter(Adapter):
         else:
             notes.append("the finding's study was not found, so compare.json and check.json "
                          "were not copied; cite them from the run's output folder")
+        if doc.get("load"):
+            return self._collect_load(base, doc, check, rel_cmp or str(o / CP.FILE),
+                                      rel_check or str(o / RUN.CHECK_COPY), rel_cmp,
+                                      rel_check, notes)
         if doc.get("sweep"):
             return self._collect_sweep(base, doc, check, rel_cmp or str(o / CP.FILE),
                                        rel_check or str(o / RUN.CHECK_COPY), rel_cmp,
@@ -831,8 +1004,10 @@ class BlisAdapter(Adapter):
                      rel_check: str) -> list[dict[str, Any]]:
         """A sweep's draft claims: each goal's value with the current value
         (once), and with each value tried, and the difference; the check's
-        level score."""
-        sw = doc.get("sweep") or {}
+        level score. A load xk run's too (the current value is today's
+        load)."""
+        sw = doc.get("sweep") or ({"current": {"words": "today's load"}}
+                                  if doc.get("load") else {})
         cond = (f"pool twin of {doc.get('pool_id')} on {doc.get('day')}, BLIS "
                 f"{(doc.get('blis') or {}).get('ref')}, seeds "
                 f"{', '.join(map(str, doc.get('seeds') or []))}, measured (sim)")
@@ -866,6 +1041,56 @@ class BlisAdapter(Adapter):
                         "value": lv, "condition": f"the twin replayed against its day; {cond}",
                         "evidence": rel_check})
         return out
+
+    def _collect_load(self, base: dict, doc: Mapping[str, Any], check: Mapping[str, Any],
+                      cmp_path: str, check_path: str, rel_cmp: Optional[str],
+                      rel_check: Optional[str], notes: list[str]) -> dict:
+        """collect for a load xk run (module doc, "Capacity questions"): each
+        goal at today's load and at each k, the settle verdicts, and the
+        limit (the first k where a goal met today is missed or the twin
+        overloads)."""
+        claims = self.sweep_claims(doc, check, cmp_path, check_path)
+        lim = doc.get("limit") or {}
+        if isinstance(lim.get("k"), (int, float)):
+            claims.append({"id": "sim-load-limit",
+                           "metric": "the first load (k x today's requests) where a goal met "
+                                     "today is missed or the twin overloads",
+                           "value": lim["k"],
+                           "condition": f"{lim.get('words')}; {lim.get('how')}; pool twin of "
+                                        f"{doc.get('pool_id')} on {doc.get('day')}, measured "
+                                        "(sim)",
+                           "evidence": cmp_path})
+        effects = list(doc.get("side_effects") or [])
+        ld = doc.get("load") or {}
+        lims = [{"source": "blis", "text": t} for t in doc.get("known_gaps") or []]
+        lims += [{"source": "sim_check", "text": t} for t in doc.get("warnings") or []]
+        lims.append({"source": "adapter", "text": "the numbers are the pool twin's, simulated "
+                     "by BLIS on the problem's day with its traffic scaled; they are measured "
+                     "(sim), not measured on the cluster"})
+        first = (doc.get("candidates") or [{}])[0]
+        not_known = [f"goal {g.get('id')}: {g.get('why')}" for g in first.get("goals") or []
+                     if not g.get("known")]
+        not_known += [f"load x{x.get('value')} left out: {x.get('why')}"
+                      for x in ld.get("left_out") or []]
+        settle = []
+        for c in doc.get("candidates") or []:
+            st = c.get("settle") or {}
+            settle.append(f"load x{c.get('value'):g}: overloaded {st.get('overloaded')} "
+                          f"({st.get('states')})")
+        notes = list(notes) + [str(lim.get("words") or "no limit was worked out"),
+                               "BLIS's settle detector, at today's load: overloaded "
+                               f"{(ld.get('today') or {}).get('overloaded')}"] + settle
+        expl = (f"tried {len(doc.get('candidates') or [])} load(s) against today's; "
+                f"{lim.get('words') or 'no limit was worked out'}"
+                + (f"; side effects: {'; '.join(effects)}" if effects else ""))
+        return dict(base, state="collected", partial=False, claims=claims,
+                    side_effects=effects, not_known=not_known, compare=rel_cmp,
+                    check=rel_check, limitations=lims, notes=notes,
+                    outcome={"classification": "other", "reason": expl},
+                    limit=lim, candidates=[
+                        {k: c.get(k) for k in ("id", "value", "what", "goals", "settle",
+                                               "side_effects")}
+                        for c in doc.get("candidates") or []])
 
     def _collect_sweep(self, base: dict, doc: Mapping[str, Any], check: Mapping[str, Any],
                        cmp_path: str, check_path: str, rel_cmp: Optional[str],

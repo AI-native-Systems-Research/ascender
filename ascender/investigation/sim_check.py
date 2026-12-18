@@ -8,9 +8,10 @@ The answer is exactly one of four, on the first line of output:
 
   yes              a vLLM setting `blis fields` lists as modelled (with
                    where to write it), a server count (the instance run
-                   flags), or a router setting when `blis run --check`
-                   accepts the pool twin with the change written into its
-                   router config
+                   flags; also one server fewer or more), load xk when the
+                   pool twin and its traffic are there, or a router setting
+                   when `blis run --check` accepts the pool twin with the
+                   change written into its router config
   no               a vLLM setting `blis fields` lists as not_modelled (with
                    its BLIS issue), or a router change `blis run --check`
                    refuses while it accepts the twin as it is (with BLIS's
@@ -51,6 +52,22 @@ for the owner (open question 5 on issue #209).
 **A server count** (`--num-instances`, `--prefill-instances`,
 `--decode-instances`, "decode servers", "replicas", ...) is yes: the
 instance run flags set it.
+
+**Capacity questions** (#209, phase 7) are not vLLM fields:
+
+  load xk          "load", "load xk", "load ×k", "traffic load": every
+                   window of the twin's traffic carries k times its
+                   requests (the sizes kept). Yes when the finding's pool
+                   twin and its traffic are there (--twin), else not
+                   established (they are built first). A k given (--value)
+                   must be a number above 0. With no k, the run tries
+                   DEFAULT_LOADS (1.2, 1.5 and 2), each with BLIS's settle
+                   detector, as one run.
+  one server fewer "one server fewer", "one decode server more", "one fewer
+  or more         prefill server", ...: the instance run flags, one up or
+                   down. Yes. In a pool with prefill and decode servers, the
+                   name (or the run's role) says which side. The run covers
+                   the busiest window of the problem's hours only.
 
 **A router setting** is any path in the EPP's EndpointPickerConfig
 (`flowControl.priorityBands[0].maxRequests`), a plugin's parameter
@@ -99,6 +116,9 @@ STATUS_ANSWER = {"modelled": YES, "not_modelled": NO, "proven_inert": NO_EFFECT,
 #: the pinned release).
 INSTANCE_FLAGS = {None: "--num-instances", "prefill": "--prefill-instances",
                   "decode": "--decode-instances"}
+#: The loads a "load xk" run tries when the plan names no k (#209, phase 7):
+#: today's traffic times each of these.
+DEFAULT_LOADS = (1.2, 1.5, 2)
 #: The pool twin's files (ascender/sim/twin.py). The scenario names its
 #: router config file itself (`router: {endpoint_picker_config: FILE}`).
 TWIN_SCENARIO, TWIN_FLAGS = "scenario.yaml", "flags.json"
@@ -113,6 +133,11 @@ OFFLOAD_WHY = (
 
 _COUNT = re.compile(r"^(?:num |number of )?(?:(prefill|decode) )?"
                     r"(?:instances?|servers?|replicas?|pods?)(?: count)?$")
+_LOAD = re.compile(r"^(?:traffic |request )?load(?: ?[x×*] ?k)?$")
+_STEP = re.compile(r"^one (?:(more|fewer|less) (?:(prefill|decode) )?"
+                   r"(?:servers?|replicas?|pods?|instances?)"
+                   r"|(?:(prefill|decode) )?(?:servers?|replicas?|pods?|instances?) "
+                   r"(more|fewer|less))$")
 _ROUTER_PREFIX = re.compile(r"^(?:epp|router)\s*[:.]\s*", re.I)
 _CAMEL_OR_INDEX = re.compile(r"[a-z][A-Z]|\[\d+\]")
 _SEGMENT = re.compile(r"^([^\[\]]+)((?:\[\d+\])*)$")
@@ -291,6 +316,49 @@ def server_count(name: str) -> Optional[str]:
                      .lower().split())
     m = _COUNT.match(words)
     return INSTANCE_FLAGS[m.group(1)] if m else None
+
+
+def capacity(name: str) -> Optional[dict[str, Any]]:
+    """A capacity question (#209, phase 7), or None: {"kind": "load"}, or
+    {"kind": "server-step", "step": +1 | -1, "role": None | "prefill" |
+    "decode"}."""
+    words = " ".join(str(name).strip().strip("`'\"").replace("-", " ").replace("_", " ")
+                     .lower().split())
+    if _LOAD.match(words):
+        return {"kind": "load"}
+    m = _STEP.match(words)
+    if m:
+        way, role = m.group(1) or m.group(4), m.group(2) or m.group(3)
+        return {"kind": "server-step", "step": 1 if way == "more" else -1, "role": role}
+    return None
+
+
+def step_words(step: int, role: Optional[str]) -> str:
+    """"one decode server fewer", "one server more"."""
+    return f"one {role + ' ' if role else ''}server {'more' if step > 0 else 'fewer'}"
+
+
+def setting_key(text: str, role: Optional[str] = None) -> str:
+    """One key for each way of writing a setting: a vLLM flag or field name
+    as _key gives it, "load" for load xk, and "server-1:decode" (the step and
+    the role; `role` when the name gives none) for one server fewer or
+    more. The plan's row and the run's change are matched by it."""
+    name = _split(str(text))[0]
+    cap = capacity(name)
+    if cap is None:
+        return _key(name)
+    if cap["kind"] == "load":
+        return "load"
+    return f"server{cap['step']:+d}:{cap['role'] or role or 'all'}"
+
+
+def load_k(value: Any) -> Optional[float]:
+    """A load's k as a number above 0, or None."""
+    try:
+        k = float(str(value).strip().lstrip("x×*").strip())
+    except (TypeError, ValueError):
+        return None
+    return k if k > 0 and k == k and k != float("inf") else None
 
 
 def _router_names(facts: Mapping[str, Any]) -> tuple[set, set]:
@@ -534,6 +602,38 @@ def _router_answer(out: dict, path: str, value: Any, facts: Mapping[str, Any],
 # --------------------------------------------------------------------------- #
 
 
+def _load_answer(out: dict, value: Any, twin: Optional[Path]) -> dict:
+    """load xk: yes when the pool twin and its traffic are there."""
+    from ascender.sim import traffic as TR
+    ks = DEFAULT_LOADS
+    out.update(kind="load")
+    head = ("load xk is a capacity question: every window of the twin's traffic carries k "
+            "times its requests, the sizes kept")
+    if value is not None:
+        k = load_k(value)
+        if k is None:
+            out["why"] = f"{head}, and k must be a number above 0, not {value!r}"
+            return out
+        ks = (k,)
+    out["loads"] = list(ks)
+    if twin is None:
+        out["why"] = (f"{head}, so it needs the finding's pool twin and its traffic, and "
+                      f"{NO_TWIN}; `ascender sim traffic --case ID --day D` then builds its "
+                      "traffic")
+        return out
+    twin = Path(twin)
+    missing = [n for n in (TWIN_SCENARIO, TR.TRAFFIC, TR.RECORD) if not (twin / n).is_file()]
+    if missing:
+        out["why"] = (f"{head}, but {twin} holds no {' or '.join(missing)} (`ascender sim twin` "
+                      "and `ascender sim traffic --case ID --day D` build them)")
+        return out
+    out["answer"] = YES
+    out["why"] = (f"{head}: the twin and its traffic are there; the run tries k = "
+                  + ", ".join(f"{k:g}" for k in ks)
+                  + ", each with BLIS's settle detector (--detectors settle), as one run")
+    return out
+
+
 def _field_answer(out: dict, f: Mapping[str, Any], value: Any) -> dict:
     st, fname = f.get("status"), f.get("name")
     out.update(kind="vllm", field=fname, status=st, write_as=f.get("write_as"),
@@ -584,6 +684,19 @@ def check(setting: str, facts: Optional[Mapping[str, Any]] = None, *,
     f = find_field(name, facts)
     if f is not None:
         return _field_answer(out, f, value)
+    cap = capacity(name)
+    if cap is not None and cap["kind"] == "load":
+        return _load_answer(out, value, twin)
+    if cap is not None:
+        flag = INSTANCE_FLAGS[cap["role"]]
+        out.update(kind="server-step", answer=YES, step=cap["step"], role=cap["role"],
+                   flag=flag,
+                   why=(f"{step_words(cap['step'], cap['role'])}: a server count, which BLIS "
+                        f"sets with the run flag {flag}"
+                        + ("" if cap["role"] else " (or the prefill or decode flag, in a pool "
+                                                  "with both)")
+                        + "; the run covers the busiest window of the problem's hours only"))
+        return out
     flag = server_count(name)
     if flag:
         out.update(kind="server-count", answer=YES, flag=flag,
@@ -601,16 +714,17 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description="Can the simulator model this setting? Answers yes, no, no effect or "
                     "not established, from BLIS's own field list (`ascender sim facts`).")
-    ap.add_argument("setting", help="a vLLM flag or field name, a server count, or a router "
-                                    "setting path")
+    ap.add_argument("setting", help="a vLLM flag or field name, a server count (also \"one "
+                                    "server fewer\" or \"one server more\"), \"load\" (load xk), "
+                                    "or a router setting path")
     ap.add_argument("--facts", default=None,
                     help=f"BLIS's field list to read; default ${FACTS_ENV}, else the one "
                          "`ascender sim facts` saved next to the lock")
     ap.add_argument("--value", default=None, help="the value the change would set: a value "
                     "outside the ones BLIS was tested on adds a warning; a router setting "
-                    "needs it")
+                    "needs it; for load xk, the k")
     ap.add_argument("--twin", default=None, help="the pool twin's folder, for a router "
-                    "setting (`ascender sim twin` builds it)")
+                    "setting or load xk (`ascender sim twin` builds it)")
     ap.add_argument("--binary", default=None, help="the pinned BLIS binary, for --twin")
     ap.add_argument("--json", action="store_true", help="print the full result as JSON")
     args = ap.parse_args(argv)

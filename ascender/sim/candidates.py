@@ -37,6 +37,10 @@ kept, the lowest and the highest always among them.
 
 A server count or a router setting is not a field BLIS lists with tested
 values, so it gets no candidates here: its lead must name the value.
+
+Load xk with no k (#209, phase 7) gets the default loads,
+sim_check.DEFAULT_LOADS (1.2, 1.5 and 2): one run tries them all against
+today's traffic (type "load").
 """
 from __future__ import annotations
 
@@ -173,10 +177,17 @@ def text(value: Any) -> str:
 
 def from_answer(answer: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     """The candidates for a sim_check answer: a yes for a vLLM setting with
-    no value. None for anything else (a server count, a router setting, a
-    value given, or not a yes)."""
-    if answer.get("answer") != "yes" or answer.get("kind") != "vllm" \
-            or answer.get("value") is not None:
+    no value, or for load xk with no k. None for anything else (a server
+    count, a router setting, a value given, or not a yes)."""
+    if answer.get("answer") != "yes" or answer.get("value") is not None:
+        return None
+    if answer.get("kind") == "load":
+        from ascender.investigation import sim_check as SC
+        return {"field": "load", "values": list(SC.DEFAULT_LOADS), "type": "load",
+                "how": ("the default loads: today's traffic times each of "
+                        + ", ".join(f"{k:g}" for k in SC.DEFAULT_LOADS)
+                        + ", each with BLIS's settle detector"), "warnings": {}}
+    if answer.get("kind") != "vllm":
         return None
     return pick(answer.get("field"), answer.get("tested"))
 

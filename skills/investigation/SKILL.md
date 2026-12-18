@@ -277,7 +277,12 @@ the values to try in the plan's record (`sim_candidates`, picked from the
 ranges BLIS tested): give them as `change.values` instead of `value`, and
 one run tries them all, ranks them with `blis front` and names the best
 value for the finding's goal; the answer must say that `blis front`'s
-scores only rank the values tried in this run. `RT prepare` writes the
+scores only rank the values tried in this run. A capacity question is a
+change too: `load` (every window's requests times k; with no k in the
+plan, give the plan's loads 1.2, 1.5 and 2 as `values`, and the answer
+names the first k where a goal met today is missed or the twin overloads)
+or `one server fewer` / `one decode server more` (no value; it runs on the
+busiest window only). `RT prepare` writes the
 after-twin, runs `blis run --check` on it, and computes the run's cost from
 the check's measured speed (dollars 0: it runs on this computer's CPU).
 That computed cost is what the limit is checked against. If the twin or
