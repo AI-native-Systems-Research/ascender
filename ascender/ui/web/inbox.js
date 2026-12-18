@@ -165,8 +165,11 @@ function cards() {
   const list = clear(document.getElementById("cards"));
   const head = clear(document.getElementById("list-head"));
   const name = view.folders.find((f) => f.key === app.state.folder).name;
-  head.append(h("h2", {}, name), h("span", { class: "muted" },
-    `${view.total} card${view.total === 1 ? "" : "s"}`));
+  // The folder's count is on its pill at the left; the head counts only
+  // while a pool or a search narrows the list.
+  head.append(h("h2", {}, name), app.state.q || app.state.pool
+    ? h("span", { class: "muted" }, view.total === 1 ? "1 card matches" : `${view.total} cards match`)
+    : "");
   if (view.pickup && ["needs", "done"].includes(app.state.folder)) {
     list.appendChild(h("p", { class: "pickup small muted" }, view.pickup.words,
       app.state.folder === "done" ? "." : h("span", {}, " (", h("a", { href: "#/done" }, "see Done"), ").")));
