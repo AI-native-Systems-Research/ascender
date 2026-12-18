@@ -526,3 +526,78 @@ def test_the_event_names_the_cluster_once_cluster_yaml_is_there(ws):
     (ws / "cluster.yaml").write_text(yaml.safe_dump(f8.CLUSTER, sort_keys=False))
     _write(ws, "claude-code")
     assert _events(ws, guard.WRITTEN)[0]["cluster_id"] == f8.CLUSTER["cluster_id"]
+
+
+# --------------------------------------------------------------------------- #
+# The standing rule: the bare on/off stay blocked; `set` only where scheduled
+# --------------------------------------------------------------------------- #
+
+
+SET_RULE = "Bash(*ascender standing-rule set*)"
+
+
+def _blocked(cmd: str, rules) -> bool:
+    from fnmatch import fnmatchcase
+    return any(fnmatchcase(cmd, r[len("Bash("):-1]) for r in rules if r.startswith("Bash("))
+
+
+def _codex_blocked(cmd: str, table) -> bool:
+    words = cmd.split()
+    for pats in table.values():
+        for pat in pats:
+            if len(words) >= len(pat) and all(
+                    (w in p) if isinstance(p, tuple) else w == p for w, p in zip(words, pat)):
+                return True
+    return False
+
+
+ON_OFF = ("ascender standing-rule on --who Avery",
+          "ascender standing-rule off --who Avery",
+          ".venv/bin/ascender standing-rule on --who Avery --workspace w")
+SET = ("ascender standing-rule set on --workspace w",
+       "ascender standing-rule set on --workspace w --write --digest abc --who Avery "
+       "--by Helper --quote \"yes abc\"",
+       "ascender standing-rule set off --workspace w")
+
+
+def test_the_bare_on_and_off_are_still_blocked_everywhere():
+    for cmd in ON_OFF:
+        assert _blocked(cmd, guard.RULES) and _blocked(cmd, guard.SCHEDULED), cmd
+    for cmd in ON_OFF[:2]:
+        assert _codex_blocked(cmd, guard.CODEX), cmd
+
+
+def test_set_is_not_blocked_in_the_attended_list():
+    assert SET_RULE not in guard.RULES and SET_RULE not in guard.CODEX
+    for cmd in SET:
+        assert not _blocked(cmd, guard.RULES), cmd
+        assert not _codex_blocked(cmd, guard.CODEX), cmd
+
+
+def test_set_is_blocked_in_the_scheduled_list():
+    assert guard.SCHEDULED_ONLY == (SET_RULE,)
+    assert guard.SCHEDULED == guard.RULES + guard.SCHEDULED_ONLY
+    assert SET_RULE in guard.WORDS and set(guard.SCHEDULED_CODEX) == {SET_RULE}
+    for cmd in SET:
+        assert _blocked(cmd, guard.SCHEDULED), cmd
+        assert _codex_blocked(cmd, guard.SCHEDULED_CODEX), cmd
+    assert not _codex_blocked("ascender standing-rule show", guard.SCHEDULED_CODEX)
+
+
+def test_the_scheduled_folder_docs_hold_the_scheduled_list():
+    """docs/getting-started.md's scheduled folder settings (Option A) block
+    every rule of SCHEDULED, and its Codex rules file blocks `set`."""
+    import re
+    root = Path(__file__).resolve().parents[1]
+    text = (root / "docs" / "getting-started.md").read_text(encoding="utf-8")
+    block = re.search(r"### Option A.*?```json\n(.*?)```", text, re.S).group(1)
+    deny = json.loads(block)["permissions"]["deny"]
+    for r in guard.SCHEDULED:
+        if r.startswith("Edit("):
+            continue  # the scheduled folder names the workspace's full path
+        assert r in deny, r
+    codex = re.search(r"### Option B.*?### Option C", text, re.S).group(0)
+    assert 'prefix_rule(pattern=["ascender", "standing-rule", "set"], ' \
+           'decision="forbidden")' in codex
+    host = (root / "references" / "host-setup.md").read_text(encoding="utf-8")
+    assert SET_RULE in host

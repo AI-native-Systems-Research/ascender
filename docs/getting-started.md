@@ -119,12 +119,19 @@ Always use `~/git/ascender/.venv/bin/ascender`, not another copy.
 - **The standing rule.** It is off by default. While it's off, Ascender
   does the easy steps by itself but waits for you before each test plan,
   answer and verdict. While it's on, Ascender does those itself, and asks
-  you only for what's costly or unclear. You turn it on once, from your
-  own terminal:
+  you only for what's costly or unclear. The setup skill asks you about it
+  up front. If you want it on, your agent shows you what turns on and a
+  short code (`ascender standing-rule set on`), once `cluster.yaml` is
+  written, and turns it on only when you reply with that code. Or turn it
+  on yourself, from your own terminal:
 
   ```
   ascender standing-rule on --who "Your Name"
   ```
+
+  With no cost limit (below), every simulator run still asks you. If a
+  pool is often scaled to 0, leave out the `cluster-change` step
+  (`--without cluster-change`; section 9 says why).
 
 - **The cost limit**, in `cluster.yaml`. It sets how big a simulator run
   may be before it needs your go:
@@ -311,6 +318,7 @@ Now pick one of the three options below.
       "Bash(*ascender ui*)",
       "Bash(*ascender standing-rule on*)",
       "Bash(*ascender standing-rule off*)",
+      "Bash(*ascender standing-rule set*)",
       "Bash(*refresh-prom-token*)"
     ]
   }
@@ -318,7 +326,10 @@ Now pick one of the three options below.
 ```
 
 The `deny` list is the guard list from `references/host-setup.md`, with
-the workspace's full path. Once the standing rule is on, you may drop the
+the workspace's full path, and two lines for scheduled runs only: the
+`cluster.yaml` edit, and `ascender standing-rule set` (your agent may turn
+the rule on or off for you, on your reply with its short code, but never
+in a scheduled run). Once the standing rule is on, you may drop the
 `capture_prom` line (`references/host-setup.md` says why).
 
 **2. Make the task.** In the desktop app:
@@ -375,11 +386,13 @@ folder in Codex once, and say yes when it asks.
 Codex has no file block list like Claude's. Its sandbox keeps writes
 inside the folders above. While `ASCENDER_UNATTENDED=1` is set, Ascender
 itself refuses to file issues, start the page, or turn the standing rule
-on or off. As a second guard, block the GitHub CLI with a Codex rule, in
+on or off. As a second guard, block the GitHub CLI and
+`ascender standing-rule set` with Codex rules, in
 `~/ascender-workspaces/my-cluster-daily/.codex/rules/default.rules`:
 
 ```
 prefix_rule(pattern=["gh"], decision="forbidden")
+prefix_rule(pattern=["ascender", "standing-rule", "set"], decision="forbidden")
 ```
 
 **2. Make the task.** In the ChatGPT desktop app:
@@ -624,8 +637,10 @@ the plan, reject a work item, or reopen a finding.
   answer it `fixed`.
 - File an issue on GitHub, in a session with you there.
 - Hand a work item to your operators.
-- Turn the standing rule on or off, and set the cost limit and the notify
-  command.
+- Decide on the standing rule, and set the cost limit and the notify
+  command. Your agent may switch the rule on or off for you, but only on
+  your reply with its short code (`ascender standing-rule set`), and never
+  in a scheduled run.
 - Give your go on a change to `cluster.yaml`. An agent may draft one
   (`ascender cluster change draft`), and a `declare`, `retire` or `fix`
   answer on a pool-change item drafts one; it waits as a go card with a
@@ -705,6 +720,7 @@ waits. The rest is there when you want to do a step yourself.
 | `ascender ui` | The page in your browser |
 | `ascender inbox` | What waits on you, as a list |
 | `ascender standing-rule show` | Whether the rule is on, and what it covers |
+| `ascender standing-rule set on` | Shows what turns on, and a short code. Your agent turns the rule on only on your reply with that code (`set off` turns it off). Your own terminal: `on --who` or `off --who` |
 | `ascender approvals` | Every go and approval, and who gave it |
 | `ascender move-on` | Each finding's next step, and whether a run may do it |
 | `ascender preflight` | What a study can do on this machine: capture, log read, code fetch. Says what to fix. Tries the key with one small read-only query; never shows or saves it |

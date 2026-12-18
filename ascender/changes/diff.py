@@ -35,13 +35,19 @@ workspace's image-versions.json knows as vLLM (ascender.collect.vllm_info).
 Missing is never "unchanged": a type or part not collected on either day
 is "not known", with why. An env value withheld on either day is "can't
 tell".
+
+A first record is not a change either. A version no earlier day recorded
+is "first-seen" (diff_versions). A configmap that no workload in its
+namespace mounts or reads env from is still listed when it changes, but
+marked `no_user`: no finding depends on it (Kubernetes' own
+`kube-root-ca.crt` and the like).
 """
 from __future__ import annotations
 
 import difflib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from ascender.collect import vllm_info
 
@@ -134,7 +140,17 @@ def _fields(obj: Mapping[str, Any], rtype: str) -> dict[str, Any]:
 
 
 def _configmap_refs(obj: Mapping[str, Any], rtype: str) -> set[str]:
-    spec = _template(obj, rtype).get("spec") or {}
+    """The configmaps a workload mounts or reads env from. A
+    LeaderWorkerSet's leader template counts as well as its worker's."""
+    names = _pod_configmap_refs(_template(obj, rtype).get("spec") or {})
+    if rtype == "leaderworkersets":
+        leader = ((obj.get("spec") or {}).get("leaderWorkerTemplate") or {}).get(
+            "leaderTemplate") or {}
+        names |= _pod_configmap_refs(leader.get("spec") or {})
+    return names
+
+
+def _pod_configmap_refs(spec: Mapping[str, Any]) -> set[str]:
     names = {str((v.get("configMap") or {}).get("name")) for v in spec.get("volumes") or []
              if isinstance(v, Mapping) and v.get("configMap")}
     for v in spec.get("volumes") or []:
@@ -398,6 +414,12 @@ def diff_config(was: Mapping[str, Any], now: Mapping[str, Any]) -> dict[str, Any
             continue
         base = {k: (b or a)[k] for k in ("namespace", "type", "name", "component", "pools",
                                          "pool_told", "epp")}
+        if base["type"] == "configmaps":
+            used = sorted(set((a or {}).get("used_by") or []) | set((b or {}).get("used_by")
+                                                                    or []))
+            base["used_by"] = used
+            if not used:
+                base["no_user"] = True
         if a is None or b is None:
             out["changes"].append(dict(base, object=key, kind="appeared" if a is None else "gone"))
             continue
@@ -410,23 +432,67 @@ def diff_config(was: Mapping[str, Any], now: Mapping[str, Any]) -> dict[str, Any
     return out
 
 
-def diff_versions(was: Mapping[str, Any], now: Mapping[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {"changes": [], "not_known": []}
+#: A version on record for the first time: no earlier day recorded it.
+FIRST_SEEN = "first-seen"
+
+
+def diff_versions(was: Mapping[str, Any], now: Mapping[str, Any],
+                  look_back: Optional[Callable[[str], Optional[tuple[str, Mapping[str, Any]]]]]
+                  = None, pool_before: Optional[Callable[[Any], bool]] = None
+                  ) -> dict[str, Any]:
+    """What changed from `was` to `now` (two version_facts).
+
+    A record is not a change. An item `was` lacks is compared with the
+    newest older day that recorded it (`look_back(key)` gives that day and
+    its item). When no day did, it "appeared" if `was`, or an older day
+    (`pool_before(pool)`), recorded any version of its pool: a new
+    container or router in a known pool, even when the day between missed
+    the pool. Otherwise it is "first-seen" (a new pool), listed apart and
+    never a change. Likewise an item `now` lacks is
+    "gone" only when `now` records some version of its pool; otherwise it
+    is "not known". A supplied version is the owner's own record: its
+    first record is "first-seen", its removal "gone"."""
+    out: dict[str, Any] = {"changes": [], "not_known": [], "first_seen": []}
     if was.get("status") != COLLECTED or now.get("status") != COLLECTED:
         out["not_known"].append({"what": "versions", "why": now.get("why")
                                  if now.get("status") != COLLECTED else was.get("why")})
         return out
     wi, ni = was.get("items") or {}, now.get("items") or {}
+
+    def held(items: Mapping[str, Any]) -> set[Any]:
+        """The pools with some version recorded."""
+        return {i.get("pool") for k, i in items.items() if not k.startswith("supplied/")}
+
+    held_was, held_now = held(wi), held(ni)
     for key in sorted(set(wi) | set(ni)):
         a, b = wi.get(key), ni.get(key)
+        was_day = None
+        if a is None and look_back is not None:
+            got = look_back(key)
+            if got is not None:
+                was_day, a = got
         if a is not None and b is not None and a["images"] == b["images"]:
             continue
         base = dict(b or a)
         base["code"] = (base.get("container") in CODE_CONTAINERS or bool(base.get("vllm_server"))
                         or key.startswith("supplied/"))
-        out["changes"].append(dict(base, object=key,
-                                   kind="appeared" if a is None else "gone" if b is None
-                                   else "changed",
-                                   was=None if a is None else a["images"],
-                                   now=None if b is None else b["images"]))
+        if a is None:
+            if not key.startswith("supplied/") and (
+                    base.get("pool") in held_was
+                    or (pool_before is not None and pool_before(base.get("pool")))):
+                # new in a pool recorded before: a real change
+                out["changes"].append(dict(base, object=key, kind="appeared", was=None,
+                                           now=b["images"]))
+            else:
+                out["first_seen"].append(dict(base, object=key, kind=FIRST_SEEN))
+            continue
+        if b is None and not key.startswith("supplied/") and a.get("pool") not in held_now:
+            out["not_known"].append({"what": key, "why": f"pool {a.get('pool')} has no "
+                                     "version recorded on this day; not called gone"})
+            continue
+        ch = dict(base, object=key, kind="gone" if b is None else "changed",
+                  was=a["images"], now=None if b is None else b["images"])
+        if was_day is not None:
+            ch["was_day"] = was_day
+        out["changes"].append(ch)
     return out

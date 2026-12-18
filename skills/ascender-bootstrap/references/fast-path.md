@@ -19,6 +19,8 @@ type the code for them, never run the tick, never commit or push.
 - The Prometheus token (as in the interview path: they run
   `<repo>/scripts/refresh-prom-token.sh` from their own terminal, or put a
   read-only token in the file by hand; step 4).
+- Their answer on the standing rule: on, on without cluster-change, or off
+  for now. Ask it up front, in the words of `references/standing-rule.md`.
 
 Everything else takes a default, named in the summary: the starter goals
 with their targets unchanged, no clones, cost values empty, the usual
@@ -128,13 +130,18 @@ role, or any split of servers, that came from a name.
    confirmed, the cost models), captures today's data again so the rules
    run, and prints what they found. A part that fails stops the write;
    what was written stays, and the same code resumes.
-8. **After.** Say what the rules found on today's data so far, per pool;
+8. **The standing rule, a third yes.** If the owner wanted it on, turn
+   it on now, as `references/standing-rule.md` says: the preview
+   `ascender standing-rule set on --workspace <folder>`, then `--write`
+   on their reply with its own short code. It is a separate yes, not part
+   of the bundle (the owner's choice): yes 2 never turns the rule on, and
+   its code does not cover it. Off for now: do nothing.
+9. **After.** Say what the rules found on today's data so far, per pool;
    what waits (the first finished day if there is none yet, the first
    daily run, the refit offers at the first full day and day 7); what was
-   left at a default; and that phase F of
-   `<repo>/docs/starter/setup.html` (the schedule and the standing rule)
-   is the owner's. Until the daily run is scheduled, Ascender records
-   nothing more by itself.
+   left at a default; where the standing rule stands; and that phase F of
+   `<repo>/docs/starter/setup.html` (the schedule) is the owner's. Until
+   the daily run is scheduled, Ascender records nothing more by itself.
 
 ## What status says
 

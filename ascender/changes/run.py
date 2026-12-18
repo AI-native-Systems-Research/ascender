@@ -10,7 +10,10 @@ Then:
 
 - every change becomes a **change signal**, shaped like a Phase 3 signal
   (fingerprint, key, evidence) with `source: change`. It is only for
-  watching: it opens no case.
+  watching: it opens no case. Two are listed but make no signal, so they
+  touch no finding: a change to a configmap no workload uses (such as
+  Kubernetes' own `kube-root-ca.crt`), and a version no earlier day
+  recorded ("first-seen": a new pool, or one the capture missed).
 - config and version changes **re-check** closed "nothing to do" and
   "can't tell" cases they touch (recheck.py). A change that names
   something the case depends on starts a **watch** (watch.py); a weaker
@@ -101,6 +104,8 @@ def _config_signals(d: Mapping[str, Any], *, day: str, was: Optional[str], cid: 
     ev = [{"file": f"snapshots/{day}/cluster-config", "at": "compared with "
            + f"snapshots/{was}/cluster-config"}]
     for ch in d.get("changes") or []:
+        if ch.get("no_user"):
+            continue        # no workload uses it, so no finding depends on it
         n = len(ch.get("fields") or [])
         title = (f"{ch['type']} {ch['name']} ({ch['component']}) {ch['kind']}"
                  + (f": {n} field(s)" if n else ""))
@@ -130,9 +135,9 @@ def _changed_text(fields: Iterable[Mapping[str, Any]]) -> list[str]:
 def _version_signals(d: Mapping[str, Any], *, day: str, was: Optional[str], cid: str,
                      cluster: scope.Cluster) -> list[dict[str, Any]]:
     out = []
-    ev = [{"file": f"snapshots/{day}/versions.json", "at": f"compared with snapshots/{was}/"
-           "versions.json"}]
     for ch in d.get("changes") or []:
+        ev = [{"file": f"snapshots/{day}/versions.json", "at": "compared with snapshots/"
+               f"{ch.get('was_day') or was}/versions.json"}]
         pools = [ch["pool"]] if ch.get("pool") else cluster.pool_ids()
         for pid in pools:
             out.append(change_signal(
@@ -466,6 +471,28 @@ class _Facts:
                 return d
         return None
 
+    def version_look_back(self, before: Optional[str], days: list[str]
+                          ) -> Callable[[str], Optional[tuple[str, dict[str, Any]]]]:
+        """For diff_versions: the newest day before `before` that recorded
+        a version item, and that item."""
+        def find(key: str) -> Optional[tuple[str, dict[str, Any]]]:
+            for d in reversed([x for x in days if before is not None and x < before]):
+                got = (self.get("versions", d).get("items") or {}).get(key)
+                if got is not None:
+                    return d, got
+            return None
+        return find
+
+    def version_pool_before(self, before: Optional[str], days: list[str]
+                            ) -> Callable[[Any], bool]:
+        """For diff_versions: whether a day before `before` recorded some
+        version of a pool."""
+        def seen(pool: Any) -> bool:
+            return any(i.get("pool") == pool and not k.startswith("supplied/")
+                       for d in days if before is not None and d < before
+                       for k, i in (self.get("versions", d).get("items") or {}).items())
+        return seen
+
 
 def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
                 facts: Optional[_Facts] = None, refit: Optional[metrics.Refit] = None,
@@ -499,8 +526,10 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
              if compared("config") else {"changes": [], "not_known": [], "cant_tell": [],
                                          "withheld_both_days": 0})
     vdiff = (diff.diff_versions(facts.get("versions", prev["versions"]),
-                                facts.get("versions", day))
-             if compared("versions") else {"changes": [], "not_known": []})
+                                facts.get("versions", day),
+                                look_back=facts.version_look_back(prev["versions"], days),
+                                pool_before=facts.version_pool_before(prev["versions"], days))
+             if compared("versions") else {"changes": [], "not_known": [], "first_seen": []})
     mdiffs = {part: (metrics.diff_counts(facts.get(part, prev[part]), facts.get(part, day))
                      if compared(part) else None) for part in mparts}
     mdiff = mdiffs["metrics"] if mparts == ["metrics"] else {
@@ -761,15 +790,25 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
         out.append(f"  {part}: {st[part]}" + (f" ({was})" if was and
                                               st[part].startswith(COMPARED) else ""))
     c = doc["config"]
-    if c["changes"]:
-        out.append(f"  config changes: {len(c['changes'])} object(s): "
-                   + ", ".join(f"{x['object']} {x['kind']}" for x in c["changes"][:6])
-                   + (" ..." if len(c["changes"]) > 6 else ""))
+    used = [x for x in c["changes"] if not x.get("no_user")]
+    unused = [x for x in c["changes"] if x.get("no_user")]
+    if used:
+        out.append(f"  config changes: {len(used)} object(s): "
+                   + ", ".join(f"{x['object']} {x['kind']}" for x in used[:6])
+                   + (" ..." if len(used) > 6 else ""))
+    if unused:
+        out.append(f"  config: {len(unused)} configmap(s) changed that no workload uses, so "
+                   "no finding depends on them: "
+                   + ", ".join(sorted({x['name'] for x in unused})))
     if c.get("cant_tell"):
         out.append(f"  config: {len(c['cant_tell'])} object(s) with a value withheld on one "
                    "day: can't tell")
     for x in doc["versions"]["changes"]:
-        out.append(f"  version: {x['object']} {x['kind']}")
+        out.append(f"  version: {x['object']} {x['kind']}"
+                   + (f" (compared with {x['was_day']})" if x.get("was_day") else ""))
+    for x in doc["versions"].get("first_seen") or []:
+        out.append(f"  version: {x['object']} first seen: no earlier day recorded it, so it "
+                   "is not counted as a change")
     if any(x.get("code") for x in doc["versions"]["changes"]):
         out.append(f"  code-diff review due: ascender changes code-review --day "
                    f"{doc['snapshot_id']}")

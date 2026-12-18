@@ -509,3 +509,18 @@ def test_every_rule_action_has_a_words_entry():
     for k in ("rule-on", "rule-off", "rule-same", "limits-drafted"):
         assert k in actions.DONE
     assert set(actions.RULE_ACTIONS) == {"rule-on", "rule-off", "rule-limits"}
+
+
+def test_the_view_has_a_rule_the_agent_turned_on(ui, ws):
+    """The agent's route (`standing-rule set`): the view says who turned it on
+    and through which agent, and the window draws those words."""
+    plan = SR.plan_set(ws, "on", only=[SR.PLAN], environ={})
+    res = SR.set_with_yes(ws, "on", only=[SR.PLAN], digest=plan["code"], who=WHO,
+                          by="Helper Agent", quote=f"yes {plan['code']}", environ={})
+    s = _rule(ui)
+    assert s["on"] is True and s["event"] == res["event"]["event_id"]
+    assert s["turned_on_by"] == WHO
+    assert s["route"] == SR.AGENT_ROUTE and s["route_by"] == "Helper Agent"
+    assert [r["step"] for r in s["list"] if r["mark"] == "covered"] == [SR.PLAN]
+    js = (Path(SR.__file__).parent / "ui" / "web" / "config.js").read_text()
+    assert "through the agent (${s.route_by}), on your yes with its short code" in js
