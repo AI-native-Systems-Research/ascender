@@ -135,8 +135,10 @@ DEFAULT_LOADS = (1.2, 1.5, 2)
 #: router config file itself (`router: {endpoint_picker_config: FILE}`).
 TWIN_SCENARIO, TWIN_FLAGS = "scenario.yaml", "flags.json"
 ROUTER_FILE_KEY = "endpoint_picker_config"
-NO_TWIN = ("no pool twin was given (`ascender sim twin --case ID --day D` builds one in the "
-           "finding's study folder)")
+NO_TWIN = ("no pool twin was given: `ascender sim twin --case ID --day D` builds one in the "
+           "finding's study folder, for the finding's problem day (its baseline snapshot), "
+           "from the saved config and `blis run --check` only, and `ascender move-on` names "
+           "that step before the simulator exit; then ask again")
 OFFLOAD_WHY = (
     "BLIS models KV offload from the scenario's Deployment offload block (tiers, "
     "connector, spec, eviction_policy, connector_options), not from vLLM's own "

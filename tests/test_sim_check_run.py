@@ -570,6 +570,47 @@ def test_an_engine_refusal_stops_the_check_with_blis_s_cause(w, monkeypatch):
     _nothing_written(w)
 
 
+def test_an_engine_refusal_is_the_round_s_answer_not_a_stuck_step(w, monkeypatch):
+    """The same twin, traffic and binary refuse the same way each time, so
+    the refusal is recorded in the study (the check's unfit record) and is
+    the round's answer (exits.twin_failed); `ascender sim check` exits 1,
+    not 2, and holds nothing as stuck. A rebuilt twin is checked again
+    (#209)."""
+    from ascender.cases import exits, holds
+    w.measured()
+    w.tolerance({"level": 100.0, "shape": -1.0})
+    monkeypatch.setenv("FAKE_BLIS_RUN", "engine-refusal")
+    with pytest.raises(CK.Unfit):
+        w.run()
+    bad = T.read_unfit(w.study)
+    assert (bad["box"], bad["day"]) == ("check", DAY)
+    assert "BLIS refused to model part of the twin" in bad["why"]
+    assert CK.unfit_current(w.twin, bad)
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(CASE)
+    c["rung"] = 2
+    q.save(c)
+    why = exits.twin_failed(w.ws, q.get(CASE))
+    assert why and why.startswith(exits.UNFIT_WORDS["check"]) and "refused to model" in why
+    code, _out, err = _cli("sim", "check", "--case", CASE, "--workspace", str(w.ws),
+                           "--binary", str(w.binary))
+    assert code == 1 and "the round's answer" in err
+    assert not [e for e in q.events(CASE) if e["kind"] == holds.STEP_STOPPED]
+    # The twin changed (built again): the record is not of it, so it is checked again.
+    (w.twin / T.FLAGS).write_text(json.dumps({"--num-instances": 3}))
+    assert not CK.unfit_current(w.twin, bad) and exits.twin_failed(w.ws, q.get(CASE)) is None
+
+
+def test_a_failure_that_may_pass_is_not_the_round_s_answer(w, monkeypatch):
+    """A failed BLIS run (it may pass next time) records nothing in the
+    study: the step is held as stuck and tried again."""
+    w.measured()
+    monkeypatch.setenv("FAKE_BLIS_RUN", "fail")
+    with pytest.raises(CK.CheckError) as e:
+        w.run()
+    assert not isinstance(e.value, CK.Unfit) and T.read_unfit(w.study) is None
+
+
 def test_read_result_keeps_the_engine_refusals(w, monkeypatch):
     monkeypatch.setenv("FAKE_BLIS_RUN", "engine-refusal")
     r = BR.Runner(w.binary, w.twin, w.tmp / "out", horizon=int(3 * H * 1e6), seeds=(2,))

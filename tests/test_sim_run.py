@@ -54,9 +54,15 @@ GOALS = {"pools": {"pool-a": {"goals": [
 ]}}}
 
 
-#: The finding's rung 2 plan: the settings its sim_check says yes to.
+#: The finding's rung 2 plan: the settings its sim_check says yes to. A
+#: router setting has no candidate values, so its row names the value.
 PLAN_SIM_CHECK = [{"setting": "max_num_seqs", "answer": "yes"},
-                  {"setting": "made-up-scorer.threshold", "answer": "yes"}]
+                  {"setting": "made-up-scorer.threshold", "answer": "yes",
+                   "value": "refuse-me"}]
+#: The candidate values record_plan keeps for the vLLM setting the plan
+#: names with no value (the plan's `sim_candidates`).
+PLAN_CANDIDATES = {"max_num_seqs": {"field": "max_num_seqs", "values": [4, 8, 16, 64],
+                                    "type": "numeric", "how": "made-up", "warnings": {}}}
 
 
 class World(Ws):
@@ -64,10 +70,12 @@ class World(Ws):
     one), BLIS's made-up field list, the pool's goals, a rung 2 plan, and a
     passed check."""
 
-    def plan(self, sim_check):
+    def plan(self, sim_check, candidates=None):
         q = store.LocalWorkQueue(self.ws)
         c = q.get(CASE)
         c["plan"] = {"fields": {"rung": 2, "sim_check": sim_check}}
+        if candidates:
+            c["plan"]["sim_candidates"] = candidates
         q.save(c)
 
     def make_twin(self, servers):
@@ -81,7 +89,7 @@ class World(Ws):
     def ready(self, monkeypatch):
         monkeypatch.setenv("ASCENDER_BLIS_FACTS", str(write_facts(self.tmp / "facts.json")))
         (self.ws / "objective.yaml").write_text(yaml.safe_dump(GOALS))
-        self.plan(PLAN_SIM_CHECK)
+        self.plan(PLAN_SIM_CHECK, PLAN_CANDIDATES)
         self.measured()
         self.tolerance({"level": 100.0, "shape": -1.0})
         assert self.run()["doc"]["outcome"] == "passed"
@@ -146,6 +154,68 @@ def test_a_half_written_lock_counts_as_held(tmp_path):
     with pytest.raises(LK.Busy):
         with LK.hold(tmp_path, "a run"):
             pass
+
+
+@pytest.mark.parametrize("text", ["", "{"])
+def test_an_unreadable_lock_older_than_the_grace_is_stale_and_cleared(tmp_path, text):
+    """An empty or cut-short lock names no process, so nothing else could
+    ever clear it: past GRACE_S from its last write it is stale (#209)."""
+    import os
+    p = LK.lock_path(tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_text(text)
+    old = time.time() - LK.GRACE_S - 5
+    os.utime(p, (old, old))
+    assert LK.holder(tmp_path) is None
+    with LK.hold(tmp_path, "a new run") as rec:
+        assert LK.holder(tmp_path)["pid"] == rec["pid"]
+    assert not p.exists()
+
+
+def test_a_failed_lock_write_leaves_no_lock(tmp_path, monkeypatch):
+    """The record is written to a temporary file and linked in place: a
+    write that fails leaves no lock file (and no temporary file) behind."""
+    import os
+    real = os.fdopen
+
+    class Full:
+        def __init__(self, f):
+            self.f = f
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.f.close()
+
+        def write(self, _text):
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fdopen", lambda fd, *a, **k: Full(real(fd, *a, **k)))
+    with pytest.raises(OSError, match="No space"):
+        with LK.hold(tmp_path, "a run"):
+            pass
+    monkeypatch.setattr(os, "fdopen", real)
+    assert list(LK.lock_path(tmp_path).parent.iterdir()) == []
+    assert LK.holder(tmp_path) is None
+    with LK.hold(tmp_path, "the next run"):
+        assert LK.holder(tmp_path) is not None
+
+
+def test_the_lock_is_never_seen_half_written(tmp_path, monkeypatch):
+    """While the record is being written, the lock file is not there yet."""
+    import os
+    seen = []
+    real = os.link
+
+    def link(src, dst, *a, **k):
+        seen.append((Path(dst).exists(), json.loads(Path(src).read_text())["what"]))
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "link", link)
+    with LK.hold(tmp_path, "a run"):
+        assert LK.holder(tmp_path)["what"] == "a run"
+    assert seen == [(False, "a run")]
 
 
 def test_the_check_takes_the_lock_and_refuses_while_another_run_holds_it(w):
@@ -443,6 +513,54 @@ def test_the_run_s_change_must_be_the_plan_s(w):
     c["plan"]["fields"]["rung"] = 1
     q.save(c)
     assert any("has no rung 2 plan" in p for p in ad.validate(_request(w), ctx))
+
+
+def test_a_plan_with_no_value_holds_one_value_to_its_candidates(w):
+    """The plan names the setting with no value: one value must be among
+    the plan's candidate values, as a sweep's are. With no candidates (a
+    router setting, a server count, no tested values) the run is refused,
+    and the reason says the lead or plan must name the value (#209)."""
+    ad, ctx = _adapter(w), _ctx(w)
+    assert ad.validate(_request(w, {"setting": "max_num_seqs", "value": 8}), ctx) == []
+    probs = ad.validate(_request(w, {"setting": "max_num_seqs", "value": 4096}), ctx)
+    assert any("4096 is not among the candidate values" in p for p in probs), probs
+    w.plan([{"setting": "max_num_seqs", "answer": "yes"}])          # no candidates
+    probs = ad.validate(_request(w, {"setting": "max_num_seqs", "value": 64}), ctx)
+    assert any("names no value for max_num_seqs" in p and "must name the value" in p
+               for p in probs), probs
+    w.plan([{"setting": "made-up-scorer.threshold", "answer": "yes"}])
+    probs = ad.validate(_request(w, {"setting": "made-up-scorer.threshold", "value": "9"}),
+                        ctx)
+    assert any("must name the value" in p for p in probs), probs
+    case = {"case_id": CASE, "plan": {"fields": {"rung": 2, "sim_check": [
+        {"setting": "replicas", "answer": "yes"}]}}}
+    probs = BlisAdapter.plan_problems(case, {"setting": "replicas", "value": 7})
+    assert probs and "must name the value" in probs[0]
+    load = {"case_id": CASE, "plan": {"fields": {"rung": 2, "sim_check": [
+        {"setting": "load xk", "answer": "yes"}]}, "sim_candidates": {"load xk": {
+            "values": [1.2, 1.5, 2], "type": "load"}}}}
+    assert BlisAdapter.plan_problems(load, {"setting": "load", "value": "x1.5"}) == []
+    assert "not among" in BlisAdapter.plan_problems(load, {"setting": "load",
+                                                           "value": 7})[0]
+
+
+def test_a_twin_of_another_day_than_the_problem_s_stops_the_run(w):
+    """After a re-baseline the old day's twin, traffic and check are stale:
+    the run predicts on the problem's day only (plan decision 3)."""
+    ad, ctx = _adapter(w), _ctx(w)
+    assert ad.validate(_request(w), ctx) == []
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(CASE)
+    c["baseline"] = dict(c["baseline"], snapshot_id="2026-01-12")
+    q.save(c)
+    probs = ad.validate(_request(w), ctx)
+    assert any(f"the twin was built for {DAY}" in p and "--day 2026-01-12" in p
+               for p in probs), probs
+    with pytest.raises(PrepareError, match="problem day is 2026-01-12"):
+        ad.prepare(_request(w), ctx)
+    got, why = CK.current(w.twin, day="2026-01-12")
+    assert got is None and f"is of {DAY}" in why
+    assert CK.current(w.twin, day=DAY)[0] is not None
 
 
 def test_the_run_is_prepared_in_its_own_finding_s_study(w):

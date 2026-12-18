@@ -1871,7 +1871,10 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     from ascender.sim import twin as twin_mod
     sim_warnings: list[str] = []
     sim_candidates: dict[str, Any] = {}
-    errs = check_plan_fields(doc, tools, twin=twin_mod.found(sp), warnings=sim_warnings,
+    # The twin of the finding's problem day only (plan decision 3): one built
+    # for another day, before a re-baseline, says nothing about this one.
+    twin = twin_mod.of_day(sp, (case.get("baseline") or {}).get("snapshot_id"))
+    errs = check_plan_fields(doc, tools, twin=twin, warnings=sim_warnings,
                              candidates=sim_candidates)
     from ascender.cases import exits as exits_mod
     errs += exits_mod.plan_problems(case, doc)    # a round started by an escalation

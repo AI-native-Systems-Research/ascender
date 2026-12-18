@@ -106,6 +106,47 @@ def test_a_changed_twin_makes_the_check_due_again(world, monkeypatch):
     assert e["step"] == "check" and "changed since check.json" in e["why"]
 
 
+def test_a_twin_of_another_day_is_built_again_for_the_problem_s_day(world, monkeypatch):
+    """After a re-baseline the study (and its twin, traffic and check of the
+    old day) is kept. Plan decision 3: the run predicts on the problem's
+    day, so the old day's boxes are stale and the twin is built again for
+    the new day. An unfit record of the old day is ignored, and does not
+    make the chain name the old day's step again and again (#209)."""
+    from datetime import date, timedelta
+    w = world
+    c = _rung2(w, monkeypatch)
+    old = c["baseline"]["snapshot_id"]
+    for step in ("twin", "traffic", "check"):
+        twin = write_sim_box(w.ws, w.case_id, step)
+    assert _entry(w)["step"] == "launch"
+    new = (date.fromisoformat(old) + timedelta(days=3)).isoformat()
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["baseline"] = dict(c["baseline"], snapshot_id=new)
+    q.save(c)
+    for name in ("traffic.yaml", "traffic.json"):
+        (twin / name).unlink()
+    T.note_unfit(w.ws, w.case_id, "traffic", old, "made up: no rate that day", by="t")
+    assert exits.twin_failed(w.ws, _case(w)) is None
+    for _ in range(2):                      # the same answer each time: the new day's twin
+        e = _entry(w)
+        assert e["step"] == "twin"
+        assert e["command"] == f"ascender sim twin --case {w.case_id} --day {new}"
+        assert f"built for {old}" in e["why"] and new in e["why"]
+    write_sim_box(w.ws, w.case_id, "twin")            # built for the new day
+    e = _entry(w)
+    assert e["step"] == "traffic" and f"--day {new}" in e["command"]
+    write_sim_box(w.ws, w.case_id, "traffic")
+    from ascender.sim import check as CK
+    doc = json.loads((twin / CK.CHECK).read_text())
+    doc["day"] = old                         # the old day's check, of the same files
+    (twin / CK.CHECK).write_text(json.dumps(doc))
+    e = _entry(w)
+    assert e["step"] == "check" and f"is of {old}" in e["why"]
+    write_sim_box(w.ws, w.case_id, "check")
+    assert _entry(w)["step"] == "launch"
+
+
 def test_the_check_waits_while_another_blis_run_holds_the_lock(world, monkeypatch):
     w = world
     _rung2(w, monkeypatch)
@@ -229,12 +270,43 @@ def test_untested_still_refuses_while_the_twin_has_not_failed(world, monkeypatch
 def test_a_box_that_can_t_be_done_holds_the_finding_as_stuck(world, monkeypatch):
     w = world
     _rung2(w, monkeypatch)
-    ev = holds.record_refusal(w.ws, w.case_id, "sim-twin", "no config saved that day",
+    ev = holds.record_refusal(w.ws, w.case_id, "sim twin", "no config saved that day",
                               by="t")
     assert ev is not None and ev["detail"]["step"] == "twin"
     e = _entry(w)
     assert e["stop"] == "stuck" and e["hold"]["step"] == "twin"
-    assert holds.record_refusal(w.ws, w.case_id, "sim-check", "x", by="t") is None
+    assert holds.record_refusal(w.ws, w.case_id, "sim check", "x", by="t") is None
+
+
+def test_sim_check_and_case_sim_check_record_their_own_step(world, monkeypatch, capsys):
+    """`ascender sim check` (the twin's check box) and `ascender case
+    sim-check` (BLIS's proof that a lead's setting has no effect) share a
+    name. Only the first is a step: its "can't do it" holds the finding at
+    the check box. The second's refusal is an answer, so it holds nothing,
+    even while move-on offers the check box."""
+    from ascender import cli
+    from scheduled_fakes import run_case_command
+    w = world
+    _rung2(w, monkeypatch)
+    write_sim_box(w.ws, w.case_id, "twin")
+    write_sim_box(w.ws, w.case_id, "traffic")
+    assert _entry(w)["step"] == "check"
+    a = run_case_command(w.ws, ["ascender", "case", "sim-check", w.case_id, "--lead", "4"])
+    assert a.func(a) == 1                       # sim_check says yes, not "no effect"
+    assert "recorded:" not in capsys.readouterr().out
+    assert _case_events(w, holds.STEP_STOPPED) == []
+    assert _entry(w)["step"] == "check"
+    a = cli.build_parser().parse_args(["sim", "check", "--case", w.case_id, "--workspace",
+                                       str(w.ws), "--binary", str(w.ws / "no-such-blis")])
+    assert a.func(a) == 2
+    (ev,) = _case_events(w, holds.STEP_STOPPED)
+    assert (ev["detail"]["step"], ev["detail"]["command"]) == ("check", "sim check")
+    e = _entry(w)
+    assert e["stop"] == "stuck" and e["hold"]["step"] == "check"
+
+
+def _case_events(w, kind):
+    return [ev for ev in store.LocalWorkQueue(w.ws).events(w.case_id) if ev["kind"] == kind]
 
 
 def test_the_plan_s_sim_check_warnings_must_be_in_the_draft(world, monkeypatch):
@@ -383,3 +455,78 @@ def test_after_a_pin_move_the_twin_waits_too(world, monkeypatch):
     (twin / T.RECORD).write_text(json.dumps(rec))
     e = _entry(w)
     assert e.get("step") != "draft" and e["stop"] == "question"
+
+
+#: A router setting a router lead names (a path in the made-up twin's
+#: EndpointPickerConfig, tests/blis_fakes.ROUTER_CONFIG), and its value.
+ROUTER_SETTING, ROUTER_VALUE = "flowControl.priorityBands[0].maxRequests", "50"
+
+
+def test_a_router_setting_goes_from_the_study_to_its_rung_2_run(world, monkeypatch):
+    """End to end, with the fake `blis` (#209): a router lead's setting gets
+    sim_check's answer only from the pool twin. So at the study's end,
+    move-on names the twin of the problem's day first; until then the exit
+    is refused, naming that step (not "rung 3 or untested"). With the twin
+    built, BLIS's `blis run --check` says yes, the exit starts the rung 2
+    round, record_plan asks sim_check again on that twin, and the round's
+    run goes on from the twin that is already there."""
+    from blis_fakes import make_fake_blis, pin_fake, write_facts
+    w = world
+    real = study_tools.StudyTools.sim_check
+    fakes(monkeypatch)                          # doctor and the hand-off check
+    monkeypatch.setattr(study_tools.StudyTools, "sim_check", real)
+    binary = make_fake_blis(w.tmp)
+    pin_fake(monkeypatch, binary)
+    write_facts(w.tmp / "blis-facts.json")      # from the fake binary the lock now pins
+    monkeypatch.setattr(study_tools, "_blis_binary", lambda: binary)
+    _running(w)
+    cur = copy.deepcopy(LEADS) + [dict(LEADS[2], look="the router's queue limit",
+                                       cost="simulator", setting=ROUTER_SETTING,
+                                       value=ROUTER_VALUE)]
+    for k in ("module", "look_for"):
+        cur[-1].pop(k)
+    send(w, cur, after="the first list")
+    day = _case(w)["baseline"]["snapshot_id"]
+    twin_cmd = f"ascender sim twin --case {w.case_id} --day {day}"
+    e = _entry(w)
+    assert (e["step"], e["command"]) == ("twin", twin_cmd)
+    assert "lead 7 names the router setting" in e["why"] and day in e["why"]
+    assert "--to simulator --lead 7" in e["agent_work"]
+    text = refused(lambda: _sim_lead(w, 7), "is a router setting", twin_cmd, "ask again")
+    assert "rung3" not in text and "untested" not in text
+    with pytest.raises(store.CaseError, match="not built yet"):
+        exits.untested(w.ws, w.case_id, lead=7, by="t", tools=w.tools())
+    write_sim_box(w.ws, w.case_id, "twin")      # the twin of the problem's day
+    assert _entry(w)["step"] == "study"
+    res = _sim_lead(w, 7)
+    c = _case(w)
+    assert (res["rung"], c["escalation"]["setting"]) == (2, ROUTER_SETTING)
+    assert c["escalation"]["sim_check"]["answer"] == "yes"
+    SR.turn_on(w.ws, who="Avery", environ={})
+    w.write_plan(rung=2, extra=f"sim_check:\n  - {{setting: \"{ROUTER_SETTING}\", answer: "
+                               f"\"yes\", value: \"{ROUTER_VALUE}\"}}")
+    out = stages.record_plan(w.ws, w.case_id, by="t", tools=w.tools())
+    assert out["state"] == "approved-under-rule"
+    c = _case(w)
+    assert (c["stage"], c["rung"]) == ("run", 2)
+    e = _entry(w)
+    assert e["step"] == "traffic" and f"--day {day}" in e["command"]
+
+
+def _sim_lead(w, lead_id):
+    from test_loop_exits import cite
+    return stages.escalate(w.ws, w.case_id, to="simulator", lead=lead_id, by="t",
+                           measured=cite(w, "onset", 2.5), tools=w.tools())
+
+
+@pytest.mark.parametrize("name", [
+    "flowControl.priorityBands[0].maxRequests", "epp: made-up-scorer.threshold",
+    "router.flowControl", "prefix-cache-scorer.matchLengthWeight", "max_num_seqs",
+    "--max-num-batched-tokens", "kv_transfer_config.kv_connector", "load xk",
+    "one decode server fewer", "replicas"])
+def test_the_router_shape_move_on_reads_agrees_with_sim_check(name):
+    """move-on loads no investigation code, so it tells a router setting by
+    its shape (exits.router_shaped); sim_check.router_path, with no router
+    index, says the same."""
+    from ascender.investigation import sim_check as SC
+    assert exits.router_shaped(name) == (SC.router_path(name, {}) is not None)

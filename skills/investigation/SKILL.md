@@ -196,7 +196,7 @@ least two kinds of cause, unless a fact already rules the others out.
 At rung 1, the plan's `## Case ledger` names `methods` and `loop_limits`,
 so its go covers the cheap loop (step 5).
 A lead may name what an exit needs (step 5, "The exits"): `setting`, the
-one setting a software-settings lead would change, and `value`, the value
+one setting a software-settings lead (or a router lead) would change, and `value`, the value
 it would set (sim_check warns when BLIS was not tested on it), and `module` and
 `look_for`, the folder or file in the checkout a code lead points at and
 what to look for there. A round that an exit started (`ascender case

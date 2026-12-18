@@ -821,13 +821,39 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
     src = _sources(ws, case, day)
     problem = goal_windows(ws, case, day, src["pool"].id) or onset_hours(ws, case_id, day)
     if problem is None:
-        raise TrafficError(
-            f"no problem window on {day}: the finding's goal missed no window that day "
-            "(or it names no goal), and the floor's onset found no hour off that day. Run "
-            f"the floor (`ascender case floor {case_id}`), or pick a day with a flag")
+        why = (f"no problem window on {day}: the finding's goal missed no window that day "
+               "(or it names no goal), and the floor's onset found no hour off that day")
+        if _problem_settled(ws, case, case_id, day, src["pool"].id):
+            # The day's verdict and the floor are written once: building
+            # again finds no window again. The round's answer, not a stuck step.
+            raise Unfit(f"{why}, so there is no problem traffic to replay")
+        raise TrafficError(f"{why}. Run the floor (`ascender case floor {case_id}`), or pick "
+                           "a day with a flag")
     doc, record, head = _compose(case_id, day, problem, src, by=by)
     write(target, doc, head, record)
     return {"case_id": case_id, "day": day, "traffic": str(target / TRAFFIC), "record": record}
+
+
+def _problem_settled(ws: Path, case: Mapping[str, Any], case_id: str, day: str,
+                     pool_id: str) -> bool:
+    """Whether "no problem window on `day`" is settled: the floor was run
+    (its file reads), and the finding names no goal or the day's goal
+    verdict reads (so "missed none" is what it says, not a missing file).
+    Then building the traffic again finds no window again."""
+    from ascender import goals, survey
+    try:
+        floor = json.loads(survey.floor_path(ws, case_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(floor, Mapping):
+        return False
+    if not (case.get("goal") or {}).get("goal_id"):
+        return True
+    try:
+        doc = goals.read(ws, day)
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, Mapping) and pool_id in (doc.get("pools") or {})
 
 
 def _case(ws: Path, case_id: str) -> dict[str, Any]:

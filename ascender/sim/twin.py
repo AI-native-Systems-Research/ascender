@@ -117,7 +117,8 @@ class Unfit(TwinError):
 
 
 #: A box that can't represent the pool, recorded in the finding's study:
-#: {"schema", "case_id", "box" (twin | traffic), "day", "why", "at", "by"}.
+#: {"schema", "case_id", "box" (twin | traffic | check), "day", "why", "at",
+#: "by"}; a check's also has "inputs" and "binary_sha256" (check.note_unfit).
 UNFIT, UNFIT_SCHEMA = "twin-unfit.json", "pool-twin-unfit/1"
 
 
@@ -132,17 +133,19 @@ def read_unfit(study: Optional[Path]) -> Optional[dict[str, Any]]:
     return doc if isinstance(doc, dict) and doc.get("schema") == UNFIT_SCHEMA else None
 
 
-def note_unfit(ws: Path, case_id: str, box: str, day: str, why: str, *, by: str) -> None:
-    """Record that `box` (twin or traffic) can't represent the finding's pool
-    on `day`, in its study. Never raises: the error itself is the outcome."""
+def note_unfit(ws: Path, case_id: str, box: str, day: str, why: str, *, by: str,
+               **extra: Any) -> None:
+    """Record that `box` (twin, traffic or check) can't represent the
+    finding's pool on `day`, in its study (`extra`: more fields, such as the
+    check's inputs). Never raises: the error itself is the outcome."""
     from ascender.cases import store
     try:
         case = store.LocalWorkQueue(Path(ws)).get(case_id)
         study = study_of(ws, case)
         if study is None or not study.is_dir():
             return
-        doc = {"schema": UNFIT_SCHEMA, "case_id": case["case_id"], "box": box, "day": day,
-               "why": why, "at": ledger.now_text(), "by": by}
+        doc = {**extra, "schema": UNFIT_SCHEMA, "case_id": case["case_id"], "box": box,
+               "day": day, "why": why, "at": ledger.now_text(), "by": by}
         (study / UNFIT).write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     except Exception:          # noqa: BLE001 - recording never changes the outcome
         return
@@ -186,6 +189,33 @@ def study_of(ws: Path, case: Mapping[str, Any]) -> Optional[Path]:
 def for_case(ws: Path, case: Mapping[str, Any]) -> Optional[Path]:
     """The finding's pool twin, when one was built in its study."""
     return found(study_of(ws, case))
+
+
+def built_for(twin: Optional[Path]) -> Optional[str]:
+    """The day the twin was built for (twin.json's `day`), or None."""
+    if twin is None:
+        return None
+    try:
+        doc = json.loads((Path(twin) / RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return str(doc["day"]) if isinstance(doc, Mapping) and doc.get("day") else None
+
+
+def of_day(study: Optional[Path], day: Optional[str]) -> Optional[Path]:
+    """The study's twin when it was built for `day`, else None. A twin of
+    another day (built before a re-baseline) says nothing about this one
+    (plan decision 3). With no day, any twin."""
+    t = found(study)
+    if t is None or not day:
+        return t
+    return t if built_for(t) == str(day) else None
+
+
+def for_problem_day(ws: Path, case: Mapping[str, Any]) -> Optional[Path]:
+    """The finding's pool twin when it was built for the finding's problem
+    day (its baseline snapshot), else None."""
+    return of_day(study_of(ws, case), (case.get("baseline") or {}).get("snapshot_id"))
 
 
 # --------------------------------------------------------------------------- #

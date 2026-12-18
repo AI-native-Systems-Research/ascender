@@ -95,16 +95,21 @@ refusal says which condition is missing:
   write the Spotlights request from the exit's file, submit and prepare
   it (step 4), then `ascender case ask-launch ID --prep P`.
 - **A simulator run** (`--to simulator --lead N --measured F --value V`).
-  Only once lead N is a software-settings lead that names one `setting`,
-  `sim_check` says yes for it, F (a saved snapshot file, the floor's or a
+  Only once lead N is a software-settings lead that names one `setting`
+  (or a router lead that names one router setting), `sim_check` says yes
+  for it, F (a saved snapshot file, the floor's or a
   check's file, or a capture) holds the value that shows the problem was
   measured on the cluster, and the finding has a goal. The new round is at
   rung 2. Once its plan is approved, `ascender move-on` names its boxes in
   turn: the pool twin (`ascender sim twin`, from the config saved on the
   problem's day), its traffic (`ascender sim traffic`), the twin's check
   (`ascender sim check`), then the `blis` run itself (step 4). Each box
-  writes its own file, so a later session picks up there. If BLIS refuses
-  the twin, or its check fails, the simulator can't answer: that reason
+  writes its own file, so a later session picks up there. A router
+  setting gets sim_check's answer only from the pool twin, so when a lead
+  names one and the twin of the problem's day is not built yet,
+  `ascender move-on` names `ascender sim twin` at the study's end, before
+  this exit. If BLIS refuses the twin, or refuses part of it in its check,
+  or its check fails, the simulator can't answer: that reason
   is the round's answer, and the idea is named untested with it
   (`ascender case untested ID --lead N`). The draft answer carries each
   sim_check warning of the plan word for word.

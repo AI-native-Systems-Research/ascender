@@ -127,6 +127,7 @@ from __future__ import annotations
 import glob
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -145,6 +146,9 @@ SPOTLIGHTS_METHOD = "spotlights-static"
 SPOTLIGHTS_KINDS = ("traffic", "hardware", "software-settings", "measurement")
 #: The kinds of lead a capacity question may be (#209, phase 7).
 CAPACITY_KINDS = ("traffic", "hardware", "software-settings")
+#: The kinds of lead that may name one setting to change: a router lead
+#: names a router setting (a path in the EPP's config; #209).
+SETTING_KINDS = ("software-settings", "router")
 #: The lead costs that point at the code.
 CODE_COSTS = ("code", "spotlights")
 #: The states a lead is closed in, for a fact asked of the owner.
@@ -224,6 +228,38 @@ def _study(ws: Path, case: Mapping[str, Any]) -> Path:
     if row is None:
         raise ExitError(f"{case['case_id']} has no study to leave from")
     return Path(ws) / str(row["path"])
+
+
+_ROUTER_PREFIX = re.compile(r"^(?:epp|router)\s*[:.]\s*\S", re.I)
+_CAMEL_OR_INDEX = re.compile(r"[a-z][A-Z]|\[\d+\]")
+
+
+def router_shaped(name: str) -> bool:
+    """Whether a setting is a router setting by its shape alone: a name after
+    `epp:` (or `router:`), or one path with a camelCase part or an index
+    (vLLM's names are snake_case). sim_check.router_path says the same, and
+    also knows the plugin parameters BLIS's router index names; this one
+    needs no BLIS facts, so `ascender move-on` can ask it (it loads no
+    investigation code)."""
+    t = str(name).strip().strip("`'\"").strip()
+    if _ROUTER_PREFIX.match(t):
+        return True
+    return bool(t) and " " not in t and bool(_CAMEL_OR_INDEX.search(t))
+
+
+def router_lead(x: Mapping[str, Any]) -> Optional[str]:
+    """The one router setting a lead names, or None: a router lead's
+    setting, or a software-settings lead's setting shaped like a router
+    path (router_shaped). A lead ruled out or vetoed names none."""
+    if x.get("kind") not in SETTING_KINDS or _vetoed(x) or x.get("state") == "ruled-out":
+        return None
+    setting = leads_mod.one_line(x.get("setting"))
+    if not setting or not _one_setting(setting):
+        return None
+    name = setting.split("=", 1)[0] if " " not in setting else setting
+    if x.get("kind") != "router" and not router_shaped(name):
+        return None
+    return setting
 
 
 def _one_setting(setting: str) -> bool:
@@ -525,15 +561,18 @@ def _setting_lead(x: Optional[Mapping[str, Any]], lead: Any, problems: list[str]
                   ) -> Optional[str]:
     """The one setting the software-settings lead names. A capacity question
     (load xk, one server fewer or more; #209, phase 7) may also be a
-    traffic or hardware lead's."""
+    traffic or hardware lead's, and a router setting (a path in the EPP's
+    config) a router lead's: sim_check's answer then says whether BLIS
+    takes it."""
     from ascender.investigation import sim_check as SC
     if x is None:
         problems.append(f"lead {lead} is not on the leads list")
         return None
     cap = SC.capacity(SC._split(leads_mod.one_line(x.get("setting")))[0])
-    kinds = CAPACITY_KINDS if cap is not None else ("software-settings",)
+    kinds = CAPACITY_KINDS if cap is not None else SETTING_KINDS
     if x.get("kind") not in kinds:
-        also = " (or, for a capacity question, a traffic or hardware lead)" if cap else ""
+        also = (" (or, for a capacity question, a traffic or hardware lead)" if cap else
+                " (or a router lead that names one router setting)")
         problems.append(f"the lead is a software-settings lead that names one setting to "
                         f"change{also}; {_name(x)} is about {x.get('kind')}")
     if _vetoed(x) or x.get("state") == "ruled-out":
@@ -553,20 +592,53 @@ def _sim_check(tools: Any, setting: str, problems: list[str], x: Optional[Mappin
                *, ws: Path, case: Mapping[str, Any]) -> dict[str, Any]:
     """sim_check's answer for the lead's setting, with the value the lead
     would set (its `value`, when it names one), and the finding's pool twin
-    when one was built in its study (`ascender sim twin`), so a router
-    setting gets BLIS's own answer. No answer (a ToolError: say, BLIS's
+    when one was built in its study for the problem's day (`ascender sim
+    twin`), so a router setting gets BLIS's own answer. No answer (a ToolError: say, BLIS's
     field list was not made on this machine) is a problem, so the exit is
     refused: a setup gap is never "can't model it"."""
     from ascender import study_tools as tools_mod
     from ascender.sim import twin as twin_mod
     value = leads_mod.one_line((x or {}).get("value")) or None
-    twin = twin_mod.for_case(ws, case)
+    twin = twin_mod.for_problem_day(ws, case)
     try:
         return dict(tools.sim_check(setting, value=value,
                                     **({"twin": twin} if twin is not None else {})))
     except (tools_mod.ToolError, tools_mod.Refused) as exc:
         problems.append(f"sim_check could not answer for {setting}: {exc}")
         return {"setting": setting, "answer": None, "why": str(exc)}
+
+
+def twin_step(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
+    """The command that builds the finding's pool twin for its problem day
+    (its baseline snapshot), when no twin of that day is in its study and
+    building one was not found unfit for that day; else None. A router
+    setting gets sim_check's answer only from the twin (`blis run --check`
+    with the change written in), so this comes before the simulator exit
+    (`ascender move-on` names it)."""
+    from ascender.sim import twin as twin_mod
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    sp = twin_mod.study_of(ws, case)
+    if not day or sp is None or twin_mod.of_day(sp, day) is not None:
+        return None
+    bad = twin_mod.read_unfit(sp)
+    if bad is not None and bad.get("box") == "twin" and bad.get("day") == day:
+        return None
+    return f"ascender sim twin --case {case['case_id']} --day {day}"
+
+
+def _router_twin_problem(ws: Path, case: Mapping[str, Any], sc: Mapping[str, Any],
+                         setting: str) -> Optional[str]:
+    """Why the answer for a router setting is not BLIS's yet: no pool twin
+    of the problem's day was built to check it on. None otherwise."""
+    if sc.get("kind") != "router" or sc.get("answer") not in (None, "not established"):
+        return None
+    cmd = twin_step(ws, case)
+    if cmd is None:
+        return None
+    return (f"{setting} is a router setting, and sim_check answers for it only from the "
+            f"finding's pool twin of its problem day, which is not built yet: build it first "
+            f"(`{cmd}`, from the saved config and `blis run --check` only; `ascender move-on "
+            f"--case {case['case_id']}` names that step), then ask again")
 
 
 def _measured(ws: Path, sp: Path, measured: Optional[Mapping[str, Any]],
@@ -713,7 +785,10 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
     sc: dict[str, Any] = {}
     if setting:
         sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
-        if sc.get("answer") is not None and sc.get("answer") != SC.YES:
+        twin_first = _router_twin_problem(ws, case, sc, setting)
+        if twin_first:
+            problems.append(twin_first)
+        elif sc.get("answer") is not None and sc.get("answer") != SC.YES:
             no_effect = sc.get("answer") == SC.NO_EFFECT
             problems.append(
                 f"sim_check says {sc.get('answer')!r} for {setting}, not yes "
@@ -968,40 +1043,48 @@ def next_text(case_id: str, to: str) -> str:
 
 #: What a box that can't represent the pool (twin.UNFIT) means, by box.
 UNFIT_WORDS = {"twin": "the pool can't be made into a BLIS twin",
-               "traffic": "the problem's traffic can't be rebuilt for BLIS"}
+               "traffic": "the problem's traffic can't be rebuilt for BLIS",
+               "check": "the pool twin can't be checked against its day"}
 
 
 def twin_failed(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
     """Why a rung 2 round's pool twin can't answer it (issue #209): the
     twin or its traffic can't represent the pool on the problem's day (the
     study's twin.UNFIT record: servers that disagree, no usable request
-    rate, ...), BLIS refused the twin when it was built, or the twin's
-    check failed or could score nothing (ascender/sim/check.py, with the
-    owner's answer read). None when it did not fail: no twin yet, a twin
-    not checked, a check that is not current or still waits, or a passed
-    one. Reads files only."""
+    rate, ...), BLIS refused the twin when it was built, BLIS refused part
+    of the twin in its check (check.Unfit, while the twin, its traffic and
+    the binary are the ones it refused), or the twin's check failed or
+    could score nothing (ascender/sim/check.py, with the owner's answer
+    read). None when it did not fail: no twin yet, a twin not checked, a
+    check that is not current or still waits, or a passed one. A record or
+    twin of another day than the finding's problem day (its baseline: say,
+    after a re-baseline) is not this round's: move-on builds the twin for
+    the problem's day again. Reads files only."""
     if case.get("rung") != 2:
         return None
     from ascender.sim import check as CK, runcheck, twin as T
     sp = T.study_of(ws, case)
     bad = T.read_unfit(sp)
     day = (case.get("baseline") or {}).get("snapshot_id")
-    if bad is not None and (not day or bad.get("day") == day):
+    twin = T.found(sp)
+    if bad is not None and (not day or bad.get("day") == day) \
+            and (bad.get("box") != "check" or CK.unfit_current(twin, bad)):
         return (f"{UNFIT_WORDS.get(str(bad.get('box')), 'a box before the run failed')} "
                 f"({bad.get('day')}): {bad.get('why')}")
-    twin = T.found(sp)
     if twin is None:
         return None
     try:
         rec = json.loads((twin / T.RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    chk = rec.get("check") if isinstance(rec, Mapping) else None
+    if not isinstance(rec, Mapping) or (day and rec.get("day") != day):
+        return None
+    chk = rec.get("check")
     if isinstance(chk, Mapping) and chk.get("valid") is False \
             and not chk.get("could_not_run") and chk.get("exit") == runcheck.REFUSED:
         return ("BLIS refused the pool twin: "
                 + ("; ".join(map(str, chk.get("refusals") or [])) or "it gave no message"))
-    doc, _why = CK.current(twin)
+    doc, _why = CK.current(twin, day=day or None)
     if doc is None:
         return None
     now = CK.outcome(case, doc)
@@ -1038,7 +1121,11 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     if setting:
         sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         failed = twin_failed(ws, case) if sc.get("answer") == "yes" else None
-        if sc.get("answer") == "yes" and failed is None:
+        twin_first = _router_twin_problem(ws, case, sc, setting)
+        if twin_first:
+            # Not "can't model it" yet: BLIS was not asked on the twin.
+            problems.append(twin_first)
+        elif sc.get("answer") == "yes" and failed is None:
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             f"the exit is a simulator run (`ascender case escalate {case_id} "
                             f"--to simulator --lead {lead}`)")

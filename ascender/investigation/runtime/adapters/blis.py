@@ -175,6 +175,16 @@ def _same_value(a: Any, b: Any) -> bool:
         return str(a).strip().strip("`'\"").lower() == str(b).strip().strip("`'\"").lower()
 
 
+def _same_load(setting: str, a: Any, b: Any) -> bool:
+    """Whether two loads' k are the same, for load xk ("x1.5" is 1.5)."""
+    from ascender.investigation import sim_check as SC
+    cap = SC.capacity(SC._split(str(setting))[0])
+    if cap is None or cap["kind"] != "load":
+        return False
+    ka, kb = SC.load_k(a), SC.load_k(b)
+    return ka is not None and ka == kb
+
+
 def _sem(request: Mapping[str, Any]) -> dict[str, Any]:
     return (request.get("body") or {}).get("semantics") or {}
 
@@ -323,7 +333,12 @@ class BlisAdapter(Adapter):
     def plan_problems(case: Mapping[str, Any], change: Mapping[str, Any]) -> list[str]:
         """Why the change is not the one the finding's plan names: the plan
         must be at rung 2, the setting one its sim_check says yes to, and the
-        value the plan's when the plan gives one. [] = it is the plan's."""
+        value the plan's when the plan gives one. When the plan names no
+        value, each value (one, or a sweep's) must be among the plan's
+        candidate values (`sim_candidates`); with none (a server count, a
+        router setting, a setting BLIS lists no tested values for) the run
+        is refused: the lead or the plan must name the value. One server
+        fewer or more takes no value. [] = it is the plan's."""
         from ascender.investigation import sim_check as SC
         fields = ((case.get("plan") or {}).get("fields")) or {}
         cid = case.get("case_id")
@@ -357,17 +372,39 @@ class BlisAdapter(Adapter):
                 return [f"semantics.change.values: the finding's plan lists no candidate values "
                         f"for {setting}: {cands.get('why') or 'none were picked'}"]
             off = [v for v in change.get("values") or []
-                   if not any(_same_value(v, c) for c in cands["values"])]
+                   if not any(_same_value(v, c) or _same_load(setting, v, c)
+                              for c in cands["values"])]
             if off:
                 return [f"semantics.change.values {', '.join(map(repr, off))} "
                         f"{'is' if len(off) == 1 else 'are'} not among the candidate values the "
                         f"finding's plan lists for {setting} ({CA.words(cands['values'])}); the "
                         "run tests the plan's values only"]
             return []
-        if values and not any(_same_value(change.get("value"), v) for v in values):
-            return [f"semantics.change.value {change.get('value')!r} is not the value the "
-                    f"finding's plan names for {setting} ({', '.join(map(repr, values))}); the "
-                    "run tests the plan's change only, so another value needs a new plan"]
+        if values:
+            if not any(_same_value(change.get("value"), v) for v in values):
+                return [f"semantics.change.value {change.get('value')!r} is not the value the "
+                        f"finding's plan names for {setting} ({', '.join(map(repr, values))});"
+                        " the run tests the plan's change only, so another value needs a new "
+                        "plan"]
+            return []
+        cap = SC.capacity(SC._split(setting)[0])
+        if cap is not None and cap["kind"] == "server-step":
+            return []       # one server fewer or more takes no value (the twin's count)
+        # The plan names no value: one value must be one of the plan's
+        # candidate values, as a sweep's are (a vLLM setting's tested values,
+        # or the default loads). With none, nothing says which value the
+        # plan's go covers.
+        cands = plan_candidates(case, setting)
+        v = change.get("value")
+        if not cands.get("values"):
+            why = cands.get("why") or "none were picked"
+            return [f"semantics.change.value: the finding's plan names no value for {setting} "
+                    f"and lists no candidate values for it ({why}); the lead or the plan must "
+                    "name the value, so the plan's go covers it"]
+        if not any(_same_value(v, c) or _same_load(setting, v, c) for c in cands["values"]):
+            return [f"semantics.change.value {v!r} is not among the candidate values the "
+                    f"finding's plan lists for {setting} ({CA.words(cands['values'])}); the "
+                    "run tests the plan's values only"]
         return []
 
     @staticmethod
@@ -428,16 +465,24 @@ class BlisAdapter(Adapter):
             out["problems"].append(f"the twin has no readable {T.RECORD}")
             return out
         out["record"] = rec
+        day = (case.get("baseline") or {}).get("snapshot_id")
+        if rec.get("day") != day:
+            # Plan decision 3: the run predicts on the problem's day's twin.
+            out["problems"].append(f"the twin was built for {rec.get('day')}, and the "
+                                   f"finding's problem day is {day}: `ascender sim twin --case "
+                                   f"{case_id} --day {day}` builds it again")
+            return out
         if not (rec.get("check") or {}).get("valid"):
             out["problems"].append("BLIS did not accept the twin when it was built (twin.json "
                                    "`check`)")
         traffic = _load(twin / TR.RECORD)
-        if not (twin / TR.TRAFFIC).is_file() or not isinstance(traffic, dict):
-            out["problems"].append(f"the twin has no traffic: `ascender sim traffic --case "
-                                   f"{case_id} --day {rec.get('day')}` builds it")
+        if not (twin / TR.TRAFFIC).is_file() or not isinstance(traffic, dict) \
+                or traffic.get("day") != day:
+            out["problems"].append(f"the twin has no traffic of {day}: `ascender sim traffic "
+                                   f"--case {case_id} --day {day}` builds it")
             return out
         out["traffic"] = traffic
-        doc, why = CK.current(twin)
+        doc, why = CK.current(twin, day=day)
         if doc is None:
             out["problems"].append(f"the twin's check: {why}")
             return out

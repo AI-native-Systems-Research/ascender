@@ -159,12 +159,12 @@ def test_only_step_commands_record(ws):
     assert holds.record_refusal(ws.root, "nobody", "open", "no", by="x") is None
     assert set(holds.COMMAND_STEPS) == {"open", "plan", "draft", "verdict", "action",
                                         "ask-launch", "sync", "rung3", "finish-reopen",
-                                        "floor", "leads", "sim-twin", "sim-traffic",
-                                        "sim-check"}
+                                        "floor", "leads", "sim twin", "sim traffic",
+                                        "sim check"}
     named = {c.split()[2] for c in (*M.COMMANDS.values(), M.LOOP_COMMAND)
              if c.startswith("ascender case ")}
     # The boxes before a rung 2 run (issue #209): `ascender sim twin|traffic|check`.
-    named |= {"sim-" + c.split()[2] for c in M.COMMANDS.values()
+    named |= {"sim " + c.split()[2] for c in M.COMMANDS.values()
               if c.startswith("ascender sim ")}
     assert named - {"stale-recommend"} == set(holds.COMMAND_STEPS)
     for steps in holds.COMMAND_STEPS.values():

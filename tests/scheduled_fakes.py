@@ -167,7 +167,7 @@ def write_sim_box(ws: Path, cid: str, step: str, *, outcome: str = "passed") -> 
             "schema": TR.SCHEMA, "case_id": cid, "day": day, "requests": 600}))
     else:
         (twin / CK.CHECK).write_text(json.dumps({
-            "schema": CK.SCHEMA, "case_id": cid, "check_id": f"chk-{cid}",
+            "schema": CK.SCHEMA, "case_id": cid, "check_id": f"chk-{cid}", "day": day,
             "inputs": CK.input_files(twin), "outcome": outcome, "decided_by": "tolerance",
             "why": f"made up: the check {outcome}", "speed": {"requests_per_second": 100.0},
             "scores": {"level": 0.1},

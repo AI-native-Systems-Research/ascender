@@ -143,10 +143,10 @@ def _stopped(ws: Path, case_id: str, command: str, text: str) -> None:
 
 
 def _unfit(box: str, ws: Path, case_id: str, why: str) -> int:
-    """A box that can't represent the pool (twin.Unfit, traffic.Unfit):
-    recorded in the study by the build, so the round's answer is this
-    reason (`ascender move-on` names the draft step), not a stuck step.
-    Exit 1, as for a twin BLIS refuses."""
+    """A box that can't represent the pool (twin.Unfit, traffic.Unfit,
+    check.Unfit): recorded in the study by the box, so the round's answer
+    is this reason (`ascender move-on` names the draft step), not a stuck
+    step. Exit 1, as for a twin BLIS refuses."""
     print(f"ascender sim {box}: {why}", file=sys.stderr)
     print(f"This can't change by trying again, so it is the round's answer: the simulator "
           f"can't answer it. `ascender move-on --case {case_id}` names the next step (name "
@@ -223,7 +223,7 @@ def _cmd_twin(args) -> int:
         return _unfit("twin", ws, args.case, str(e))
     except (T.TwinError, F.FactsError) as e:
         print(f"ascender sim twin: {e}", file=sys.stderr)
-        _stopped(ws, args.case, "sim-twin", str(e))
+        _stopped(ws, args.case, "sim twin", str(e))
         return 2
     if args.json:
         print(json.dumps(res, indent=2, sort_keys=True, default=str))
@@ -248,7 +248,7 @@ def _cmd_twin(args) -> int:
         else:
             print(f"  `blis run --check` refuses it: {res['why']}")
     if res["state"] == "not-checked":
-        _stopped(ws, args.case, "sim-twin", f"`blis run --check` could not run on the twin: "
+        _stopped(ws, args.case, "sim twin", f"`blis run --check` could not run on the twin: "
                                             f"{res['why']}")
     return {"built": 0, "not-checked": 2}.get(res["state"], 1)
 
@@ -266,7 +266,7 @@ def _cmd_traffic(args) -> int:
         return _unfit("traffic", ws, args.case, str(e))
     except TR.TrafficError as e:
         print(f"ascender sim traffic: {e}", file=sys.stderr)
-        _stopped(ws, args.case, "sim-traffic", str(e))
+        _stopped(ws, args.case, "sim traffic", str(e))
         return 2
     if args.json:
         print(json.dumps(res, indent=2, sort_keys=True, default=str))
@@ -314,9 +314,11 @@ def _cmd_check(args) -> int:
             raise CK.CheckError("no blis_apparatus_root in the machine config, and no --binary; "
                                 "Ascender can't find the pinned BLIS binary")
         res = CK.run(ws, args.case, binary=binary, timeout=args.timeout)
+    except CK.Unfit as e:
+        return _unfit("check", ws, args.case, str(e))
     except (CK.CheckError, F.FactsError) as e:
         print(f"ascender sim check: {e}", file=sys.stderr)
-        _stopped(ws, args.case, "sim-check", str(e))
+        _stopped(ws, args.case, "sim check", str(e))
         return 2
     doc = res["doc"]
     if args.json:

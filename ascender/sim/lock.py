@@ -8,13 +8,22 @@ another. Two of them at once would share this computer's CPU, and each
 would take longer than its estimate says. So each takes the workspace's
 lock first, and holds it while it runs.
 
-The lock is a file made with O_EXCL: only one process can make it. It
+The lock is a file only one process can make (see below). It
 names the process that holds it, by its process ID and its start time.
 When that process is gone (no process with that ID, or one with another
 start time: the ID was used again), the lock is stale and the next run
 clears it. Nothing is ever stopped to get the lock: a run that finds it
 held by a live process waits for nothing and stops, saying which run holds
 it.
+
+The lock's record is written whole before the lock file exists: it is
+written to a temporary file next to it, which is then linked in place
+(os.link fails when the lock file is there, as O_EXCL does). So a run
+that dies, or fails to write, never leaves a lock file half written. A lock
+file that can't be read (empty, or cut short by an older Ascender or a
+full disk) counts as held for GRACE_S seconds after it was last written (a
+run starting now), and after that as stale: the next run clears it. Its
+process can't be named, so nothing could ever clear it otherwise.
 
 `holder(ws)` reads who holds it now (ascender move-on says "busy" then).
 """
@@ -23,12 +32,17 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
 from ascender import ledger
 
 LOCK_DIR, LOCK_FILE = "sim", "blis.lock"
+#: How long a lock file that can't be read counts as held (a run starting
+#: now), from the file's last write. After that it is stale.
+GRACE_S = 60.0
+STARTING = "a BLIS run that is starting"
 
 
 class Busy(Exception):
@@ -57,6 +71,16 @@ def _read(p: Path) -> Optional[dict[str, Any]]:
     return doc if isinstance(doc, dict) else None
 
 
+def _unreadable_stale(p: Path, now: Optional[float] = None) -> bool:
+    """Whether a lock file that can't be read is older than GRACE_S (by its
+    last write), so it is no run that is starting: stale."""
+    try:
+        age = (time.time() if now is None else now) - p.stat().st_mtime
+    except OSError:
+        return False
+    return age > GRACE_S
+
+
 def alive(doc: Mapping[str, Any]) -> bool:
     """Whether the process a lock names still runs (same ID, same start)."""
     pid = doc.get("pid")
@@ -75,14 +99,49 @@ def holder(ws: Path) -> Optional[dict[str, Any]]:
         return None
     doc = _read(p)
     if doc is None:
-        # Half written by a run that is starting now: count it as held.
-        return {"pid": None, "what": "a BLIS run that is starting", "at": None}
+        # Can't be read: a run that is starting now, for GRACE_S; then stale.
+        if _unreadable_stale(p):
+            return None
+        return {"pid": None, "what": STARTING, "at": None}
     return doc if alive(doc) else None
 
 
 def words(doc: Mapping[str, Any]) -> str:
     return (f"{doc.get('what') or 'a BLIS run'} (process {doc.get('pid')}, since "
             f"{doc.get('at') or 'a moment ago'})")
+
+
+def _create(p: Path, text: str) -> None:
+    """Make the lock file `p` with `text` in it, whole, only if it is not
+    there (FileExistsError if it is). The text is written to a temporary
+    file first, then linked in place, so the lock file is never there half
+    written. Where the file system can't link, the file is made with O_EXCL
+    and written, and removed again if the write fails."""
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.link(tmp, p)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            pass                    # no hard links here: O_EXCL below
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            p.unlink()
+        raise
 
 
 @contextlib.contextmanager
@@ -98,18 +157,16 @@ def hold(ws: Path, what: str) -> Iterator[dict[str, Any]]:
     rec = {"pid": me, "start": _start(me), "what": str(what), "at": ledger.now_text()}
     for _ in range(2):
         try:
-            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            _create(p, json.dumps(rec, sort_keys=True) + "\n")
         except FileExistsError:
             doc = _read(p)
-            if doc is None or alive(doc):
+            if (doc is None and not _unreadable_stale(p)) or (doc is not None and alive(doc)):
                 raise Busy("another BLIS run holds this workspace's lock, so this one does "
                            "not start (one BLIS run at a time): "
-                           + words(doc or {"what": "a BLIS run that is starting"})) from None
+                           + words(doc or {"what": STARTING})) from None
             with contextlib.suppress(FileNotFoundError):
-                p.unlink()          # stale: its process is gone
+                p.unlink()          # stale: its process is gone, or it was never written
             continue
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(rec, sort_keys=True) + "\n")
         break
     else:
         raise Busy("the workspace's BLIS lock could not be taken; try again")

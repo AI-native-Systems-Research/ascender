@@ -83,7 +83,13 @@ traffic is a new check. outcome() reads the answer at any time.
 **Refusals.** When an engine stopped mid-run in any seed's run because it
 met a behaviour BLIS does not model (the Result's `engine_refusals`), the
 twin did not run as the day did: the check stops with BLIS's own cause and
-writes nothing.
+writes no check.json. Running it again would refuse the same way, so it
+is recorded in the study as the check's unfit record (twin.UNFIT, box
+"check", with the twin's inputs and the binary; Unfit), which makes the
+round's answer (cases/exits.twin_failed), as a twin or traffic that can't
+represent the pool does. So is traffic with no window to score. A failure
+that may pass (no binary, a timeout, a full disk) stays a CheckError: the
+step is held as stuck and tried again later.
 
 **Known gaps** check.json lists what makes the twin differ from the day for
 reasons known in advance, first of all: BLIS v0.26.0 ignores a client's
@@ -173,6 +179,40 @@ THROUGHPUT_GAP = ("simulated throughput spreads each request's output tokens eve
 
 class CheckError(Exception):
     """The check can't be run; the message says why."""
+
+
+class Unfit(CheckError):
+    """The check can't score this twin, and running it again will not change
+    that: BLIS refused to model part of the twin mid-run, or the traffic
+    has no window to score. Not a passing problem (a missing binary, a
+    timeout, a full disk): the reason is the round's answer (cases/exits.
+    twin_failed), never a stuck step. run() records it in the study
+    (twin.UNFIT, box "check"), with the twin's inputs and the binary, so a
+    rebuilt twin or another BLIS binary is checked again (unfit_current)."""
+
+
+def note_unfit(ws: Path, case_id: str, twin: Path, day: str, why: str, *, by: str) -> None:
+    """Record that the check can't score this twin (Unfit), in its study,
+    tied to the twin's inputs and the pinned binary. Never raises."""
+    try:
+        sha = str((F.pin().get("binary") or {}).get("sha256") or "")
+    except Exception:          # noqa: BLE001 - recording never changes the outcome
+        sha = ""
+    T.note_unfit(ws, case_id, "check", day, why, by=by, inputs=input_files(twin),
+                 binary_sha256=sha)
+
+
+def unfit_current(twin: Optional[Path], doc: Mapping[str, Any]) -> bool:
+    """Whether the study's "check" unfit record (note_unfit) is of the twin's
+    files as they are now and the binary the lock pins now. A rebuilt twin,
+    new traffic or a moved pin is checked again."""
+    if twin is None or doc.get("inputs") != input_files(twin):
+        return False
+    try:
+        pinned = str((F.pin().get("binary") or {}).get("sha256") or "")
+    except Exception:          # noqa: BLE001 - can't tell: not current
+        return False
+    return bool(pinned) and doc.get("binary_sha256") == pinned
 
 
 # --------------------------------------------------------------------------- #
@@ -713,12 +753,16 @@ def ask(ws: Path, case_id: str, doc: Mapping[str, Any], rel: str, *, by: str
 # --------------------------------------------------------------------------- #
 
 
-def current(twin: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+def current(twin: Path, day: Optional[str] = None
+            ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """(check.json, None) when it was made from the twin's files as they are
-    now, with the BLIS binary the lock pins now; (None, why) otherwise. A
-    check made with another binary says nothing about the pinned one, so
-    after the pin moves the check is due again (plan decision 4: every run
-    stands on a check of the binary it runs)."""
+    now, with the BLIS binary the lock pins now, and (when `day` is given:
+    the finding's problem day, its baseline) of that day; (None, why)
+    otherwise. A check made with another binary says nothing about the
+    pinned one, so after the pin moves the check is due again (plan
+    decision 4: every run stands on a check of the binary it runs). A check
+    of another day says nothing about the problem's day (plan decision 3:
+    the twin is of the problem's day), as after a re-baseline."""
     p = Path(twin) / CHECK
     if not p.is_file():
         return None, f"no {CHECK} in the twin folder: run `ascender sim check`"
@@ -728,6 +772,9 @@ def current(twin: Path) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         return None, f"{CHECK} can't be read: {e}"
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         return None, f"{CHECK} is not a {SCHEMA} file"
+    if day is not None and doc.get("day") != day:
+        return None, (f"{CHECK} is of {doc.get('day')}, and the finding's problem day is "
+                      f"{day}: the twin is built again for {day} first")
     if doc.get("inputs") != input_files(twin):
         return None, (f"the twin or its traffic changed since {CHECK} was written: run "
                       "`ascender sim check` again")
@@ -888,7 +935,9 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
     wins = windows_of(traffic, day)
     scored = [w for w in wins if not w["warm_up"]]
     if not scored:
-        raise CheckError("traffic.json marks every window as warm-up, so nothing is scored")
+        why = "traffic.json marks every window as warm-up, so nothing is scored"
+        note_unfit(ws, case_id, twin, day, why, by=by)
+        raise Unfit(why)
     pd = "prefill" in (rec.get("servers") or {})
     meas = measured(ws, cluster, pool, day, scored, pd=pd)
 
@@ -913,8 +962,11 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
         raise CheckError(str(e)) from None
     refused = refusals_text(runs)
     if refused:
-        raise CheckError(f"{refused}. Nothing is scored; BLIS's logs are in "
-                         f"{_rel(ws, twin / RUNS_DIR)}")
+        # The same twin, traffic and binary refuse the same way every time:
+        # the round's answer, not a step to try again each day.
+        why = f"{refused}. Nothing is scored; BLIS's logs are in {_rel(ws, twin / RUNS_DIR)}"
+        note_unfit(ws, case_id, twin, day, why, by=by)
+        raise Unfit(why)
 
     t0 = TR._at(day, str((traffic.get("span") or {}).get("start")))
     sim = simulated(runs, t0=t0, day0=wr.day_start(day), wins=scored, horizon_us=horizon)
@@ -963,6 +1015,7 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
             doc["asked"] = asked
     files.atomic_write_text(path, json.dumps(doc, indent=1, default=str) + "\n")
     append_log(ws, log_line(doc))
+    T.clear_unfit(study, "check")
     return {"case_id": case_id, "check": str(path), "doc": doc, "asked": asked}
 
 

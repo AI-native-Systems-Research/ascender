@@ -100,8 +100,12 @@ COMMAND_STEPS: dict[str, tuple[str, ...]] = {
     # finding; any other leads update holds nothing, as before the loop.
     "leads": ("study",),
     # The boxes before a rung 2 round's `blis` run (issue #209): `ascender sim
-    # twin|traffic|check` records its "can't do it" (exit 2) the same way.
-    "sim-twin": ("twin",), "sim-traffic": ("traffic",), "sim-check": ("check",),
+    # twin|traffic|check` records its "can't do it" (exit 2) the same way. The
+    # keys have a space, as no `ascender case` command does: `ascender case
+    # sim-check` (BLIS's proof that a lead's setting has no effect) is another
+    # command, asked during the study, and its refusal is an answer ("not no
+    # effect"), not a stuck step, so it records nothing.
+    "sim twin": ("twin",), "sim traffic": ("traffic",), "sim check": ("check",),
 }
 #: Steps whose quiet run is normal, so it is never recorded as "nothing changed".
 QUIET_OK = ("sync",)

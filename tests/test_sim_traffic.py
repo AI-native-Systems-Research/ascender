@@ -605,8 +605,25 @@ def test_no_problem_window_stops(w):
         w.build()
     assert "no problem window" in str(e.value) and f"ascender case floor {CASE}" in str(e.value)
     w.floor(["10:00"], day="2026-01-09")      # another day's hours do not count
-    with pytest.raises(TR.TrafficError):
+    with pytest.raises(TR.TrafficError) as e:
         w.build()
+    assert not isinstance(e.value, TR.Unfit)  # the day's goal verdict is not there yet
+    assert T.read_unfit(w.study) is None
+
+
+def test_no_problem_window_once_the_day_is_settled_is_the_round_s_answer(w):
+    """The floor ran and the day's goal verdict says the goal missed no
+    window: building again finds no window again, every day. So it is
+    Unfit, recorded in the study for that day (exits.twin_failed reads it
+    as the round's answer), not a step held as stuck and run again (#209)."""
+    w.router()
+    w.router_sizes()
+    w.missed()                                 # the goal met every window that day
+    w.floor(["10:00"], day="2026-01-09")
+    with pytest.raises(TR.Unfit, match="no problem window"):
+        w.build()
+    bad = T.read_unfit(w.study)
+    assert (bad["box"], bad["day"]) == ("traffic", DAY) and "no problem window" in bad["why"]
 
 
 def test_a_day_with_no_series_or_a_bad_day_stops(w):
