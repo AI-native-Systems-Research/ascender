@@ -66,6 +66,18 @@ the twin, or its check fails, that reason is the round's answer and the
 idea is named untested (ascender.cases.exits.twin_failed). The owner may
 still run any of them by hand.
 
+    ascender sim prediction --case ID [--day D] [--workspace W] [--json]
+
+`prediction` shows the prediction the finding kept at its verdict (from its
+`blis` run's compare.json: the setting, the value and each goal's expected
+change) and where its check stands (ascender/sim/prediction.py). With
+--day, it runs the check as of day D first: did the change watch see the
+setting change on the pool, and once 3 days with it are saved, how did the
+goals move against the 3 days before? The tick runs the same check every
+day for a shipped change, so this is only for looking by hand. It reads
+saved data only, runs nothing, and needs no go. Exit 0: shown; 2: the
+finding kept no prediction, or it can't be read.
+
 The `blis` run itself (the twin before and after one change, with the same
 seeds) is a launch of the investigation runtime, with capability `blis`
 (ascender/investigation/runtime/adapters/blis.py runs `python -m
@@ -325,6 +337,57 @@ def _cmd_check(args) -> int:
     return 0 if doc["outcome"] == "passed" else 1
 
 
+def _cmd_prediction(args) -> int:
+    import os
+    import re
+    from ascender.cases import store
+    from ascender.recorder import cli as rcli
+    from ascender.sim import prediction as P
+    if not rcli.resolve_workspace(args):
+        return 2
+    ws = Path(os.path.expanduser(args.workspace))
+    try:
+        if args.day is not None:
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", args.day):
+                raise P.PredictionError(f"--day {args.day!r} is not a day (YYYY-MM-DD)")
+            res = P.check(ws, args.case, day=args.day, by="ascender sim prediction",
+                          source="agent")
+            case = res.pop("case")
+        else:
+            case = store.LocalWorkQueue(ws).get(args.case)
+            res = None
+    except (OSError, ValueError, KeyError) as e:
+        print(f"ascender sim prediction: {e}", file=sys.stderr)
+        return 2
+    pred = case.get("prediction")
+    if not isinstance(pred, dict):
+        print(f"ascender sim prediction: finding {args.case} kept no prediction (no finished "
+              "`blis` run with a compare.json at its verdict)", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps({"prediction": pred, "check": res}, indent=2, sort_keys=True,
+                         default=str))
+        return 0
+    print(f"prediction of {args.case} (kept on {pred.get('kept_on')}, from {pred.get('compare')})")
+    print(f"  change: {pred.get('what') or pred.get('setting')}"
+          + (f"; {pred['picked']}" if pred.get("picked") else ""))
+    if not pred.get("checkable"):
+        print(f"  not checked on the cluster: {pred.get('why')}")
+        return 0
+    for g in pred.get("goals") or []:
+        ds = g.get("difference_share") or {}
+        share = (f"{ds['value'] * 100:+.1f}% (from {ds.get('low', ds['value']) * 100:+.1f}% "
+                 f"to {ds.get('high', ds['value']) * 100:+.1f}%)" if ds.get("value") is not None
+                 else "no share")
+        print(f"  goal {g.get('id')}: {g.get('before')} to {g.get('after')} {g.get('unit')} "
+              f"in the twin, {share}")
+    chk = pred.get("check") or {"state": "not checked yet",
+                                "why": "the tick checks it once the change ships"}
+    for line in P.lines(chk):
+        print(f"  {line}")
+    return 0
+
+
 def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("sim", help="the BLIS simulator, run by Ascender itself")
     sub = p.add_subparsers(dest="sim_command", required=True)
@@ -380,3 +443,14 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     c.add_argument("--workspace", default=None)
     c.add_argument("--json", action="store_true", help="print JSON")
     c.set_defaults(func=_cmd_check)
+    pr = sub.add_parser(
+        "prediction", help="show the prediction a finding kept at its verdict, and its check "
+                           "against the days after the change went live; reads saved data "
+                           "only")
+    pr.add_argument("--case", required=True, help="the finding (its ID or short ID)")
+    pr.add_argument("--day", default=None,
+                    help="run the check as of this day (YYYY-MM-DD) first; the tick does this "
+                         "every day for a shipped change")
+    pr.add_argument("--workspace", default=None)
+    pr.add_argument("--json", action="store_true", help="print JSON")
+    pr.set_defaults(func=_cmd_prediction)

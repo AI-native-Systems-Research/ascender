@@ -40,7 +40,10 @@ was not collected (`shares_with.not_known`), or a goal with no values, is
 
 The tick is the clock; the check is safe to run twice. What was measured
 goes into the case (`measured_gain.production`, `side_effects_seen`,
-`follow_up`) and a `follow-up` event.
+`follow_up`) and a `follow-up` event. When the prediction check of a
+simulator run (ascender/sim/prediction.py) already wrote
+`measured_gain.production`, that record stays, and this check's own measure
+is in `follow_up.measured` and its event.
 """
 from __future__ import annotations
 
@@ -68,6 +71,9 @@ JUDGE_CHOICES = [
                                        "`value: YYYY-MM-DD`"}]
 _CHANGE = re.compile(r"^\s*([+-])\s*(\d+(?:\.\d+)?)\s*(%)?\s*$")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+#: measured_gain.production written by the prediction check (#209, phase 8;
+#: ascender/sim/prediction.py). The due-day check never writes over it.
+PREDICTION_SOURCE = "prediction-check"
 
 
 class FollowUpError(store.CaseError):
@@ -444,10 +450,16 @@ def check(ws: Path, case_id: str, *, day: str, at: Optional[str] = None,
     m = measure(ws, case, shipped, due)
     g = m["gain"].get("measure") or {}
     # Missing is never zero: no stored value on either side leaves it None.
-    case["measured_gain"]["production"] = None if g.get("change") is None else {
+    own = None if g.get("change") is None else {
         "goal": g["goal"], "held": m["gain"]["held"], "change": g["change"],
         "rel_change": g["rel_change"], "before": g["before"]["median"],
         "after": g["after"]["median"], "up_to": due}
+    # The prediction check's record (ascender/sim/prediction.py) stays: it
+    # pairs the simulator's prediction with the days the change was live.
+    # This check's own measure is kept in follow_up.measured and its event.
+    kept = case["measured_gain"].get("production")
+    if not (isinstance(kept, Mapping) and kept.get("source") == PREDICTION_SOURCE):
+        case["measured_gain"]["production"] = own
     case["side_effects_seen"] = m["side_effects"]
     case["follow_up"] = dict(case.get("follow_up") or {}, checked_on=day, measured=m)
     if d:
@@ -458,7 +470,7 @@ def check(ws: Path, case_id: str, *, day: str, at: Optional[str] = None,
                                detail={"outcome": m["outcome"], "gain": m["gain"]["held"],
                                        "gain_why": m["gain"]["why"],
                                        "predicted_gain": m["predicted_gain"],
-                                       "measured": case["measured_gain"]["production"],
+                                       "measured": own,
                                        "side_effects": m["side_effects"]})])
     if m["outcome"] in ("held", "not-held"):
         res = finish(ws, case, m, m["outcome"], day=day, who=by, source=source, at=at)

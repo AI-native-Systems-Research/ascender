@@ -697,7 +697,7 @@ Also by itself, and also launching nothing:
   the pools that share its nodes. Held: the finding is done ("shipped";
   the reason says the gain held). Not held: a new finding starts, linked
   to it, and this one is done ("shipped" too; the reason names the new
-  finding). Can't tell: an inbox item asks the owner. The tick prints `follow-up ID: <outcome>`.
+  finding). Can't tell: an inbox item asks the owner. The tick prints `follow-up ID: <outcome>`. A simulator prediction kept at the verdict is checked first, from saved data (`prediction ID: <state>`).
 
 A finding waiting at rung 3 (`waiting-rung3`: for the owner's rung 3 go,
 or for results from the owner's test cluster) is listed with its inbox

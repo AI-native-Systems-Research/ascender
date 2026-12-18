@@ -1827,6 +1827,37 @@ workload shape flag that the request rate rose above its normal (the
 median of the 7 days before) points to "load". The finding's question names
 these leads; they are leads only, and a flag never starts a run.
 
+**Checking the prediction after a real change.** At the verdict, a
+finding with a finished `blis` run keeps its prediction (`prediction` in
+the finding): the setting, the value (for a sweep, the value it picked) and
+each goal's expected change with its range, from the run's
+`compare.json`. Load xk is not checked this way: traffic is not a setting
+you change, so the record says so. Once you say the change shipped, the
+tick looks for it each day in the change watch's day files
+(`changes/<day>.json`): a change to the pool's server workloads' args (a
+vLLM setting), their `replicas` (a server count), or the EPP's config (a
+router setting). It reads the setting's value on that day and on the day
+it was compared with: from the workload's vLLM args, the pool's running
+vLLM pods, or the EPP's config. When the value changed to the predicted
+one, it waits until 3 days after that day have a saved goal check, then
+compares them with the 3 saved days before (the landing day, and any day
+between two saved configs, is left out). For each goal it gives the share
+the goal moved beside the predicted share: within the predicted range, the
+same way but outside it, or the other way. The shares are compared, not
+the values: the prediction is for the problem's windows, the goal check
+for whole days. Every other change the watch saw for the pool in those
+days, and any other vLLM arg the same edit changed, is listed as something
+that may have moved the goals too. A change to another value is recorded
+as "changed to another value", and nothing is compared. A change not seen
+within 14 days after it shipped (or 3 days with it not saved within 14
+days after it landed) ends as "not seen". The result goes in the finding
+(`measured_gain.production`, which the report pairs with the predicted
+gain; the follow-up's own check leaves it in place) and in one line of
+`sim/predictions.jsonl` in the workspace. It reads saved data only, runs
+no BLIS and needs no go. `ascender sim prediction --case ID [--day D]`
+shows the prediction and its check (with `--day`, it runs the check as of
+that day first).
+
 ## Tests
 
 One run, from the root of the checkout, runs every test: the runner and

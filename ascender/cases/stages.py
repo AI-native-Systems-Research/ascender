@@ -3159,6 +3159,14 @@ def verdict(ws: Path, case_id: str, *, level: str, reason: str, by: str,
                  + ([ev] if ev else []))
     out: dict[str, Any] = {"state": "written", "file": str(vpath)}
     out["decision_fact"] = _decision_fact(ws, case_id, doc, by=by)
+    if level not in CLOSE_AFTER_VERDICT:
+        # The finding keeps its simulator prediction, so the follow-up can
+        # check it once the change is live (#209, phase 8).
+        from ascender.sim import prediction
+        try:
+            out["prediction"] = prediction.keep(ws, case_id, by=by, at=at)
+        except (OSError, ValueError) as exc:
+            out["prediction"] = {"checkable": False, "why": f"not kept: {exc}"}
     if answer is not None:
         # Under the standing rule, a step writes no inbox item; only gos and
         # truly unclear questions do (findings guide design, owner
@@ -3269,7 +3277,7 @@ def _close(ws: Path, case: dict[str, Any], *, as_: str, reason: str, who: str, s
 #: deleted), so the finding runs again like a new one: a new plan, run,
 #: draft answer and verdict.
 ROUND_FIELDS = ("draft", "answer", "verdict", "rung3", "hand_score", "action", "follow_up",
-                "escalation", "untested")
+                "escalation", "untested", "prediction")
 ROUND_LISTS = ("approvals", "launches")
 #: A study in these states has ended (investigation/study_status.py): nothing
 #: moves out of them, so a reopened finding gets a follow-up study.

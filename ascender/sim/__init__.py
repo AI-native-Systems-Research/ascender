@@ -28,6 +28,9 @@ front     `blis front` on a sweep's values (which are on each front).
 capacity  capacity questions: load xk (the traffic times k, BLIS's settle
           detector, the first k where a goal breaks), one server fewer or
           more on the day's busiest window, and the leads flags point to.
+prediction  the prediction a finding keeps at its verdict, checked against
+            the days after the change went live (`ascender sim prediction`;
+            the tick runs the check, reading saved data only).
 run       the before/after run, or a sweep (`python -m ascender.sim.run
           PREP`), started by the investigation runtime's `blis` adapter once
           approved.
