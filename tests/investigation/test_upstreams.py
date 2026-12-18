@@ -52,17 +52,31 @@ class LockAndFacts(unittest.TestCase):
             U.facts.cache_clear()
 
     def test_the_blis_pin_is_fully_described(self):
-        # One pinned release: its tag and commit, the binary's file, sha256
-        # and how to build it again, and what `blis version --json` printed.
-        # The catalog is built in, so nothing else is pinned.
+        # One pinned release: its tag and commit, the binary's file, its
+        # sha256 per platform, how to build it again (for people, and as
+        # env and args for `ascender sim install`), and what `blis version
+        # --json` printed. The catalog is built in, so nothing else is pinned.
         e = U.entry("blis")
         self.assertRegex(e["ref"], r"\Av\d+\.\d+\.\d+\Z")
         self.assertRegex(e["commit"], r"\A[0-9a-f]{40}\Z")
         b = e["binary"]
-        self.assertRegex(b["sha256"], r"\A[0-9a-f]{64}\Z")
+        self.assertNotIn("sha256", b)
+        self.assertTrue(e["binaries"])
+        for plat, one in e["binaries"].items():
+            self.assertRegex(plat, r"\A[a-z0-9]+/[a-z0-9]+\Z")
+            self.assertRegex(one["sha256"], r"\A[0-9a-f]{64}\Z")
         self.assertTrue(b["file"].startswith("bin/"))
         self.assertIn(e["ref"], b["build"]["source"])
         self.assertIn(e["commit"], b["build"]["command"])
+        # The argv `ascender sim install` runs is the command people read.
+        args = b["build"]["args"]
+        self.assertEqual(args[0], "build")
+        self.assertEqual(args.count("<output>"), 1)
+        for a in args:
+            if a != "<output>":
+                self.assertIn(a, b["build"]["command"])
+        for k, v in b["build"]["env"].items():
+            self.assertIn(f"{k}={v}", b["build"]["command"])
         self.assertIn(e["commit"], e["version"]["inference_sim"])
         self.assertTrue(e["generated"].endswith(".json"))
         # No hand-written facts file: `ascender sim facts` makes the
@@ -72,7 +86,6 @@ class LockAndFacts(unittest.TestCase):
         for k in ("engine", "model", "chip"):
             self.assertTrue(e["fields_scenario"][k])
         self.assertNotIn("catalog", e)
-        self.assertNotIn("binaries", e)
 
     def test_engine_commits_are_full(self):
         for name in ("spotlights", "sim2real", "vllm", "llm-d-router"):
@@ -88,7 +101,7 @@ class NoRestatedUpstreamFacts(unittest.TestCase):
 
     def test_no_locked_commit_outside_upstreams(self):
         shas = {U.entry(n)["commit"][:7] for n in ("spotlights",)}
-        shas.add(U.entry("blis")["binary"]["sha256"][:12])
+        shas.update(b["sha256"][:12] for b in U.entry("blis")["binaries"].values())
         shas.add(U.entry("blis")["commit"][:12])
         for path in self.SCAN:
             text = path.read_text()

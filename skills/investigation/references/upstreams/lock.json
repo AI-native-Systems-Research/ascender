@@ -16,14 +16,17 @@
       "commit": "93da4b49d15c542ff60cadecf950b0f4f56d1aa2",
       "binary": {
         "file": "bin/blis-v0.26.0",
-        "sha256": "9803ce0ac25ef8dc3e420e63bf9807d0b49569fef18208ec533ebd89a3e13847",
-        "platform": "darwin/arm64",
         "build": {
           "source": "git -C <inference-sim clone> archive v0.26.0 | tar -x -C <new empty dir>",
           "go": "go1.27.4, the version the tag's go.mod names (the go command fetches that toolchain and the Go modules)",
+          "env": {"CGO_ENABLED": "0"},
+          "args": ["build", "-trimpath", "-ldflags", "-X github.com/inference-sim/inference-sim/cmd.buildRelease=v0.26.0 -X github.com/inference-sim/inference-sim/cmd.buildRevision=93da4b49d15c542ff60cadecf950b0f4f56d1aa2", "-o", "<output>", "."],
           "command": "CGO_ENABLED=0 go build -trimpath -ldflags \"-X github.com/inference-sim/inference-sim/cmd.buildRelease=v0.26.0 -X github.com/inference-sim/inference-sim/cmd.buildRevision=93da4b49d15c542ff60cadecf950b0f4f56d1aa2\" -o <blis_apparatus_root>/bin/blis-v0.26.0 .",
-          "note": "Run the command in the new dir. The build is reproducible: building twice gave the same sha256. Another platform gives another sha256."
+          "note": "Run the command in the new dir; `ascender sim install` does all of this (env and args are the command as Ascender runs it, with <output> its temp file). The build is reproducible: building twice gave the same sha256. Another platform gives another sha256: `binaries` holds one per platform."
         }
+      },
+      "binaries": {
+        "darwin/arm64": {"sha256": "9803ce0ac25ef8dc3e420e63bf9807d0b49569fef18208ec533ebd89a3e13847"}
       },
       "version": {
         "inference_sim": "(devel)+93da4b49d15c542ff60cadecf950b0f4f56d1aa2",

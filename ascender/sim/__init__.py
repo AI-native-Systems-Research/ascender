@@ -3,6 +3,9 @@
 facts  what the pinned BLIS binary says about itself: its field list
        (`blis fields`) and its router configs (`blis router-configs`),
        saved next to the lock by `ascender sim facts`.
+install  build the pinned BLIS binary on this machine from the lock's
+         commit and check it against the lock (`ascender sim install`;
+         attended only).
 runcheck  `blis run --check` on a scenario: does BLIS accept it, without
           simulating it? (sim_check's answer for a router setting.)
 vllm_args  a vLLM server's container args, read as vLLM's parser reads them.

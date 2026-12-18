@@ -1542,15 +1542,38 @@ Each escalation is one `escalated` event, and each untested idea one
 
 **The pinned BLIS.** `skills/investigation/references/upstreams/lock.json`
 pins one BLIS release: the binary's file under `blis_apparatus_root`, its
-sha256, its tag and commit, how to build it again, and what `blis version
+sha256 per platform, its tag and commit, how to build it again, and what `blis version
 --json` prints. Its catalog and registry are built into the binary. Moving
-the pin is your step. `ascender sim facts` runs the pinned binary once and
+the pin is your step. `ascender sim install` builds the pinned binary on
+this machine: it gets the pinned commit through Ascender's own git
+(a clone you name with `--from-clone`, else its own bare clone under the
+root, from the lock's repo URL), refuses a tag that moved, unpacks the
+commit's files into a new empty temp folder, runs the lock's Go build
+there (`binary.build`: `env` and `args`, with a timeout), checks that
+`blis version --json` prints the lock's `version`, then checks the
+sha256 against the lock's for this platform (`binaries`, keyed like
+`darwin/arm64`). A wrong version or sha256 installs nothing. When the
+lock has no sha256 for this platform, the binary is installed with an
+install record next to it (platform, sha256, commit, version, when), and
+the line to add to the lock is printed for a pull request. The pin check
+(one function, `upstreams.blis_pin_problems`, used everywhere a binary is
+run or a sha256 is compared) accepts the lock's sha256 for this platform,
+or else the install record's while its platform, commit and version are
+the lock's. It refuses anything else. `install` needs Go (`--go PATH` if
+it is not on PATH), and Go downloads its toolchain and modules. It is
+attended only: an unattended session is refused, and the tick and
+`ascender move-on` never run it. It does nothing when the binary is
+there and passes the pin check, unless `--redo`. Exit 0 installed or
+already right, 1 refused for a reason you can fix (no root, no Go, a
+moved tag, a wrong version or sha256, unattended), 2 it could not run.
+`ascender sim facts` runs the pinned binary once and
 saves its field list (`blis fields`: each vLLM setting's status, where to
 write it, its evidence and tested values) and its router configs to
 `blis-facts.json` next to the lock. That file is not in git; each machine
 makes its own, and Ascender refuses it when it came from another binary.
 `ascender sim facts --check` says whether it is current. The investigation
-doctor says whether the pinned binary is there with the right sha256.
+doctor says whether the pinned binary is there and passes the pin check,
+and names `ascender sim install` when it is missing.
 
 **The pool twin.** `ascender sim twin --case ID --day D` builds the BLIS
 copy of the finding's pool from the config saved on day D (or the newest

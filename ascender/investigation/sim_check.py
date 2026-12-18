@@ -588,7 +588,8 @@ def _router_answer(out: dict, path: str, value: Any, facts: Mapping[str, Any],
         return out
     if binary is None:
         out["why"] = (f"{head}, but Ascender can't find the pinned BLIS binary "
-                      "(blis_apparatus_root in the machine config) to check the twin")
+                      "(blis_apparatus_root in the machine config, then `ascender sim "
+                      "install`) to check the twin")
         return out
     import shutil
     import tempfile

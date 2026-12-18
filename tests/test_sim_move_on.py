@@ -220,7 +220,8 @@ def test_a_check_made_with_another_blis_binary_is_due_again(world, monkeypatch):
         write_sim_box(w.ws, w.case_id, step)
     assert _entry(w)["step"] == "launch"
     real = U.entry
-    moved = dict(real("blis"), binary={"file": "bin/blis", "sha256": "f" * 64})
+    moved = dict(real("blis"), binary={"file": "bin/blis"},
+                 binaries={U.blis_platform(): {"sha256": "f" * 64}})
     monkeypatch.setattr(U, "entry", lambda name: moved if name == "blis" else real(name))
     e = _entry(w)
     assert e["stop"] == "question" and "`ascender sim recheck`" in e["why"]

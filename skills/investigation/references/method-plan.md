@@ -30,8 +30,10 @@ It exits 0 unless the session isn't in a git repo. Use these fields:
   reads, and the process start-time method. If `runtime.available` is false,
   `blis` and `spotlights-static` are unavailable too, with the reason.
 - `blis.binary`: whether the pinned BLIS binary is under the apparatus root
-  with the lock's sha256, and whether `ascender sim facts` was run for it.
-  The `blis` method needs both.
+  and passes the pin check (the lock's sha256 for this platform, or its
+  install record), and whether `ascender sim facts` was run for it. The
+  `blis` method needs both. When it is missing, the owner runs `ascender
+  sim install` in an attended session; a study never runs it.
 - `unconfigured`: what the machine config is missing (BLIS apparatus root,
   engine checkouts). Engines fall back to PATH when they aren't configured.
 

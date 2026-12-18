@@ -15,8 +15,10 @@ Checks:
                      entries): nothing is installed, so they are reported as
                      notes, never checked against a machine
   blis binary        the pinned binary under blis_apparatus_root exists and
-                     its sha256 matches; `blis version --json` equals the
-                     lock's `version`
+                     passes the pin check (the lock's sha256 for this
+                     platform, else its install record); `blis version
+                     --json` equals the lock's `version`. A missing binary
+                     points to `ascender sim install`
   blis facts         the generated file (`ascender sim facts`) came from the
                      pinned binary
 
@@ -63,15 +65,16 @@ def check_blis(report: dict, machine: dict | None = None) -> None:
     p = U.blis_binary_path(machine.get("blis_apparatus_root"))
     if p is None:
         report["warnings"].append("blis: no blis_apparatus_root in the machine config; "
-                                  "the binary was not checked")
+                                  "the binary was not checked (set it, then `ascender sim "
+                                  "install` builds the binary)")
         return
     if not p.is_file():
-        report["warnings"].append(f"blis/{bid}: {p} not on this machine")
+        report["warnings"].append(f"blis/{bid}: {p} not on this machine; `ascender sim "
+                                  "install` builds it")
         return
-    have = U.sha256_file(p)
-    if have != blis["binary"]["sha256"]:
-        report["failures"].append(f"blis/{bid}: {p} sha256 {have[:12]} is not the locked "
-                                  f"{blis['binary']['sha256'][:12]}")
+    bad = U.blis_pin_problems(p, machine.get("blis_apparatus_root"), blis)
+    if bad:
+        report["failures"].append(f"blis/{bid}: {bad[0]}")
         return
     ver = doctor.run([str(p), "version", "--json"], timeout=30)
     try:

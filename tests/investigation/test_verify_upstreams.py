@@ -118,7 +118,8 @@ class CheckBlis(unittest.TestCase):
 
     def apparatus(self, file: str, sha: str, version: dict | None = None) -> dict:
         self.write_machine(f"blis_apparatus_root: {self.root}\n")
-        return {"ref": "v9.9.9", "binary": {"file": file, "sha256": sha},
+        return {"ref": "v9.9.9", "binary": {"file": file},
+                "binaries": {U.blis_platform(): {"sha256": sha}},
                 "version": VERSION if version is None else version,
                 "generated": "blis-facts.json"}
 
@@ -130,8 +131,8 @@ class CheckBlis(unittest.TestCase):
         return rep
 
     def test_no_apparatus_root_is_a_warning(self):
-        rep = self.run_check({"ref": "v9.9.9", "binary": {"file": "bin/x",
-                                                          "sha256": "0" * 64}})
+        rep = self.run_check({"ref": "v9.9.9", "binary": {"file": "bin/x"},
+                              "binaries": {U.blis_platform(): {"sha256": "0" * 64}}})
         self.assertTrue(any("no blis_apparatus_root" in w for w in rep["warnings"]))
         self.assertEqual(rep["failures"], [])
 
@@ -143,7 +144,7 @@ class CheckBlis(unittest.TestCase):
     def test_sha_mismatch_is_a_failure(self):
         write_blis_binary(self.root / "bin" / "x")
         rep = self.run_check(self.apparatus("bin/x", "f" * 64))
-        self.assertTrue(any("sha256" in f and "is not the locked" in f
+        self.assertTrue(any("sha256" in f and "the lock pins" in f
                             for f in rep["failures"]), rep["failures"])
 
     def test_version_that_cannot_run_is_a_failure(self):

@@ -23,8 +23,11 @@ spotlights-static launch only through the runtime, so they are unavailable
 when it is.
 
 `blis.binary` says whether the pinned BLIS binary (references/upstreams/
-lock.json) is under the apparatus root with the lock's sha256, and whether
-`ascender sim facts` was run for it. It never runs the binary.
+lock.json) is under the apparatus root and passes the pin check (the
+lock's sha256 for this platform, or the install record of the build
+`ascender sim install` made here when the lock has none for it), and
+whether `ascender sim facts` was run for it. It never runs the binary;
+when the binary is missing it names `ascender sim install`.
 `blis.recheck` says, after the owner moved the pin, whether `ascender sim
 recheck` was done and the owner said yes (ascender/sim/recheck.py); while
 not, a warning names the step.
@@ -503,7 +506,6 @@ def blis_binary_info(root) -> dict:
         from ascender.investigation import upstreams
         ent = upstreams.entry("blis")
         out["tag"] = ent.get("ref")
-        want = ent["binary"]["sha256"]
         path = upstreams.blis_binary_path(root)
     except Exception as e:  # an unreadable lock: say so, don't crash
         out["problem"] = f"no BLIS pin in references/upstreams/lock.json ({e})"
@@ -513,13 +515,15 @@ def blis_binary_info(root) -> dict:
         return out
     out["path"] = str(path)
     if not path.is_file():
-        out["problem"] = (f"the pinned BLIS binary {path} is not there; build it as "
-                          "lock.json's blis.binary.build says")
+        out["problem"] = (f"the pinned BLIS binary {path} is not there; run `ascender sim "
+                          "install` to build it")
         return out
     out["present"] = True
-    out["sha256_ok"] = upstreams.sha256_file(path) == want
-    if not out["sha256_ok"]:
-        out["problem"] = f"{path} is not the pinned BLIS binary (its sha256 differs)"
+    bad = upstreams.blis_pin_problems(path, root, ent)
+    out["sha256_ok"] = not bad
+    if bad:
+        out["problem"] = (f"{path} is not the pinned BLIS binary ({bad[0]}); `ascender sim "
+                          "install --redo` builds it again")
         return out
     try:
         from ascender.sim import facts as F
@@ -588,7 +592,8 @@ def methods(tools: dict, engines: dict, blis: dict, repo_cfg: dict, cfgs: dict) 
     reasons = []
     binary = blis.get("binary") or {}
     if not blis["configured"]:
-        reasons.append("no BLIS apparatus configured (blis_apparatus_root in the machine config)")
+        reasons.append("no BLIS apparatus configured (blis_apparatus_root in the machine "
+                       "config; then `ascender sim install` builds the binary)")
     elif not blis["exists"]:
         reasons.append(f"BLIS apparatus root {blis['apparatus_root']} does not exist")
     elif binary.get("problem"):
@@ -714,7 +719,7 @@ def collect(cwd: str | os.PathLike | None = None, offline: bool = False) -> dict
         unconfigured.append("blis_apparatus_root")
     elif not blis["binary"]["present"]:
         unconfigured.append(f"BLIS binary {blis['binary']['tag'] or '?'} "
-                            "(references/upstreams/lock.json blis.binary.build)")
+                            "(`ascender sim install` builds it)")
     elif blis["binary"]["problem"]:
         warnings.append(f"blis: {blis['binary']['problem']}")
     for n, e in engines.items():

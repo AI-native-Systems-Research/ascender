@@ -112,7 +112,7 @@ def facts_doc(sha256: Optional[str] = None, fields: Optional[list] = None) -> di
     """A made-up facts file from the lock's binary (or `sha256`)."""
     ent = U.entry("blis")
     return {"schema": "blis-facts/1", "_doc": "made up for a test",
-            "binary_sha256": sha256 or ent["binary"]["sha256"], "ref": ent["ref"],
+            "binary_sha256": sha256 or U.blis_lock_sha256(ent), "ref": ent["ref"],
             "commit": ent["commit"], "engine": {"kind": "vllm", "version": "0.0.1+test"},
             "router_configs": {"router_module": "example.org/router",
                                "version": "v0.0.1-test", "index": ROUTER_INDEX,
@@ -320,8 +320,8 @@ def pin_fake(monkeypatch, binary: Path) -> dict:
     """Patch the lock's BLIS entry to pin this fake binary (the lock file is
     never edited). Returns the entry."""
     real = U.entry
-    ent = dict(real("blis"), binary={"file": "bin/blis-test",
-                                     "sha256": U.sha256_file(binary)})
+    ent = dict(real("blis"), binary={"file": "bin/blis-test"},
+               binaries={U.blis_platform(): {"sha256": U.sha256_file(binary)}})
     monkeypatch.setattr(U, "entry", lambda name: ent if name == "blis" else real(name))
     return ent
 

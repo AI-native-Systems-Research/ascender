@@ -89,7 +89,8 @@ def make_fake(tmp: Path, version=None) -> Path:
 
 def entry_for(binary: Path, version=None) -> dict:
     return {"ref": "v0.0.1", "commit": "a" * 40,
-            "binary": {"file": "bin/blis-test", "sha256": U.sha256_file(binary)},
+            "binary": {"file": "bin/blis-test"},
+            "binaries": {U.blis_platform(): {"sha256": U.sha256_file(binary)}},
             "version": VERSION if version is None else version,
             "fields_scenario": {"engine": "vllm", "model": "model-x", "chip": "chip-y"},
             "generated": "blis-facts.json"}
@@ -124,7 +125,7 @@ def test_build_keeps_what_later_steps_need(lock, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_BLIS_LOG", str(log))
     doc = F.build(lock["binary"])
     assert doc["schema"] == F.SCHEMA
-    assert doc["binary_sha256"] == lock["entry"]["binary"]["sha256"]
+    assert doc["binary_sha256"] == U.blis_lock_sha256(lock["entry"])
     assert doc["ref"] == "v0.0.1" and doc["engine"]["kind"] == "vllm"
     names = [f["name"] for f in doc["fields"]]
     assert names == ["max_num_seqs", "made_up_offload", "MADE_UP_ENV"]
@@ -242,7 +243,7 @@ def test_cli_redoes_a_file_from_another_binary(lock):
     F.facts_path().write_text(json.dumps({"schema": F.SCHEMA, "binary_sha256": "1" * 64}))
     rc, out, _ = run_cli("--binary", str(lock["binary"]))
     assert rc == 0 and out.startswith("wrote ")
-    assert F.load()["binary_sha256"] == lock["entry"]["binary"]["sha256"]
+    assert F.load()["binary_sha256"] == U.blis_lock_sha256(lock["entry"])
 
 
 def test_cli_finds_the_binary_under_the_apparatus_root(lock, tmp_path, monkeypatch):

@@ -14,6 +14,12 @@ project lives in references/upstreams/:
                     binary itself (ascender/sim/facts.py); sim_check reads
                     which settings BLIS models from it
 
+BLIS's binary is pinned by its sha256 per platform (`binaries`); on a
+platform the lock has none for, by the install record `ascender sim
+install` (ascender/sim/install.py) wrote next to the binary it built.
+blis_pin_problems and blis_pinned_sha256 below are the one pin check every
+reader uses.
+
 A lock id is `<name>@<12 hex>`, a digest of that upstream's lock entry, so
 any edit to the entry changes it. A facts file whose `verified_against`
 differs from the current lock id is stale: `facts()` refuses it, and so do
@@ -105,11 +111,6 @@ def pin(name: str) -> str:
     return f"{ent['ref']}@{ent['commit'][:7]}"
 
 
-# Tests only: BLIS builds a test apparatus adds on top of the lock (tests
-# never edit lock.json). Empty in normal use.
-_TEST_BLIS_BINARIES: dict[str, dict] = {}
-
-
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with Path(path).open("rb") as f:
@@ -118,15 +119,130 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+# --------------------------------------------------------------------------- #
+# The BLIS pin check: the one place that says which binary may run
+# --------------------------------------------------------------------------- #
+#
+# The lock pins one BLIS release (`ref`, `commit`, `version`) and, per
+# platform, the sha256 of its build (`binaries`, keyed like Go's GOOS/GOARCH:
+# "darwin/arm64", "linux/amd64"). A machine whose platform has a hash in the
+# lock runs only a binary with that hash. A machine whose platform has none
+# runs only the binary `ascender sim install` built there from the pinned
+# commit: its install record, next to the binary, holds its sha256, and is
+# used only while the record's platform, commit and version are the lock's.
+# Every reader of "the pinned binary" goes through blis_pinned_sha256 and
+# blis_pin_problems below.
+
+#: The install record's name: the binary's file name plus this.
+INSTALL_RECORD_SUFFIX = ".install.json"
+INSTALL_RECORD_SCHEMA = "blis-install/1"
+_MACHINE = object()      # "read blis_apparatus_root from the machine config"
+_GOOS = {"darwin": "darwin", "linux": "linux", "win32": "windows", "cygwin": "windows"}
+_GOARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+
+
+def blis_platform() -> str:
+    """This machine's platform, as Go names it (GOOS/GOARCH)."""
+    import platform
+    import sys
+    goos = next((v for k, v in _GOOS.items() if sys.platform.startswith(k)), sys.platform)
+    arch = platform.machine().lower()
+    return f"{goos}/{_GOARCH.get(arch, arch)}"
+
+
+def blis_lock_sha256(ent: dict | None = None, platform: str | None = None) -> str | None:
+    """The lock's sha256 for this platform's build (or `platform`'s), or
+    None when the lock has none for it."""
+    ent = entry("blis") if ent is None else ent
+    b = (ent.get("binaries") or {}).get(platform or blis_platform()) or {}
+    sha = str(b.get("sha256") or "").lower()
+    return sha or None
+
+
+def blis_record_path(binary: str | Path) -> Path:
+    """The install record next to a binary `ascender sim install` built."""
+    binary = Path(binary)
+    return binary.with_name(binary.name + INSTALL_RECORD_SUFFIX)
+
+
+def _machine_root():
+    try:
+        from ascender.investigation import _config
+        return _config.load_machine_config().get("blis_apparatus_root")
+    except Exception:        # noqa: BLE001 - an unreadable config: no root (doctor says why)
+        return None
+
+
+def blis_install_record(apparatus_root=_MACHINE, ent: dict | None = None
+                        ) -> tuple[dict | None, str | None]:
+    """(the install record of the binary under the apparatus root, None) when
+    it is one this lock accepts, else (None, why). The root defaults to the
+    machine config's blis_apparatus_root."""
+    ent = entry("blis") if ent is None else ent
+    root = _machine_root() if apparatus_root is _MACHINE else apparatus_root
+    if not root:
+        return None, "no blis_apparatus_root in the machine config"
+    path = blis_record_path(Path(str(root)).expanduser() / ent["binary"]["file"])
+    if not path.is_file():
+        return None, f"no install record {path.name} (`ascender sim install` writes it)"
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return None, f"{path.name} can't be read: {e}"
+    if not isinstance(rec, dict) or rec.get("schema") != INSTALL_RECORD_SCHEMA:
+        return None, f"{path.name} is not a {INSTALL_RECORD_SCHEMA} record"
+    for key, want in (("platform", blis_platform()), ("commit", ent.get("commit")),
+                      ("version", ent.get("version"))):
+        if rec.get(key) != want:
+            return None, (f"{path.name} records another {key} than the lock's (it is of "
+                          "another build); run `ascender sim install --redo`")
+    sha = str(rec.get("sha256") or "")
+    if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
+        return None, f"{path.name} holds no sha256"
+    return rec, None
+
+
+def blis_pinned_sha256(apparatus_root=_MACHINE, ent: dict | None = None
+                       ) -> tuple[str | None, str]:
+    """The sha256 the BLIS binary must have on this machine, and where it
+    comes from: (sha, "lock") when the lock has a hash for this platform,
+    (sha, "install record") when it has none and the binary's install
+    record matches the lock's commit and version, else (None, why)."""
+    ent = entry("blis") if ent is None else ent
+    sha = blis_lock_sha256(ent)
+    if sha:
+        return sha, "lock"
+    rec, why = blis_install_record(apparatus_root, ent)
+    if rec is None:
+        return None, (f"the lock has no BLIS sha256 for this platform ({blis_platform()}), "
+                      f"and {why}")
+    return rec["sha256"], "install record"
+
+
+def blis_pin_problems(binary: str | Path, apparatus_root=_MACHINE,
+                      ent: dict | None = None) -> list[str]:
+    """Why this file is not the pinned BLIS binary ([] = it is): its sha256
+    must be blis_pinned_sha256's."""
+    binary = Path(binary)
+    if not binary.is_file():
+        return [f"the pinned BLIS binary {binary} is not there; run `ascender sim install` "
+                "to build it (or build it by hand as lock.json's blis.binary.build says)"]
+    want, where = blis_pinned_sha256(apparatus_root, ent)
+    if want is None:
+        return [f"{binary} can't be checked: {where}"]
+    have = sha256_file(binary)
+    if have != want:
+        return [f"{binary} has sha256 {have[:12]}, the {where} pins {want[:12]}"]
+    return []
+
+
 def blis_binary(sha256: str) -> tuple[str, dict] | None:
-    """The locked BLIS binary with this sha256 (optional `sha256:` prefix),
-    as (its tag, its lock entry). The lock pins one release."""
+    """The locked BLIS build with this sha256 (optional `sha256:` prefix),
+    as (its platform, its lock entry). The lock pins one release."""
     want = sha256.split(":")[-1].lower()
-    ent = entry("blis")
-    binaries = {ent.get("ref", "blis"): ent.get("binary", {}), **_TEST_BLIS_BINARIES}
-    for bid, b in binaries.items():
-        if b.get("sha256") == want:
-            return bid, b
+    for plat, b in (entry("blis").get("binaries") or {}).items():
+        if str(b.get("sha256") or "").lower() == want:
+            return plat, b
     return None
 
 

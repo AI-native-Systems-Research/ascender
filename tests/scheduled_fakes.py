@@ -171,7 +171,7 @@ def write_sim_box(ws: Path, cid: str, step: str, *, outcome: str = "passed") -> 
             "inputs": CK.input_files(twin), "outcome": outcome, "decided_by": "tolerance",
             "why": f"made up: the check {outcome}", "speed": {"requests_per_second": 100.0},
             "scores": {"level": 0.1},
-            "blis": {"binary_sha256": (F.pin().get("binary") or {}).get("sha256")}}))
+            "blis": {"binary_sha256": F.pinned_sha256()}}))
     return twin
 
 

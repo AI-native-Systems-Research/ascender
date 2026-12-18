@@ -126,7 +126,7 @@ def _pin() -> tuple[str, Optional[str]]:
     can't be read (other checks name that)."""
     try:
         ent = F.pin()
-        return str((ent.get("binary") or {}).get("sha256") or ""), ent.get("ref")
+        return F.pinned_sha256(ent), ent.get("ref")
     except Exception:          # noqa: BLE001 - an unreadable lock: nothing to compare
         return "", None
 

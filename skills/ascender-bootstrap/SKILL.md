@@ -135,6 +135,9 @@ Once the `.venv` is there, the tools check lists the optional tools (BLIS,
 Spotlights, sim2real; kubectl is reported). None is needed for setup.
 Run it from `<repo>`, which must be a git folder:
 `.venv/bin/python -m ascender.investigation.doctor --offline`.
+If BLIS is missing and the owner wants simulator runs, offer `.venv/bin/ascender
+sim install` (it needs `blis_apparatus_root` and Go; run it only on their yes).
+A line it prints for the lock is the owner's own pull request.
 
 ### install
 

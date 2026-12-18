@@ -262,8 +262,7 @@ class BlisAdapter(Adapter):
     def versions(self, ctx: AdapterContext) -> dict:
         from ascender.sim import facts as F
         pin = F.pin()
-        return {"blis_ref": pin.get("ref"), "binary_sha256": (pin.get("binary") or {}).get(
-            "sha256")}
+        return {"blis_ref": pin.get("ref"), "binary_sha256": F.pinned_sha256(pin) or None}
 
     # --- validate ----------------------------------------------------------------
 
@@ -426,11 +425,12 @@ class BlisAdapter(Adapter):
         from ascender.sim import facts as F
         b = self._binary(ctx)
         if b is None:
-            return ["no pinned BLIS binary: blis_apparatus_root is not in the machine config"], None
+            return ["no pinned BLIS binary: blis_apparatus_root is not in the machine config "
+                    "(set it, then `ascender sim install` builds the binary)"], None
         out = list(F.binary_problems(b))
         locks = (request.get("body") or {}).get("locks") or {}
         want = str(locks.get("blis_binary_sha256") or "").split(":")[-1].lower()
-        pin = str((F.pin().get("binary") or {}).get("sha256") or "")
+        pin = F.pinned_sha256()
         if want and want != pin:
             out.append(f"locks.blis_binary_sha256 {want[:12]} is not the BLIS binary the lock "
                        "pins; only the pinned build may run")
@@ -597,7 +597,7 @@ class BlisAdapter(Adapter):
         run = {"schema": RUN.SCHEMA, "case_id": case["case_id"], "pool_id": case["pool_id"],
                "day": day, "workspace": str(ws), "out": str(out), "binary": str(binary),
                "blis": {"ref": pin.get("ref"), "commit": pin.get("commit"),
-                        "binary_sha256": (pin.get("binary") or {}).get("sha256")},
+                        "binary_sha256": F.pinned_sha256(pin) or None},
                "seeds": seeds, "horizon_us": horizon,
                "timeout_s": BR.TIMEOUT_S,
                "t0": TR._at(day, str(((run_traffic if busy is not None else traffic)

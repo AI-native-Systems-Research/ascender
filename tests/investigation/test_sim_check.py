@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from ascender.investigation import sim_check as S
+from ascender.investigation import upstreams as U
 from ascender.sim import facts as F
 from ascender.sim import runcheck as R
 from blis_fakes import (ROUTER_CONFIG, TWIN_SCENARIO, facts_doc, make_fake_blis, make_twin, pin_fake,
@@ -177,7 +178,7 @@ def fake_blis(tmp_path, monkeypatch):
     ent = pin_fake(monkeypatch, binary)
     log = tmp_path / "blis.log"
     monkeypatch.setenv("FAKE_BLIS_LOG", str(log))
-    return {"binary": binary, "facts": facts_doc(sha256=ent["binary"]["sha256"]),
+    return {"binary": binary, "facts": facts_doc(sha256=U.blis_lock_sha256(ent)),
             "log": log}
 
 def calls(fake_blis):

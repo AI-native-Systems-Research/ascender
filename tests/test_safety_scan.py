@@ -326,6 +326,12 @@ INVESTIGATION_STARTERS = {
 #: phase 6) the same way: after the same sha256 check, an argv list, no
 #: shell, a timeout, and it kills only the process it started, through its
 #: own Popen handle (tests/test_sim_sweep.py, with a fake blis).
+#: sim/install.py (`ascender sim install`, #209) runs the lock's Go build of
+#: the pinned BLIS commit (`go` with the lock's args: an argv list, no
+#: shell, a timeout, stopped only through its own Popen handle), then the
+#: new binary's `blis version --json` through sim/facts.py. Git goes
+#: through checkouts.py only. Attended only (tests/test_sim_install.py,
+#: with a fake go and a local git repo).
 #: ui/helper.py runs the owner's own helper bot command from cluster.yaml
 #: (guide.helper_command), once per question the owner asks in the page: an
 #: argv list checked as the notify command is, no shell, no input, with
@@ -334,7 +340,8 @@ INVESTIGATION_STARTERS = {
 PROGRAM_STARTERS = {"recorder/lists.py", "detect.py", "collect/kube.py", "rules/promlocal.py",
                     "launcher.py", "checkouts.py", "github.py",
                     "notify.py", "ui/helper.py", "sim/facts.py",
-                    "sim/runcheck.py", "sim/blisrun.py", "sim/front.py"} | INVESTIGATION_STARTERS
+                    "sim/runcheck.py", "sim/blisrun.py", "sim/front.py",
+                    "sim/install.py"} | INVESTIGATION_STARTERS
 
 
 def test_only_known_files_start_programs():

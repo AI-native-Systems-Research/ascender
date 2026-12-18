@@ -23,6 +23,9 @@ git only through `git()` below, and only these:
     ls-remote          the refs `origin` has (read only, writes nothing)
     clone              a new bare clone of a repo URL, into a new folder
                        Ascender owns, with the fixed options in CLONE_OPTIONS
+    archive            the files of one commit, as a tar on stdout (read only:
+                       `ascender sim install` unpacks it into a new empty
+                       folder to build the pinned BLIS; archive_tree below)
 
 After the command, options that would write a file, start another program,
 read outside the clone or change git's settings are refused: `--output...`,
@@ -38,7 +41,12 @@ exact shape, and anything else is refused:
     -C <clone> ls-remote origin <refs/heads/*|refs/tags/*|refs/tags/<tag>>...
     clone <CLONE_OPTIONS> -- <url> <absolute new folder>
 
-They only read from the code host. A fetch by sha adds objects to the clone
+`archive` reaches nothing but the clone, and has one exact shape too:
+
+    -C <clone> archive --format=tar <40-hex sha>
+
+(no `--remote`, no `--output`, no other format, whose filter command git
+would start). They only read from the code host. A fetch by sha adds objects to the clone
 and nothing else: no branch, remote-tracking ref or tag moves (`--refmap=`,
 `--no-tags`), no FETCH_HEAD (`--no-write-fetch-head`), no gc, maintenance
 or commit-graph run, no submodule fetch, and git's settings, the index and
@@ -63,7 +71,8 @@ from typing import Any, Optional, Sequence
 
 ALLOWED = (("rev-parse",), ("remote", "get-url"), ("worktree", "add"),
            ("worktree", "remove"), ("log",), ("diff", "--name-status"),
-           ("status", "--porcelain"), ("fetch",), ("ls-remote",), ("clone",))
+           ("status", "--porcelain"), ("fetch",), ("ls-remote",), ("clone",),
+           ("archive",))
 #: Refused when an argument after the command starts with one of these.
 REFUSED_PREFIXES = ("--output", "--ext-diff", "--textconv", "--exec", "--config",
                     "--git-dir", "--work-tree", "--upload-pack", "--receive-pack",
@@ -94,6 +103,9 @@ _URLS = (re.compile(r"^https://[A-Za-z0-9][^\s]*$"),
 #: already names its own list (the tests name `file` only: no network).
 PROTOCOLS = "https:ssh:git:file"
 TIMEOUT = {"fetch": 600, "ls-remote": 120, "clone": 1800}
+#: The one shape of `archive`: `-C <clone> archive --format=tar <full sha>`.
+ARCHIVE_OPTIONS = ("--format=tar",)
+ARCHIVE_TIMEOUT = 600
 
 
 class GitNotAllowed(ValueError):
@@ -163,6 +175,12 @@ def check(args: Sequence[str]) -> list[str]:
                                 "file, start a program or change git's settings")
     if found[0][0] in NETWORK:
         _check_network(found[0][0], rest, has_c)
+    if found[0][0] == "archive":
+        tail = rest[1:]
+        if not has_c or tuple(tail[:-1]) != ARCHIVE_OPTIONS or len(tail) != 2 \
+                or not FULL_SHA.match(tail[-1]):
+            raise GitNotAllowed("git archive runs only as `-C <clone> archive "
+                                f"{' '.join(ARCHIVE_OPTIONS)} <full sha>`; refused")
     return a
 
 
@@ -183,6 +201,8 @@ def network_env(environ: Optional[dict] = None) -> dict[str, str]:
 def git(*args: str) -> subprocess.CompletedProcess:
     a = check(args)
     cmd = (a[2:] if a[:1] == ["-C"] else a)[0]
+    if cmd == "archive":
+        raise GitNotAllowed("git archive prints a tar, not text: use archive_tree")
     if cmd not in NETWORK:
         return subprocess.run(["git", *a], capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=120)
@@ -342,6 +362,36 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
     if r.returncode != 0:
         return {"ok": False, "why": failure(r.stderr)}
     return {"ok": True, "why": None}
+
+
+def archive_tree(clone: str, commit: str, dest: Path) -> Optional[str]:
+    """Unpack the files of `commit` (a full sha the clone holds) into `dest`,
+    a new empty folder. None, or why it failed, in plain words. The tar is
+    read with tarfile's `data` filter: no file lands outside `dest`, and no
+    device, absolute path or link out of it is made."""
+    import tarfile
+    import tempfile
+    dest = Path(dest)
+    if not dest.is_dir() or any(dest.iterdir()):
+        return f"{dest} is not a new empty folder"
+    a = check(["-C", str(clone), "archive", *ARCHIVE_OPTIONS, str(commit)])
+    with tempfile.TemporaryFile() as tar:
+        try:
+            r = subprocess.run(["git", *a], stdout=tar, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL, timeout=ARCHIVE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # subprocess.run stopped git itself, through its own handle.
+            return f"git archive timed out after {ARCHIVE_TIMEOUT}s"
+        if r.returncode != 0:
+            why = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            return f"git archive failed: {why[-1] if why else 'no message'}"
+        tar.seek(0)
+        try:
+            with tarfile.open(fileobj=tar, mode="r:") as tf:
+                tf.extractall(dest, filter="data")
+        except (tarfile.TarError, OSError) as e:
+            return f"the archive could not be unpacked: {e}"
+    return None
 
 
 # --------------------------------------------------------------------------- #

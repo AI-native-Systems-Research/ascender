@@ -15,6 +15,19 @@ pinned binary. Exit 0 yes, 1 no.
 
 Exit 2: the facts can't be made (no binary, a wrong sha256, BLIS failed).
 
+    ascender sim install [--root DIR] [--from-clone PATH] [--go PATH] [--redo]
+                         [--timeout S] [--json]
+
+`install` builds the pinned BLIS binary on this computer
+(ascender/sim/install.py): it gets the lock's commit (a clone you name, or
+its own bare clone under the root), builds it with Go as the lock says,
+checks `blis version --json` and the sha256 against the lock, moves it
+into place and runs `facts`. On a platform the lock has no sha256 for, it
+writes an install record next to the binary and prints the line to add to
+the lock. It reaches the network and builds code: attended only. Exit 0
+installed (or already right), 1 refused for a reason you can fix, 2 it
+could not run.
+
     ascender sim twin --case ID --day D [--binary PATH] [--workspace W] [--json]
 
 `twin` builds the finding's pool twin from the config saved on day D (or
@@ -111,6 +124,9 @@ from pathlib import Path
 
 from ascender.sim import facts as F
 
+NO_ROOT = ("no blis_apparatus_root in the machine config, and no --binary; Ascender can't "
+           "find the pinned BLIS binary (set the root, then run `ascender sim install`)")
+
 
 def _binary(args) -> Path | None:
     if args.binary:
@@ -190,8 +206,7 @@ def _cmd_facts(args) -> int:
     try:
         binary = _binary(args)
         if binary is None:
-            raise F.FactsError("no blis_apparatus_root in the machine config, and no "
-                               "--binary; Ascender can't find the pinned BLIS binary")
+            raise F.FactsError(NO_ROOT)
         doc = F.build(binary)
     except F.FactsError as e:
         print(f"ascender sim facts: {e}", file=sys.stderr)
@@ -200,6 +215,59 @@ def _cmd_facts(args) -> int:
     _say(args, {"ok": True, "path": str(path), "written": True, "summary": F.summary(doc),
                 "message": f"wrote {path}"})
     return 0
+
+
+def _cmd_install(args) -> int:
+    from ascender.investigation import _config
+    from ascender.sim import install as I
+    try:
+        machine = _config.load_machine_config()
+    except _config.ConfigError as e:
+        print(f"ascender sim install: machine config: {e}", file=sys.stderr)
+        return I.REFUSED
+    saved = machine.get("blis_apparatus_root")
+    root = args.root or saved
+    same = bool(saved) and bool(root) and \
+        Path(str(root)).expanduser().resolve() == Path(str(saved)).expanduser().resolve()
+    try:
+        res = I.install(Path(str(root)) if root else None,
+                        from_clone=Path(args.from_clone) if args.from_clone else None,
+                        go=args.go, redo=args.redo, timeout=args.timeout, root_saved=same)
+    except I.InstallError as e:
+        print(f"ascender sim install: {e}", file=sys.stderr)
+        return e.code
+    facts = res.get("facts") or {}
+    code = I.INSTALLED if res["state"] == "already" or facts.get("ok") else I.COULD_NOT_RUN
+    if args.json:
+        print(json.dumps(dict(res, root_saved=same), indent=2, sort_keys=True, default=str))
+        return code
+    for n in res["notes"]:
+        print(f"note: {n}")
+    if res["state"] == "already":
+        print(f"{res['binary']} is already the pinned BLIS binary ({res['ref']}, sha256 "
+              f"{res['sha256'][:12]}, checked against the {res['pinned_by']}); nothing to do "
+              "(--redo builds it again)")
+    else:
+        print(f"installed BLIS {res['ref']} at {res['binary']} (sha256 {res['sha256']}, "
+              f"{res['platform']})")
+        if res["pinned_by"] == "lock":
+            print("  its sha256 is the lock's for this platform")
+        else:
+            print(f"  the lock has no sha256 for {res['platform']}, so Ascender wrote an "
+                  f"install record: {res['record']}")
+            print("  To pin this build for everyone, the owner adds this line under "
+                  "upstreams.blis.binaries in lock.json, in a pull request:")
+            print(f"    {res['lock_line']}")
+    if not same:
+        print(f"  The root {root} is not saved. Add this line to "
+              f"{_config.machine_config_path()} so Ascender finds the binary:")
+        print(f"    blis_apparatus_root: {root}")
+    if facts.get("ok"):
+        print(f"  BLIS facts: {'wrote' if facts.get('written') else 'already made'} "
+              f"{facts['path']}")
+    elif facts:
+        print(f"  BLIS facts: not made: {facts['why']}", file=sys.stderr)
+    return code
 
 
 def _cmd_twin(args) -> int:
@@ -216,8 +284,7 @@ def _cmd_twin(args) -> int:
             raise T.TwinError(f"BLIS's field list can't be used: {problem}")
         binary = _binary(args)
         if binary is None:
-            raise T.TwinError("no blis_apparatus_root in the machine config, and no --binary; "
-                              "Ascender can't find the pinned BLIS binary")
+            raise T.TwinError(NO_ROOT)
         res = T.build(ws, args.case, args.day, binary=binary, facts=facts)
     except T.Unfit as e:
         return _unfit("twin", ws, args.case, str(e))
@@ -311,8 +378,7 @@ def _cmd_check(args) -> int:
     try:
         binary = _binary(args)
         if binary is None:
-            raise CK.CheckError("no blis_apparatus_root in the machine config, and no --binary; "
-                                "Ascender can't find the pinned BLIS binary")
+            raise CK.CheckError(NO_ROOT)
         res = CK.run(ws, args.case, binary=binary, timeout=args.timeout)
     except CK.Unfit as e:
         return _unfit("check", ws, args.case, str(e))
@@ -454,8 +520,7 @@ def _cmd_recheck(args) -> int:
     try:
         binary = _binary(args)
         if binary is None:
-            raise RC.RecheckError("no blis_apparatus_root in the machine config, and no "
-                                  "--binary; Ascender can't find the pinned BLIS binary")
+            raise RC.RecheckError(NO_ROOT)
         res = RC.run(ws, binary=binary, timeout=args.timeout, state=state)
     except (RC.RecheckError, F.FactsError) as e:
         print(f"ascender sim recheck: {e}", file=sys.stderr)
@@ -490,6 +555,29 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                         "binary (exit 0 yes, 1 no)")
     f.add_argument("--json", action="store_true", help="print JSON")
     f.set_defaults(func=_cmd_facts)
+    words = ("build the pinned BLIS binary on this computer from the lock's commit (it "
+             "clones or fetches the source, needs Go, and Go downloads its toolchain and "
+             "modules), check its version and sha256 against the lock, and put it under "
+             "blis_apparatus_root. Attended only. Does nothing when the binary is already "
+             "there and right")
+    i = sub.add_parser("install", help=words, description=words)
+    i.add_argument("--root", default=None, metavar="DIR",
+                   help="where the binary goes (DIR/<the lock's file>); default "
+                        "blis_apparatus_root from the machine config")
+    i.add_argument("--from-clone", default=None, metavar="PATH",
+                   help="use this clone of the BLIS repo (fetching the pinned commit from its "
+                        "origin if it lacks it); default Ascender's own bare clone under the "
+                        "root, cloned from the lock's repo URL")
+    i.add_argument("--go", default=None, metavar="PATH",
+                   help="the go program to build with; default `go` on PATH")
+    i.add_argument("--redo", action="store_true",
+                   help="build it again even when the binary there passes the pin check")
+    from ascender.sim import install as I
+    i.add_argument("--timeout", type=float, default=I.BUILD_TIMEOUT,
+                   help=f"seconds the Go build may take before it is stopped (default "
+                        f"{I.BUILD_TIMEOUT})")
+    i.add_argument("--json", action="store_true", help="print JSON")
+    i.set_defaults(func=_cmd_install)
     t = sub.add_parser(
         "twin", help="build a finding's pool twin (the BLIS copy of its pool) from the config "
                      "saved on a day, in the finding's study folder; reads saved data only")

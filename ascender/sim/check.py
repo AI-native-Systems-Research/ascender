@@ -195,7 +195,7 @@ def note_unfit(ws: Path, case_id: str, twin: Path, day: str, why: str, *, by: st
     """Record that the check can't score this twin (Unfit), in its study,
     tied to the twin's inputs and the pinned binary. Never raises."""
     try:
-        sha = str((F.pin().get("binary") or {}).get("sha256") or "")
+        sha = F.pinned_sha256()
     except Exception:          # noqa: BLE001 - recording never changes the outcome
         sha = ""
     T.note_unfit(ws, case_id, "check", day, why, by=by, inputs=input_files(twin),
@@ -209,7 +209,7 @@ def unfit_current(twin: Optional[Path], doc: Mapping[str, Any]) -> bool:
     if twin is None or doc.get("inputs") != input_files(twin):
         return False
     try:
-        pinned = str((F.pin().get("binary") or {}).get("sha256") or "")
+        pinned = F.pinned_sha256()
     except Exception:          # noqa: BLE001 - can't tell: not current
         return False
     return bool(pinned) and doc.get("binary_sha256") == pinned
@@ -779,7 +779,7 @@ def current(twin: Path, day: Optional[str] = None
         return None, (f"the twin or its traffic changed since {CHECK} was written: run "
                       "`ascender sim check` again")
     made = str((doc.get("blis") or {}).get("binary_sha256") or "")
-    pinned = str((F.pin().get("binary") or {}).get("sha256") or "")
+    pinned = F.pinned_sha256()
     if not made or made != pinned:
         return None, (f"{CHECK} was made with BLIS binary {made[:12] or '(not named)'}, and "
                       f"the lock now pins {pinned[:12] or '(none)'}: run `ascender sim check` "
@@ -948,9 +948,10 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
         # recheck keeps it before a new check is written over it.
         raise CheckError(gate["why"])
     pin = F.pin()
+    sha = F.pinned_sha256(pin)
     horizon = BR.horizon_us(traffic_end_us(traffic))
     inputs = input_files(twin)
-    cid = check_id(inputs, pin["binary"]["sha256"], BR.SEEDS, horizon)
+    cid = check_id(inputs, sha, BR.SEEDS, horizon)
     kw = {} if popen is None else {"popen": popen}
     runner = BR.Runner(Path(binary), twin, twin / RUNS_DIR, horizon=horizon, flags=flags,
                        timeout=timeout, **kw)
@@ -981,7 +982,7 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
         "namespace": pool.namespace, "day": day, "checked_at": ledger.now_text(),
         "checked_by": by,
         "blis": {"ref": pin.get("ref"), "commit": pin.get("commit"),
-                 "binary_sha256": pin["binary"]["sha256"]},
+                 "binary_sha256": sha},
         "inputs": inputs, "seeds": list(BR.SEEDS), "horizon_us": horizon,
         "drain_seconds": BR.DRAIN_S,
         "runs": [r.summary() for r in runs],
