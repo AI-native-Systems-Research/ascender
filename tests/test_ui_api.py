@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
 from pathlib import Path
 
@@ -501,3 +502,47 @@ def test_the_studys_answer_comes_with_its_head_and_file():
     assert a["head"].startswith("Not approved yet.") and "operator-config" in a["head"]
     assert api._answer("oak-1", {"answer": {"text": "x", "file": "/elsewhere"}})["file"] is None
     assert api._answer("oak-1", {}) is None
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_the_page_keeps_its_port_from_start_to_start(gws, monkeypatch):
+    # The browser keeps read marks, pins and column widths per port: the
+    # same workspace gets the same port each time.
+    own = server.steady_port(gws.root)
+    assert server.PORT_BASE <= own < server.PORT_BASE + server.PORT_SPAN
+    assert server.steady_port(gws.root) == own
+    port = _free_port()
+    monkeypatch.setattr(server, "steady_port", lambda ws: port)
+    said = []
+    srv = server.make_server(gws.root, environ={}, out=said.append)
+    try:
+        assert srv.port == port and said == []
+    finally:
+        srv.server_close()
+
+
+def test_a_taken_port_falls_back_to_a_free_one_and_says_so(gws, monkeypatch):
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        monkeypatch.setattr(server, "steady_port", lambda ws: port)
+        said = []
+        srv = server.make_server(gws.root, environ={}, out=said.append)
+        try:
+            assert srv.port != port
+            assert len(said) == 1 and f"{port}, is in use" in said[0] and str(srv.port) in said[0]
+        finally:
+            srv.server_close()
+    # --port still wins.
+    given = _free_port()
+    srv = server.make_server(gws.root, given, environ={}, out=said.append)
+    try:
+        assert srv.port == given
+    finally:
+        srv.server_close()

@@ -315,8 +315,12 @@ How it runs:
 
 - It finds the workspace the same way every other command does
   (`--workspace`, then `$ASCENDER_WORKSPACE`, then the current folder if
-  it holds a `cluster.yaml`). `--port N` picks the port; `--no-open` does
-  not open the browser.
+  it holds a `cluster.yaml`). Each workspace has its own port (from its
+  folder, 38000 to 38999), the same every time, because the browser keeps
+  what you marked (read, unread, pins, column widths) per port. If that
+  port is in use, it takes a free one and says so; what you marked starts
+  empty for that run. `--port N` picks the port; `--no-open` does not
+  open the browser.
 - Every view reads the files again. The window checks every few seconds
   whether a file changed, and redraws when one did. While you type in a
   form or a Confirm is open, it shows a line instead, so nothing you typed
