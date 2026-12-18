@@ -15,7 +15,7 @@ import pytest
 
 import guide_fakes as gf
 import ui_fakes
-from ascender import inbox, unattended
+from ascender import inbox, ledger, unattended
 from ascender.cases import store
 from ascender.ui import actions, api, data, links, server
 from test_findings_handoffs import made
@@ -101,6 +101,16 @@ def test_the_search_and_the_pool_filter_narrow_the_cards(gws):
     # (not the pools' records, which showed as "[object Object]").
     ids = [p["id"] for p in data.cluster_info(gws.root)["pools"]]
     assert ids and api.inbox_view(gws.root, "needs")["pools"] == ids
+
+
+def test_the_pool_filter_picks_out_what_is_about_the_whole_cluster(gws):
+    # The page names ledger.CLUSTER "Whole cluster" and offers it in the
+    # pool filter: it picks only the cards about no one pool.
+    gws.item("blind-spot", case_id="oak-1")
+    gws.item("blind-spot", pool=ledger.CLUSTER)
+    got = _cards(api.inbox_view(gws.root, "needs", pool=ledger.CLUSTER))
+    assert got and {c["pool"] for c in got} == {ledger.CLUSTER}
+    assert ledger.CLUSTER not in api.inbox_view(gws.root, "needs")["pools"]
     assert len(_cards(api.inbox_view(gws.root, "needs", q="errors oak"))) == 1
     assert _cards(api.inbox_view(gws.root, "needs", q="no such words")) == []
 

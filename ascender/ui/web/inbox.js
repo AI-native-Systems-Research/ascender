@@ -1,7 +1,7 @@
 // The inbox: the folders on the left, then the cards of the folder open.
 // Read and unread are kept in this browser only (localStorage), never in
 // the workspace. ↑ and ↓ move between cards; Enter opens one.
-import { h, clear, icon, getJSON, toast, ago, field } from "/web/dom.js";
+import { h, clear, icon, getJSON, toast, ago, field, CLUSTER, poolWords } from "/web/dom.js";
 import { open, act, form, link } from "/web/app.js";
 
 export const FOLDERS = ["needs", "progress", "handoffs", "done", "all"];
@@ -82,11 +82,12 @@ function folders() {
 
 function pools() {
   const sel = document.getElementById("pool");
-  const want = ["", ...view.pools];
+  // "Whole cluster" picks out what is about no one pool (CLUSTER).
+  const want = ["", ...view.pools, CLUSTER];
   const have = [...sel.options].map((o) => o.value);
   if (want.join("\n") === have.join("\n")) return;
   clear(sel).appendChild(h("option", { value: "" }, "All pools"));
-  for (const p of view.pools) sel.appendChild(h("option", { value: p }, p));
+  for (const p of [...view.pools, CLUSTER]) sel.appendChild(h("option", { value: p }, poolWords(p)));
   sel.value = app.state.pool;
 }
 
@@ -112,13 +113,28 @@ function isHere(c) {
 // A done finding's note is its ended line; say it once.
 const same = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
 
+// What a card's days count from: a finding, the first day of data the
+// problem showed in (not the day Ascender opened it); an item, the day of
+// data it came from; a handled item, the day it was handled. Days are UTC.
+function when(c) {
+  const n = ago(c.age);
+  if (!n) return "";
+  return `${c.type === "finding" ? "first seen" : c.kind === "handled" ? "handled" : "seen"} ${n}`;
+}
+
+function whenTitle(c) {
+  if (!c.day) return "";
+  if (c.kind === "handled") return `Handled on ${c.day} (UTC)`;
+  return `${c.type === "finding" ? "First seen" : "Seen"} in the data for ${c.day} (UTC days)`;
+}
+
 function cardEl(c, group) {
   const isOpen = isHere(c);
   const unread = !seen.has(seenKey(c));
   const seenDays = c.seen && c.kind === "handoff"
     ? (c.seen.days === 1 ? `seen 1 day, on ${c.seen.last}` : `seen ${c.seen.days} days, last on ${c.seen.last}`)
     : "";
-  const meta = [c.short_id, c.pool, seenDays || ago(c.age)].filter(Boolean).join(" · ");
+  const meta = [c.short_id, poolWords(c.pool), seenDays || when(c)].filter(Boolean).join(" · ");
   const tick = (group === "routine" || app.state.folder === "handoffs") && c.digest
     ? h("cds-checkbox", { class: "tick", checked: group === "routine" || null,
       "aria-label": `Tick ${c.title}`, dataset: { id: c.id }, onclick: (e) => e.stopPropagation() })
@@ -140,7 +156,7 @@ function cardEl(c, group) {
       h("span", { class: "c-age" }, c.note || "")),
     h("div", { class: "c-title" }, c.title),
     c.ask && !same(c.ask, c.note) ? h("div", { class: "c-ask" }, c.ask) : "",
-    h("div", { class: "c-meta" }, meta)));
+    h("div", { class: "c-meta", title: seenDays ? "" : whenTitle(c) }, meta)));
   el._card = c;
   return el;
 }

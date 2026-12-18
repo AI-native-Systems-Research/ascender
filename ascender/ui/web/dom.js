@@ -104,9 +104,14 @@ export function cap(s) { s = String(s || ""); return s.slice(0, 1).toUpperCase()
 export function ago(days) {
   if (days === null || days === undefined) return "";
   if (days <= 0) return "today";
-  if (days === 1) return "1 day";
-  return `${days} days`;
+  if (days === 1) return "1 day ago";
+  return `${days} days ago`;
 }
+
+// The pool a finding or item is about, in words: Ascender keeps "_cluster"
+// (ledger.CLUSTER) for what is about the whole cluster, not one pool.
+export const CLUSTER = "_cluster";
+export function poolWords(p) { return p === CLUSTER ? "Whole cluster" : p || ""; }
 
 // A labelled field for the forms: Carbon inputs, read through .value.
 export function field(kind, name, label, opts = {}) {

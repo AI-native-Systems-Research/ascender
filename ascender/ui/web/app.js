@@ -16,7 +16,7 @@ import "/web/vendor/carbon/notification.min.js";
 import "/web/vendor/carbon/accordion.min.js";
 import "/web/vendor/carbon/toggle.min.js";
 import "/web/vendor/carbon/inline-loading.min.js";
-import { h, clear, icon, getJSON, postJSON, toast, setToken, setWho, who, values, field }
+import { h, clear, icon, getJSON, postJSON, toast, setToken, setWho, who, values, field, poolWords }
   from "/web/dom.js";
 import * as inbox from "/web/inbox.js";
 import * as pane from "/web/pane.js";
@@ -143,7 +143,7 @@ function goCard(card) {
   if (!card) return null;
   const rows = [];
   const row = (k, v) => v ? rows.push(h("tr", {}, h("th", {}, k), h("td", {}, v))) : null;
-  row("Finding", `${card.finding.title}${card.finding.pool_id ? " · " + card.finding.pool_id : ""}`);
+  row("Finding", `${card.finding.title}${card.finding.pool_id ? " · " + poolWords(card.finding.pool_id) : ""}`);
   row("What was found", card.found);
   row("Worth", card.worth);
   if ((card.plan_plain || []).length) row("The plan, in plain words",
