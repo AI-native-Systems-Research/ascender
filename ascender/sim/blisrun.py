@@ -35,7 +35,12 @@ microseconds on the simulated clock: `arrival_us`, `fate`, and where the
 request produced them `ttft_us`, `tpot_us`, `e2e_us`, `ended_us`,
 `scheduling_delay_us`, `gateway_queue_delay_us`, `output_tokens`. At
 v0.26.0, `queue_entry_us` and `first_token_us` are in the schema but not
-written. read_result refuses a document of another kind or version.
+written. `engine_refusals` lists each server whose engine met a behaviour
+BLIS does not model mid-run and stopped scheduling (its `member`, `pool`,
+`at_us`, `cause`, `held_requests`, `dropped_requests`). The run still
+exits 0 then, and every request that server held or got later is dropped
+as unservable, so the reader must look at it. read_result refuses a
+document of another kind or version.
 
 **Processes.** One BLIS process at a time, started here with its own
 Popen handle, waited for with a timeout. On a timeout, or when stop() is
@@ -83,11 +88,13 @@ class SeedRun:
     log: Optional[Path] = None
     requests: dict[str, Any] = field(default_factory=dict)
     rows: list[dict[str, Any]] = field(default_factory=list)
+    refusals: list[dict[str, Any]] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         """For a record: no rows, no paths."""
         return {"seed": self.seed, "exit": self.exit, "seconds": round(self.seconds, 3),
-                "requests": dict(self.requests), "rows": len(self.rows)}
+                "requests": dict(self.requests), "rows": len(self.rows),
+                "engine_refusals": [dict(x) for x in self.refusals]}
 
 
 def horizon_us(traffic_end_us: int, drain_s: float = DRAIN_S) -> int:
@@ -106,9 +113,10 @@ def argv(binary: Path, twin: Path, *, seed: int, horizon: int, output: Path,
             "--output", str(Path(output).resolve()), "--log", "error"]
 
 
-def read_result(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """(the fate counts, the request rows) of a Result file. Raises
-    RunError for a file that is not a Result Ascender knows."""
+def read_result(path: Path
+                ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    """(the fate counts, the request rows, the engine refusals) of a Result
+    file. Raises RunError for a file that is not a Result Ascender knows."""
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -124,8 +132,11 @@ def read_result(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     for r in rows:
         if not isinstance(r.get("arrival_us"), int) or isinstance(r.get("arrival_us"), bool):
             raise RunError(f"{Path(path).name}: a request row has no whole arrival_us")
+    refusals = doc.get("engine_refusals") or []
+    if not isinstance(refusals, list) or any(not isinstance(x, Mapping) for x in refusals):
+        raise RunError(f"{Path(path).name}: engine_refusals is not a list of refusals")
     req = doc.get("requests") if isinstance(doc.get("requests"), Mapping) else {}
-    return dict(req), [dict(r) for r in rows]
+    return dict(req), [dict(r) for r in rows], [dict(x) for x in refusals]
 
 
 def _tail(path: Optional[Path]) -> str:
@@ -214,7 +225,7 @@ class Runner:
                            f"{_tail(log)}")
         if not result.is_file():
             raise RunError(f"the BLIS run with seed {seed} wrote no Result: {_tail(log)}")
-        run.requests, run.rows = read_result(result)
+        run.requests, run.rows, run.refusals = read_result(result)
         if not self.keep:
             result.unlink()
             run.result = None

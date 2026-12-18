@@ -247,10 +247,16 @@ def test_the_check_is_as_good_as_its_worst_measure():
     assert (sc["level"], sc["level_measure"]) == (0.4, "b")
     assert (sc["shape"], sc["shape_measure"]) == (0.9, "a")
     assert sc["not_scored"] == {"c": "not saved"}
+    assert sc["latency_not_compared"] == ["TTFT", "time per output token"]
+    sc = CK.scores({"ttft_p90": {"level": 0.1, "shape": 0.9},
+                    "tpot_p50": {"level": None, "shape": None, "why": "not saved"},
+                    "tpot_p90": {"level": 0.2, "shape": None}})
+    assert sc["latency_not_compared"] == []
 
 
 def test_the_judge_uses_the_owner_s_tolerance_and_never_a_default():
-    sc = {"level": 0.2, "level_measure": "ttft_p90", "shape": 0.8, "shape_measure": "waiting"}
+    sc = {"level": 0.2, "level_measure": "ttft_p90", "shape": 0.8, "shape_measure": "waiting",
+          "latency_not_compared": []}
     no = {"set": False, "level": None, "shape": None, "problem": None}
     assert CK.judge(sc, no)[0] == "waits"
     tol = {"set": True, "level": 0.25, "shape": 0.7}
@@ -262,6 +268,15 @@ def test_the_judge_uses_the_owner_s_tolerance_and_never_a_default():
     out, why = CK.judge(dict(sc, shape=None), tol)
     assert out == "waits" and "shape could not be scored" in why
     assert CK.judge(dict(sc, level=None), tol)[0] == "not-scored"
+    # Throughput and waiting alone never pass a twin: with no TTFT or no time
+    # per output token compared, the owner judges it.
+    out, why = CK.judge(dict(sc, latency_not_compared=["TTFT", "time per output token"]), tol)
+    assert out == "waits" and "no TTFT and no time per output token measure" in why
+    out, why = CK.judge(dict(sc, latency_not_compared=["TTFT"]), tol)
+    assert out == "waits" and "no TTFT measure could be compared" in why
+    # Scores that do not say which were compared are not passed either.
+    sc.pop("latency_not_compared")
+    assert CK.judge(sc, tol)[0] == "waits"
 
 
 # --------------------------------------------------------------------------- #
@@ -423,7 +438,9 @@ def test_a_changed_traffic_file_makes_check_json_stale(w):
 
 def test_a_measure_not_saved_is_not_scored_and_says_why(w):
     w.measured(ttft=False, tpot="vllm_time_per_output_token_seconds_bucket")
-    doc = w.run()["doc"]
+    w.tolerance({"level": 100.0, "shape": -1.0})
+    res = w.run()
+    doc = res["doc"]
     t = doc["metrics"]["ttft_p50"]
     assert t["level"] is None and "vllm:time_to_first_token_seconds: none saved" in t["why"]
     assert "ttft_p50" in doc["scores"]["not_scored"]
@@ -432,6 +449,27 @@ def test_a_measure_not_saved_is_not_scored_and_says_why(w):
     assert "not each request's mean" in tp["measured_from"]["note"]
     assert any("not each request's mean" in g for g in doc["known_gaps"])
     assert doc["scores"]["level"] is not None
+    # No TTFT was compared, so the tolerance does not pass the twin: the
+    # owner is asked, and the question says TTFT was not compared.
+    assert doc["scores"]["latency_not_compared"] == ["TTFT"]
+    assert doc["outcome"] == "waits" and doc["decided_by"] is None
+    assert "no TTFT measure could be compared" in doc["why"]
+    text = (inbox.inbox_dir(w.ws) / f"{res['asked']['item']}.md").read_text()
+    assert "TTFT p50: not compared" in text and "no TTFT measure could be compared" in text
+
+
+def test_no_latency_measure_means_the_tolerance_never_passes_the_twin(w):
+    """Throughput nearly matches by construction (the traffic is rebuilt
+    from the same day), so throughput and waiting alone never pass a twin."""
+    w.measured(ttft=False, tpot=None)
+    w.tolerance({"level": 100.0, "shape": -1.0})
+    doc = w.run()["doc"]
+    assert doc["metrics"]["throughput"]["level"] is not None
+    assert doc["metrics"]["waiting"]["level"] is not None
+    assert doc["scores"]["latency_not_compared"] == ["TTFT", "time per output token"]
+    assert doc["outcome"] == "waits" and doc["decided_by"] is None
+    assert "no TTFT and no time per output token measure" in doc["why"]
+    assert w.case()["blind_spots"][-1]["key"] == CK.fact_key(doc["check_id"])
 
 
 def test_a_prefill_decode_twin_does_not_compare_the_waiting_queue(tmp_path, monkeypatch):
@@ -465,6 +503,10 @@ def test_seed_values_put_each_row_in_its_window():
         {"arrival_us": int(3610e6), "ttft_us": 1_000_000, "tpot_us": 100_000.0,
          "ended_us": int(3620e6), "output_tokens": 90, "scheduling_delay_us": 2_000_000,
          "gateway_queue_delay_us": 1_000_000, "fate": "completed"},
+        # arrives 10:04:57, 2 s in the router's queue, first scheduled 4 s
+        # after it arrived: it waited at the server 10:04:59-10:05:01
+        {"arrival_us": int(3897e6), "scheduling_delay_us": 4_000_000,
+         "gateway_queue_delay_us": 2_000_000, "fate": "dropped", "output_tokens": 0},
         # arrives 10:04:58: its tokens fall in both windows
         {"arrival_us": int(3898e6), "ttft_us": 1_000_000, "ended_us": int(3909e6),
          "output_tokens": 100, "fate": "completed"},
@@ -479,8 +521,11 @@ def test_seed_values_put_each_row_in_its_window():
     assert v["tpot_p50"] == [100.0, None]
     # 90 tokens, then 100 spread over 10:04:59-10:05:09: 1 s of 10 in the first.
     assert v["throughput"] == [pytest.approx((90 + 10) / 300), pytest.approx(90 / 300)]
-    # 2 s waited in the first window, 100 s in the second.
-    assert v["waiting"] == [pytest.approx(2 / 300), pytest.approx(100 / 300)]
+    # BLIS's scheduling delay runs from the client's arrival, so it holds the
+    # router's queue: the first row waited 1 s at the server (2 s - 1 s), not
+    # 2 s. The 10:04:57 row waited 1 s in each window, not 1 s and then 3 s.
+    # The queued row waited 100 s in the second.
+    assert v["waiting"] == [pytest.approx((1 + 1) / 300), pytest.approx((1 + 100) / 300)]
 
 
 # --------------------------------------------------------------------------- #
@@ -507,6 +552,49 @@ def test_a_failed_run_stops_the_check_and_writes_nothing(w, monkeypatch, mode, w
     if mode == "fail":
         assert "the BLIS run with seed 1 failed (exit 1): " in str(e.value)
     _nothing_written(w)
+
+
+def test_an_engine_refusal_stops_the_check_with_blis_s_cause(w, monkeypatch):
+    """BLIS ends a run where an engine refused mid-run with exit 0; the
+    check reads engine_refusals and stops, naming the cause."""
+    w.measured()
+    w.tolerance({"level": 100.0, "shape": -1.0})
+    monkeypatch.setenv("FAKE_BLIS_RUN", "engine-refusal")
+    with pytest.raises(CK.CheckError) as e:
+        w.run()
+    msg = str(e.value)
+    assert "BLIS refused to model part of the twin" in msg
+    assert ("instance_1 stopped with seeds 1, 2, 3, 4, 5: made-up: a behaviour this engine "
+            "does not model") in msg
+    assert "requests dropped" in msg and "studies/s1/twin/check-runs" in msg
+    _nothing_written(w)
+
+
+def test_read_result_keeps_the_engine_refusals(w, monkeypatch):
+    monkeypatch.setenv("FAKE_BLIS_RUN", "engine-refusal")
+    r = BR.Runner(w.binary, w.twin, w.tmp / "out", horizon=int(3 * H * 1e6), seeds=(2,))
+    (run,) = r.run()
+    (ref,) = run.refusals
+    assert ref["member"] == "instance_1" and ref["dropped_requests"] > 0
+    assert run.requests["dropped"] == {"unservable": ref["dropped_requests"]}
+    assert run.summary()["engine_refusals"] == [ref]
+    p = w.tmp / "r.json"
+    p.write_text(json.dumps({"kind": "Result", "schema_version": 4, "request_rows": [],
+                             "engine_refusals": "some"}))
+    with pytest.raises(BR.RunError, match="engine_refusals is not a list"):
+        BR.read_result(p)
+
+
+def test_requests_unfinished_at_the_horizon_are_a_known_gap():
+    runs = [BR.SeedRun(seed=s, argv=[], requests={"queued_at_horizon": q,
+                                                   "in_flight_at_horizon": f, "timed_out": 0})
+            for s, q, f in ((1, 0, 2), (2, 3, 0))]
+    gaps = CK.known_gaps({}, {}, False, runs)
+    assert ("some simulated requests were still queued at the horizon (0, 3 over the seeds)"
+            in " ".join(gaps))
+    assert any("still running at the horizon (2, 0 over the seeds)" in g
+               and "may run low" in g for g in gaps)
+    assert not any("timed out" in g for g in gaps)
 
 
 def test_the_check_needs_a_twin_and_its_traffic(w):

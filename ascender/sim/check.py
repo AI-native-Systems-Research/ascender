@@ -40,8 +40,12 @@ TPOT are the quantiles of the rows that arrived in the window (`ttft_us`,
 its first token to its end (`ended_us`) and adds up what falls in the
 window. Waiting adds up the time each request waited at a server, from
 its arrival there (arrival + `gateway_queue_delay_us`) to its first
-scheduled step (`scheduling_delay_us` later; to the horizon for one still
-queued then), over the window. Over the 5 seeds, each window gets the
+scheduled step (arrival + `scheduling_delay_us`; to the horizon for one
+still queued then), over the window. In BLIS v0.26.0 the scheduling delay
+runs from the request's arrival at the client, not at the server
+(sim/engine_driver.go, `now - r.req.ArrivalTime`; result.go's comment
+says otherwise), so it already holds the wait in the router's queue, and
+that wait is not counted twice. Over the 5 seeds, each window gets the
 median as its value and the lowest and highest as its range.
 
 **Scores**, per measure, over the scored windows where both are known:
@@ -63,8 +67,11 @@ the lowest shape, each naming its measure.
 
   passed      level <= L and shape >= S
   failed      either is outside it
-  waits       no tolerance is set (or it can't be read), or the shape could
-              not be scored: the check is shown to the owner as one
+  waits       no tolerance is set (or it can't be read), no TTFT measure or
+              no time-per-output-token measure could be compared (LATENCY:
+              the tolerance never passes a twin on throughput and waiting
+              alone), or the shape could not be scored: the check is shown
+              to the owner as one
               question (a blind spot `twin:check:<check_id>`, answered
               `pass` or `fail`), and it waits for that answer
   not-scored  no measure could be compared at all
@@ -72,6 +79,11 @@ the lowest shape, each naming its measure.
 The owner's answer counts for this check only: check_id is a hash of the
 twin's files, the traffic, the binary and the seeds, so a rebuilt twin or
 traffic is a new check. outcome() reads the answer at any time.
+
+**Refusals.** When an engine stopped mid-run in any seed's run because it
+met a behaviour BLIS does not model (the Result's `engine_refusals`), the
+twin did not run as the day did: the check stops with BLIS's own cause and
+writes nothing.
 
 **Known gaps** check.json lists what makes the twin differ from the day for
 reasons known in advance, first of all: BLIS v0.26.0 ignores a client's
@@ -113,6 +125,11 @@ TPOT = ("vllm:request_time_per_output_token_seconds", "vllm:time_per_output_toke
 GEN = "vllm:generation_tokens_total"
 WAITING = "vllm:num_requests_waiting"
 
+#: The latency measures: the tolerance judges a check only when at least one
+#: measure of each kind was compared.
+LATENCY = (("TTFT", ("ttft_p50", "ttft_p90")),
+           ("time per output token", ("tpot_p50", "tpot_p90")))
+
 #: The measures compared, in order.
 MEASURES = (
     {"id": "ttft_p50", "what": "TTFT p50", "unit": "ms", "kind": "hist", "names": TTFT, "q": 0.5},
@@ -137,8 +154,9 @@ TTFT_GAP = ("measured TTFT is vLLM's own, from when the server got the request; 
             "its flow-control queue")
 WAITING_GAP = ("simulated waiting is read from the request rows: from a request's arrival at "
                "a server (its arrival plus its wait in the router's queue) to its first "
-               "scheduled step; a request the server preempted and put back in its queue is "
-               "not counted again")
+               "scheduled step (its arrival plus its scheduling delay, which BLIS counts from "
+               "the arrival at the client); a request the server preempted and put back in its "
+               "queue is not counted again")
 THROUGHPUT_GAP = ("simulated throughput spreads each request's output tokens evenly from its "
                   "first token to its end")
 
@@ -418,7 +436,7 @@ def seed_values(rows: Sequence[Mapping[str, Any]], *, t0: float, day0: float,
         sd = r.get("scheduling_delay_us")
         s = a + gw / 1e6
         if isinstance(sd, (int, float)):
-            e = s + sd / 1e6
+            e = a + sd / 1e6        # from the client's arrival: it holds gw already
         elif r.get("fate") == "queued_at_horizon":
             e = end if end is not None else t0 + horizon_us / 1e6
         else:
@@ -495,6 +513,9 @@ def scores(metrics: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
         out["level"], out["level_measure"] = max(levels)
     if shapes:
         out["shape"], out["shape_measure"] = min(shapes)
+    out["latency_not_compared"] = [
+        what for what, ids in LATENCY
+        if not any((metrics.get(k) or {}).get("level") is not None for k in ids)]
     return out
 
 
@@ -506,6 +527,11 @@ def judge(sc: Mapping[str, Any], tol: Mapping[str, Any]) -> tuple[str, str]:
     if not tol.get("set"):
         return "waits", (f"{SR.tolerance_text(tol)} in cluster.yaml (guide.sim_tolerance), "
                          "so you judge this check")
+    missing = sc.get("latency_not_compared", [what for what, _ids in LATENCY])
+    if missing:
+        return "waits", (f"no {' and no '.join(missing)} measure could be compared (check.json "
+                         "says why), so the tolerance can't judge the twin on its other "
+                         "measures; you do")
     if sc["shape"] is None:
         return "waits", ("the shape could not be scored on any measure, so the tolerance can't "
                          "judge it; you do")
@@ -581,6 +607,9 @@ def _question(doc: Mapping[str, Any], rel: str) -> str:
                          f"{'higher' if (v.get('bias') or 0) > 0 else 'lower'} by "
                          f"{abs(v.get('bias') or 0):.0%} in the median window"
                          + (f", shape {v['shape']:.2f}" if v.get("shape") is not None else ""))
+        else:
+            lines.append(f"  - {v['what']}: not compared")
+    lines.append(f"- Why you are asked: {doc['why']}.")
     lines.append(f"- Known gaps: {doc['known_gaps'][0]}.")
     lines.append(f"Each window's measured and simulated values are in {rel}.")
     lines.append("Does the twin match the day well enough to answer what-if questions about "
@@ -699,14 +728,45 @@ def known_gaps(traffic: Mapping[str, Any], metrics: Mapping[str, Any], pd: bool,
                     "servers' own")
     notes = {(v.get("from") or {}).get("note") for v in metrics.values()} - {None}
     gaps += sorted(notes)
-    for what in ("timed_out", "dropped"):
+    for what in ("timed_out", "dropped", "queued_at_horizon", "in_flight_at_horizon"):
         n = [r.requests.get(what) for r in runs]
         n = [sum(x.values()) if isinstance(x, Mapping) else (x or 0) for x in n]
-        if any(n):
-            gaps.append(f"some simulated requests were {what.replace('_', ' ')} "
-                        f"({', '.join(str(x) for x in n)} over the seeds), so they give no "
-                        "latency")
+        if not any(n):
+            continue
+        counts = f"{', '.join(str(x) for x in n)} over the seeds"
+        if what in ("timed_out", "dropped"):
+            gaps.append(f"some simulated requests were {what.replace('_', ' ')} ({counts}), so "
+                        "they give no latency")
+        else:
+            gaps.append(f"some simulated requests were still "
+                        f"{'queued' if what == 'queued_at_horizon' else 'running'} at the "
+                        f"horizon ({counts}), so they give no full latency: the slowest "
+                        "requests are left out, and simulated TTFT and time per output token "
+                        "may run low")
     return gaps
+
+
+def refusals_text(runs: Sequence[BR.SeedRun]) -> Optional[str]:
+    """BLIS's own words for the engines that stopped mid-run (the Results'
+    engine_refusals), or None when every engine ran to the horizon."""
+    seen: dict[tuple, list[int]] = {}
+    dropped: dict[tuple, int] = {}
+    for r in runs:
+        for x in r.refusals:
+            key = (str(x.get("member") or "a server"), str(x.get("pool") or ""),
+                   str(x.get("cause") or "no cause given"))
+            seen.setdefault(key, []).append(r.seed)
+            d = x.get("dropped_requests")
+            dropped[key] = dropped.get(key, 0) + (d if isinstance(d, int) else 0)
+    if not seen:
+        return None
+    parts = [f"{member}{f' ({pool})' if pool else ''} stopped with seed"
+             f"{'s' if len(seeds) > 1 else ''} {', '.join(map(str, seeds))}: {cause} "
+             f"({dropped[(member, pool, cause)]} requests dropped)"
+             for (member, pool, cause), seeds in seen.items()]
+    return ("BLIS refused to model part of the twin: an engine met a behaviour BLIS does not "
+            "model and stopped mid-run, so the twin did not run as the day did: "
+            + "; ".join(parts))
 
 
 def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
@@ -769,6 +829,10 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
         runs = runner.run()
     except BR.RunError as e:
         raise CheckError(str(e)) from None
+    refused = refusals_text(runs)
+    if refused:
+        raise CheckError(f"{refused}. Nothing is scored; BLIS's logs are in "
+                         f"{_rel(ws, twin / RUNS_DIR)}")
 
     t0 = TR._at(day, str((traffic.get("span") or {}).get("start")))
     sim = simulated(runs, t0=t0, day0=wr.day_start(day), wins=scored, horizon_us=horizon)

@@ -27,7 +27,9 @@ made-up TTFT of (100 + 20 x trace_rate + seed) ms, a TPOT of (20 + 5 x
 trace_rate) ms, 50 output tokens and a scheduling delay of 50 x trace_rate
 ms; rows past --horizon are left out. $FAKE_BLIS_RUN picks a failure:
 `fail` (exit 1, a message), `hang` (sleeps, for a timeout), `no-result`
-(writes no --output), `old-result` (schema_version 3).
+(writes no --output), `old-result` (schema_version 3), `engine-refusal`
+(exit 0, but instance_1's engine refuses at the second half of the rows,
+which are dropped as unservable, as BLIS does with `engine_refusals`).
 
 `make_twin()` writes a made-up pool twin: scenario.yaml naming router.yaml,
 a made-up EndpointPickerConfig (ROUTER_CONFIG), and flags.json.
@@ -144,12 +146,26 @@ FAKE = textwrap.dedent('''\
                              "prompt_tokens": 100, "output_tokens": 50,
                              "instance": "instance_0"})
         rows = [r for r in rows if r["arrival_us"] < horizon]
+        refusals, dropped = [], rows[len(rows) // 2:] if mode == "engine-refusal" else []
+        for r in dropped:
+            for k in ("ttft_us", "tpot_us", "e2e_us", "scheduling_delay_us",
+                      "completion_index"):
+                r.pop(k, None)
+            r.update(fate="dropped", drop_reason="unservable", ended_us=r["arrival_us"],
+                     output_tokens=0, instance="instance_1")
+        if dropped:
+            refusals.append({"member": "instance_1", "at_us": dropped[0]["arrival_us"],
+                             "cause": "made-up: a behaviour this engine does not model",
+                             "held_requests": 0, "dropped_requests": len(dropped)})
         doc = {"kind": "Result", "schema_version": 3 if mode == "old-result" else 4,
                "name": f"fake-run-s{seed}",
-               "requests": {"generated": len(rows), "completed": len(rows), "timed_out": 0,
-                            "in_flight_at_horizon": 0, "queued_at_horizon": 0,
-                            "not_started": 0, "length_capped": 0},
+               "requests": {"generated": len(rows), "completed": len(rows) - len(dropped),
+                            "timed_out": 0, "in_flight_at_horizon": 0,
+                            "queued_at_horizon": 0, "not_started": 0, "length_capped": 0},
                "request_rows": rows}
+        if dropped:
+            doc["requests"]["dropped"] = {"unservable": len(dropped)}
+            doc["engine_refusals"] = refusals
         if mode != "no-result":
             Path(a[a.index("--output") + 1]).write_text(json.dumps(doc))
         print(json.dumps(doc))
