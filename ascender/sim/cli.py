@@ -23,7 +23,8 @@ the newest saved before it) and writes twin/ in the finding's study folder
 data only, runs only the pinned binary, and needs no go. Exit 0: built,
 and BLIS accepts it. Exit 1: BLIS refuses it (its own message), or a fact
 is missing and one question went to the owner (or still waits). Exit 2:
-the twin can't be built, with why.
+the twin can't be built, with why, or it was written but `blis run
+--check` could not run on it (a setup gap, never a refusal).
 """
 from __future__ import annotations
 
@@ -132,9 +133,12 @@ def _cmd_twin(args) -> int:
               "(twin.json says which and why)")
         if res["state"] == "built":
             print("  `blis run --check` accepts it")
+        elif res["state"] == "not-checked":
+            print(f"  `blis run --check` could not run, so the twin is not checked: "
+                  f"{res['why']}")
         else:
             print(f"  `blis run --check` refuses it: {res['why']}")
-    return 0 if res["state"] == "built" else 1
+    return {"built": 0, "not-checked": 2}.get(res["state"], 1)
 
 
 def add_parser(top: "argparse._SubParsersAction") -> None:

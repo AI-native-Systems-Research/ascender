@@ -2,7 +2,11 @@
 
 A pod spec splits the server's command line between `command` and `args`;
 both are read, in that order, as one command line. A shell wrapper
-(`sh -c "vllm serve ..."`) is read through its one script string.
+(`sh -c "vllm serve ..."`) is read through its one script string, the way
+the shell reads it: a backslash at a line's end joins the next line, and
+the script's commands (split at a new line, `;`, `&&`, `||`, `|` or `&`)
+are read one by one; only the one that runs vLLM is the server's. A
+redirection (`2>&1`, `> log`) and a comment are not args.
 
 The server part starts at `vllm serve` (or a `vllm.entrypoints...` module
 or script). Everything after it is read the way vLLM's own parser reads it:
@@ -24,10 +28,18 @@ or script). Everything after it is read the way vLLM's own parser reads it:
 
 Flag names become vLLM's field names: `--max-num-seqs` is `max_num_seqs`.
 
-A value that looks secret is never kept: a flag whose name says it holds
-a key, token, password or secret, or a value that is already redacted.
-Such an arg is listed with `redacted: true` and no value. A value that is a
-Kubernetes variable (`$(NAME)`) is not known from the saved spec.
+A value that looks secret is never kept: a flag whose name ends in a word
+that says it holds a key, token, password or secret (`--api-key`,
+`--hf-token`, not `--long-prefill-token-threshold`), or a value that is
+already redacted. Such an arg is listed with `redacted: true` and no value.
+Inside a JSON value, each key named that way, and each value already
+redacted, is taken out; the arg keeps the rest and lists the dotted names
+taken out in `redacted_keys`.
+
+A value that is a Kubernetes variable (`$(NAME)`) is not known from the
+saved spec. Nor, in a shell wrapper, is one the shell fills in (`$NAME`,
+`${NAME}`, `$(cmd)`, backquotes), unless it is in single quotes. Such an
+arg has `unknown_value: true`.
 
 Reads nothing and runs nothing: it only reads the words it is given.
 """
@@ -35,7 +47,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from typing import Any, Mapping, Optional, Sequence
 
 #: vLLM's short flag names (vllm/engine/arg_utils.py).
@@ -45,9 +56,11 @@ SHORT = {"-q": "quantization", "-tp": "tensor_parallel_size", "-pp": "pipeline_p
          "-dcp": "decode_context_parallel_size", "-pcp": "prefill_context_parallel_size",
          "-n": "nnodes", "-r": "node_rank", "-cc": "compilation_config",
          "-ac": "attention_config"}
-#: Words in a flag's name that say its value is a secret.
-_SECRET_NAME = re.compile(r"(?:^|_)(?:api_key|key|token|secret|password|passwd|credentials?)"
-                          r"(?:_|$)")
+#: The last word of a flag's (or a JSON key's) name that says its value is
+#: a secret: `api_key`, `hf_token`, `kv_connector_extra_config.secret`. A
+#: word in the middle (`long_prefill_token_threshold`) does not.
+_SECRET_NAME = re.compile(r"(?:^|[_.])(?:key|token|secret|password|passwd|credentials?|"
+                          r"authorization)$")
 #: Values that are already redacted.
 _REDACTED_VALUE = re.compile(r"redacted|\*{3,}|<hidden>", re.I)
 _K8S_VAR = re.compile(r"\$\([A-Za-z_][A-Za-z0-9_]*\)")
@@ -56,17 +69,156 @@ _FLOAT = re.compile(r"^[+-]?(?:\d+\.\d*|\.\d+|\d+(?:\.\d*)?[eE][+-]?\d+)$")
 _SHELLS = ("sh", "bash", "/bin/sh", "/bin/bash", "/usr/bin/bash", "/usr/bin/sh")
 
 
-def argv_of(container: Mapping[str, Any]) -> list[str]:
-    """The container's command line: `command`, then `args`. A shell
-    wrapper (`sh -c SCRIPT`) is split into the script's words."""
+class ShellWord(str):
+    """A word of a shell script that the shell fills in when it runs (it
+    holds `$NAME`, `${NAME}`, `$(cmd)` or a backquote outside single
+    quotes): its value is not in the saved spec."""
+
+
+_EXPANDS = re.compile(r"[A-Za-z_0-9{(@*#?$!-]")
+#: Where a shell script's commands end.
+_CMD_END = "\n;&|"
+
+
+def shell_commands(script: str) -> list[list[str]]:
+    """The commands of a shell script, each as its words, read as `sh`
+    reads them: quotes, backslashes, a backslash-newline that joins two
+    lines, comments, redirections (dropped, with their target) and the
+    command separators (a new line, `;`, `&`, `|`, `&&`, `||`). A word the
+    shell fills in is a ShellWord. Raises ValueError on an open quote."""
+    cmds: list[list[str]] = []
+    words: list[str] = []
+    cur: list[str] = []
+    st = {"have": False, "expands": False, "redirect": False}
+    n = len(script)
+
+    def end_word() -> None:
+        if st["have"]:
+            w = "".join(cur)
+            if st["redirect"]:
+                st["redirect"] = False
+            else:
+                words.append(ShellWord(w) if st["expands"] else w)
+        cur.clear()
+        st.update(have=False, expands=False)
+
+    def end_cmd() -> None:
+        end_word()
+        st["redirect"] = False
+        if words:
+            cmds.append(list(words))
+            words.clear()
+
+    def dollar(i: int) -> None:
+        if i + 1 < n and _EXPANDS.match(script[i + 1]):
+            st["expands"] = True
+
+    i = 0
+    while i < n:
+        c = script[i]
+        if c == "\\":
+            if i + 1 < n and script[i + 1] == "\n":
+                i += 2                      # a line continuation: the lines join
+                continue
+            if i + 1 < n:
+                cur.append(script[i + 1])
+            st["have"] = True
+            i += 2
+            continue
+        if c == "'":
+            j = script.find("'", i + 1)
+            if j < 0:
+                raise ValueError("no closing quotation")
+            cur.append(script[i + 1:j])
+            st["have"] = True
+            i = j + 1
+            continue
+        if c == '"':
+            i += 1
+            while i < n and script[i] != '"':
+                ch = script[i]
+                if ch == "\\" and i + 1 < n and script[i + 1] in '"\\$`\n':
+                    if script[i + 1] != "\n":
+                        cur.append(script[i + 1])
+                    i += 2
+                    continue
+                if ch == "$":
+                    dollar(i)
+                elif ch == "`":
+                    st["expands"] = True
+                cur.append(ch)
+                i += 1
+            if i >= n:
+                raise ValueError("no closing quotation")
+            st["have"] = True
+            i += 1
+            continue
+        if c in " \t\r":
+            end_word()
+            i += 1
+            continue
+        if c == "#" and not st["have"]:
+            j = script.find("\n", i)       # a comment, to the line's end
+            i = n if j < 0 else j
+            continue
+        if c in "<>":
+            if st["have"] and "".join(cur).isdigit():
+                cur.clear()                 # the file descriptor (`2` in `2>&1`)
+                st.update(have=False, expands=False)
+            else:
+                end_word()
+            while i < n and script[i] in "<>&|":
+                i += 1
+            st["redirect"] = True           # the next word is the target
+            continue
+        if c in _CMD_END:
+            end_cmd()
+            i += 1
+            continue
+        if c == "$":
+            dollar(i)
+        elif c == "`":
+            st["expands"] = True
+        cur.append(c)
+        st["have"] = True
+        i += 1
+    end_cmd()
+    return cmds
+
+
+def _shell_script(words: Sequence[str]) -> Optional[str]:
+    """The script of a shell wrapper (`sh -c SCRIPT`), or None. The words
+    after the script are the shell's $0, $1, ..., not part of it."""
+    if len(words) >= 3 and words[0] in _SHELLS and words[1] in ("-c", "-ec", "-lc"):
+        return words[2]
+    return None
+
+
+def commands_of(container: Mapping[str, Any]) -> list[list[str]]:
+    """The container's command lines: `command`, then `args`, as one; a
+    shell wrapper's script gives one per command in it."""
     words = [str(x) for x in (container.get("command") or [])] + \
             [str(x) for x in (container.get("args") or [])]
-    if len(words) >= 3 and words[0] in _SHELLS and words[1] in ("-c", "-ec", "-lc"):
-        try:
-            return shlex.split(" ".join(words[2:]))
-        except ValueError:
-            return words
-    return words
+    script = _shell_script(words)
+    if script is None:
+        return [words]
+    try:
+        return shell_commands(script) or [words]
+    except ValueError:
+        return [words]
+
+
+def vllm_commands(container: Mapping[str, Any]) -> list[list[str]]:
+    """The container's command lines that start a vLLM server."""
+    return [c for c in commands_of(container) if server_start(c) is not None]
+
+
+def argv_of(container: Mapping[str, Any]) -> list[str]:
+    """The container's command line: `command`, then `args`. For a shell
+    wrapper (`sh -c SCRIPT`), the script's first command that starts vLLM,
+    else its first command."""
+    cmds = commands_of(container)
+    return next((c for c in cmds if server_start(c) is not None), cmds[0])
 
 
 def server_start(argv: Sequence[str]) -> Optional[int]:
@@ -114,6 +266,35 @@ def secret_name(name: str) -> bool:
     return bool(_SECRET_NAME.search(name.lower()))
 
 
+def scrub(value: Any, path: str = "") -> tuple[Any, list[str]]:
+    """A JSON value with each secret-looking part taken out: a key whose
+    name says it holds a secret, or a text already redacted. (the value
+    left, the dotted names taken out)."""
+    gone: list[str] = []
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            p = f"{path}.{k}" if path else str(k)
+            if secret_name(str(k)) or (isinstance(v, str) and _REDACTED_VALUE.search(v)):
+                gone.append(p)
+                continue
+            out[k], more = scrub(v, p)
+            gone += more
+        return out, gone
+    if isinstance(value, list):
+        items = []
+        for n, v in enumerate(value):
+            p = f"{path}[{n}]"
+            if isinstance(v, str) and _REDACTED_VALUE.search(v):
+                gone.append(p)
+                continue
+            v, more = scrub(v, p)
+            gone += more
+            items.append(v)
+        return items, gone
+    return value, gone
+
+
 def _is_flag(word: str) -> bool:
     if not word.startswith("-") or word in ("-", "--"):
         return False
@@ -126,8 +307,9 @@ def parse(argv: Sequence[str]) -> dict[str, Any]:
     Returns {"vllm": bool, "model": str|None, "model_from": "positional"|
     "--model"|None, "args": [arg], "positional": [word]}. Each arg is
     {"flag", "name", "value", "values" (when given more than once),
-    "redacted", "unknown_value", "note"}: `value` is the last value given
-    (vLLM's parser keeps the last), and is left out when redacted."""
+    "redacted", "redacted_keys", "unknown_value", "note"}: `value` is the
+    last value given (vLLM's parser keeps the last), and is left out when
+    redacted; `redacted_keys` names the parts taken out of a JSON value."""
     start = server_start(argv)
     out: dict[str, Any] = {"vllm": start is not None, "model": None, "model_from": None,
                            "args": [], "positional": []}
@@ -166,7 +348,7 @@ def parse(argv: Sequence[str]) -> dict[str, Any]:
 
 def _add(by_name: dict, args: list, flag: str, name: str, vals: list[str],
          negated: bool) -> None:
-    secret = secret_name(name)
+    secret = bool(vals) and secret_name(name)   # a flag with no value holds no secret
     if negated:
         value, note = False, None
     elif not vals:
@@ -178,8 +360,13 @@ def _add(by_name: dict, args: list, flag: str, name: str, vals: list[str],
         value = [g[0] for g in got]
         note = "; ".join(g[1] for g in got if g[1]) or None
     raw = " ".join(vals)
-    redacted = secret or bool(vals and _REDACTED_VALUE.search(raw))
-    unknown = bool(vals and _K8S_VAR.search(raw))
+    # A JSON value has its secret-looking parts taken out; any other value
+    # that looks redacted is never kept.
+    json_value = len(vals) == 1 and isinstance(value, (Mapping, list))
+    value, gone = scrub(value) if json_value else (value, [])
+    redacted = secret or bool(vals and not json_value and _REDACTED_VALUE.search(raw))
+    unknown = bool(vals and (_K8S_VAR.search(raw)
+                             or any(isinstance(v, ShellWord) for v in vals)))
     a = by_name.get(name)
     if a is None:
         a = {"flag": flag, "name": name, "value": value, "redacted": redacted,
@@ -191,6 +378,8 @@ def _add(by_name: dict, args: list, flag: str, name: str, vals: list[str],
         a.update(flag=flag, value=value, times=a["times"] + 1,
                  redacted=a["redacted"] or redacted, unknown_value=unknown,
                  note=note or a.get("note"))
+    if gone:
+        a["redacted_keys"] = sorted(set(a.get("redacted_keys") or []) | set(gone))
     if a["redacted"]:
         a.pop("value", None)
         a.pop("values", None)

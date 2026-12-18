@@ -105,3 +105,75 @@ def test_a_dotted_flag_names_a_key_inside_a_setting():
     assert arg(r, "compilation_config.cudagraph_mode")["value"] == "PIECEWISE"
     assert A.split_dotted("compilation_config.cudagraph_mode") == (
         "compilation_config", "cudagraph_mode")
+
+
+def test_a_shell_script_is_read_the_way_the_shell_reads_it():
+    # A backslash at a line's end joins the lines; the commands after the
+    # vLLM one, a comment and a redirection are not vLLM args.
+    script = ("set -e\n# made-up comment --max-num-seqs 1\n"
+              "exec vllm serve model-x \\\n --tensor-parallel-size 2 \\\n"
+              " --max-num-seqs 256 \\\n --enable-prefix-caching 2>&1 | tee /tmp/log\n"
+              "echo done; echo --made-up-flag 3")
+    c = {"command": ["/bin/sh", "-c"], "args": [script]}
+    assert A.is_vllm(c) and len(A.vllm_commands(c)) == 1
+    r = A.parse(A.argv_of(c))
+    assert r["model"] == "model-x" and r["positional"] == []
+    assert arg(r, "tensor_parallel_size")["value"] == 2
+    assert arg(r, "max_num_seqs")["value"] == 256
+    assert arg(r, "enable_prefix_caching")["value"] is True
+    assert [a["name"] for a in r["args"]] == ["tensor_parallel_size", "max_num_seqs",
+                                              "enable_prefix_caching"]
+
+
+def test_a_shell_script_that_starts_two_servers():
+    c = {"command": ["bash", "-c"],
+         "args": ["vllm serve model-x --port 8000 & vllm serve model-x --port 8001; wait"]}
+    assert len(A.vllm_commands(c)) == 2
+    assert arg(A.parse(A.argv_of(c)), "port")["value"] == 8000
+
+
+def test_a_value_the_shell_fills_in_is_unknown():
+    c = {"command": ["/bin/sh", "-c"],
+         "args": ["vllm serve model-x --max-num-seqs ${MADE_UP_SEQS} --data-parallel-size $DP "
+                  "--block-size \"$(cat /made/up/file)\" --made-up-flag '$NOT_FILLED' "
+                  "--made-up-price 5$"]}
+    r = A.parse(A.argv_of(c))
+    for name in ("max_num_seqs", "data_parallel_size", "block_size"):
+        assert arg(r, name)["unknown_value"] is True, name
+    # Single quotes keep `$` as it is, and a `$` with no name after it is text.
+    assert arg(r, "made_up_flag")["unknown_value"] is False
+    assert arg(r, "made_up_flag")["value"] == "$NOT_FILLED"
+    assert arg(r, "made_up_price")["unknown_value"] is False
+    # Outside a shell, `$NAME` is not filled in: the value is that text.
+    plain = parse("vllm", "serve", "model-x", "--made-up-flag", "$X")
+    assert arg(plain, "made_up_flag")["unknown_value"] is False
+
+
+@pytest.mark.parametrize("flag", ["--long-prefill-token-threshold",
+                                  "--long-prefill-token-threshold-adaptive",
+                                  "--return-tokens-as-token-ids", "--ssl-keyfile"])
+def test_a_secret_word_inside_a_name_is_not_a_secret(flag):
+    a = parse("vllm", "serve", "model-x", flag, "512")["args"][0]
+    assert a["redacted"] is False and a["value"] == 512
+
+
+def test_a_flag_with_no_value_holds_no_secret():
+    a = parse("vllm", "serve", "model-x", "--allow-credentials")["args"][0]
+    assert a["redacted"] is False and a["value"] is True
+
+
+def test_a_secret_key_inside_a_json_value_is_taken_out():
+    kv = ('{"kv_connector": "C", "kv_connector_extra_config": {"api_key": "made-up-secret", '
+          '"backends": [{"auth_token": "made-up-secret", "host": "h"}], "pw": "<hidden>"}}')
+    r = parse("vllm", "serve", "model-x", "--kv-transfer-config", kv)
+    a = arg(r, "kv_transfer_config")
+    assert "made-up-secret" not in repr(r) and "<hidden>" not in repr(r)
+    assert a["redacted"] is False
+    assert a["value"] == {"kv_connector": "C",
+                          "kv_connector_extra_config": {"backends": [{"host": "h"}]}}
+    assert a["redacted_keys"] == ["kv_connector_extra_config.api_key",
+                                  "kv_connector_extra_config.backends[0].auth_token",
+                                  "kv_connector_extra_config.pw"]
+    dotted = parse("vllm", "serve", "model-x",
+                   "--kv-transfer-config.kv_connector_extra_config.api_key", "made-up-secret")
+    assert dotted["args"][0]["redacted"] is True and "made-up-secret" not in repr(dotted)

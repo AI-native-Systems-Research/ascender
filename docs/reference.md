@@ -1566,12 +1566,24 @@ saved before it), and writes `twin/` in the finding's study folder:
 - `flags.json`: the server counts and the settings BLIS takes as run flags
   (`--api-server-count`).
 - `twin.json`: every value with the saved file it came from, and every arg
-  left out and why: not modelled, unknown, redacted (a value that looks
-  secret is never kept), no place in BLIS, or KV offload, which waits for
-  your answer to open question 5 on issue #209.
+  left out and why: not modelled, unknown (a Kubernetes `$(NAME)`, or a
+  `$NAME` a shell wrapper fills in), redacted (a value that looks secret is
+  never kept, nor a secret-looking key inside a JSON value), no place in
+  BLIS, or KV offload, which waits for your answer to open question 5 on
+  issue #209.
+
+A server's role is its pod's role label. When every server is labelled
+`decode` and the EPP config has one scheduling profile (llm-d's usual
+layout with only a decode Deployment), the pool has no prefill/decode
+split, and the twin is colocated. A pod that runs more than one vLLM
+server stops the build: the twin counts one server per pod. So does a
+parallel width the saved spec does not resolve (`--tensor-parallel-size
+$TP`): it is never taken as vLLM's default.
 
 Then it runs `blis run --check`. A refusal stops there, with BLIS's own
-message (in twin.json too). When Ascender can't tell a fact from the saved
+message (in twin.json too). When the check itself could not run (the
+binary did not start, printed no answer, or exited 2), the twin is not
+checked: a setup gap, never a refusal. When Ascender can't tell a fact from the saved
 config (no model, a model or chip BLIS's catalog does not have, no
 `gpu_type`, or the network between nodes for a twin of more than one
 node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
@@ -1579,7 +1591,7 @@ node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
 (`ascender case supply ID --key twin:chip --value NAME --who <your name>`),
 then run it again. It reads saved data only and needs no go. Exit 0: built,
 and BLIS accepts it; 1: BLIS refuses it, or a question waits on you; 2: it
-can't be built, with why.
+can't be built, with why, or the check could not run.
 
 ## Tests
 

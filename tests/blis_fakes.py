@@ -10,7 +10,9 @@ No real field list is read and no real binary is run.
 exit 0 valid, 1 refused, 2 could not run. What it answers comes from the
 scenario text: a line `# fake: refuse` refuses, `# fake: broken` could not
 run. It also reads the router config file the scenario names
-(`endpoint_picker_config: FILE`): a value `refuse-me` in it refuses.
+(`endpoint_picker_config: FILE`): a value `refuse-me` in it refuses,
+`break-me` could not run (exit 2), and `garble-me` prints no check
+document.
 Every call is logged to $FAKE_BLIS_LOG when it is set. It also answers
 `blis catalog resolve --model|--chip NAME --json` from a made-up catalog:
 models model-x (also by the source name example-org/Model-X), chips
@@ -123,10 +125,18 @@ FAKE = textwrap.dedent('''\
     for line in text.splitlines():
         if "endpoint_picker_config:" in line:
             name = line.split("endpoint_picker_config:", 1)[1].strip(" {}")
-            if "refuse-me" in (folder / name).read_text():
+            router = (folder / name).read_text()
+            if "refuse-me" in router:
                 print(json.dumps({"valid": False, "refusals": [
                     "made-up refusal: bad router value"], "warnings": []}))
                 sys.exit(1)
+            if "break-me" in router:
+                print(json.dumps({"valid": False, "refusals": [
+                    "made-up: could not read the router file"], "warnings": []}))
+                sys.exit(2)
+            if "garble-me" in router:
+                print("made-up crash, not a check document")
+                sys.exit(2)
     if "# fake: refuse" in text:
         print(json.dumps({"valid": False, "refusals": ["made-up refusal: bad router file"],
                           "warnings": []}))

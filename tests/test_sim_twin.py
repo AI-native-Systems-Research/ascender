@@ -315,6 +315,92 @@ def test_a_colocated_pool_s_kv_connector_waits_for_question_5(tmp_path, monkeypa
     assert "offload" not in _scenario(w.study / "twin")[1]
 
 
+def test_a_pool_of_decode_servers_with_one_profile_is_colocated(tmp_path, monkeypatch):
+    # llm-d's usual layout: only a decode Deployment, and one scheduling
+    # profile in the EPP config (ROUTER_CONFIG has one), so no P/D split.
+    pods = [_pod(f"pool-a-decode-7a1b-{x * 5}", role="decode", args=SERVE) for x in "abcd"]
+    w = Ws(tmp_path, monkeypatch, pods=pods + [_pod("pool-a-epp-6c8d-ddddd", app="pool-a-epp")])
+    stages.supply_value(w.ws, CASE, key="twin:fabric", choice="supply", who="Avery",
+                        source="chat", value="made-up-fabric")
+    res = w.build()
+    assert res["state"] == "built", res
+    _sc, dep = _scenario(w.study / "twin")
+    assert [p["role"] for p in dep["pools"]] == ["colocated"] and "pd_transfer" not in dep
+    assert json.loads((w.study / "twin" / T.FLAGS).read_text())["--num-instances"] == 4
+    rec = res["record"]
+    assert rec["servers"]["colocated"]["role_label"] == "decode"
+    assert any("no prefill/decode split" in n for n in rec["notes"])
+
+def test_decode_servers_with_two_profiles_are_refused(tmp_path, monkeypatch):
+    two = ROUTER_CONFIG + "- name: prefill\n  plugins:\n  - pluginRef: picker-a\n"
+    pods = [_pod("pool-a-decode-7a1b-aaaaa", role="decode", args=SERVE),
+            _pod("pool-a-epp-6c8d-ddddd", app="pool-a-epp")]
+    w = Ws(tmp_path, monkeypatch, pods=pods, router=two)
+    with pytest.raises(T.TwinError, match="only decode servers"):
+        w.build()
+    (tmp_path / "two").mkdir()
+    w2 = Ws(tmp_path / "two", monkeypatch,
+            pods=[_pod("pool-a-prefill-7a1b-aaaaa", role="prefill", args=SERVE)])
+    with pytest.raises(T.TwinError, match="only prefill servers"):
+        w2.build()
+
+def test_a_pod_that_runs_two_vllm_servers_is_refused(tmp_path, monkeypatch):
+    pod = _pod("pool-a-vllm-5d9f-aaaaa", args=SERVE)
+    second = dict(pod["spec"]["containers"][0], name="vllm-2")
+    pod["spec"]["containers"].append(second)
+    w = Ws(tmp_path, monkeypatch, pods=[pod])
+    with pytest.raises(T.TwinError, match="runs 2 vLLM servers .*one server per pod"):
+        w.build()
+    script = {"name": "vllm", "command": ["/bin/sh", "-c"],
+              "args": ["vllm serve model-x --port 8000 &\nvllm serve model-x --port 8001\n"]}
+    pod2 = {"metadata": {"name": "pool-a-vllm-5d9f-bbbbb", "labels": {"app": "pool-a"}},
+            "spec": {"containers": [script]}, "status": {"phase": "Running"}}
+    (tmp_path / "two").mkdir()
+    w2 = Ws(tmp_path / "two", monkeypatch, pods=[pod2])
+    with pytest.raises(T.TwinError, match="runs 2 vLLM servers"):
+        w2.build()
+
+def test_a_shell_wrapped_server_s_filled_in_values_are_unknown(tmp_path, monkeypatch):
+    def pod(script):
+        c = {"name": "vllm", "command": ["/bin/sh", "-c"], "args": [script]}
+        return {"metadata": {"name": "pool-a-vllm-5d9f-aaaaa", "labels": {"app": "pool-a"}},
+                "spec": {"containers": [c]}, "status": {"phase": "Running"}}
+
+    script = ("exec vllm serve model-x \\\n --max-num-seqs ${MADE_UP_SEQS} \\\n"
+              " --block-size 16 \\\n --tensor-parallel-size 2\necho done")
+    w = Ws(tmp_path, monkeypatch, pods=[pod(script)])
+    res = w.build()
+    assert res["state"] == "built", res
+    _sc, dep = _scenario(w.study / "twin")
+    assert dep["pools"][0]["engine"] == {"block_size": 16}
+    assert dep["pools"][0]["parallel"]["tp"] == 2
+    left = {x["arg"]: x for x in res["record"]["left_out"]}
+    assert set(left) == {"--max-num-seqs"} and left["--max-num-seqs"]["reason"] == T.UNKNOWN
+    assert "$NAME" in left["--max-num-seqs"]["why"]
+    # A parallel width the shell fills in is never taken as vLLM's default.
+    (tmp_path / "two").mkdir()
+    w2 = Ws(tmp_path / "two", monkeypatch,
+            pods=[pod(script.replace("--tensor-parallel-size 2", "--tensor-parallel-size $TP"))])
+    with pytest.raises(T.TwinError, match=r"--tensor-parallel-size is '\$TP'"):
+        w2.build()
+
+def test_a_secret_inside_a_json_arg_is_never_kept(tmp_path, monkeypatch):
+    kv = ('{"kv_connector": "MadeUpOffloadConnector", '
+          '"kv_connector_extra_config": {"api_key": "made-up-secret", "made_up": 1}}')
+    args = ["vllm", "serve", "model-x", "--kv-transfer-config", kv]
+    w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=args)])
+    res = w.build()
+    assert res["state"] == "built", res
+    text = (w.study / "twin" / T.RECORD).read_text()
+    assert "made-up-secret" not in text
+    assert "made-up-secret" not in (w.study / "twin" / T.SCENARIO).read_text()
+    left = {x["field"]: x for x in res["record"]["left_out"]}
+    assert left["kv_transfer_config.kv_connector_extra_config.api_key"]["reason"] == T.REDACTED
+    assert "value" not in left["kv_transfer_config.kv_connector_extra_config.api_key"]
+    # Each row holds its own piece's value, not the whole arg.
+    assert left["kv_transfer_config.kv_connector"]["value"] == "MadeUpOffloadConnector"
+    assert left["kv_transfer_config.kv_connector_extra_config.made_up"]["value"] == 1
+
 def test_servers_of_one_role_that_disagree_are_refused(tmp_path, monkeypatch):
     pods = [_pod("pool-a-vllm-5d9f-aaaaa", args=SERVE),
             _pod("pool-a-vllm-7e2c-bbbbb", args=SERVE[:3] + ["--max-num-seqs", "8"])]
@@ -338,6 +424,16 @@ def test_blis_s_refusal_stops_with_its_own_message(tmp_path, monkeypatch):
     rec = json.loads((w.study / "twin" / T.RECORD).read_text())
     assert rec["check"]["refusals"] == ["made-up refusal: bad router value"]
 
+
+@pytest.mark.parametrize("mark,why", [
+    ("break-me", "could not run (exit 2): made-up: could not read the router file"),
+    ("garble-me", "printed no check document (exit 2)"),
+])
+def test_a_check_that_could_not_run_is_not_a_refusal(tmp_path, monkeypatch, mark, why):
+    w = Ws(tmp_path, monkeypatch, router=ROUTER_CONFIG + f"# {mark}\n")
+    res = w.build()
+    assert res["state"] == "not-checked" and why in res["why"], res
+    assert (w.study / "twin" / T.SCENARIO).is_file()
 
 def test_no_router_config_is_refused(tmp_path, monkeypatch):
     w = Ws(tmp_path, monkeypatch)
@@ -405,6 +501,13 @@ def test_the_command_exits_1_when_blis_refuses(tmp_path, monkeypatch):
     code, out, _err = run_cli(w)
     assert code == 1 and "refuses it: made-up refusal: bad router value" in out
 
+
+def test_the_command_exits_2_when_the_check_could_not_run(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch, router=ROUTER_CONFIG + "# break-me\n")
+    _facts_env(w, monkeypatch)
+    code, out, _err = run_cli(w)
+    assert code == 2 and "could not run, so the twin is not checked" in out
+    assert "refuses" not in out
 
 def test_the_command_exits_2_when_it_can_t_build(cli_ws, monkeypatch):
     stages.supply_value(cli_ws.ws, CASE, key="twin:model", choice="supply", who="Avery",

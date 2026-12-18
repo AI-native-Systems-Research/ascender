@@ -34,7 +34,22 @@ The config is the one saved on the day, else the newest saved before it
 not today's.
 
 Then `blis run --check` runs on the twin. A refusal stops there, with
-BLIS's own message (kept in twin.json too).
+BLIS's own message (kept in twin.json too). When the check itself could not
+run (the binary did not start or timed out, printed no check document, or
+BLIS exited 2, "could not run"), the twin is `not-checked`, never
+`refused`: a setup gap is never "BLIS can't model it".
+
+**Roles.** A server's role is its pod's role label (cluster.yaml
+`role_label`). Servers labelled `prefill` and `decode` make a
+prefill/decode twin; servers with neither label a colocated one. When every
+server is labelled `decode`, there is no prefill server, and the EPP config
+has one scheduling profile, the pool has no prefill/decode split (llm-d's
+usual layout with only a decode Deployment): the twin is colocated, as
+rules/producers.py reads such a pool. Any other mix stops, with why. So
+does a pod that runs more than one vLLM server (two vLLM containers, or a
+shell script that starts two): the twin counts one server per pod. And so
+does a parallel width (`--tensor-parallel-size $TP`) whose value the saved
+spec does not resolve: it is never taken as vLLM's default.
 
 **What Ascender can't tell, it asks.** No model, a model BLIS's catalog
 does not have, no `gpu_type`, a chip the catalog does not have, or no
@@ -189,11 +204,22 @@ def _role(pod: Mapping[str, Any], pool: Any, epp_names: Sequence[str]) -> tuple[
     return "colocated", comp
 
 
-def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str
-            ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+def profiles(text: str) -> Optional[int]:
+    """How many scheduling profiles an EPP config has (None: not YAML)."""
+    try:
+        cfg = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return None
+    return len(cfg.get("schedulingProfiles") or []) if isinstance(cfg, Mapping) else None
+
+
+def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
+            one_profile: bool = False) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """{role: {"pods", "container", "parsed"}} for the pool's running vLLM
     servers, and notes. The servers of one role must run the same command
-    line."""
+    line. `one_profile`: the EPP config has one scheduling profile, so a
+    pool whose servers are all labelled decode has no prefill/decode
+    split."""
     from ascender.collect import infer
     members = next((m["value"] for m in infer.membership(pods, cluster, pool.namespace)
                     if m["pool"] == pool.id), [])
@@ -215,9 +241,12 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str
             notes.append(f"pod {name} runs no vLLM server (no `vllm serve` in a container's "
                          "command or args): not counted")
             continue
-        if len(cs) > 1:
-            notes.append(f"pod {name} runs {len(cs)} vLLM containers; the first "
-                         f"({cs[0].get('name')}) is read")
+        runs = [c.get("name") for c in cs for _cmd in A.vllm_commands(c)]
+        if len(runs) > 1:
+            raise TwinError(f"pod {name} runs {len(runs)} vLLM servers (containers "
+                            f"{', '.join(sorted({str(x) for x in runs}))}, in {src}); the "
+                            "twin counts one server per pod, so it can't tell how many "
+                            "servers the pool has or which settings they run")
         parsed = A.parse(A.argv_of(cs[0]))
         r = roles.setdefault(role, {"pods": [], "container": cs[0].get("name"),
                                     "parsed": parsed, "role_label": label})
@@ -232,9 +261,15 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str
         raise TwinError(f"pool {pool.id} has servers with a prefill or decode role and servers "
                         f"with neither ({', '.join(sorted(roles))}); Ascender can't tell which "
                         "layout the twin takes")
+    if set(roles) == {"decode"} and one_profile:
+        roles = {"colocated": roles["decode"]}
+        notes.append(f"every server of pool {pool.id} is labelled decode and the EPP config has "
+                     "one scheduling profile, so the pool has no prefill/decode split: the twin "
+                     "is colocated")
     if set(roles) in ({"prefill"}, {"decode"}):
-        raise TwinError(f"pool {pool.id} has only {next(iter(roles))} servers; a prefill/decode "
-                        "twin needs both")
+        raise TwinError(f"pool {pool.id} has only {next(iter(roles))} servers, and the EPP "
+                        "config does not have one scheduling profile; a prefill/decode twin "
+                        "needs both prefill and decode servers")
     return roles, notes
 
 
@@ -289,10 +324,16 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
     connector = None
     where = f"{src}: pod {pod}, container {container}"
 
-    def leave(arg: Mapping[str, Any], field: Optional[str], reason: str, why: str) -> None:
+    def leave(arg: Mapping[str, Any], field: Optional[str], reason: str, why: str,
+              value: Any = None, has_value: bool = False) -> None:
+        """One arg (or one key of its JSON value) left out. The row holds
+        that piece's value, never a redacted one."""
         row = {"role": role, "arg": arg["flag"], "field": field, "reason": reason, "why": why}
-        if reason not in (REDACTED,) and "value" in arg:
-            row["value"] = arg["value"]
+        if reason != REDACTED:
+            if has_value:
+                row["value"] = value
+            elif "value" in arg:
+                row["value"] = arg["value"]
         left.append(row)
 
     for arg in parsed.get("args") or []:
@@ -301,9 +342,19 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
                                               "is never kept")
             continue
         if arg.get("unknown_value"):
-            leave(arg, arg["name"], UNKNOWN, "its value is a Kubernetes variable ($(NAME)) "
-                                             "that the saved spec does not resolve")
+            f = idx.get(str(arg["name"]).lower()) or {}
+            if (f.get("write_as") or {}).get("in") == "pool.parallel":
+                raise TwinError(f"the {role} servers' {arg['flag']} is {arg.get('value')!r} "
+                                f"({where}), which the saved spec does not resolve; the twin "
+                                "can't tell how many GPUs a server uses")
+            leave(arg, arg["name"], UNKNOWN, "its value is a Kubernetes variable ($(NAME)), or "
+                                             "one the shell fills in ($NAME, ${NAME}), that "
+                                             "the saved spec does not resolve")
             continue
+        for k in arg.get("redacted_keys") or []:
+            leave(arg, f"{arg['name']}.{k}", REDACTED, "this key of its JSON value looks "
+                                                        "secret or was redacted, so it is "
+                                                        "never kept")
         note = []
         if arg.get("times", 1) > 1:
             note.append(f"given {arg['times']} times; the last one is used, as vLLM's parser "
@@ -321,19 +372,21 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
             if SC.is_kv_offload(fname):
                 leave(arg, fname, OFFLOAD_REASON,
                       "BLIS models KV offload from the Deployment's offload block, not from "
-                      "vLLM's own field; whether the twin writes that block waits for the owner")
+                      "vLLM's own field; whether the twin writes that block waits for the owner",
+                      value, True)
                 continue
             if f is None:
-                leave(arg, fname, UNKNOWN, "BLIS's field list has no vLLM setting of this name")
+                leave(arg, fname, UNKNOWN, "BLIS's field list has no vLLM setting of this name",
+                      value, True)
                 continue
             w = f.get("write_as") or {}
             if f.get("status") == "not_modelled":
                 ev = (f.get("evidence") or {}).get("issue")
                 leave(arg, fname, NOT_MODELLED, "BLIS does not model it"
-                      + (f" (BLIS issue {ev})" if ev else ""))
+                      + (f" (BLIS issue {ev})" if ev else ""), value, True)
                 continue
             if w.get("in") not in KEPT:
-                leave(arg, fname, NO_PLACE, SC.where_words(w))
+                leave(arg, fname, NO_PLACE, SC.where_words(w), value, True)
                 continue
             if w["in"] == "engine":
                 _set_path(engine, w["path"], value)
@@ -470,9 +523,12 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
           by: str = "ascender sim twin") -> dict[str, Any]:
     """Build the finding's pool twin for `day`. Returns {"state", ...}:
 
-      built    the files are written and `blis run --check` accepts them
-      refused  the files are written and BLIS refuses them ("why" is BLIS's
-               own message, in twin.json too)
+      built        the files are written and `blis run --check` accepts them
+      refused      the files are written and BLIS refuses them (exit 1; "why"
+                   is BLIS's own message, in twin.json too)
+      not-checked  the files are written, but `blis run --check` could not
+                   run (it did not start or timed out, printed no check
+                   document, or exited 2): a setup gap, never a refusal
       asked    a fact is missing: one question went to the owner ("item")
       waits    that question is still open; nothing new is asked
 
@@ -504,10 +560,10 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
     folder = ws / "snapshots" / cday / "cluster-config" / pool.namespace
     src = _rel(ws, folder / "pods.json")
     pods = json.loads((folder / "pods.json").read_text(encoding="utf-8"))
-    roles, notes = servers(pods, cluster, pool, src)
+    text, where, epps = router_config(ws, cluster, pool.id, day, folder)
+    roles, notes = servers(pods, cluster, pool, src, one_profile=profiles(text) == 1)
     if cday != day:
         notes.insert(0, f"no config was saved on {day}; the one saved on {cday} is used")
-    text, where, epps = router_config(ws, cluster, pool.id, day, folder)
     pd = "colocated" not in roles
     per: dict[str, dict[str, Any]] = {}
     for role in ROLES:
@@ -641,7 +697,10 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
     if check["valid"]:
         return dict(out, state="built")
     if check.get("could_not_run"):
-        return dict(out, state="refused", why=f"`blis run --check` did not run: "
-                                              f"{check['could_not_run']}")
-    return dict(out, state="refused",
-                why="; ".join(check["refusals"]) or f"exit {check['exit']}, no message")
+        return dict(out, state="not-checked", why=check["could_not_run"])
+    msg = "; ".join(check["refusals"]) or "no message"
+    if check["exit"] not in (runcheck.VALID, runcheck.REFUSED):
+        return dict(out, state="not-checked",
+                    why=f"`blis run --check` could not run (exit {check['exit']}): {msg}")
+    return dict(out, state="refused", why=msg if check["refusals"]
+                else f"exit {check['exit']}, no message")
