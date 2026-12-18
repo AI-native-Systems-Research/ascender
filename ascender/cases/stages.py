@@ -3139,8 +3139,13 @@ def verdict(ws: Path, case_id: str, *, level: str, reason: str, by: str,
     text = json.dumps(doc, indent=1, sort_keys=True) + "\n"
     if vpath.is_file():
         if vpath.read_text(encoding="utf-8") == text:
+            # A first run that stopped after writing the verdict (its
+            # decision fact failed, say) kept no prediction yet: keep it now.
+            pred = _keep_prediction(ws, case_id, level, by=by,
+                                    at=(case.get("verdict") or {}).get("at"))
             return {"state": "already", "case": q.get(case_id),
-                    "decision_fact": _decision_fact(ws, case_id, doc, by=by)}
+                    "decision_fact": _decision_fact(ws, case_id, doc, by=by),
+                    **({"prediction": pred} if level not in CLOSE_AFTER_VERDICT else {})}
         raise StageError(f"{vpath} already holds another verdict; a verdict is not rewritten")
     files.atomic_write_text(vpath, text)
     at = ledger.now_text()
@@ -3158,15 +3163,9 @@ def verdict(ws: Path, case_id: str, *, level: str, reason: str, by: str,
                                        "file": case["verdict"]["file"]})]
                  + ([ev] if ev else []))
     out: dict[str, Any] = {"state": "written", "file": str(vpath)}
-    out["decision_fact"] = _decision_fact(ws, case_id, doc, by=by)
     if level not in CLOSE_AFTER_VERDICT:
-        # The finding keeps its simulator prediction, so the follow-up can
-        # check it once the change is live (#209, phase 8).
-        from ascender.sim import prediction
-        try:
-            out["prediction"] = prediction.keep(ws, case_id, by=by, at=at)
-        except (OSError, ValueError) as exc:
-            out["prediction"] = {"checkable": False, "why": f"not kept: {exc}"}
+        out["prediction"] = _keep_prediction(ws, case_id, level, by=by, at=at)
+    out["decision_fact"] = _decision_fact(ws, case_id, doc, by=by)
     if answer is not None:
         # Under the standing rule, a step writes no inbox item; only gos and
         # truly unclear questions do (findings guide design, owner
@@ -3190,6 +3189,20 @@ def verdict(ws: Path, case_id: str, *, level: str, reason: str, by: str,
                               tools=tools, at=at)
     out["case"] = q.get(case_id)
     return out
+
+
+def _keep_prediction(ws: Path, case_id: str, level: str, *, by: str, at: Optional[str]
+                     ) -> Optional[dict[str, Any]]:
+    """The finding keeps its simulator prediction, so the tick can check it
+    once the change is live (#209, phase 8). Not for a verdict that closes
+    the finding. Safe to run twice (prediction.keep)."""
+    if level in CLOSE_AFTER_VERDICT:
+        return None
+    from ascender.sim import prediction
+    try:
+        return prediction.keep(ws, case_id, by=by, at=at)
+    except (OSError, ValueError) as exc:
+        return {"checkable": False, "why": f"not kept: {exc}"}
 
 
 def _decision_fact(ws: Path, case_id: str, doc: Mapping[str, Any], *, by: str

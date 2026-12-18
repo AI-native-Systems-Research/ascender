@@ -1831,19 +1831,27 @@ these leads; they are leads only, and a flag never starts a run.
 finding with a finished `blis` run keeps its prediction (`prediction` in
 the finding): the setting, the value (for a sweep, the value it picked) and
 each goal's expected change with its range, from the run's
-`compare.json`. Load xk is not checked this way: traffic is not a setting
-you change, so the record says so. Once you say the change shipped, the
-tick looks for it each day in the change watch's day files
-(`changes/<day>.json`): a change to the pool's server workloads' args (a
-vLLM setting), their `replicas` (a server count), or the EPP's config (a
-router setting). It reads the setting's value on that day and on the day
-it was compared with: from the workload's vLLM args, the pool's running
-vLLM pods, or the EPP's config. When the value changed to the predicted
-one, it waits until 3 days after that day have a saved goal check, then
-compares them with the 3 saved days before (the landing day, and any day
-between two saved configs, is left out). For each goal it gives the share
-the goal moved beside the predicted share: within the predicted range, the
-same way but outside it, or the other way. The shares are compared, not
+`compare.json`. With several runs, it keeps the newest one that can be
+checked (a setting's run over a later load run), and lists the others.
+Load xk is not checked this way: traffic is not a setting you change, so
+the record says so. Once you say the change shipped, the tick looks for it
+each day in the change watch's day files (`changes/<day>.json`): a change
+to the pool's server workloads' args (a vLLM setting), their `replicas` (a
+server count; in a pool with prefill and decode servers, only the side
+the count is for), or the EPP's config (a router setting). The daily run
+reads a day's config during the next day, so a change made on the
+verdict's own day can show in the day before's file; that file is read
+too. It reads the setting's value on that day and on the day it was
+compared with: from the workload's vLLM args, the pool's running vLLM
+pods, or the EPP's config. When the value changed to the predicted one,
+it waits until 3 days wholly with the change have a saved goal check with
+a value for each predicted goal, then compares them with 3 such days
+before. The landing day and the day after it (when that day's config was
+read, so the change may have been made on either), and any day between
+two saved configs, are left out. With fewer than 3 such days before, it
+ends as "too few days before" and compares nothing. For each goal it gives
+the share the goal moved beside the predicted share: within the predicted
+range, the same way but outside it, or the other way. The shares are compared, not
 the values: the prediction is for the problem's windows, the goal check
 for whole days. Every other change the watch saw for the pool in those
 days, and any other vLLM arg the same edit changed, is listed as something
@@ -1852,8 +1860,9 @@ as "changed to another value", and nothing is compared. A change not seen
 within 14 days after it shipped (or 3 days with it not saved within 14
 days after it landed) ends as "not seen". The result goes in the finding
 (`measured_gain.production`, which the report pairs with the predicted
-gain; the follow-up's own check leaves it in place) and in one line of
-`sim/predictions.jsonl` in the workspace. It reads saved data only, runs
+gain; the follow-up's own check leaves it in place, unless the finding was
+reopened since) and in one line of `sim/predictions.jsonl` in the
+workspace. It reads saved data only, runs
 no BLIS and needs no go. `ascender sim prediction --case ID [--day D]`
 shows the prediction and its check (with `--day`, it runs the check as of
 that day first).

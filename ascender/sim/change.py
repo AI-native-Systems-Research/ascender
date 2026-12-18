@@ -214,6 +214,13 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
         if not pd and flag != SC.INSTANCE_FLAGS[None]:
             raise ChangeError(f"the twin has no prefill/decode split, so {setting} does not "
                               "apply; change the number of servers")
+        # The flag says which side the count is for. The record names that
+        # side, so the prediction check counts that side's servers only.
+        side = next((r for r, f in SC.INSTANCE_FLAGS.items() if f == flag), None) if pd \
+            else role
+        if pd and role is not None and role != side:
+            raise ChangeError(f"{setting} counts the {side} servers, and the change's role is "
+                              f"{role}")
         flags[flag] = n
         if pd:
             flags["--num-instances"] = (int(flags.get("--prefill-instances") or 0)
@@ -222,7 +229,7 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
         out[T.FLAGS] = json.dumps(flags, indent=1) + "\n"
         out[T.SCENARIO] = _dump(docs, _head(scen))
         return out, {"kind": "server-count", "setting": setting, "flag": flag, "value": n,
-                     "role": role, "what": f"{flag} set to {n}"}
+                     "role": side, "what": f"{flag} set to {n}"}
     path = SC.router_path(name, facts)
     if path:
         rname = router_name(scen)

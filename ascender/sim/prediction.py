@@ -10,9 +10,11 @@ needs no go.
 prediction (`prediction` in case.json, and a `prediction-kept` event):
 the setting, the value, and for each goal BLIS could read the value before
 and after and the expected change, with its range over the seeds. It comes
-from the compare.json of the finding's newest finished `blis` run (copied
-into its study, `sim/<run>/compare.json`). For a sweep ("what value is
-best?") it is the value the sweep picked, with that value's goals.
+from the compare.json of one of the finding's finished `blis` runs
+(copied into its study, `sim/<run>/compare.json`): the newest one that can
+be checked, else the newest one; the other runs are listed. For a sweep
+("what value is best?") it is the value the sweep picked, with that value's
+goals.
 
 Not every prediction can be checked this way; the record says why:
 
@@ -24,7 +26,8 @@ Not every prediction can be checked this way; the record says why:
                  to compare
 
 A server count (and one server fewer or more) is checked through the
-pool's pod counts.
+pool's pod counts: in a pool with prefill and decode servers, the side its
+flag (`--prefill-instances`, `--decode-instances`) or role names.
 
 **After the change ships** (the tick, `due` and `check`; the finding is at
 Follow-up, or done as "shipped"), each day:
@@ -32,6 +35,10 @@ Follow-up, or done as "shipped"), each day:
 1. **Did the change land?** The change watch (ascender/changes/run.py)
    writes `changes/<day>.json`: each config object of the pool that
    changed since the last day that saved the config (`compared_with`).
+   The daily run reads day d's config during day d+1
+   (ascender/snapshot/daily.py), so a change made on the verdict's own day
+   can first show in the day before's file: that file is read too (when
+   the config's read time is saved, it must be after the verdict).
    A change there is this setting's when it matches the setting's place:
 
      a vLLM setting   a server workload of the pool (Deployment,
@@ -52,12 +59,17 @@ Follow-up, or done as "shipped"), each day:
 2. **The value.** Landed with another value than predicted: the check
    ends as "changed to another value", and nothing is compared (the
    prediction was for the predicted value only).
-3. **Three days.** Ascender waits until 3 days after the landing day have
-   their goal check saved (`verdict/goals.json`). It compares them with
-   the 3 saved days up to the day the change was compared with (the last
-   day the config showed the old value). The landing day itself, and any
-   day between the two configs, is left out: the change may have landed
-   during it.
+3. **Three days.** Ascender waits until 3 days wholly with the change
+   have their goal check saved (`verdict/goals.json`) with a value for
+   each predicted goal. It compares them with the 3 such days up to the
+   day the change was compared with (the last day the config showed the
+   old value; within WAIT_DAYS days before it). The change was made after
+   that day's config was read (during the next day) and before the
+   landing day's was (during the day after the landing day), so every day
+   from the day after the compared day to the day after the landing day
+   is left out: the change may have been made during any of them. With
+   fewer than 3 such days before, the check ends as "too few days
+   before", and nothing is compared.
 4. **Each goal.** The median of the goal's daily value (the goal check's,
    ascender/goals.py, read as the follow-up reads it) before and after,
    and the share it moved. The prediction is for the problem's windows
@@ -86,7 +98,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -117,7 +129,8 @@ WAITING_DAYS = "waiting for days"
 COMPARED = "compared"
 OTHER_VALUE = "changed to another value"
 NOT_SEEN = "not seen"
-FINAL = (COMPARED, OTHER_VALUE, NOT_SEEN)
+TOO_FEW_BEFORE = "too few days before"
+FINAL = (COMPARED, OTHER_VALUE, NOT_SEEN, TOO_FEW_BEFORE)
 #: A setting the args (or the router config) do not set: vLLM's default.
 NOT_SET = "not set"
 CHECKABLE_KINDS = ("vllm", "server-count", "server-step", "router")
@@ -128,6 +141,10 @@ WINDOW_NOTE = ("the simulator's values are for the problem's windows of its day,
                "the values")
 STEP_NOTE = ("the server step was simulated on the day's busiest window only, so its shares "
              "say most about busy hours")
+#: The instance flag of each side of a pool with prefill and decode servers
+#: (sim_check.INSTANCE_FLAGS; not imported, as the tick imports this module
+#: and never the investigation code).
+SIDE_FLAGS = {"--prefill-instances": "prefill", "--decode-instances": "decode"}
 _SEGMENT = re.compile(r"^([^\[\]]+)((?:\[\d+\])*)$")
 
 
@@ -156,10 +173,11 @@ def _ev(kind: str, case: Mapping[str, Any], **kw: Any) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def newest_compare(ws: Path, case: Mapping[str, Any]) -> Optional[tuple[dict, str]]:
-    """(the launch row, compare.json's path in the workspace) of the
-    finding's newest finished `blis` run whose compare.json is in its
-    study, or None."""
+def finished_compares(ws: Path, case: Mapping[str, Any]) -> list[tuple[dict, str]]:
+    """(the launch row, compare.json's path in the workspace) of each of the
+    finding's finished `blis` runs whose compare.json is in its study,
+    newest first."""
+    out = []
     for row in reversed(list(case.get("launches") or [])):
         if row.get("capability") != "blis" or row.get("state") != "completed":
             continue
@@ -167,8 +185,8 @@ def newest_compare(ws: Path, case: Mapping[str, Any]) -> Optional[tuple[dict, st
             continue
         rel = f"{row['study']}/sim/{row['inv_id']}/{COMPARE_FILE}"
         if (Path(ws) / rel).is_file():
-            return dict(row), rel
-    return None
+            out.append((dict(row), rel))
+    return out
 
 
 def _goal(g: Mapping[str, Any]) -> dict[str, Any]:
@@ -177,6 +195,16 @@ def _goal(g: Mapping[str, Any]) -> dict[str, Any]:
             "after": (g.get("after") or {}).get("value"),
             "difference": g.get("difference"), "difference_share": g.get("difference_share"),
             "worse": g.get("worse")}
+
+
+def _role(change: Mapping[str, Any]) -> Optional[str]:
+    """The servers the change is for. A server count's flag names its side
+    (`--prefill-instances`, `--decode-instances`), also when the record
+    gives no role."""
+    role = change.get("role")
+    if role is None and change.get("kind") in ("server-count", "server-step"):
+        role = SIDE_FLAGS.get(str(change.get("flag")))
+    return role
 
 
 def from_compare(doc: Mapping[str, Any]) -> dict[str, Any]:
@@ -208,7 +236,7 @@ def from_compare(doc: Mapping[str, Any]) -> dict[str, Any]:
         change, goals = doc.get("change") or {}, doc.get("goals") or []
     kind = change.get("kind")
     out.update(kind=kind, setting=change.get("setting"), value=change.get("value"),
-               role=change.get("role"), what=change.get("what"))
+               role=_role(change), what=change.get("what"))
     for k in ("field", "flag", "path", "from", "step"):
         if change.get(k) is not None:
             out[k] = change[k]
@@ -228,28 +256,39 @@ def from_compare(doc: Mapping[str, Any]) -> dict[str, Any]:
 
 def keep(ws: Path, case_id: str, *, by: str, at: Optional[str] = None
          ) -> Optional[dict[str, Any]]:
-    """Keep the prediction of the finding's newest finished `blis` run in
-    the finding (at its verdict). None when it has no such run. Safe to run
-    twice: a prediction already kept from that run is left as it is."""
+    """Keep the prediction of one of the finding's finished `blis` runs in
+    the finding (at its verdict): the newest one that can be checked, else
+    the newest one. A round may run a setting's before/after and then a
+    capacity run (load xk) to see the headroom; the setting's prediction is
+    the one the verdict acts on. The other runs are listed (`other_runs`).
+    None when it has no such run. Safe to run twice: a prediction already
+    kept from that run is left as it is."""
     ws = Path(ws)
     q = _q(ws)
     case = q.get(case_id)
-    got = newest_compare(ws, case)
-    if got is None:
+    runs = []
+    for row, rel in finished_compares(ws, case):
+        doc = _load(ws / rel)
+        runs.append((row, rel, from_compare(doc) if isinstance(doc, Mapping) else
+                     {"schema": SCHEMA, "checkable": False, "goals": [],
+                      "why": f"{rel} can't be read as JSON"}))
+    if not runs:
         return None
-    row, rel = got
+    row, rel, pred = next((r for r in runs if r[2].get("checkable")), runs[0])
     old = case.get("prediction")
     if isinstance(old, Mapping) and old.get("inv_id") == row["inv_id"]:
         return dict(old)
-    doc = _load(ws / rel)
     at = at or ledger.now_text()
-    if not isinstance(doc, Mapping):
-        pred = {"schema": SCHEMA, "checkable": False, "goals": [],
-                "why": f"{rel} can't be read as JSON"}
-    else:
-        pred = from_compare(doc)
+    others = [{"inv_id": r["inv_id"], "kind": p.get("kind"), "setting": p.get("setting"),
+               "value": p.get("value"), "checkable": p.get("checkable")}
+              for r, _rel, p in runs if r["inv_id"] != row["inv_id"]]
+    if others:
+        pred.setdefault("notes", []).append(
+            f"the finding has {len(others)} other finished blis run(s) "
+            f"({', '.join(o['inv_id'] for o in others)}); this one is kept because it is the "
+            + ("newest one that can be checked" if pred.get("checkable") else "newest one"))
     pred.update(case_id=case_id, pool_id=case["pool_id"], inv_id=row["inv_id"], compare=rel,
-                kept_on=at[:10], kept_at=at, kept_by=by, check=None)
+                other_runs=others, kept_on=at[:10], kept_at=at, kept_by=by, check=None)
     case["prediction"] = pred
     q.save(case)
     q.add_events(case_id, [_ev(KEPT_EVENT, case, who=by, source="agent", at=at,
@@ -519,15 +558,46 @@ def value_on(ws: Path, day: str, pred: Mapping[str, Any], entry: Mapping[str, An
     return router_value(ws, day, cluster, pool, str(pred.get("path")))
 
 
+def _moment(text: Any) -> Optional[datetime]:
+    from detectors.core import timing
+    try:
+        return timing.parse_moment(text) if text else None
+    except (timing.TimingError, ValueError, TypeError):
+        return None
+
+
+def config_at(ws: Path, day: str) -> Optional[datetime]:
+    """When day `day`'s cluster config was read (snapshot.json's
+    `captured.cluster_config_at`), or None when not saved."""
+    doc = _load(Path(ws) / "snapshots" / day / "snapshot.json")
+    return _moment(((doc or {}).get("captured") or {}).get("cluster_config_at")) \
+        if isinstance(doc, Mapping) else None
+
+
+def may_follow(ws: Path, d: str, pred: Mapping[str, Any]) -> bool:
+    """Whether a change first seen in day `d`'s config may have been made
+    after the prediction was kept. The daily run reads day d's config
+    during day d+1 (ascender/snapshot/daily.py), so a change made on the
+    verdict's own day can first show in the day before's config. When the
+    read time is saved, it must be after the verdict."""
+    kept = _moment(pred.get("kept_at"))
+    read = config_at(ws, d)
+    if kept is not None and read is not None:
+        return read > kept
+    kept_on = str(pred.get("kept_on") or "")
+    return not kept_on or d >= _later(kept_on, -1)
+
+
 def landing(ws: Path, pred: Mapping[str, Any], *, day: str, cluster: Any, pool: Any
             ) -> tuple[Optional[dict[str, Any]], list[str]]:
-    """(the change's landing, notes): the first day on or after the
-    prediction was kept, up to `day`, on which the watch saw a change that
-    matches the setting and the value read differs from the day it was
-    compared with. None when there is none yet."""
+    """(the change's landing, notes): the first day up to `day` whose config
+    may show a change made after the prediction was kept (may_follow), on
+    which the watch saw a change that matches the setting and the value
+    read differs from the day it was compared with. None when there is
+    none yet."""
     notes: list[str] = []
     for d in change_days(ws):
-        if d < str(pred.get("kept_on") or "") or d > day:
+        if d > day or not may_follow(ws, d, pred):
             continue
         doc = _load(Path(ws) / "changes" / f"{d}.json") or {}
         prev = (doc.get("compared_with") or {}).get("config")
@@ -567,6 +637,37 @@ def goal_days(ws: Path) -> list[str]:
     d = Path(ws) / "snapshots"
     return sorted(p.parent.parent.name for p in d.glob(f"*/verdict/{goalmod.FILE}")
                   if p.parent.parent.name[:1].isdigit()) if d.is_dir() else []
+
+
+def valued_days(ws: Path, pred: Mapping[str, Any]) -> list[str]:
+    """The days whose saved goal check has a value for each goal the
+    prediction names, on its pool (a day of "no data" does not count)."""
+    pid = str(pred["pool_id"])
+    ids = [str(g.get("id")) for g in pred.get("goals") or []]
+    return [d for d in goal_days(ws)
+            if ids and all(not followup._window(ws, [d], pid, g)["missing"] for g in ids)]
+
+
+def last_day_without(ws: Path, land: Mapping[str, Any]) -> str:
+    """The last day wholly before the change: the day it was compared with,
+    whose config the daily run read during the next day, so the change was
+    made after that day ended. (When the read time is saved and falls on
+    that day itself, the day before.)"""
+    prev = str(land["compared_with"])
+    read = config_at(ws, prev)
+    return min(prev, _later(read.date().isoformat(), -1)) if read is not None else prev
+
+
+def first_day_with(ws: Path, land: Mapping[str, Any]) -> str:
+    """The first day wholly with the change. The daily run reads day d's
+    config during day d+1 (ascender/snapshot/daily.py), so a change first
+    seen in day d's config may have been made on day d, or on day d+1
+    before that read: both are left out. When the read time is saved, the
+    day after it."""
+    d = str(land["day"])
+    read = config_at(ws, d)
+    return max(_later(d, 1), _later(read.date().isoformat(), 1)) if read is not None \
+        else _later(d, 2)
 
 
 def agreement(pg: Mapping[str, Any], rel: Optional[float]) -> tuple[str, str]:
@@ -760,20 +861,27 @@ def check(ws: Path, case_id: str, *, day: str, by: str = "ascender tick",
                        f"{pred.get('value')!r}; the prediction is for that value only, so "
                        "nothing is compared")
     else:
-        saved = goal_days(ws)
-        after = [d for d in saved if d > land["day"]][:DAYS]
-        before = [d for d in saved if d <= land["compared_with"]][-DAYS:]
+        saved = valued_days(ws, pred)
+        start, end = first_day_with(ws, land), last_day_without(ws, land)
+        after = [d for d in saved if start <= d <= day][:DAYS]
+        before = [d for d in saved if _later(end, -WAIT_DAYS) < d <= end][-DAYS:]
         rec["landed"] = land
-        if len(after) < DAYS:
+        if len(before) < DAYS:
+            rec.update(state=TOO_FEW_BEFORE, why=f"only {len(before)} of the {WAIT_DAYS} days "
+                       f"up to {end} (before the change) have a saved goal check with a value "
+                       f"for each predicted goal; {DAYS} are needed, so nothing is compared")
+        elif len(after) < DAYS:
             if day > _later(land["day"], WAIT_DAYS):
-                rec.update(state=NOT_SEEN, why=f"only {len(after)} day(s) with the change have "
-                           f"a saved goal check in the {WAIT_DAYS} days after it landed "
-                           f"({land['day']}); {DAYS} are needed")
+                rec.update(state=NOT_SEEN, why=f"only {len(after)} day(s) with the change, from "
+                           f"{start}, have a saved goal check with a value for each predicted "
+                           f"goal in the {WAIT_DAYS} days after it landed ({land['day']}); "
+                           f"{DAYS} are needed")
             else:
                 rec.update(state=WAITING_DAYS, why=f"the change landed on {land['day']}; "
-                           f"{len(after)} of {DAYS} days with it have a saved goal check")
+                           f"{len(after)} of {DAYS} days with it, from {start}, have a saved "
+                           "goal check with a value for each predicted goal")
         else:
-            span = _days_between(before[0] if before else land["compared_with"], after[-1])
+            span = _days_between(before[0], after[-1])
             rec.update(state=COMPARED, before_days=before, after_days=after,
                        left_out=[d for d in span if before and before[-1] < d < after[0]],
                        goals=measure(ws, pred, before, after),

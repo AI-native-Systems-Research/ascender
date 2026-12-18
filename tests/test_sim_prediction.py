@@ -73,10 +73,14 @@ def compare_doc(change=None, **more):
     return doc
 
 
-def _server(seqs, replicas=2, extra=()):
-    return {"metadata": {"name": "pool-a-vllm"},
+NO_DATA = "no data"
+
+
+def _server(seqs, replicas=2, extra=(), role=None):
+    labels = {"app": "pool-a", **({"llm-d.ai/role": role} if role else {})}
+    return {"metadata": {"name": f"pool-a-{role}" if role else "pool-a-vllm"},
             "spec": {"replicas": replicas, "template": {
-                "metadata": {"labels": {"app": "pool-a"}},
+                "metadata": {"labels": labels},
                 "spec": {"containers": [{"name": "vllm", "command": ["vllm", "serve"],
                                          "args": ["model-x", "--max-num-seqs", str(seqs),
                                                   *extra]}]}}}}
@@ -91,8 +95,9 @@ def _epp():
                 "volumes": [{"name": "cfg", "configMap": {"name": "epp-config"}}]}}}}
 
 
-def _pod(name, seqs, phase="Running"):
-    return {"metadata": {"name": name, "labels": {"app": "pool-a"}},
+def _pod(name, seqs, phase="Running", role=None):
+    return {"metadata": {"name": name, "labels": {"app": "pool-a",
+                                                  **({"llm-d.ai/role": role} if role else {})}},
             "spec": {"containers": [{"name": "vllm", "command": ["vllm", "serve"],
                                      "args": ["model-x", "--max-num-seqs", str(seqs)]}]},
             "status": {"phase": phase}}
@@ -106,8 +111,11 @@ class Ws:
         self.cluster = scope.load_cluster(self.ws / "cluster.yaml")
 
     def day(self, i, *, seqs=64, replicas=2, pods=None, max_requests=10, ttft=None,
-            extra=(), config=True):
-        """Day i: its config (when `config`) and its goal check (when `ttft`)."""
+            extra=(), config=True, pd=None, read_at=None):
+        """Day i: its config (when `config`) and its goal check (when `ttft`;
+        NO_DATA for a goal row with no value). `pd` (prefill, decode):
+        prefill and decode server Deployments with that many pods each.
+        `read_at`: when the daily run read the config (snapshot.json)."""
         day = D[i]
         snap = self.ws / "snapshots" / day
         snap.mkdir(parents=True, exist_ok=True)
@@ -116,25 +124,31 @@ class Ws:
             f = snap / "cluster-config" / NS
             f.mkdir(parents=True, exist_ok=True)
             n = replicas if pods is None else pods
-            (f / "deployments.json").write_text(json.dumps(
-                {"items": [_server(seqs, replicas, extra), _epp()]}))
+            servers = [_server(seqs, replicas, extra)] if pd is None else [
+                _server(seqs, k, role=r) for r, k in zip(("prefill", "decode"), pd)]
+            (f / "deployments.json").write_text(json.dumps({"items": servers + [_epp()]}))
             (f / "configmaps.json").write_text(json.dumps({"items": [
                 {"metadata": {"name": "epp-config"},
                  "data": {"config.yaml": ROUTER.replace("{max_requests}", str(max_requests))}}]}))
-            (f / "pods.json").write_text(json.dumps({"items": [
-                _pod(f"pool-a-vllm-5d9f-{k:05d}", seqs) for k in range(n)]
-                + [_pod("pool-a-vllm-5d9f-xxxxx", seqs, phase="Pending")]}))
+            pods_ = [_pod(f"pool-a-vllm-5d9f-{k:05d}", seqs) for k in range(n)] if pd is None \
+                else [_pod(f"pool-a-{r}-5d9f-{k:05d}", seqs, role=r)
+                      for r, m in zip(("prefill", "decode"), pd) for k in range(m)]
+            (f / "pods.json").write_text(json.dumps({"items": pods_ + [
+                _pod("pool-a-vllm-5d9f-xxxxx", seqs, phase="Pending")]}))
         else:
             nc.append({"pool": "_cluster", "what": "cluster-config", "why": "captured late"})
         (snap / "not_collected.json").write_text(json.dumps(nc))
-        (snap / "snapshot.json").write_text(json.dumps({"schema": "snapshot/1",
-                                                         "snap_id": day, "cluster_id": "c1"}))
+        (snap / "snapshot.json").write_text(json.dumps(
+            {"schema": "snapshot/1", "snap_id": day, "cluster_id": "c1",
+             **({"captured": {"cluster_config_at": read_at}} if read_at else {})}))
         if ttft is not None:
             g = snap / "verdict" / "goals.json"
             g.parent.mkdir(parents=True, exist_ok=True)
-            g.write_text(json.dumps({"snapshot_id": day, "pools": {"pool-a": {"goals": [
+            row = {"id": "ttft-p95", "target": "< 300 ms", "value": None, "unit": "ms",
+                   "result": "no data"} if ttft == NO_DATA else \
                 {"id": "ttft-p95", "target": "< 300 ms", "value": ttft, "unit": "ms",
-                 "result": "met" if ttft < 300 else "missed"}]}}}))
+                 "result": "met" if ttft < 300 else "missed"}
+            g.write_text(json.dumps({"snapshot_id": day, "pools": {"pool-a": {"goals": [row]}}}))
 
     def watch(self):
         """The real change watch over every saved day, in order."""
@@ -261,6 +275,34 @@ def test_keep_takes_the_newest_finished_run_and_is_safe_twice(w):
     assert len([e for e in w.events() if e["kind"] == P.KEPT_EVENT]) == 1
 
 
+def test_keep_takes_the_setting_run_over_a_newer_load_run(w):
+    # a setting's before/after run, then a load xk run to see the headroom
+    w.case(shipped=None)
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(CASE)
+    c.pop("prediction")
+    c["launches"].append({"inv_id": "inv-2", "capability": "blis", "state": "completed",
+                          "study": STUDY})
+    q.save(c)
+    p = w.ws / STUDY / "sim" / "inv-2" / "compare.json"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps(compare_doc(
+        {"kind": "load", "setting": "load", "value": 1.5, "role": None, "what": "load x1.5"},
+        load={"setting": "load", "values": [1.5]})))
+    pred = P.keep(w.ws, CASE, by="test agent")
+    assert pred["inv_id"] == INV and pred["checkable"] is True
+    assert pred["other_runs"] == [{"inv_id": "inv-2", "kind": "load", "setting": "load",
+                                   "value": None, "checkable": False}]
+    assert any("newest one that can be checked" in n for n in pred["notes"])
+    # only load runs: the newest is kept, not checkable
+    c = q.get(CASE)
+    c.pop("prediction")
+    c["launches"] = [x for x in c["launches"] if x["inv_id"] != INV]
+    q.save(c)
+    pred = P.keep(w.ws, CASE, by="test agent")
+    assert pred["inv_id"] == "inv-2" and pred["checkable"] is False
+
+
 def test_keep_without_a_finished_blis_run_keeps_nothing(w):
     q = store.LocalWorkQueue(w.ws)
     c = store.new_case(case_id=CASE, cluster_id="c1", pool_id="pool-a", namespace=NS,
@@ -284,21 +326,23 @@ def test_the_check_waits_for_the_change_then_three_days_then_compares(w):
     assert P.due(w.get())
     r = w.check(3)
     assert r["state"] == P.WAITING_CHANGE
-    for i in range(4, 7):
+    for i in range(4, 8):
         w.day(i, seqs=128, ttft=164.0)
     w.watch()
-    r = w.check(6)
+    r = w.check(7)
     assert r["state"] == P.WAITING_DAYS and "2 of 3 days" in r["why"]
     assert r["landed"]["day"] == D[4] and r["landed"]["compared_with"] == D[3]
     assert (r["landed"]["before"], r["landed"]["after"]) == (64, 128)
     assert not P.log_path(w.ws).exists()
     assert w.get()["measured_gain"]["production"] is None
-    w.day(7, seqs=128, ttft=164.0)
+    w.day(8, seqs=128, ttft=164.0)
     w.watch()
-    r = w.check(7)
+    r = w.check(8)
     assert r["state"] == P.COMPARED
-    assert r["before_days"] == [D[1], D[2], D[3]] and r["after_days"] == [D[5], D[6], D[7]]
-    assert r["left_out"] == [D[4]]
+    # day 4's config was read during day 5, so the change may have been
+    # made on day 4 or 5: both are left out
+    assert r["before_days"] == [D[1], D[2], D[3]] and r["after_days"] == [D[6], D[7], D[8]]
+    assert r["left_out"] == [D[4], D[5]]
     [g] = r["goals"]
     assert g["measured"]["before"] == 200.0 and g["measured"]["after"] == 164.0
     assert g["measured"]["rel_change"] == pytest.approx(-0.18)
@@ -317,7 +361,7 @@ def test_the_check_waits_for_the_change_then_three_days_then_compares(w):
     assert ev["source"] == "tick" and ev["detail"]["state"] == P.COMPARED
     # done: nothing more, also on a later day
     assert not P.due(w.get())
-    assert w.check(8)["state"] == P.COMPARED
+    assert w.check(9)["state"] == P.COMPARED
     assert len(P.read_log(w.ws)) == 1
     assert len([e for e in w.events() if e["kind"] == P.CHECKED_EVENT]) == 1
     # the report pairs the predicted gain with the measured one
@@ -352,8 +396,35 @@ def test_a_change_never_seen_ends_after_the_wait(w):
 
 def test_a_change_before_the_verdict_is_not_the_change(w):
     _usual(w, land_on=2)                       # it was there before the prediction
-    w.case(kept_at=f"{D[3]}T10:00:00Z")
+    w.case(kept_at=f"{D[4]}T10:00:00Z")        # day 2's config was read during day 3
     assert w.check(8)["state"] == P.WAITING_CHANGE
+
+
+def test_a_change_made_on_the_verdicts_day_shows_in_the_day_befores_config(w):
+    # The daily run reads day d's config during day d+1. A change made on
+    # the verdict's day, after the verdict, first shows in the day before's.
+    _usual(w, land_on=4, last=9)
+    w.case(kept_at=f"{D[5]}T09:00:00Z", shipped=D[5])
+    r = w.check(9)
+    assert r["state"] == P.COMPARED and r["landed"]["day"] == D[4]
+    assert r["after_days"] == [D[6], D[7], D[8]] and r["left_out"] == [D[4], D[5]]
+
+
+def test_the_configs_read_time_tells_a_change_before_the_verdict_from_one_after(w):
+    for i in range(1, 10):
+        on = i >= 4
+        w.day(i, seqs=128 if on else 64, ttft=164.0 if on else 200.0,
+              read_at=f"{D[i + 1]}T{'08' if i == 4 else '18'}:00:00Z")
+    w.watch()
+    # day 4's config was read at 08:00 on day 5, before the 09:00 verdict
+    w.case(kept_at=f"{D[5]}T09:00:00Z", shipped=D[5])
+    assert w.check(9)["state"] == P.WAITING_CHANGE
+    # read at 18:00 instead: after the verdict, so it may be the change
+    w.day(4, seqs=128, ttft=164.0, read_at=f"{D[5]}T18:00:00Z")
+    r = w.check(9)
+    assert r["state"] == P.COMPARED and r["landed"]["day"] == D[4]
+    # day 4's config was read on day 5: days 4 and 5 are left out
+    assert r["after_days"] == [D[6], D[7], D[8]] and r["left_out"] == [D[4], D[5]]
 
 
 def test_other_changes_in_the_same_days_are_confounders(w):
@@ -373,16 +444,49 @@ def test_other_changes_in_the_same_days_are_confounders(w):
 
 
 def test_days_between_two_saved_configs_are_left_out(w):
-    for i in range(1, 9):
-        w.day(i, seqs=128 if i >= 5 else 64, ttft=164.0 if i >= 5 else 200.0,
-              config=i not in (3, 4))
+    for i in range(1, 10):
+        w.day(i, seqs=128 if i >= 6 else 64, ttft=164.0 if i >= 6 else 200.0,
+              config=i not in (4, 5))
+    w.watch()
+    w.case()
+    r = w.check(9)
+    # day 6's config was compared with day 3's: days 4 to 7 can't be told
+    assert r["landed"]["day"] == D[6] and r["landed"]["compared_with"] == D[3]
+    assert r["state"] == P.WAITING_DAYS and "2 of 3 days" in r["why"]
+    w.day(10, seqs=128, ttft=164.0)
+    w.watch()
+    r = w.check(10)
+    assert r["state"] == P.COMPARED and r["before_days"] == [D[1], D[2], D[3]]
+    assert r["after_days"] == [D[8], D[9], D[10]]
+    assert r["left_out"] == [D[4], D[5], D[6], D[7]]
+
+
+def test_days_with_no_goal_value_do_not_count(w):
+    for i in range(1, 12):
+        on = i >= 4
+        w.day(i, seqs=128 if on else 64,
+              ttft=NO_DATA if i in (7, 8) else 164.0 if on else 200.0)
     w.watch()
     w.case()
     r = w.check(8)
-    # day 5's config was compared with day 2's: days 3 and 4 can't be told
-    assert r["landed"]["day"] == D[5] and r["landed"]["compared_with"] == D[2]
-    assert r["before_days"] == [D[1], D[2]] and r["after_days"] == [D[6], D[7], D[8]]
-    assert r["left_out"] == [D[3], D[4], D[5]]
+    assert r["state"] == P.WAITING_DAYS and "1 of 3 days" in r["why"]
+    r = w.check(11)
+    assert r["state"] == P.COMPARED and r["after_days"] == [D[6], D[9], D[10]]
+    assert r["goals"][0]["measured"]["after"] == 164.0
+
+
+def test_too_few_days_before_the_change_ends_the_check_without_comparing(w):
+    for i in range(1, 9):
+        on = i >= 4
+        w.day(i, seqs=128 if on else 64,
+              ttft=NO_DATA if i == 2 else 164.0 if on else 200.0)
+    w.watch()
+    w.case()
+    r = w.check(8)
+    assert r["state"] == P.TOO_FEW_BEFORE and "only 2 of" in r["why"]
+    assert r["state"] in P.FINAL and not P.due(w.get())
+    assert w.get()["measured_gain"]["production"] is None
+    assert P.read_log(w.ws)[0]["outcome"] == P.TOO_FEW_BEFORE
 
 
 def test_a_server_count_is_checked_through_the_pods(w):
@@ -398,6 +502,37 @@ def test_a_server_count_is_checked_through_the_pods(w):
     assert (r["landed"]["before"], r["landed"]["after"]) == (2, 3)
     assert "running vLLM pods" in r["landed"]["read_from"]
     assert r["goals"][0]["agrees"] == "the same way, outside the range"
+
+
+def test_a_prefill_server_count_counts_the_prefill_servers_only(w):
+    # 2 prefill and 4 decode servers; prefill goes to 3 on day 4, and
+    # decode to 5 on day 6. The run's record names the flag, not the role.
+    for i in range(1, 10):
+        w.day(i, pd=(3 if i >= 4 else 2, 5 if i >= 6 else 4), ttft=150.0 if i >= 4 else 200.0)
+    w.watch()
+    pred = w.case(compare_doc({"kind": "server-count", "setting": "prefill servers",
+                               "flag": "--prefill-instances", "value": 3, "role": None,
+                               "what": "--prefill-instances set to 3"}))
+    assert pred["role"] == "prefill"
+    r = w.check(9)
+    assert r["state"] == P.COMPARED
+    assert (r["landed"]["day"], r["landed"]["before"], r["landed"]["after"]) == (D[4], 2, 3)
+    assert "(prefill)" in r["landed"]["read_from"]
+
+
+def test_the_side_flags_are_sim_checks_instance_flags():
+    from ascender.investigation import sim_check as SC
+    assert P.SIDE_FLAGS == {f: r for r, f in SC.INSTANCE_FLAGS.items() if r is not None}
+
+
+def test_a_decode_scale_up_is_not_a_prefill_count_change(w):
+    for i in range(1, 9):
+        w.day(i, pd=(2, 5 if i >= 4 else 4), ttft=200.0)
+    w.watch()
+    w.case(compare_doc({"kind": "server-count", "setting": "prefill servers",
+                        "flag": "--prefill-instances", "value": 3, "role": None,
+                        "what": "--prefill-instances set to 3"}))
+    assert w.check(8)["state"] == P.WAITING_CHANGE
 
 
 def test_a_router_setting_is_read_in_the_epp_config(w):
@@ -473,6 +608,22 @@ def test_the_follow_up_leaves_the_prediction_checks_record_in_place(w):
     assert res["state"] in ("asked", "closed")
 
 
+def test_an_earlier_rounds_prediction_record_does_not_hold_the_follow_up_back(w):
+    _usual(w, last=10)
+    w.case()
+    assert w.check(8)["state"] == P.COMPARED
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(CASE)
+    # a reopen sets the round's prediction aside (stages.ROUND_FIELDS), and
+    # measured_gain stays; the next round's follow-up writes its own
+    c.pop("prediction")
+    c["due"] = [{"kind": "follow-up", "on": D[10], "why": "made up", "noted": False}]
+    q.save(c)
+    assert q.get(CASE)["measured_gain"]["production"]["source"] == P.SOURCE
+    followup.check(w.ws, CASE, day=D[10], at=f"{D[10]}T12:00:00Z")
+    assert q.get(CASE)["measured_gain"]["production"] is None     # its own: no gain_check
+
+
 def test_the_tick_checks_each_due_prediction_and_says_when_it_moves(w):
     _usual(w)
     w.case()
@@ -540,9 +691,10 @@ ANSWER = {"answer": "A higher max_num_seqs lowers TTFT p95 in the twin.",
           "claims": ["ttft-p95 falls by 20% in the twin"]}
 
 
-def test_the_verdict_keeps_the_prediction_of_the_findings_blis_run(world):  # noqa: F811
+def _at_verdict(w):
+    """The phase 4 world's finding, at its verdict, with a finished `blis`
+    run whose compare.json is in its study."""
     from ascender.cases import apply as apply_mod
-    w = world
     cid = w.case_id
     assert stages.open_case(w.ws, cid, by="test agent", tools=w.tools())["state"] == "opened"
     w.write_plan(cid)
@@ -566,11 +718,45 @@ def test_the_verdict_keeps_the_prediction_of_the_findings_blis_run(world):  # no
     p = w.ws / study / "sim" / INV / "compare.json"
     p.parent.mkdir(parents=True)
     p.write_text(json.dumps(dict(compare_doc(), case_id=cid, pool_id=c["pool_id"])))
-    out = stages.verdict(w.ws, cid, level="deployment-config", reason="raise max_num_seqs",
-                         by="t", conditions={"commit": w.commit}, workaround=False,
-                         tools=w.tools())
+    return q, cid
+
+
+def _verdict(w, cid):
+    return stages.verdict(w.ws, cid, level="deployment-config", reason="raise max_num_seqs",
+                          by="t", conditions={"commit": w.commit}, workaround=False,
+                          tools=w.tools())
+
+
+def test_the_verdict_keeps_the_prediction_of_the_findings_blis_run(world):  # noqa: F811
+    w = world
+    q, cid = _at_verdict(w)
+    out = _verdict(w, cid)
     assert out["prediction"]["checkable"] is True and out["prediction"]["value"] == 128
     c = q.get(cid)
     assert c["prediction"]["inv_id"] == INV and c["prediction"]["kept_by"] == "t"
     assert P.KEPT_EVENT in [e["kind"] for e in q.events(cid)]
 
+
+def test_a_verdict_run_again_keeps_the_prediction_a_first_run_did_not(world,  # noqa: F811
+                                                                         monkeypatch):
+    w = world
+    q, cid = _at_verdict(w)
+
+    def broken(*_a, **_k):
+        raise stages.StageError("made-up knowledge failure")
+    real = stages._decision_fact
+    monkeypatch.setattr(stages, "_decision_fact", broken)
+    with pytest.raises(stages.StageError, match="made-up"):
+        _verdict(w, cid)
+    # the prediction is kept before the decision fact, so a failure there
+    # leaves it in place
+    assert q.get(cid)["prediction"]["inv_id"] == INV
+    # a finding whose first run kept none (an older run, say) keeps it on
+    # the run again, which finds the same verdict written
+    c = q.get(cid)
+    c.pop("prediction")
+    q.save(c)
+    monkeypatch.setattr(stages, "_decision_fact", real)
+    out = _verdict(w, cid)
+    assert out["state"] == "already" and out["prediction"]["inv_id"] == INV
+    assert q.get(cid)["prediction"]["checkable"] is True

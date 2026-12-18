@@ -369,6 +369,22 @@ def test_a_prefill_decode_twin_needs_the_side(tmp_path, monkeypatch):
                  facts=_facts(), record=_w8(w))
 
 
+def test_a_prefill_decode_server_count_names_the_side_its_flag_is_for(tmp_path, monkeypatch):
+    # The record names the side, so the prediction check counts those
+    # servers only (#209, phase 8).
+    w = World(tmp_path, monkeypatch)
+    files = {T.SCENARIO: PD_SCENARIO, "router.yaml": "kind: EndpointPickerConfig\n",
+             T.FLAGS: json.dumps({"--prefill-instances": 2, "--decode-instances": 3,
+                                  "--num-instances": 5})}
+    out, what = CH.apply(files, {"setting": "prefill replicas", "value": 3}, facts=_facts(),
+                         record=_w8(w))
+    assert json.loads(out[T.FLAGS])["--prefill-instances"] == 3
+    assert what["flag"] == "--prefill-instances" and what["role"] == "prefill"
+    with pytest.raises(CH.ChangeError, match="counts the prefill servers"):
+        CH.apply(files, {"setting": "prefill replicas", "value": 3, "role": "decode"},
+                 facts=_facts(), record=_w8(w))
+
+
 def test_the_cost_of_a_load_run_counts_each_run_s_own_requests():
     est = CO.estimate(requests=None, seeds=5, speed=100.0, per_run=[1000, 1200, 1500, 2000],
                       which="today's load and k = 1.2, 1.5, 2")
