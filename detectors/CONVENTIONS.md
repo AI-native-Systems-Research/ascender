@@ -47,7 +47,7 @@ and is filled in per pool (`core/README.md`, "Per-pool variables").
   label (DCGM) fall back to a pod name that holds `-prefill` or `-decode`.
 - Idle EPPs next to the live one are normal. Which EPP serves a pool is
   told by its share of the requests (core's traffic check,
-  `core/traffic.py`). A run treats the pool as served by one EPP alone
+  `core/traffic/check.py`). A run treats the pool as served by one EPP alone
   only when that EPP carries at least 0.9 of the pool's EPP traffic.
 
 ## 4. Metric names

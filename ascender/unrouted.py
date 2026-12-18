@@ -3,7 +3,7 @@ the GPU-hours they held, from the day's stored raw series only.
 
 A vLLM pod that is in no EPP's endpoint list gets no requests through any
 router Ascender sees. The servers check names it in a footnote, not a card
-(detectors/core/traffic.py, `infer_servers`'s `unrouted`). Its GPU-hours
+(detectors/core/traffic/servers.py, `infer_servers`'s `unrouted`). Its GPU-hours
 count as waste attributed to "unrouted", never to a pool.
 
 The names and GPU-hours come from the raw series the recorder already

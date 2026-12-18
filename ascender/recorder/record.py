@@ -99,7 +99,7 @@ EXTRA_QUERIES: tuple[tuple[str, str], ...] = (
 #: The pods form of 1a (router facts, Step 0): the same metric per router
 #: pod, with the app label and the served name kept. It takes 1a's place on
 #: a day from recording.yaml's `pod_traffic_from` on (see `traffic_form`).
-#: Exact text of detectors/core/traffic.py POD_TRAFFIC_QUERY.
+#: Exact text of detectors/core/traffic/questions.py POD_TRAFFIC_QUERY.
 EXTRA_QUERIES_POD: tuple[str, str] = (
     "traffic_check.requests_by_pod",
     "sum by (namespace, pod, app_kubernetes_io_name, target_model_name) "
@@ -112,7 +112,7 @@ LEGACY_TRAFFIC_LABEL = "traffic_check.request_total"
 #: so two EPPs that report the same InferencePool stay apart. Asked from
 #: recording.yaml's `endpoint_lists_from` on (see `extra_questions`); from
 #: step 2 on, such a day's pools are scoped by it (asks_endpoints). Exact
-#: text of detectors/core/traffic.py ENDPOINTS_QUERY.
+#: text of detectors/core/traffic/questions.py ENDPOINTS_QUERY.
 EXTRA_QUERIES_ENDPOINTS: tuple[str, str] = (
     "epp_endpoints.per_endpoint_queue_size",
     "group by (namespace, pod, app_kubernetes_io_name, name, model_server_endpoint) "
