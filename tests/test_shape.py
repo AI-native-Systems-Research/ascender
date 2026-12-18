@@ -217,6 +217,46 @@ def test_bad_bands_are_refused(ws, bands, word):
         shape.pool_settings({"pools": {"pine": {"bands": bands}}})
 
 
+def test_a_defaults_block_applies_to_a_pool_with_no_bands_of_its_own(ws):
+    (ws / "shape.yaml").write_text("defaults:\n  bands:\n    request_rate_peak: 1.5\n"
+                                   "  min_requests: 50\n")
+    for d in DAYS[:7]:
+        write_day(ws, d)
+    for d in DAYS[7:9]:
+        write_day(ws, d, busy=2.0)
+    doc = shape.check_day(ws, DAYS[8])
+    assert _pine(doc)["settings"] == {"bands": {"request_rate_peak": 1.5}, "new_share": 0.01,
+                                      "min_requests": 50}
+    assert [f["dimension"] for f in shape.fires(doc)] == ["request_rate_peak"]
+
+
+def test_a_pools_own_bands_replace_the_defaults(ws):
+    (ws / "shape.yaml").write_text(yaml.safe_dump(
+        {"defaults": {"bands": {"request_rate_peak": 1.5}, "min_requests": 50},
+         "pools": {"pine": {"bands": {"tier_mix": 0.10}}}}))
+    for d in DAYS[:7]:
+        write_day(ws, d)
+    for d in DAYS[7:9]:
+        write_day(ws, d, busy=2.0)
+    doc = shape.check_day(ws, DAYS[8])
+    # the pool's bands replace the default bands; min_requests still comes from defaults
+    assert _pine(doc)["settings"] == {"bands": {"tier_mix": 0.10}, "new_share": 0.01,
+                                      "min_requests": 50}
+    assert _row(doc, "request_rate_peak", "all")["band"] is None
+    assert shape.fires(doc) == []
+
+
+def test_bad_default_bands_are_refused():
+    with pytest.raises(shape.ShapeError, match="defaults.bands.tier_mix"):
+        shape.pool_settings({"defaults": {"bands": {"tier_mix": 2.0}}})
+
+
+def test_the_default_bands_load_and_cover_five_numbers_only():
+    s = shape.default_bands_config()[shape.DEFAULTS_KEY]
+    assert s["bands"] == {"answer_tokens_p95": 2.0, "model_mix": 0.15,
+                          "prompt_tokens_p95": 2.0, "request_rate_peak": 2.0, "tier_mix": 0.15}
+
+
 def test_the_same_day_gives_the_same_file(ws):
     for d in DAYS[:3]:
         write_day(ws, d)
@@ -251,6 +291,11 @@ def test_shape_flags_start_watch_only_and_name_no_day(ws):
     (ws / "rules" / "watch-only.yaml").write_text("turned_on: [shape]\n")
     (a,) = _flags(ws, DAYS[8])
     assert signals.opens_case(a)
+    # taking shape out of turned_on is the off switch
+    (ws / "rules" / "watch-only.yaml").write_text("turned_on: [slo]\n")
+    (a,) = _flags(ws, DAYS[8])
+    assert a["watch_only"] and not signals.opens_case(a)
+    assert "is off" in a["watch_why"] and "add shape to turned_on" in a["watch_why"]
 
 
 def test_the_grouping_draft_names_a_shape_flag():
@@ -293,3 +338,25 @@ def test_the_replay_cli_tries_other_bands(ws, tmp_path, capsys):
                      "--out", str(out)]) == 0
     assert f"| {DAYS[8]} | none | pine: request_rate_peak:" in out.read_text()
     assert not (ws / "shape.yaml").exists()
+
+
+def test_the_replay_cli_tries_the_default_bands(ws, tmp_path):
+    from ascender import cli
+    for d in DAYS[:9]:
+        write_day(ws, d, busy=1.0 if d < DAYS[7] else 2.5)
+    out = tmp_path / "replay.md"
+    assert cli.main(["shape", "replay", "--workspace", str(ws), "--default-bands",
+                     "--out", str(out)]) == 0
+    assert f"| {DAYS[8]} | none | pine: request_rate_peak:" in out.read_text()
+    assert "band x2" in out.read_text()
+    assert not (ws / "shape.yaml").exists()
+
+
+def test_the_replay_cli_takes_one_kind_of_bands(ws, tmp_path, capsys):
+    from ascender import cli
+    write_day(ws, DAYS[0])
+    bands = tmp_path / "try.yaml"
+    bands.write_text("pools: {}\n")
+    assert cli.main(["shape", "replay", "--workspace", str(ws), "--bands", str(bands),
+                     "--default-bands"]) == 2
+    assert "not both" in capsys.readouterr().out
