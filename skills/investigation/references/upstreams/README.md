@@ -38,15 +38,22 @@ to find it), with `<repo>/.venv/bin/python` as `python`.
 
 1. Install or build the new version.
 2. Edit its entry in `lock.json`. For BLIS, moving the pin is the owner's
-   step. Set `ref`, `commit`, `binary` (`file`, and `build`: the `env`,
-   `args` and `command` with the new tag and commit) and `version` (what
-   `blis version --json` prints), and empty `binaries`. Then run
-   `ascender sim install --redo`: it builds the new commit, checks the
-   version, installs it with an install record (the lock has no sha256
-   for it yet), and prints the line for `binaries`. Add that line. Build
-   on each other platform you use and add its line too. To build by hand
-   instead, follow `blis.binary.build.command` in the new dir and put the
-   binary under `blis_apparatus_root`.
+   step. Set `ref`, `commit` and `binary` (`file`, and `build`: the `env`,
+   `args` and `command` with the new tag and commit), and empty
+   `binaries`. Then run `ascender sim install --redo`. While `version` is
+   still the old one, it builds the new commit, refuses, installs nothing,
+   and prints what the new binary's `blis version --json` printed: copy
+   that into `version` and run it again. Then it checks the version,
+   installs the binary with an install record (the lock has no sha256 for
+   it yet), and prints the line for `binaries`. Add that line. Build on
+   each other platform you use and add its line too. To build by hand
+   instead, follow `blis.binary.build.command` in the new dir, put the
+   binary under `blis_apparatus_root`, and add its line to `binaries`
+   yourself: `"<platform>": {"sha256": "<its sha256>"}`, the platform as
+   Go names it (`go env GOOS GOARCH`, for example `linux/amd64`) and the
+   sha256 from `shasum -a 256 <binary>`. A hand-built binary has no
+   install record, so until its line is in `binaries` the pin check
+   refuses it.
 3. Run `python -m ascender.investigation.verify_upstreams`. It checks the installed engine
    shas, and the binary's sha256 and version. For BLIS, `ascender sim
    install` already ran `ascender sim facts` to make `blis-facts.json`

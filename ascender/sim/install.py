@@ -15,9 +15,13 @@ does that build:
      from its `origin` when it lacks the commit), else from Ascender's own
      bare clone under the root (src/<repo>.git, cloned from the lock's repo
      URL the first time). Only ascender/checkouts.py runs git. The tag must
-     still point to the lock's commit: a moved tag is refused.
-  3. Build: the files of that commit go into a new empty temp folder (git
-     archive), and the lock's build runs there: `go` with the lock's args,
+     still point to the lock's commit on the code host (asked with
+     ls-remote; the clone's own tag only when the host can't be reached): a
+     moved tag is refused.
+  3. Build: Go must build for this computer's platform (`go env GOOS
+     GOARCH` with the build's env; a GOOS or GOARCH set in the shell that
+     says otherwise is refused). The files of that commit go into a new
+     empty temp folder (git archive), and the lock's build runs there: `go` with the lock's args,
      the lock's env on top of this one, an argv list (no shell), a timeout,
      stopped through its own handle only. Go downloads the toolchain the
      source's go.mod names, and the Go modules, the first time.
@@ -40,7 +44,8 @@ It reaches the network and builds code, so it runs only attended: an
 unattended session is refused (ascender/unattended.py). The tick and
 `ascender move-on` never run it; doctor and the BLIS messages point to it.
 
-Exit 0: installed, or already fine. 1: refused for a reason the owner can
+Exit 0: installed, or already fine (also when the facts step waits for the
+root to be saved). 1: refused for a reason the owner can
 fix (unattended, no root, no Go, a moved tag, a wrong version or sha256).
 2: it could not run (git, the build or the binary failed).
 """
@@ -62,6 +67,7 @@ from ascender.sim import facts as F
 
 INSTALLED, REFUSED, COULD_NOT_RUN = 0, 1, 2
 BUILD_TIMEOUT = 3600            # seconds; a first build also downloads Go and modules
+GO_ENV_TIMEOUT = 300            # seconds for `go env GOOS GOARCH`
 GRACE = 10                      # seconds between terminate and kill
 OUTPUT = "<output>"             # the lock's args name the temp output file thus
 SRC_DIR = "src"                 # Ascender's own bare clone: <root>/src/<repo>.git
@@ -120,6 +126,26 @@ def find_go(go: Optional[str]) -> str:
     return str(Path(path).resolve())
 
 
+def go_platform(go: str, env: dict[str, str], cwd: Path) -> str:
+    """The platform the build would be for, as `go env GOOS GOARCH` says
+    with the build's env (GOOS or GOARCH set in this shell count too)."""
+    try:
+        r = subprocess.run([go, "env", "GOOS", "GOARCH"], cwd=str(cwd),
+                           env={**os.environ, **env}, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=GO_ENV_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        # subprocess.run stopped go itself, through its own handle.
+        raise CantRun(f"`go env GOOS GOARCH` took longer than {GO_ENV_TIMEOUT} s") from None
+    except OSError as e:
+        raise CantRun(f"`go env GOOS GOARCH` did not run: {e}") from None
+    lines = r.stdout.split()
+    if r.returncode != 0 or len(lines) != 2:
+        err = (r.stderr or "").strip().splitlines()
+        raise CantRun("`go env GOOS GOARCH` failed: "
+                      f"{err[-1] if err else 'it did not print two words'}")
+    return f"{lines[0]}/{lines[1]}"
+
+
 def get_source(root: Path, ent: dict, from_clone: Optional[Path], notes: list[str]) -> str:
     """The clone that holds the pinned commit (fetched or cloned if needed)."""
     commit = str(ent.get("commit") or "")
@@ -151,7 +177,9 @@ def get_source(root: Path, ent: dict, from_clone: Optional[Path], notes: list[st
         notes.append(f"fetched {commit[:12]} into {clone}")
     tag = str(ent.get("ref") or "")
     if tag:
-        t = G.fetch_tag(clone, tag)
+        # Asked of origin first: the clone's own tags are from when it was
+        # made, and a tag moved on the code host since would not show.
+        t = G.fetch_tag(clone, tag, origin_first=True)
         if t["full"] is not None and t["full"] != commit:
             raise Refused(f"the tag {tag} now points to {t['full'][:12]}, and the lock names "
                           f"{commit[:12]}: the tag moved. Ascender builds only the lock's "
@@ -159,6 +187,8 @@ def get_source(root: Path, ent: dict, from_clone: Optional[Path], notes: list[st
         if t["full"] is None:
             notes.append(f"the tag {tag} could not be looked up ({t['why']}); the lock's "
                          f"commit {commit[:12]} is built")
+        elif t["where"] == "clone":
+            notes.append(f"the tag {tag} was checked in the clone only: {t['why']}")
     return clone
 
 
@@ -226,7 +256,8 @@ def install(root: Optional[Path], *, from_clone: Optional[Path] = None,
     target = U.blis_binary_path(root)
     platform = U.blis_platform()
     notes: list[str] = []
-    out: dict[str, Any] = {"binary": str(target), "platform": platform, "ref": ent.get("ref"),
+    out: dict[str, Any] = {"root": str(root), "binary": str(target), "platform": platform,
+                           "ref": ent.get("ref"),
                            "commit": ent.get("commit"), "record": None, "lock_line": None,
                            "notes": notes, "facts": None}
     if target.is_file() and not redo:
@@ -235,7 +266,14 @@ def install(root: Optional[Path], *, from_clone: Optional[Path] = None,
             return dict(out, state="already", sha256=sha, pinned_by=where)
         notes.append(f"{target} is there but fails the pin check, so it is built again")
     go_path = find_go(go)
+    _, lock_env = build_argv(ent, go_path, Path(OUTPUT))      # refuses a bad build early
     root.mkdir(parents=True, exist_ok=True)
+    builds_for = go_platform(go_path, lock_env, root)
+    if builds_for != platform:
+        raise Refused(f"Go would build for {builds_for}, and this computer is {platform}, so "
+                      "the binary would not be this computer's build; nothing was built. "
+                      "Unset GOOS and GOARCH in this shell, or use a Go made for "
+                      f"{platform} (--go PATH)")
     clone = get_source(root, ent, from_clone, notes)
     out["clone"] = clone
     tmp = Path(tempfile.mkdtemp(prefix=".ascender-blis-install-", dir=root))
@@ -258,7 +296,8 @@ def install(root: Optional[Path], *, from_clone: Optional[Path] = None,
         if version != ent.get("version"):
             raise Refused("the new binary's `blis version --json` differs from the lock's "
                           "blis.version, so it is not the build the lock describes; nothing "
-                          "was installed")
+                          "was installed. It printed: "
+                          + json.dumps(version, sort_keys=True))
         sha = U.sha256_file(built)
         want = U.blis_lock_sha256(ent)
         if want and sha != want:
@@ -291,9 +330,9 @@ def make_facts(binary: Path, root_saved: bool) -> dict[str, Any]:
     unless the saved file already came from it."""
     path = F.facts_path()
     if not root_saved and not U.blis_lock_sha256():
-        return {"ok": False, "why": "the root is not the machine config's, so the pin check "
-                                    "can't find the install record yet: save the root, then "
-                                    "run `ascender sim facts`"}
+        return {"ok": False, "skipped": True,
+                "why": "the root is not the machine config's, so the pin check can't find "
+                       "the install record yet: save the root, then run `ascender sim facts`"}
     try:
         F.load(path)
         return {"ok": True, "written": False, "path": str(path)}

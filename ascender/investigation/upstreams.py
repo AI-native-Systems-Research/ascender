@@ -142,12 +142,42 @@ _GOARCH = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "ar
 
 
 def blis_platform() -> str:
-    """This machine's platform, as Go names it (GOOS/GOARCH)."""
+    """This machine's platform, as Go names it (GOOS/GOARCH): the hardware's,
+    not this Python's. An x86_64 Python run by Rosetta on an Apple Silicon
+    Mac still gives darwin/arm64, the platform a native BLIS build is for."""
+    return native_platform()
+
+
+def native_platform(sys_platform: str | None = None, machine: str | None = None,
+                    translated: bool | None = None) -> str:
+    """blis_platform's logic; the arguments stand in for sys.platform,
+    platform.machine() and "this process runs under Rosetta" in tests."""
     import platform
     import sys
-    goos = next((v for k, v in _GOOS.items() if sys.platform.startswith(k)), sys.platform)
-    arch = platform.machine().lower()
-    return f"{goos}/{_GOARCH.get(arch, arch)}"
+    sys_platform = sys.platform if sys_platform is None else sys_platform
+    goos = next((v for k, v in _GOOS.items() if sys_platform.startswith(k)), sys_platform)
+    arch = (platform.machine() if machine is None else machine).lower()
+    arch = _GOARCH.get(arch, arch)
+    if goos == "darwin" and arch == "amd64" and \
+            (_rosetta() if translated is None else translated):
+        arch = "arm64"
+    return f"{goos}/{arch}"
+
+
+@lru_cache(maxsize=1)
+def _rosetta() -> bool:
+    """Whether this process is an x86_64 program that Rosetta runs on an
+    Apple Silicon Mac (macOS's sysctl.proc_translated is 1)."""
+    try:
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.dylib")
+        val, size = ctypes.c_int(0), ctypes.c_size_t(ctypes.sizeof(ctypes.c_int))
+        rc = libc.sysctlbyname(b"sysctl.proc_translated", ctypes.byref(val),
+                               ctypes.byref(size), None, ctypes.c_size_t(0))
+        return rc == 0 and val.value == 1
+    except Exception:        # noqa: BLE001 - no such sysctl: not Rosetta
+        return False
 
 
 def blis_lock_sha256(ent: dict | None = None, platform: str | None = None) -> str | None:

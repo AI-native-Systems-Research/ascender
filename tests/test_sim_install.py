@@ -53,11 +53,17 @@ BLIS = textwrap.dedent('''\
         sys.exit(3)
     ''').format(version=VERSION, fields=FIELDS, router=ROUTER)
 
-#: A fake `go`: logs its call, then writes the tree's blis.py as the binary.
+#: A fake `go`: `go env GOOS GOARCH` prints the platform (GOOS and GOARCH
+#: from its env, else darwin/arm64); a build logs its call, then writes the
+#: tree's blis.py as the binary.
 GO = textwrap.dedent('''\
     import json, os, sys, time
     from pathlib import Path
     a = sys.argv[1:]
+    if a == ["env", "GOOS", "GOARCH"]:
+        print(os.environ.get("GOOS") or "darwin")
+        print(os.environ.get("GOARCH") or "arm64")
+        sys.exit(0)
     with open(os.environ["FAKE_GO_LOG"], "a") as f:
         f.write(json.dumps({"argv": a, "cwd": os.getcwd(),
                             "cgo": os.environ.get("CGO_ENABLED")}) + "\\n")
@@ -123,6 +129,8 @@ class World:
         monkeypatch.delenv("FAKE_GO_MODE", raising=False)
         monkeypatch.delenv("FAKE_BLIS_WRONG", raising=False)
         monkeypatch.delenv("ASCENDER_UNATTENDED", raising=False)
+        monkeypatch.delenv("GOOS", raising=False)
+        monkeypatch.delenv("GOARCH", raising=False)
         self.cfg = tmp / "config"
         self.cfg.mkdir()
         monkeypatch.setenv("INVESTIGATION_CONFIG_HOME", str(self.cfg))
@@ -273,6 +281,9 @@ def test_a_wrong_version_is_refused(w, monkeypatch):
     with pytest.raises(I.Refused) as e:
         w.install()
     assert "blis version --json" in str(e.value) and "nothing was installed" in str(e.value)
+    # What the new binary printed, so the owner moving the pin can copy it
+    # into the lock's `version` (the temp build is gone).
+    assert str(e.value).endswith('It printed: {"other": 1}')
     assert not w.target.exists() and w.leftovers() == []
 
 
@@ -332,6 +343,31 @@ def test_a_moved_tag_is_refused(w):
     assert "the tag moved" in str(e.value) and not w.target.exists()
 
 
+def test_a_tag_moved_after_the_first_clone_is_refused(w):
+    # The first install clones while the tag is at the lock's commit.
+    w.install()
+    clone = w.root.resolve() / "src" / "host.git"
+    # Then the tag moves on the code host. The bare clone's own tag does not
+    # follow (Ascender's fetches add no tags), so origin is asked.
+    (w.host / "blis.py").write_text(BLIS + "# two\n")
+    _g(w.host, "commit", "-qam", "two")
+    two = _g(w.host, "rev-parse", "HEAD")
+    _g(w.host, "tag", "-f", "-a", "v0.0.1", "-m", "moved")
+    assert G.full_commit(str(clone), "refs/tags/v0.0.1") == w.commit
+    with pytest.raises(I.Refused) as e:
+        w.install(redo=True)
+    assert "the tag moved" in str(e.value) and two[:12] in str(e.value)
+    assert len(w.calls()) == 1                       # nothing built the second time
+
+
+def test_the_clone_tag_is_used_when_origin_cant_be_asked(w):
+    w.install()
+    w.host.rename(w.tmp / "host-gone")
+    res = w.install(redo=True)
+    assert res["state"] == "installed"
+    assert any("checked in the clone only" in n for n in res["notes"])
+
+
 def test_from_clone_must_be_a_clone(w):
     (w.tmp / "not-a-clone").mkdir()
     with pytest.raises(I.Refused):
@@ -361,6 +397,30 @@ def test_a_timeout_stops_only_the_build_it_started(w, monkeypatch):
     finally:
         other.terminate()
         other.wait(timeout=10)
+
+
+def test_the_platform_is_the_hardware_not_this_python():
+    # An x86_64 Python run by Rosetta on an Apple Silicon Mac.
+    assert U.native_platform("darwin", "x86_64", translated=True) == "darwin/arm64"
+    assert U.native_platform("darwin", "x86_64", translated=False) == "darwin/amd64"
+    assert U.native_platform("darwin", "arm64", translated=False) == "darwin/arm64"
+    assert U.native_platform("linux", "x86_64", translated=True) == "linux/amd64"
+    assert U.native_platform("linux", "aarch64") == "linux/arm64"
+
+
+@pytest.mark.parametrize("how", ["shell", "lock"])
+def test_go_building_for_another_platform_is_refused(w, monkeypatch, how):
+    w.pin(None)
+    if how == "shell":
+        monkeypatch.setenv("GOARCH", "amd64")        # exported in the owner's shell
+    else:
+        w.ent["binary"]["build"]["env"]["GOARCH"] = "amd64"
+    with pytest.raises(I.Refused) as e:
+        w.install()
+    assert "Go would build for darwin/amd64, and this computer is darwin/arm64" in str(e.value)
+    assert "nothing was built" in str(e.value)
+    assert w.calls() == [] and not w.target.exists()
+    assert not U.blis_record_path(w.target).exists()
 
 
 def test_a_lock_build_that_is_not_an_argv_is_refused(w):
@@ -397,6 +457,24 @@ def test_a_root_that_is_not_saved_says_how_to_save_it(w):
     rc, out, _ = run_cli("--go", str(w.go), "--root", str(other))
     assert rc == 0 and f"blis_apparatus_root: {other}" in out
     assert (other / "bin" / "blis-test").is_file()
+
+
+def test_an_unsaved_root_with_no_lock_hash_still_exits_0(w, monkeypatch):
+    # No lock hash for this platform and a --root that is not the saved one:
+    # the facts step waits for the root to be saved, by design. The install
+    # itself worked, so the exit code is 0. The root is given relative, and
+    # the line to save is the absolute folder the binary went into.
+    w.pin(None)
+    w.save_root(None)
+    monkeypatch.chdir(w.tmp)
+    rc, out, err = run_cli("--go", str(w.go), "--root", "rel-root")
+    where = (w.tmp / "rel-root").resolve()
+    assert rc == 0, err
+    assert (where / "bin" / "blis-test").is_file()
+    assert f"    blis_apparatus_root: {where}\n" in out
+    assert "BLIS facts: not made yet" in out and err == ""
+    rc, out, _ = run_cli("--go", str(w.go), "--root", "rel-root", "--json")
+    assert rc == 0 and json.loads(out)["root"] == str(where)
 
 
 def test_a_bad_hash_exits_1_and_a_failed_build_exits_2(w, monkeypatch):
@@ -450,3 +528,59 @@ def test_archive_runs_only_through_archive_tree(w, tmp_path):
     other = tmp_path / "tree2"
     other.mkdir()
     assert "git archive failed" in G.archive_tree(str(w.host), "f" * 40, other)
+
+
+def test_archive_tree_without_the_data_filter(w, tmp_path, monkeypatch):
+    # Python before 3.11.4 has no tarfile filters: archive_tree checks each
+    # member itself instead of crashing on the filter argument.
+    import tarfile
+    import warnings
+    monkeypatch.delattr(tarfile, "data_filter")
+    dest = tmp_path / "tree"
+    dest.mkdir()
+    with warnings.catch_warnings():
+        # Newer Pythons warn about extractall with no filter; old ones don't.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        assert G.archive_tree(str(w.host), w.commit, dest) is None
+    assert (dest / "blis.py").read_text() == BLIS
+
+
+def _member(name, kind=None, link=""):
+    import tarfile
+    m = tarfile.TarInfo(name)
+    if kind:
+        m.type = kind
+    m.linkname = link
+    return m
+
+
+def test_the_member_check_refuses_what_the_data_filter_would(tmp_path):
+    import tarfile
+    ok = [_member("a"), _member("d", tarfile.DIRTYPE), _member("d/b"),
+          _member("d/l", tarfile.SYMTYPE, "../a"), _member("h", tarfile.LNKTYPE, "d/b")]
+    assert G._unsafe_member(ok, tmp_path) is None
+    for bad, words in ((_member("../x"), "outside"), (_member("/etc/x"), "outside"),
+                       (_member("d/../../x"), "outside"),
+                       (_member("l", tarfile.SYMTYPE, "/etc"), "links outside"),
+                       (_member("l", tarfile.SYMTYPE, "../.."), "links outside"),
+                       (_member("h", tarfile.LNKTYPE, "../x"), "links outside"),
+                       (_member("dev", tarfile.CHRTYPE), "not a plain file")):
+        why = G._unsafe_member(ok + [bad], tmp_path)
+        assert why and words in why, bad.name
+
+
+# --------------------------------------------------------------------------- #
+# The docs name the per-platform pin, not the old single sha256
+# --------------------------------------------------------------------------- #
+
+
+def test_the_docs_name_the_per_platform_pin():
+    refs = Path(U.__file__).resolve().parents[2] / "skills" / "investigation" / "references"
+    protocol = (refs / "runtime-protocol.md").read_text()
+    assert "`blis.binary.sha256`" not in protocol          # the old single pin
+    assert "blis.binaries[" in protocol and "install record" in protocol
+    readme = (refs / "upstreams" / "README.md").read_text()
+    # The bump steps: install prints what the new binary printed, and a
+    # hand build needs its own line in `binaries` (it has no install record).
+    assert "prints what the new binary's `blis version --json` printed" in readme
+    assert "add its line to `binaries`\n   yourself" in readme

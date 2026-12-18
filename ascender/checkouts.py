@@ -324,28 +324,43 @@ def fetch_commit(clone: str, commit: str) -> dict[str, Any]:
     return out
 
 
-def fetch_tag(clone: str, tag: str) -> dict[str, Any]:
+def fetch_tag(clone: str, tag: str, origin_first: bool = False) -> dict[str, Any]:
     """The commit of tag `tag`: from the clone, or else from `origin` (looked
     up with ls-remote and fetched by its sha; no tag is written in the
-    clone). {full, fetched, where: clone|origin|None, why}."""
-    full = full_commit(clone, f"refs/tags/{tag}")
-    if full:
-        return {"full": full, "fetched": False, "where": "clone", "why": None}
-    out: dict[str, Any] = {"full": None, "fetched": False, "where": None, "why": None}
+    clone). {full, fetched, where: clone|origin|None, why}.
+
+    With `origin_first`, `origin` is asked first, so a tag moved on the code
+    host since the clone got its tags is seen (Ascender's fetches add no
+    tags). Only when origin can't be asked is the clone's own tag used, and
+    `why` then says why origin was not asked."""
     ref = f"refs/tags/{tag}"
+    if not origin_first:
+        full = full_commit(clone, ref)
+        if full:
+            return {"full": full, "fetched": False, "where": "clone", "why": None}
+    out: dict[str, Any] = {"full": None, "fetched": False, "where": None, "why": None}
     if not _pattern_ok(ref):
         return dict(out, why="not a tag name Ascender looks up")
     if origin_url(clone) is None:
-        return dict(out, why=f"the clone has no `{REMOTE}` remote to look it up on")
+        why = f"the clone has no `{REMOTE}` remote to look it up on"
+        return _clone_tag(clone, ref, why) if origin_first else dict(out, why=why)
     listed = remote_refs(clone, [ref])
     if not listed["ok"]:
-        return dict(out, why=listed["why"])
+        return _clone_tag(clone, ref, listed["why"]) if origin_first else \
+            dict(out, why=listed["why"])
     sha = listed["refs"].get(ref)
     if sha is None:
-        return dict(out, why=f"{REMOTE} has no tag {tag} either")
+        return dict(out, why=f"{REMOTE} has no tag {tag}" + ("" if origin_first else " either"))
     got = fetch_commit(clone, sha)          # an annotated tag's sha brings its commit
     return {"full": got["full"], "fetched": got["fetched"],
             "where": "origin" if got["full"] else None, "why": got["why"]}
+
+
+def _clone_tag(clone: str, ref: str, origin_why: str) -> dict[str, Any]:
+    """The clone's own tag, when origin could not be asked."""
+    full = full_commit(clone, ref)
+    return {"full": full, "fetched": False, "where": "clone" if full else None,
+            "why": f"{REMOTE} could not be asked ({origin_why})"}
 
 
 def make_clone(url: str, dest: Path) -> dict[str, Any]:
@@ -368,7 +383,8 @@ def archive_tree(clone: str, commit: str, dest: Path) -> Optional[str]:
     """Unpack the files of `commit` (a full sha the clone holds) into `dest`,
     a new empty folder. None, or why it failed, in plain words. The tar is
     read with tarfile's `data` filter: no file lands outside `dest`, and no
-    device, absolute path or link out of it is made."""
+    device, absolute path or link out of it is made. A Python without that
+    filter (before 3.11.4) checks each member the same way itself."""
     import tarfile
     import tempfile
     dest = Path(dest)
@@ -388,9 +404,45 @@ def archive_tree(clone: str, commit: str, dest: Path) -> Optional[str]:
         tar.seek(0)
         try:
             with tarfile.open(fileobj=tar, mode="r:") as tf:
-                tf.extractall(dest, filter="data")
+                if hasattr(tarfile, "data_filter"):
+                    tf.extractall(dest, filter="data")
+                else:
+                    # Python before 3.11.4 has no filters: check each member
+                    # the same way first, and refuse the whole archive.
+                    members = tf.getmembers()
+                    bad = _unsafe_member(members, dest)
+                    if bad:
+                        return f"the archive could not be unpacked: {bad}"
+                    for m in members:
+                        m.mode &= 0o755          # no set-user-id bits, no write for others
+                    tf.extractall(dest, members=members)
         except (tarfile.TarError, OSError) as e:
             return f"the archive could not be unpacked: {e}"
+    return None
+
+
+def _unsafe_member(members, dest: Path) -> Optional[str]:
+    """Why one of these tar members could land outside `dest` or is not a
+    plain file, folder or link inside it (None: all are safe). For a Python
+    whose tarfile has no `data` filter."""
+    import os.path
+    root = os.path.realpath(dest)
+
+    def inside(path: str) -> bool:
+        real = os.path.realpath(os.path.join(root, path))
+        return real == root or real.startswith(root + os.sep)
+
+    for m in members:
+        name = m.name
+        if name.startswith(("/", "\\")) or os.path.isabs(name) or not inside(name):
+            return f"{name} would land outside the folder"
+        if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+            return f"{name} is not a plain file, folder or link"
+        if m.issym() and (os.path.isabs(m.linkname) or
+                          not inside(os.path.join(os.path.dirname(name), m.linkname))):
+            return f"{name} links outside the folder"
+        if m.islnk() and (os.path.isabs(m.linkname) or not inside(m.linkname)):
+            return f"{name} links outside the folder"
     return None
 
 

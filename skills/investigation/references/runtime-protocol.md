@@ -217,7 +217,7 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 | Capability | Required `semantics` | Required elsewhere |
 |---|---|---|
 | `spotlights-static` | `include[]` (slash-form module names that exist at the commit), `models{claude, codex}` (both always passed). Optional: `hints[]`, `repo_url`, `secrets` | non-blank `objective`; `limits.max_cost_usd` is advisory |
-| `blis` | `case` (the finding's ID: its study holds the pool twin), `change{setting, value, role?}` (the one change: a setting sim_check says yes to, its value, and `role` prefill, decode or colocated for one side of a split pool), `workspace` (the workspace folder, absolute; the only non-material key) | `locks` empty or `{blis_binary_sha256}` (the lock's); `limits` empty: the seeds and each seed's timeout are fixed |
+| `blis` | `case` (the finding's ID: its study holds the pool twin), `change{setting, value, role?}` (the one change: a setting sim_check says yes to, its value, and `role` prefill, decode or colocated for one side of a split pool), `workspace` (the workspace folder, absolute; the only non-material key) | `locks` empty or `{blis_binary_sha256}` (the pinned one for this machine; see below); `limits` empty: the seeds and each seed's timeout are fixed |
 
 ### Where each field comes from
 
@@ -226,7 +226,7 @@ Missing fields are refused, never inferred. Unknown fields are refused.
 | `message_id`, `work_id`, `revision` | you make them up (long, unique; `revision` 1, then +1 per change) |
 | `target.repo_name`, `target.commit` | `doctor.py --json` repo block / `git rev-parse HEAD` |
 | `question`, `task_type`, `objective`, `baseline`, `hypothesis` | `question.md` and the approved `plan.md` |
-| `locks.blis_binary_sha256` (`blis`, optional) | the lock's `blis.binary.sha256` (`references/upstreams/lock.json`); doctor's `blis.binary` says the binary on this machine has it |
+| `locks.blis_binary_sha256` (`blis`, optional) | the pinned sha256 for this machine: the lock's `blis.binaries["<platform>"].sha256` (`references/upstreams/lock.json`; the platform as Go names it, for example `darwin/arm64`), or, when the lock has none for this platform, the `sha256` in the install record `ascender sim install` wrote next to the binary (`<binary>.install.json`); doctor's `blis.binary.sha256_ok` says the binary on this machine has it. Leave it out when unsure: the adapter checks the binary either way |
 | `semantics.include` (Spotlights) | module dirs at the commit, from the plan |
 | `semantics.models{claude, codex}` (Spotlights) | machine config `models: {spotlights_claude, spotlights_codex}`; if absent, ask the owner in plain words and offer to save it |
 | `limits` | the plan's cost/size section; keep them small unless the owner said otherwise |

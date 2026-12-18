@@ -237,7 +237,10 @@ def _cmd_install(args) -> int:
         print(f"ascender sim install: {e}", file=sys.stderr)
         return e.code
     facts = res.get("facts") or {}
-    code = I.INSTALLED if res["state"] == "already" or facts.get("ok") else I.COULD_NOT_RUN
+    # Installed: exit 0, also when the facts step waits for the root to be
+    # saved (make_facts skips it then, by design). A failed facts step: 2.
+    code = I.INSTALLED if res["state"] == "already" or facts.get("ok") \
+        or facts.get("skipped") else I.COULD_NOT_RUN
     if args.json:
         print(json.dumps(dict(res, root_saved=same), indent=2, sort_keys=True, default=str))
         return code
@@ -259,12 +262,16 @@ def _cmd_install(args) -> int:
                   "upstreams.blis.binaries in lock.json, in a pull request:")
             print(f"    {res['lock_line']}")
     if not same:
-        print(f"  The root {root} is not saved. Add this line to "
+        # The folder install used (absolute), not --root as typed: a relative
+        # path in the config would be read from whatever folder runs later.
+        print(f"  The root {res['root']} is not saved. Add this line to "
               f"{_config.machine_config_path()} so Ascender finds the binary:")
-        print(f"    blis_apparatus_root: {root}")
+        print(f"    blis_apparatus_root: {res['root']}")
     if facts.get("ok"):
         print(f"  BLIS facts: {'wrote' if facts.get('written') else 'already made'} "
               f"{facts['path']}")
+    elif facts.get("skipped"):
+        print(f"  BLIS facts: not made yet: {facts['why']}")
     elif facts:
         print(f"  BLIS facts: not made: {facts['why']}", file=sys.stderr)
     return code
