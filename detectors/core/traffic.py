@@ -2528,7 +2528,9 @@ def _check_pods(cluster: Cluster, traffic: Source, epp_pools: Union[Source, Sequ
 def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Source = None,
                   epp_servers: Optional[Mapping[Any, Iterable[str]]] = None,
                   traffic_result: Optional[Mapping[str, Any]] = None,
-                  label_name: str = DEFAULT_SERVER_LABEL) -> dict[str, Any]:
+                  label_name: str = DEFAULT_SERVER_LABEL,
+                  seen_pods: Optional[Mapping[str, Iterable[str]]] = None,
+                  endpoints: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Work out which servers belong to which pool. Pure.
 
     by_label      reply to SERVERS_BY_LABEL_QUERY: server counts per
@@ -2556,9 +2558,35 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
     the pod rows, and a namespace where every pool and every InferencePool
     with traffic is scoped by the lists reports no count row (the label
     decides nothing there). The label stays the hint for servers no EPP
-    routes to. A pod in two pools' endpoint lists is in two pools.
-    Provisional pools (the result's `provisional_pools`) are listed under
-    `provisional_pools`.
+    routes to. A pod in two pools' endpoint lists is in two pools (its row
+    says `"from": "endpoint_lists"`), and so is a pod in the lists of two
+    InferencePools of different pools, also when one of those pools is
+    counted by label for another reason. Provisional pools (the result's
+    `provisional_pools`) are listed under `provisional_pools`.
+
+    Servers in no endpoint list (issue 177 step 3, Rule 2): on a day whose
+    endpoint lists were read (`endpoint_lists` status "ok"), a server in no
+    list is not asked about. `unrouted` holds, per declared namespace:
+
+      unrouted         every EPP the traffic check saw there gave a usable
+                       list, and the namespace is scoped by the lists (or
+                       the day's pod names are known and every pool there
+                       has usable lists): the pods in no list (`pods`),
+                       from `seen_pods` (the day's vLLM pods per namespace)
+                       or the pod rows. A pod in some list is routed and
+                       not reported, also when no pool owns its list yet
+      names_not_known  the same, but no pod names were given for the day
+      not_placed       an EPP there gave no endpoint list, or one whose
+                       names are not pod names (`epps`, each with why;
+                       also an unusable list no traffic row names): the
+                       servers no pool claims by label (`servers`,
+                       `label_values`) are not strays and not waste
+
+    None of these goes to `unassigned`. A namespace where every EPP gave a
+    usable list but a pool is still counted by label (for another reason)
+    keeps today's `unassigned` rows only when the day's pod names are not
+    known. `endpoints` is the day's endpoint_report: it says which EPP gave
+    no list at all. A day without the lists has no `unrouted` key.
     """
     count_rows, count_why = read_rows(by_label)
     pod_rows, pod_why = read_rows(server_pods)
@@ -2651,6 +2679,110 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
                 return False
         return True
 
+    # Rule 2 (issue 177 step 3): which namespaces' servers in no list are
+    # not asked about, and why.
+    lists_block = ((traffic_result or {}).get("cluster") or {}).get("endpoint_lists") or {}
+    lists_status = lists_block.get("status") if isinstance(lists_block, Mapping) else None
+    ip_lists: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for k, v in ((lists_block.get("inference_pools") or {}) if lists_status == "ok"
+                 else {}).items():
+        lns, _, lip = str(k).partition("/")
+        if isinstance(v, Mapping):
+            ip_lists[(lns, lip)] = v
+    listed_in: dict[str, set[str]] = {}
+    for (lns, _lip), v in ip_lists.items():
+        if v.get("state") == "usable":
+            listed_in.setdefault(lns, set()).update(str(x) for x in v.get("servers") or [])
+    gave_none: dict[str, list[dict[str, str]]] = {}
+    if lists_status == "ok":
+        rep = endpoints if isinstance(endpoints, Mapping) and endpoints.get("status") == "ok" \
+            else {}
+        no_list = {(str(e.get("namespace")), str(e.get("epp"))) for e in rep.get("epps") or []
+                   if isinstance(e, Mapping) and e.get("state") == "no_list"}
+        for r in ((traffic_result or {}).get("cluster") or {}).get("epps") or []:
+            if not isinstance(r, Mapping):
+                continue
+            ens = str(r.get("namespace") or "")
+            name = str(r.get("display") or r.get("name") or "(no name)")
+            if (ens, name) in no_list:
+                gave_none.setdefault(ens, []).append({"epp": name, "why": "gave no endpoint list"})
+                continue
+            for ip in r.get("inference_pools") or []:
+                e = ip_lists.get((ens, str(ip)))
+                if e is None:
+                    gave_none.setdefault(ens, []).append(
+                        {"epp": name, "why": f"gave no endpoint list for InferencePool {ip}"})
+                elif e.get("state") != "usable":
+                    gave_none.setdefault(ens, []).append(
+                        {"epp": name, "why": f"gave an endpoint list for InferencePool {ip} "
+                                             f"that is not usable ({e.get('why')})"})
+        # From the lists themselves: an unusable list no traffic row names
+        # (its EPP is in the endpoint report, or matches no EPP), and an
+        # unmatched entry with no InferencePool, also leave pods unplaced.
+        told = {(ns, w) for ns, es in gave_none.items() for x in es
+                for w in [str(x.get("why") or "")]}
+        who: dict[tuple[str, str], str] = {}
+        for e in rep.get("epps") or []:
+            if isinstance(e, Mapping):
+                for ip in e.get("inference_pools") or []:
+                    who.setdefault((str(e.get("namespace") or ""), str(ip)), str(e.get("epp")))
+        for e in rep.get("unmatched") or []:
+            if not isinstance(e, Mapping):
+                continue
+            ens, eip = str(e.get("namespace") or ""), str(e.get("inference_pool") or "")
+            name = str(e.get("epp_app") or e.get("epp_pod") or "(no name)")
+            if not eip:
+                gave_none.setdefault(ens, []).append(
+                    {"epp": name, "why": "gave an endpoint list that names no InferencePool"})
+            else:
+                who.setdefault((ens, eip), name)
+        for (lns, lip), v in sorted(ip_lists.items()):
+            why = (f"gave an endpoint list for InferencePool {lip} that is not usable "
+                   f"({v.get('why')})")
+            if v.get("state") == "usable" or (lns, why) in told:
+                continue
+            gave_none.setdefault(lns, []).append(
+                {"epp": who.get((lns, lip), f"(of InferencePool {lip})"), "why": why})
+
+    # Pod names the day gives per namespace: from `seen_pods`, or the pod rows.
+    names_seen: dict[str, set[str]] = {}
+    for k, v in (seen_pods or {}).items():
+        if v:
+            names_seen.setdefault(str(k), set()).update(str(p) for p in v)
+    for lab, _v in pod_rows or []:
+        if lab.get("namespace") and lab.get("pod"):
+            names_seen.setdefault(str(lab["namespace"]), set()).add(str(lab["pod"]))
+
+    def lists_cover(ns: str) -> bool:
+        """Every declared pool in the namespace is scoped by the lists, or
+        each of its InferencePools has a usable list: a pod in no list is
+        then routed by no EPP we see."""
+        for p in cluster.pools_in_namespace(ns):
+            if p.id in by_lists:
+                continue
+            ips = [str(x.get("name")) for x in (blocks.get(p.id) or {}).get("inference_pools")
+                   or [] if isinstance(x, Mapping)] + [str(x) for x in p.inference_pools]
+            if not ips or any((ip_lists.get((ns, ip)) or {}).get("state") != "usable"
+                              for ip in ips):
+                return False
+        return True
+
+    def ns_state(ns: str) -> Optional[str]:
+        """"not_placed", "unrouted" or None (today's rules). A namespace not
+        scoped by the lists is "unrouted" too when its pods' names are known
+        and the lists cover every pool there: a pod in some list is routed
+        (no card), a pod in no list is a footnote."""
+        if lists_status != "ok":
+            return None
+        if gave_none.get(ns):
+            return "not_placed"
+        if list_scoped(ns):
+            return "unrouted"
+        return "unrouted" if names_seen.get(ns) and lists_cover(ns) else None
+
+    not_placed_rows: dict[str, list[tuple[str, int]]] = {}
+    row_pods: dict[str, dict[str, set[str]]] = {"unrouted": {}, "not_placed": {}}
+
     counted: dict[str, Optional[int]] = {p.id: None for p in cluster.pools}
     if count_rows is not None:
         for p in cluster.pools:
@@ -2665,8 +2797,14 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
             if list_scoped(ns):
                 if len(owners) == 1:
                     counted[owners[0]] = (counted[owners[0]] or 0) + n
+                elif not owners and ns_state(ns) == "not_placed":
+                    not_placed_rows.setdefault(ns, []).append((val, n))
                 continue
-            if not owners:
+            if not owners and ns_state(ns) == "not_placed":
+                not_placed_rows.setdefault(ns, []).append((val, n))
+            elif not owners and ns_state(ns) == "unrouted":
+                pass   # split by pod name: in a list is routed, in none a footnote
+            elif not owners:
                 unassigned.append({"namespace": ns, "label_value": val, "servers": n, "pod": None,
                                    "message": f"{n} server(s) in {ns} with {label_name}="
                                               f"{val or '(none)'} belong to no declared pool"})
@@ -2684,9 +2822,13 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
     if pod_rows is not None:
         for lab, _v in pod_rows:
             ns, pod = lab.get("namespace") or "", lab.get("pod") or ""
-            if not pod or not cluster.pools_in_namespace(ns) or (ns, pod) in list_owner:
+            if not pod or not cluster.pools_in_namespace(ns) or (ns, pod) in list_owner \
+                    or pod in listed_in.get(ns, set()):
                 continue   # an endpoint list names it: the label is not asked
             val = lab.get(label_name) or ""
+            if ns_state(ns) == "unrouted" and (list_scoped(ns) or not pools_for_value(ns, val)):
+                row_pods["unrouted"].setdefault(ns, set()).add(pod)
+                continue   # in no list, and every EPP there gave one
             pod_values[(ns, pod)] = val
             pod_pools.setdefault((ns, pod), set()).update(pools_for_value(ns, val))
     for epp, pods in (epp_servers or {}).items():
@@ -2701,14 +2843,35 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
             entry = pod_pools.setdefault((ns, str(pod)), set())
             if owner:
                 entry.add(owner)
+    # Each usable list's owner (placed, provisional, or its one candidate
+    # pool): a pod listed under InferencePools of different pools is in two
+    # pools, also when one of them is counted by label for another reason.
+    ip_owner: dict[tuple[str, str], set[str]] = {}
+    for r in ip_rows:
+        key = (str(r.get("namespace") or ""), str(r.get("name") or ""))
+        e = ip_lists.get(key)
+        if e is None or e.get("state") != "usable":
+            continue
+        cands = list(r.get("candidates") or [])
+        owner = r.get("pool") or r.get("provisional_pool") or (
+            cands[0] if len(cands) == 1 else None)
+        if not owner:
+            continue
+        for pod in e.get("servers") or []:
+            ip_owner.setdefault((key[0], str(pod)), set()).add(str(owner))
+    for k, owners in ip_owner.items():
+        if len(owners) > 1:
+            list_owner.setdefault(k, set()).update(owners)
     for (ns, pod), owners in sorted(list_owner.items()):
         if len(owners) > 1:
             in_two.append({"namespace": ns, "label_value": None, "servers": 1, "pod": pod,
-                           "pools": sorted(owners),
+                           "pools": sorted(owners), "from": "endpoint_lists",
                            "message": f"server {pod} in {ns} is in the endpoint lists of pools "
                                       f"{_fmt(sorted(owners))}"})
     for (ns, pod), owners in sorted(pod_pools.items()):
-        if not owners:
+        if not owners and ns_state(ns) == "not_placed":
+            row_pods["not_placed"].setdefault(ns, set()).add(pod)
+        elif not owners:
             unassigned.append({"namespace": ns, "label_value": pod_values.get((ns, pod)),
                                "servers": 1, "pod": pod,
                                "message": f"server {pod} in {ns} belongs to no declared pool"})
@@ -2781,15 +2944,66 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
                       "epp_servers": "ok" if epp_servers else "not given"},
            "pools": pools_out, "unassigned": unassigned, "in_two_pools": in_two,
            "findings": findings}
-    lists_status = (((traffic_result or {}).get("cluster") or {}).get("endpoint_lists")
-                    or {}).get("status")
     if lists_status is not None:
         out["inputs"]["endpoint_lists"] = lists_status
+    if lists_status == "ok":
+        out["unrouted"] = {"namespaces": _unrouted_namespaces(
+            cluster, ns_state, list_scoped, seen_pods, listed_in, row_pods, not_placed_rows,
+            gave_none, pod_rows is not None, label_name,
+            {k for k, owners in pod_pools.items() if owners})}
     if prov_blocks:
         out["provisional_pools"] = {
             pid: {"namespace": b.get("namespace"), "inference_pool": b.get("inference_pool"),
                   "servers": by_lists.get(pid) or []}
             for pid, b in sorted(prov_blocks.items())}
+    return out
+
+
+def _unrouted_namespaces(cluster: Cluster, ns_state: Any, list_scoped: Any,
+                         seen_pods: Optional[Mapping[str, Iterable[str]]],
+                         listed_in: Mapping[str, set[str]],
+                         row_pods: Mapping[str, Mapping[str, set[str]]],
+                         not_placed_rows: Mapping[str, list[tuple[str, int]]],
+                         gave_none: Mapping[str, list[dict[str, str]]],
+                         have_pod_rows: bool, label_name: str,
+                         owned: Iterable[tuple[str, str]] = ()) -> dict[str, dict[str, Any]]:
+    """infer_servers' `unrouted` namespaces (Rule 2): only those with
+    something to say. In a namespace scoped by the lists every pool's
+    servers are listed, so a seen pod in no list is in no pool: named as
+    unrouted, or as not placed when an EPP there gave no usable list."""
+    out: dict[str, dict[str, Any]] = {}
+    for ns in cluster.namespaces():
+        st = ns_state(ns)
+        seen = None if seen_pods is None or not seen_pods.get(ns) else \
+            {str(p) for p in seen_pods[ns]}
+        if st == "unrouted":
+            pods = set(row_pods["unrouted"].get(ns) or ())
+            if seen is not None:
+                pods |= seen - set(listed_in.get(ns) or ())
+            elif not have_pod_rows:
+                out[ns] = {"state": "names_not_known",
+                           "why": "no stored vLLM series for this day"}
+                continue
+            if not list_scoped(ns):
+                # A pod a pool counted by label claims by its label is that pool's.
+                pods -= {p for n2, p in owned if n2 == ns}
+            if pods:
+                out[ns] = {"state": "unrouted", "pods": sorted(pods)}
+        elif st == "not_placed":
+            rows = list(not_placed_rows.get(ns) or [])
+            entry: dict[str, Any] = {
+                "state": "not_placed", "servers": sum(n for _v, n in rows),
+                "label_name": label_name,
+                "label_values": sorted({v for v, _n in rows}),
+                "epps": [dict(e) for e in gave_none.get(ns) or []]}
+            pods = set(row_pods["not_placed"].get(ns) or ())
+            if seen is not None and list_scoped(ns):
+                pods |= seen - set(listed_in.get(ns) or ())
+            if pods:
+                entry["pods"] = sorted(pods)
+                entry["servers"] = max(entry["servers"], len(pods))
+            if entry["servers"]:
+                out[ns] = entry
     return out
 
 
@@ -3112,9 +3326,10 @@ def provisional_pools(cluster: Cluster, placements: Mapping[tuple[str, str], Map
     An InferencePool is watched as a provisional pool when it carries
     traffic, is not placed (rule d with no candidate pool, or waiting its
     one day for a pool that may take it over), its namespace
-    holds a declared pool, its name stem matches no single declared pool's
-    InferencePool (that one pick-up adds to the pool), and its endpoint list
-    is usable (else nothing scopes it). A namespace with no declared pool
+    holds a declared pool, its name stem matches no declared pool's
+    InferencePool (one match: pick-up adds it to that pool; several: which
+    one is the owner's call, issue 177 Rule 3), and its endpoint list is
+    usable (else nothing scopes it). A namespace with no declared pool
     is never widened to: watching it widens the daily reads, which needs
     the standing rule's cluster-change step or the owner (A6, A7).
 
@@ -3153,6 +3368,10 @@ def provisional_pools(cluster: Cluster, placements: Mapping[tuple[str, str], Map
         if len(same) == 1:
             why[key] = (f"its name stem matches pool {same[0]}'s InferencePool, so pick-up "
                         "adds it to that pool")
+            continue
+        if len(same) > 1:
+            why[key] = (f"its name stem matches several pools' InferencePools ({', '.join(same)}): "
+                        "which one is your call")
             continue
         e = lists.get(key)
         if e is None:

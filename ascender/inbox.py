@@ -237,8 +237,8 @@ def write_item(workspace: Path, *, day: str, kind: str, key: Any, title: str, bo
                choices: Sequence[Mapping[str, str]], cluster_id: str, pool_id: str,
                case_id: Optional[str] = None, refs: Iterable[str] = (),
                created_by: str = "ascender tick", at: Optional[str] = None,
-               header: Optional[Mapping[str, Any]] = None, replace: bool = False
-               ) -> tuple[Path, bool]:
+               header: Optional[Mapping[str, Any]] = None, replace: bool = False,
+               value_hint: Optional[str] = None) -> tuple[Path, bool]:
     """(path, written). An item with the same ID is left as it is.
 
     With `case_id`, the heading names the finding first
@@ -251,13 +251,21 @@ def write_item(workspace: Path, *, day: str, kind: str, key: Any, title: str, bo
     still waits on the owner (no answer file, not handled) is written
     again with this text, keeping when it was made; one the owner answered
     is left as it is. Only for an item that is not a go: a go card is
-    locked to its bytes."""
+    locked to its bytes.
+
+    `value_hint`: the form of the answer's `value:` line, shown in the
+    answer template as one commented line after `choice:` (the reader skips
+    it until the owner takes the `#` away). A hint that is not one line is
+    refused."""
     if kind not in KINDS:
         raise InboxError(f"kind must be one of {KINDS}, not {kind!r}")
     if not choices:
         raise InboxError("an inbox item needs at least one choice")
     if replace and kind in GO_KINDS:
         raise InboxError("a go item is never written again: its go is locked to its bytes")
+    if value_hint is not None and (kind in GO_KINDS or "\n" in value_hint
+                                   or "\r" in value_hint):
+        raise InboxError("a value hint is one line, and a go item takes no value")
     iid = item_id(day, kind, key)
     path = _safe_target(workspace, inbox_dir(workspace) / f"{iid}.md")
     if path.is_file():
@@ -285,6 +293,7 @@ def write_item(workspace: Path, *, day: str, kind: str, key: Any, title: str, bo
               "```yaml", f"item: {iid}",
               f"choice: {choices[0]['choice']}    # one of: "
               + ", ".join(str(c["choice"]) for c in choices),
+              *([f"# value: {value_hint}"] if value_hint else []),
               "who: <your name>", "note: <optional>", "```", "",
               "Write only the lines between the ``` marks.", "",
               "No agent writes that file. Ascender reads it the next time a session runs "

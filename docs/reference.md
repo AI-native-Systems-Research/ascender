@@ -585,7 +585,9 @@ Whatever the standing rule says, these still wait for you:
   (a new pool or router, a new active EPP, a pool with no servers 3 days
   in a row) are put in by `ascender cluster pick-up` while the standing
   rule's `cluster-change` step is on (owner, 2026-12-03), with a dated copy
-  of the old file; they never wait on you. One it can't tell (servers two
+  of the old file; they never wait on you. A pool is not retired while its
+  namespace has servers in no endpoint list, or servers it could not
+  place. One it can't tell (servers two
   pools claim, say) stays in the inbox: your `declare`, `retire` or `fix`
   there, on the page or in chat, makes the edit at once. An agent drafts
   any other change with `ascender cluster change draft`: a proposed file
@@ -848,6 +850,59 @@ runs provisionally (rule d) has a line of its own. Missing data is never
 0: when a traffic input was not read, a router has no request count, or
 only some pools or detectors ran, the line says it cannot be worked out.
 The number is watch only: it opens no finding and adds no problem.
+
+**Fewer questions (issue 177 step 3).** On a day scoped by the endpoint
+lists, a server is in a pool when an EPP's list names it, so Ascender no
+longer asks about it:
+
+- A server in an endpoint list gets no "in no pool" card, also when the
+  list's InferencePool is not in a pool yet (that InferencePool has its
+  own card, or is watched as a provisional pool).
+- A server in no endpoint list, in a namespace where every EPP gave a
+  usable list, gets no inbox card. The daily view names it in a footnote
+  ("in no endpoint list we saw"), and its GPU-hours are counted as
+  unrouted waste for the whole cluster, not as any pool's. They come from
+  the day's stored GPU series; no new Prometheus question is asked. When
+  the day has no stored vLLM series, the footnote says the pods are not
+  known.
+- When an EPP in that namespace gave no usable list (also one no
+  traffic row names), its servers cannot be placed: the footnote says so
+  and names the EPP ("not placed: EPP X gave no endpoint list"), and they
+  are not counted as strays or waste.
+- `ascender cluster pick-up` does not retire a pool as empty in a
+  namespace that has such servers.
+- A new InferencePool that is watched as a provisional pool, or that the
+  one pool that lost its router runs on (when no other new InferencePool
+  names that pool), gets no card. One that matches several pools gets a
+  card that names them. A provisional pool whose list names a server
+  another pool's list names too gets its card, so the owner can add it
+  to that pool.
+- Servers in two pools' endpoint lists are still a card ("in two pools"),
+  with only `wait`. When both are declared pools, nothing in
+  `cluster.yaml` can settle it: the InferencePools' pod selectors
+  overlap. When one is a provisional pool, adding its InferencePool to
+  the other pool settles it (its possible-new-pool card's `declare` with
+  `value:` that pool, or `ascender cluster change draft
+  --why TEXT --by NAME --add-inference-pool POOL=IP`); the card says so.
+
+On a day scoped by label, the cards stay, but each offers only choices
+that can be acted on. A `fix` shows the form its value needs in the
+answer template. A declared pool with no servers counted is a headline
+in the daily view ("Declared pool empty"); it says the card closes by
+itself only while that card is still open.
+
+An earlier day's server card (`server-in-no-pool`, `server-in-two-pools`,
+`pool-no-servers`) closes by itself on the first later day whose servers
+check was read and no longer shows it, and no later stored day shows it
+again. A day that cannot place the servers (an EPP in the namespace gave
+no usable list, or the pods' names are not known) closes nothing, and a
+card about a server in two pools' endpoint lists closes only on a day
+whose lists were read and usable for both pools. A `possible-new-pool` card closes once its InferencePool is
+watched as a provisional pool. Only open cards with no answer close, and
+a day ticked again out of order closes nothing newer than itself. The
+card is marked handled by the tick, with why; nothing in `cluster.yaml`
+changes and no answer is written, so this runs with the standing rule on
+or off.
 
 **What a day left out.** A day's question list is built once, from
 `cluster.yaml` as it was that day. When `cluster.yaml` was wrong then (a
@@ -1126,7 +1181,8 @@ offline:
    judged, and each EPP's endpoint list (see "Endpoint lists"). From
    step 2 on it also says where each pool's servers came from, the
    provisional pools, and the InferencePools with traffic that are not
-   watched.
+   watched. From step 3 on it also names the servers in no endpoint list
+   and the cluster's unrouted waste (see "Fewer questions").
 
 The agent then groups the waiting flags into findings, as the grouping
 playbook says (`references/grouping.md`): `ascender group draft`, edit,

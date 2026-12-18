@@ -416,3 +416,40 @@ def test_active_active_unattended_without_the_rule_is_refused(ws):
     _apply(ws, environ={unattended.NAMES[0]: "1"})
     assert (ws / "cluster.yaml").read_text() == before
     assert inbox.status(ws, inbox.find_item(ws, iid)) != "handled"
+
+
+# --------------------------------------------------------------------------- #
+# Issue 177 step 3: every choice a server card offers can be acted on
+# --------------------------------------------------------------------------- #
+
+
+def _stray_card(ws):
+    from test_phase5_changes import _server_checks
+    f5.write_snapshot(ws, D1, checks=_server_checks())
+    f5.write_snapshot(ws, D2, checks=_server_checks(stray=True))
+    _run(ws)
+    doc = json.loads(run.path_for(ws, D2).read_text())
+    [iid] = [r["item_id"] for r in doc["inbox"] if r["key"][0] == "server-in-no-pool"]
+    return iid
+
+
+def test_a_server_in_no_pool_fix_with_the_hinted_value_edits_cluster_yaml(ws):
+    iid = _stray_card(ws)
+    text = (inbox.inbox_dir(ws) / f"{iid}.md").read_text()
+    assert "# value: server_label <POOL>=" in text
+    out = apply_mod.answer(ws, iid, choice="fix", who=WHO, source="chat",
+                           value="server_label pine=llm_d_ai_guide=pine-guide",
+                           tools=object(), appr=object(), environ={})
+    assert "cluster.yaml changed" in out["result"]
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text())
+    [pine] = [p for p in doc["pools"] if p["id"] == "pine"]
+    assert pine["server_label"] == {"name": "llm_d_ai_guide", "value": "pine-guide"}
+
+
+def test_a_server_in_no_pool_card_does_not_offer_declare(ws):
+    iid = _stray_card(ws)
+    before = (ws / "cluster.yaml").read_text()
+    with pytest.raises(stages.StageError, match="not one of"):
+        apply_mod.answer(ws, iid, choice="declare", who=WHO, source="chat", tools=object(),
+                         appr=object(), environ={})
+    assert (ws / "cluster.yaml").read_text() == before

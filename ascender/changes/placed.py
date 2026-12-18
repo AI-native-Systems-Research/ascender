@@ -17,6 +17,11 @@ As with the traffic-stop closer (ascender/tick.py): only items still open
 owner wrote is left to that answer, and a day ticked again out of order
 closes nothing newer than itself.
 
+The loop that closes them is the general card re-check of issue 177 step
+3 (ascender/changes/expiry.py), which also closes server and pool cards
+whose question is gone. This module keeps what an item asked about and
+whether a day placed it.
+
 Reads stored files only. Never edits cluster.yaml.
 """
 from __future__ import annotations
@@ -98,32 +103,11 @@ def placed_on(ws: Path, day: str, wanted: list[tuple[str, str]]
     return pools.pop(), [dict(r) for r in got]
 
 
-def _how(r: Mapping[str, Any]) -> str:
-    if r.get("rule") == "carried":
-        return f"{r['name']} (carried: {r.get('why') or 'placed on an earlier day'})"
-    return f"{r['name']} (rule {r['rule']})"
-
-
 def end_placed_items(ws: Path, snap_id: str, at: Optional[str]) -> list[str]:
     """Mark handled each open unmapped-epp or possible-new-pool item of an
     earlier day once `snap_id`'s traffic check placed every InferencePool
-    it asked about with one pool. Returns the item IDs. Safe to run twice."""
-    ws = Path(ws)
-    out = []
-    for it in inbox.walk(ws):
-        if it["state"] != "open" or it.get("kind") != "pool-change" \
-                or not str(it.get("day") or "") < snap_id:
-            continue
-        t = thing_of(ws, it)
-        if t is None or t.get("kind") not in KINDS:
-            continue
-        hit = placed_on(ws, snap_id, asked_about(ws, it, t))
-        if hit is None:
-            continue
-        pool, rows = hit
-        inbox.mark_handled(ws, str(it["item_id"]), by=BY, answer_digest=None, at=at,
-                           result=f"not needed: on {snap_id} the traffic check placed "
-                                  f"InferencePool{'s' if len(rows) > 1 else ''} "
-                                  f"{', '.join(_how(r) for r in rows)} with pool {pool}")
-        out.append(str(it["item_id"]))
-    return out
+    it asked about with one pool. Returns the item IDs. Safe to run twice.
+    The tick runs it as part of the general card re-check
+    (ascender/changes/expiry.py)."""
+    from ascender.changes import expiry
+    return expiry.end_cleared(ws, snap_id, None, at, only=("placed",))["placed"]

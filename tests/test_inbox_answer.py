@@ -426,3 +426,21 @@ def test_a_go_answered_on_its_card_keeps_the_answers_own_record(world, source):
     h = _handled(w.ws, res["item_id"])
     assert h["result"] == "plan approved"
     assert h["answer_digest"] == out["answer_digest"]
+
+
+def test_a_value_hint_is_a_commented_line_the_reader_skips_until_taken_in(tmp_path):
+    """Issue 177 step 3: a card whose choice needs a value shows its form."""
+    kw = dict(day="2026-11-22", kind="pool-change", key=["server-in-no-pool", "ns", "p-0"],
+              title="t", body="b", choices=[{"choice": "fix", "means": "m"},
+                                            {"choice": "wait", "means": "w"}],
+              cluster_id="c1", pool_id="_cluster", at="2026-11-22T00:00:00Z")
+    path, _ = inbox.write_item(tmp_path, value_hint="server_label <POOL>=l=v    # for fix: "
+                               "put the pool's ID in place of <POOL>", **kw)
+    block = path.read_text().split("```yaml\n", 1)[1].split("```", 1)[0]
+    hint = "# value: server_label <POOL>=l=v    # for fix: put the pool's ID in place of <POOL>"
+    assert hint in block.splitlines()
+    assert "value" not in inbox.parse_answer(block.encode())
+    taken = block.replace(hint, hint[2:]).replace("<POOL>", "pine", 1)
+    assert inbox.parse_answer(taken.encode())["value"] == "server_label pine=l=v"
+    with pytest.raises(inbox.InboxError, match="one line"):
+        inbox.write_item(tmp_path, value_hint="a\nb", **dict(kw, key=["x"]))

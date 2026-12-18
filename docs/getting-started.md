@@ -645,7 +645,8 @@ the plan, reject a work item, or reopen a finding.
   (`ascender cluster change draft`), and a `declare`, `retire` or `fix`
   answer on a pool-change item drafts one; it waits as a go card with a
   short code, and changes nothing until you give your go. Or edit the
-  file by hand, as before.
+  file by hand, as before. A server or pool card whose question is gone
+  on a later day closes by itself, and says why; you need not answer it.
 - Approve new facts from the sweep, and rules shared with other clusters.
 
 ---

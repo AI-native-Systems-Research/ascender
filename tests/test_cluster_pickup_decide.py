@@ -614,3 +614,34 @@ def test_the_command_with_no_workspace_it_can_find_exits_2(monkeypatch, capsys):
     lines = []
     assert cp.run_cmd(argparse.Namespace(workspace=None), out=lines.append) == 2
     assert not lines and "no workspace here" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- #
+# Issue 177 step 3: a new InferencePool with several candidates asks, and a
+# provisional one needs nothing
+# --------------------------------------------------------------------------- #
+
+
+def _ip_new(**kw):
+    return dict({"kind": "possible-new-pool", "key": ["main-serving", "chat-new"],
+                 "pool_id": "_cluster", "namespace": "main-serving",
+                 "inference_pool": "chat-new", "epps": ["chat-new-epp"]}, **kw)
+
+
+def test_a_new_inference_pool_with_several_candidates_asks(ws):
+    d = _decide(ws, _ip_new(provisional_for=["main", "side"]))
+    assert d["do"] == cp.ASK
+    assert d["why"] == ("rules b and c found several pools InferencePool chat-new could "
+                        "replace: main, side")
+
+
+def test_a_new_inference_pool_watched_as_a_provisional_pool_needs_nothing(ws):
+    p = ws / "snapshots" / DAY / "verdict" / "summary.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"cluster_checks": {"traffic": {"cluster": {"inference_pools": [
+        {"namespace": "main-serving", "name": "chat-new", "pool": None, "rule": "d",
+         "provisional_pool": "chat-new"}]}}}}))
+    d = _decide(ws, _ip_new())
+    assert d == {"do": cp.NONE, "why": "watched as provisional pool chat-new; naming it is "
+                                       "your cluster.yaml change"}
+
