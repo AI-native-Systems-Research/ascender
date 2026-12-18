@@ -211,6 +211,9 @@ def code_changes(doc: Mapping[str, Any], cluster: scope.Cluster) -> list[dict[st
                 u["containers"].append(str(ch["container"]))
             u["changes"].append({k: ch.get(k) for k in ("object", "kind", "component",
                                                         "container", "was", "now")})
+            if ch.get("was_day"):
+                # its server was not recorded on the day compared with
+                u["changes"][-1]["was_day"] = ch["was_day"]
     out = []
     for k in sorted(units):
         u = units[k]
@@ -1016,13 +1019,26 @@ def _ask(ws: Path, *, unit: Mapping[str, Any], day: str, cid: str, folder: Path,
     return path.stem
 
 
+def old_side_day(doc: Mapping[str, Any], unit: Mapping[str, Any]) -> Optional[str]:
+    """The day the old side is read from. Each change was compared with the
+    day the versions were compared with, or with its own older `was_day`
+    (the newest day that recorded its server, when the day between missed
+    it). This is the newest of those days. When the unit's changes name
+    different days, no one day recorded them all, so a change last
+    recorded on an older day has no old image on the day chosen."""
+    base = (doc.get("compared_with") or {}).get("versions")
+    days = {str(c.get("was_day") or base) for c in unit.get("changes") or []
+            if c.get("was_day") or base}
+    return max(days) if days else base
+
+
 def prepare_one(ws: Path, *, doc: Mapping[str, Any], unit: Mapping[str, Any],
                 cluster: scope.Cluster, by: str, at: Optional[str],
                 live: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """Prepare one review. `live`: an answer just given in chat or on the
     page to one of its questions (answer_ask), used as an answer file is."""
     day = doc["snapshot_id"]
-    old_day = (doc.get("compared_with") or {}).get("versions")
+    old_day = old_side_day(doc, unit)
     if not old_day:
         raise ReviewError(f"changes/{day}.json compared the versions with no earlier day")
     cid = doc.get("cluster_id") or cluster.cluster_id

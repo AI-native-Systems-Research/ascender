@@ -12,8 +12,19 @@ them on the owner's yes.
 references/host-setup.md, for the standing rule off (the default); a test
 keeps the two the same. Only deny rules: they block what no agent session
 may do in the workspace (write the owner's answers or the page's requests,
-file, reconcile, capture, start the page, turn the standing rule on or off,
-save the Prometheus token with the owner's script).
+file, reconcile, capture, start the page, run the bare `ascender
+standing-rule on` or `off`, save the Prometheus token with the owner's
+script). The bare `on` and `off` stay the owner's own terminal form. An
+attended agent may turn the rule on or off for the owner only with
+`ascender standing-rule set`, on the owner's reply with its short code, so
+RULES does not block `set`.
+
+`SCHEDULED_ONLY` is what the scheduled sessions' folder adds to RULES
+(`SCHEDULED`; docs/getting-started.md, section 3, and host-setup.md). It
+blocks `ascender standing-rule set` there, as a second lock beside the
+command's own refusal when the unattended flag is set (owner, 2026-12-17).
+Ascender does not write that folder's settings: the owner does, from the
+docs, and a test keeps the docs in step with this list.
 
 **Without --write**, the command shows the rules in the host's own form,
 the file they go in, and a short code (the first 12 characters of a
@@ -80,6 +91,12 @@ RULES: tuple[str, ...] = (
     "Bash(*refresh-prom-token*)",
 )
 
+#: The scheduled sessions' folder only: RULES plus these. An attended agent
+#: may run `ascender standing-rule set` on the owner's yes with its code; a
+#: scheduled session never may (the command refuses unattended too).
+SCHEDULED_ONLY: tuple[str, ...] = ("Bash(*ascender standing-rule set*)",)
+SCHEDULED: tuple[str, ...] = RULES + SCHEDULED_ONLY
+
 #: Each rule in plain words, for a host that does not use this form.
 WORDS: dict[str, str] = {
     "Edit(/inbox/answers/**)": "no file edit in the workspace's inbox/answers/ folder (only "
@@ -95,6 +112,8 @@ WORDS: dict[str, str] = {
     "Bash(*guide/requests*)": "no shell command that names guide/requests",
     "Bash(*ascender standing-rule on*)": "no `ascender standing-rule on`",
     "Bash(*ascender standing-rule off*)": "no `ascender standing-rule off`",
+    "Bash(*ascender standing-rule set*)": "no `ascender standing-rule set` (scheduled "
+                                          "sessions only)",
     "Bash(*refresh-prom-token*)": "no run of scripts/refresh-prom-token.sh (only the owner "
                                   "saves the Prometheus token, from their own terminal)",
 }
@@ -133,6 +152,12 @@ CODEX: dict[str, tuple[tuple[Any, ...], ...]] = {
     "Bash(*ascender ui*)": (("ascender", "ui"),),
     "Bash(*ascender standing-rule on*)": (("ascender", "standing-rule", "on"),),
     "Bash(*ascender standing-rule off*)": (("ascender", "standing-rule", "off"),),
+}
+#: The Codex form of SCHEDULED_ONLY, for the scheduled sessions' folder
+#: (held in part, like the others). Not in CODEX: Ascender writes CODEX into
+#: the workspace, where an attended agent may run `set`.
+SCHEDULED_CODEX: dict[str, tuple[tuple[Any, ...], ...]] = {
+    "Bash(*ascender standing-rule set*)": (("ascender", "standing-rule", "set"),),
 }
 #: The rules Codex holds whole. The others in CODEX it holds in part: only
 #: when the command starts with those words (not `.venv/bin/ascender ...`,
