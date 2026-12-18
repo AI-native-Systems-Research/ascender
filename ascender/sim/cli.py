@@ -183,10 +183,11 @@ def _cmd_traffic(args) -> int:
         print(f"  {k} sizes: {s['metric']}; {s['own_windows']} windows have their own, the "
               "rest take the whole span's")
     if pre.get("group"):
-        print(f"  shared prompt start: {pre['length']} tokens (rough; traffic.json says how, "
+        print(f"  shared prefix (opening tokens prompts have in common): {pre['length']} "
+              "tokens (rough; traffic.json says how, "
               "and that BLIS " + rec["format"]["blis"] + " does not use it yet)")
     else:
-        print(f"  no shared prompt start: {pre.get('why_none')}")
+        print(f"  no shared prefix: {pre.get('why_none')}")
     for n in sp["notes"]:
         print(f"  note: {n}")
     if rec.get("warning"):

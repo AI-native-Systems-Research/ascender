@@ -81,8 +81,8 @@ class Ws:
         (self.snap / "verdict" / "summary.json").write_text(json.dumps(
             {"pools": {"pool-a": {"epps_in_use": ["pool-a-epp"]}}}))
 
-    def series(self, folder, rows):
-        p = self.snap / "series" / folder / f"0000.{NS}.json.gz"
+    def series(self, folder, rows, ns=NS):
+        p = self.snap / "series" / folder / f"0000.{ns}.json.gz"
         p.parent.mkdir(parents=True, exist_ok=True)
         body = {"status": "success", "data": {"resultType": "matrix", "result": [
             {"metric": lab, "values": [[t, str(v)] for t, v in pts]} for lab, pts in rows]}}
@@ -185,7 +185,7 @@ def test_the_traffic_of_the_goals_missed_window_from_the_router(w):
     assert wins[0]["output_distribution"]["params"] == {"32": 0.4, "160": 0.6}
     assert c["input_distribution"]["params"] == {"64": 0.2, "320": 0.5, "1280": 0.3}
     assert c["arrival"] == {"process": "poisson"} and c["rate_fraction"] == 1.0
-    # Shared start: hit rate 0.3 x the mean prompt (12.8 + 160 + 384 = 556.8).
+    # Shared prefix: hit rate 0.3 x the mean prompt (12.8 + 160 + 384 = 556.8).
     assert c["prefix_group"] == TR.PREFIX_GROUP and c["prefix_length"] == 167
     # Token counts are integers written as string keys, as BLIS reads them.
     text = (w.study / "twin" / TR.TRAFFIC).read_text()
@@ -341,6 +341,83 @@ def test_without_a_router_the_vllm_counters_and_histograms_are_used(w):
     assert rec["sizes"]["prompt"]["metric"] == "vllm_request_prompt_tokens_bucket"
     assert wins[0]["input_distribution"]["params"] == {"50": 0.5, "550": 0.5}
     assert wins[0]["output_distribution"]["params"] == {"25": 1.0}
+
+
+NS_B = "ns-b"
+EPP_B = {"namespace": NS_B, "app_kubernetes_io_name": "pool-b-epp", "model_name": "model-x"}
+SERVERS_B = [{"namespace": NS_B, "pod": "pool-b-vllm-ccccc"}]
+
+
+def _with_pool_b(w):
+    """A second made-up pool, pool-b, on the same cluster."""
+    doc = dict(CLUSTER, pools=CLUSTER["pools"] + [
+        {"id": "pool-b", "namespace": NS_B, "gpu_type": "chip-y"}],
+        epps=CLUSTER["epps"] + [{"name": "pool-b-epp", "pool": "pool-b", "role": "active",
+                                 "since": None}])
+    (w.ws / "cluster.yaml").write_text(yaml.safe_dump(doc))
+    (w.snap / "verdict" / "summary.json").write_text(json.dumps(
+        {"pools": {"pool-a": {"epps_in_use": ["pool-a-epp"]},
+                   "pool-b": {"epps_in_use": ["pool-b-epp"]}}}))
+
+
+def test_another_pools_router_series_do_not_stop_this_pools_vllm_fallback(w):
+    """pool-b has the router's counter and size histograms; pool-a's EPP has
+    none. pool-a's traffic is read from vLLM's series."""
+    _with_pool_b(w)
+    w.missed("10:00")
+    w.config(None, None)
+    w.cache()
+    w.series("llm_d_epp_request_total", [(EPP_B, counter(lambda t: 600.0))], ns=NS_B)
+    w.series("llm_d_epp_request_input_tokens_bucket", hist(EPP_B, lambda t: PROMPT), ns=NS_B)
+    w.series("llm_d_epp_request_output_tokens_bucket", hist(EPP_B, lambda t: OUTPUT), ns=NS_B)
+    w.vllm_requests([s["pod"] for s in SERVERS])
+    w.series("vllm_request_prompt_tokens_bucket", hist(
+        SERVERS[0], lambda t: {100.0: 5.0, 1000.0: 10.0, INF: 10.0}))
+    w.series("vllm_request_generation_tokens_bucket", hist(
+        SERVERS[0], lambda t: {50.0: 10.0, INF: 10.0}))
+    w.build()
+    doc, rec = w.files()
+    wins = _client(doc)["lifecycle"]["windows"]
+    assert {x["trace_rate"] for x in wins} == {1.0}       # pool-a's 2 x 15 per 30 s
+    assert rec["rate"]["source"] == "vllm"
+    assert rec["rate"]["router_not_used"] == (
+        "router (llm_d_epp_request_total): none of the saved llm_d_epp_request_total series "
+        "is the pool's")
+    for which, folder in (("prompt", "vllm_request_prompt_tokens_bucket"),
+                          ("output", "vllm_request_generation_tokens_bucket")):
+        assert rec["sizes"][which]["source"] == "vllm"
+        assert rec["sizes"][which]["metric"] == folder
+    assert wins[0]["input_distribution"]["params"] == {"50": 0.5, "550": 0.5}
+
+
+def test_each_name_is_tried_for_this_pools_series(w):
+    """pool-b's servers and router use the new names, pool-a's the older
+    ones: pool-a's own series are found under the older names."""
+    _with_pool_b(w)
+    w.missed("10:00")
+    w.series("llm_d_epp_request_total", [(EPP_B, counter(lambda t: 600.0))], ns=NS_B)
+    w.series("llm_d_epp_request_input_tokens_bucket", hist(EPP_B, lambda t: PROMPT), ns=NS_B)
+    w.series("llm_d_epp_request_output_tokens_bucket", hist(EPP_B, lambda t: OUTPUT), ns=NS_B)
+    w.series("inference_objective_request_total", [(EPP, counter(lambda t: 60.0))])
+    w.series("inference_objective_input_tokens_bucket", hist(EPP, lambda t: PROMPT))
+    w.series("inference_objective_output_tokens_bucket", hist(EPP, lambda t: OUTPUT))
+    for new in ("hits", "queries"):
+        w.series(f"vllm_prefix_cache_{new}_total",
+                 [(s, counter(lambda t: 9.0)) for s in SERVERS_B], ns=NS_B)
+    w.series("vllm_gpu_prefix_cache_hits_total", [(s, counter(lambda t: 3.0)) for s in SERVERS])
+    w.series("vllm_gpu_prefix_cache_queries_total",
+             [(s, counter(lambda t: 10.0)) for s in SERVERS])
+    w.build()
+    doc, rec = w.files()
+    assert {x["trace_rate"] for x in _client(doc)["lifecycle"]["windows"]} == {2.0}
+    assert rec["rate"]["source"] == "router"
+    assert rec["rate"]["metric"] == "inference_objective_request_total"
+    assert rec["sizes"]["prompt"]["metric"] == "inference_objective_input_tokens_bucket"
+    assert rec["sizes"]["output"]["metric"] == "inference_objective_output_tokens_bucket"
+    assert rec["prefix"]["hit_rate"] == 0.3
+    assert rec["prefix"]["files"] == [
+        f"snapshots/{DAY}/series/vllm_gpu_prefix_cache_hits_total/",
+        f"snapshots/{DAY}/series/vllm_gpu_prefix_cache_queries_total/"]
 
 
 def test_a_prefill_decode_pool_counts_vllm_requests_on_its_decode_servers(w):
@@ -523,7 +600,7 @@ def test_the_cli_says_what_it_wrote(w):
                            "--workspace", str(w.ws))
     assert code == 0
     assert "09:00 to 11:00 UTC" in out and "24 windows of 5 minutes" in out
-    assert "shared prompt start: 167 tokens" in out
+    assert "shared prefix (opening tokens prompts have in common): 167 tokens" in out
     assert "run it with: blis run --workload-spec traffic.yaml" in out
     code, out, _err = _cli("sim", "traffic", "--case", CASE, "--day", DAY,
                            "--workspace", str(w.ws), "--json")

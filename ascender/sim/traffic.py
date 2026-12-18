@@ -13,8 +13,8 @@ folder (the folder `ascender sim twin` writes; ascender/sim/twin.py):
   traffic.json  where every number came from: the span and why, each
                 window's request count and rate with the saved series it
                 was read from (or how it was spread), which size table
-                each window uses, and the shared prompt start with how
-                rough it is.
+                each window uses, and the shared prefix with how rough
+                it is.
 
 **The format** is BLIS's workload spec at the pinned release, v0.26.0
 (inference-sim sim/workload/spec.go, distribution.go, generator.go).
@@ -48,7 +48,9 @@ file keeps each part at its own time, with no traffic between parts.
 (`llm_d_epp_request_total`, or the older `inference_objective_request_total`)
 over the pool's EPPs that day (goals.pool_views). When the router has none
 for the pool, vLLM's `request_success_total` summed over the pool's
-servers. A pool with prefill and decode servers counts each request on
+servers. Each name is tried in turn, and a name counts only when it holds
+the pool's own series: another pool's series under the newer name never
+hide this pool's under the older one (the same for sizes and the cache). A pool with prefill and decode servers counts each request on
 both, so then only its decode servers count: the series must show which
 those are (their role label, or "prefill" / "decode" in the pod names).
 Whether the pool has prefill servers comes from those series and from the
@@ -76,7 +78,9 @@ window with no size data (no requests, or not read) takes the whole span's
 table, and traffic.json says so and why. With no size data in the whole
 span, it stops: sizes are never invented.
 
-**Shared prompt starts:** one `prefix_group` whose `prefix_length` is the
+**Shared prefix** (the opening tokens many prompts have in common, which
+vLLM's prefix cache keeps and reuses): one `prefix_group` whose
+`prefix_length` is the
 measured prefix-cache hit rate (`prefix_cache_hits_total` /
 `prefix_cache_queries_total` over the pool's servers and the span) times
 the span's mean prompt size. This is rough, and traffic.json says so.
@@ -123,7 +127,7 @@ MAX_SPREAD_S = 900
 #: The BLIS release whose workload spec this file follows.
 FORMAT_REF = "v0.26.0"
 CLIENT_ID = "replay"
-PREFIX_GROUP = "shared-start"
+PREFIX_GROUP = "shared-prefix"
 
 ROUTER_REQUESTS = ("llm_d_epp_request_total", "inference_objective_request_total")
 VLLM_REQUESTS = "vllm:request_success_total"
@@ -139,12 +143,12 @@ CACHE_HITS = ("vllm:prefix_cache_hits_total", "vllm:gpu_prefix_cache_hits_total"
 #: recorder exports these for every pool (rawdata.check_metrics).
 RAW_INPUTS: dict[str, str] = {f"{VLLM_SIZES[k]}_bucket": "namespace" for k in ("prompt", "output")}
 
-ROUGH = ("rough: one shared start for every request, sized from the pool's whole hit rate "
-         "over the span; real prompts share many starts of many lengths")
+ROUGH = ("rough: one shared prefix for every request, sized from the pool's whole hit rate "
+         "over the span; real prompts share many prefixes of many lengths")
 BLIS_PREFIX_NOTE = (f"BLIS {FORMAT_REF} adds a prefix group's tokens only to requests of "
                     "clients without per-window settings (inference-sim sim/workload/"
                     "generator.go, generateRequestsForWindow does not add them), so for this "
-                    "file the shared start has no effect yet; the prompt sizes are not "
+                    "file the shared prefix has no effect yet; the prompt sizes are not "
                     "shortened by it")
 
 
@@ -397,11 +401,31 @@ def _folder(metric: str) -> str:
     return metric.replace(":", "_")
 
 
-def _first(series: wr.Series, names: Sequence[str], suffix: str = "") -> Optional[str]:
+def _has(series: wr.Series, folder: str, keep: Any) -> bool:
+    """Whether a saved series of the metric is one `keep` takes (the pool's)."""
+    for chunk in series.chunks(folder):
+        if any(keep(lab) for lab, _pts in chunk):
+            return True
+    return False
+
+
+def _first(series: wr.Series, names: Sequence[str], keep: Any, suffix: str = ""
+           ) -> Optional[str]:
+    """The first of `names` (as its folder) with a saved series of the pool.
+    A name whose series are all another pool's does not count, so the next
+    name is tried."""
     for n in names:
-        if series.files(_folder(n) + suffix):
+        if series.files(_folder(n) + suffix) and _has(series, _folder(n) + suffix, keep):
             return _folder(n)
     return None
+
+
+def _none_of(series: wr.Series, names: Sequence[str], suffix: str = "") -> str:
+    """Why none of `names` gave the pool's series."""
+    saved = [_folder(n) + suffix for n in names if series.files(_folder(n) + suffix)]
+    if not saved:
+        return f"no {_folder(names[0]) + suffix} saved that day"
+    return f"none of the saved {' or '.join(saved)} series is the pool's"
 
 
 def _table(kind: str, series: wr.Series, folder: str, day: str, wins: list, keep: Any
@@ -587,15 +611,15 @@ def rates(series: wr.Series, view: Any, day: str, wins: list, config: Config
     first, else vLLM's; each must give every window of the span."""
     tried = []
     keep, why = _epp_side(view)
-    name = _first(series, ROUTER_REQUESTS)
-    if keep is not None and name is not None:
+    name = _first(series, ROUTER_REQUESTS, keep) if keep is not None else None
+    if name is not None:
         got, why = counts(series, name, day, wins, keep)
         if got is not None:
             return ({"source": "router", "metric": name, "file": f"snapshots/{day}/series/{name}/",
                      "over": f"the pool's EPPs: {', '.join(view.epps or [])}"}, got)
     tried.append(f"router ({ROUTER_REQUESTS[0]}): "
                  + (why if keep is None or name is not None
-                    else f"no {ROUTER_REQUESTS[0]} saved that day"))
+                    else _none_of(series, ROUTER_REQUESTS)))
     folder = _folder(VLLM_REQUESTS)
     if not series.files(folder):
         tried.append(f"vLLM ({VLLM_REQUESTS}): none saved that day")
@@ -632,8 +656,8 @@ def size_tables(series: wr.Series, view: Any, day: str, wins: list, which: str,
     router's histogram first, else vLLM's."""
     tried = []
     keep, why = _epp_side(view)
-    name = _first(series, ROUTER_SIZES[which], "_bucket")
-    if keep is not None and name is not None:
+    name = _first(series, ROUTER_SIZES[which], keep, "_bucket") if keep is not None else None
+    if name is not None:
         row, why = _row(_table("bucket", series, name + "_bucket", day, wins, keep), len(wins))
         if row is not None and any((wr.requests(r.value) or 0) > 0 for r in row if r.known):
             return ({"source": "router", "metric": name + "_bucket",
@@ -642,7 +666,7 @@ def size_tables(series: wr.Series, view: Any, day: str, wins: list, which: str,
         why = why or "no request in the span"
     tried.append(f"router ({ROUTER_SIZES[which][0]}): "
                  + (why if keep is None or name is not None
-                    else f"no {ROUTER_SIZES[which][0]}_bucket saved that day"))
+                    else _none_of(series, ROUTER_SIZES[which], "_bucket")))
     folder = _folder(VLLM_SIZES[which]) + "_bucket"
     if not series.files(folder):
         tried.append(f"vLLM ({VLLM_SIZES[which]}): none saved that day")
@@ -698,12 +722,13 @@ def hit_rate(series: wr.Series, view: Any, day: str, parts: Sequence[tuple[float
         return None, ("the pool shares its namespace and has no server_label, so its servers' "
                       "series can't be told apart")
     got = {}
+    keep = goals.server_keep(view, None)
     for key, names in (("queries", CACHE_QUERIES), ("hits", CACHE_HITS)):
-        name = _first(series, names)
+        name = _first(series, names, keep)
         if name is None:
-            return None, f"no {names[0]} saved that day"
+            return None, _none_of(series, names)
         # A ratio over each whole part: a gap's increase still counts.
-        t = wr.counter_table(series, name, day, keep=goals.server_keep(view, None),
+        t = wr.counter_table(series, name, day, keep=keep,
                              spans=list(parts), max_step_s=math.inf)
         row, why = _row(t, len(parts))
         if row is None:

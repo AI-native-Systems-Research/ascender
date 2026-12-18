@@ -1608,7 +1608,8 @@ two files in the same `twin/` folder:
 - `traffic.json`: where each number came from. The span and why, each
   window's request count with the saved series it was read from (or how
   it was spread), which size table each window uses, and the shared
-  prompt start, with how rough it is.
+  prefix (the opening tokens many prompts have in common, which vLLM's
+  prefix cache reuses), with how rough it is.
 
 The span is each problem window plus one warm-up hour before it. Problem
 windows close together share one part; the hours between parts far apart
@@ -1631,7 +1632,7 @@ and with no other it stops. The sizes come from the
 router's prompt and output size histograms, else vLLM's
 (`request_prompt_tokens`, `request_generation_tokens`, which the recorder
 now saves for every pool). A window with no size data takes the whole
-span's table. The shared prompt start (`prefix_group`) is sized from the
+span's table. The shared prefix (`prefix_group`) is sized from the
 measured prefix-cache hit rate times the mean prompt size. It is rough, and
 BLIS v0.26.0 does not yet add it for a client with per-window rates, so it
 has no effect for now; `traffic.json` says both.
