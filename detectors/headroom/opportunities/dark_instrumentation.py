@@ -46,8 +46,8 @@ MFU_ENTRY_ID = "HL-005-mfu-dark"
 # Three counters, scraped on every server, increase EXACTLY 0 over 7 days.
 MFU_METRICS = (
     "vllm:estimated_flops_per_gpu_total",
-    "vllm:estimated_bytes_transferred_per_gpu_total",
-    "vllm:estimated_bytes_loaded_per_gpu_total",
+    "vllm:estimated_write_bytes_per_gpu_total",
+    "vllm:estimated_read_bytes_per_gpu_total",
 )
 
 # ─── HL-005-predictor-dark ────────────────────────────────────────────────

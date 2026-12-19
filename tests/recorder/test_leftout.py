@@ -37,7 +37,7 @@ UNAVAILABLE = {"$DCGM_SELECTOR": "namespace ns-a holds several pools; GPU metric
                                  "pool label, so the pool's server names are needed"}
 
 GPU = "DCGM_FI_DEV_GPU_UTIL"
-BYTES = "vllm:estimated_bytes_loaded_per_gpu_total"
+BYTES = "vllm:estimated_read_bytes_per_gpu_total"
 
 
 def q(tool, label, query, pool="alpha", day=DAY):
