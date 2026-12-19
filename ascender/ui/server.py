@@ -31,7 +31,11 @@ Safety:
 
 1. It refuses to start when the unattended flag is set, and each action
    checks again.
-2. It listens on 127.0.0.1 only, on a free port.
+2. It listens on 127.0.0.1 only. The port is the workspace's own
+   (steady_port: from its path, 38000 to 38999), so the browser keeps the
+   page's read marks, pins and column widths across restarts (it keeps
+   them per port); a free one when that is taken. The token below guards
+   it either way.
 3. Each start makes a new random token, printed once and never written to
    disk. The link sets it as a cookie; every request needs the cookie, or
    the answer is 403.
@@ -51,6 +55,7 @@ view never reads half of one.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import json
 import mimetypes
@@ -71,8 +76,12 @@ from ascender.ui import actions, api, data, helper as helper_mod
 WEB = Path(__file__).resolve().parent / "web"
 #: The window's own files (the vendored ones are listed in their manifest).
 WEB_FILES = ("index.html", "app.css", "app.js", "dom.js", "inbox.js", "pane.js",
-             "config.js", "helper.js", "plex.css", "favicon.svg")
+             "config.js", "helper.js", "split.js", "plex.css", "favicon.svg")
 COOKIE = "ascender_ui"     # the port is added: one cookie per running server
+#: Each workspace's own port is PORT_BASE plus a number from its path, below
+#: PORT_SPAN.
+PORT_BASE = 38000
+PORT_SPAN = 1000
 TOKEN_HEADER = "X-Ascender-Token"
 MAX_BODY = 64 * 1024
 HEADERS = {
@@ -277,8 +286,9 @@ class Handler(BaseHTTPRequestHandler):
                     page = int(q.get("page") or 1)
                 except ValueError:
                     page = 1
+                pinned = [p for p in (q.get("pinned") or "").split(",") if p]
                 return api.inbox_view(ws, q.get("folder") or "needs", pool=q.get("pool", ""),
-                                      q=q.get("q", ""), page=page)
+                                      q=q.get("q", ""), page=page, pinned=pinned)
             if path == "/api/config":
                 return api.config_view(ws, self.server.environ)
             if path == "/api/find":
@@ -425,6 +435,29 @@ def _say(text: str) -> None:
     print(text, flush=True)     # the link must show at once, even through a pipe
 
 
+def steady_port(ws: Path) -> int:
+    """The workspace's own port: the same on every start, so the page's
+    browser storage (kept per port) is the same too."""
+    digest = hashlib.sha256(str(Path(ws).resolve()).encode("utf-8")).digest()
+    return PORT_BASE + int.from_bytes(digest[:4], "big") % PORT_SPAN
+
+
+def make_server(ws: Path, port: int = 0, *, environ: Optional[Mapping[str, str]] = None,
+                out: Callable[[str], None] = _say) -> AppServer:
+    """The server on `port`, else on the workspace's own port, else (that
+    one taken) on a free port, saying so."""
+    if port:
+        return AppServer(ws, port=port, environ=environ)
+    own = steady_port(ws)
+    try:
+        return AppServer(ws, port=own, environ=environ)
+    except OSError:
+        srv = AppServer(ws, port=0, environ=environ)
+        out(f"This workspace's own port, {own}, is in use (is the page already open?), so "
+            f"this run uses {srv.port}: its read marks, pins and column widths start empty.")
+        return srv
+
+
 def serve(args: argparse.Namespace, *, out: Callable[[str], None] = _say,
           environ: Optional[Mapping[str, str]] = None,
           opener: Optional[Callable[[str], Any]] = None) -> int:
@@ -439,7 +472,7 @@ def serve(args: argparse.Namespace, *, out: Callable[[str], None] = _say,
     except facts.FactsError as exc:
         print(f"ascender ui: {exc}", file=sys.stderr)
         return 2
-    srv = AppServer(ws, port=args.port or 0, environ=environ)
+    srv = make_server(ws, args.port or 0, environ=environ, out=out)
     shown = str(ws).replace(str(Path.home()), "~", 1) if str(ws).startswith(str(Path.home())) \
         else str(ws)
     out(f"Ascender UI for workspace {shown}")
@@ -467,6 +500,8 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("ui", help="the page: your findings in the browser (owner only; this "
                                   "machine only)")
     p.add_argument("--workspace", default=None)
-    p.add_argument("--port", type=int, default=0, help="default: a free port")
+    p.add_argument("--port", type=int, default=0,
+                   help="default: the workspace's own port (the same each time, so the page "
+                        "keeps what you marked), or a free one if it is taken")
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
     p.set_defaults(func=serve)

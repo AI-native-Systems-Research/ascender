@@ -382,14 +382,24 @@ function helper() {
     "but never record a choice. Only the buttons in the pane act.",
   "ascender cluster change draft --set-helper-command '[...]'",
   kv([["Command", s.command ? h("code", {}, JSON.stringify(s.command)) : null],
-    ["Folder", s.folder], ...(s.problem ? [["Problem", s.problem]] : [])]),
+    ["Folder", s.folder],
+    ["From", { setup: `the agent setup was run with (${s.host}); nothing in cluster.yaml`,
+      "cluster.yaml": "cluster.yaml", off: "off (cluster.yaml says helper_command: false)" }[s.source]],
+    ...(s.problem ? [["Problem", s.problem]] : [])]),
   h("p", { class: "small muted" }, "For example: ", ex.join("  or  "), ". The folder is where " +
     "the agent runs, with its guards: the scheduled run's folder can be used again."),
-  editButton("Edit", () => clusterForm("Helper bot", (b) => b.append(
-    field("textarea", "helper_command", "The command, one part per line", { rows: 4,
-      placeholder: (s.examples || [[]])[0].join("\n") }),
-    field("text", "helper_folder", "The folder it runs in", { placeholder: s.folder || "" }),
-    h("cds-checkbox", { name: "clear_helper", value: "1" }, "Take it out")))))];
+  editButton(s.source === "off" ? "Turn it on" : "Change", () => clusterForm("Helper bot",
+    (b) => b.append(
+      field("textarea", "helper_command", "The command, one part per line", { rows: 4,
+        placeholder: (s.command || (s.examples || [[]])[0]).join("\n") }),
+      field("text", "helper_folder", "The folder it runs in", { placeholder: s.folder || "" }),
+      // Only a helper that is on can be turned off.
+      ...(s.command ? [
+        h("cds-checkbox", { name: "clear_helper", value: "1" }, "Turn the helper bot off"),
+        h("p", { class: "small muted" }, "Writes helper_command: false in cluster.yaml. The " +
+          "page's chat then asks nothing of your agent, and says the helper is off. Leave " +
+          "the two boxes above empty when you tick this. Name a command here to turn it on " +
+          "again.")] : [])))))];
 }
 
 // -- Environment ------------------------------------------------------------- //

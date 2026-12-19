@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import pytest
 
 import guide_fakes as gf
 import ui_fakes
-from ascender import inbox, unattended
+from ascender import inbox, ledger, unattended
 from ascender.cases import store
 from ascender.ui import actions, api, data, links, server
 from test_findings_handoffs import made
@@ -97,6 +98,20 @@ def test_the_search_and_the_pool_filter_narrow_the_cards(gws):
     gws.item("blind-spot", case_id="oak-1")
     gws.item("blind-spot", case_id="oak-2", pool="elm")
     assert {c["pool"] for c in _cards(api.inbox_view(gws.root, "needs", pool="elm"))} == {"elm"}
+    # The pool filter's choices are the pool IDs, as the filter takes them
+    # (not the pools' records, which showed as "[object Object]").
+    ids = [p["id"] for p in data.cluster_info(gws.root)["pools"]]
+    assert ids and api.inbox_view(gws.root, "needs")["pools"] == ids
+
+
+def test_the_pool_filter_picks_out_what_is_about_the_whole_cluster(gws):
+    # The page names ledger.CLUSTER "Whole cluster" and offers it in the
+    # pool filter: it picks only the cards about no one pool.
+    gws.item("blind-spot", case_id="oak-1")
+    gws.item("blind-spot", pool=ledger.CLUSTER)
+    got = _cards(api.inbox_view(gws.root, "needs", pool=ledger.CLUSTER))
+    assert got and {c["pool"] for c in got} == {ledger.CLUSTER}
+    assert ledger.CLUSTER not in api.inbox_view(gws.root, "needs")["pools"]
     assert len(_cards(api.inbox_view(gws.root, "needs", q="errors oak"))) == 1
     assert _cards(api.inbox_view(gws.root, "needs", q="no such words")) == []
 
@@ -112,6 +127,24 @@ def test_the_folders_hold_progress_done_and_all(gws):
     assert [c["id"] for c in done if c["type"] == "finding"] == ["oak-3"]
     assert done[0]["kind"] == "done"
     assert {"oak-1", "oak-2", "oak-3"} <= every
+
+
+def test_pinned_cards_come_first_on_the_first_page(gws, monkeypatch):
+    for i in range(3):
+        gws.item("blind-spot", case_id="oak-1", key=["k", i])
+    monkeypatch.setattr(api, "PAGE_SIZE", 2)
+    last = _cards(api.inbox_view(gws.root, "needs", page=2))[-1]
+    key = f"{last['type']}:{last['id']}"
+    v = api.inbox_view(gws.root, "needs", pinned=[key, "item:no-such-card"])
+    first = v["groups"][0]
+    assert first["key"] == "pinned" and [c["id"] for c in first["cards"]] == [last["id"]]
+    assert first["cards"][0]["pinned"] is True and first["cards"][0]["group"] == last["list"]
+    # Once only, and the count and the pages do not change.
+    assert [c["id"] for c in _cards(v)].count(last["id"]) == 1
+    assert v["total"] == 3 and v["pages"] == 2
+    # A pin does not bring a card past the filters.
+    assert not api.inbox_view(gws.root, "needs", q="no such words",
+                              pinned=[key])["groups"][0]["cards"]
 
 
 def test_a_page_of_cards_and_a_bad_folder(gws, monkeypatch):
@@ -469,3 +502,47 @@ def test_the_studys_answer_comes_with_its_head_and_file():
     assert a["head"].startswith("Not approved yet.") and "operator-config" in a["head"]
     assert api._answer("oak-1", {"answer": {"text": "x", "file": "/elsewhere"}})["file"] is None
     assert api._answer("oak-1", {}) is None
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_the_page_keeps_its_port_from_start_to_start(gws, monkeypatch):
+    # The browser keeps read marks, pins and column widths per port: the
+    # same workspace gets the same port each time.
+    own = server.steady_port(gws.root)
+    assert server.PORT_BASE <= own < server.PORT_BASE + server.PORT_SPAN
+    assert server.steady_port(gws.root) == own
+    port = _free_port()
+    monkeypatch.setattr(server, "steady_port", lambda ws: port)
+    said = []
+    srv = server.make_server(gws.root, environ={}, out=said.append)
+    try:
+        assert srv.port == port and said == []
+    finally:
+        srv.server_close()
+
+
+def test_a_taken_port_falls_back_to_a_free_one_and_says_so(gws, monkeypatch):
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        monkeypatch.setattr(server, "steady_port", lambda ws: port)
+        said = []
+        srv = server.make_server(gws.root, environ={}, out=said.append)
+        try:
+            assert srv.port != port
+            assert len(said) == 1 and f"{port}, is in use" in said[0] and str(srv.port) in said[0]
+        finally:
+            srv.server_close()
+    # --port still wins.
+    given = _free_port()
+    srv = server.make_server(gws.root, given, environ={}, out=said.append)
+    try:
+        assert srv.port == given
+    finally:
+        srv.server_close()

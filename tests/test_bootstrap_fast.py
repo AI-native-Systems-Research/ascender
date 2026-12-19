@@ -25,10 +25,11 @@ import yaml
 
 import made_up_cluster as mu
 from ascender import cli, ledger, pool_state, skill_links, unattended
-from ascender.bootstrap import fast, status as bstatus
+from ascender.bootstrap import fast, guard, status as bstatus
 from ascender.bootstrap.steps import NAMES
 from ascender.collect import kube
 from ascender.recorder import prom, record
+from ascender.ui import helper
 from detectors.core import safety, timing
 
 from test_bootstrap_status import SKILL_NAMES, fake_repo, not_the_real_home, tree
@@ -986,8 +987,13 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
         assert (o.ws / "baselines" / pid / "rule-pack.yaml").is_file()
         assert (o.ws / "cost-models" / f"{pid}.yaml").is_file()
         assert pool_state.pool_state(o.ws, pid).watched
-    # The guard and the skill links are written.
+    # The guard and the skill links are written. The page's helper works at
+    # once, with the agent setup was run with, and nothing written for it.
     assert (o.ws / ".claude" / "settings.json").is_file()
+    hs = helper.settings(o.ws)
+    assert hs["command"] == list(guard.HELPER_COMMANDS["claude-code"]) and hs["problem"] is None
+    assert hs["source"] == "setup" and hs["folder"] == str(o.ws.resolve())
+    assert "guide" not in yaml.safe_load((o.ws / "cluster.yaml").read_text())
     for folder in (".agents", ".claude"):
         for n in SKILL_NAMES:
             assert os.readlink(o.home / folder / "skills" / n) == str(o.repo / "skills" / n)

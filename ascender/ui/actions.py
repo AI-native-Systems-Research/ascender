@@ -1365,8 +1365,8 @@ def _cluster_edits(form: Mapping[str, Sequence[str]]) -> tuple[dict[str, Any], l
     hfolder = take("helper_folder")
     clear_helper = take("clear_helper") == "1"
     if (hparts or hfolder) and clear_helper:
-        raise ActionError("give a new helper command or folder, or tick \"take it out\", "
-                          "not both")
+        raise ActionError("give a new helper command or folder, or tick \"Turn the helper "
+                          "bot off\" with both boxes empty, not both")
     if hparts:
         keep["helper_command"] = hparts
         kw["set_helper_command"] = hparts

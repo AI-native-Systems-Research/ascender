@@ -16,12 +16,13 @@ import "/web/vendor/carbon/notification.min.js";
 import "/web/vendor/carbon/accordion.min.js";
 import "/web/vendor/carbon/toggle.min.js";
 import "/web/vendor/carbon/inline-loading.min.js";
-import { h, clear, icon, getJSON, postJSON, toast, setToken, setWho, who, values, field }
+import { h, clear, icon, getJSON, postJSON, toast, setToken, setWho, who, values, field, poolWords }
   from "/web/dom.js";
 import * as inbox from "/web/inbox.js";
 import * as pane from "/web/pane.js";
 import * as config from "/web/config.js";
 import * as helper from "/web/helper.js";
+import * as split from "/web/split.js";
 
 // How often the window asks whether anything changed (the old pages: 15 s).
 const POLL_MS = 5000;
@@ -75,6 +76,7 @@ async function route() {
   }
   inboxView.hidden = false;
   configView.hidden = true;
+  split.fit();
   const folderChanged = app.state.view !== "inbox" || app.state.folder !== r.folder;
   app.state.view = "inbox";
   if (folderChanged) app.state.page = 1;
@@ -114,6 +116,7 @@ async function poll() {
   const cases = p.fingerprint !== app.prints.fingerprint;
   const cfg = p.config !== app.prints.config;
   app.prints = p;
+  if (cfg) await helper.refresh();
   if (cases && app.state.view === "inbox") {
     await inbox.refresh({ keep: true });
     await pane.changed();
@@ -123,6 +126,7 @@ async function poll() {
 
 export async function refreshAll() {
   try { app.prints = await getJSON("/api/changed"); } catch (_) { /* the poll says so */ }
+  await helper.refresh();
   if (app.state.view === "inbox") {
     await inbox.refresh({ keep: true });
     await pane.reload();
@@ -141,7 +145,7 @@ function goCard(card) {
   if (!card) return null;
   const rows = [];
   const row = (k, v) => v ? rows.push(h("tr", {}, h("th", {}, k), h("td", {}, v))) : null;
-  row("Finding", `${card.finding.title}${card.finding.pool_id ? " · " + card.finding.pool_id : ""}`);
+  row("Finding", `${card.finding.title}${card.finding.pool_id ? " · " + poolWords(card.finding.pool_id) : ""}`);
   row("What was found", card.found);
   row("Worth", card.worth);
   if ((card.plan_plain || []).length) row("The plan, in plain words",
@@ -311,6 +315,7 @@ async function boot() {
   pane.init(app);
   config.init(app);
   helper.init(app);
+  split.init();
   try { app.prints = await getJSON("/api/changed"); } catch (_) { /* the poll says so */ }
   window.addEventListener("hashchange", route);
   await route();

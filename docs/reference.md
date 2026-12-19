@@ -101,9 +101,11 @@ Ctrl-C to stop.
 ```
 
 It is laid out like a mail program: the folders on the left, the cards
-of one folder in the middle, and the reading pane on the right. On a
-narrow screen the folders go on top and the pane opens in place of the
-list. The window uses IBM's Carbon design, in a light or a dark theme
+of one folder in the middle, and the reading pane on the right. Drag
+the border on either side of the cards to make a column wider or
+narrower (double-click a border to put it back); the widths are kept in
+this browser only. On a narrow screen the folders go on top and the pane
+opens in place of the list. The window uses IBM's Carbon design, in a light or a dark theme
 (the moon button, top right).
 
 - **The folders.** Each shows how many cards it holds.
@@ -127,10 +129,15 @@ list. The window uses IBM's Carbon design, in a light or a dark theme
 - **A card** shows its kind (Go, Question, Setup, Hand-off, Config
   change, Routine, Needs a chat), how far over its goal the finding is
   (a miss of 5× or more is red), the title, what it asks, the short ID,
-  the pool and its age. A card you have not opened yet is in bold (kept
-  in this browser only). Above the list: "New question", a search box
-  (it matches a title, a short ID such as `F-33`, an ID or a pool) and
-  the pool to show. ↑ and ↓ move along the list; Enter opens the card.
+  the pool ("Whole cluster" when it is about no one pool) and how long
+  ago it was first seen. A card you have not opened yet is in bold, with
+  a blue bar at its left. Hover a card for its two buttons: mark it read
+  or unread, and pin it to the top or unpin it. Pinned cards come first,
+  in a "Pinned" group, with a pin on each. Read, unread and pins are kept
+  in this browser only. Above the list: "New question" and a search box
+  (it matches a title, a short ID such as `F-33`, an ID or a pool). On
+  the right of the folder's name: the filters, for now the pool to show
+  (or "Whole cluster"). ↑ and ↓ move along the list; Enter opens the card.
 - **Titles**: when the notes give a "Short title:", the cards and the
   pane show it in place of the full title (the full title stays under
   it in the pane). Every title ends with what was first measured ("... at
@@ -273,11 +280,21 @@ pane, with two or three quick questions drawn from the finding's open
 leads and its next step. Each finding has its own thread; the button's
 panel shows the same thread when that finding is open.
 
-- **Set it up** in Configuration, Helper bot, or with `ascender cluster
+- **It works from the start.** With no helper named in `cluster.yaml`,
+  it asks the agent you ran setup with (the one the workspace's guard
+  file is for), in the workspace: `["claude", "-p", "--permission-mode",
+  "dontAsk"]` for Claude Code, `["codex", "exec", "--sandbox",
+  "read-only"]` for Codex. Nothing is written for that, so there is
+  nothing to approve. For another agent, name yours as below.
+  Configuration, Helper bot, says which one is in use and where it comes
+  from.
+- **Change it** in Configuration, Helper bot, or with `ascender cluster
   change draft --why TEXT --by NAME --set-helper-command '["claude", "-p",
   "--permission-mode", "dontAsk"]'` (or `["codex", "exec", "--sandbox",
   "read-only"]`), with `--set-helper-folder PATH` for its folder.
-  `--clear-helper-command` takes both out.
+  `--clear-helper-command` turns the helper off: it writes
+  `helper_command: false` and takes the folder out (in the page: "Turn
+  the helper bot off"). Name a command again to turn it back on.
   These write `guide.helper_command` and `guide.helper_folder` in
   `cluster.yaml`, only on your go on the `cluster-change` card. The
   standing rule never applies them. The command is a list, checked as the
@@ -292,14 +309,19 @@ panel shows the same thread when that finding is open.
   time; a reply is stopped after 3 minutes, or when you press Stop.
 - The conversation is kept only in the running window's memory. It is
   never written to disk, and it is gone when you stop `ascender ui`.
-- With no command set, the helper says how to set one.
+- With no command (another agent, or turned off), the helper says how
+  to set one. A change shows in the page without a reload.
 
 How it runs:
 
 - It finds the workspace the same way every other command does
   (`--workspace`, then `$ASCENDER_WORKSPACE`, then the current folder if
-  it holds a `cluster.yaml`). `--port N` picks the port; `--no-open` does
-  not open the browser.
+  it holds a `cluster.yaml`). Each workspace has its own port (from its
+  folder, 38000 to 38999), the same every time, because the browser keeps
+  what you marked (read, unread, pins, column widths) per port. If that
+  port is in use, it takes a free one and says so; what you marked starts
+  empty for that run. `--port N` picks the port; `--no-open` does not
+  open the browser.
 - Every view reads the files again. The window checks every few seconds
   whether a file changed, and redraws when one did. While you type in a
   form or a Confirm is open, it shows a line instead, so nothing you typed
