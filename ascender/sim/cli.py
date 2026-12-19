@@ -279,13 +279,13 @@ def _cmd_install(args) -> int:
 
 def _cmd_twin(args) -> int:
     import os
-    from ascender.investigation import sim_check as SC
+    from ascender.sim import fields as FD
     from ascender.recorder import cli as rcli
     from ascender.sim import twin as T
     if not rcli.resolve_workspace(args):
         return 2
     ws = Path(os.path.expanduser(args.workspace))
-    facts, problem = SC.load_facts(SC.facts_file())
+    facts, problem = FD.load_facts(FD.facts_file())
     try:
         if facts is None:
             raise T.TwinError(f"BLIS's field list can't be used: {problem}")

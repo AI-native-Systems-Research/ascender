@@ -135,7 +135,7 @@ def pick(field: Optional[str], value_classes: Any, *, limit: int = PICK) -> dict
     """The candidate values for one vLLM field: {"field", "values", "type",
     "how", "warnings": {value text: warning}} and, when there are none,
     "why". `value_classes` is the field's `blis fields` entry's."""
-    from ascender.investigation import sim_check as SC
+    from ascender.sim import fields as FD
     out: dict[str, Any] = {"field": field, "values": [], "type": None, "how": None,
                            "warnings": {}}
     vc = value_classes if isinstance(value_classes, Mapping) else None
@@ -162,7 +162,7 @@ def pick(field: Optional[str], value_classes: Any, *, limit: int = PICK) -> dict
     out["how"] = HOW[kind] + (f"; {len(out['values'])} of {len(vals)} kept, evenly spread"
                               if len(out["values"]) < len(vals) else "")
     for v in out["values"]:
-        w = SC.outside_tested(text(v), vc)
+        w = FD.outside_tested(text(v), vc)
         if w:
             out["warnings"][text(v)] = f"{w}, so BLIS's answer for it is less sure"
     return out
@@ -182,10 +182,10 @@ def from_answer(answer: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     if answer.get("answer") != "yes" or answer.get("value") is not None:
         return None
     if answer.get("kind") == "load":
-        from ascender.investigation import sim_check as SC
-        return {"field": "load", "values": list(SC.DEFAULT_LOADS), "type": "load",
+        from ascender.sim import fields as FD
+        return {"field": "load", "values": list(FD.DEFAULT_LOADS), "type": "load",
                 "how": ("the default loads: today's traffic times each of "
-                        + ", ".join(f"{k:g}" for k in SC.DEFAULT_LOADS)
+                        + ", ".join(f"{k:g}" for k in FD.DEFAULT_LOADS)
                         + ", each with BLIS's settle detector"), "warnings": {}}
     if answer.get("kind") != "vllm":
         return None
