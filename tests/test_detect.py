@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ast
 import json
+import runpy
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -644,6 +646,41 @@ def test_real_entry_points_start_through_the_runner_like_a_direct_call(tool, tmp
                             check=False)
     assert direct.returncode == 0, direct.stderr
     assert got.stdout == direct.stdout and got.stdout
+
+
+def test_boot_without_an_entry_point_prints_usage_and_runs_nothing(tmp_path):
+    got = subprocess.run([sys.executable, "-I", str(detect.BOOT)],
+                         capture_output=True, text=True, cwd=str(tmp_path), timeout=60,
+                         check=False)
+    assert got.returncode == 2
+    assert "usage: detector_boot.py <entry point>" in got.stderr
+    assert got.stdout == ""
+
+
+@pytest.mark.parametrize("tool", detect.TOOLS)
+def test_entry_point_refuses_when_no_detectors_package_is_found(tool, monkeypatch):
+    """Started by path where `detectors` cannot be imported at all: the tool
+    stops with a hint instead of running."""
+    monkeypatch.setitem(sys.modules, "detectors", None)      # import fails
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(str(detect.default_programs()[tool]), run_name="__main__")
+    hint = str(stop.value.code)
+    assert hint.startswith(f"detectors/{tool}/__main__.py: start the ")
+    assert f"as `python3 -m detectors.{tool} ...` from the root of its checkout" in hint
+
+
+@pytest.mark.parametrize("tool", detect.TOOLS)
+def test_entry_point_refuses_a_detectors_package_from_elsewhere(tool, monkeypatch, tmp_path):
+    """A `detectors` package found first on the import path (another checkout,
+    an installed copy) is not this checkout's: the tool refuses to run."""
+    other = types.ModuleType("detectors")
+    other.__file__ = str(tmp_path / "other" / "detectors" / "__init__.py")
+    monkeypatch.setitem(sys.modules, "detectors", other)
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(str(detect.default_programs()[tool]), run_name="__main__")
+    hint = str(stop.value.code)
+    assert hint.startswith(f"detectors/{tool}/__main__.py: start the ")
+    assert f"as `python3 -m detectors.{tool} ...` from the root of its checkout" in hint
 
 
 # --------------------------------------------------------------------------- #
