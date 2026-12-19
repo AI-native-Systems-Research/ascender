@@ -358,7 +358,7 @@ class InstallSmoke(unittest.TestCase):
         # there would make the target dirty and every prepare refuse (D4).
         # (Since merge step 2 the tools live in Ascender's checkout, never in
         # the target; a tool that still sets the flag sets it before it
-        # imports a sibling.)
+        # imports any Ascender module, a sibling or one under ascender/sim.)
         scripts = REPO / "ascender" / "investigation"
         seen = 0
         for p in sorted(scripts.glob("*.py")):
@@ -367,7 +367,7 @@ class InstallSmoke(unittest.TestCase):
                 seen += 1
                 with self.subTest(script=p.name):
                     self.assertLess(text.index("\nsys.dont_write_bytecode = True"),
-                                    text.index("\nfrom ascender.investigation"))
+                                    text.index("\nfrom ascender."))
         self.assertGreater(seen, 0)
         # validate_answer.py stays unchanged (R7); the runtime runs it with -B.
         from ascender.investigation.runtime import results
