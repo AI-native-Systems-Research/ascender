@@ -640,18 +640,8 @@ def check_answer(fields: Mapping[str, str], *, iid: str, code: str) -> str:
 
 def write_read_only(path: Path, data: bytes) -> None:
     """Write a read-only copy, safe to run twice (temp file, then rename)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    if tmp.exists():
-        os.chmod(tmp, 0o600)
-        tmp.unlink()
-    tmp.write_bytes(data)
-    os.chmod(tmp, 0o444)
-    os.replace(tmp, path)
+    files.atomic_write_bytes(path, data, mode=0o444)
 
 
 def write_text_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    files.atomic_write_bytes(path, data)

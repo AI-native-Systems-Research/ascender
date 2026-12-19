@@ -183,6 +183,8 @@ ALLOWED_STDLIB = {
     # Added for detectors/core: tempfile for temp-then-rename writes, threading for
     # locks only. threading.Timer is still banned by the scheduler scan.
     "tempfile", "threading",
+    # contextlib for files.atomic_open's @contextmanager only (#203).
+    "contextlib",
 }
 ALLOWED_THIRD_PARTY = {"requests", "yaml"}
 # Banned by name. Checked first, so no allowed or local name can let one in.

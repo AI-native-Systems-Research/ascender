@@ -73,6 +73,7 @@ from typing import Any, Iterable, Iterator, Mapping, Optional
 import yaml
 
 from ascender.recorder.model import CLUSTER, Question, to_json
+from detectors.core import files
 from detectors.headroom import state_names
 
 #: No default path; see ascender.recorder.cli.resolve_workspace.
@@ -1313,16 +1314,7 @@ def _variables(day: date, d: Path, real_cluster: Path, cluster: Path,
 # --------------------------------------------------------------------------- #
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    files.atomic_write_text(path, text)
 
 
 #: The not_collected.json entry a reused (fallback) question list leaves.

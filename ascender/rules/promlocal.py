@@ -315,8 +315,7 @@ def write_day(snapshot: Path, metrics: Sequence[str], dest: Path,
               keep: Callable[[Mapping[str, str]], bool]) -> dict[str, int]:
     """One day's OpenMetrics file. Returns samples per metric."""
     counts: dict[str, int] = {}
-    tmp = dest.with_name(f".{dest.name}.tmp")
-    with tmp.open("w", encoding="utf-8") as f:
+    with files.atomic_open(dest) as f:
         for m in sorted(metrics):
             n = 0
             for line in day_lines(snapshot, m, keep):
@@ -324,7 +323,6 @@ def write_day(snapshot: Path, metrics: Sequence[str], dest: Path,
                 n += 1
             counts[m] = n
         f.write("# EOF\n")
-    os.replace(tmp, dest)
     return counts
 
 

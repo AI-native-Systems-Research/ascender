@@ -21,10 +21,10 @@ temp file in the study dir and os.replace, so a crash leaves the old file.
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from pathlib import Path
 from typing import Callable
+
+from detectors.core import files
 
 COLLECTION_VERSION = 2
 COLLECTION_FILE = "collection.json"
@@ -67,19 +67,10 @@ def update_collection(study: Path, mutate: Callable[[dict], None]) -> Path:
     ordered = {"collection_version": COLLECTION_VERSION}
     ordered.update((k, v) for k, v in doc.items() if k != "collection_version")
     text = json.dumps(ordered, indent=2) + "\n"
-    path = study / COLLECTION_FILE
-    fd, tmp = tempfile.mkstemp(prefix=".collection.", suffix=".tmp", dir=study)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    return path
+    if not study.is_dir():
+        # Never create a study folder here: a missing one is a wrong path.
+        raise FileNotFoundError(f"no study folder at {study}")
+    return files.atomic_write_text(study / COLLECTION_FILE, text)
 
 
 def merge_section(study: Path, key: str, value) -> Path:
