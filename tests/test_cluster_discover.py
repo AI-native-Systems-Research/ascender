@@ -821,6 +821,71 @@ def test_one_router_drafts_no_mode(ws, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# LeaderWorkerSets: the StatefulSets they make are not counted again
+# --------------------------------------------------------------------------- #
+
+
+def _lws(name: str, role: str, replicas: int, size: int) -> dict:
+    tpl = {"metadata": {"labels": dict(SEL_A, **{"llm-d.ai/role": role})},
+           "spec": {"containers": [{"name": "vllm", "args": ["--model", "made-up/alpha-7b"]}]}}
+    return {"metadata": {"name": name},
+            "spec": {"replicas": replicas,
+                     "leaderWorkerTemplate": {"size": size, "workerTemplate": tpl}}}
+
+
+def _lws_sts(name: str, lws: str, role: str, replicas: int, owner_kind: str) -> dict:
+    """A StatefulSet a LeaderWorkerSet made: the leader set (owned by the
+    LeaderWorkerSet) or a worker set (owned by a leader pod). Both carry
+    the LeaderWorkerSet's labels and the role label."""
+    return {"metadata": {"name": name, "labels": {cd.LWS_NAME_LABEL: lws},
+                         "ownerReferences": [{"kind": owner_kind, "name": lws if owner_kind ==
+                                              "LeaderWorkerSet" else lws + "-0"}]},
+            "spec": {"replicas": replicas,
+                     "template": {"metadata": {"labels": dict(SEL_A, **{"llm-d.ai/role":
+                                                                         role})},
+                                  "spec": {"containers": [{"name": "vllm", "args": [
+                                      "--model", "made-up/alpha-7b"]}]}}}}
+
+
+def _lws_replies(read_lws: bool = True) -> dict:
+    reps: dict = {
+        "deployments.apps": {"items": []},
+        "statefulsets.apps": {"items": [
+            _lws_sts("alpha-decode", "alpha-decode", "decode", 2, "LeaderWorkerSet"),
+            _lws_sts("alpha-decode-0", "alpha-decode", "decode", 1, "Pod"),
+            _lws_sts("alpha-decode-1", "alpha-decode", "decode", 1, "Pod"),
+            _lws_sts("alpha-prefill", "alpha-prefill", "prefill", 3, "LeaderWorkerSet")]},
+        "services": {"items": []}}
+    if read_lws:
+        reps["leaderworkersets.leaderworkerset.x-k8s.io"] = {"items": [
+            _lws("alpha-decode", "decode", replicas=2, size=2),
+            _lws("alpha-prefill", "prefill", replicas=3, size=1)]}
+    return reps
+
+
+def test_a_leaderworkerset_pool_counts_each_server_once():
+    pool, _, _ = cd.build_pool(ENTRY, _lws_replies(), [])
+    # 2 decode groups of 2 pods (leader and one worker), 3 prefill groups of 1.
+    assert pool["expected_pods"] == {"decode": 4, "prefill": 3}
+    assert pool["expected_servers"] == 7
+
+
+def test_statefulsets_count_when_the_leaderworkersets_could_not_be_read():
+    pool, _, _ = cd.build_pool(ENTRY, _lws_replies(read_lws=False), [])
+    assert pool["expected_pods"] == {"decode": 4, "prefill": 3}
+
+
+def test_a_statefulset_of_its_own_is_still_counted():
+    reps = _lws_replies()
+    reps["statefulsets.apps"]["items"].append(
+        _role_sts("alpha-extra", "alpha", "decode"))
+    reps["statefulsets.apps"]["items"][-1]["spec"]["template"]["metadata"]["labels"].update(
+        SEL_A)
+    pool, _, _ = cd.build_pool(ENTRY, reps, [])
+    assert pool["expected_pods"] == {"decode": 6, "prefill": 3}
+
+
+# --------------------------------------------------------------------------- #
 # The deployments find: no InferencePool read
 # --------------------------------------------------------------------------- #
 
