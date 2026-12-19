@@ -401,7 +401,7 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
              src: str, pod: str, container: str, pd: bool) -> dict[str, Any]:
     """One role's settings: {"engine", "parallel", "flags", "connector",
     "values", "left_out", "warnings"}."""
-    from ascender.investigation import sim_check as SC
+    from ascender.sim import fields as FD
     idx = _field_index(facts)
     engine: dict[str, Any] = {}
     parallel: dict[str, Any] = {}
@@ -457,7 +457,7 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
                                "from": f"{where}, arg {arg['flag']}", "note": "; ".join(note)
                                or None})
                 continue
-            if SC.is_kv_offload(fname):
+            if FD.is_kv_offload(fname):
                 leave(arg, fname, OFFLOAD_REASON,
                       "BLIS models KV offload from the Deployment's offload block, not from "
                       "vLLM's own field; whether the twin writes that block waits for the owner",
@@ -474,7 +474,7 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
                       + (f" (BLIS issue {ev})" if ev else ""), value, True)
                 continue
             if w.get("in") not in KEPT:
-                leave(arg, fname, NO_PLACE, SC.where_words(w), value, True)
+                leave(arg, fname, NO_PLACE, FD.where_words(w), value, True)
                 continue
             if w["in"] == "engine":
                 _set_path(engine, w["path"], value)
@@ -488,7 +488,7 @@ def settings(role: str, parsed: Mapping[str, Any], facts: Mapping[str, Any], *,
             values.append({"role": role, "what": what, "value": value,
                            "from": f"{where}, arg {arg['flag']}", "status": f.get("status"),
                            "note": "; ".join(note) or None})
-            warn = SC.outside_tested(value, f.get("value_classes"))
+            warn = FD.outside_tested(value, f.get("value_classes"))
             if warn:
                 warnings.append(f"{role} {fname}: {warn}")
     for k, v in PARALLEL_DEFAULTS.items():
