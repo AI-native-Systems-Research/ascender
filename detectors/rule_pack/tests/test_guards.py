@@ -7,6 +7,8 @@ fine". Every case below exists to stop that specific failure.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from .conftest import (EMPTY, PREFILL_PODS, PROM_ERROR, FakeProm, cache_for, make_rule,
                        matrix, rule_by_id, run_rules, vec)
@@ -467,6 +469,32 @@ def test_failed_precondition_skips_the_rule(dep_verdict):
     assert v.verdict == "skipped"
     assert v.skipped_reason == "precondition_failed:prefill-pod-scrape-coverage"
     assert prom.request_count == 0, "a skipped rule must send no queries at all"
+
+
+@pytest.mark.parametrize("fit_state", ["fitted_off", "fitted_blind"])
+def test_a_precondition_fitted_off_skips_the_rule(fit_state):
+    """Issue #237: onboarding turned the precondition off for this pool, so
+    the rule that needs it is not run either, and sends nothing."""
+    dep_rule = replace(rule_by_id("prefill-pod-scrape-coverage"), fit_code=fit_state,
+                       fit_reason="pool alpha's fitting says off: no prefill servers")
+    dep = run_rules.evaluate_rule(dep_rule, cache_for(FakeProm({})), {})
+    assert dep.verdict == "skipped"
+    prom = FakeProm({}, raise_on_unknown=AssertionError)
+    v = run_one("prefill-kv-imbalance", prom, prior={dep.id: dep})
+    assert v.verdict == "skipped"
+    assert v.skipped_reason == "precondition_skipped:prefill-pod-scrape-coverage"
+    assert fit_state in v.explain
+    assert prom.request_count == 0, "a skipped rule must send no queries at all"
+
+
+def test_a_skipped_precondition_with_no_reason_still_skips_the_rule():
+    prior = passing_sanity("prefill-pod-scrape-coverage")
+    prior["prefill-pod-scrape-coverage"].verdict = "skipped"
+    prom = FakeProm({}, raise_on_unknown=AssertionError)
+    v = run_one("prefill-kv-imbalance", prom, prior=prior)
+    assert v.verdict == "skipped"
+    assert v.skipped_reason == "precondition_skipped:prefill-pod-scrape-coverage"
+    assert prom.request_count == 0
 
 
 @pytest.mark.parametrize("dep_verdict", ["ok", "warn", "info"])
