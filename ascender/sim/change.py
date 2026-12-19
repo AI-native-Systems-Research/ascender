@@ -144,13 +144,13 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
     name (scenario.yaml, its router file, flags.json, traffic.yaml) to its
     text; `change` is {"setting", "value", "role"?}; `facts` BLIS's field
     list; `record` the twin's twin.json. Raises ChangeError with why."""
-    from ascender.investigation import sim_check as SC
+    from ascender.sim import fields as FD
     setting = str(change.get("setting") or "").strip()
     value = change.get("value")
     role = change.get("role")
     if not setting:
         raise ChangeError("the change names no setting")
-    name, given = SC._split(setting)
+    name, given = FD._split(setting)
     if given is not None:
         raise ChangeError(f"give the setting ({name}) and its value apart, not {setting!r}")
     out = dict(files)
@@ -158,7 +158,7 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
     docs = _docs(scen)
     flags = json.loads(files[T.FLAGS]) if files.get(T.FLAGS) else {}
     roles = [p.get("role") for p in _deployment(docs)["pools"]]
-    cap = SC.capacity(name)
+    cap = FD.capacity(name)
     if cap is not None and cap["kind"] == "server-step":
         return _server_step(out, docs, flags, roles, cap, setting, role, value, record, scen)
     if value is None or (isinstance(value, str) and not value.strip()):
@@ -168,7 +168,7 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
         return _load(out, files, setting, value)
     if role is not None and role not in roles:
         raise ChangeError(f"the twin has no {role} servers (it has {', '.join(map(str, roles))})")
-    f = SC.find_field(name, facts)
+    f = FD.find_field(name, facts)
     if f is not None:
         if f.get("status") != "modelled":
             raise ChangeError(f"BLIS does not model {f.get('name')} ({f.get('status')}), so the "
@@ -200,23 +200,23 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
             out[T.FLAGS] = json.dumps(flags, indent=1) + "\n"
             what = f"{f.get('name')} set to {v!r} (the run flag {path})"
         else:
-            raise ChangeError(f"{f.get('name')} is written {SC.where_words(w)}; the twin "
+            raise ChangeError(f"{f.get('name')} is written {FD.where_words(w)}; the twin "
                               "can't take a change there yet")
         return out, {"kind": "vllm", "setting": setting, "field": f.get("name"),
                      "where": where, "path": path, "value": v, "role": role, "what": what}
-    flag = SC.server_count(name)
+    flag = FD.server_count(name)
     if flag:
         pd = "prefill" in roles
         n = _count(value, setting)
-        if pd and flag == SC.INSTANCE_FLAGS[None]:
+        if pd and flag == FD.INSTANCE_FLAGS[None]:
             raise ChangeError("the twin has prefill and decode servers: say which side the "
                               "count is for (prefill servers or decode servers)")
-        if not pd and flag != SC.INSTANCE_FLAGS[None]:
+        if not pd and flag != FD.INSTANCE_FLAGS[None]:
             raise ChangeError(f"the twin has no prefill/decode split, so {setting} does not "
                               "apply; change the number of servers")
         # The flag says which side the count is for. The record names that
         # side, so the prediction check counts that side's servers only.
-        side = next((r for r, f in SC.INSTANCE_FLAGS.items() if f == flag), None) if pd \
+        side = next((r for r, f in FD.INSTANCE_FLAGS.items() if f == flag), None) if pd \
             else role
         if pd and role is not None and role != side:
             raise ChangeError(f"{setting} counts the {side} servers, and the change's role is "
@@ -230,7 +230,7 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
         out[T.SCENARIO] = _dump(docs, _head(scen))
         return out, {"kind": "server-count", "setting": setting, "flag": flag, "value": n,
                      "role": side, "what": f"{flag} set to {n}"}
-    path = SC.router_path(name, facts)
+    path = FD.router_path(name, facts)
     if path:
         rname = router_name(scen)
         if rname not in files:
@@ -240,7 +240,7 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
         except yaml.YAMLError as e:
             raise ChangeError(f"{rname} can't be read: {' '.join(str(e).split())}") from None
         cfg = copy.deepcopy(cfg)
-        places, bad = SC.router_places(cfg, path, facts)
+        places, bad = FD.router_places(cfg, path, facts)
         if bad:
             raise ChangeError(bad)
         v = typed(value)
@@ -256,9 +256,9 @@ def apply(files: Mapping[str, str], change: Mapping[str, Any], *,
 def _load(out: dict[str, str], files: Mapping[str, str], setting: str, value: Any
           ) -> tuple[dict[str, str], dict[str, Any]]:
     """load xk: traffic.yaml with every window's requests times k."""
-    from ascender.investigation import sim_check as SC
+    from ascender.sim import fields as FD
     from ascender.sim import capacity as CAP, traffic as TR
-    k = SC.load_k(value)
+    k = FD.load_k(value)
     if k is None:
         raise ChangeError(f"load xk takes k, a number above 0, not {value!r}")
     if k == 1:
@@ -281,7 +281,7 @@ def _server_step(out: dict[str, str], docs: list[Any], flags: dict[str, Any], ro
                  record: Mapping[str, Any], scen: str
                  ) -> tuple[dict[str, str], dict[str, Any]]:
     """One server fewer or more: the instance flag one down or up."""
-    from ascender.investigation import sim_check as SC
+    from ascender.sim import fields as FD
     if value is not None and not (isinstance(value, str) and not value.strip()):
         raise ChangeError(f"{setting} takes no value: it is one server, from the twin's count")
     named = cap.get("role")
@@ -296,7 +296,7 @@ def _server_step(out: dict[str, str], docs: list[Any], flags: dict[str, Any], ro
     if not pd and role in ("prefill", "decode"):
         raise ChangeError(f"the twin has no prefill/decode split, so {setting} does not apply; "
                           "say one server fewer or more")
-    flag = SC.INSTANCE_FLAGS[role if pd else None]
+    flag = FD.INSTANCE_FLAGS[role if pd else None]
     n = flags.get(flag)
     if not isinstance(n, int) or isinstance(n, bool):
         raise ChangeError(f"flags.json gives no server count ({flag}), so one server fewer or "
@@ -312,7 +312,7 @@ def _server_step(out: dict[str, str], docs: list[Any], flags: dict[str, Any], ro
     _recount(docs, flags, record)
     out[T.FLAGS] = json.dumps(flags, indent=1) + "\n"
     out[T.SCENARIO] = _dump(docs, _head(scen))
-    words = SC.step_words(int(cap["step"]), role if pd else None)
+    words = FD.step_words(int(cap["step"]), role if pd else None)
     return out, {"kind": "server-step", "setting": setting, "flag": flag, "step": cap["step"],
                  "value": new, "from": n, "role": role if pd else None,
                  "what": f"{words}: {flag} {n} to {new}"}
@@ -332,9 +332,9 @@ def current(files: Mapping[str, str], setting: str, *, facts: Mapping[str, Any],
     a sweep (#209, phase 6): {"value", "set", "words"}. `set` is False when
     the twin does not set it (BLIS then uses its own default, which Ascender
     does not know) or its servers' roles set it to different values."""
-    from ascender.investigation import sim_check as SC
-    name, _given = SC._split(setting)
-    f = SC.find_field(name, facts)
+    from ascender.sim import fields as FD
+    name, _given = FD._split(setting)
+    f = FD.find_field(name, facts)
     if f is None:
         raise ChangeError(f"{setting} is not a vLLM setting BLIS lists, so it has no current "
                           "value in the twin to read")
@@ -350,7 +350,7 @@ def current(files: Mapping[str, str], setting: str, *, facts: Mapping[str, Any],
                 "words": f"the twin does not set {fname} (the run flag {path}), so BLIS uses "
                          "its own default"}
     if where not in ("engine", "pool.parallel"):
-        raise ChangeError(f"{fname} is written {SC.where_words(w)}; the twin has no value of "
+        raise ChangeError(f"{fname} is written {FD.where_words(w)}; the twin has no value of "
                           "it to read")
     got = []
     for pool in _deployment(_docs(files[T.SCENARIO]))["pools"]:
