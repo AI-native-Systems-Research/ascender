@@ -3,16 +3,17 @@
 collection.json is one file with a top-level key per method:
 
   {"collection_version": 2,
-   "nous":       <collect.py bundle, the v1 top-level shape unchanged>,
    "telemetry":  {<capture-id>: <collect_telemetry.py section>, ...},
    "spotlights": <collect_spotlights.py section>}
 
 Each collector replaces only its own key (for telemetry: only its own capture
 id inside "telemetry") and keeps every other top-level key as it found it.
 
-Legacy: a v1 collection.json (no collection_version, the bare collect.py
-bundle at top level) is read as {"nous": <that bundle>}, so the old Nous
-result survives a telemetry/spotlights merge and is replaced by a nous merge.
+Old studies: a "nous" key holds a Nous campaign's bundle, written by the
+Nous collector before Nous was removed (issue #209). It is kept as found.
+A v1 collection.json (no collection_version, that bundle at top level) is
+read as {"nous": <that bundle>}, so the old Nous result survives a
+telemetry/spotlights merge.
 
 A collection.json that exists but isn't a JSON object is an error
 (CollectionError); it is never silently overwritten. The write goes through a
@@ -29,7 +30,7 @@ from detectors.core import files
 COLLECTION_VERSION = 2
 COLLECTION_FILE = "collection.json"
 
-# Keys only a v1 (bare collect.py bundle) collection.json has at top level.
+# Keys only a v1 (bare Nous bundle) collection.json has at top level.
 _V1_MARKERS = ("guards", "claims_draft", "usable")
 
 

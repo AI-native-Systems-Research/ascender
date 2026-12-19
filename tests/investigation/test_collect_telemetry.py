@@ -149,6 +149,7 @@ class TelemetryCollectTest(unittest.TestCase):
         self.assertEqual([m["file"] for m in sec["integrity"]["missing"]], ["metrics.jsonl"])
 
     def test_merge_keeps_other_captures_and_keys(self):
+        # An old study's Nous section (Nous is gone, issue #209) is kept as found.
         shutil.copytree(CAP, self.study / "telemetry" / "cap-b")
         (self.study / "collection.json").write_text(json.dumps(
             {"collection_version": 2, "nous": {"run_id": "n"}, "spotlights": {"x": 1}}))
@@ -160,6 +161,7 @@ class TelemetryCollectTest(unittest.TestCase):
         self.assertEqual(col["spotlights"], {"x": 1})
 
     def test_legacy_v1_collection_kept_under_nous(self):
+        # An old study's Nous section (Nous is gone, issue #209) is kept as found.
         legacy = {"run_id": "old", "guards": [], "usable": True, "claims_draft": []}
         (self.study / "collection.json").write_text(json.dumps(legacy))
         self.assertEqual(run(self.study).returncode, 0)

@@ -616,15 +616,20 @@ CHECK_METRICS = "plus the daily checks' inputs"
 
 def check_metrics() -> dict[str, str]:
     """What the per-day checks read raw from a stored day (the stalls and the
-    router checks), name -> scoping label. Every pool records these,
+    router checks), name -> scoping label, and vLLM's prompt and output size
+    histograms, which the pool twin's traffic falls back to when the router
+    has none (ascender/sim/traffic.py; the names are in the leaf module
+    ascender/sim/metrics.py, so this does not import the twin's code).
+    Every pool records these,
     onboarding or watched, so the checks never depend on another tool
     happening to ask for the same metric. A metric the summed or the
     flow-control group asks (ascender/recorder/summed.py) is left to that
     group: listed raw here, it would be asked raw instead (raw wins), with
     every caller's series."""
     from ascender import routers, stalls
+    from ascender.sim import metrics as sim_metrics
     out = dict(stalls.RAW_INPUTS)
-    for name, label in routers.RAW_INPUTS.items():
+    for name, label in (*routers.RAW_INPUTS.items(), *sim_metrics.RAW_INPUTS.items()):
         out.setdefault(name, label)
     return {name: label for name, label in sorted(out.items())
             if name not in summed.METRICS and name not in summed.FLOW_METRICS}

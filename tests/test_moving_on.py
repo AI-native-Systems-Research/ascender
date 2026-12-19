@@ -632,7 +632,7 @@ def test_every_command_the_list_names_parses(ws):
     rich(ws)
     parser = cli.build_parser()
     named = set(commands_named(M.next_steps(ws.root, environ=ATTENDED)))
-    named |= {c.format(id="ID") for c in M.COMMANDS.values()}
+    named |= {c.format(id="ID", day="2026-01-10") for c in M.COMMANDS.values()}
     named |= {M.FACTS.format(id="ID"), M.NOTES.format(id="ID"), *M.LAST}
     assert len(named) > 10
     for c in sorted(named):

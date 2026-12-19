@@ -175,7 +175,7 @@
   <text x="966" y="492" class="sub">used at the test step</text>
   <text x="966" y="516" class="name">llm-d, vLLM clones</text>
   <text x="966" y="533" class="small">git worktree at the pool's commit</text>
-  <text x="966" y="555" class="name">Nous + BLIS</text>
+  <text x="966" y="555" class="name">BLIS</text>
   <text x="966" y="572" class="small">simulator runs</text>
   <text x="966" y="594" class="name">Spotlights</text>
   <text x="966" y="611" class="small">ideas from reading code</text>

@@ -295,7 +295,7 @@ def check_method(name: str) -> Optional[dict[str, Any]]:
              kube.KUBECTL: doctor.tool(kube.KUBECTL)}
     none = {"found": False}
     m = doctor.methods(tools, {k: none for k in ("spotlights-engine", "signal-pipeline",
-                                                 "nous", "sim2real")},
+                                                 "sim2real")},
                        {"configured": False}, {"clusters": {"cluster.yaml": {"kind": "url"}}},
                        {})[method]
     ok = bool(m.get("available"))

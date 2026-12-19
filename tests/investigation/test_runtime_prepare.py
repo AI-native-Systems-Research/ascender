@@ -195,6 +195,8 @@ class Prepare(Base):
 
 class CleanTree(Base):
     def test_d4_ignored_paths_do_not_block(self):
+        # .nous-experiments/: where old Nous runs left worktrees (Nous is
+        # gone, issue #209); an old checkout that has them is not dirty.
         for d in ("investigations/s1", ".nous-experiments/r1"):
             (self.repo / d).mkdir(parents=True)
             (self.repo / d / "f.txt").write_text("x")
@@ -432,7 +434,7 @@ class Revalidate(Base):
 
     def test_adapter_missing_at_launch(self):
         self.approve(self.res)
-        A.unregister("nous")
+        A.unregister(fake.FakeAdapter().capability)
         self.assert_blocked("no adapter")
 
     def test_prepared_input_tampered(self):
@@ -537,8 +539,7 @@ class CardTruncation(Base):
     single summary line and one limit can never reach it (the existing
     `test_card_bounded_and_identical_to_card_md` builds a 4 KB card), so the
     branch is exercised through an adapter subclass that fills the summary,
-    limits and defaults sections, the way the shipped Nous adapter's
-    campaign fields would.
+    limits and defaults sections, the way a rich adapter's fields would.
     """
 
     def big_adapter(self):
@@ -557,12 +558,12 @@ class CardTruncation(Base):
         super().setUp()
         # Registered AFTER Base.setUp's fake.use(), so _big_prev is Base's
         # plain FakeAdapter; unregistered BEFORE Base.tearDown's _restore(),
-        # so the last restore wins and the shipped NousAdapter is what stays.
+        # so the last restore wins and the registry is as it was before.
         # addCleanup would invert this: unittest runs it after tearDown.
         self._big_prev = A.register(self.big_adapter(), replace=True)
 
     def tearDown(self):
-        A.unregister("nous", self._big_prev)
+        A.unregister(fake.FakeAdapter().capability, self._big_prev)
         super().tearDown()
 
     def test_oversize_card_truncates_body_and_keeps_code_and_pointer(self):
@@ -633,11 +634,11 @@ class Secrets(Base):
 
     def test_env_record_rules(self):
         env = {"ANTHROPIC_MODEL": "m1", "ANTHROPIC_AUTH_TOKEN": SECRET,
-               "CLAUDE_X": "1", "OTHER": "y", "NOUS_PARENT": "/p"}
-        r = safety.env_record(env, material_vars=["NOUS_PARENT", "UNSET_ONE"],
+               "CLAUDE_X": "1", "OTHER": "y", "SIM_PARENT": "/p"}
+        r = safety.env_record(env, material_vars=["SIM_PARENT", "UNSET_ONE"],
                               secret_vars=["ANTHROPIC_AUTH_TOKEN"],
                               observed_prefixes=OBSERVED_PREFIXES)
-        self.assertEqual(r["material"]["vars"], {"NOUS_PARENT": "/p", "UNSET_ONE": None})
+        self.assertEqual(r["material"]["vars"], {"SIM_PARENT": "/p", "UNSET_ONE": None})
         self.assertEqual(r["observed"], {"ANTHROPIC_AUTH_TOKEN": "present",
                                          "ANTHROPIC_MODEL": "m1", "CLAUDE_X": "1"})
         self.assertEqual(r["secrets"], {"ANTHROPIC_AUTH_TOKEN": "present"})

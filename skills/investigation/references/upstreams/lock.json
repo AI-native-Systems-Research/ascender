@@ -1,15 +1,7 @@
 {
-  "_doc": "The only place upstream versions live. Bump an entry here, then re-verify the facts file for that upstream and set its verified_against to the new lock id. <repo>/tests/investigation/test_upstreams.py fails until both agree. See README.md.",
+  "_doc": "The only place upstream versions live. Bump an entry here, then re-verify the facts file for that upstream (the entry's `facts`) and set its verified_against to the new lock id. BLIS has no facts file: `ascender sim facts` makes blis-facts.json from the pinned binary. <repo>/tests/investigation/test_upstreams.py fails until both agree. See README.md.",
   "schema": 1,
   "upstreams": {
-    "nous": {
-      "repo": "git@github.com:AI-native-Systems-Research/agentic-strategy-evolution.git",
-      "ref": "nous-v2-fixes",
-      "commit": "e224cc1694941957083238359c2bfbe8688ad71b",
-      "executable": "nous",
-      "dist": "nous",
-      "facts": "nous.json"
-    },
     "spotlights": {
       "repo": "https://github.com/AI-native-Systems-Research/spotlights.git",
       "ref": "v0.1.1",
@@ -20,43 +12,56 @@
     },
     "blis": {
       "repo": "https://github.com/inference-sim/inference-sim.git",
-      "facts": "blis.json",
-      "catalog": {
-        "commit": "676326ec6c708e91ec4981bd6b03922a7fe60512",
-        "default_dir": "blis-catalog"
+      "ref": "v0.26.0",
+      "commit": "93da4b49d15c542ff60cadecf950b0f4f56d1aa2",
+      "binary": {
+        "file": "bin/blis-v0.26.0",
+        "build": {
+          "source": "git -C <inference-sim clone> archive v0.26.0 | tar -x -C <new empty dir>",
+          "go": "go1.27.4, the version the tag's go.mod names (the go command fetches that toolchain and the Go modules)",
+          "env": {"CGO_ENABLED": "0"},
+          "args": ["build", "-trimpath", "-ldflags", "-X github.com/inference-sim/inference-sim/cmd.buildRelease=v0.26.0 -X github.com/inference-sim/inference-sim/cmd.buildRevision=93da4b49d15c542ff60cadecf950b0f4f56d1aa2", "-o", "<output>", "."],
+          "command": "CGO_ENABLED=0 go build -trimpath -ldflags \"-X github.com/inference-sim/inference-sim/cmd.buildRelease=v0.26.0 -X github.com/inference-sim/inference-sim/cmd.buildRevision=93da4b49d15c542ff60cadecf950b0f4f56d1aa2\" -o <blis_apparatus_root>/bin/blis-v0.26.0 .",
+          "note": "Run the command in the new dir; `ascender sim install` does all of this (env and args are the command as Ascender runs it, with <output> its temp file). The build is reproducible: building twice gave the same sha256. Another platform gives another sha256: `binaries` holds one per platform."
+        }
       },
       "binaries": {
-        "stock": {
-          "file": "bin/blis-stock-be78af83",
-          "sha256": "2a63c571b37ec09f00b483b41a7121e885afa058df3d7abbd7c9245975c50ce9",
-          "source_commit": "be78af832794aa53eb76a5cf3ba06140510e6ddd",
-          "router": "github.com/inference-sim/llm-d-router v1.0.0-blis.2",
-          "patches": []
-        },
-        "stock-v0.15.0": {
-          "file": "bin/blis-stock-v0.15.0",
-          "sha256": "ef1eb6ec07061f754c455749ae4af8322230890266e9a2a5fbe85c12a5db6fad",
-          "source_commit": "762f1605ff27cd825d6b2cb2d9e991cd4b864c91",
-          "router": "github.com/inference-sim/llm-d-router v1.0.0-blis.2",
-          "patches": []
-        },
-        "agg": {
-          "file": "bin/blis-agg-be78af83-fork-cc4cc8f6",
-          "sha256": "7e318b5e386f315e9533dbe8af4cbca46e2b83cfdf7f982ef30247b17c6e337e",
-          "source_commit": "be78af832794aa53eb76a5cf3ba06140510e6ddd",
-          "router": "llm-d-router fork cc4cc8f669d8484f600fdcf4f4686304f80980df (v1.0.0-blis.2 + 1)",
-          "patches": ["patches/0001-apparatus-utilization-detector-aggregation-parameter.patch",
-                      "patches/inference-sim-agg-go-mod.diff"]
-        },
-        "agg-v0.15.0": {
-          "file": "bin/blis-agg-v0.15.0-fork-cc4cc8f6",
-          "sha256": "0710fd8e86713b6b6b36ecd8758b5a6a768578927317816d087842d0076be87e",
-          "source_commit": "762f1605ff27cd825d6b2cb2d9e991cd4b864c91",
-          "router": "llm-d-router fork cc4cc8f669d8484f600fdcf4f4686304f80980df (v1.0.0-blis.2 + 1)",
-          "patches": ["patches/0001-apparatus-utilization-detector-aggregation-parameter.patch",
-                      "patches/inference-sim-agg-go-mod.diff"]
+        "darwin/arm64": {"sha256": "9803ce0ac25ef8dc3e420e63bf9807d0b49569fef18208ec533ebd89a3e13847"}
+      },
+      "version": {
+        "inference_sim": "(devel)+93da4b49d15c542ff60cadecf950b0f4f56d1aa2",
+        "substrate": "(devel)+93da4b49d15c542ff60cadecf950b0f4f56d1aa2",
+        "engines": [
+          {
+            "kind": "sglang",
+            "version": "1.0.0+c4af57ff93f3",
+            "commit": "c4af57ff93f301846fa1da4c31f8523c08c7510d",
+            "kernel_behaviour_version": "1.0.0+c4af57ff93f3",
+            "kernel_behaviour_commit": "c4af57ff93f301846fa1da4c31f8523c08c7510d",
+            "roles": ["colocated", "prefill", "decode"]
+          },
+          {
+            "kind": "vllm",
+            "version": "0.35.0+3b3ffc977c2a",
+            "commit": "3b3ffc977c2acdaebfd3b02ac61ad88584266408",
+            "kernel_behaviour_version": "0.35.0+3b3ffc977c2a",
+            "kernel_behaviour_commit": "3b3ffc977c2acdaebfd3b02ac61ad88584266408",
+            "roles": ["colocated", "prefill", "decode"]
+          }
+        ],
+        "llm_d": {
+          "version": "1.1.0",
+          "commit": "16d145f3078621f2ed4a7b795259be4692c58505",
+          "router_fork": "v1.1.0-blis.1"
         }
-      }
+      },
+      "fields_scenario": {
+        "engine": "vllm",
+        "model": "opt-350m",
+        "chip": "a100-80",
+        "why": "blis fields needs a scenario to name the engine; the field list is the engine's own, the same for every scenario of that engine and release, so any model and chip in the built-in catalog will do"
+      },
+      "generated": "blis-facts.json"
     },
     "sim2real": {
       "repo": "https://github.com/inference-sim/sim2real.git",

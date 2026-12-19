@@ -156,11 +156,13 @@ BLOCKED = {
 FIELDS = ("look", "shows", "uses", "cost", "likely", "saw", "kind")
 #: What a lead may name for the study's exits (ascender.cases.exits):
 #: `setting`, the one setting a software-settings lead would change (the
-#: simulator and rung 3 exits, and an idea named as untested); `module`, the
-#: folder or file in the checkout a code lead points at (slash-form, from the
-#: checkout's top), and `look_for`, what to look for there (the Spotlights
-#: exit). Optional, one line each.
-EXIT_FIELDS = ("setting", "module", "look_for")
+#: simulator and rung 3 exits, and an idea named as untested), and `value`,
+#: the value the change would set (sim_check warns when BLIS was not tested
+#: on it, and a router setting needs it); `module`, the folder or file in the
+#: checkout a code lead points at (slash-form, from the checkout's top), and
+#: `look_for`, what to look for there (the Spotlights exit). Optional, one
+#: line each.
+EXIT_FIELDS = ("setting", "value", "module", "look_for")
 MIN_KINDS = 2
 #: The owner's marks on a lead.
 MARKS = ("pin", "veto")
@@ -1182,7 +1184,8 @@ def lead_line(n: int, lead: Mapping[str, Any]) -> str:
            f"Now: {state_words(lead)}")
     out += f", because {lead['why']}." if lead.get("why") else "."
     if lead.get("setting"):
-        out += f" The setting it would change: {lead['setting']}."
+        out += f" The setting it would change: {lead['setting']}" + (
+            f", to {lead['value']}." if lead.get("value") else ".")
     if lead.get("module"):
         out += f" Where in the code: {lead['module']}" + (
             f", looking for {lead['look_for']}." if lead.get("look_for") else ".")

@@ -513,7 +513,7 @@ Each step, with one example (made-up names):
 
 ## The cost limit
 
-A simulator run (Nous, BLIS) under the limit starts with no go. The limit
+A simulator run (BLIS) under the limit starts with no go. The limit
 is yours, in `cluster.yaml`:
 
 ```yaml
@@ -1575,8 +1575,30 @@ list. Its plan is approved under the standing rule's `plan` step if that
 is on, and its run under `launch` if it fits the cost limit and is the
 finding's first run.
 
+`sim_check` answers from BLIS's own field list (`blis fields`, saved by
+`ascender sim facts`): **yes** for a vLLM setting BLIS models (with where
+to write it), a server count (the instance run flags; also one server
+fewer or more), load xk (see "Capacity questions" below), or a router
+setting
+`blis run --check` accepts on the pool's twin with the change written in;
+**no** for one it does not model (with its BLIS issue), or a router change
+BLIS refuses while it accepts the twin as it is; **no effect** for one BLIS
+proves can't change the result; **not established** for the rest. With no
+field list made on this machine (or one from another binary), there is no
+answer: each exit that needs one is refused, saying to run `ascender sim
+facts`. vLLM's own KV offload
+fields are not established, not no: BLIS models KV offload from the
+scenario's Deployment offload block, and how to use it waits for your
+answer (open question 5 on issue #209). A router setting is not
+established until the finding's pool twin is built (`ascender sim twin
+--case ID --day D`, below); once it is in the study, the exits use it. A
+lead names the value it would set in `value`. A value outside the ones BLIS
+was tested on still says yes, with a warning that goes with the exit; the
+simulator round's draft answer is refused until it carries each warning,
+word for word.
+
 **Can't model it.** When the simulator can't model the setting (`sim_check`
-says no, or not established):
+says no, no effect, or not established):
 
 - a rung 3 hand-off (`ascender case escalate ID --to rung3 --lead N
   --rung3-case F`), if the sim2real hand-off check passes on the reasons
@@ -1585,8 +1607,406 @@ says no, or not established):
   your operators (`ascender case untested ID --lead N`). The draft answer
   is refused until it names that setting.
 
+**No effect.** When `sim_check` says no effect, the lead can also be ruled
+out with BLIS's proof: `ascender case sim-check ID --lead N` writes BLIS's
+answer to the study's `sim-check/lead-N.json` (it reads the field list
+only and needs no go), and the lead cites that file with the value
+`no effect`. It writes only that answer: any other, such as "BLIS thinks it
+has no effect but has not proven it", is refused, and nothing is written.
+
 Each escalation is one `escalated` event, and each untested idea one
 `idea-untested` event.
+
+**The pinned BLIS.** `skills/investigation/references/upstreams/lock.json`
+pins one BLIS release: the binary's file under `blis_apparatus_root`, its
+sha256 per platform, its tag and commit, how to build it again, and what `blis version
+--json` prints. Its catalog and registry are built into the binary. Moving
+the pin is your step. `ascender sim install` builds the pinned binary on
+this machine: it gets the pinned commit through Ascender's own git
+(a clone you name with `--from-clone`, else its own bare clone under the
+root, from the lock's repo URL), refuses a tag that moved, unpacks the
+commit's files into a new empty temp folder, runs the lock's Go build
+there (`binary.build`: `env` and `args`, with a timeout), checks that
+`blis version --json` prints the lock's `version`, then checks the
+sha256 against the lock's for this platform (`binaries`, keyed like
+`darwin/arm64`). A wrong version or sha256 installs nothing. When the
+lock has no sha256 for this platform, the binary is installed with an
+install record next to it (platform, sha256, commit, version, when), and
+the line to add to the lock is printed for a pull request. The pin check
+(one function, `upstreams.blis_pin_problems`, used everywhere a binary is
+run or a sha256 is compared) accepts the lock's sha256 for this platform,
+or else the install record's while its platform, commit and version are
+the lock's. It refuses anything else. `install` needs Go (`--go PATH` if
+it is not on PATH), and Go downloads its toolchain and modules. It is
+attended only: an unattended session is refused, and the tick and
+`ascender move-on` never run it. It does nothing when the binary is
+there and passes the pin check, unless `--redo`. Exit 0 installed or
+already right, 1 refused for a reason you can fix (no root, no Go, a
+moved tag, a wrong version or sha256, unattended), 2 it could not run.
+`ascender sim facts` runs the pinned binary once and
+saves its field list (`blis fields`: each vLLM setting's status, where to
+write it, its evidence and tested values) and its router configs to
+`blis-facts.json` next to the lock. That file is not in git; each machine
+makes its own, and Ascender refuses it when it came from another binary.
+`ascender sim facts --check` says whether it is current. The investigation
+doctor says whether the pinned binary is there and passes the pin check,
+and names `ascender sim install` when it is missing.
+
+**The pool twin.** `ascender sim twin --case ID --day D` builds the BLIS
+copy of the finding's pool from the config saved on day D (or the newest
+saved before it), and writes `twin/` in the finding's study folder:
+
+- `scenario.yaml`: BLIS's Scenario and Deployment. The servers and their
+  roles come from the saved pod specs. Each server's vLLM settings come
+  from its container args; only the ones BLIS's field list writes in the
+  `engine:` block or the pool's `parallel:` block are kept. The model
+  comes from the args (or cluster.yaml `model`) and the chip from
+  cluster.yaml `gpu_type`, each looked up in BLIS's catalog (`blis catalog
+  resolve`). GPUs per node come from the chip's catalog entry, otherwise
+  from one server's GPUs.
+- `router.yaml`: the EPP's config, as it was saved.
+- `flags.json`: the server counts and the settings BLIS takes as run flags
+  (`--api-server-count`).
+- `twin.json`: every value with the saved file it came from, and every arg
+  left out and why: not modelled, unknown (a Kubernetes `$(NAME)`, or a
+  `$NAME` a shell wrapper fills in), redacted (a value that looks secret is
+  never kept, nor a secret-looking key inside a JSON value), no place in
+  BLIS, or KV offload, which waits for your answer to open question 5 on
+  issue #209.
+
+A server's role is its pod's role label. When every server is labelled
+`decode` and the EPP config has one scheduling profile (llm-d's usual
+layout with only a decode Deployment), the pool has no prefill/decode
+split, and the twin is colocated. A pod that runs more than one vLLM
+server stops the build: the twin counts one server per pod. So does a
+parallel width the saved spec does not resolve (`--tensor-parallel-size
+$TP`): it is never taken as vLLM's default.
+
+Then it runs `blis run --check`. A refusal stops there, with BLIS's own
+message (in twin.json too). When the check itself could not run (the
+binary did not start, printed no answer, or exited 2), the twin is not
+checked: a setup gap, never a refusal. When Ascender can't tell a fact from the saved
+config (no model, a model or chip BLIS's catalog does not have, no
+`gpu_type`, or the network between nodes for a twin of more than one
+node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
+`twin:fabric`), and never guesses. Answer with a name from BLIS's catalog
+(`ascender case supply ID --key twin:chip --value CHIP --who NAME`),
+then run it again. It reads saved data only and needs no go. Exit 0: built,
+and BLIS accepts it; 1: BLIS refuses it, or a question waits on you; 2: it
+can't be built, with why, or the check could not run.
+
+**The day's traffic.** `ascender sim traffic --case ID --day D` rebuilds the
+traffic of the problem's hours from the series saved on day D, and writes
+two files in the same `twin/` folder:
+
+- `traffic.yaml`: a BLIS workload spec (the format of the pinned release,
+  v0.26.0). A run reads it with `blis run --workload-spec traffic.yaml`. It
+  has one client with one window per 5 minutes; each window has its own
+  request rate (`trace_rate`, in requests per second) and, when it has
+  size data, its own prompt and output size tables (`empirical`: token
+  count -> share of requests). BLIS makes ceil(`trace_rate` x 300)
+  requests in a window, so the rate is written just under count / 300:
+  each window gets exactly its count.
+- `traffic.json`: where each number came from. The span and why, each
+  window's request count with the saved series it was read from (or how
+  it was spread), which size table each window uses, and the shared
+  prefix (the opening tokens many prompts have in common, which vLLM's
+  prefix cache reuses), with how rough it is.
+
+The span is each problem window plus one warm-up hour before it. Problem
+windows close together share one part; the hours between parts far apart
+are not replayed (a whole busy day takes BLIS many minutes), and the file
+keeps each part at its own time. The problem's windows are the ones the
+finding's goal missed that day (`verdict/goals.json`), else the hours the
+floor's onset found off that day (`ascender case floor ID`). The request
+rate comes from the router's request counter (`llm_d_epp_request_total`)
+for the pool's EPPs, else from vLLM's `request_success_total` over the
+pool's servers. In a pool with prefill and decode servers only the decode
+servers count, since each request is counted on both; when the saved
+config shows such a pool and the series don't show which servers are
+which (no role label, no "prefill" or "decode" in the pod names), or
+neither can tell, it stops. A counter that restarts counts its new value.
+A few missed scrapes are fine; a gap longer than 5 minutes leaves the
+windows it touches not read. A stretch not read of up to 15 minutes takes
+the counter's real increase across it, spread evenly over its windows and
+marked "spread". A longer one is never filled: that counter is not used,
+and with no other it stops. The sizes come from the
+router's prompt and output size histograms, else vLLM's
+(`request_prompt_tokens`, `request_generation_tokens`, which the recorder
+now saves for every pool). A window with no size data takes the whole
+span's table. The shared prefix (`prefix_group`) is sized from the
+measured prefix-cache hit rate times the mean prompt size. It is rough, and
+BLIS v0.26.0 does not yet add it for a client with per-window rates, so it
+has no effect for now; `traffic.json` says both.
+
+It stops, with why, and writes nothing when the day has no problem window,
+no usable request rate, or no size data: it never builds empty traffic and
+never invents a rate or sizes. It also stops when `twin/` holds a twin built for
+another day; build the twin and its traffic for one day. A twin rebuild
+keeps the traffic of the same day and drops another day's. It reads saved
+data only, runs nothing, and needs no go. Exit 0: written; 2: it can't be
+built, with why.
+
+**The check.** `ascender sim check --case ID` runs the finding's twin on its
+traffic in BLIS with 5 seeds, one run after another, and compares the
+simulated requests with what was measured that day, window by window. It
+runs only the pinned binary, on this computer's CPU (no GPU, no money), and
+needs no go. Each run takes from seconds to many minutes, by the number of
+requests in the span. Warm-up windows are run but not scored.
+
+- Measured, from the saved series of the pool's servers (in a pool with
+  prefill and decode servers, its decode servers): TTFT p50 and p90 and
+  time per output token p50 and p90 (from vLLM's histograms), throughput
+  (output tokens per second, from `generation_tokens_total`) and the
+  waiting queue (`num_requests_waiting`, summed over the servers). The
+  waiting queue is not compared in a pool with prefill and decode servers.
+- Simulated, from each seed's Result rows, grouped into the same windows
+  by arrival time. Each window gets the median over the seeds, and the
+  lowest and highest as its range.
+- Two scores per measure. **Level**: the median error over the windows
+  (|simulated - measured| / measured). **Shape**: the rank correlation
+  (Spearman) of simulated and measured across the windows: do they rise
+  and fall in the same windows? Fewer than 6 windows, or values that do
+  not change, give no shape score, and the check says why. The check's
+  scores are the worst measure's: the highest level and the lowest shape.
+
+It writes `check.json` in the `twin/` folder (each window's measured value,
+simulated value and range, the scores, and the known gaps) and adds one
+line to `sim/checks.jsonl` in the workspace, so each pool builds a record
+of how well BLIS fits it. The first known gap: BLIS v0.26.0 ignores the
+shared prefix for traffic with per-window rates, so the replay has no
+prefix-cache hits, and simulated TTFT tends to run high.
+
+The check passes when both scores are within your tolerance, in
+`cluster.yaml`:
+
+```yaml
+guide:
+  sim_tolerance: {level: 0.25, shape: 0.7}
+```
+
+`level` is the most error allowed (0.25 is 25%); `shape` the least rank
+correlation. There is no default. With no tolerance set (or one that can't
+be read), or no shape score, every check is shown to you as one inbox
+question (`twin:check:CHECK`, CHECK being the check's ID): answer `pass`
+or `fail` (`ascender case supply ID --key twin:check:CHECK --value pass
+--who NAME`). Your answer holds for that check only; a rebuilt twin or traffic is
+a new check. So is a new pinned BLIS binary: a check made with another
+binary is not current, and move-on names the check again. Exit 0: it
+passed; 1: it failed, waits on you, or nothing could be scored; 2: it can't run, with why (no twin or traffic, BLIS failed
+or took too long, or another BLIS run holds the workspace's lock).
+
+**One BLIS run at a time.** The check and the before/after run each hold
+the workspace's lock, `sim/blis.lock`, while they run BLIS. It names the
+process that holds it. A second one stops and says which run holds it;
+`ascender move-on` shows the finding as "busy". A lock left by a process
+that is gone is cleared by the next run. Nothing is ever stopped to get it.
+
+**The before/after run.** At a rung 2 round (a finding's simulator exit),
+`ascender move-on` names the boxes in turn: the twin (of the problem's day,
+the finding's baseline snapshot), its traffic, its check, then the run.
+Each box writes its file in the study, so a later session picks up there.
+A box that can't be done yet (exit 2) while move-on offers it holds the
+finding as stuck until something changes. If the twin or its traffic
+can't represent the pool at all (exit 1: say, its servers disagree, its
+roles serve different models, or the saved day has no usable request
+rate; recorded in the study as `twin-unfit.json`), BLIS refuses the twin,
+or the check fails or scores nothing, the simulator can't answer this
+round: the reason is the round's answer, and the idea is named untested
+with it (`ascender case untested ID --lead N`).
+
+The run is a launch of the investigation runtime, with capability `blis`
+(the request's `semantics`: `case`, `change` {setting, value, role} and
+`workspace`). The change must be the plan's: a setting the finding's rung
+2 plan names in `sim_check`, with the plan's value when the plan gives
+one, and the run is prepared in that finding's own study; anything else
+is refused at prepare and again at launch. At prepare it writes the
+after-twin (the twin with the one change: a vLLM setting in the engine block or a run flag, a server count,
+or a router setting), runs `blis run --check` on it, and computes the
+run's cost: CPU minutes = requests x 5 seeds x 2 runs / the requests per
+second the check measured, and $0. That estimate is part of what is
+approved, it is written into the plan's record, and the standing rule's
+cost limit (`guide.free_run_limit`) is checked against it, never against
+the plan's text. The check is part of the run: the rule's one simulator
+run per finding still holds. Once approved, the runtime starts `python -m
+ascender.sim.run PREP`: BLIS on the twin before and after, with the same 5
+seeds, one process at a time. It writes `compare.json`: for every goal of
+the pool (`objective.yaml`) the value before, after and the difference,
+each with its range over the seeds; a goal BLIS can't read (a counter
+ratio, one tier, a vLLM server histogram in a prefill/decode pool) is "not
+known", with why. The EPP's normalized time per output token is read as
+end-to-end time / output tokens, and vLLM's queue time as the wait in the
+server's own queue. A goal that gets worse is named as a side effect. So
+is a rise in the share of requests that did not complete (dropped, timed
+out, or still queued or running at the end): the time goals count only
+requests that finished, so a change that sheds load would otherwise look
+like a gain. Collect copies `compare.json` and `check.json` into the
+study (`sim/<run>/`), and the draft answer cites them as "measured (sim)".
+The draft must also carry each sim_check warning of the plan word for
+word, and the warning for the value the run set, when that value is
+outside the ones BLIS was tested on. A cancel stops the one BLIS process
+the run started, through its own handle.
+
+**"What value is best?" (a sweep).** When a lead names a vLLM setting but
+no value, the rung 2 plan's `sim_check` row names the setting with no
+value, and `ascender case plan ID` lists the values to try in the plan's
+record (`sim_candidates`). Ascender picks them from the ranges BLIS says it
+tested the setting on (`blis fields`), never from a guess: for a number,
+each tested range gives its lowest value and its middle (a range open at
+the top gives its lowest value and twice that; one open at the bottom, its
+highest value and half of it); a true/false setting tries both (one BLIS
+did not test carries the out-of-range warning); a setting with named
+values tries the ones BLIS tested. At most 5 are kept, evenly spread, so
+with the twin's current value at most 6 are compared. A setting BLIS gives
+no tested values for, a server count and a router setting get none: the
+lead must name the value. The request then gives `change` {setting,
+values} instead of a value, each one of the plan's values (anything else is
+refused). It is one launch and one run (the rule's one simulator run per
+finding still holds): BLIS runs the twin as it is, then the twin with each
+value, with the same seeds, and the computed cost counts every one of
+those runs. At prepare, a value the twin already has is the before run,
+and a value `blis run --check` refuses is left out, with BLIS's message.
+The first seed's Result of each value goes to `blis front`, which says
+which values are on each front (throughput, interactivity and TTFT, in
+pairs and all three) with a front score; Ascender gives it the workload's
+lengths (`--context`), never the model's or chip's figures, so when BLIS's
+own artifact lacks those it refuses and the sweep says so. `compare.json`
+then holds each value's before and after on every goal, the front, and
+the best value for the finding's goal (the best median over the seeds; a
+value after which fewer requests complete is never the best; on a tie the
+current value wins). The answer must say that `blis front`'s scores only
+rank the values tried in this run: that sentence is one of the run's
+warnings, so the draft is refused until it carries it.
+
+**Capacity questions.** Two changes are not a vLLM setting:
+
+- **Load xk** (the lead's `setting` is `load`, or `load xk`): every
+  5-minute window of the twin's traffic carries k times its requests,
+  rounded to whole requests, with the prompt and output sizes kept.
+  `sim_check` says yes (a k it is given must be a number above 0). The
+  run needs the finding's twin and its traffic, as every run does:
+  `ascender move-on` names `ascender sim twin --case ID --day D` and
+  `ascender sim traffic --case ID --day D` before the launch. With no k in the plan, the run tries k = 1.2, 1.5 and 2 (the
+  plan's `sim_candidates`; give them as `change.values`). Every run, today's
+  load too, uses BLIS's settle detector (`--detectors settle`), which says
+  whether the backlog of requests keeps growing (overloaded). It is one
+  launch and one run, and the cost counts each run's own requests.
+  `compare.json` holds each k against today's load on every goal, the
+  settle verdicts, and `limit`: the first k where a goal the pool meets
+  today is missed (its median over the seeds) or the twin overloads (more
+  than half the seeds say so). Goals already missed today are listed apart,
+  and overload marks no limit when the twin is overloaded at today's load
+  already. A load where the twin can't tell is never taken as fine: the
+  settle detector INCOMPLETE (BLIS says so for a heavy latency tail before
+  it tests whether the backlog grows) or split, a goal with no value, or
+  more requests left unfinished than today. Then the limit is "that k or
+  lower", or "no limit is shown", with why (`limit.sure`, `limit.unsure`).
+  The run's warning that the twin was checked at today's load only goes
+  in the draft answer word for word (the draft is refused until it does).
+- **One server fewer, or more** (`one server fewer`, `one decode server
+  more`, ...): the instance run flag one down or up from the twin's count.
+  In a pool with prefill and decode servers, say which side (in the name,
+  or the change's `role`). It takes no value. Before and after both run on
+  the day's busiest 5-minute window only (the most requests by the pool's
+  request counter over the whole saved day), with the hour before it as
+  warm-up: its traffic is built from the saved series as the twin's is. The
+  cost counts those requests. When the whole day can't be read, the run
+  covers the busiest of the problem's windows instead. The run's warnings
+  say which window ran, that no other did, and when the day's peak could
+  not be read or the twin's check did not cover that window; the draft
+  answer carries them word for word.
+
+Both are bound to the plan like any change: the request's setting must be
+the one the plan's `sim_check` row names (`load` and `load xk` are one
+setting, and a server step whose row names no side covers either side),
+and a k the plan names is the one the run sets. The same match binds a
+round an exit started to its plan. A capacity lead may be a traffic or hardware lead, not
+only a software-settings lead. Two flags point to them: a headroom or
+peer-group flag that servers sit idle points to "one server fewer", and a
+workload shape flag that the request rate rose above its normal (the
+median of the 7 days before) points to "load". The finding's question names
+these leads; they are leads only, and a flag never starts a run.
+
+**Checking the prediction after a real change.** At the verdict, a
+finding with a finished `blis` run keeps its prediction (`prediction` in
+the finding): the setting, the value (for a sweep, the value it picked) and
+each goal's expected change with its range, from the run's
+`compare.json`. With several runs, it keeps the newest one that can be
+checked (a setting's run over a later load run), and lists the others.
+Load xk is not checked this way: traffic is not a setting you change, so
+the record says so. Once you say the change shipped, the tick looks for it
+each day in the change watch's day files (`changes/<day>.json`): a change
+to the pool's server workloads' args (a vLLM setting), their `replicas` (a
+server count; in a pool with prefill and decode servers, only the side
+the count is for), or the EPP's config (a router setting). The daily run
+reads a day's config during the next day, so a change made on the
+verdict's own day can show in the day before's file; that file is read
+too. It reads the setting's value on that day and on the day it was
+compared with: from the workload's vLLM args, the pool's running vLLM
+pods, or the EPP's config. When the value changed to the predicted one,
+it waits until 3 days wholly with the change have a saved goal check with
+a value for each predicted goal, then compares them with 3 such days
+before. The landing day and the day after it (when that day's config was
+read, so the change may have been made on either), and any day between
+two saved configs, are left out. With fewer than 3 such days before, it
+ends as "too few days before" and compares nothing. For each goal it gives
+the share the goal moved beside the predicted share: within the predicted
+range, the same way but outside it, or the other way. The shares are compared, not
+the values: the prediction is for the problem's windows, the goal check
+for whole days. Every other change the watch saw for the pool in those
+days, and any other vLLM arg the same edit changed, is listed as something
+that may have moved the goals too. A change to another value is recorded
+as "changed to another value", and nothing is compared. A change not seen
+within 14 days after it shipped (or 3 days with it not saved within 14
+days after it landed) ends as "not seen". The result goes in the finding
+(`measured_gain.production`, which the report pairs with the predicted
+gain; the follow-up's own check leaves it in place, unless the finding was
+reopened since) and in one line of `sim/predictions.jsonl` in the
+workspace. It reads saved data only, runs
+no BLIS and needs no go. `ascender sim prediction --case ID [--day D]`
+shows the prediction and its check (with `--day`, it runs the check as of
+that day first).
+
+**Moving to a new BLIS release.** Moving the pin (lock.json
+`upstreams.blis`) is your step; no code edits the lock. Then run
+`ascender sim recheck`. It reruns the check of every past study whose twin
+files are kept, on the binary the lock pins now, one twin at a time, with
+the old check's seeds. Each twin is scored against what its old check
+measured on the day. The result goes beside the old one, never over it
+(`twin/rechecks/<sha>/check.json`, with `old-check.json`, a copy of the old
+check), and a line goes in `sim/checks.jsonl` (`recheck_of` names the old
+check). Then `sim/rechecks/<sha>.json` shows each twin's level and shape
+with the old binary and the new, and the change per pool. A twin whose
+level rose by more than 1 point, whose shape fell by more than 0.02, whose
+check no longer passes by the same tolerance, or that the new binary could
+not run is "worse": a drop in accuracy, shown first. A smaller move is
+shown but not counted, since a new binary nearly always moves the scores a
+little. "The same tolerance" is your `guide.sim_tolerance` now, used on the
+old scores too, so a check you passed by hand is not read as a drop; with
+no tolerance set, only the level and shape count. A twin
+whose files changed since its check, or whose check already used the new
+binary, is skipped, with why. It holds the workspace's BLIS lock and runs
+on this computer's CPU (no GPU, no money). Each twin takes about as long as
+its first check did, so many twins can take hours. Stop it any time and
+run it again to go on: twins already rechecked on this binary are not run
+again.
+
+Until you have seen the recheck and said yes, no question run uses the new
+binary: `ascender sim check --case ID` and `ascender sim twin --case ID
+--day D` refuse, `sim_check` gives no answer for a router setting (its
+answer runs `blis run --check`), `ascender move-on` stops a rung 2 round before its pool
+twin, its check and its run (a question for you), and the `blis` run's
+validate refuses. Each names `ascender sim recheck`.
+`ascender sim recheck --show` shows where the move stands and the newest
+summary. Your yes is
+`ascender sim recheck --approve CODE --who NAME --quote "yes CODE"`: CODE
+is the summary's short code, and the quote is your own words, with the
+code. It is recorded as a `blis-move-approved` event, and refused in an
+unattended session and for anyone but a person. With no kept twin to
+recheck, the recheck says so, and only your yes is needed. The
+investigation doctor says "pin moved, recheck not done" until then. A move
+is seen when a kept check or a line of `sim/checks.jsonl` names another
+binary; a workspace that never ran a check has nothing to compare.
 
 ## Tests
 

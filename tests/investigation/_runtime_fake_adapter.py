@@ -1,15 +1,24 @@
 """Test-only `fake` adapter (plan R2). NOT shipped in the skill.
 
 It registers under a real capability name (contracts only accept those),
-"nous" by default, through adapters.register(..., replace=True); use()
+"telemetry-capture" by default (a capability no shipped adapter has),
+through adapters.register(..., replace=True); use()
 returns a restore callable. Behaviour is driven by attributes so tests can
 simulate drift:
 
   engine_sha        returned by versions(); change it to simulate an engine
                     upgrade between prepare and launch
   problems          extra validate() reasons
-  MATERIAL_FIELDS   semantics keys "models", "experiment", "secrets"
+  MATERIAL_FIELDS   semantics keys "models", "experiment", "secrets", "cost",
+                    "warnings" ("cost": a cost estimate's text; prepare puts
+                    it in the material as the computed estimate a `blis` run
+                    carries, ascender/sim/cost.py; "warnings": the warnings
+                    a `blis` run's material carries for the value it sets)
   NON_MATERIAL      "run_id" (only names the native work dir)
+
+collect() returns the work dir's collect.json (tests write it), and
+normalize_collection() adds its hypotheses and engine answer.json to the
+generic normalizer's view, so results.py is tested end to end.
 
 prepare() renders `campaign.yaml` from the semantics (run_id inside it, so
 the non-material templating is exercised), argv ["fake-engine", "run",
@@ -52,11 +61,11 @@ def engine_argv(experiment) -> list[str]:
 
 class FakeAdapter(Adapter):
     version = "fake-0.1"
-    MATERIAL_FIELDS = ("models", "experiment", "secrets")
+    MATERIAL_FIELDS = ("models", "experiment", "secrets", "cost", "warnings")
     NON_MATERIAL_FIELDS = {"run_id": "names the native work dir only; the generated "
                                      "input differs only in the run_id line"}
 
-    def __init__(self, capability: str = "nous", engine_sha: str = "e" * 40):
+    def __init__(self, capability: str = "telemetry-capture", engine_sha: str = "e" * 40):
         self.capability = capability
         self.engine_sha = engine_sha
         self.problems: list[str] = []
@@ -87,8 +96,17 @@ class FakeAdapter(Adapter):
                "max_iterations": body["limits"].get("max_iterations")}
         text = "".join(f"{k}: {json.dumps(doc[k], sort_keys=True)}\n" for k in sorted(doc))
         campaign = str(ctx.prep_dir / "campaign.yaml")
+        material = {"engine": "fake-engine"}
+        if sem.get("cost") is not None:
+            # As the blis adapter does: Ascender's own estimate, in the material.
+            from ascender import guide
+            est = guide.parse_estimate(str(sem["cost"]))
+            material["cost_estimate"] = {"computed": True, "text": est["text"],
+                                         "hours": est["hours"], "dollars": est["dollars"]}
+        if sem.get("warnings"):
+            material["warnings"] = [str(x) for x in sem["warnings"]]
         return Prepared(
-            material={"engine": "fake-engine"},
+            material=material,
             argv=[*engine_argv(sem.get("experiment")), "run", campaign, "--run-id", run_id],
             files={"campaign.yaml": text.encode("utf-8")},
             env_set={"FAKE_PARENT": str(ctx.runs_dir)},
@@ -113,7 +131,26 @@ class FakeAdapter(Adapter):
                           native_run_id=record.get("native_run_id"))
 
     def collect(self, invocation, record, ctx):
-        return {"state": "unavailable"}
+        """The work dir's collect.json (a test writes it) is the adapter's
+        collect() output; with none, there is nothing to collect."""
+        try:
+            out = json.loads((self.work_dir(record) / "collect.json").read_text())
+        except (OSError, ValueError, KeyError):
+            return {"state": "unavailable"}
+        return out if isinstance(out, dict) else {"state": "unavailable"}
+
+    def normalize_collection(self, collected, record):
+        """The runtime's generic normalizer, plus what an adapter may also
+        report: per-hypothesis classifications and an answer.json the engine
+        wrote (results.py carries both into the result)."""
+        from ascender.investigation.runtime import results as RS
+        n = RS.generic(collected, record)
+        n.hypotheses = [dict(h) for h in collected.get("hypotheses") or []
+                        if isinstance(h, dict)]
+        if collected.get("answer_path"):
+            n.answer_path = str(collected["answer_path"])
+            n.answer_root = collected.get("answer_root")
+        return n
 
     def cancel(self, invocation, record, ctx, *, interrupt=False):
         self.cancel_calls.append({"inv_id": invocation["inv_id"], "interrupt": interrupt})
@@ -153,6 +190,18 @@ class FakeAdapter(Adapter):
                                reason=f"killed after a cancel request (exit {rc})")
         return NativeState("failed", None, partial=partial, evidence=ev,
                            reason=f"no final record (exit {rc if rc is not None else 'unknown'})")
+
+
+def use_both():
+    """Register the fake under its default capability and under "blis" (the
+    simulator run's capability, issue #209); returns a restore callable."""
+    _a, undo_first = use()
+    _b, undo_blis = use(FakeAdapter("blis"))
+
+    def restore():
+        undo_blis()
+        undo_first()
+    return restore
 
 
 def use(adapter: FakeAdapter | None = None):

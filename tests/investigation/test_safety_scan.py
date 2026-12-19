@@ -69,13 +69,6 @@ ALLOWED: dict[str, dict[str, str]] = {
             "find_by_argv(): read-only launch evidence for recovery; its result "
             "is never signalled",
     },
-    "ascender/investigation/runtime/adapters/nous.py": {
-        "for d in procid.PROC_ROOT.iterdir():":
-            "default_list_processes(): read-only; refuses a launch while another "
-            "Nous run is going; nothing is signalled",
-        'text = procid._run_ps(["-ax", "-ww", "-o", "pid=", "-o", "command="])':
-            "default_list_processes() off Linux: read-only, same use",
-    },
     "ascender/investigation/doctor.py": {
         'if which("ps") is not None:':
             "reports whether start times can be read; runs nothing",

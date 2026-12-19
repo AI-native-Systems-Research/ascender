@@ -27,10 +27,10 @@
           "properties": {
             "capability": {
               "enum": [
-                "nous",
                 "spotlights-static",
                 "spotlights-telemetry",
-                "telemetry-capture"
+                "telemetry-capture",
+                "blis"
               ]
             },
             "question": {
@@ -79,7 +79,7 @@
             },
             "limits": {
               "type": "object",
-              "description": "For capability nous, max_iterations (integer >= 1) is required (runtime-enforced presence, engine-enforced bound). No invocation-count caps (D8). Monetary and time limits are advisory."
+              "description": "No capability requires a limit now. No invocation-count caps (D8). Monetary and time limits are advisory."
             },
             "next_step": {
               "oneOf": [
@@ -141,7 +141,7 @@
             },
             "semantics": {
               "type": "object",
-              "description": "Capability-specific semantic inputs (adapters validate them). The native engine config (e.g. Nous campaign.yaml) is NOT the public contract."
+              "description": "Capability-specific semantic inputs (adapters validate them). The native engine input (e.g. the blis run's pool twin files) is NOT the public contract."
             }
           },
           "dependentRequired": {

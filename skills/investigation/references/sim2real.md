@@ -1,7 +1,7 @@
 # sim2real prep (step 8, optional)
 
-Read this only when `plan.md` lists `sim2real-prep` and a Nous campaign has a
-winner the owner wants to check on a real cluster.
+Read this only when `plan.md` lists `sim2real-prep` and a `blis` run has a
+winning value the owner wants to check on a real cluster.
 
 sim2real (`github.com/inference-sim/sim2real`) promotes a simulator result into
 a real llm-d deployment. This skill **prepares** its input and stops there. It
@@ -27,54 +27,18 @@ files under `investigations/<slug>/sim2real/`, then **print** the next
 command for the owner. It doesn't run that command either. The owner runs it
 from the sim2real checkout.
 
-## Which bundle: algorithm vs knob
+## The bundle: a knob overlay
 
-| Campaign kind | Example | Bundle | Owner's next step |
-|---|---|---|---|
-| **Algorithm**: Nous evolved new Go code (a scorer, a decider) | an evolved P/D decider | BLIS-mode bootstrap folder | `/sim2real-bootstrap` in that folder |
-| **Knob**: the winner is a flag or config value on the shipped EPP, with no new code | block size, P/D threshold | `--byo` overlay | `/sim2real-bootstrap --byo ...`, then the printed `translation register` |
-
-If the winner needs new code *and* a flag change, treat it as an algorithm
-campaign. A BYO overlay can only change config on an image that already exists.
-
-## Algorithm bundle (BLIS mode)
-
-`/sim2real-bootstrap` (BLIS mode, the default) requires exactly this shape in
-the experiment folder:
-
-```
-investigations/<slug>/sim2real/
-  algorithms/*.go        the winning arm's evolved source, copied verbatim from the Nous work dir
-  workloads/*.yaml       the campaign's workload definitions (the same files the arms ran)
-  config.md              the locked arm configuration as markdown tables
-```
-
-- `algorithms/` and `workloads/` are hard prerequisites. Bootstrap exits
-  without them.
-- The config source can be `config.md`, `config.yaml`, or JSON
-  (`top3_selection.json`). Use `config.md`. Bootstrap's
-  `generate_from_config.py` parses its markdown tables (the vLLM
-  configuration table, hardware, model, the `blis observe` block) into
-  baseline scenarios. Copy the values from the campaign's locked arms and
-  `question.md` pins. Don't retype them from memory.
-- Put a `README.md` in the folder recording the source: campaign path, winning
-  arm id, iteration, and the sha256 of each copied `.go` file.
-
-Then print, for the owner:
-
-```
-Next (owner, in a Claude session inside sim2real):
-  /sim2real-bootstrap <absolute path to investigations/<slug>/sim2real>
-```
-
-Bootstrap asks the owner to approve each step and derives `transfer.yaml`,
-`baselines/`, and a component submodule. That is sim2real's process, not ours.
+A `blis` run changes one setting on the pool twin, so its winner is a flag or
+config value on the shipped image, with no new code: the `--byo` overlay
+below. (sim2real's other bundle, BLIS-mode bootstrap, needs evolved Go code.
+Only Nous made that, and Nous is gone, issue #209.)
 
 ## Knob bundle (`--byo` mode)
 
-A knob winner runs on the **shipped EPP image**. The treatment differs from the
+A knob winner runs on the **shipped image**. The treatment differs from the
 baseline only in the winning flag. The baseline is **B-ship**: the shipped
-default the campaign compared against (e.g. block size 16).
+default the run compared against (the pool twin's value, e.g. block size 16).
 
 Write:
 
@@ -82,14 +46,13 @@ Write:
 investigations/<slug>/sim2real/
   baseline.yaml               full llm-d-benchmark-style scenario for B-ship (shipped image, shipped flags)
   overlays/<name>.yaml        partial-YAML treatment overlay: only the winning flag/config differs
-  README.md                   image ref (+ digest if known), winning arm, which flag changed, source pins
+  README.md                   image ref (+ digest if known), winning value, which flag changed, source pins
 ```
 
 - `<name>` is the algorithm name sim2real will use. It must match
   `[A-Za-z0-9][A-Za-z0-9._-]*`, at most 128 chars. `baseline`, `baselines`,
   `default` and `defaults` are reserved. Use something like `blocksize-32`.
-- The image ref is the shipped EPP image for the release the campaign
-  modelled. Prefer a digest ref (`image@sha256:...`).
+- The image ref is the shipped image for the release the run modelled. Prefer a digest ref (`image@sha256:...`).
 - Overlay paths must not contain `@`, because the register spec splits on the
   rightmost `@`.
 

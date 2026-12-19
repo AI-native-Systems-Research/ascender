@@ -219,7 +219,7 @@ def checkout(commit: str = "abcdef1234567890") -> dict[str, Any]:
 
 def launch(state: str, *, started_at: str = "2026-11-25T10:02:00Z",
            seconds: Optional[float] = None) -> dict[str, Any]:
-    return {"inv_id": f"inv-{state}", "prep_id": "prep-1", "capability": "nous", "rung": 2,
+    return {"inv_id": f"inv-{state}", "prep_id": "prep-1", "capability": "blis", "rung": 2,
             "state": state, "started_at": started_at, "ended_at": None, "seconds": seconds,
             "cost": None, "cost_estimate": "about 2 h, ~$6", "cost_note": "not measured",
             "approved_by": "Robin", "approval_source": "chat", "launched_unattended": False,

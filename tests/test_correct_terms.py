@@ -24,6 +24,7 @@ STAND_INS = {
     r"reply\s+speed": "time per output token (TPOT)",
     r"reply\s+tokens": "output tokens",
     r"reply\s+length": "output length",
+    r"shared\s+(?:prompt\s+)?starts?\b": "shared prefix",
 }
 SUFFIXES = {".md", ".py", ".html", ".tmpl", ".yaml", ".yml", ".txt"}
 WHERE = ("skills", "docs", "ascender", "detectors", "README.md", "CONTRIBUTING.md",

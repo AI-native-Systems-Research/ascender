@@ -489,7 +489,8 @@ class CheckoutSafe(Base):
         self.assertEqual(rc, 1)
         self.assertIn("holds studies", " ".join(out["reasons"]))
 
-    def test_nous_worktrees_are_notes_not_blockers(self):
+    def test_old_nous_worktrees_are_notes_not_blockers(self):
+        # Old Nous runs (Nous is gone, issue #209) left worktrees here.
         add_worktree(self.main, self.wt / ".nous-experiments" / "run-1")
         rc, out, _ = self.safe(self.wt)
         self.assertEqual(rc, 0, out)
@@ -507,7 +508,7 @@ class CheckoutSafe(Base):
         self.assertEqual(r.returncode, 2)
         self.assertIn("can't tell", r.stderr)
 
-    def _db_with(self, state, capability="nous", collected=False, slug="s1", runs=None):
+    def _db_with(self, state, capability="blis", collected=False, slug="s1", runs=None):
         db = (runs or self.runs) / "router" / slug / ".runtime" / S.DB_NAME
         st = S.open_store(db)
         m = request(semantics={"models": {"session": "m"}, "run_id": "r1"})
@@ -531,7 +532,7 @@ class CheckoutSafe(Base):
         before = {p.name: p.read_bytes() for p in db.parent.iterdir() if p.is_file()}
         rc, out, err = self.safe(self.wt)
         self.assertEqual(rc, 1, (out, err))
-        self.assertIn("inv-1 (nous) is running", " ".join(out["reasons"]))
+        self.assertIn("inv-1 (blis) is running", " ".join(out["reasons"]))
         after = {p.name: p.read_bytes() for p in db.parent.iterdir() if p.is_file()}
         # The DB and its WAL are unchanged and nothing is added. SQLite's
         # shared-memory index (-shm) is rewritten by any reader; it holds no data.
@@ -545,8 +546,8 @@ class CheckoutSafe(Base):
         diff = sorted(k for k in before if before[k] != after[k] and not k.endswith("-shm"))
         self.assertEqual(diff, [], diff)
 
-    def test_completed_nous_is_safe_but_uncollected_spotlights_is_not(self):
-        self._db_with("completed", "nous")
+    def test_completed_blis_is_safe_but_uncollected_spotlights_is_not(self):
+        self._db_with("completed", "blis")
         rc, out, _ = self.safe(self.wt)
         self.assertEqual(rc, 0, out)
         shutil.rmtree(self.runs / "router" / "s1")
@@ -583,7 +584,7 @@ class CheckoutSafe(Base):
         self._db_with("running", runs=old)
         rc, out, err = self.safe(self.wt)
         self.assertEqual(rc, 1, (out, err))
-        self.assertIn("inv-1 (nous) is running", " ".join(out["reasons"]))
+        self.assertIn("inv-1 (blis) is running", " ".join(out["reasons"]))
 
     def test_the_study_tools_check_their_own_workspaces_runs(self):
         # Ascender calls the check in process, with the runs/ of the
@@ -593,7 +594,7 @@ class CheckoutSafe(Base):
         os.environ["ASCENDER_WORKSPACE"] = str(self.tmp / "another-ws")
         res = study_tools.StudyTools(workspace=self.runs.parent).safe_to_remove(self.wt, [])
         self.assertFalse(res["safe"])
-        self.assertIn("inv-1 (nous) is running", " ".join(res["reasons"]))
+        self.assertIn("inv-1 (blis) is running", " ".join(res["reasons"]))
         res = study_tools.StudyTools(workspace=self.tmp / "another-ws").safe_to_remove(self.wt, [])
         self.assertTrue(res["safe"], res)
 

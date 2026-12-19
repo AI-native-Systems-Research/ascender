@@ -374,7 +374,7 @@ class IronRuleUnitTests(unittest.TestCase):
         self.assertIsNone(err)
         self.assertTrue(found)  # aggregate.throughput_rps_mean, nested
 
-    def test_numeric_tolerance_matches_nous(self):
+    def test_numeric_tolerance(self):
         # rel_tol=1e-3: 100 vs 100.05 (0.05%) matches, 100 vs 101 (1%) does not.
         with tempfile.TemporaryDirectory() as td:
             close = Path(td) / "close.json"

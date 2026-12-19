@@ -294,6 +294,17 @@ OTHER_EVENTS = (
      "their words, the hours read", "`ascender record so-far` (chat)"),
     ("epps-measured-widened", "the first day the traffic check measured every EPP of a pool "
      "that had traffic", "the change check (ascender.changes.run)"),
+    # Issue #209, phase 8: the simulator's prediction, checked after a real change.
+    ("prediction-kept", "at the verdict, the finding kept its simulator run's prediction: the "
+     "setting, the value and each goal's expected change", "the verdict "
+     "(ascender.sim.prediction)"),
+    ("prediction-checked", "the prediction checked against the days after the change went "
+     "live: compared, changed to another value, or not seen", "the tick "
+     "(ascender.sim.prediction)"),
+    # Issue #209, phase 9: the owner's yes to a new BLIS release after the recheck.
+    ("blis-move-approved", "the owner said yes to the new BLIS binary after seeing the "
+     "recheck summary: who, their words, the summary's short code", "`ascender sim recheck "
+     "--approve` (chat)"),
 )
 #: Every official event kind.
 EVENT_KINDS = tuple(sorted({k for _m, _q, kinds, _w in METRICS for k in kinds}

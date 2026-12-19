@@ -36,7 +36,7 @@ def envelope(mtype, message_id="m-1", body=None, *, work_id="w-1", revision=1,
 
 
 def request(message_id="req-1", *, work_id="w-1", revision=1, **body_over):
-    body = {"capability": "nous", "question": "Does weight 2 beat weight 1?",
+    body = {"capability": "telemetry-capture", "question": "Does weight 2 beat weight 1?",
             "task_type": "verify", "objective": "minimize p99 TTFT",
             "baseline": "weight 1", "hypothesis": "weight 2 lowers p99 TTFT",
             "locks": {}, "limits": {"max_iterations": 3},

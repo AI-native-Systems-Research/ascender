@@ -520,7 +520,7 @@ class Cancel(Base):
         self.assertIsNone(self.store.get_invocation(inv)["cancel_requested_at"])
 
     def test_cancel_receipt_is_not_a_stop(self):
-        # A cooperative stop (like `nous stop`): requested, but the engine keeps
+        # A cooperative stop (a stop file the engine reads): requested, but the engine keeps
         # running until it reaches its own boundary.
         self.adapter.cancel = lambda inv, rec, ctx, interrupt=False: {
             "mechanism": "cooperative", "requested": True, "error": None}
@@ -962,17 +962,23 @@ class EngineLogSecrets(Base):
 # --- limits -----------------------------------------------------------------------
 
 class Limits(unittest.TestCase):
-    def rec(self, cap="nous", limits=None, labelled=()):
+    def rec(self, cap="blis", limits=None, labelled=()):
         return {"capability": cap, "material": {
             "adapter": {"capability": cap}, "limits": list(labelled),
             "request": {"limits": {"max_iterations": 3} if limits is None else limits}}}
 
     def test_required_bound(self):
-        self.assertEqual(L.launch_problems(self.rec()), [])
-        for bad in ({}, {"max_iterations": 0}, {"max_iterations": True},
-                    {"max_iterations": "3"}):
-            self.assertTrue(L.launch_problems(self.rec(limits=bad)), bad)
-        self.assertEqual(L.launch_problems(self.rec("spotlights-static", limits={})), [])
+        # No shipped capability needs a bound now: the only one was Nous's
+        # max_iterations, and Nous is gone (issue #209).
+        self.assertEqual(dict(L.REQUIRED_BOUNDS), {})
+        self.assertEqual(L.launch_problems(self.rec(limits={})), [])
+        # The check itself, for a capability that would need one.
+        with mock.patch.dict(L.REQUIRED_BOUNDS, {"blis": ("max_iterations",)}):
+            self.assertEqual(L.launch_problems(self.rec()), [])
+            for bad in ({}, {"max_iterations": 0}, {"max_iterations": True},
+                        {"max_iterations": "3"}):
+                self.assertTrue(L.launch_problems(self.rec(limits=bad)), bad)
+            self.assertEqual(L.launch_problems(self.rec("spotlights-static", limits={})), [])
 
     def test_labels_never_over_promise(self):
         bad = [{"name": "max_cost_usd", "value": 5, "enforced_by": "engine"},

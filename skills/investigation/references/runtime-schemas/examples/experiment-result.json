@@ -1,7 +1,7 @@
 {
   "schema": "ains.experiment-result/v1",
   "message_id": "res-0001",
-  "work_id": "w-prefix-cache-01",
+  "work_id": "w-batched-tokens-01",
   "revision": 1,
   "target": {
     "repo_name": "llm-d-inference-scheduler",
@@ -12,10 +12,10 @@
     "invocation_id": "inv-0001",
     "execution": {
       "state": "completed",
-      "native_stop_reason": "max_iterations",
+      "native_stop_reason": "compared",
       "exit_code": 0,
       "started_at": "2026-11-09T18:05:00Z",
-      "ended_at": "2026-11-09T19:40:00Z",
+      "ended_at": "2026-11-09T18:09:00Z",
       "diagnostics": [
         {
           "kind": "engine-log",
@@ -32,7 +32,7 @@
     "outcome": {
       "classification": "inconclusive",
       "hypothesis_ref": "req-0001:body.hypothesis",
-      "explanation": "effect within 2x noise SD in all iterations",
+      "explanation": "the difference in p90 TTFT is inside the range over the 5 seeds",
       "partial": false,
       "classified_by": "coordinator"
     },
@@ -41,26 +41,16 @@
       "partial": false,
       "claims": [
         {
-          "id": "C1",
-          "metric": "p99_ttft_ms",
-          "value": 412.5,
-          "condition": "scorer weight 2, iteration 3",
-          "evidence": "runs/iter-3/results/R2.json"
-        }
-      ],
-      "hypotheses": [
-        {
-          "id": "H1",
-          "iteration": 3,
-          "classification": "inconclusive",
-          "native_status": "INCONCLUSIVE",
-          "error_type": "none",
-          "partial": false
+          "id": "sim-g1-change",
+          "metric": "goal g1 (p90 TTFT), ms",
+          "value": -12.5,
+          "condition": "max_num_batched_tokens 2048 -> 8192 on the pool twin; median over the seeds; measured (sim)",
+          "evidence": "sim/inv-0001/compare.json"
         }
       ],
       "answer_ref": {
         "kind": "answer-json",
-        "location": "investigations/prefix-cache/final/answer.json",
+        "location": "investigations/batched-tokens/final/answer.json",
         "digest": "sha256:abababababababababababababababababababababababababababababababab",
         "provisional": false
       }
@@ -71,7 +61,7 @@
       "exit_code": 0,
       "answer_ref": {
         "kind": "answer-json",
-        "location": "investigations/prefix-cache/final/answer.json",
+        "location": "investigations/batched-tokens/final/answer.json",
         "digest": "sha256:abababababababababababababababababababababababababababababababab",
         "provisional": false
       },
@@ -83,42 +73,36 @@
       }
     },
     "methods": {
-      "baseline": "scorer weight 1",
-      "iterations": 3
+      "engine": "blis",
+      "compare": "sim/inv-0001/compare.json",
+      "check": "sim/inv-0001/check.json"
     },
     "limitations": [
       {
-        "source": "nous:ledger.status",
-        "text": "iteration 2 is partial (validation errors remained after repair)"
+        "source": "blis",
+        "text": "the pool twin's traffic is rebuilt from the day's histograms, not replayed request by request"
       },
       {
         "source": "coordinator",
-        "text": "BLIS does not model KV eviction under memory pressure"
+        "text": "BLIS does not model KV offload (kv_offloading_size)"
       }
     ],
     "limits": [
       {
-        "name": "max_iterations",
-        "value": 3,
-        "enforced_by": "engine",
-        "observed": 3
-      },
-      {
-        "name": "budget_usd",
-        "value": 20,
-        "enforced_by": "advisory"
+        "name": "approvals_per_invocation",
+        "value": 1,
+        "enforced_by": "runtime"
       }
     ],
     "spend": {
-      "reported_usd": 7.42,
-      "completeness": "partial",
-      "source": "ledger cost_meter_usd",
-      "note": "BASELINE cost is folded into iteration 1"
+      "reported_usd": 0.0,
+      "completeness": "complete",
+      "source": "BLIS runs on this computer's CPU: no GPU, no money"
     },
     "versions": {
       "runtime": "0.1.0",
-      "adapter": "nous/0.1.0",
-      "engine_sha": "e224cc1"
+      "adapter": "blis/blis-adapter-0.1.0",
+      "engine_sha": null
     }
   },
   "reply_to": "req-0001"

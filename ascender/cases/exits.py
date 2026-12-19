@@ -57,7 +57,10 @@ prepare, `ascender case ask-launch`), not the cheap loop's study.
 
 **Simulator (BLIS)** (`--to simulator --lead N --measured F --value V`).
 Allowed when a software-settings lead names one setting to change
-(`setting`), sim_check says yes for it, the problem was measured on the
+(`setting`, with the value it would set in `value` when it names one; a
+capacity question, "load" or "one server fewer" or more, may also be a
+traffic or hardware lead: #209, phase 7),
+sim_check says yes for it, the problem was measured on the
 real cluster (a cited fact: a saved snapshot file, the floor's or a
 check's file, or a capture in the study's telemetry/, holding the value,
 by the answer's own check), and the finding names a goal. Then the round is
@@ -66,8 +69,16 @@ with the finding). Its plan is approved under the standing rule's `plan`
 step when that is on, and its run under `launch` when it fits the cost
 limit and is the finding's first run (stages.record_plan, ask_launch).
 
-**Can't model it.** When sim_check says no or not established for the
-setting:
+sim_check's warnings (a value outside the ones BLIS was tested on) go with
+the exit, and the round's draft answer is refused until it carries each,
+word for word (draft_warning_problems).
+
+**No answer.** When sim_check can't answer (a ToolError: BLIS's field list
+was not made on this machine, or came from another binary), every exit
+that reads it is refused. A setup gap is never "can't model it".
+
+**Can't model it.** When sim_check says no, no effect or not established
+for the setting:
 
 - a rung 3 hand-off (`--to rung3 --lead N --rung3-case F`), when the
   sim2real hand-off check (G6) passes on the rung 3 case F (it is written to
@@ -77,6 +88,23 @@ setting:
 - otherwise the answer names the idea as untested, with the reason, for the
   operators (`ascender case untested ID --lead N`): the idea is recorded on
   the finding, and the draft answer is refused until it names the setting.
+
+**The twin failed** (issue #209). At a rung 2 round, sim_check says yes,
+but the simulator can still fail to answer: BLIS refused the pool twin, or
+the twin's check failed (say, it missed the day's TTFT) or scored nothing
+(twin_failed). That reason is the round's answer: the idea is named as
+untested with it (`ascender case untested ID --lead N`), and the draft
+answer is refused until it names the setting. A rung 3 hand-off starts from
+a rung 1 study, so it is not offered from here.
+
+**No effect.** When sim_check says no effect (BLIS proves the setting can't
+change the result), the exits treat it like no, and the lead can also be
+ruled out with BLIS's proof: `ascender case sim-check ID --lead N` writes
+BLIS's answer to the study's sim-check/lead-N.json, a file the leads list
+can cite (value "no effect"). It writes no other answer: "not established"
+(say, BLIS thinks the setting has no effect but has not proven it) rules
+nothing out. It reads BLIS's field list only, needs no go and is safe
+unattended.
 
 Every escalation first checks that the plan's scope is as approved
 (stages.check_scope). It starts a new round from a rung 1 study at its run:
@@ -99,6 +127,7 @@ from __future__ import annotations
 import glob
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -115,6 +144,11 @@ EXIT_WORDS = {"fact": "asking the owner a fact", "spotlights": "a Spotlights sea
 SPOTLIGHTS_METHOD = "spotlights-static"
 #: The kinds of cause ruled out or blocked before Spotlights.
 SPOTLIGHTS_KINDS = ("traffic", "hardware", "software-settings", "measurement")
+#: The kinds of lead a capacity question may be (#209, phase 7).
+CAPACITY_KINDS = ("traffic", "hardware", "software-settings")
+#: The kinds of lead that may name one setting to change: a router lead
+#: names a router setting (a path in the EPP's config; #209).
+SETTING_KINDS = ("software-settings", "router")
 #: The lead costs that point at the code.
 CODE_COSTS = ("code", "spotlights")
 #: The states a lead is closed in, for a fact asked of the owner.
@@ -128,6 +162,10 @@ ESCALATED_EVENT = "escalated"
 UNTESTED_EVENT = "idea-untested"
 #: Where the new round's request is written, in the study.
 REQUESTS = "exits"
+#: Where BLIS's answer for a lead's setting is written, in the study
+#: (sim_check_file): a file the leads list can cite.
+SIM_CHECK_DIR = "sim-check"
+SIM_CHECK_SCHEMA = "sim-check/1"
 REQUEST_SCHEMA = "exit-request/1"
 #: Where a measured fact may sit, in the study: the floor, a toolbox check,
 #: a capture.
@@ -190,6 +228,58 @@ def _study(ws: Path, case: Mapping[str, Any]) -> Path:
     if row is None:
         raise ExitError(f"{case['case_id']} has no study to leave from")
     return Path(ws) / str(row["path"])
+
+
+_ROUTER_PREFIX = re.compile(r"^(?:epp|router)\s*[:.]\s*\S", re.I)
+_CAMEL_OR_INDEX = re.compile(r"[a-z][A-Z]|\[\d+\]")
+
+
+def router_shaped(name: str) -> bool:
+    """Whether a setting is a router setting by its shape alone: a name after
+    `epp:` (or `router:`), or one path with a camelCase part or an index
+    (vLLM's names are snake_case). sim_check.router_path says the same, and
+    also knows the plugin parameters BLIS's router index names; this one
+    needs no BLIS facts, so `ascender move-on` can ask it (it loads no
+    investigation code)."""
+    t = str(name).strip().strip("`'\"").strip()
+    if _ROUTER_PREFIX.match(t):
+        return True
+    return bool(t) and " " not in t and bool(_CAMEL_OR_INDEX.search(t))
+
+
+def router_lead(x: Mapping[str, Any]) -> Optional[str]:
+    """The one router setting a lead names, or None: a router lead's
+    setting, or a software-settings lead's setting shaped like a router
+    path (router_shaped). A lead ruled out or vetoed names none."""
+    if x.get("kind") not in SETTING_KINDS or _vetoed(x) or x.get("state") == "ruled-out":
+        return None
+    setting = leads_mod.one_line(x.get("setting"))
+    if not setting or not _one_setting(setting):
+        return None
+    name = setting.split("=", 1)[0] if " " not in setting else setting
+    if x.get("kind") != "router" and not router_shaped(name):
+        return None
+    return setting
+
+
+def router_escalation(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
+    """The router setting a round started by the simulator exit is for, or
+    None: its plan must ask sim_check for it on the pool twin of the
+    problem's day (stages.record_plan), so, after a re-baseline, that twin
+    is built again before the plan (`ascender move-on`). A round the owner
+    sent back is the owner's to shape. Reads only."""
+    esc = case.get("escalation")
+    if not isinstance(esc, Mapping) or esc.get("to") != "simulator" or esc.get("sent_back") \
+            or not esc.get("setting"):
+        return None
+    rows = (leads_mod.read(ws, case["case_id"]) or {}).get("leads") or []
+    x = next((r for r in rows if isinstance(r, Mapping)
+              and str(r.get("id")) == str(esc.get("lead"))), None)
+    if x is not None and x.get("kind") == "router":
+        return str(esc["setting"])
+    setting = str(esc["setting"])
+    name = setting.split("=", 1)[0] if " " not in setting else setting
+    return setting if router_shaped(name) else None
 
 
 def _one_setting(setting: str) -> bool:
@@ -489,13 +579,22 @@ def _code_lead(ws: Path, case: Mapping[str, Any], x: Optional[Mapping[str, Any]]
 
 def _setting_lead(x: Optional[Mapping[str, Any]], lead: Any, problems: list[str]
                   ) -> Optional[str]:
-    """The one setting the software-settings lead names."""
+    """The one setting the software-settings lead names. A capacity question
+    (load xk, one server fewer or more; #209, phase 7) may also be a
+    traffic or hardware lead's, and a router setting (a path in the EPP's
+    config) a router lead's: sim_check's answer then says whether BLIS
+    takes it."""
+    from ascender.investigation import sim_check as SC
     if x is None:
         problems.append(f"lead {lead} is not on the leads list")
         return None
-    if x.get("kind") != "software-settings":
+    cap = SC.capacity(SC._split(leads_mod.one_line(x.get("setting")))[0])
+    kinds = CAPACITY_KINDS if cap is not None else SETTING_KINDS
+    if x.get("kind") not in kinds:
+        also = (" (or, for a capacity question, a traffic or hardware lead)" if cap else
+                " (or a router lead that names one router setting)")
         problems.append(f"the lead is a software-settings lead that names one setting to "
-                        f"change; {_name(x)} is about {x.get('kind')}")
+                        f"change{also}; {_name(x)} is about {x.get('kind')}")
     if _vetoed(x) or x.get("state") == "ruled-out":
         problems.append(f"{_name(x)} is {'vetoed' if _vetoed(x) else 'ruled out'}")
     setting = leads_mod.one_line(x.get("setting"))
@@ -509,13 +608,79 @@ def _setting_lead(x: Optional[Mapping[str, Any]], lead: Any, problems: list[str]
     return setting
 
 
-def _sim_check(tools: Any, setting: str, problems: list[str]) -> dict[str, Any]:
+def _sim_check(tools: Any, setting: str, problems: list[str], x: Optional[Mapping[str, Any]],
+               *, ws: Path, case: Mapping[str, Any]) -> dict[str, Any]:
+    """sim_check's answer for the lead's setting, with the value the lead
+    would set (its `value`, when it names one), and the finding's pool twin
+    when one was built in its study for the problem's day (`ascender sim
+    twin`), so a router setting gets BLIS's own answer. No answer (a ToolError: say, BLIS's
+    field list was not made on this machine) is a problem, so the exit is
+    refused: a setup gap is never "can't model it"."""
     from ascender import study_tools as tools_mod
+    from ascender.sim import twin as twin_mod
+    value = leads_mod.one_line((x or {}).get("value")) or None
+    twin = twin_mod.for_problem_day(ws, case)
     try:
-        return dict(tools.sim_check(setting))
+        return dict(tools.sim_check(setting, value=value,
+                                    **({"twin": twin} if twin is not None else {})))
     except (tools_mod.ToolError, tools_mod.Refused) as exc:
         problems.append(f"sim_check could not answer for {setting}: {exc}")
         return {"setting": setting, "answer": None, "why": str(exc)}
+
+
+def twin_step(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
+    """The command that builds the finding's pool twin for its problem day
+    (its baseline snapshot), when no twin of that day is in its study and
+    building one was not found unfit for that day; else None. A router
+    setting gets sim_check's answer only from the twin (`blis run --check`
+    with the change written in), so this comes before the simulator exit
+    (`ascender move-on` names it)."""
+    from ascender.sim import twin as twin_mod
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    sp = twin_mod.study_of(ws, case)
+    if not day or sp is None or twin_mod.of_day(sp, day) is not None:
+        return None
+    bad = twin_mod.read_unfit(sp)
+    if bad is not None and bad.get("box") == "twin" and bad.get("day") == day:
+        return None
+    return f"ascender sim twin --case {case['case_id']} --day {day}"
+
+
+def twin_blocked(ws: Path, case: Mapping[str, Any],
+                 environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Why a rung 1 study can't have the pool twin of its problem day for
+    now, or None: its last try (`ascender sim twin`) was refused since the
+    newest snapshot day and repos.yaml (a setup gap, say no pinned BLIS
+    binary, or a BLIS release move waiting for the owner's recheck), or
+    this session may not build it (unattended, with the standing rule's
+    launch step not covered; standing_rule.session_may). Then the study
+    goes on without it, as before the twin step: sim_check's answer for a
+    router setting stays "not established", and the idea may be named
+    untested with this reason. Reads only."""
+    from ascender import standing_rule
+    from ascender.cases import holds
+    tried = holds.refused_since(ws, case, "twin")
+    if tried is not None:
+        return f"building it was refused ({tried['since'] or 'its last try'}): {tried['refusal']}"
+    ok, why = standing_rule.session_may(ws, "twin", environ)
+    return None if ok else why
+
+
+def _router_twin_problem(ws: Path, case: Mapping[str, Any], sc: Mapping[str, Any],
+                         setting: str) -> Optional[str]:
+    """Why the answer for a router setting is not BLIS's yet: no pool twin
+    of the problem's day was built to check it on, and it can be built now
+    (twin_blocked). None otherwise."""
+    if sc.get("kind") != "router" or sc.get("answer") not in (None, "not established"):
+        return None
+    cmd = twin_step(ws, case)
+    if cmd is None or twin_blocked(ws, case) is not None:
+        return None
+    return (f"{setting} is a router setting, and sim_check answers for it only from the "
+            f"finding's pool twin of its problem day, which is not built yet: build it first "
+            f"(`{cmd}`, from the saved config and `blis run --check` only; `ascender move-on "
+            f"--case {case['case_id']}` names that step for a router lead: give the lead the "
+            "kind router), then ask again")
 
 
 def _measured(ws: Path, sp: Path, measured: Optional[Mapping[str, Any]],
@@ -654,17 +819,28 @@ def spotlights_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: 
 def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
                        measured: Optional[Mapping[str, Any]]
                        ) -> tuple[list[str], dict[str, Any]]:
+    from ascender.investigation import sim_check as SC
     rows = _rows(ws, case) or []
     problems: list[str] = _unread(ws, case, rows)
-    setting = _setting_lead(_lead(rows, lead), lead, problems)
+    x = _lead(rows, lead)
+    setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
     if setting:
-        sc = _sim_check(tools, setting, problems)
-        if sc.get("answer") is not None and sc.get("answer") != "yes":
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
+        twin_first = _router_twin_problem(ws, case, sc, setting)
+        if twin_first:
+            problems.append(twin_first)
+        elif sc.get("answer") is not None and sc.get("answer") != SC.YES:
+            no_effect = sc.get("answer") == SC.NO_EFFECT
             problems.append(
                 f"sim_check says {sc.get('answer')!r} for {setting}, not yes "
-                f"({leads_mod.one_line(sc.get('why')) or 'no reason given'}). The simulator "
-                "can't model it: a rung 3 hand-off (--to rung3) if its check passes, else "
+                f"({leads_mod.one_line(sc.get('why')) or 'no reason given'}). "
+                + (f"BLIS proves it can't change the result, so rule lead {lead} out with "
+                   f"that proof: `ascender case sim-check {case['case_id']} --lead {lead}` "
+                   "writes it to the study, and the lead cites that file with the value "
+                   "\"no effect\". Or, as for any setting the simulator can't model: "
+                   if no_effect else "The simulator can't model it: ")
+                + "a rung 3 hand-off (--to rung3) if its check passes, else "
                 f"name it as untested (`ascender case untested {case['case_id']} --lead "
                 f"{lead}`)")
     fact = _measured(ws, _study(ws, case), measured, problems)
@@ -674,8 +850,17 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
 
 
 def _sim_text(sc: Mapping[str, Any]) -> dict[str, Any]:
-    return {"answer": sc.get("answer"), "why": leads_mod.one_line(sc.get("why")) or None,
-            "entry": sc.get("entry")} if sc else {}
+    """sim_check's answer as the exit keeps it. Its warnings (a value outside
+    the ones BLIS was tested on) go with it, into the draft."""
+    if not sc:
+        return {}
+    out = {"answer": sc.get("answer"), "why": leads_mod.one_line(sc.get("why")) or None,
+           "field": sc.get("field") or sc.get("flag") or sc.get("path")}
+    if sc.get("value") is not None:
+        out["value"] = sc["value"]
+    if sc.get("warnings"):
+        out["warnings"] = [leads_mod.one_line(w) for w in sc["warnings"]]
+    return out
 
 
 def _rung3_check(ws: Path, case: Mapping[str, Any], r3: Any, setting: Optional[str], *,
@@ -735,10 +920,11 @@ def rung3_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
                    rung3_case: Any) -> tuple[list[str], dict[str, Any]]:
     rows = _rows(ws, case) or []
     problems: list[str] = _unread(ws, case, rows)
-    setting = _setting_lead(_lead(rows, lead), lead, problems)
+    x = _lead(rows, lead)
+    setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
     if setting:
-        sc = _sim_check(tools, setting, problems)
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         if sc.get("answer") == "yes":
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             "the exit is a simulator run (--to simulator)")
@@ -804,9 +990,13 @@ def plan_problems(case: Mapping[str, Any], doc: Mapping[str, Any]) -> list[str]:
         errs.append(f"{words}, so the plan is at rung {rung}, not {doc.get('rung')}")
     setting = esc.get("setting")
     if to == "simulator" and setting:
-        names = [SC.norm(str((x or {}).get("setting") or "")) for x in doc.get("sim_check") or []
-                 if isinstance(x, Mapping)]
-        if SC.norm(setting) not in names:
+        # Matched as the blis run's binding is (sim_check.covers): "load" is
+        # "load xk", and either one of a server step may name its side.
+        rows = [x for x in doc.get("sim_check") or [] if isinstance(x, Mapping)]
+        if not any(SC.covers(str(setting), str(x.get("setting") or ""),
+                             change_role=x.get("role"))
+                   or SC.covers(str(x.get("setting") or ""), str(setting),
+                                row_role=x.get("role")) for x in rows):
             errs.append(f"{words}: its sim_check lists the setting {setting}")
     if to == "rung3" and setting:
         name = str((((doc.get("rung3_case") or {}).get("setting") or {}).get("name")) or "")
@@ -893,12 +1083,68 @@ def next_text(case_id: str, to: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
+#: What a box that can't represent the pool (twin.UNFIT) means, by box.
+UNFIT_WORDS = {"twin": "the pool can't be made into a BLIS twin",
+               "traffic": "the problem's traffic can't be rebuilt for BLIS",
+               "check": "the pool twin can't be checked against its day"}
+
+
+def twin_failed(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
+    """Why a rung 2 round's pool twin can't answer it (issue #209): the
+    twin or its traffic can't represent the pool on the problem's day (the
+    study's twin.UNFIT record: servers that disagree, no usable request
+    rate, ...), BLIS refused the twin when it was built, BLIS refused part
+    of the twin in its check (check.Unfit, while the twin, its traffic and
+    the binary are the ones it refused), or the twin's check failed or
+    could score nothing (ascender/sim/check.py, with the owner's answer
+    read). None when it did not fail: no twin yet, a twin not checked, a
+    check that is not current or still waits, or a passed one. A record or
+    twin of another day than the finding's problem day (its baseline: say,
+    after a re-baseline) is not this round's: move-on builds the twin for
+    the problem's day again. Reads files only."""
+    if case.get("rung") != 2:
+        return None
+    from ascender.sim import check as CK, runcheck, twin as T
+    sp = T.study_of(ws, case)
+    bad = T.read_unfit(sp)
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    twin = T.found(sp)
+    if bad is not None and (not day or bad.get("day") == day) \
+            and (bad.get("box") != "check" or CK.unfit_current(twin, bad)):
+        return (f"{UNFIT_WORDS.get(str(bad.get('box')), 'a box before the run failed')} "
+                f"({bad.get('day')}): {bad.get('why')}")
+    if twin is None:
+        return None
+    try:
+        rec = json.loads((twin / T.RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, Mapping) or (day and rec.get("day") != day):
+        return None
+    chk = rec.get("check")
+    if isinstance(chk, Mapping) and chk.get("valid") is False \
+            and not chk.get("could_not_run") and chk.get("exit") == runcheck.REFUSED:
+        return ("BLIS refused the pool twin: "
+                + ("; ".join(map(str, chk.get("refusals") or [])) or "it gave no message"))
+    doc, _why = CK.current(twin, day=day or None)
+    if doc is None:
+        return None
+    now = CK.outcome(case, doc)
+    if now["outcome"] == "failed":
+        return f"the pool twin does not match its day ({now['why']})"
+    if now["outcome"] == "not-scored":
+        return f"the pool twin's check could not be scored ({now['why']})"
+    return None
+
+
 def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
              rung3_case: Any = None) -> dict[str, Any]:
     """Record that the answer names this idea as untested, with the reason,
-    for the operators: the lead's setting can't be modelled (sim_check no or
-    not established) and the rung 3 hand-off check does not pass (or no rung
-    3 case was written). The draft answer is then refused until it names the
+    for the operators: the lead's setting can't be modelled (sim_check no,
+    no effect or not established) and the rung 3 hand-off check does not pass (or no rung
+    3 case was written). Or, at a rung 2 round, the simulator could not
+    answer although sim_check says yes: its pool twin failed (twin_failed);
+    the reason is the round's answer. The draft answer is then refused until it names the
     setting (stages.draft_ready). May run unattended: it records the agent's
     own finding. Returns {"state": "recorded" | "already", "idea", "case"}."""
     from ascender import study_tools as tools_mod
@@ -910,11 +1156,18 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     tools = tools or tools_mod.StudyTools(workspace=ws)
     rows = _rows(ws, case) or []
     problems: list[str] = _unread(ws, case, rows)
-    setting = _setting_lead(_lead(rows, lead), lead, problems)
+    x = _lead(rows, lead)
+    setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
+    failed = None
     if setting:
-        sc = _sim_check(tools, setting, problems)
-        if sc.get("answer") == "yes":
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
+        failed = twin_failed(ws, case) if sc.get("answer") == "yes" else None
+        twin_first = _router_twin_problem(ws, case, sc, setting)
+        if twin_first:
+            # Not "can't model it" yet: BLIS was not asked on the twin.
+            problems.append(twin_first)
+        elif sc.get("answer") == "yes" and failed is None:
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             f"the exit is a simulator run (`ascender case escalate {case_id} "
                             f"--to simulator --lead {lead}`)")
@@ -922,6 +1175,11 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
         raise ExitError("naming the idea as untested is refused: " + "; ".join(problems)
                         + ". Nothing was written.")
     sp = _study(ws, case)
+    if failed is not None:
+        return _record_untested(ws, q, case_id, rows, lead, setting, sc, sp, by=by,
+                                r3_why="not tried: a rung 3 hand-off starts from a rung 1 "
+                                       "study, and this round is at rung 2",
+                                why=f"the simulator could not answer for {setting}: {failed}")
     r3 = rung3_case
     if r3 is None and (sp / rung3.CASE_FILE).is_file():
         try:
@@ -938,14 +1196,29 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
                 f"so the exit is a rung 3 hand-off (`ascender case escalate {case_id} --to "
                 f"rung3 --lead {lead} --rung3-case F`). Nothing was written.")
         r3_why = "; ".join(failed)
+    # A router setting with no pool twin to check it on (twin_blocked):
+    # say why the twin is not there, so the operators know it was not tried.
+    no_twin = (twin_blocked(ws, case) if sc.get("kind") == "router"
+               and twin_step(ws, case) is not None else None)
+    return _record_untested(ws, q, case_id, rows, lead, setting, sc, sp, by=by, r3_why=r3_why,
+                            why=(f"the simulator can't model {setting} (sim_check: "
+                                 f"{sc.get('answer')}"
+                                 + (f", {_sim_text(sc).get('why')}"
+                                    if _sim_text(sc).get("why") else "") + ")"
+                                 + (f"; the pool twin was not built: {no_twin}"
+                                    if no_twin else "")))
+
+
+def _record_untested(ws: Path, q: Any, case_id: str, rows: Sequence[Mapping[str, Any]],
+                     lead: Any, setting: Optional[str], sc: Mapping[str, Any], sp: Path, *,
+                     by: str, r3_why: str, why: str) -> dict[str, Any]:
+    from ascender.cases import stages
     lid = int(_lead(rows, lead)["id"])
     case = q.get(case_id)
     ideas = [dict(x) for x in case.get("untested") or [] if isinstance(x, Mapping)]
     old = next((x for x in ideas if x.get("lead") == lid and x.get("setting") == setting), None)
     idea = {"lead": lid, "setting": setting, "sim_check": _sim_text(sc), "rung3": r3_why,
-            "why": (f"the simulator can't model {setting} (sim_check: {sc.get('answer')}"
-                    + (f", {_sim_text(sc).get('why')}" if _sim_text(sc).get("why") else "")
-                    + f"), and there is no rung 3 hand-off ({r3_why})"),
+            "why": f"{why}, and there is no rung 3 hand-off ({r3_why})",
             "study": str(sp.relative_to(ws))}
     if old is not None and {k: old.get(k) for k in idea} == idea:
         return {"state": "already", "idea": old, "case": case}
@@ -960,14 +1233,121 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     return {"state": "recorded", "idea": idea, "case": case}
 
 
+# --------------------------------------------------------------------------- #
+# BLIS's answer as a file the leads list can cite
+# --------------------------------------------------------------------------- #
+
+def sim_check_path(study: Path, lead_id: int) -> Path:
+    return Path(study) / SIM_CHECK_DIR / f"lead-{int(lead_id)}.json"
+
+
+def sim_check_file(ws: Path, case_id: str, *, lead: Any, tools: Any = None) -> dict[str, Any]:
+    """BLIS's proof that the setting the lead names can't change the result
+    (sim_check's "no effect"), written to the study's sim-check/lead-N.json:
+    a file the leads list can cite, with the value "no effect", to rule the
+    lead out. Only that answer is written: any other (yes, no, not
+    established, which takes in "BLIS thinks it has no effect but has not
+    proven it") rules nothing out, so it is refused, naming the answer, and
+    nothing is written. Reads BLIS's field list only: no go, safe
+    unattended, no event. Also refused, writing nothing, when the lead names
+    no one setting or sim_check can't answer. Returns {"path", "answer",
+    "doc"}."""
+    from ascender import study_tools as tools_mod
+    from detectors.core import files
+    ws = Path(ws)
+    case = store.LocalWorkQueue(ws).get(case_id)
+    tools = tools or tools_mod.StudyTools(workspace=ws)
+    from ascender.investigation import sim_check as SC
+    rows = _rows(ws, case) or []
+    problems: list[str] = _unread(ws, case, rows)
+    x = _lead(rows, lead)
+    setting = _setting_lead(x, lead, problems)
+    sc: dict[str, Any] = {}
+    if setting:
+        sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
+        if sc.get("answer") is not None and sc.get("answer") != SC.NO_EFFECT:
+            problems.append(
+                f"sim_check says {sc.get('answer')!r} for {setting}, not \"no effect\" "
+                f"({leads_mod.one_line(sc.get('why')) or 'no reason given'}). Only BLIS's proof "
+                "that a setting can't change the result is written, for the lead to be ruled "
+                "out with")
+    if problems:
+        raise ExitError("BLIS's answer for the lead's setting is refused: "
+                        + "; ".join(problems) + ". Nothing was written.")
+    lid = int(_lead(rows, lead)["id"])
+    sp = _study(ws, case)
+    doc = {"schema": SIM_CHECK_SCHEMA, "case_id": case_id, "lead": lid, "setting": setting,
+           "at": ledger.now_text(), **{k: v for k, v in sc.items() if k != "setting"}}
+    path = sim_check_path(sp, lid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    files.atomic_write_json(path, doc, indent=1, sort_keys=True)
+    return {"path": str(path.relative_to(sp)), "answer": sc.get("answer"), "doc": doc}
+
+
+def _draft_text(text: str) -> str:
+    """The draft's text, for the checks below: the file as it is, and its
+    JSON strings as they read (so a quote or a non-ASCII letter in them
+    matches), case and spaces not counting."""
+    from ascender.investigation import sim_check as SC
+    strings: list[str] = []
+
+    def walk(v: Any) -> None:
+        if isinstance(v, str):
+            strings.append(v)
+        elif isinstance(v, Mapping):
+            for k, x in v.items():
+                walk(k)
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    try:
+        walk(json.loads(text))
+    except ValueError:
+        pass
+    return SC.norm(" ".join([text] + strings))
+
+
 def draft_problems(case: Mapping[str, Any], text: str) -> list[str]:
     """Each idea named untested in this round that the draft answer does not
     name (its setting), in plain words."""
     from ascender.investigation import sim_check as SC
-    low = SC.norm(text)
+    low = _draft_text(text)
     return [f"{x.get('setting')} (lead {x.get('lead')}: {x.get('why')})"
             for x in case.get("untested") or [] if isinstance(x, Mapping)
             and x.get("setting") and SC.norm(str(x["setting"])) not in low]
+
+
+def draft_warning_problems(case: Mapping[str, Any], text: str) -> list[str]:
+    """Each warning sim_check gave this round (say, a value outside the ones
+    BLIS was tested on, so BLIS's answer is less sure) that the draft answer
+    does not carry word for word: the simulator exit's that started the
+    round, and a rung 2 plan's for its settings (the plan's
+    `sim_check_warnings`, stages.record_plan). The exit's are none once the
+    owner sent the round's plan back (its shape is the owner's call then).
+    Also each warning the `blis` adapter gave the value a launched run of
+    this round actually set (the plan's `run_warnings`, written at the
+    launch's ask, stages.ask_launch), so a value the plan did not name is
+    warned about too."""
+    from ascender.investigation import sim_check as SC
+    warns: list[str] = []
+    esc = case.get("escalation")
+    if isinstance(esc, Mapping) and esc.get("to") == "simulator" and not esc.get("sent_back"):
+        warns += [str(w) for w in (esc.get("sim_check") or {}).get("warnings") or []]
+    if case.get("rung") == 2:
+        plan = case.get("plan") or {}
+        warns += [str(w) for w in plan.get("sim_check_warnings") or []]
+        ran = {str(x.get("prep_id")) for x in case.get("launches") or []
+               if isinstance(x, Mapping)}
+        for pid, ws_ in (plan.get("run_warnings") or {}).items():
+            if str(pid) in ran:
+                warns += [str(w) for w in ws_ or []]
+    low = _draft_text(text)
+    out: list[str] = []
+    for w in warns:
+        if w.strip() and SC.norm(w) not in low and w not in out:
+            out.append(w)
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -1025,9 +1405,26 @@ def _untested_cli(ws: Path, a: Any) -> int:
     return 0
 
 
+def _sim_check_cli(ws: Path, a: Any) -> int:
+    res = sim_check_file(ws, a.case_id, lead=a.lead)
+    doc = res["doc"]
+    if getattr(a, "json", False):
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return 0
+    print(f"{a.case_id}: lead {doc['lead']} ({doc['setting']}): {res['answer']}")
+    print(f"  why: {doc.get('why')}")
+    for w in doc.get("warnings") or []:
+        print(f"  warning: {w}")
+    print(f"  written: {res['path']} (in the study)")
+    print(f"next: rule lead {doc['lead']} out, citing {res['path']} with the value "
+          "\"no effect\" (`ascender case leads ID --file F`)")
+    return 0
+
+
 def add_case_commands(cmd: Any) -> None:
-    """`ascender case escalate` and `ascender case untested`, made with the
-    case commands' own maker (ascender/cases/run_cli.py)."""
+    """`ascender case escalate`, `ascender case untested` and `ascender case
+    sim-check`, made with the case commands' own maker
+    (ascender/cases/run_cli.py)."""
     p = cmd("escalate", _escalate_cli, "leave a rung 1 study for a costly step: a Spotlights "
             "search, a simulator run or a rung 3 hand-off, as a new round (each refused "
             "until its conditions are met)")
@@ -1048,3 +1445,9 @@ def add_case_commands(cmd: Any) -> None:
     p.add_argument("--rung3-case", default=None, metavar="FILE",
                    help="the hand-off's reasons (the shape of the plan's rung3_case), "
                         "when they were written")
+    p = cmd("sim-check", _sim_check_cli, "BLIS's proof that a lead's setting can't change "
+            "the result (sim_check's \"no effect\"), written to the study's "
+            "sim-check/lead-N.json, a file the leads list can cite to rule the lead out; any "
+            "other answer is refused and nothing is written; no go", by=False)
+    p.add_argument("--lead", required=True, metavar="N", help="the software-settings lead")
+    p.add_argument("--json", action="store_true", help="print the full result as JSON")

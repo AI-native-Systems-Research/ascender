@@ -148,7 +148,7 @@ class CopiedStudyGrantsNothing(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.src = S.open_store(self.tmp / "a" / S.DB_NAME)
         self.assertTrue(self.src.submit(request(), env={}).ok)
-        rec = {"capability": "nous", "material": {"q": "x", "commit": "c" * 40}}
+        rec = {"capability": "blis", "material": {"q": "x", "commit": "c" * 40}}
         d = self.src.insert_preparation("prep-1", "w-1", rec, env={})
         self.src.insert_approval("appr-1", "prep-1", d, "chat", "go abc123", who="owner", env={})
         self.study = self.tmp / "study"

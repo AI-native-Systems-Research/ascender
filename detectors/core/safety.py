@@ -270,7 +270,7 @@ class ScrubFilter(logging.Filter):
 # 2. The environment record of a preparation (R2; plan §1 Q5, decision D9):
 #
 #    material   the variables an adapter lists in its material-field policy
-#               (e.g. NOUS_CAMPAIGN_PARENT, SPOTLIGHTS_*), by value, plus the
+#               (e.g. SPOTLIGHTS_*), by value, plus the
 #               sha256 of every file such a variable or the adapter names
 #               (model-config files). Part of the material digest.
 #    observed   every variable with one of the prefixes the caller gives

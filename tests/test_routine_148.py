@@ -156,8 +156,8 @@ def test_with_the_rule_on_a_check_is_its_reading_under_the_rules_yes(ws):
                  replays={"oak": {"sha256": "s", "complete": True, "days": [D2]}})
     g, r = sr.check_sweep_rule(ws, **sweep), sr.read_sweep_rule(**sweep)
     assert g.ok and r.passed and (g.why, dict(g.facts)) == (r.why, dict(r.facts))
-    g = sr.check_launch(ws, capability="nous", estimate_text="1 h", runs_before=0)
-    r = sr.read_launch(ws, capability="nous", estimate_text="1 h", runs_before=0)
+    g = sr.check_launch(ws, capability="blis", estimate_text="1 h", runs_before=0)
+    r = sr.read_launch(ws, capability="blis", estimate_text="1 h", runs_before=0)
     assert (g.ok, g.why, tuple(g.checks)) == (r.passed, r.why, tuple(r.checks)) \
         == (False, g.why, tuple(r.checks))          # no cost limit set: check 3 says no
 

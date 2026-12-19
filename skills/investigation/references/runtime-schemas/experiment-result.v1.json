@@ -271,7 +271,7 @@
                           "partial_note": {}
                         }
                       },
-                      "description": "Nous per-iteration hypothesis classifications (findings.json status; D2: PARTIALLY_CONFIRMED is other + partial_note)."
+                      "description": "Per-hypothesis classifications, when an adapter reports them. No shipped adapter does now; old Nous results carry them (findings.json status; D2: PARTIALLY_CONFIRMED is other + partial_note)."
                     },
                     "candidates": {
                       "type": "array",

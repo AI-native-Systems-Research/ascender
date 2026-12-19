@@ -4,7 +4,7 @@ Read this at preflight, intake and planning. The plan is a **provisional
 method outline**, the gate between a question and any spend: nothing that
 costs money or touches an external system runs until the owner approves
 `plan.md`. Approving it grants no launch. Every launch still gets its own go,
-and Nous and Spotlights static launches each get their own approval card
+and `blis` and Spotlights static launches each get their own approval card
 from the runtime, `python -m ascender.investigation.runtime`
 (`runtime-protocol.md`).
 
@@ -28,7 +28,12 @@ It exits 0 unless the session isn't in a git repo. Use these fields:
   `push_is_upstream: true` means `new_study.py --commit-guard` will refuse.
 - `runtime`: the governed-launch runtime's version, the DB schema version it
   reads, and the process start-time method. If `runtime.available` is false,
-  `nous-blis` and `spotlights-static` are unavailable too, with the reason.
+  `blis` and `spotlights-static` are unavailable too, with the reason.
+- `blis.binary`: whether the pinned BLIS binary is under the apparatus root
+  and passes the pin check (the lock's sha256 for this platform, or its
+  install record), and whether `ascender sim facts` was run for it. The
+  `blis` method needs both. When it is missing, the owner runs `ascender
+  sim install` in an attended session; a study never runs it.
 - `unconfigured`: what the machine config is missing (BLIS apparatus root,
   engine checkouts). Engines fall back to PATH when they aren't configured.
 
@@ -40,7 +45,6 @@ Machine config (`~/.config/investigation/config.yaml`, or
 # to <workspace>/runs (the Ascender workspace)
 blis_apparatus_root: /path/to/blis-apparatus
 engines:
-  nous: /path/to/agentic-strategy-evolution
   spotlights-engine: /path/to/spotlights
   signal-pipeline: /path/to/spotlights     # ships inside spotlights; defaults to spotlights-engine's path
   sim2real: /path/to/sim2real
@@ -88,9 +92,8 @@ Then fill in `question.md`:
 - the known limits that must appear in the eventual answer.
 
 Before drafting, check prior learnings: grep earlier `investigations/*/` in
-this repo, and the `principles.json` files under the runs dir
-(`<workspace>/runs/<repo-name>/*/*/principles.json`). There is no Nous v2
-principle-search tool; grep is the tool. If a prior study already answers the
+this repo, and any `principles.json` files old Nous runs left under the runs
+dir (`<workspace>/runs/<repo-name>/*/*/principles.json`). Grep is the tool. If a prior study already answers the
 question, that's a pushback (below).
 
 ## Step 2: the plan
@@ -100,12 +103,12 @@ Fill `plan.md` (scaffolded from `assets/plan.md.tmpl`):
 | Section | What goes in it |
 |---|---|
 | In plain words | Four lines for the owner, in everyday words: what we want to find out, what it affects (in the cluster, or for whom), what it costs, and what Ascender suggests. No method names, raw metric names, IDs or hashes. Use the correct term for each thing ("decode server", "TTFT"), explained the first time, never a made-up one. The go card shows these lines first. Rules and examples: the `ascender-tick` skill's `plain-words.md` |
-| Methods chosen | Any of `code-reading`, `telemetry-snapshot`, `spotlights-static`, `spotlights-telemetry`, `nous-blis`, `sim2real-prep`, `sim2real-handoff`, and only ones doctor reports available |
+| Methods chosen | Any of `code-reading`, `telemetry-snapshot`, `spotlights-static`, `spotlights-telemetry`, `blis`, `sim2real-prep`, `sim2real-handoff`, and only ones doctor reports available |
 | Why each, why not the others | One line per method, including the rejected and unavailable ones (quote doctor's reason) |
-| Likely order | e.g. telemetry → spotlights-static on the module the metrics point at → nous-blis tests a fix. Provisional: each step after the first is decided in the step log |
+| Likely order | e.g. telemetry → spotlights-static on the module the metrics point at → blis tests a fix. Provisional: each step after the first is decided in the step log |
 | Telemetry window | Cluster name, absolute RFC 3339 start/end, step, and why (see `telemetry.md`) |
 | Cost and time | Rough $, wall-clock and runs-dir disk per method. Money and time figures are estimates; no engine caps them |
-| Launch gates | Which launches go through the runtime (nous-blis, spotlights-static) and which are legacy gates, not runtime-enforced (telemetry-snapshot) |
+| Launch gates | Which launches go through the runtime (blis, spotlights-static) and which are legacy gates, not runtime-enforced (telemetry-snapshot) |
 | Claim kinds | Measured only, or measured + code citations |
 | Pushback | If any (below) |
 
@@ -134,7 +137,7 @@ each method's result, add an entry:
   it changed.
 - **Expected information gain** of that step: what it could change in the
   answer.
-- **Limits** that apply (iterations, advisory cost and time).
+- **Limits** that apply (advisory cost and time).
 
 A proposed next step is a new request whose `next_step` block is copied from
 this entry (`interpretation_of_prior`, `remaining_uncertainty`,
@@ -150,8 +153,8 @@ you and the owner. A result never starts the next method by itself.
 | `telemetry-snapshot` | "What does cluster X actually do" | ~free, minutes | frozen metrics files under `telemetry/<id>/` |
 | `spotlights-static` (one or more modules + an objective; runtime-governed) | Mechanism/policy questions in real code; "what would improve X" | ~$3–5, ~1 h per module | candidates + proposals with file:line |
 | `spotlights-telemetry` (unavailable: no launch path, A17) | Hot spots that only show up under load | ~$2, ~10 min | candidates tied to observed anomalies |
-| `nous-blis` (runtime-governed) | Controlled "does X beat Y" over knobs BLIS represents | hours, tens of GB of runs | measured claims |
-| `sim2real-prep` | After a Nous win you might want to validate for real | minutes | transfer bundle (never deployed) |
+| `blis` (runtime-governed) | An Ascender finding at rung 2: "what if we change this setting?" on the finding's pool twin, before and after | CPU minutes, computed at prepare; $0 | measured (sim) claims |
+| `sim2real-prep` | After a `blis` run's win you might want to validate for real | minutes | transfer bundle (never deployed) |
 | `sim2real-handoff` | A config-only finding worth a real test run, with no simulator win (A15) | minutes to write; the test run's cost is stated in `sim2real/rung3-case.json` | rung 3 hand-off files (never deployed) |
 
 Notes:
@@ -174,9 +177,10 @@ Notes:
   fake a `traces.jsonl`. It is usable only with an `import` capture that already
   holds one of those. With metrics only, plan static Spotlights on the module the
   metrics point at instead.
-- **nous-blis** needs Nous v2, a configured BLIS apparatus, and a question BLIS
-  can represent (next section). Details: `nous-blis.md`.
-- **sim2real-prep** only follows a Nous win. Details: `sim2real.md`.
+- **blis** needs the pinned BLIS binary and its field list (doctor's
+  `blis.binary`), and a setting `sim_check` says yes to (below). Details:
+  "The `blis` run" below, and `runtime-protocol.md`.
+- **sim2real-prep** only follows a `blis` run's win. Details: `sim2real.md`.
 - **sim2real-handoff** is for a config-only finding that goes to rung 3
   without a simulator win (A15). Plan it only when the problem is measured on the real
   cluster, the setting is linked to it, the gain matters for a goal, the side
@@ -185,75 +189,78 @@ Notes:
   `rung3`), separate from the plan's. Details: `sim2real.md`, "Rung 3
   hand-off for a config-only finding".
 
-### BLIS representability
+### What BLIS can't model
 
-<!-- generated from references/upstreams/blis.json by ascender/investigation/upstreams.py; edit that file, not this table -->
-| Representable | Not representable |
-|---|---|
-| KV offload knobs (`--kv-cpu-blocks`, `--kv-offload-threshold`, `--kv-offload-config`) | EPP scorer weights |
-| KV-event delay (`--kv-event-delay`) | batch gateway |
-| Speculative indexing and its TTL (`epp:precise-prefix-cache-producer.speculativeIndexing`, `.speculativeTTL`, set in the scenario's EndpointPickerConfig) | WVA autoscaling |
-| | RL time-slicing |
-| | wide-EP |
-| | approximate-prefix LRU, `maxPrefixTokensToMatch` |
+If the question turns on something BLIS can't model (`sim_check` says no,
+no effect or not established), the plan **excludes** `blis` and says why.
+That doesn't end the study (other methods may fit), and BLIS is never
+quietly approximated. When the repo config says `blis_applicable: false`,
+doctor reports `blis` unavailable.
 
-If the question turns on something BLIS can't represent, the plan **excludes**
-`nous-blis` and says why. That doesn't end the study (other methods may fit),
-and BLIS is never quietly approximated. When the repo config says
-`blis_applicable: false`, doctor reports `nous-blis` unavailable.
+### The `blis` run (an Ascender finding at rung 2)
+
+For an Ascender finding, a rung 2 plan's run is the `blis` run: BLIS runs
+the finding's pool twin before and after the plan's one change (the
+setting sim_check said yes to, and its value), with the same seeds, and
+compares every goal of the pool. Its cost is computed by Ascender when the
+run is prepared (CPU minutes from the traffic's requests, the seeds, the
+two runs and the speed the twin's check measured; dollars 0), so the
+plan's `cost_estimate` may say "computed by Ascender at prepare". The
+twin's check is part of the run, not a second one. Name one setting per
+plan: the run changes one thing. When the lead names the setting but no
+value, leave the value out of its `sim_check` row: Ascender lists up to 5
+values to try, from the ranges BLIS tested (the plan's `sim_candidates`),
+and one run tries them all against the twin's current value ("what value
+is best?"). A capacity question names `load` (today's traffic times k;
+with no k the run tries 1.2, 1.5 and 2) or `one server fewer` (or more; in
+a pool with prefill and decode servers, say which side). `sim_check` says
+yes to both; the twin and its traffic are built before the run.
 
 ### Can the simulator model this setting?
 
 Before picking a rung, ask about the exact setting the question turns on:
 
 ```
-python -m ascender.investigation.sim_check [--map FILE] [--json] [--] SETTING
+python -m ascender.investigation.sim_check [--value V] [--json] [--] SETTING
 ```
 
-It prints exactly one of `yes`, `no` or `not established` on its first line,
-then why. It reads two files and nothing else: `references/upstreams/blis.json`
-and a **setting map**, which links serving setting names (vLLM flags, EPP
-parameters) to BLIS's names. The default map is
-`references/upstreams/blis-settings.json`: generic names only, accepted by
-the owner (Q22), and covered by the upstream lock like `blis.json`, so a
-lock change refuses it (exit 2) until it is re-checked. `--map FILE` (or
-`$INVESTIGATION_SIM_MAP`) uses another map instead. A cluster keeps its
-own names and evidence in its workspace, not here. Put `--` before a
-setting that starts with a dash.
+It prints one of four answers on its first line, then why. It answers from
+BLIS's own field list (`blis fields`), which `ascender sim facts` saves
+next to the lock once per machine. No list of settings is kept by hand.
 
-- `no`: the text matches the refused list above (the runtime would refuse any
-  nous-blis request that mentions it, even in passing), or the map names it
-  as `no`. The refused list always wins.
-- `yes`: the map names it as `yes`, and every BLIS `knob` the entry gives is
-  in the representable set. Only a map can say `yes`.
-- `not established`: everything else. A setting the map doesn't list is
+- `yes`: a vLLM setting BLIS models (the answer says where BLIS takes it),
+  a server count (the instance run flags), or a router setting that
+  `blis run --check` accepts on the pool's twin with the change written in.
+- `no`: a vLLM setting BLIS does not model (with its BLIS issue), or a
+  router change BLIS refuses while it accepts the twin as it is (with
+  BLIS's own message).
+- `no effect`: a vLLM setting BLIS proves can't change the result. For the
+  exits it is like `no`, and the lead can be ruled out with BLIS's proof.
+- `not established`: everything else. BLIS thinks the setting has no
+  effect but has not proven it; vLLM's own KV offload fields (BLIS models
+  KV offload from the scenario's Deployment offload block, and how to use
+  it waits for the owner); a router setting that can't be checked yet (no
+  pool twin, which `ascender sim twin` builds in the study; no value; a
+  path the twin's router config does not have; or a twin BLIS refuses as
+  it is); or a name that is none of these. A name nothing matches is
   never `no`.
 
-A map that is not `accepted` still answers, and the output says so. Treat a
-`yes` from it as a lead, not a settled fact. Exit code 0 for any answer; 2 for
-a bad map (missing, unreadable, wrong schema, two entries giving one name
-different answers), so nothing is guessed from a broken list.
+Give a vLLM setting as a flag (`--max-num-batched-tokens`) or a field name
+(`max_num_batched_tokens`). A value outside the ones BLIS was tested on
+(`--value V`, or `--flag=V`) still says yes, with a warning that goes
+into the draft. In the leads list, a software-settings lead names that
+value in `value`, next to its `setting`, so the exits check it too. A
+router setting is any path in the EPP's config, such as
+`flowControl.priorityBands[0].maxRequests`, a plugin parameter
+(`<plugin>.<parameter>`), a scorer's weight (`weight.<plugin>`), or a name
+after `epp:`; it needs the value.
 
-The setting map (`schema: sim-setting-map/1`, JSON or YAML):
-
-```yaml
-schema: sim-setting-map/1
-status: draft                # draft | accepted; only the owner sets accepted
-entries:
-  - id: some-setting
-    answer: "yes"            # "yes" | "no" | "not established"
-    names: [the names a lookup matches, case and spacing ignored]
-    names_cluster_local: [names that only one cluster uses]   # optional; never in groundwork
-    serving: [{name: ..., defined_at: "repo@sha:path:line"}]  # for people (older maps: cluster)
-    blis:    [{name: ..., knob: "the semantics.blis.knobs value", defined_at: ...}]
-    units: ...
-    conversion: ...
-    caveats: [...]
-```
-
-`sim_check.py` reads `schema`, `status`, `id`, `answer`, `names`,
-`names_cluster_local` and `blis[].knob`. The other keys are for the people
-who keep the list.
+When the field list is missing on this machine, or came from another BLIS
+binary, there is no answer: the command exits 1, and the reason says to
+run `ascender sim facts` (doctor says whether it is there). That is a
+setup gap, not BLIS's answer, so the exits refuse until it is fixed.
+Nothing is guessed. Exit code 0 for any answer; 1 for no field list; 2
+for an empty setting. Put `--` before a setting that starts with a dash.
 
 ### Pushback
 
@@ -278,7 +285,7 @@ reasons:
 | telemetry-snapshot | ~0 | minutes per capture | MB; > 50 MB moves to the runs dir |
 | spotlights-static | ~$3–5 per module (`--max-cost` is advisory, not a cap) | ~1 h per module | runs dir, MB |
 | spotlights-telemetry | ~$2 | ~10 min | runs dir, MB |
-| nous-blis | model tokens for the session + compute | hours (a full A1-scale sweep was ~4 h) | tens of GB (A1 full was ~60 GB) |
+| blis | 0 (it runs on this computer's CPU) | CPU minutes, computed by Ascender at prepare | runs dir, MB |
 | sim2real-prep | ~0 | minutes | KB |
 | sim2real-handoff | ~0 to write; the test run itself is the cost stated in `sim2real/rung3-case.json` | minutes to write | KB |
 

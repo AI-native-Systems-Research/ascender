@@ -113,8 +113,12 @@ class World:
                 "note: test}\n")
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("INVESTIGATION_", "ASCENDER_"))}
+        # BLIS's field list, made up (tests/blis_fakes.py), so sim_check
+        # answers from it and never reads a machine's own.
+        from blis_fakes import write_facts
         self.env.update(ASCENDER_WORKSPACE=str(self.ws),
                         INVESTIGATION_CONFIG_HOME=str(self.tmp / "cfg"),
+                        ASCENDER_BLIS_FACTS=str(write_facts(self.tmp / "blis-facts.json")),
                         GIT_CONFIG_NOSYSTEM="1")
         self.case_id = self.add_case(case_id)
         self.n = 0
@@ -170,23 +174,34 @@ class World:
                               env=self.environ(unattended), capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=120)
 
-    def prepared(self, case_id: str | None = None, experiment: str = "succeed") -> dict:
-        """Submit and prepare a no-cost launch, as the skill would."""
+    def prepared(self, case_id: str | None = None, experiment: str = "succeed",
+                 cost: str | None = None, warnings: list[str] | None = None) -> dict:
+        """Submit and prepare a no-cost launch, as the skill would. It is a
+        simulator run (capability `blis`, issue #209), and as the blis
+        adapter computes its cost into the preparation, the fake adapter puts
+        the plan's cost estimate there (semantics `cost`), or `cost` when
+        given. `warnings`: the warnings the blis adapter would give the
+        value the run sets (semantics `warnings`, into the material)."""
         study = self.study(case_id)
         sj = json.loads((study / "study.json").read_text())
+        case = store.LocalWorkQueue(self.ws).get(case_id or self.case_id)
+        if cost is None:
+            cost = ((case.get("plan") or {}).get("fields") or {}).get("cost_estimate")
         self.n += 1
         msg = {"schema": "ains.experiment-request/v1", "message_id": f"req-{self.n}-{study.name}",
                "work_id": f"w-{self.n}-{study.name}", "revision": 1,
                "target": {"repo_name": sj["target"]["repo_name"],
                           "commit": sj["target"]["commit"]},
                "artifacts": [],
-               "body": {"capability": "nous", "question": "Does the picker spread load?",
+               "body": {"capability": "blis", "question": "Does the picker spread load?",
                         "task_type": "verify", "objective": "lower ttft p95",
                         "baseline": "the shipped picker", "hypothesis": "it spreads load",
                         "locks": {}, "limits": {"max_iterations": 1},
                         "semantics": {"models": {"session": "model-x"},
                                       "run_id": f"fakerun{self.n:04d}{study.name[-6:]}",
-                                      "experiment": experiment}}}
+                                      "experiment": experiment,
+                                      **({"cost": str(cost)} if cost is not None else {}),
+                                      **({"warnings": list(warnings)} if warnings else {})}}}
         f = self.tmp / f"req-{self.n}.json"
         f.write_text(json.dumps(msg))
         r = self.rt(study, "submit", str(f))

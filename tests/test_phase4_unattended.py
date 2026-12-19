@@ -66,7 +66,7 @@ def test_unattended_the_owners_inbox_goes_approve_the_plan_and_start_the_launch(
     assert (ul["who"], ul["source"], ul["case_id"]) == ("Avery", "inbox", w.case_id)
     text = "\n".join(apply_mod.lines(doc))
     assert "WHILE UNATTENDED" in text and "1 launch(es) started while nobody was there" in text
-    assert [r["what"] for r in doc["approvals"]] == ["plan", "launch (nous)"]
+    assert [r["what"] for r in doc["approvals"]] == ["plan", "launch (blis)"]
     (launch,) = _case(w)["launches"]
     assert launch["launched_unattended"] and launch["approval_source"] == "inbox"
 

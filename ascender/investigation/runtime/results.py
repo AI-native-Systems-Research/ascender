@@ -24,8 +24,8 @@ The record keeps four axes apart (spec §11):
               events and the native output stay exactly as they were.
   outcome     supported | not_supported | inconclusive | other | unavailable,
               with `classified_by: runtime | coordinator`. The runtime never
-              guesses a hypothesis verdict. Nous records none at study level
-              (plan §1 Q4), so it is `unavailable` with a reason unless the
+              guesses a hypothesis verdict. An adapter that records none is
+              `unavailable` with a reason unless the
               coordinator supplies one (`result --outcome C --explanation T`).
               That is accepted only for a completed, collected execution, and
               supported / not_supported / inconclusive only when the request
@@ -33,12 +33,13 @@ The record keeps four axes apart (spec §11):
               no_opportunity are `other` with an explanation (no hypothesis
               is tested). Anything not completed + collected is `unavailable`.
   validation  not_run | passed | failed, from validate_answer.py's exit code,
-              on (in order) --answer, the study's final/answer.json, or the
-              engine's own answer.json (Nous). Output kept as report_ref.
+              on (in order) --answer, the study's final/answer.json, or an
+              answer.json the engine wrote (an adapter's normalizer names it;
+              no shipped adapter does now). Output kept as report_ref.
 
 Findings appear only when the collection succeeded and the execution is
 completed, or failed/cancelled with native evidence labelled partial
-(decision D3: a Nous halt keeps its findings, labelled partial); then
+(decision D3: an engine that halts keeps its findings, labelled partial); then
 findings.partial is true. Claims carry only the answer contract's five keys.
 A Spotlights estimate (estimated impact, sort scores, proposals, cost) is
 never a claim value: the spotlights-static normalizer re-derives the
@@ -161,36 +162,6 @@ def generic(collected: dict, record: dict) -> Normalized:
         spend=_spend(collected.get("spend")))
 
 
-def nous(collected: dict, record: dict) -> Normalized:
-    """adapters/nous.py collect(): {state: collected|unavailable, ...}."""
-    if collected.get("state") != "collected":
-        why = collected.get("reason") or "not a Nous v2 work dir"
-        return Normalized("unavailable", why,
-                          explanation=f"no native Nous output to classify: {why}")
-    oc = collected.get("outcome") or {}
-    hyps = []
-    for h in collected.get("hypotheses") or []:
-        e = {k: h.get(k) for k in ("id", "iteration", "classification", "native_status",
-                                   "error_type", "statement_ref", "findings_ref")}
-        e["partial"] = bool(h.get("partial"))
-        if "partial_note" in h:
-            e["partial_note"] = h.get("partial_note")
-        hyps.append(e)
-    notes = []
-    if not collected.get("usable"):
-        notes.append("collect.py marks this campaign unusable: "
-                     + str((collected.get("bundle") or {}).get("reason")))
-    return Normalized(
-        "collected", outcome="unavailable",
-        explanation=oc.get("reason") or "Nous records no study-level outcome",
-        partial=bool(collected.get("partial")),
-        claims=contract_claims(collected.get("claims")), hypotheses=hyps,
-        answer_path=collected.get("answer_ref"), answer_root=collected.get("work_dir"),
-        limitations=list(collected.get("limitations") or []),
-        methods=dict(collected.get("methods") or {}),
-        spend=_spend(collected.get("spend")), notes=notes)
-
-
 def spotlights_estimates(record: dict) -> set:
     """Every Spotlights estimate value in the native output (collect_spotlights'
     own guard set), re-derived here so a claim can't slip past the adapter."""
@@ -256,8 +227,30 @@ def spotlights_static(collected: dict, record: dict) -> Normalized:
     return norm
 
 
-register_normalizer("nous", nous)
+def blis(collected: dict, record: dict) -> Normalized:
+    """The before/after run (adapters/blis.py collect): its claims cite
+    compare.json and check.json in the study, its side effects and the
+    goals it could not read go in the notes."""
+    oc = collected.get("outcome") or {}
+    if collected.get("state") != "collected":
+        why = collected.get("reason") or "the run did not finish"
+        return Normalized("unavailable", why, explanation=oc.get("reason") or why,
+                          spend=_spend(collected.get("spend")))
+    notes = list(collected.get("notes") or [])
+    notes += [f"side effect: {e}" for e in collected.get("side_effects") or []]
+    notes += [f"not known: {n}" for n in collected.get("not_known") or []]
+    return Normalized(
+        "collected", outcome="other", explanation=oc.get("reason"),
+        claims=contract_claims(collected.get("claims")),
+        limitations=list(collected.get("limitations") or []),
+        methods={"engine": "blis", "compare": collected.get("compare"),
+                 "check": collected.get("check"),
+                 "output_folder": collected.get("output_folder")},
+        spend=_spend(collected.get("spend")), notes=notes)
+
+
 register_normalizer("spotlights-static", spotlights_static)
+register_normalizer("blis", blis)
 
 
 def normalize(adapter, collected: dict, record: dict) -> Normalized:
@@ -283,15 +276,6 @@ def _setup(store: Store, inv_id: str, env, study):
     return inv, _adapter_view(inv), rec, ctx
 
 
-def _merge_nous_bundle(raw: dict, study) -> str | None:
-    """Nous: merge the collect.py bundle into <study>/collection.json["nous"],
-    exactly as `collect.py --study` does (study content, not native output)."""
-    if study is None or not Path(study).is_dir() or not raw.get("bundle"):
-        return None
-    from ascender.investigation import _collection
-    return str(_collection.merge_section(Path(study), "nous", raw["bundle"]))
-
-
 def _collect(store: Store, inv_id: str, env: dict, study) -> tuple[dict, Normalized]:
     inv, view, rec, ctx = _setup(store, inv_id, env, study)
     out = {"inv_id": inv_id, "capability": rec["capability"],
@@ -309,18 +293,12 @@ def _collect(store: Store, inv_id: str, env: dict, study) -> tuple[dict, Normali
         if not isinstance(raw, dict):
             raise TypeError("adapter.collect returned no dict")
         norm = normalize(adapter, raw, rec)
-        # The secret guard runs BEFORE the merge and covers the FULL raw
-        # adapter output — the Nous bundle too, which never reaches
-        # norm.summary() but does reach <study>/collection.json — so a hit
-        # fails the collection with nothing merged and no output recorded.
+        # The secret guard covers the FULL raw adapter output, not only
+        # norm.summary(): a hit fails the collection with no output recorded.
         if find_secret_values(raw, env) or find_secret_values(norm.summary(), env):
             norm = Normalized("failed", "collection output contained a secret value; "
                               "not recorded")
             raw = None
-        elif rec["capability"] == "nous" and norm.state == "collected":
-            path = _merge_nous_bundle(raw, ctx.study)
-            if path:
-                norm.notes.append(f'merged the collect.py bundle into {path} under "nous"')
     except Exception as e:      # collection failure: record it, change nothing else
         norm = Normalized("failed", f"collection failed: {type(e).__name__}: {e}",
                           explanation="collection failed; the native output is kept as is")
@@ -331,8 +309,7 @@ def _collect(store: Store, inv_id: str, env: dict, study) -> tuple[dict, Normali
         norm = Normalized("failed", "collection output contained a secret value; "
                           "not recorded")
         raw = None
-    out.update(collection=norm.summary(), adapter_output=(
-        {k: v for k, v in raw.items() if k != "bundle"} if raw else None))
+    out.update(collection=norm.summary(), adapter_output=dict(raw) if raw else None)
     if find_secret_values(out["adapter_output"], env):
         out["adapter_output"] = None
     store.invocation_event(inv_id, EV_COLLECT, {"collection": norm.summary()}, env=env)
@@ -342,7 +319,7 @@ def _collect(store: Store, inv_id: str, env: dict, study) -> tuple[dict, Normali
 def collect(store: Store, inv_id: str, *, env: Mapping[str, str] | None = None,
             study: str | os.PathLike | None = None) -> dict:
     """`runtime.py collect`: {inv_id, capability, execution_state, collection,
-    adapter_output (minus the Nous bundle, which goes to collection.json)}."""
+    adapter_output}."""
     return _collect(store, inv_id, dict(os.environ if env is None else env), study)[0]
 
 

@@ -1,13 +1,13 @@
 """R8: coordinator docs and the no-chaining rule (plan §4.7, §5 R8; spec §12, §14).
 
 1. No SKILL.md / reference / asset text tells the agent to launch a migrated
-   engine (Nous, Spotlights static) directly. The only place those command
+   engine (BLIS, Spotlights static) directly. The only place those command
    lines may appear as commands is runtime-protocol.md's "What the adapter
    runs" section. Legacy direct launches still documented under owner
    decision D10 are in LEGACY_ALLOWLIST; B2 empties it.
 2. Stage 05 of signal-pipeline is never instructed.
 3. Spec §14: a Spotlights result leads to stopping, clarification or a
-   separately justified and approved Nous request; nothing chains. Checked in
+   separately justified and approved `blis` request; nothing chains. Checked in
    the docs, in the runtime's code (no result/recovery/export/adapter code
    path calls launch, reserve, prepare or submit), and by building a real
    Spotlights static result and checking it created nothing.
@@ -26,7 +26,7 @@ RUNTIME_PKG = SCRIPTS / "runtime"
 
 # Engine commands the runtime governs (Milestone A). Never a command in the
 # docs outside the adapter section.
-MIGRATED = ("nous run", "nous resume", "nous stop", "spotlights-engine")
+MIGRATED = ("blis run", "blis front", "ascender.sim.run", "spotlights-engine")
 # Engine commands not yet governed. Each may appear as a command only in the
 # files listed here.
 LEGACY = ("signal-pipeline", "ascender.investigation.capture_prom")
@@ -75,7 +75,7 @@ def code_blocks(text: str) -> list[str]:
 
 def command_of(line: str) -> str:
     """The command a shell line runs: env assignments, `python3 path/` and
-    `python -m` prefixes skipped, e.g. 'NOUS_X=y nous run a' -> 'nous run a',
+    `python -m` prefixes skipped, e.g. 'X=y blis run a' -> 'blis run a',
     'python -m ascender.investigation.capture_prom --study s' ->
     'ascender.investigation.capture_prom --study s'."""
     toks = line.split("#", 1)[0].split()
@@ -112,7 +112,8 @@ class NoDirectLaunches(unittest.TestCase):
         text = PROTOCOL.read_text()
         self.assertIn(ADAPTER_SECTION, text)
         section = text[text.index(ADAPTER_SECTION):]
-        self.assertIn("nous run", section)
+        self.assertIn("ascender.sim.run", section)
+        self.assertIn("blis front", section)
         self.assertIn("spotlights-engine", section)
         self.assertRegex(section, r"[Nn]ever run them yourself")
 
@@ -128,8 +129,10 @@ class NoDirectLaunches(unittest.TestCase):
                                          f"{rel}: direct `{eng}` command: {line!r}")
 
     def test_inline_mentions_of_migrated_launches_are_prohibitions(self):
-        # Prose may name `nous run` etc. only to forbid or describe it.
-        rx = re.compile(r"`(nous (run|resume)\b[^`]*|spotlights-engine(\s[^`]*)?)`")
+        # Prose may name these launches only to forbid them. (`blis run
+        # --check` and `blis front` are named in prose to say what the
+        # runtime itself runs; SKILL.md's "Never call `blis`" covers them.)
+        rx = re.compile(r"`(ascender\.sim\.run\b[^`]*|spotlights-engine(\s[^`]*)?)`")
         for path in doc_files():
             rel = path.relative_to(SKILL).as_posix()
             text = strip_adapter_section(path, path.read_text(errors="replace"))
@@ -161,7 +164,7 @@ class NoDirectLaunches(unittest.TestCase):
     def test_skill_md_forbids_direct_launches_and_labels_legacy(self):
         t = (SKILL / "SKILL.md").read_text()
         self.assertIn("python -m ascender.investigation.runtime", t)
-        self.assertRegex(t, r"Never call `nous run`/`nous resume` or `spotlights-engine`")
+        self.assertRegex(t, r"Never call `blis` or `spotlights-engine` yourself")
         self.assertRegex(t, r"[Ll]egacy gate, not\s+runtime-enforced")
         self.assertRegex(t, r"quoting the owner's reply and the\s+card's short code")
         self.assertIn("runtime-version:", t.split("\n---", 1)[0])
@@ -208,11 +211,11 @@ class NoAutoChainingDocs(unittest.TestCase):
                   "**Propose one next step.**", "Never chain automatically",
                   "a result never starts anything"):
             self.assertIn(s, proto)
-        self.assertRegex(proto, r"Spotlights candidate becomes a Nous request .* its own "
+        self.assertRegex(proto, r"Spotlights candidate becomes a `blis` run .* its own "
                                 r"card and its own go")
 
         spot = re.sub(r"\s+", " ", (SKILL / "references" / "spotlights.md").read_text())
-        self.assertIn("A Spotlights result never starts a Nous run by itself", spot)
+        self.assertIn("A Spotlights result never starts a `blis` run by itself", spot)
         self.assertRegex(spot, r"stopping, or asking the owner, are equally valid")
 
         tmpl = (SKILL / "assets" / "plan.md.tmpl").read_text()
@@ -235,7 +238,7 @@ FORBIDDEN_CALLS = {"launch", "reserve", "reserve_invocation", "spawn_supervisor"
 # start, reserve, prepare, approve or submit anything.
 NO_CHAIN_MODULES = ("results.py", "recovery.py", "export.py", "limits.py",
                     "artifacts.py", "adapters/base.py", "adapters/__init__.py",
-                    "adapters/nous.py", "adapters/spotlights_static.py")
+                    "adapters/blis.py", "adapters/spotlights_static.py")
 
 
 def called_names(path: Path) -> set[str]:
@@ -300,8 +303,8 @@ class NoAutoChainingCode(unittest.TestCase):
 
 
 class RequestExamplesPassAdapterChecks(unittest.TestCase):
-    """The shipped request examples are in the shapes R4/R5 accept (semantics,
-    representability and material policy; the host-dependent checks such as
+    """The shipped request examples are in the shapes R4/R5 accept (semantics
+    and material policy; the host-dependent checks such as
     engine sha and apparatus are R4/R5's own tests)."""
 
     def load(self, name):
@@ -309,18 +312,18 @@ class RequestExamplesPassAdapterChecks(unittest.TestCase):
         from ._runtime_util import EXAMPLES
         return json.loads((EXAMPLES / name).read_text())
 
-    def test_nous_example(self):
-        from ascender.investigation.runtime.adapters import nous as N
+    def test_blis_example(self):
+        from ascender.investigation.runtime.adapters import blis as B
         from ascender.investigation.runtime.contracts import validate_message
         m = self.load("experiment-request.json")
-        self.assertEqual(m["body"]["capability"], "nous")
+        self.assertEqual(m["body"]["capability"], "blis")
         self.assertEqual(validate_message(m, {}), [])
-        a = N.NousAdapter()
-        self.assertEqual(a.check_semantics(m), [])
-        self.assertEqual(N.NousAdapter.semantics_problems(m), [])
-        self.assertEqual(N.NousAdapter.representability_problems(m), [])
-        for k in N.REQUIRED_LOCKS:
-            self.assertTrue(m["body"]["locks"].get(k), k)
+        # The example's workspace is a placeholder path; the check wants a
+        # real folder, so point it at one.
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            m["body"]["semantics"]["workspace"] = d
+            self.assertEqual(B.BlisAdapter.semantics_problems(m), [])
 
     def test_spotlights_static_example(self):
         from ascender.investigation.runtime.adapters import spotlights_static as SS
@@ -341,7 +344,7 @@ from .test_runtime_spotlights_static import Base as SpotBase  # noqa: E402
 class SpotlightsResultLaunchesNothing(R7.Mixin, SpotBase):
     """A Spotlights static result with candidates creates no new message, work
     item, preparation, approval or invocation: the next step (stop, clarify,
-    or a Nous request) is the coordinator's, with its own card and go."""
+    or a `blis` request) is the coordinator's, with its own card and go."""
 
     def setUp(self):
         super().setUp()

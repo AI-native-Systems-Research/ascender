@@ -8,8 +8,6 @@ drives load_yaml's bad-YAML face through main(). Measured on main 8d40c69
 (CI run 43504194546, unit 3.12; reproduced locally with subprocess tracing)
 the module reads 87% with exactly 10 statements never reached:
 
-  - yaml_available's ImportError face (38-39) — Nous reports it as the
-    pyyaml tool line; nothing ever calls it with PyYAML missing
   - config_home's XDG_CONFIG_HOME fallback (60)
   - _load_mapping's empty-document (73) and non-mapping (74-75) branches
   - git()'s OSError/TimeoutExpired face (90-91)
@@ -76,23 +74,6 @@ class IsolatedEnv(unittest.TestCase):
 
 
 class TestYamlAvailable(IsolatedEnv):
-    def test_import_error_face_returns_false(self):
-        # The face Nous's pyyaml tool line consumes: PyYAML missing must
-        # report False, not raise, so stdlib-only callers keep working.
-        real_import = builtins.__import__
-
-        def block_yaml(name, *a, **k):
-            if name == "yaml" or name.startswith("yaml."):
-                raise ImportError("blocked")
-            return real_import(name, *a, **k)
-
-        with mock.patch.dict(os.environ, self.env()):
-            builtins.__import__ = block_yaml
-            try:
-                self.assertFalse(_config.yaml_available())
-            finally:
-                builtins.__import__ = real_import
-
     def test_load_yaml_raises_config_error_when_pyyaml_is_missing(self):
         # The sibling face (load_yaml's ImportError) is folded in here: the
         # contract is ConfigError with the install hint, never a bare

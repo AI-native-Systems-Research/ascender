@@ -35,7 +35,7 @@
     <a href="#flow">From data to a finding</a>
     <a href="#detectors">The three detectors</a>
     <a href="#case">Inside a finding</a>
-    <a href="#tools">Nous, BLIS, Spotlights</a>
+    <a href="#tools">BLIS, Spotlights</a>
     <a href="#rules">How rules grow</a>
     <a href="#memory">Memory</a>
     <a href="#repo">The repo</a>
@@ -92,7 +92,7 @@
           <text x="710" y="180" class="l" fill="#0d9488">skill here · engines you install</text>
           <text x="710" y="204" class="s">• the investigation skill + runtime</text>
           <text x="710" y="226" class="s">• Spotlights: ideas from code</text>
-          <text x="710" y="248" class="s">• Nous in BLIS: simulator runs</text>
+          <text x="710" y="248" class="s">• BLIS: simulator runs</text>
           <text x="710" y="270" class="s">• sim2real: test-cluster prep</text>
           <text x="710" y="292" class="s">• llm-d and vLLM clones</text>
 
@@ -116,7 +116,7 @@
           <path d="M700 345 L 560 302" stroke="#7c3aed" stroke-width="2" fill="none" marker-end="url(#a3)"/>
           <text x="560" y="335" class="l" fill="#7c3aed">inbox/answers/</text>
         </svg>
-        <figcaption>The arrow from the cluster only reads. Nothing in Ascender writes to the cluster. Spotlights, Nous, BLIS and sim2real are outside tools; see <a href="#tools">where they fit</a>.</figcaption>
+        <figcaption>The arrow from the cluster only reads. Nothing in Ascender writes to the cluster. Spotlights, BLIS and sim2real are outside tools; see <a href="#tools">where they fit</a>.</figcaption>
       </figure>
     </section>
 
@@ -230,7 +230,7 @@
       <p>Bigger changes need stronger evidence. The plan says which rung a finding needs, and why.</p>
       <div class="grid c3">
         <div class="card"><span class="tag auto">Rung 1</span><h3>Reasoning</h3><p>Code reading and saved telemetry. For cheap, low-risk changes, and for any finding that changes code. No simulator, so no stop at the run.</p></div>
-        <div class="card"><span class="tag agent">Rung 2</span><h3>Simulation</h3><p>A simulator run (a Nous campaign in BLIS), when it can model the setting. Under your cost limit it starts by itself, under the standing rule; over it, it waits for your go. If the simulator can't model it, the finding says so and does not fake it.</p></div>
+        <div class="card"><span class="tag agent">Rung 2</span><h3>Simulation</h3><p>A simulator run (BLIS runs the pool twin before and after the change), when it can model the setting. Under your cost limit it starts by itself, under the standing rule; over it, it waits for your go. If the simulator can't model it, the finding says so and does not fake it.</p></div>
         <div class="card"><span class="tag you">Rung 3</span><h3>Test cluster</h3><p>Config-only findings. Ascender writes a hand-off; you run it on your own test cluster, never the watched one. It always needs your go, with you there.</p></div>
       </div>
 
@@ -239,10 +239,10 @@
     </section>
 
     <section id="tools">
-      <h2>Where Nous, BLIS and Spotlights fit</h2>
+      <h2>Where BLIS and Spotlights fit</h2>
       <p class="sub">They are used at one step only: the test run. They are outside tools that you install. Ascender does not include them. The finding's test plan picks which ones to use, and the answer cites what they found. Most findings start with the cheap steps (code reading and saved data); a costly tool comes in a new round, when the leads point at it.</p>
       <figure class="figure">
-        <svg viewBox="0 0 1000 400" role="img" aria-label="The test plan picks methods: code reading, telemetry, Spotlights, or Nous in BLIS. Each feeds the answer. A Nous win can lead to sim2real prep and a test on your own cluster.">
+        <svg viewBox="0 0 1000 400" role="img" aria-label="The test plan picks methods: code reading, telemetry, Spotlights, or a BLIS run. Each feeds the answer. A BLIS win can lead to sim2real prep and a test on your own cluster.">
           <defs>
             <marker id="d1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#94a3b8"/></marker>
             <marker id="d2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#7c3aed"/></marker>
@@ -269,8 +269,8 @@
           <text x="280" y="205" class="dt" fill="#7c2d12">🔦 Spotlights</text>
           <text x="280" y="226" class="ds">outside tool · reads code, lists ideas to try</text>
           <rect x="260" y="260" width="310" height="60" rx="12" fill="#fff4e0" stroke="#f59e0b" stroke-width="2"/>
-          <text x="280" y="285" class="dt" fill="#7c2d12">🧪 Nous in BLIS</text>
-          <text x="280" y="306" class="ds">outside tool · runs experiments in a simulator</text>
+          <text x="280" y="285" class="dt" fill="#7c2d12">🧪 BLIS</text>
+          <text x="280" y="306" class="ds">outside tool · runs the pool twin before and after</text>
 
           <!-- answer -->
           <rect x="810" y="140" width="170" height="70" rx="14" fill="#e8effd" stroke="#2563eb" stroke-width="2"/>
@@ -295,25 +295,24 @@
           <path d="M570 130 C 700 130, 720 175, 806 175" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
           <path d="M570 210 C 700 210, 720 175, 806 175" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
           <path d="M570 290 C 700 290, 720 175, 806 175" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
-          <!-- Nous win to sim2real to test cluster -->
+          <!-- BLIS win to sim2real to test cluster -->
           <path d="M500 320 C 500 365, 530 365, 556 365" stroke="#94a3b8" stroke-width="2.5" fill="none" marker-end="url(#d1)"/>
-          <text x="420" y="350" class="ds" style="font-weight:600">a Nous win</text>
+          <text x="420" y="350" class="ds" style="font-weight:600">a BLIS win</text>
           <path d="M750 365 L 786 365" stroke="#7c3aed" stroke-width="2.5" fill="none" marker-end="url(#d2)"/>
         </svg>
-        <figcaption>Teal is built into Ascender. Amber is an outside tool you install. Violet is you. A plan can use one method or several, in order: for example, telemetry points at a module, Spotlights reads that module, and Nous tests the best idea in BLIS.</figcaption>
+        <figcaption>Teal is built into Ascender. Amber is an outside tool you install. Violet is you. A plan can use one method or several, in order: for example, telemetry points at a module, Spotlights reads that module, and BLIS tests the best idea on the pool twin.</figcaption>
       </figure>
 
       <table>
         <tr><th style="width:140px">Tool</th><th>What it is</th><th style="width:210px">Good for</th><th style="width:190px">Needs your go</th></tr>
         <tr><td>🔦 <b>Spotlights</b></td><td>An engine that reads one or more code modules, at the commit the pool runs, and lists ideas to improve them. Each idea has a file and line, and a guess at how much it helps. About $3–5 and an hour per module.</td><td>"What in this code could make X better?" It gives hints to check, not proof. Its guess is never used as a number in the answer.</td><td><span class="tag you">always</span> The standing rule does not cover it.</td></tr>
-        <tr><td>🧪 <b>BLIS</b></td><td>A simulator of llm-d serving (from inference-sim). It runs a workload against a model of the servers and the EPP, and measures latency and throughput. No real GPUs.</td><td>Settings it can model. Before a plan uses it, a check asks "can BLIS model this setting?" If not, the plan leaves it out and says why. It is never faked.</td><td>Runs only through Nous, so Nous's rule applies.</td></tr>
-        <tr><td>🧪 <b>Nous</b></td><td>An experiment runner. It turns a question into hypotheses, runs each one as BLIS runs, compares them, and writes down what it learned (its "principles"). One Nous campaign is one simulator run, in Ascender's words.</td><td>"Does setting X beat setting Y?" with measured numbers. This is rung 2. Hours of run time, and tens of GB on disk.</td><td><span class="tag agent">over your cost limit</span> Under it, with the standing rule on, it starts by itself.</td></tr>
-        <tr><td>🌉 <b>sim2real</b></td><td>A tool that turns a simulator win into a real llm-d deployment. Ascender only prepares its input bundle. It never deploys.</td><td>After a Nous win, or a config-only finding, that is worth a real test. This is rung 3: you run it on your own test cluster.</td><td><span class="tag you">always, with you there</span></td></tr>
+        <tr><td>🧪 <b>BLIS</b></td><td>A simulator of llm-d serving (from inference-sim). It runs a workload against a model of the servers and the EPP, and measures latency and throughput. No real GPUs.</td><td>"What if we change setting X?" with measured (sim) numbers. Before a plan uses it, a check asks "can BLIS model this setting?" If not, the plan leaves it out and says why. It is never faked. Ascender builds the pool twin (the BLIS copy of the pool, from the problem's day), checks it against that day, then runs it before and after the change. This is rung 2. Minutes of CPU, no money.</td><td><span class="tag agent">over your cost limit</span> Under it, with the standing rule on, it starts by itself.</td></tr>
+        <tr><td>🌉 <b>sim2real</b></td><td>A tool that turns a simulator win into a real llm-d deployment. Ascender only prepares its input bundle. It never deploys.</td><td>After a BLIS win, or a config-only finding, that is worth a real test. This is rung 3: you run it on your own test cluster.</td><td><span class="tag you">always, with you there</span></td></tr>
       </table>
 
       <div class="grid c2" style="margin-top:22px">
-        <div class="card"><div class="icon i-safe">🧰</div><h3>Optional</h3><p>All four are optional. Without them, findings are still studied by code reading and telemetry (rung 1). You list the ones you have in <code>~/.config/investigation/config.yaml</code>. <code>python -m ascender.investigation.doctor</code> shows which are ready. A plan only uses tools the doctor reports ready.</p></div>
-        <div class="card"><div class="icon i-stop">🚦</div><h3>One way to launch</h3><p>Nous and Spotlights start only through the study runtime (<code>python -m ascender.investigation.runtime</code>). It writes the request, shows the go card, and launches only after the approval. Nothing calls <code>nous run</code> or <code>spotlights-engine</code> directly.</p></div>
+        <div class="card"><div class="icon i-safe">🧰</div><h3>Optional</h3><p>All three are optional. Without them, findings are still studied by code reading and telemetry (rung 1). You list the ones you have in <code>~/.config/investigation/config.yaml</code>. <code>python -m ascender.investigation.doctor</code> shows which are ready. A plan only uses tools the doctor reports ready.</p></div>
+        <div class="card"><div class="icon i-stop">🚦</div><h3>One way to launch</h3><p>A finding's BLIS run (the pool twin before and after one change) and Spotlights start only through the study runtime (<code>python -m ascender.investigation.runtime</code>). It writes the request, shows the go card, and launches only after the approval. Nothing calls <code>spotlights-engine</code> directly. Ascender's own sim commands also run the pinned <code>blis</code> binary, with no go card: <code>ascender sim facts</code> asks it what it can model, and <code>ascender sim twin --case ID --day D</code> and <code>ascender sim check --case ID</code> build and test the pool twin before that run (the check runs it with 5 seeds), and <code>ascender sim recheck</code> checks the kept twins again after a BLIS release moves. They run on this computer's CPU and cost no money.</p></div>
         <div class="card"><div class="icon i-rope">📁</div><h3>Where results go</h3><p>Run output goes to <code>runs/&lt;repo&gt;/&lt;study&gt;/</code> in your workspace, never into a repo. The finding's study keeps only the parts its answer cites. Engine output is never edited, and a run is never redone to "fix" a result.</p></div>
         <div class="card"><div class="icon i-agent">⏸️</div><h3>Turned off for now</h3><p>Spotlights has a second mode that looks for hot spots in live telemetry. It has no checked launch path yet, so it is off. Plans use the code-reading mode instead.</p></div>
       </div>

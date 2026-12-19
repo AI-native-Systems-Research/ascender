@@ -219,6 +219,35 @@ itself (a login that ran out, or a permission the test query did not
 need), answer it `fixed`: the preflight can't check that, so the finding
 waits for your answer.
 
+### The simulator (optional): build BLIS
+
+Simulator runs use one pinned release of BLIS, the simulator, built on
+your machine. Setup does not need it. When you want simulator runs:
+
+1. Pick a folder for it, and add it to the machine config
+   (`~/.config/investigation/config.yaml`):
+
+   ```yaml
+   blis_apparatus_root: ~/blis-apparatus
+   ```
+
+2. Install Go (go.dev/dl), then run, with you there:
+
+   ```
+   ~/git/ascender/.venv/bin/ascender sim install
+   ```
+
+It clones the BLIS repo into that folder (or uses a clone you name with
+`--from-clone`), builds the pinned commit the way the lock says, and
+checks the result's version and sha256 (its fingerprint) against the
+lock. Go downloads its own toolchain and BLIS's Go modules the first
+time. If your platform (say `linux/amd64`) has no sha256 in the lock
+yet, it keeps the build with a small install record next to it, and
+prints the line to add to the lock in a pull request. Then it runs
+`ascender sim facts`. It reaches the network and builds code, so a
+scheduled run never runs it. The investigation doctor names it when the
+binary is missing.
+
 ### Updates
 
 The skills are links into the clone, so one pull updates the skills and
@@ -583,6 +612,8 @@ one exit, and the code checks each one first:
   model it. A new round starts, with the same leads.
 - When the simulator can't model it: a rung 3 test on your own test
   cluster, or the answer names the idea as untested, for your operators.
+  When BLIS proves the setting has no effect, the lead is ruled out with
+  that proof.
 
 You can steer the leads: write `pin lead N` or `veto lead N` in the note
 of an answer, and the finding's page shows the list and why each lead
@@ -637,10 +668,11 @@ the plan, reject a work item, or reopen a finding.
   answer it `fixed`.
 - File an issue on GitHub, in a session with you there.
 - Hand a work item to your operators.
-- Decide on the standing rule, and set the cost limit and the notify
-  command. Your agent may switch the rule on or off for you, but only on
-  your reply with its short code (`ascender standing-rule set`), and never
-  in a scheduled run.
+- Decide on the standing rule, and set the cost limit, the simulator's
+  tolerance (`guide.sim_tolerance`; until you set it, you judge each
+  check of a pool twin) and the notify command. Your agent may switch
+  the rule on or off for you, but only on your reply with its short code
+  (`ascender standing-rule set`), and never in a scheduled run.
 - Give your go on a change to `cluster.yaml`. An agent may draft one
   (`ascender cluster change draft`), and a `declare`, `retire` or `fix`
   answer on a pool-change item drafts one; it waits as a go card with a
@@ -648,6 +680,10 @@ the plan, reject a work item, or reopen a finding.
   file by hand, as before. A server or pool card whose question is gone
   on a later day closes by itself, and says why; you need not answer it.
 - Approve new facts from the sweep, and rules shared with other clusters.
+- Move the BLIS pin to a new release, then run `ascender sim recheck` and
+  read how the new binary fits your kept pool twins. No simulator run
+  uses the new binary until you say yes with the recheck's short code
+  (`ascender sim recheck --approve CODE --who NAME --quote "yes CODE"`).
 
 ---
 
@@ -724,6 +760,7 @@ waits. The rest is there when you want to do a step yourself.
 | `ascender standing-rule set on` | Shows what turns on, and a short code. Your agent turns the rule on only on your reply with that code (`set off` turns it off). Your own terminal: `on --who` or `off --who` |
 | `ascender approvals` | Every go and approval, and who gave it |
 | `ascender move-on` | Each finding's next step, and whether a run may do it |
+| `ascender sim install` | Builds the pinned BLIS binary on this machine and checks it against the lock. Needs Go and the network; you run it, never a scheduled run |
 | `ascender preflight` | What a study can do on this machine: capture, log read, code fetch. Says what to fix. Tries the key with one small read-only query; never shows or saves it |
 | `ascender case leads ID` | One finding's leads list. Changes nothing |
 | `ascender cluster change list` | Each drafted change to `cluster.yaml`, and where it stands |

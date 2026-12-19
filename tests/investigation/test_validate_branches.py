@@ -7,7 +7,7 @@ guards (blank answer/deliverable/repro, non-object claims, blank ids,
 missing/blank/directory evidence), the iron rule's OSError faces, and the
 citation machinery's resolver refusals. These tests import validate_answer
 directly (the house in-process pattern of test_doctor_inprocess.py /
-test_collect_guards.py) and build minimal answer/study shapes in a tempdir,
+test_collection_guards.py) and build minimal answer/study shapes in a tempdir,
 so every guard branch counts without a subprocess.
 
 Every test here pins behaviour a regression would silently break: an

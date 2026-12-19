@@ -111,6 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
     # the owner's yes. Attended only.
     from ascender import skill_links
     skill_links.add_parser(sub)
+    # The BLIS simulator, run by Ascender itself (issue #209):
+    # the facts the pinned binary gives about itself.
+    from ascender.sim import cli as sim_cli
+    sim_cli.add_parser(sub)
     return parser
 
 

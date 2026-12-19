@@ -632,6 +632,7 @@ class SpotlightsCollectTest(unittest.TestCase):
         self.assertEqual(snapshot(self.run_dir), before)
 
     def test_merge_keeps_other_keys(self):
+        # An old study's Nous section (Nous is gone, issue #209) is kept as found.
         (self.study / "collection.json").write_text(json.dumps(
             {"collection_version": 2, "nous": {"run_id": "n"},
              "telemetry": {"cap-a": {"usable": True}}}))

@@ -12,7 +12,8 @@ notify`): the map and the page are enough (owner's decision).
 **Stuck.** When a step command of `ascender case` refuses (open, floor,
 plan, draft, verdict, action, ask-launch, sync, rung3, finish-reopen, and
 a step of the cheap loop at the study (a leads update that names "ran";
-no other leads update): the ones
+no other leads update), or `ascender sim twin|traffic|check` can't do its
+box of a rung 2 run (exit 2): the ones
 `ascender move-on` names), run_cli records a `step-stopped` event in the
 finding's events.jsonl: the step, the refusal text, the time, the stage,
 the newest snapshot day and the sha256 of repos.yaml (`record_refusal`).
@@ -98,6 +99,13 @@ COMMAND_STEPS: dict[str, tuple[str, ...]] = {
     # command (leads.add_case_commands), so a refused loop step holds the
     # finding; any other leads update holds nothing, as before the loop.
     "leads": ("study",),
+    # The boxes before a rung 2 round's `blis` run (issue #209): `ascender sim
+    # twin|traffic|check` records its "can't do it" (exit 2) the same way. The
+    # keys have a space, as no `ascender case` command does: `ascender case
+    # sim-check` (BLIS's proof that a lead's setting has no effect) is another
+    # command, asked during the study, and its refusal is an answer ("not no
+    # effect"), not a stuck step, so it records nothing.
+    "sim twin": ("twin",), "sim traffic": ("traffic",), "sim check": ("check",),
 }
 #: Steps whose quiet run is normal, so it is never recorded as "nothing changed".
 QUIET_OK = ("sync",)
@@ -232,6 +240,36 @@ def stuck(ws: Path, case: Mapping[str, Any], step: Optional[str],
             "short": short_reason(refusal), "since": since,
             "why": f"its last try refused ({day_text(since)}): {refusal}",
             "clears": stuck_clears(d.get("newest_day"))}
+
+
+def refused_since(ws: Path, case: Mapping[str, Any], step: str,
+                  events: Optional[Sequence[Mapping[str, Any]]] = None
+                  ) -> Optional[dict[str, Any]]:
+    """Whether `step` was refused at the finding's stage since the newest
+    snapshot day and repos.yaml: its newest step-stopped event for this step
+    and stage has the same evidence as now, whatever came after it. stuck()
+    clears with any later change to the finding; a step tried between the
+    study's own steps (a rung 1 study's pool twin, issue #209) asks this
+    instead, so it is tried at most once per new day or repos.yaml.
+    {refusal, short, since}, or None. Reads only."""
+    if events is None:
+        try:
+            events = store.LocalWorkQueue(ws).events(case["case_id"])
+        except (OSError, ValueError, KeyError):
+            return None
+    for ev in reversed(list(events)):
+        d = ev.get("detail") or {}
+        if ev.get("kind") != STEP_STOPPED or d.get("step") != step \
+                or d.get("stage") != case.get("stage"):
+            continue
+        now = evidence(ws)
+        if d.get("newest_day") != now["newest_day"] \
+                or d.get("repos_sha256") != now["repos_sha256"]:
+            return None
+        refusal = str(d.get("refusal") or "it refused, and said nothing more")
+        return {"refusal": refusal, "short": short_reason(refusal),
+                "since": str(ev.get("at") or "")}
+    return None
 
 
 def stuck_clears(day: Optional[str]) -> str:

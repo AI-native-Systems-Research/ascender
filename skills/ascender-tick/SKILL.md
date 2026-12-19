@@ -114,7 +114,7 @@ A finding stops at one of these:
 | go | A go waits on the owner: a simulator run over the cost limit, or a rung 3 hand-off. |
 | question | The owner's input waits (an item, a paused finding, their test cluster). |
 | running | A test is running. The "first" sync copies its records. |
-| busy | Its next step starts a simulator run, and one is already running. One at a time. |
+| busy | Its next step runs BLIS (the twin's check, or a simulator run), and another BLIS run is already going. One at a time. |
 | session | The next step needs a session with the owner there: the standing rule is off or does not cover it, or the owner's answer needs someone present. |
 | parked | The owner said nobody can tell a value its checkout needs (the commit the pool runs, say), and the evidence is the same as then. Nobody is asked again. Once the evidence changes (a new server image, say), move-on names Open again. |
 | stuck | Its step refused when it was last tried (the step command records the refusal itself), and nothing has changed since. `why` gives the refusal, and `hold.clears` what ends it: a later change to the finding, a change to `repos.yaml`, or a new day's snapshot. Then move-on offers the step again. Don't try it again in this run; report the refusal. One exception: a loop step (`ascender case leads ID --file F` with `"ran"`) refused because an old lead has no id, or because it changes nothing on the list, wrote nothing. Fix the file as the refusal says and send it once more in this run; if that is refused too, stop and report it. Nothing goes to the inbox. A finding that waits for a setup fix (`ascender case ask-setup ID --need N --why W`) stops here too, with `hold.setup` set and `why` starting "it waits for a setup fix". It goes on by itself once `ascender preflight` says the ability is ready. Its one setup item is already in the inbox: never ask the owner again. |
@@ -132,11 +132,18 @@ whether the rule is on, what it covers, and the cost limit):
 - **Only while the standing rule covers the draft answer:** a rung 1 study
   and its answer, collecting a finished run and drafting its answer, making
   the draft answer final, and giving the verdict.
-- **Only while the standing rule covers launches:** preparing a simulator
-  run and asking for it (`ascender case ask-launch ID --prep P`). Under the
-  cost limit, Ascender's code approves the run under the rule and starts it.
-  Over the limit, or with no estimate or no limit set, a go card goes to the
-  inbox and the finding stops at "go".
+- **Only while the standing rule covers launches:** the boxes before a
+  rung 2 round's simulator run, each its own step: `twin` (`ascender sim
+  twin --case ID --day D`, the problem's day), `traffic` (`ascender sim
+  traffic --case ID --day D`) and `check` (`ascender sim check --case ID`,
+  which runs BLIS on this computer and can take many minutes). Each writes
+  its file in the study, so a later session picks up where this one
+  stopped. Then preparing the run and asking for it (`ascender case
+  ask-launch ID --prep P`). Ascender computes the run's cost from the
+  check's measured speed. Under the cost limit, Ascender's code approves
+  the run under the rule and starts it. Over the limit, or with no
+  estimate or no limit set, a go card goes to the inbox and the finding
+  stops at "go". The check is part of the run: it is not a second run.
 - **Telemetry capture**, through the investigation skill's capture tool,
   works unattended only while the standing rule covers capture. The tool
   checks that itself.
@@ -158,7 +165,8 @@ whether the rule is on, what it covers, and the cost limit):
    round:
    1. Run `ascender move-on` (the "first" commands, and the last round,
       changed things). Take each finding the list says may go on.
-   2. A step with no agent work (`open`, `floor`, `action`, `finish-reopen`, say):
+   2. A step with no agent work (`open`, `floor`, `action`, `finish-reopen`,
+      `twin`, `traffic`, `check`, say):
       run its command yourself now, one after the other.
    3. A step with agent work: start one helper for that finding, all at
       once. If your agent can't run helpers side by side, or limits how
@@ -166,7 +174,9 @@ whether the rule is on, what it covers, and the cost limit):
       one by one, is still right). Give at most one helper a `launch`
       step in a round: one simulator run goes at a time across all
       findings, so the first run started makes the next launch "busy".
-      The others wait for the next round.
+      The others wait for the next round. Run a `check` step yourself,
+      one at a time: it runs BLIS, and while it runs, another `check` or
+      `launch` is "busy".
    4. Wait for every helper of the round. Each one hands back the
       finding's command with its open parts filled in, or a question for
       the owner (`ask-try-again` or `ask-value`, in full), or why it
@@ -687,7 +697,7 @@ Also by itself, and also launching nothing:
   the pools that share its nodes. Held: the finding is done ("shipped";
   the reason says the gain held). Not held: a new finding starts, linked
   to it, and this one is done ("shipped" too; the reason names the new
-  finding). Can't tell: an inbox item asks the owner. The tick prints `follow-up ID: <outcome>`.
+  finding). Can't tell: an inbox item asks the owner. The tick prints `follow-up ID: <outcome>`. A simulator prediction kept at the verdict is checked first, from saved data (`prediction ID: <state>`).
 
 A finding waiting at rung 3 (`waiting-rung3`: for the owner's rung 3 go,
 or for results from the owner's test cluster) is listed with its inbox
@@ -780,15 +790,22 @@ versions against the pool's findings:
     `ascender inbox apply`, `ascender approvals --start-approved`, and the
     `ascender case` command it gives for a finding's step (`open`, `floor`,
     `plan`, `sync`, `rung3`, `ask-launch`, `draft`, `verdict`, `action`,
-    `finish-reopen`), and
+    `finish-reopen`), the command it gives for each box before a rung 2
+    run (`ascender sim twin --case ID --day D`, `ascender sim traffic
+    --case ID --day D`, `ascender sim check --case ID`: they read saved
+    data and run only the pinned BLIS binary on this computer), and
     `ascender case ask-try-again ID --key K --question Q --why W [--lead
     N]` when an answer can't tell, `ascender case ask-value ID --key K
     --question Q --why W [--lead N]` for a fact only (`--lead N` is needed
     when the finding has a leads list), `ascender case escalate ID --to
     spotlights|simulator|rung3 --lead N` and `ascender case untested ID
-    --lead N` when the cheap loop stopped and the list names an exit (they
+    --lead N` when the cheap loop stopped and the list names an exit, or
+    when the list says the pool twin failed (then the reason is the
+    round's answer) (they
     approve nothing: an escalation starts a new round back at plan, and
-    its go is asked as any plan's), `ascender case wait-for ID --day D --why
+    its go is asked as any plan's), `ascender case sim-check ID --lead N`
+    to rule out a lead whose setting BLIS says has no effect (it writes
+    BLIS's answer to a file in the study and approves nothing), `ascender case wait-for ID --day D --why
     W` when the plan or the owner says to wait for a day's data (it records
     a wait, not the owner's choice), `ascender case ask-setup ID --need N
     --why W` when a step needs a setup fix, `ascender case checkout ID

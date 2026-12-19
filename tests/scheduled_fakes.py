@@ -13,6 +13,9 @@ moving-on step after the tick:
    here: plan.md from phase4_fakes.PLAN at the rung the test says, an
    answer.json, a verdict with its level, reason and conditions; a launch is
    submitted and prepared with World.prepared(), then stages.ask_launch.
+   Before a rung 2 launch, the pool twin, its traffic and its check (issue
+   #209) are made-up files written as the `ascender sim` commands leave
+   them (`sim_box`).
    The verdict is given through the command the list names, filled in as
    the skill says (`fill`), parsed by the real CLI parser, so a form that
    misses a field the verdict needs fails here. A "can't tell" is asked,
@@ -53,7 +56,8 @@ from phase4_fakes import PLAN
 
 UNDER = "about 10 min, $1"
 OVER = "about 3 h, $1"
-SIM_CHECK = "sim_check:\n  - {setting: cpu_bytes_to_use, answer: 'yes'}"
+#: A setting the made-up BLIS field list models (tests/blis_fakes.py).
+SIM_CHECK = "sim_check:\n  - {setting: max_num_seqs, answer: 'yes'}"
 BY = "scheduled session (test)"
 
 
@@ -139,6 +143,36 @@ def plan_text(case_id: str, *, rung: int, estimate: str, ledger: str = "") -> st
     text = PLAN.format(case=case_id, rung=rung, extra=extra)
     return text.replace('cost_estimate: "none at rung 1; a fake launch costs nothing"',
                         f"cost_estimate: {json.dumps(estimate)}")
+
+
+def write_sim_box(ws: Path, cid: str, step: str, *, outcome: str = "passed") -> Path:
+    """One box before a rung 2 run (issue #209), as `ascender sim twin`,
+    `traffic` or `check` leaves it: made-up files in the twin/ folder of the
+    finding's study (the commands themselves are tested in
+    tests/test_sim_*.py). The check's `outcome` is passed, failed, waits or
+    not-scored. Returns the twin folder."""
+    from ascender.sim import check as CK, facts as F, traffic as TR, twin as T
+    from blis_fakes import make_twin
+    case = store.LocalWorkQueue(ws).get(cid)
+    twin = T.study_of(ws, case) / T.TWIN_DIR
+    day = case["baseline"]["snapshot_id"]
+    if step == "twin":
+        make_twin(twin, flags={"--num-instances": 2})
+        (twin / T.RECORD).write_text(json.dumps({
+            "schema": T.SCHEMA, "case_id": cid, "pool_id": case["pool_id"], "day": day,
+            "check": {"valid": True}}))
+    elif step == "traffic":
+        (twin / TR.TRAFFIC).write_text("version: '2'\n")
+        (twin / TR.RECORD).write_text(json.dumps({
+            "schema": TR.SCHEMA, "case_id": cid, "day": day, "requests": 600}))
+    else:
+        (twin / CK.CHECK).write_text(json.dumps({
+            "schema": CK.SCHEMA, "case_id": cid, "check_id": f"chk-{cid}", "day": day,
+            "inputs": CK.input_files(twin), "outcome": outcome, "decided_by": "tolerance",
+            "why": f"made up: the check {outcome}", "speed": {"requests_per_second": 100.0},
+            "scores": {"level": 0.1},
+            "blis": {"binary_sha256": F.pinned_sha256()}}))
+    return twin
 
 
 class Session:
@@ -277,6 +311,8 @@ class Session:
         if step in ("study", "collect", "draft"):
             self.write_answer(cid)
             return stages.draft_ready(ws, cid, by=BY, tools=self.tools, appr=self.appr)
+        if step in ("twin", "traffic", "check"):
+            return self.sim_box(cid, step)
         if step == "launch":
             prep = w.prepared(cid, experiment=self.cfg(cid)["experiment"])
             return stages.ask_launch(ws, cid, prep["prep_id"], appr=self.appr, by=BY)
@@ -320,6 +356,12 @@ class Session:
             return action.draft(ws, cid, by=BY, tools=self.tools, appr=self.appr,
                                 environ=self.environ)
         raise AssertionError(f"the driver does not do step {step!r} ({cid})")
+
+    def sim_box(self, cid: str, step: str) -> Path:
+        """The boxes before a rung 2 run (issue #209), as `ascender sim
+        twin|traffic|check` leave them (write_sim_box). The check passes,
+        unless the finding's config says `check: failed`."""
+        return write_sim_box(self.w.ws, cid, step, outcome=self.cfg(cid).get("check", "passed"))
 
     def send_leads(self, cid: str, doc: Mapping[str, Any]) -> int:
         """The agent's leads update, sent with the real CLI; its exit code."""

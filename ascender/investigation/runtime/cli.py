@@ -418,7 +418,7 @@ def cmd_status(args, ctx: Context) -> int:
 def _cancel_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("inv_id")
     p.add_argument("--interrupt", action="store_true",
-                   help="adapter-specific stronger stop (Nous: SIGINT, resumable)")
+                   help="adapter-specific stronger stop (SIGINT, where the adapter has one)")
     p.add_argument("--reason", help="why the owner asked to cancel")
 
 

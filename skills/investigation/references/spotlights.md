@@ -123,7 +123,7 @@ Read-only over the run dir. It:
   be cited (sha missing from the repo, path absent at the sha, lines out of
   range) get a note, no claim;
 - merges the section under `collection.json["spotlights"]`, keeping the
-  `nous` and `telemetry` keys.
+  other keys (`telemetry`, and `nous` in an old study).
 
 Check citations before the answer: `validate_answer.py --check-citations`.
 Citation claims are for **qualitative** questions only (set at intake).
@@ -133,13 +133,13 @@ Citation claims are for **qualitative** questions only (set at intake).
 A Spotlights candidate's `estimated_impact`, its explanation, sort scores and
 rationales, proposals and their expected effects, and run costs are model
 **estimates**. None of them ever becomes a claim value; only measured numbers
-(Nous, telemetry) and verbatim code citations do. The collector lists the top
+(a `blis` run, telemetry) and verbatim code citations do. The collector lists the top
 candidates' proposals under `candidates_top[].proposals_are_hypotheses`; the
 answer may describe them in prose, labelled as proposals. To turn a proposal
-into a measured claim, propose a Nous request whose
-`target_system.description` cites the candidate id. That is a new step: a
+into a measured claim, propose a `blis` run whose change is the candidate's
+setting, and cite the candidate id in its `next_step` block. That is a new step: a
 step-log entry in `plan.md`, its own `next_step` block, its own card and its
-own go. A Spotlights result never starts a Nous run by itself; stopping, or
+own go. A Spotlights result never starts a `blis` run by itself; stopping, or
 asking the owner, are equally valid next steps.
 
 ## What to keep in the study

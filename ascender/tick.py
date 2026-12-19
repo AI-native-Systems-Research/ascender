@@ -49,6 +49,13 @@ In order:
      a new linked case opens and this one closes. Can't tell: an inbox item
      asks the owner. It starts no program (checkouts wait for
      `ascender case tidy`).
+   - **Prediction checks** (#209, phase 8, ascender.sim.prediction): a
+     shipped change that a simulator run predicted is looked for in the
+     change watch's day files. Once it is live and 3 days with it are
+     saved, those days are compared with the 3 before, on the goals the
+     simulator predicted (sim/predictions.jsonl). Before the follow-ups,
+     so the follow-up's due-day check finds the record. It reads saved
+     data only.
    - **The daily view** (views/<day>.md).
 
    A day with no verdict of record is not ticked: the tick says so for
@@ -90,6 +97,7 @@ from ascender import routers as routersmod
 from ascender import goals as goalmod, inbox, ledger, notices, signals as sigmod, unattended, view
 from ascender.cases import followup, group, measured, numbers
 from ascender.rules import costkey
+from ascender.sim import prediction as predmod
 from ascender.changes import expiry, objective_watch, run as changes_run
 from ascender.seams import signals_in, work_queue
 from detectors.core import files, scope
@@ -231,6 +239,27 @@ def _due_items(ws: Path, snap_id: str, at: Optional[str]) -> list[str]:
         if changed:
             q.save(case)
     return out
+
+
+def _prediction_checks(ws: Path, snap_id: str, res: dict[str, Any], at: Optional[str],
+                       out: Callable[[str], None]) -> None:
+    """#209, phase 8: each shipped change a simulator run predicted, checked
+    against the days it was live (ascender.sim.prediction). Prints a line
+    when a check's state changes."""
+    for case in work_queue.local(ws).all():
+        if not predmod.due(case):
+            continue
+        old = (case["prediction"].get("check") or {}).get("state")
+        try:
+            r = predmod.check(ws, case["case_id"], day=snap_id, at=at)
+        except (OSError, ValueError, KeyError) as exc:
+            res["problems"].append(f"prediction check of {case['case_id']}: "
+                                   f"{type(exc).__name__}: {exc}")
+            continue
+        res.setdefault("prediction_checks", []).append(
+            {"case_id": case["case_id"], "state": r.get("state")})
+        if r.get("state") != old:
+            out(f"  prediction {case['case_id']}: {r.get('state')}: {r.get('why')}")
 
 
 def _follow_ups(ws: Path, snap_id: str, res: dict[str, Any], at: Optional[str],
@@ -405,6 +434,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     for line in expiry.lines(ended, _n):
         out(line)
     items += _due_items(ws, snap_id, at)
+    _prediction_checks(ws, snap_id, res, at, out)
     items += _follow_ups(ws, snap_id, res, at, out)
     items += _checks_question(ws, cluster, snap_id, res, at, out)
     timer.lap("follow-ups and inbox items")
