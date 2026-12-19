@@ -219,6 +219,17 @@ def test_an_installed_binary_is_left_alone_unless_redo(w):
     assert res["state"] == "installed" and len(w.calls()) == 2
 
 
+def test_a_pinned_binary_that_cannot_run_is_made_runnable(w):
+    # An install stopped between the write and the chmod leaves the pinned
+    # bytes at mode 0600: the next run fixes the mode, it does not rebuild.
+    w.install()
+    w.target.chmod(0o600)
+    res = w.install()
+    assert res["state"] == "already" and len(w.calls()) == 1
+    assert w.target.stat().st_mode & 0o777 == 0o755
+    assert any("made runnable" in n for n in res["notes"])
+
+
 def test_a_binary_that_fails_the_pin_check_is_built_again(w):
     w.target.parent.mkdir(parents=True)
     w.target.write_text("made-up other binary\n")

@@ -262,6 +262,12 @@ def install(root: Optional[Path], *, from_clone: Optional[Path] = None,
     if target.is_file() and not redo:
         if not U.blis_pin_problems(target, root, ent):
             sha, where = U.blis_pinned_sha256(root, ent)
+            if not os.access(target, os.X_OK):
+                # The pinned bytes without the run bit: an install stopped
+                # between the write and the chmod below.
+                target.chmod(0o755)
+                notes.append(f"{target} had the pinned bytes but could not run, so it "
+                             "was made runnable (mode 0755)")
             return dict(out, state="already", sha256=sha, pinned_by=where)
         notes.append(f"{target} is there but fails the pin check, so it is built again")
     go_path = find_go(go)
