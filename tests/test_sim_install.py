@@ -191,6 +191,7 @@ def test_a_fresh_install_matches_the_lock_hash_for_this_platform(w):
     res = w.install()
     assert res["state"] == "installed" and res["pinned_by"] == "lock"
     assert res["sha256"] == built_sha() and U.sha256_file(w.target) == built_sha()
+    assert w.target.stat().st_mode & 0o777 == 0o755
     assert res["record"] is None and res["lock_line"] is None
     assert not U.blis_record_path(w.target).exists()
     assert U.blis_pin_problems(w.target, w.root) == []
@@ -223,6 +224,7 @@ def test_a_binary_that_fails_the_pin_check_is_built_again(w):
     w.target.write_text("made-up other binary\n")
     res = w.install()
     assert res["state"] == "installed" and U.sha256_file(w.target) == built_sha()
+    assert w.target.stat().st_mode & 0o777 == 0o755
     assert any("fails the pin check" in n for n in res["notes"])
 
 

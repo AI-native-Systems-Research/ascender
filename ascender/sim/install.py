@@ -303,9 +303,10 @@ def install(root: Optional[Path], *, from_clone: Optional[Path] = None,
             raise Refused(f"the build's sha256 is {sha[:12]}, and the lock pins {want[:12]} "
                           f"for {platform}; nothing was installed. The same source and Go "
                           "should give the same bytes: check the Go toolchain and GOFLAGS")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        built.chmod(0o755)
-        os.replace(built, target)
+        # Through the shared atomic writer (a temp file beside the target, then
+        # one rename), then made runnable; nothing runs it until this returns.
+        files.atomic_write_bytes(target, built.read_bytes())
+        target.chmod(0o755)
         out.update(state="installed", sha256=sha, pinned_by="lock" if want else
                    "install record")
         if not want:
