@@ -314,6 +314,40 @@ def test_a_local_path_the_catalog_has_no_name_for_is_asked_with_the_names_tried(
     assert "unknown-model, and found none of them" in res["question"]
 
 
+def test_chip_names_reads_a_gpu_product_name():
+    assert T.chip_names("NVIDIA-H100-80GB-HBM3") == [
+        "nvidia-h100-80gb-hbm3", "h100-80gb-hbm3", "h100-80gb", "h100"]
+    assert T.chip_names("Tesla-T4") == ["tesla-t4", "t4"]
+    assert T.chip_names("h100") == []
+
+
+def test_a_gpu_product_name_is_found_by_its_short_catalog_name(tmp_path, monkeypatch):
+    # #252 item 7: cluster.yaml holds the node label's product name; the
+    # catalog knows the short name, so the twin is built without asking.
+    cl = json.loads(json.dumps(CLUSTER))
+    cl["pools"][0]["gpu_type"] = "NVIDIA-chip-y-packed-80GB"
+    w = Ws(tmp_path, monkeypatch, cluster=cl)
+    res = w.build()
+    assert res["state"] == "built"
+    rec = res["record"]["chip"]
+    assert rec["identity"] == "chip-y-packed" and rec["name"] == "chip-y-packed"
+    assert rec["from"] == "cluster.yaml (`gpu_type`), read as chip-y-packed"
+    asked = [c[3] for c in w.calls() if c[:3] == ["catalog", "resolve", "--chip"]]
+    assert asked == ["NVIDIA-chip-y-packed-80GB", "nvidia-chip-y-packed-80gb",
+                     "chip-y-packed-80gb", "chip-y-packed"]
+
+
+def test_a_gpu_product_name_the_catalog_has_no_name_for_is_asked_with_the_names_tried(
+        tmp_path, monkeypatch):
+    cl = json.loads(json.dumps(CLUSTER))
+    cl["pools"][0]["gpu_type"] = "NVIDIA-Unknown-9"
+    w = Ws(tmp_path, monkeypatch, cluster=cl)
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:chip"
+    assert "It also tried nvidia-unknown-9, unknown-9, unknown, and found none" in \
+        res["question"]
+
+
 def test_no_model_anywhere_asks(tmp_path, monkeypatch):
     args = ["vllm", "serve", "--max-num-seqs", "8"]
     w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=args)])
