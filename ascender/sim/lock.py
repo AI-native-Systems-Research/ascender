@@ -26,6 +26,9 @@ run starting now), and after that as stale: the next run clears it. Its
 process can't be named, so nothing could ever clear it otherwise.
 
 `holder(ws)` reads who holds it now (ascender move-on says "busy" then).
+`hold` says when it cleared a stale lock: the record it yields has
+`took_over`, the words for the run that left it (or None), so the run's
+message can say so.
 """
 from __future__ import annotations
 
@@ -111,6 +114,16 @@ def words(doc: Mapping[str, Any]) -> str:
             f"{doc.get('at') or 'a moment ago'})")
 
 
+def stale_words(doc: Optional[Mapping[str, Any]]) -> str:
+    """What a run says when it clears a stale lock and takes it: which run
+    left it, and why it counts as stale."""
+    if doc is None:
+        return (f"cleared a stale BLIS lock: {LOCK_DIR}/{LOCK_FILE} could not be read and was "
+                f"over {GRACE_S:g} s old, so no run was starting")
+    return (f"cleared a stale BLIS lock left by {words(doc)}: that process is no longer "
+            "running (it may have been stopped or killed), so this run took the lock")
+
+
 def _create(p: Path, text: str) -> None:
     """Make the lock file `p` with `text` in it, whole, only if it is not
     there (FileExistsError if it is). The text is written to a temporary
@@ -155,6 +168,7 @@ def hold(ws: Path, what: str) -> Iterator[dict[str, Any]]:
     p.parent.mkdir(parents=True, exist_ok=True)
     me = os.getpid()
     rec = {"pid": me, "start": _start(me), "what": str(what), "at": ledger.now_text()}
+    took_over: Optional[str] = None
     for _ in range(2):
         try:
             _create(p, json.dumps(rec, sort_keys=True) + "\n")
@@ -166,12 +180,13 @@ def hold(ws: Path, what: str) -> Iterator[dict[str, Any]]:
                            + words(doc or {"what": STARTING})) from None
             with contextlib.suppress(FileNotFoundError):
                 p.unlink()          # stale: its process is gone, or it was never written
+            took_over = stale_words(doc)
             continue
         break
     else:
         raise Busy("the workspace's BLIS lock could not be taken; try again")
     try:
-        yield rec
+        yield dict(rec, took_over=took_over)
     finally:
         doc = _read(p)
         if doc is not None and doc.get("pid") == me and doc.get("start") == rec["start"]:

@@ -8,7 +8,8 @@ tests/test_sim_run.py does not reach.
   * where the file system can't make hard links, the lock is made with
     O_EXCL instead, and a write that fails there leaves nothing behind;
   * a run that keeps finding a stale lock in its way gives up and says so;
-  * a run removes the lock at the end only while it is still its own.
+  * a run removes the lock at the end only while it is still its own;
+  * a run that clears a stale lock says so, naming the run that left it.
 
 Everything is made under tmp_path; no process is started or stopped.
 """
@@ -190,3 +191,39 @@ def test_a_lock_removed_during_the_run_is_no_error_at_the_end(tmp_path):
     with LK.hold(tmp_path, "a run"):
         LK.lock_path(tmp_path).unlink()
     assert not LK.lock_path(tmp_path).exists()
+
+
+# --------------------------------------------------------------------------- #
+# Saying so when a stale lock is taken over (#252)
+# --------------------------------------------------------------------------- #
+
+
+def test_a_free_lock_is_taken_with_nothing_to_say(tmp_path):
+    with LK.hold(tmp_path, "a run") as rec:
+        assert rec["took_over"] is None
+
+
+def test_a_run_that_clears_a_stale_lock_says_which_run_left_it(tmp_path, monkeypatch):
+    """A check killed with its BLIS run leaves its lock behind. The next run
+    clears it, takes it, and says so, naming the run that left it."""
+    monkeypatch.setattr(LK, "alive", lambda doc: doc.get("what") != "the check of case-1")
+    _lock(tmp_path, {"pid": 4242, "start": "earlier", "what": "the check of case-1",
+                     "at": "2026-01-10T09:00:00Z"})
+    with LK.hold(tmp_path, "the check of case-2") as rec:
+        assert rec["took_over"] == (
+            "cleared a stale BLIS lock left by the check of case-1 (process 4242, since "
+            "2026-01-10T09:00:00Z): that process is no longer running (it may have been "
+            "stopped or killed), so this run took the lock")
+        assert LK.holder(tmp_path)["what"] == "the check of case-2"
+    assert not LK.lock_path(tmp_path).exists()
+
+
+def test_a_run_that_clears_an_unreadable_old_lock_says_so(tmp_path):
+    p = LK.lock_path(tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_text("")
+    old = time.time() - 10 * LK.GRACE_S
+    os.utime(p, (old, old))
+    with LK.hold(tmp_path, "a run") as rec:
+        assert rec["took_over"].startswith("cleared a stale BLIS lock: sim/blis.lock could "
+                                           "not be read and was over 60 s old")

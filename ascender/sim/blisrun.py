@@ -44,6 +44,20 @@ document of another kind or version. A run with `--detectors settle` (a
 load xk run, #209 phase 7) also has `reports.saturation`: the settle
 detector's verdict (capacity.verdict_of), kept as the seed's `saturation`.
 
+**Memory.** BLIS makes every request of the traffic before the run
+starts and keeps each one to the end (its tokens, and its row in the
+Result), so a run's memory grows with its requests. A busy day can need
+more memory than this computer has, and then the system kills the run
+(exit -9) and BLIS writes nothing. So before the first seed, the runner
+counts the requests the traffic makes (each window's
+ceil(trace_rate x seconds), as BLIS does), estimates the memory at
+BYTES_PER_REQUEST each, and does not start when that is over
+MEMORY_SHARE of this computer's memory (TooBig: it says how many
+requests would fit, so the traffic can be built smaller with `ascender
+sim traffic --max-requests N` or `--busiest N`). The estimate is rough: it
+comes from one run the system killed for lack of memory (#252), and it is
+there to stop a run that can't fit, not to size one closely.
+
 **Processes.** One BLIS process at a time, started here with its own
 Popen handle, waited for with a timeout. On a timeout, or when stop() is
 called (from another thread), the process it started is killed through
@@ -54,6 +68,8 @@ before each run.
 from __future__ import annotations
 
 import json
+import math
+import os
 import signal
 import subprocess
 import threading
@@ -74,10 +90,27 @@ TIMEOUT_S = 1800
 RESULT_KIND, RESULT_VERSION = "Result", 4
 #: The lines of BLIS's log kept when a run fails.
 LOG_TAIL = 5
+#: The rough memory one request of the traffic takes in a BLIS run (see the
+#: module doc). Rough: from one run the system killed for lack of memory.
+BYTES_PER_REQUEST = 512 * 1024
+#: The share of this computer's memory a run may be estimated to need.
+MEMORY_SHARE = 0.8
+GB = 1024 ** 3
 
 
 class RunError(Exception):
     """A BLIS run could not be made or read; the message says why."""
+
+
+class TooBig(RunError):
+    """The run's traffic would likely need more memory than this computer
+    has, so the run does not start. `requests` is the traffic's, `need` and
+    `have` are bytes, and `fits` is about how many requests would fit."""
+
+    def __init__(self, message: str, *, requests: int, need: int, have: int,
+                 fits: int) -> None:
+        super().__init__(message)
+        self.requests, self.need, self.have, self.fits = requests, need, have, fits
 
 
 @dataclass
@@ -110,6 +143,63 @@ def drop_results(runs: Sequence[SeedRun]) -> None:
         if r.result is not None and Path(r.result).is_file():
             Path(r.result).unlink()
         r.result = None
+
+
+def traffic_requests(twin: Path, workload: str = "traffic.yaml") -> Optional[int]:
+    """How many requests BLIS makes from the twin's traffic: each lifecycle
+    window's ceil(trace_rate x its seconds), as BLIS v0.26.0 does
+    (generator.go generateRequestsForWindow). None when the file can't be
+    read or has no such windows."""
+    import yaml
+    try:
+        doc = yaml.safe_load((Path(twin) / workload).read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    total, seen = 0, False
+    clients = doc.get("clients") if isinstance(doc, Mapping) else None
+    for c in clients if isinstance(clients, list) else []:
+        life = c.get("lifecycle") if isinstance(c, Mapping) else None
+        wins = life.get("windows") if isinstance(life, Mapping) else None
+        for w in wins if isinstance(wins, list) else []:
+            try:
+                secs = (int(w["end_us"]) - int(w["start_us"])) / 1_000_000
+                rate = float(w.get("trace_rate") or 0)
+            except (KeyError, TypeError, ValueError):
+                return None
+            if secs > 0 and rate > 0:
+                total += math.ceil(rate * secs)
+            seen = True
+    return total if seen else None
+
+
+def machine_memory() -> Optional[int]:
+    """This computer's memory in bytes, or None when it can't be told."""
+    try:
+        n = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, OSError, ValueError):
+        return None
+    return n if isinstance(n, int) and n > 0 else None
+
+
+def memory_check(requests: Optional[int], have: Optional[int]) -> Optional[TooBig]:
+    """TooBig when `requests` would likely need more than MEMORY_SHARE of
+    `have` bytes, else None (also when either is not known: a run is never
+    stopped on a guess about nothing)."""
+    if not requests or not have:
+        return None
+    need = requests * BYTES_PER_REQUEST
+    room = int(have * MEMORY_SHARE)
+    if need <= room:
+        return None
+    fits = room // BYTES_PER_REQUEST
+    return TooBig(
+        f"the BLIS run would likely run out of memory, so it does not start: its traffic has "
+        f"{requests} requests, and BLIS keeps every request in memory to the end. That needs "
+        f"about {need / GB:.0f} GB (rough: about {BYTES_PER_REQUEST // 1024} KB a request), "
+        f"and this computer has {have / GB:.0f} GB, of which a run may use "
+        f"{MEMORY_SHARE:.0%}. About {fits} requests fit: build the traffic smaller "
+        f"(`ascender sim traffic --max-requests {fits}`, or `--busiest N` for the N busiest "
+        "problem windows)", requests=requests, need=need, have=have, fits=fits)
 
 
 def horizon_us(traffic_end_us: int, drain_s: float = DRAIN_S) -> int:
@@ -193,15 +283,19 @@ class Runner:
     `keep`: keep the Result files after reading them (they can be large):
     True for every seed, or the seeds whose Result to keep (a sweep keeps
     its first seed's, for `blis front`; ascender/sim/front.py).
+    `memory`: this computer's memory in bytes, for the memory check (see
+    the module doc); the default reads it, and None skips the check.
     `popen`: for tests; the default is subprocess.Popen."""
 
     def __init__(self, binary: Path, twin: Path, out: Path, *, horizon: int,
                  flags: Optional[Mapping[str, Any]] = None, seeds: Sequence[int] = SEEDS,
                  timeout: float = TIMEOUT_S, keep: Any = False,
+                 memory: Any = "machine",
                  popen: Callable[..., subprocess.Popen] = subprocess.Popen) -> None:
         self.binary, self.twin, self.out = Path(binary), Path(twin), Path(out)
         self.horizon, self.flags, self.seeds = int(horizon), dict(flags or {}), list(seeds)
         self.timeout, self.keep, self.popen = float(timeout), keep, popen
+        self.memory = machine_memory() if memory == "machine" else memory
         # Re-entrant: stop() may be called from a signal handler while the
         # same thread is inside the lock (ascender/sim/run.py's cancel).
         self._lock = threading.RLock()
@@ -219,10 +313,14 @@ class Runner:
 
     def run(self) -> list[SeedRun]:
         """Run every seed in turn. Raises RunError when a run fails, times out,
-        is stopped, or writes no Result Ascender can read."""
+        is stopped, or writes no Result Ascender can read; TooBig (a RunError)
+        before any seed when the traffic would likely not fit in memory."""
         bad = F.binary_problems(self.binary)
         if bad:
             raise RunError("; ".join(bad))
+        too_big = memory_check(traffic_requests(self.twin), self.memory)
+        if too_big is not None:
+            raise too_big
         self.out.mkdir(parents=True, exist_ok=True)
         done: list[SeedRun] = []
         try:

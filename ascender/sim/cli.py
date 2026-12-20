@@ -335,7 +335,8 @@ def _cmd_traffic(args) -> int:
         return 2
     ws = Path(os.path.expanduser(args.workspace))
     try:
-        res = TR.build(ws, args.case, args.day)
+        res = TR.build(ws, args.case, args.day, busiest=args.busiest,
+                       max_requests=args.max_requests)
     except TR.Unfit as e:
         return _unfit("traffic", ws, args.case, str(e))
     except TR.TrafficError as e:
@@ -352,6 +353,11 @@ def _cmd_traffic(args) -> int:
           f"{rec['requests']:g} requests)")
     print(f"  span: {sp['from']['what']}, plus {sp['warm_up_minutes']} minutes of warm-up"
           + (" before each part" if len(sp["parts"]) > 1 else ""))
+    tm = rec.get("trimmed")
+    if tm:
+        print(f"  made smaller: kept {tm['kept']} of {tm['problem_windows']} problem windows, "
+              f"{tm['requests_after']} of {tm['requests_before']} requests "
+              "(traffic.json `trimmed` says which)")
     if len(sp["parts"]) > 1:
         print("  parts: " + ", ".join(f"{p['start']} to {p['end']}" for p in sp["parts"])
               + " (the hours between them are not replayed)")
@@ -402,6 +408,8 @@ def _cmd_check(args) -> int:
               f"{doc['check_id']})")
         print(f"  ran BLIS {len(doc['seeds'])} times (seeds {', '.join(map(str, doc['seeds']))}): "
               f"{sp['requests']} simulated requests in {sp['seconds']:.0f} s")
+        if res.get("lock"):
+            print(f"  {res['lock']}")
         print(f"  compared {doc['windows']['scored']} windows of 5 minutes "
               f"({doc['windows']['warm_up']} warm-up windows not scored)")
         for k, m in doc["metrics"].items():
@@ -605,6 +613,12 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     tr.add_argument("--case", required=True, metavar="ID", help="the finding (its ID or short ID)")
     tr.add_argument("--day", required=True,
                     help="the problem's day (YYYY-MM-DD); its saved series are read")
+    tr.add_argument("--busiest", type=int, default=None, metavar="N",
+                    help="keep only the N problem windows with the most requests (each with "
+                         "its warm-up hour), to make the replay smaller")
+    tr.add_argument("--max-requests", type=int, default=None, metavar="M",
+                    help="keep the busiest problem windows while the traffic stays at M "
+                         "requests or fewer, so BLIS fits in memory")
     tr.add_argument("--workspace", default=None)
     tr.add_argument("--json", action="store_true", help="print JSON")
     tr.set_defaults(func=_cmd_traffic)
