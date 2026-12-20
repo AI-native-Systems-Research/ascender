@@ -13,9 +13,10 @@
 # Do NOT divide across the predicted and delivered cohorts
 # (llm_d_epp_request_cached_tokens): the docs warn those cohorts differ.
 #
-# PREFIX PRODUCERS (decision R3): gpu-miss-reason-shares, gpu-miss-placement-share
-# and prefix-gap-b-filtering-loss read each prefix producer only on the picks of
-# the role its index holds ($PREFILL_INDEX_PRODUCERS, $DECODE_INDEX_PRODUCERS,
+# PREFIX PRODUCERS (decision R3): gpu-miss-reason-shares, gpu-miss-placement-share,
+# prefix-gap-b-filtering-loss and prefix-reuse-availability read each prefix
+# producer only on the picks of the role its index holds
+# ($PREFILL_INDEX_PRODUCERS, $DECODE_INDEX_PRODUCERS,
 # from the pool's rules/fitted.yaml prefix_producers). A producer whose index
 # holds the other role counts every token those pods hold as `filtered`.
 #
@@ -137,15 +138,25 @@
   family: cache
   queries:
     part: |
-      sum(rate(llm_d_epp_prefix_best_available_cached_tokens_sum{
-        $NAMESPACE_SELECTOR,
-        $EPP_SELECTOR
-      }[$LOOKBACK]))
+      sum(
+        rate(llm_d_epp_prefix_best_available_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_best_available_cached_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[$LOOKBACK])
+      )
     whole: |
-      sum(rate(llm_d_epp_prefix_prompt_tokens_sum{
-        $NAMESPACE_SELECTOR,
-        $EPP_SELECTOR
-      }[$LOOKBACK]))
+      sum(
+        rate(llm_d_epp_prefix_prompt_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[$LOOKBACK])
+        or
+        rate(llm_d_epp_prefix_prompt_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[$LOOKBACK])
+      )
   compute: share
   unit: percent
   lookback: 1d
@@ -158,10 +169,27 @@
         }[24h])
       trips_when: nonempty
       message: "prefix_prompt_tokens absent — the ladder denominator is missing."
+    - kind: presence
+      query: |
+        absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $PREFILL_INDEX_PRODUCERS
+        }[24h])
+        and on()
+        absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{
+          $NAMESPACE_SELECTOR, $EPP_SELECTOR, $DECODE_INDEX_PRODUCERS
+        }[24h])
+      trips_when: nonempty
+      message: >
+        No prefix_prompt_tokens series from a producer whose index holds the
+        role of the pick. The other producers' series are there but are not
+        read: such a producer counts every prompt token but can find none of
+        them cached. Check prefix_producers in rules/fitted.yaml against the
+        EPP config.
   confidence: high
   explain: >
     {value} of prompt tokens are cached somewhere in the fleet
-    (best_available {q.part} tok/s vs prompt {q.whole} tok/s).
+    (best_available {q.part} tok/s vs prompt {q.whole} tok/s, each prefix
+    producer read on the picks of the role its index holds).
     Baseline {baseline}; drift {drift_pct}%. The raw material for reuse is
     there — the loss is downstream, in filtering.
   tags: [headroom, cache-ladder]

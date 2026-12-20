@@ -902,11 +902,11 @@
       "confidence": "high",
       "confidence_note": null,
       "unit": "percent",
-      "value": 96.0,
-      "value_fmt": "96.0%",
+      "value": 97.0,
+      "value_fmt": "97.0%",
       "baseline": 95.0,
       "baseline_date": "2026-10-01",
-      "drift_pct": 1.1,
+      "drift_pct": 2.1,
       "drift_exceeded": false,
       "thresholds": {
         "warn_below": 90.0
@@ -916,16 +916,16 @@
       "compute": "share",
       "queries": {
         "part": {
-          "promql": "sum(rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "promql": "sum(\n  rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
           "sample_count": 1,
-          "value": 4000000.0,
-          "value_fmt": "4,000,000"
+          "value": 2105263.157894737,
+          "value_fmt": "2.105e+06"
         },
         "whole": {
-          "promql": "sum(rate(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "promql": "sum(\n  rate(llm_d_epp_prefix_prompt_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_prompt_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
           "sample_count": 1,
-          "value": 4166666.666666667,
-          "value_fmt": "4.167e+06"
+          "value": 2170374.3895822032,
+          "value_fmt": "2.17e+06"
         }
       },
       "corroborate": {},
@@ -935,10 +935,16 @@
           "tripped": false,
           "query": "absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
           "observed": "0 samples"
+        },
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n}[24h])\nand on()\nabsent_over_time(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n}[24h])",
+          "observed": "0 samples"
         }
       ],
       "tripped_guards": [],
-      "explain": "96.0% of prompt tokens are cached somewhere in the fleet (best_available 4,000,000 tok/s vs prompt 4.167e+06 tok/s). Baseline 95.0%; drift 1.1%. The raw material for reuse is there — the loss is downstream, in filtering.",
+      "explain": "97.0% of prompt tokens are cached somewhere in the fleet (best_available 2.105e+06 tok/s vs prompt 2.17e+06 tok/s, each prefix producer read on the picks of the role its index holds). Baseline 95.0%; drift 2.1%. The raw material for reuse is there — the loss is downstream, in filtering.",
       "lookback": "1d",
       "tags": [
         "headroom",
