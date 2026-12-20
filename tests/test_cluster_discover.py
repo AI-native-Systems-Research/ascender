@@ -885,6 +885,31 @@ def test_a_statefulset_of_its_own_is_still_counted():
     assert pool["expected_pods"] == {"decode": 6, "prefill": 3}
 
 
+@pytest.mark.parametrize("key", ["pd_role", "pd-role", "example.com/pd-role", "role"])
+def test_a_role_in_another_label_is_drafted_as_the_role_label(key):
+    """Issue #239: servers that carry the role as, say, `pd_role` instead of
+    llm-d.ai/role. Discovery drafts that label as role_label and counts
+    the pods per role, so the role-filtered rules read the right series."""
+    reps = {"deployments.apps": {"items": [
+                vllm_deploy("alpha-prefill", dict(SEL_A, **{key: "prefill"}), 2,
+                            ["--model", "made-up/alpha-7b"]),
+                vllm_deploy("alpha-decode", dict(SEL_A, **{key: "decode"}), 3,
+                            ["--model", "made-up/alpha-7b"])]},
+            "statefulsets.apps": {"items": []}, "services": {"items": []}}
+    pool, _, _ = cd.build_pool(ENTRY, reps, [])
+    assert pool["role_label"] == key.replace("-", "_").replace(".", "_").replace("/", "_")
+    assert pool["expected_pods"] == {"decode": 3, "prefill": 2}
+
+
+def test_a_label_named_like_a_role_with_other_values_is_not_the_role_label():
+    reps = {"deployments.apps": {"items": [
+                vllm_deploy("alpha", dict(SEL_A, **{"team_role": "serving"}), 2,
+                            ["--model", "made-up/alpha-7b"])]},
+            "statefulsets.apps": {"items": []}, "services": {"items": []}}
+    pool, _, _ = cd.build_pool(ENTRY, reps, [])
+    assert "role_label" not in pool and "expected_pods" not in pool
+
+
 # --------------------------------------------------------------------------- #
 # The deployments find: no InferencePool read
 # --------------------------------------------------------------------------- #

@@ -507,10 +507,18 @@ def found_words(found: Mapping[str, Any]) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
+def _is_role_key(key: str) -> bool:
+    """A label key that may hold the server role: llm-d.ai/role, or any key
+    whose last part is `role` or ends in `_role` or `-role` (for example
+    `pd_role`, `example.com/pd-role`). The caller still checks the value."""
+    tail = key.rsplit("/", 1)[-1]
+    return key == ROLE_KEY or tail == "role" or tail.endswith(("_role", "-role"))
+
+
 def _tpl_role(tpl: Mapping[str, Any]) -> Optional[str]:
     """This template's prefill/decode role label, else None."""
     for k, v in _labels(tpl).items():
-        if (k == ROLE_KEY or k.endswith("/role")) and v in ("prefill", "decode"):
+        if _is_role_key(k) and v in ("prefill", "decode"):
             return str(v)
     return None
 
@@ -889,12 +897,12 @@ def gpu_of(tpl: Mapping[str, Any]) -> Optional[str]:
 
 
 def _role_key(templates: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """The label that holds prefill/decode: llm-d.ai/role, else any
-    `.../role` label whose values are roles."""
+    """The label that holds prefill/decode: llm-d.ai/role, else any role
+    key (`_is_role_key`, such as `pd_role`) whose values are roles."""
     keys = set()
     for t in templates:
         for k, v in _labels(t).items():
-            if k == ROLE_KEY or (k.endswith("/role") and v in ("prefill", "decode")):
+            if k == ROLE_KEY or (_is_role_key(k) and v in ("prefill", "decode")):
                 keys.add(k)
     if ROLE_KEY in keys:
         return ROLE_KEY

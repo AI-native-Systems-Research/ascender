@@ -318,7 +318,7 @@ def test_refuses_without_confirm(ws, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Not sending" in out and "would send 10 GET requests" in out and HOST in out
     assert cli.main(["record", "probe", "--workspace", str(ws)]) == record.REFUSED
-    n = len(record.probe_questions(date.today()))
+    n = len(record.probe_questions(date.today(), workspace=ws))
     assert f"would send {n} GET requests" in capsys.readouterr().out
     assert cli.main(["record", "days", "--from", "2026-11-16", "--to", DAY,
                      "--workspace", str(ws)]) == record.REFUSED
