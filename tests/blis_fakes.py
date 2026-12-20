@@ -26,7 +26,8 @@ ceil(trace_rate x 300) requests per window, evenly spaced, each with a
 made-up TTFT of (100 + 20 x trace_rate + seed) ms, a TPOT of (20 + 5 x
 trace_rate) ms, 50 output tokens and a scheduling delay of 50 x trace_rate
 ms; rows past --horizon are left out. $FAKE_BLIS_RUN picks a failure:
-`fail` (exit 1, a message), `hang` (sleeps, for a timeout), `no-result`
+`fail` (exit 1, a message), `killed` (ends on SIGKILL with no message, as
+when the system kills it for memory), `hang` (sleeps, for a timeout), `no-result`
 (writes no --output), `old-result` (schema_version 3), `engine-refusal`
 (exit 0, but instance_1's engine refuses at the second half of the rows,
 which are dropped as unservable, as BLIS does with `engine_refusals`).
@@ -145,6 +146,9 @@ FAKE = textwrap.dedent('''\
         if mode == "fail":
             print("made-up failure: the run broke", file=sys.stderr)
             sys.exit(1)
+        if mode == "killed":
+            import signal
+            signal.raise_signal(signal.SIGKILL)   # only itself
         if mode == "hang":
             time.sleep(120)
         seed, horizon = int(a[a.index("--seed") + 1]), int(a[a.index("--horizon") + 1])
