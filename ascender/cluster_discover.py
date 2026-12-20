@@ -59,7 +59,8 @@ leaderworkersets and services. From them:
 
 - the pool's servers: workloads whose pod template carries every label of
   the InferencePool's selector; `expected_servers` and `expected_pods` (by
-  the role label) from their replica counts;
+  the role label) from their replica counts. The StatefulSets a
+  LeaderWorkerSet makes are not counted again;
 - `model`: the vLLM container's `--served-model-name`, else `--model`,
   else the word after `serve`;
 - `gpu_type`: the pod template's `nvidia.com/gpu.product` node selector or
@@ -985,12 +986,35 @@ def read_namespaces(found: Mapping[str, Any], pools: Sequence[Mapping[str, Any]]
     return got, gaps
 
 
+#: The label a LeaderWorkerSet puts on the StatefulSets it makes.
+LWS_NAME_LABEL = "leaderworkerset.sigs.k8s.io/name"
+
+
+def _made_by_lws(sts: Mapping[str, Any], lws_names: set[str]) -> bool:
+    """Is this StatefulSet one a read LeaderWorkerSet made? Its leader set
+    is owned by the LeaderWorkerSet; its worker sets are owned by a leader
+    pod. Both carry the LeaderWorkerSet's name label."""
+    m = _meta(sts)
+    named = (m.get("labels") or {}).get(LWS_NAME_LABEL)
+    if named is not None and str(named) in lws_names:
+        return True
+    return any(isinstance(o, Mapping) and o.get("kind") == "LeaderWorkerSet"
+               and str(o.get("name")) in lws_names
+               for o in m.get("ownerReferences") or [])
+
+
 def _workloads(replies: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
-    out = []
-    for t, kind in (("deployments.apps", "deploy"), ("statefulsets.apps", "sts"),
-                    ("leaderworkersets.leaderworkerset.x-k8s.io", "lws")):
-        for w in infer.items(replies.get(t)):
-            out.append((kind, w))
+    """(kind, workload) for each Deployment, StatefulSet and LeaderWorkerSet.
+    A StatefulSet a LeaderWorkerSet made is left out: its pods are already
+    counted with the LeaderWorkerSet. When the LeaderWorkerSets could not
+    be read, the StatefulSets stay in."""
+    lws = infer.items(replies.get("leaderworkersets.leaderworkerset.x-k8s.io"))
+    lws_names = {str(_meta(w).get("name")) for w in lws}
+    out: list[tuple[str, Mapping[str, Any]]] = []
+    out += [("deploy", w) for w in infer.items(replies.get("deployments.apps"))]
+    out += [("sts", w) for w in infer.items(replies.get("statefulsets.apps"))
+            if not _made_by_lws(w, lws_names)]
+    out += [("lws", w) for w in lws]
     return out
 
 
