@@ -155,6 +155,10 @@ VALID_TRIPS_WHEN = frozenset({"nonempty", "empty", "zero", "below"})
 #: is a rule the pool's scope could not fill (Phase 1 step 7: the traffic
 #: check could not tell which EPP serves the pool), so nothing was checked.
 FAILISH_VERDICTS = frozenset({"crit", "absent", "error", "stopped", "not_recorded"})
+#: A rule whose precondition was not run (verdict `skipped`: fitted off or
+#: blind for the pool, parked, or itself skipped) is skipped too, with its
+#: own reason: nothing checked that its numbers can be trusted here.
+PRECONDITION_SKIPPED = "precondition_skipped"
 
 #: From a snapshot (Phase 1 step 11): a value or guard question of the rule
 #: has no saved reply. Its own result, never zero, never empty, never an
@@ -3481,6 +3485,17 @@ def evaluate_rule(
             verdict.explain = (
                 f"Skipped: precondition {dep_id} is {state}, so this rule's numbers "
                 "could not be trusted. Fix the precondition first."
+            )
+            return verdict
+        if dep.verdict == "skipped":
+            verdict.verdict = verdict.raw_verdict = "skipped"
+            verdict.skipped_reason = f"{PRECONDITION_SKIPPED}:{dep_id}"
+            verdict.value_fmt = "not evaluated"
+            why = f" ({dep.skipped_reason})" if dep.skipped_reason else ""
+            verdict.explain = (
+                f"{rule.title}: not run for this pool. Its precondition {dep_id} was "
+                f"not run here{why}, so nothing says this rule's numbers can be trusted. "
+                "No question was sent, so this says nothing about the pool, good or bad."
             )
             return verdict
 
