@@ -580,6 +580,10 @@ def item_plain_for(ws: Path, it: Mapping[str, Any], words: Optional[str] = None
     kind = str(it.get("kind") or "")
     if kind == STALE_KIND and cid and _SAFE_NAME.match(str(cid)) and cid not in (".", ".."):
         out.update(stale_card(ws, str(cid), iid, why=True))
+    if kind == "cluster-change" and (it.get("state") or inbox.status(ws, it)) != "handled":
+        # A go that would be refused now says why on the card (issue #252).
+        from ascender import cluster_change
+        out["out_of_date"] = cluster_change.out_of_date(ws, it)
     what = GO_WHAT.get(kind, "give your go") if kind in GO_KINDS \
         else INPUT_WHAT.get(kind, "answer a question")
     out["few"] = plain.item_few(notes, iid) or what[:1].upper() + what[1:]

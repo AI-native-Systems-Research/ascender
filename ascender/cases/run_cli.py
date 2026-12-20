@@ -568,6 +568,8 @@ def _inbox_show(ws, a):
           + (f"   short code: {doc['short_code']}" if doc["short_code"] else ""))
     p = doc["plain"]
     print(f"In plain words: {p['ask']}")
+    if p.get("out_of_date"):
+        print(p["out_of_date"])
     if p.get("affects"):
         print(f"What it affects: {p['affects']}")
     for c in p["choices"]:

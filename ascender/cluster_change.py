@@ -1760,6 +1760,37 @@ def status(ws: Path) -> list[dict[str, Any]]:
     return out
 
 
+def out_of_date(ws: Path, item: Mapping[str, Any]) -> Optional[str]:
+    """Why a go on this cluster-change card is refused now: cluster.yaml
+    changed since its draft (issue #252). Several cards drafted from the
+    same file wait together; the first go changes the file, and every other
+    go is then refused. The card says so, and names the change that moved
+    the file when one did, so it does not just look stuck. None while a go
+    would still apply, once this draft was decided, or when the card, its
+    draft or the file can't be read."""
+    try:
+        name, _ = _item_draft(ws, item)
+        dr = load(ws, name)
+        now = _sha((Path(ws) / "cluster.yaml").read_bytes())
+    except (ClusterChangeError, OSError, ValueError):
+        return None
+    last = _decided(ws, name)
+    if now == dr["base_sha256"] or (
+            last is not None and (last.get("detail") or {}).get("sha256") == dr["sha256"]):
+        return None
+    moved = next((e for e in reversed(_events(ws)) if e.get("kind") == CHANGED
+                  and (e.get("detail") or {}).get("cluster_before_sha256")
+                  == dr["base_sha256"]), None)
+    by = ""
+    if moved is not None:
+        det = moved.get("detail") or {}
+        by = (f": cluster change {det.get('name')} was approved on "
+              f"{str(moved.get('at') or '')[:10]} ({moved.get('event_id')})")
+    return (f"Out of date. cluster.yaml changed since this change was drafted{by}. A go here "
+            "is refused and writes nothing. Draft the same edits again from the file as it "
+            "is now, and answer the new card; answer no on this one, or leave it.")
+
+
 # --------------------------------------------------------------------------- #
 # Pool-change answers draft the edit
 # --------------------------------------------------------------------------- #
