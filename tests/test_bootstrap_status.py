@@ -689,6 +689,37 @@ def test_a_server_label_changed_since_the_probe_is_checked_again(setup):
     assert any("not the llm_d_ai_guide=old-guide the probe checked" in x for x in row["notes"])
 
 
+def test_a_role_label_the_series_do_not_carry_is_a_note_with_its_fix(setup):
+    """Issue #239: the servers carry their role in another label, so every
+    role-filtered rule reads nothing. A note with the label to set."""
+    setup.upto("probe")
+    from ascender.recorder import record
+    q = record.Question(tool="extra", label="server_label.shared-serving", query="x",
+                        kind="instant", time=f"{DAYS[-1]}T23:59:59Z")
+    r = record.Reply(question=q, captured_at=f"{DAYS[-1]}T01:00:00Z", ok=True, body={
+        "status": "success", "data": {"result": [
+            {"metric": {"namespace": "shared-serving", "llm_d_ai_guide": "oak-guide",
+                        "pd_role": role}, "value": [0, "1"]} for role in ("prefill", "decode")]}})
+    pools = json.loads(json.dumps(f8.CLUSTER))["pools"]
+    roles = record.read_role_labels([r], pools)
+    assert roles["oak"]["state"] == "no_match"
+    _probe_doc(setup, {"held_from": "2026-09-16T00:00:00Z",
+                       "oldest_day_fully_held": "2026-09-16", "role_labels": roles},
+               _day_after(DAYS[-1]))
+    row = _row(setup.status(), "probe")
+    assert row["state"] == "done"
+    (note,) = [x for x in row["notes"] if x.startswith("pool oak:")]
+    assert "role label llm_d_ai_role" in note and "`role_label: pd_role` on pool oak" in note
+    # Once cluster.yaml names another role label, the old check says nothing.
+    doc = yaml.safe_load((setup.ws / "cluster.yaml").read_text())
+    for p in doc["pools"]:
+        if p["id"] == "oak":
+            p["role_label"] = "pd_role"
+    (setup.ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    row = _row(setup.status(), "probe")
+    assert not any(x.startswith("pool oak:") and "role label" in x for x in row["notes"])
+
+
 @pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")
 def test_d_files_say_what_is_missing_or_wrong(setup):
     """A missing file is the agent's to draft. One that is there but wrong

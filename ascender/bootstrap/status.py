@@ -590,6 +590,14 @@ def _label_notes(ctx: Context) -> list[str]:
                          f"{c.get('why')}")
         elif c.get("state") != "matches":
             notes.append(f"pool {p.id}'s server label {lab} was not checked: {c.get('why')}")
+    # The role label (issue #239): a note only when the newest probe found
+    # it on none of the pool's series, and cluster.yaml still names it.
+    roles = record.latest_role_labels(ctx.ws)
+    for p in ctx.cluster.pools:
+        c = roles.get(p.id)
+        if c and c.get("state") == "no_match" and c.get("name") == p.role_label:
+            notes.append(f"pool {p.id}: {c.get('why')} To fix it: {c.get('fix')}; then "
+                         "run `ascender record probe` again")
     return notes
 
 
