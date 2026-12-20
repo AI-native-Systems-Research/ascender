@@ -1689,8 +1689,11 @@ checked: a setup gap, never a refusal. When the servers load the model
 from a local path that BLIS's catalog does not know, Ascender also tries
 the repo name the path holds (`/models/org/name`, or a Hugging Face
 cache's `models--org--name`), then the name alone, each also in
-lowercase. The catalog still decides, and twin.json says which name was
-used. When Ascender can't tell a fact from the saved
+lowercase. When `gpu_type` holds a GPU product name the catalog does not
+know (`NVIDIA-H100-80GB-HBM3`, as the node label gives it), Ascender also
+tries it in lowercase without the vendor, then its shorter leading parts
+(`h100-80gb`, then `h100`). The catalog still decides, and twin.json says
+which name was used. When Ascender can't tell a fact from the saved
 config (no model, a model or chip BLIS's catalog does not have, no
 `gpu_type`, or the network between nodes for a twin of more than one
 node), it asks you one question in the inbox (`twin:model`, `twin:chip` or

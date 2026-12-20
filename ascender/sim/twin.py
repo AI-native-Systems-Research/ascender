@@ -18,7 +18,9 @@ writes `twin/` in the finding's study folder (its run folder):
                  a Hugging Face cache's `models--org--name`), then by the
                  name alone, each also in lowercase (#252). The chip
                  from cluster.yaml `gpu_type` through `blis catalog resolve
-                 --chip`. GPUs per node come from the chip's catalog
+                 --chip`; a GPU product name the catalog does not know
+                 (`NVIDIA-H100-80GB-HBM3`) is tried again without the
+                 vendor and by its shorter leading parts (`h100`). GPUs per node come from the chip's catalog
                  packaging, otherwise from the parallel widths (one server's
                  GPUs). The scenario names its router file.
   router.yaml    the EPP's config text, as it was saved (the ConfigMap key
@@ -638,12 +640,33 @@ def model_names(given: str) -> list[str]:
     return out[1:]
 
 
+_CHIP_VENDORS = ("nvidia", "tesla")
+
+
+def chip_names(given: str) -> list[str]:
+    """Other names to try for a chip BLIS's catalog does not know as
+    `given`, most exact first (#252). cluster.yaml often holds the GPU
+    product name from the node label (`NVIDIA-H100-80GB-HBM3`), while the
+    catalog knows a short name (`h100`). The name is lowercased, a leading
+    vendor word is dropped, and then its leading parts are tried, longest
+    first: `h100-80gb-hbm3`, `h100-80gb`, `h100`. BLIS's catalog still
+    decides: a name it does not resolve is never used."""
+    parts = [p for p in re.split(r"[-_\s]+", given.strip().lower()) if p]
+    while parts and parts[0] in _CHIP_VENDORS:
+        parts = parts[1:]
+    out: list[str] = []
+    for c in [given.lower(), *("-".join(parts[:k]) for k in range(len(parts), 0, -1))]:
+        if c and c != given and c not in out:
+            out.append(c)
+    return out
+
+
 def _catalog(binary: Path, case: Mapping[str, Any], what: str, kind: str,
              given: Optional[str], given_from: str) -> tuple[dict[str, Any], str, str]:
     """(BLIS's resolve answer, the name, where it came from) for the model or
     chip: the owner's answer first, then `given`. A model given by the
     servers or cluster.yaml that the catalog does not know is tried again
-    by the names model_names reads from it."""
+    by the names model_names reads from it, a chip by chip_names."""
     owner = _owner_gave(case, what)
     name, src = (owner, f"the owner ({FACT_KEYS[what]})") if owner else (given, given_from)
     if not name:
@@ -654,8 +677,8 @@ def _catalog(binary: Path, case: Mapping[str, Any], what: str, kind: str,
     if r.get("identity"):
         return r, name, src
     tried = [name]
-    if not owner and kind == "model":
-        for other in model_names(name):
+    if not owner:
+        for other in (model_names(name) if kind == "model" else chip_names(name)):
             o = resolve(binary, kind, other)
             if o.get("identity"):
                 return o, other, f"{src}, read as {other}"
