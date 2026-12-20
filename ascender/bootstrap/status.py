@@ -1216,11 +1216,18 @@ def blis_readiness(ctx: Context) -> dict[str, Any]:
     from ascender.investigation import _config, doctor
     try:
         root = _config.load_machine_config(ctx.environ).get("blis_apparatus_root")
-    except _config.ConfigError as exc:
+    except (_config.ConfigError, UnicodeDecodeError) as exc:  # bad YAML, or not UTF-8
         return {"state": BLIS_INSTALL, "ready": False, "who": "you",
                 "why": f"the machine config can't be read: {_load_why('it', exc)}",
                 "how": f"fix {_config.machine_config_path(ctx.environ)}", "binary": None}
-    info = doctor.blis_binary_info(root)
+    try:
+        info = doctor.blis_binary_info(root)
+    except OSError as exc:  # the binary is there but can't be read (issue #272)
+        where = exc.filename or "the pinned BLIS binary"
+        return {"state": BLIS_INSTALL, "ready": False, "who": "you",
+                "why": f"{where} can't be read ({exc.strerror or exc})",
+                "how": f"make {where} readable, or `ascender sim install --redo`",
+                "binary": exc.filename}
     out = {"binary": info.get("path"), "ref": info.get("tag")}
     if info.get("sha256_ok") and info.get("facts_ok"):
         return dict(out, state=BLIS_READY, ready=True, who=None, how=None,
