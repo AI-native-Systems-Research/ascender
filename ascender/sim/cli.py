@@ -154,7 +154,8 @@ def _stopped(ws: Path, case_id: str, command: str, text: str) -> None:
         return
     if ev is not None:
         print(f"recorded: finding {case_id} is stuck at this step until something changes "
-              "(a change to the finding, to repos.yaml, or a new day's snapshot)",
+              "(a change to the finding, to repos.yaml or cluster.yaml, or a new day's "
+              "snapshot)",
               file=sys.stderr)
 
 
