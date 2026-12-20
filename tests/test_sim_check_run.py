@@ -572,6 +572,11 @@ def test_traffic_requests_counts_what_blis_makes(tmp_path):
         "windows": [{"start_us": 0, "end_us": 300_000_000, "trace_rate": 1.999},
                     {"start_us": 300_000_000, "end_us": 600_000_000, "trace_rate": 0.0}]}}]}))
     assert BR.traffic_requests(tmp_path) == 600
+    # capacity.window_count is the one copy of the rule: a window that is
+    # not 5 minutes long is not a traffic file Ascender wrote.
+    (tmp_path / "traffic.yaml").write_text(yaml.safe_dump({"clients": [{"lifecycle": {
+        "windows": [{"start_us": 0, "end_us": 60_000_000, "trace_rate": 1.0}]}}]}))
+    assert BR.traffic_requests(tmp_path) is None
     (tmp_path / "traffic.yaml").write_text("clients: []\n")
     assert BR.traffic_requests(tmp_path) is None
     assert BR.traffic_requests(tmp_path / "missing") is None

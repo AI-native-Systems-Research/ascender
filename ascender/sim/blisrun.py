@@ -68,7 +68,6 @@ before each run.
 from __future__ import annotations
 
 import json
-import math
 import os
 import signal
 import subprocess
@@ -147,10 +146,11 @@ def drop_results(runs: Sequence[SeedRun]) -> None:
 
 def traffic_requests(twin: Path, workload: str = "traffic.yaml") -> Optional[int]:
     """How many requests BLIS makes from the twin's traffic: each lifecycle
-    window's ceil(trace_rate x its seconds), as BLIS v0.26.0 does
-    (generator.go generateRequestsForWindow). None when the file can't be
-    read or has no such windows."""
+    window's count by capacity.window_count, the one copy of BLIS's rule
+    (ceil(trace_rate x seconds), generator.go generateRequestsForWindow at
+    v0.26.0). None when the file can't be read or has no such windows."""
     import yaml
+    from ascender.sim import capacity as CAP
     try:
         doc = yaml.safe_load((Path(twin) / workload).read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError):
@@ -162,12 +162,9 @@ def traffic_requests(twin: Path, workload: str = "traffic.yaml") -> Optional[int
         wins = life.get("windows") if isinstance(life, Mapping) else None
         for w in wins if isinstance(wins, list) else []:
             try:
-                secs = (int(w["end_us"]) - int(w["start_us"])) / 1_000_000
-                rate = float(w.get("trace_rate") or 0)
-            except (KeyError, TypeError, ValueError):
+                total += CAP.window_count(w)
+            except (CAP.CapacityError, KeyError, TypeError, ValueError, AttributeError):
                 return None
-            if secs > 0 and rate > 0:
-                total += math.ceil(rate * secs)
             seen = True
     return total if seen else None
 
