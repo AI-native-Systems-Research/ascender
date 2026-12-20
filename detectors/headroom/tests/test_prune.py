@@ -131,3 +131,22 @@ def test_prune_cli_is_a_dry_run_unless_told_to_apply(db, capsys):
     assert "WINDOWS, not days" in done["note"]
     with Ledger(db.state_dir / "headroom_state.db") as ledger:
         assert _rows(ledger, "window_coverage") == [widx_of(d) for d in DAYS[6:]]
+
+
+def test_pruning_hourly_windows_keeps_every_daily_row(db):
+    # Hourly window numbers are 24 times the daily ones, so an hourly cutoff
+    # sits far above every daily window. A delete that forgot its
+    # `window_hours = ?` would take all the daily history with it.
+    _fill(db)
+    apply_run(db, "W1-20261101T05", 10.0, entry_id=ENTRY, window_hours=1)
+    apply_run(db, "W1-20261120T05", 10.0, entry_id=ENTRY, window_hours=1)
+    daily = {t: _rows(db, t) for t in TABLES}
+    pinned = _pinned(db)
+
+    counts = db.prune(0, window_hours=1, dry_run=False)
+
+    assert counts["cutoff_window"] == widx_of("W1-20261120T05", 1)
+    assert counts["measurements"] == 1
+    assert _rows(db, "window_coverage", 1) == [counts["cutoff_window"]]
+    assert {t: _rows(db, t) for t in TABLES} == daily
+    assert _pinned(db) == pinned
