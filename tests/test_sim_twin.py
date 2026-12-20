@@ -465,6 +465,76 @@ def test_servers_of_one_role_that_disagree_are_refused(tmp_path, monkeypatch):
     assert w2.build()["state"] == "built" and T.read_unfit(w2.study) is None
 
 
+#: Two pools in one namespace, neither with a server_label (issue #252).
+SHARED = {"cluster_id": "c1",
+          "pools": [{"id": "pool-a", "namespace": NS, "gpu_type": "chip-y-packed",
+                     "inference_pool": "ip-a"},
+                    {"id": "pool-b", "namespace": NS, "inference_pool": "ip-b"}],
+          "epps": [{"name": "pool-a-epp", "pool": "pool-a", "role": "active",
+                    "since": None}]}
+
+
+def _ips(b_selector=None):
+    def ip(name, sel):
+        return {"metadata": {"name": name, "namespace": NS},
+                "spec": {"selector": {"matchLabels": sel}}}
+    return {"items": [ip("ip-a", {"app": "pool-a"}), ip("ip-b", b_selector or {"app": "pool-b"})]}
+
+
+def _shared_pods():
+    pod_b = _pod("pool-b-vllm-1a2b-eeeee", args=SERVE)
+    pod_b["metadata"]["labels"] = {"app": "pool-b"}
+    return [_pod("pool-a-vllm-5d9f-aaaaa", args=SERVE), _pod("pool-a-vllm-5d9f-bbbbb", args=SERVE),
+            pod_b, _pod("pool-a-epp-6c8d-ddddd", app="pool-a-epp")]
+
+
+def _shared_cluster(tmp_path):
+    from detectors.core import scope
+    f = tmp_path / "cluster.yaml"
+    f.write_text(yaml.safe_dump(SHARED))
+    c = scope.load_cluster(f)
+    return c, c.pool("pool-a")
+
+
+def test_a_shared_pool_without_a_server_label_takes_its_inference_pool_s_pods(tmp_path):
+    cluster, pool = _shared_cluster(tmp_path)
+    roles, notes = T.servers({"items": _shared_pods()}, cluster, pool, "pods.json",
+                             inference_pools=_ips())
+    assert list(roles) == ["colocated"]
+    assert roles["colocated"]["pods"] == ["pool-a-vllm-5d9f-aaaaa", "pool-a-vllm-5d9f-bbbbb"]
+    assert any("declares no server_label" in n and "InferencePool ip-a: app=pool-a" in n
+               for n in notes), notes
+
+
+def test_without_a_saved_inference_pool_the_refusal_says_the_label_is_missing(tmp_path):
+    cluster, pool = _shared_cluster(tmp_path)
+    with pytest.raises(T.TwinError) as e:
+        T.servers({"items": _shared_pods()}, cluster, pool, "pods.json")
+    assert "no running vLLM server of pool pool-a" in str(e.value)
+    assert "declares no server_label" in str(e.value)
+
+
+def test_a_pod_two_inference_pools_select_is_left_out(tmp_path):
+    cluster, pool = _shared_cluster(tmp_path)
+    pods = _shared_pods()
+    pods[1]["metadata"]["labels"]["tier"] = "both"
+    roles, _notes = T.servers({"items": pods}, cluster, pool, "pods.json",
+                              inference_pools=_ips({"tier": "both"}))
+    assert roles["colocated"]["pods"] == ["pool-a-vllm-5d9f-aaaaa"]
+
+
+def test_a_shared_pool_s_twin_is_built_from_its_saved_inference_pool(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch, cluster=SHARED, pods=_shared_pods())
+    (w.ws / "snapshots" / DAY / "cluster-config" / NS / "inferencepools.json").write_text(
+        json.dumps(_ips()))
+    res = w.build()
+    assert res["state"] == "built", res
+    rec = json.loads((w.study / "twin" / T.RECORD).read_text())
+    assert rec["servers"]["colocated"]["pods"] == ["pool-a-vllm-5d9f-aaaaa",
+                                                   "pool-a-vllm-5d9f-bbbbb"]
+    assert any("InferencePool ip-a" in n for n in rec["notes"])
+
+
 def test_the_newest_config_on_or_before_the_day(w):
     with pytest.raises(T.TwinError, match="no saved day on or before 2026-01-09"):
         w.build("2026-01-09")

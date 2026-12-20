@@ -305,19 +305,69 @@ def profiles(text: str) -> Optional[int]:
     return len(cfg.get("schedulingProfiles") or []) if isinstance(cfg, Mapping) else None
 
 
+def selected_pods(pods: Mapping[str, Any], cluster: Any, pool: Any,
+                  inference_pools: Optional[Mapping[str, Any]]
+                  ) -> tuple[list[str], Optional[str]]:
+    """The pods the pool's own InferencePool selects, and the selector in
+    words, for a pool that shares its namespace and declares no
+    server_label (issue #252). Without the label, the pool's pods can't be
+    told apart by it, but the saved InferencePool says which pods it
+    serves. A pod another InferencePool of the namespace also selects is
+    left out: it can't be told which pool it is. ([], None) when the pool
+    has a server_label, is alone in its namespace, declares no
+    InferencePool, or none of its InferencePools was saved with a
+    selector."""
+    from ascender import cluster_discover as CD
+    from ascender.collect import infer
+    if (pool.server_label is not None or not cluster.shares_namespace(pool.id)
+            or not pool.inference_pools or not inference_pools):
+        return [], None
+    entries = [CD.pool_entry(o) for o in infer.items(inference_pools)]
+    mine = [e for e in entries if e["name"] in pool.inference_pools and e["selector"]]
+    theirs = [e["selector"] for e in entries
+              if e["name"] not in pool.inference_pools and e["selector"]]
+    if not mine:
+        return [], None
+
+    def picks(labels: Mapping[str, Any], sel: Mapping[str, str]) -> bool:
+        return all(str(labels.get(k)) == v for k, v in sel.items())
+    names = []
+    for p in infer.items(pods):
+        labels = (p.get("metadata") or {}).get("labels") or {}
+        if (any(picks(labels, e["selector"]) for e in mine)
+                and not any(picks(labels, s) for s in theirs)):
+            names.append(str((p.get("metadata") or {}).get("name")))
+    words = "; ".join(f"InferencePool {e['name']}: "
+                      + ", ".join(f"{k}={v}" for k, v in sorted(e["selector"].items()))
+                      for e in mine)
+    return sorted(names), words
+
+
 def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
-            one_profile: bool = False) -> tuple[dict[str, dict[str, Any]], list[str]]:
+            one_profile: bool = False,
+            inference_pools: Optional[Mapping[str, Any]] = None
+            ) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """{role: {"pods", "container", "parsed"}} for the pool's running vLLM
     servers, and notes. The servers of one role must run the same command
     line. `one_profile`: the EPP config has one scheduling profile, so a
     pool whose servers are all labelled decode has no prefill/decode
-    split."""
+    split. `inference_pools`: the day's saved InferencePools of the
+    namespace; a pool that shares its namespace and declares no
+    server_label takes the pods its own InferencePool selects
+    (`selected_pods`)."""
     from ascender.collect import infer
     members = next((m["value"] for m in infer.membership(pods, cluster, pool.namespace)
                     if m["pool"] == pool.id), [])
     by_name = {str((p.get("metadata") or {}).get("name")): p for p in infer.items(pods)}
     epp_names = [e.name for e in cluster.epps]
     notes: list[str] = []
+    if not members:
+        members, words = selected_pods(pods, cluster, pool, inference_pools)
+        if members:
+            notes.append(f"pool {pool.id} shares namespace {pool.namespace} and declares no "
+                         f"server_label, so its servers are the pods its own InferencePool "
+                         f"selects ({words}). Setting server_label in cluster.yaml lets every "
+                         "check tell its pods apart the same way")
     roles: dict[str, dict[str, Any]] = {}
     for name in sorted(members):
         pod = by_name.get(name) or {}
@@ -348,7 +398,13 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
                             "pool runs one set of settings")
         r["pods"].append(name)
     if not roles:
-        raise TwinError(f"no running vLLM server of pool {pool.id} is in {src}")
+        why = f"no running vLLM server of pool {pool.id} is in {src}"
+        if not members and pool.server_label is None and cluster.shares_namespace(pool.id):
+            why += (f": pool {pool.id} shares namespace {pool.namespace} with other pools and "
+                    "declares no server_label, and no saved InferencePool of it selects its "
+                    "pods. Set server_label in cluster.yaml to the label its InferencePool "
+                    "selects on")
+        raise TwinError(why)
     if "colocated" in roles and len(roles) > 1:
         raise Unfit(f"pool {pool.id} has servers with a prefill or decode role and servers "
                         f"with neither ({', '.join(sorted(roles))}); Ascender can't tell which "
@@ -736,7 +792,10 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
     src = _rel(ws, folder / "pods.json")
     pods = json.loads((folder / "pods.json").read_text(encoding="utf-8"))
     text, where, epps = router_config(ws, cluster, pool.id, day, folder)
-    roles, notes = servers(pods, cluster, pool, src, one_profile=profiles(text) == 1)
+    ip_file = folder / "inferencepools.json"
+    ips = json.loads(ip_file.read_text(encoding="utf-8")) if ip_file.is_file() else None
+    roles, notes = servers(pods, cluster, pool, src, one_profile=profiles(text) == 1,
+                           inference_pools=ips)
     if cday != day:
         notes.insert(0, f"no config was saved on {day}; the one saved on {cday} is used")
     pd = "colocated" not in roles
