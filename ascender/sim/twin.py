@@ -12,7 +12,11 @@ writes `twin/` in the finding's study folder (its run folder):
                  `ascender sim facts`) writes in the `engine:` block or the
                  pool's `parallel:` block are kept. The model comes from
                  the args (`vllm serve MODEL`, `--model`; else cluster.yaml
-                 `model`) through `blis catalog resolve --model`; the chip
+                 `model`) through `blis catalog resolve --model`. A model
+                 the catalog does not know by that name is tried again by
+                 the repo name its local path holds (`/models/org/name`,
+                 a Hugging Face cache's `models--org--name`), then by the
+                 name alone, each also in lowercase (#252). The chip
                  from cluster.yaml `gpu_type` through `blis catalog resolve
                  --chip`. GPUs per node come from the chip's catalog
                  packaging, otherwise from the parallel widths (one server's
@@ -549,10 +553,41 @@ def _owner_gave(case: Mapping[str, Any], what: str) -> Optional[str]:
     return str(f["value"]).strip()
 
 
+_HF_CACHE = re.compile(r"^models--([^/]+?)--(.+)$")
+
+
+def model_names(given: str) -> list[str]:
+    """Other names to try for a model BLIS's catalog does not know as
+    `given`, most exact first (#252). A local path is read for the repo it
+    holds: a Hugging Face cache folder `models--org--name` gives `org/name`;
+    otherwise its last two parts are `org/name` and its last part is the
+    name. Each name is also tried in lowercase (Hugging Face repo names
+    ignore case). BLIS's catalog still decides: a name it does not resolve
+    is never used."""
+    names: list[str] = []
+    parts = [p for p in given.replace("\\", "/").split("/") if p and p not in (".", "..", "~")]
+    if given.startswith(("/", "./", "../", "~/")) and parts:
+        cache = next((m for m in map(_HF_CACHE.match, reversed(parts)) if m), None)
+        if cache:
+            names.append(f"{cache.group(1)}/{cache.group(2)}")
+        else:
+            if len(parts) >= 2:
+                names.append("/".join(parts[-2:]))
+            names.append(parts[-1])
+    out: list[str] = []
+    for n in [given, *names]:
+        for c in (n, n.lower()):
+            if c not in out:
+                out.append(c)
+    return out[1:]
+
+
 def _catalog(binary: Path, case: Mapping[str, Any], what: str, kind: str,
              given: Optional[str], given_from: str) -> tuple[dict[str, Any], str, str]:
     """(BLIS's resolve answer, the name, where it came from) for the model or
-    chip: the owner's answer first, then `given`."""
+    chip: the owner's answer first, then `given`. A model given by the
+    servers or cluster.yaml that the catalog does not know is tried again
+    by the names model_names reads from it."""
     owner = _owner_gave(case, what)
     name, src = (owner, f"the owner ({FACT_KEYS[what]})") if owner else (given, given_from)
     if not name:
@@ -562,13 +597,22 @@ def _catalog(binary: Path, case: Mapping[str, Any], what: str, kind: str,
     r = resolve(binary, kind, name)
     if r.get("identity"):
         return r, name, src
+    tried = [name]
+    if not owner and kind == "model":
+        for other in model_names(name):
+            o = resolve(binary, kind, other)
+            if o.get("identity"):
+                return o, other, f"{src}, read as {other}"
+            tried.append(other)
     if owner:
         raise TwinError(f"the {what} you gave ({name}) is not in BLIS's catalog: "
                         f"{r.get('reason')}. Give another with `ascender case supply "
                         f"{case['case_id']} --key {FACT_KEYS[what]} --value NAME --who <your "
                         "name>`")
+    also = (f" It also tried {', '.join(tried[1:])}, and found none of them."
+            if len(tried) > 1 else "")
     raise Ask(what, f"The pool twin needs the {what}. It is {name} ({src}), and BLIS's "
-                    f"catalog says: {r.get('reason')}. Which name in BLIS's catalog is it? "
+                    f"catalog says: {r.get('reason')}.{also} Which name in BLIS's catalog is it? "
                     f"If BLIS has no entry for it, answer `unknown`: the twin can't be "
                     "built then.")
 
