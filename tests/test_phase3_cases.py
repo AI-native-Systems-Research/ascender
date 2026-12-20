@@ -125,6 +125,39 @@ def test_signals_wait_for_the_agent_and_a_group_becomes_one_case(ws):
     assert ev["source"] == "grouping" and ev["who"] == "test agent"
 
 
+def _group_kv(ws, pending):
+    group.apply(ws, _grouping(ws, [{
+        "pool": "oak", "title": "Load spread", "cause_label": "load-spread", "goal": None,
+        "goal_why": "no goal measures spread", "signals": sorted(pending),
+        "reason": "it measures spread across pods (verdicts[id=...])"}]), at=AT)
+    [c] = _q(ws).all()
+    [s] = c["signals"]
+    return s
+
+
+def test_a_flag_that_rises_while_it_waits_keeps_each_days_level(ws):
+    # Issue #244: the grouped finding gave every waiting day the newest level.
+    fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")]})
+    fk.write_day(ws, "2026-11-15", rules={"oak": [("kv-utilization-cv", "crit")]})
+    _tick(ws, "2026-11-14", "2026-11-15", mode="agent")
+    pending = group.read_pending(ws)
+    assert [r["levels"] for r in pending.values()] == [
+        {"2026-11-14": "warn", "2026-11-15": "crit"}]
+    s = _group_kv(ws, pending)
+    assert s["levels"] == {"2026-11-14": "warn", "2026-11-15": "crit"}
+
+
+def test_a_waiting_flag_saved_without_levels_takes_them_from_the_days_flags(ws):
+    fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")]})
+    fk.write_day(ws, "2026-11-15", rules={"oak": [("kv-utilization-cv", "crit")]})
+    _tick(ws, "2026-11-14", "2026-11-15", mode="agent")
+    pending = group.read_pending(ws)
+    old = {fp: {k: v for k, v in r.items() if k != "levels"} for fp, r in pending.items()}
+    group.write_pending(ws, old)
+    s = _group_kv(ws, old)
+    assert s["levels"] == {"2026-11-14": "warn", "2026-11-15": "crit"}
+
+
 def test_a_group_may_not_mix_pools(ws):
     fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")],
                                           "elm": [("kv-utilization-cv", "warn")]})
