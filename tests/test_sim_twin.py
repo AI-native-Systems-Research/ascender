@@ -271,6 +271,49 @@ def test_a_model_blis_refuses_is_asked(tmp_path, monkeypatch):
     assert res["state"] == "asked" and "2 catalog entries" in res["question"]
 
 
+def test_model_names_reads_the_repo_from_a_local_path():
+    assert T.model_names("/cache/hub/models--example-org--Model-X/snapshots/0a1b") == [
+        "/cache/hub/models--example-org--model-x/snapshots/0a1b",
+        "example-org/Model-X", "example-org/model-x"]
+    assert T.model_names("/mnt/example-org/Model-X") == [
+        "/mnt/example-org/model-x", "example-org/Model-X", "example-org/model-x",
+        "Model-X", "model-x"]
+    # A repo name is only lowercased: its parts are not read as a path.
+    assert T.model_names("Example-Org/Model-X") == ["example-org/model-x"]
+    assert T.model_names("model-x") == []
+
+
+@pytest.mark.parametrize("path, name", [
+    ("/cache/hub/models--example-org--Model-X/snapshots/0a1b", "example-org/Model-X"),
+    ("/mnt/models/Model-X", "model-x"),
+])
+def test_a_model_loaded_from_a_local_path_is_found_by_its_repo_name(tmp_path, monkeypatch,
+                                                                    path, name):
+    # #252 item 6: the server loads the model from a path; the catalog knows it
+    # by its repo name, so the twin is built without asking the owner.
+    other = [x if x != "model-x" else path for x in SERVE]
+    w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=other)])
+    res = w.build()
+    assert res["state"] == "built"
+    rec = res["record"]["model"]
+    assert rec["identity"] == "model-x" and rec["name"] == name
+    assert rec["from"].startswith("the servers' args (positional")
+    assert rec["from"].endswith(f", read as {name}")
+    asked = [c[3] for c in w.calls() if c[:3] == ["catalog", "resolve", "--model"]]
+    assert asked[0] == path and asked[-1] == name
+
+
+def test_a_local_path_the_catalog_has_no_name_for_is_asked_with_the_names_tried(
+        tmp_path, monkeypatch):
+    other = [x if x != "model-x" else "/mnt/example-org/Unknown-Model" for x in SERVE]
+    w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=other)])
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:model"
+    assert "It also tried" in res["question"]
+    assert "example-org/Unknown-Model, example-org/unknown-model" in res["question"]
+    assert "unknown-model, and found none of them" in res["question"]
+
+
 def test_no_model_anywhere_asks(tmp_path, monkeypatch):
     args = ["vllm", "serve", "--max-num-seqs", "8"]
     w = Ws(tmp_path, monkeypatch, pods=[_pod("pool-a-vllm-5d9f-aaaaa", args=args)])
