@@ -1743,3 +1743,30 @@ def test_blis_readiness_reads_the_machine_config_of_the_environment_given(setup,
     _machine_root(setup, setup.tmp / "from-the-given-home")
     b = setup.status()["blis"]
     assert b["binary"] and str(setup.tmp / "from-the-given-home") in b["binary"]
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root reads a mode-000 file")
+def test_blis_binary_that_cannot_be_read_is_shown_not_raised(setup, blis_lock):
+    """Issue #272: one chmod on the binary must not break all of status."""
+    _machine_root(setup, blis_lock["root"])
+    binary = blis_lock["binary"]
+    mode = binary.stat().st_mode
+    binary.chmod(0)
+    try:
+        b = setup.status()["blis"]
+    finally:
+        binary.chmod(mode)
+    assert b["state"] == status.BLIS_INSTALL and b["ready"] is False
+    assert "can't be read" in b["why"] and str(binary) in b["why"]
+    assert "readable" in b["how"] and "sim install --redo" in b["how"]
+    assert setup.status()["blis"]["state"] == status.BLIS_FACTS
+
+
+def test_machine_config_that_is_not_utf8_is_shown_not_raised(setup):
+    cfg = setup.home / ".config" / "investigation" / "config.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_bytes(b"blis_apparatus_root: \xff\xfe\n")
+    b = setup.status()["blis"]
+    assert b["state"] == status.BLIS_INSTALL and b["who"] == "you"
+    assert "machine config can't be read" in b["why"] and str(cfg) in b["how"]
