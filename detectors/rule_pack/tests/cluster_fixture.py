@@ -362,10 +362,10 @@ def responses() -> dict[str, Any]:
     out["llm_d_epp_average_running_requests{"] = vec(2.0)
 
     # DCGM scoped by exported_namespace (DCGM's own `namespace` label is the
-    # exporter's), over the test pool's 160 GPUs.
-    out['max(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"})'] = vec(98)
-    out['min(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"})'] = vec(4)
-    out['avg(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"})'] = vec(75.0)
+    # exporter's), over the test pool's 160 GPUs: per-GPU window averages.
+    out['max(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"}'] = vec(98)
+    out['min(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"}'] = vec(4)
+    out['avg(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"}'] = vec(75.0)
 
     # ---------------- 30-waste --------------------------------------------- #
     out["sum(increase(vllm:nixl_num_kv_expired_reqs_total{ namespace="] = vec(150)
