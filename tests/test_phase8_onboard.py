@@ -315,6 +315,79 @@ def test_a_prefill_only_pool_fits_the_decode_rule_off(ws):
     assert fit["prefill-pod-scrape-coverage"]["levels"] == {"warn_below": 2, "crit_below": 2}
 
 
+#: Rules whose value questions filter on one role, with fixed-number levels.
+PREFILL_FILTERED = ("prefill-kv-imbalance", "prefill-kv-imbalance-absolute")
+DECODE_FILTERED = ("decode-kv-imbalance",)
+
+
+def _expected_pods(ws, pods):
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    pool = next(p for p in doc["pools"] if p["id"] == "maple")
+    pool["expected_pods"] = pods
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def lib_levels(lib, rid):
+    return library.resolve_levels(lib.rules[rid], {})[0]
+
+
+def test_a_rule_filtered_on_a_missing_role_is_off_even_with_fixed_levels(ws):
+    # issue #238: the prefill KV imbalance rules read only prefill pods and
+    # have fixed levels, so the sized-role check (issue #14) kept them on
+    _no_prefill_role(ws)
+    res, fit = _fit(ws)
+    lib = library.load()
+    for rid in PREFILL_FILTERED:
+        assert fit[rid]["state"] == "off", rid
+        assert "reads only prefill pods" in fit[rid]["why"], rid
+        assert fit[rid]["levels"] == lib_levels(lib, rid), rid
+        assert not any(x.startswith(f"{rid}: ") for x in res.needs_a_look), rid
+    for rid in DECODE_FILTERED:
+        assert "no decode role" not in fit[rid]["why"], rid
+    # a rule whose value reads every pod is not turned off by a role filter
+    # in its corroborating questions
+    assert "role" not in fit["nixl-kv-expired-reqs"]["why"]
+    draft = yaml.safe_load(res.fitted.read_text(encoding="utf-8"))
+    out = _lints(facts.fitting_from_dict(draft, "maple", "draft"))
+    assert out["ok"], out["errors"]
+
+
+def test_a_pool_whose_servers_all_run_both_roles_fits_every_role_filtered_rule_off(ws):
+    # issue #238: role `both` matches neither $ROLE_LABEL="prefill" nor "decode"
+    _expected_pods(ws, {"both": 2})
+    _res, fit = _fit(ws)
+    for rid in PREFILL_FILTERED + DECODE_FILTERED:
+        assert fit[rid]["state"] == "off", rid
+        assert "this pool has no" in fit[rid]["why"], rid
+
+
+def test_a_rule_filtered_on_a_role_stays_as_its_metrics_say_without_expected_pods(ws):
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    pool = next(p for p in doc["pools"] if p["id"] == "maple")
+    del pool["expected_pods"]
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    _res, fit = _fit(ws)
+    for rid in PREFILL_FILTERED + DECODE_FILTERED:
+        assert "this pool has no" not in fit[rid]["why"], rid
+
+
+def test_pack_rule_roles_reads_only_the_value_questions(tmp_path):
+    (tmp_path / "10-x.yaml").write_text(yaml.safe_dump([
+        {"id": "only-prefill", "query": 'max(m{$VLLM_SELECTOR, $ROLE_LABEL="prefill"})'},
+        {"id": "both-spreads", "queries": {
+            "max": 'max(m{$VLLM_SELECTOR, $ROLE_LABEL="decode"})',
+            "min": 'min(m{$VLLM_SELECTOR, $ROLE_LABEL="prefill"})'}},
+        {"id": "one-unfiltered", "queries": {
+            "max": 'max(m{$VLLM_SELECTOR, $ROLE_LABEL="decode"})',
+            "min": "min(m{$VLLM_SELECTOR})"}},
+        {"id": "context-only", "query": "sum(m{$VLLM_SELECTOR})",
+         "corroborate": {"p": 'sum(m{$VLLM_SELECTOR, $ROLE_LABEL="prefill"})'}},
+        {"id": "no-filter", "query": "sum(m{$VLLM_SELECTOR})"},
+    ]), encoding="utf-8")
+    assert library.pack_rule_roles(tmp_path) == {"only-prefill": {"prefill"},
+                                                 "both-spreads": {"decode", "prefill"}}
+
+
 def test_a_refit_mends_a_fit_from_before_the_fix_whose_draft_is_gone(ws):
     # issue #4: a fitted.yaml written before the fix names a threshold source
     # (and its note) for levels: {}. Its draft folder is gone, so adopt cannot
