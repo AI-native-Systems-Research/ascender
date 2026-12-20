@@ -154,15 +154,15 @@
   family: imbalance
   queries:
     std_dev: |
-      avg(llm_d_epp_std_dev_kv_cache_utilization{
+      avg(avg_over_time(llm_d_epp_std_dev_kv_cache_utilization{
         $NAMESPACE_SELECTOR,
         $EPP_SELECTOR
-      })
+      }[$LOOKBACK]))
     mean: |
-      avg(llm_d_epp_average_kv_cache_utilization{
+      avg(avg_over_time(llm_d_epp_average_kv_cache_utilization{
         $NAMESPACE_SELECTOR,
         $EPP_SELECTOR
-      })
+      }[$LOOKBACK]))
   compute: cv
   unit: ratio
   guards:
@@ -196,7 +196,8 @@
       avg_over_time((sum(vllm:num_requests_waiting_by_reason{$VLLM_SELECTOR, reason="capacity"}) > bool 0)[$LOOKBACK:1m])
   confidence: high
   explain: >
-    KV utilization CV is {value} (std_dev {q.std_dev} / mean {q.mean}).
+    KV utilization CV is {value} ({lookback} averages: std_dev {q.std_dev} /
+    mean {q.mean}).
     Baseline {baseline}; drift {drift_pct}%.
     This is the "dispersion at a healthy mean" signal: the average looks fine,
     the spread does not. These std_dev gauges ship on by default and cost one
@@ -208,15 +209,15 @@
   family: imbalance
   queries:
     std_dev: |
-      avg(llm_d_epp_std_dev_queue_size{
+      avg(avg_over_time(llm_d_epp_std_dev_queue_size{
         $NAMESPACE_SELECTOR,
         $EPP_SELECTOR
-      })
+      }[$LOOKBACK]))
     mean: |
-      avg(llm_d_epp_average_queue_size{
+      avg(avg_over_time(llm_d_epp_average_queue_size{
         $NAMESPACE_SELECTOR,
         $EPP_SELECTOR
-      })
+      }[$LOOKBACK]))
   compute: cv
   unit: ratio
   guards:
@@ -245,7 +246,8 @@
     CV is unstable when the mean is near zero, as a queue's often is. Read
     the raw std_dev and mean, not just the ratio.
   explain: >
-    Queue size CV is {value} (std_dev {q.std_dev} / mean {q.mean}).
+    Queue size CV is {value} ({lookback} averages: std_dev {q.std_dev} /
+    mean {q.mean}).
     Baseline {baseline}; drift {drift_pct}%.
     A high CV on a tiny mean is normal: most pods have an empty queue and one
     briefly does not. Only worry if capacity-waiting is sustained (share of
@@ -257,15 +259,15 @@
   family: imbalance
   queries:
     std_dev: |
-      avg(llm_d_epp_std_dev_running_requests{
+      avg(avg_over_time(llm_d_epp_std_dev_running_requests{
         $NAMESPACE_SELECTOR,
         $EPP_SELECTOR
-      })
+      }[$LOOKBACK]))
     mean: |
-      avg(llm_d_epp_average_running_requests{
+      avg(avg_over_time(llm_d_epp_average_running_requests{
         $NAMESPACE_SELECTOR,
         $EPP_SELECTOR
-      })
+      }[$LOOKBACK]))
   compute: cv
   unit: ratio
   guards:
@@ -286,14 +288,15 @@
         stage="effective"
       })[$LOOKBACK:1m])
     raw_std_dev: |
-      avg(llm_d_epp_std_dev_running_requests{
+      avg(avg_over_time(llm_d_epp_std_dev_running_requests{
         $NAMESPACE_SELECTOR,
         $EPP_SELECTOR
-      })
+      }[$LOOKBACK]))
   confidence: medium
   confidence_note: "A pool may have no CV baseline recorded; then the raw std_dev is the only reference."
   explain: >
-    Running-requests CV is {value} (std_dev {q.std_dev} / mean {q.mean}).
+    Running-requests CV is {value} ({lookback} averages: std_dev
+    {q.std_dev} / mean {q.mean}).
     Baseline {baseline}. Classified {classification}.
   tags: [headroom]
 
@@ -304,8 +307,8 @@
   # Scoped by exported_namespace, not namespace: DCGM's `namespace` label is
   # the exporter's. Fleet-wide max/min, so no pod/node grouping is needed.
   queries:
-    max: 'max(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR})'
-    min: 'min(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR})'
+    max: 'max(avg_over_time(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}[$LOOKBACK]))'
+    min: 'min(avg_over_time(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}[$LOOKBACK]))'
   compute: delta_spread
   unit: percent
   guards:
@@ -315,7 +318,7 @@
       message: "DCGM_FI_DEV_GPU_UTIL absent for $NAMESPACE."
   severity_if_saturated_below: downgrade
   corroborate:
-    gpu_mean: 'avg(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR})'
+    gpu_mean: 'avg(avg_over_time(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}[$LOOKBACK]))'
     pool_saturation: |
       quantile_over_time(0.99, max(llm_d_epp_flow_control_pool_saturation{
         $NAMESPACE_SELECTOR,
@@ -325,11 +328,12 @@
   confidence: low
   confidence_note: >
     Scoped to $NAMESPACE via exported_namespace (one series per GPU).
-    Instant max/min, so one idle GPU at the query instant sets the minimum.
+    Max/min of each GPU's average over the window, so a GPU idle for the
+    whole window still sets the minimum.
     A pool may have no baseline recorded. Treat as directional.
   explain: >
-    DCGM GPU utilization spans {value} points (max {q.max}, min {q.min},
-    mean {c.gpu_mean}). With no baseline recorded, today's value starts one.
+    DCGM GPU utilization spans {value} points across per-GPU {lookback}
+    averages (max {q.max}, min {q.min}, mean {c.gpu_mean}). With no baseline recorded, today's value starts one.
     This rule exists to start the series where DCGM is deployed but unread.
     Classified {classification}.
   tags: [headroom, new-coverage]
