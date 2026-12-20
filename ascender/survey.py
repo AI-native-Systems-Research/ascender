@@ -1289,8 +1289,9 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
                 sec.fact(f"event {ev.get('reason')} on {obj.get('kind')} {obj.get('name')}",
                          at, events_file, f"items[{pick}].{ts}")
         _change_record(ctx, sec, day)
+    _series_changes(ctx, sec, look, prior[-1:] + days, set(days))
     d["seen"] = sum(len(d[k]) for k in ("restarts", "pod_starts", "node_moves", "events",
-                                        "images", "settings"))
+                                        "images", "settings", "series_changes"))
     # What was not read is counted next to what was seen: "no change seen"
     # covers only the parts read.
     d["parts_not_read"] = len(sec.not_known)
@@ -1300,11 +1301,107 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
     if d["parts_not_read"]:
         d["words"] += f" ({d['parts_not_read']} not read: see not_known)"
     sec.fact(f"changes seen from {lo} to {hi}{part} (restarts, pod starts, node moves, events, "
-             "images, settings)", d["seen"], at="seen")
+             "images, settings, series that ended or began)", d["seen"], at="seen")
     sec.fact("parts of the change check not read (each is in not_known)", d["parts_not_read"],
              at="parts_not_read")
     sec.fact("what the change check saw near the start", d["words"], at="words")
     return sec
+
+
+def _spans(cells: Mapping[tuple, list]) -> dict[str, tuple[int, int]]:
+    """pod -> (first hour read, last hour read), from hourly cells."""
+    out: dict[str, tuple[int, int]] = {}
+    for grp, row in cells.items():
+        pod = grp[0] if grp else None
+        read = [h for h, c in enumerate(row) if c is not None]
+        if not pod or not read:
+            continue
+        a, b = out.get(pod, (read[0], read[-1]))
+        out[pod] = (min(a, read[0]), max(b, read[-1]))
+    return out
+
+
+def _series_changes(ctx: Context, sec: Section, look: Optional[Look], days: list[str],
+                    window: set[str]) -> None:
+    """Servers and router pods whose saved series ended or began, per
+    window day. A rollout or a router swapped for one with a new name shows
+    here even when pods.json and the events were saved after the old pods
+    were gone: their series stop and new ones start. `days` is the saved
+    day before the window (when there is one), then the window days read.
+
+    A pod began on a day when the day before read holds no series of it
+    (with no day before, when its first reading is after 00:00). It ended
+    when its last reading is before 23:00 and the next day read holds none
+    of it, or when the day before held it and this day holds none."""
+    d = sec.data
+    d["series_changes"] = []
+    d["series_read"] = {}
+    server = look if look is not None and look.side == "servers" else (
+        _first_look(ctx, REQUESTS, "the servers' finished requests")
+        or look_for(ctx, RUNNING, "the servers' running requests"))
+    router = look_for(ctx, READY, "the router's ready servers", side="router")
+    for side, lk, by in (("servers", server, ("pod", ctx.role_label)),
+                         ("router", router, ("pod",))):
+        d["series_read"][side] = lk.metric if lk is not None else None
+        spans: list[Optional[dict[str, tuple[int, int]]]] = []
+        for day in days:
+            sp: Optional[dict[str, tuple[int, int]]] = None
+            if side == "router" and not _has_router(ctx, day):
+                why: Optional[str] = None     # no router in use that day: nothing to change
+            elif lk is None:
+                why = f"no per-pod {side} series is saved"
+            else:
+                cells, why = ctx.cells(lk, day, by)
+                sp = _spans(cells) if why is None else None
+                if sp == {}:
+                    sp, why = None, f"no pod in the saved {lk.metric} series"
+            spans.append(sp)
+            if why and day in window:
+                sec.unknown(f"{side} series that ended or began on {day}", why)
+        for i, day in enumerate(days):
+            cur = spans[i]
+            if day not in window or cur is None:
+                continue
+            prev = spans[i - 1] if i > 0 else None
+            prev_day = days[i - 1] if i > 0 and prev is not None else None
+            last = i == len(days) - 1
+            nxt = None if last else spans[i + 1]
+            began = [{"pod": p, "first_hour": _hhmm(a)} for p, (a, _b) in sorted(cur.items())
+                     if (p not in prev if prev is not None else a > 0)]
+            ended = [{"pod": p, "last_hour": _hhmm(b)} for p, (_a, b) in sorted(cur.items())
+                     if b < HOURS - 1 and (last or (nxt is not None and p not in nxt))]
+            if prev is not None:
+                # Gone since the day before, unless that day (in the window)
+                # already counted it ending.
+                counted = prev_day in window
+                ended += [{"pod": p, "last_hour": None} for p, (_a, b) in sorted(prev.items())
+                          if p not in cur and not (counted and b < HOURS - 1)]
+            if not began and not ended:
+                continue
+            ended.sort(key=lambda e: e["pod"])
+            key = f"{day}/{side}"
+            d["series_changes"].append({
+                "id": key, "day": day, "side": side, "metric": lk.metric if lk else None,
+                "since": prev_day, "began": began, "ended": ended,
+                "began_pods": ", ".join(e["pod"] for e in began) or None,
+                "ended_pods": ", ".join(e["pod"] for e in ended) or None,
+                "replaced": "yes" if began and ended else "no"})
+            who = "servers" if side == "servers" else "router pods"
+            if began:
+                sec.fact(f"{who} whose series began on {day}", ", ".join(
+                    e["pod"] for e in began), at=f"series_changes[id={key}].began_pods")
+            if ended:
+                sec.fact(f"{who} whose series ended on {day}", ", ".join(
+                    e["pod"] for e in ended), at=f"series_changes[id={key}].ended_pods")
+            if began and ended:
+                sec.fact(f"{who} replaced on {day}: some series ended while others began "
+                         "(a rollout or a replacement)", True,
+                         at=f"series_changes[id={key}].replaced")
+
+
+def _has_router(ctx: Context, day: str) -> bool:
+    view = ctx.view(day)
+    return view is not None and bool(view.epps or view.epp_match)
 
 
 def _change_record(ctx: Context, sec: Section, day: str) -> None:

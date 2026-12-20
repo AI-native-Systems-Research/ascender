@@ -1360,7 +1360,7 @@ finding's pool and days:
 | --- | --- |
 | onset | When did it start? Which hours? (the flags and their days, the goal's missed hours, and the measure hour by hour against the same hour on up to 3 saved days before) |
 | spread | Every server, or some? Which nodes? (each server against the servers of its role before, and the nodes from `pods.json`) |
-| change | Restarts, pod starts, node moves, warning events, image and setting changes near the start, and what the change record could not see |
+| change | Restarts, pod starts, node moves, warning events, image and setting changes near the start, servers and router pods whose saved series ended or began (a rollout or a replacement, even when pods and events were saved late), and what the change record could not see |
 
 They are facts, not guesses: they name no cause. `ascender move-on` names
 this step `floor`, between Open and the plan. It needs no approval and may

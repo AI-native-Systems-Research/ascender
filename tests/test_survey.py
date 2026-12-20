@@ -334,8 +334,10 @@ def test_change_sees_nothing_and_says_what_the_record_hides(ws):
                            "days_read": [BEFORE[-1]] + FLAGGED, "days_not_saved": []}
     assert d["seen"] == 0 and d["words"] == "no change seen near the start"
     assert d["parts_not_read"] == 0 and doc["change"]["not_known"] == []
-    for k in ("restarts", "pod_starts", "node_moves", "events", "images", "settings"):
+    for k in ("restarts", "pod_starts", "node_moves", "events", "images", "settings",
+              "series_changes"):
         assert d[k] == [], k
+    assert d["series_read"] == {"servers": ITL, "router": "llm_d_epp_ready_endpoints"}
     hidden = fact(doc, "change", "setting values hidden on both days")
     assert hidden["value"] == 7 and hidden["file"].endswith(f"changes/{BEFORE[-1]}.json")
     assert_cites(doc, ["change"], study(ws))
@@ -373,6 +375,87 @@ def test_change_finds_a_restart_a_new_node_an_event_and_an_image(ws):
     assert restart["value"] == sf.stamp(day, "05:58:00")
     assert restart["file"].endswith(f"{day}/cluster-config/{NS}/pods.json")
     assert_fields(doc, "change")
+    assert_cites(doc, ["change"], study(ws))
+
+
+def _itl_rows(day: str, spans: Iterable[tuple[str, str, float, float]]) -> list:
+    """ITL bucket series for (pod, role, from s, to s) after midnight."""
+    rows = []
+    for pod, role, start, end in spans:
+        rows.extend(tf.histogram(day, _labels(pod, role), EDGES, lambda t: FAST,
+                                 start_s=start, end_s=end))
+    return rows
+
+
+def test_change_sees_a_rollout_in_the_series_when_pods_were_saved_late(ws):
+    """Two decode servers are replaced at 06:00 on the first flagged day.
+    pods.json and the events were saved after the fact, so they show
+    nothing; the saved series do: two series stop and two new ones start
+    (issue 245)."""
+    first, second = FLAGGED
+    stay = [(p, r, 0.0, 86400.0) for p, r, _n in SPLIT
+            if p not in ("oak-decode-2", "oak-decode-3")]
+    new = [("oak-decode-4", "decode"), ("oak-decode-5", "decode")]
+    tf.write_series(ws, first, ITL + "_bucket", _itl_rows(first, stay + [
+        ("oak-decode-2", "decode", 0.0, SLOW_FROM), ("oak-decode-3", "decode", 0.0, SLOW_FROM)]
+        + [(p, r, SLOW_FROM, 86400.0) for p, r in new]))
+    tf.write_series(ws, second, ITL + "_bucket", _itl_rows(
+        second, stay + [(p, r, 0.0, 86400.0) for p, r in new]))
+    for day in FLAGGED:
+        seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert [x["id"] for x in d["series_changes"]] == [f"{first}/servers"]
+    x = d["series_changes"][0]
+    assert x["began"] == [{"pod": "oak-decode-4", "first_hour": "06:00"},
+                          {"pod": "oak-decode-5", "first_hour": "06:00"}]
+    assert x["ended"] == [{"pod": "oak-decode-2", "last_hour": "05:00"},
+                          {"pod": "oak-decode-3", "last_hour": "05:00"}]
+    assert x["since"] == BEFORE[-1] and x["replaced"] == "yes"
+    assert d["restarts"] == d["pod_starts"] == d["events"] == []
+    assert d["seen"] == 1 and d["words"] == "1 change seen near the start"
+    assert fact(doc, "change", f"servers whose series ended on {first}")["value"] \
+        == "oak-decode-2, oak-decode-3"
+    assert fact(doc, "change", f"servers replaced on {first}")["value"] == "yes"
+    assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_sees_a_server_gone_since_the_day_before(ws):
+    """A server read all of the day before and not at all on a flagged day
+    ended between the two; one read all day began on no day."""
+    first = FLAGGED[0]
+    keep = [(p, r, 0.0, 86400.0) for p, r, _n in SPLIT if p != "oak-decode-3"]
+    for day in FLAGGED:
+        tf.write_series(ws, day, ITL + "_bucket", _itl_rows(day, keep))
+        seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert [(x["id"], x["began"], x["ended"]) for x in d["series_changes"]] == [
+        (f"{first}/servers", [], [{"pod": "oak-decode-3", "last_hour": None}])]
+    assert d["series_changes"][0]["replaced"] == "no"
+    assert not [f for f in facts_of(doc, "change") if "replaced on" in f["what"]]
+    assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_sees_a_router_pod_swapped_during_the_day(ws):
+    """The router's pod is replaced at 10:00: its old series stops and a
+    new pod's starts, with no event saved."""
+    first, second = FLAGGED
+    old_pod, new_pod = f"{EPP}-abc12-xyz34", f"{EPP}-def56-uvw78"
+    tf.write_series(ws, first, "llm_d_epp_ready_endpoints", [
+        tf.gauge(first, tf.epp_labels(), lambda t: 5.0, end_s=10 * 3600.0),
+        tf.gauge(first, tf.epp_labels(pod=new_pod), lambda t: 5.0, start_s=10 * 3600.0)])
+    tf.write_series(ws, second, "llm_d_epp_ready_endpoints", [
+        tf.gauge(second, tf.epp_labels(pod=new_pod), lambda t: 5.0)])
+    for day in FLAGGED:
+        seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert [x["id"] for x in d["series_changes"]] == [f"{first}/router"]
+    x = d["series_changes"][0]
+    assert x["began"] == [{"pod": new_pod, "first_hour": "10:00"}]
+    assert x["ended"] == [{"pod": old_pod, "last_hour": "09:00"}]
+    assert fact(doc, "change", f"router pods replaced on {first}")["value"] == "yes"
     assert_cites(doc, ["change"], study(ws))
 
 
