@@ -113,6 +113,34 @@ def test_a_repos_yaml_edit_clears_it(ws):
     assert entry(ws, "oak-1")["may_go_on"]
 
 
+def test_a_cluster_yaml_edit_clears_it(ws):
+    # A step can wait on a pool setting in cluster.yaml (the pool twin's
+    # server_label, issue #252): setting it lets the step run again.
+    stuck_open(ws)
+    (ws.root / "cluster.yaml").write_text("pools: []\n")
+    assert entry(ws, "oak-1")["may_go_on"]
+    case = {"case_id": "oak-1", "stage": "open"}
+    assert holds.refused_since(ws.root, case, "open") is None
+    assert run(ws, "case", "open", "oak-1", "--component", "gpu") == 1   # stuck again
+    [_, ev] = events(ws, "oak-1", holds.STEP_STOPPED)
+    assert ev["detail"]["cluster_sha256"] == holds.cluster_sha256(ws.root)
+    assert entry(ws, "oak-1")["stop"] == "stuck"
+    assert holds.refused_since(ws.root, case, "open") is not None
+    (ws.root / "cluster.yaml").write_text("pools: [] # edited\n")
+    assert entry(ws, "oak-1")["may_go_on"]
+    assert holds.refused_since(ws.root, case, "open") is None
+
+
+def test_a_refusal_saved_before_cluster_yaml_was_recorded_stays_stuck(ws):
+    stuck_open(ws)
+    old = [dict(e, detail={k: v for k, v in e["detail"].items() if k != "cluster_sha256"})
+           for e in events(ws, "oak-1")]
+    (ws.root / "cluster.yaml").write_text("pools: []\n")
+    case = {"case_id": "oak-1", "stage": "open"}
+    assert holds.stuck(ws.root, case, "open", events=old)["kind"] == "stuck"
+    assert holds.refused_since(ws.root, case, "open", events=old) is not None
+
+
 def test_a_new_snapshot_day_clears_it(ws):
     save_day(ws, "2026-12-03")
     stuck_open(ws)

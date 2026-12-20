@@ -193,7 +193,7 @@ def _record_no_change(ws: Path, args: argparse.Namespace, step: str, before) -> 
     if ev is not None:
         print(f"recorded: finding {args.case_id} is stuck at this step: {holds.NO_CHANGE}. "
               "`ascender move-on` holds it until something changes (a change to the "
-              "finding, to repos.yaml, or a new day's snapshot)")
+              "finding, to repos.yaml or cluster.yaml, or a new day's snapshot)")
 
 
 def _record_stop(ws: Path, args: argparse.Namespace, step: str, text: str) -> None:
@@ -208,7 +208,8 @@ def _record_stop(ws: Path, args: argparse.Namespace, step: str, text: str) -> No
         return
     if ev is not None:
         print(f"recorded: finding {args.case_id} is stuck at this step until something "
-              "changes (a change to the finding, to repos.yaml, or a new day's snapshot); "
+              "changes (a change to the finding, to repos.yaml or cluster.yaml, or a new day's "
+              "snapshot); "
               "`ascender move-on` holds it until then. If the refusal was a mistake in "
               "this command (a missing or wrong option), fix it and run the step again: "
               "a step that works ends it")

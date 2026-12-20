@@ -16,7 +16,8 @@ no other leads update), or `ascender sim twin|traffic|check` can't do its
 box of a rung 2 run (exit 2): the ones
 `ascender move-on` names), run_cli records a `step-stopped` event in the
 finding's events.jsonl: the step, the refusal text, the time, the stage,
-the newest snapshot day and the sha256 of repos.yaml (`record_refusal`).
+the newest snapshot day and the sha256 of repos.yaml and of cluster.yaml
+(`record_refusal`).
 Only a real "can't do this step" is recorded: the step must be the one
 `ascender move-on` offers this session now. So a permission refusal writes
 nothing: an owner-only command refused unattended (unattended.Refused, never
@@ -26,6 +27,9 @@ stops it as "session"). Then `ascender move-on` stops the finding as
 
     a later event on the finding (not another step-stopped, and not a note)
     repos.yaml changed (or was added or removed)
+    cluster.yaml changed (a step that waits on a pool setting, such as the
+        pool twin's server_label, issue #252; a refusal recorded before
+        cluster.yaml was recorded is not cleared by it)
     a newer snapshot day was saved
     the finding is at another step or stage
 
@@ -168,10 +172,28 @@ def repos_sha256(ws: Path) -> Optional[str]:
         return None
 
 
+def cluster_sha256(ws: Path) -> Optional[str]:
+    """The sha256 of cluster.yaml's bytes, or None when there is none."""
+    try:
+        return hashlib.sha256((Path(ws) / "cluster.yaml").read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
 def evidence(ws: Path) -> dict[str, Any]:
-    """What a stuck finding waits to change: the newest snapshot day and
-    repos.yaml."""
-    return {"newest_day": newest_day(ws), "repos_sha256": repos_sha256(ws)}
+    """What a stuck finding waits to change: the newest snapshot day,
+    repos.yaml and cluster.yaml."""
+    return {"newest_day": newest_day(ws), "repos_sha256": repos_sha256(ws),
+            "cluster_sha256": cluster_sha256(ws)}
+
+
+def _changed(d: Mapping[str, Any], now: Mapping[str, Any]) -> bool:
+    """Whether the evidence of a step-stopped event `d` differs from `now`.
+    An event saved before cluster.yaml was recorded has no cluster_sha256;
+    cluster.yaml is not compared for it."""
+    if d.get("newest_day") != now["newest_day"] or d.get("repos_sha256") != now["repos_sha256"]:
+        return True
+    return "cluster_sha256" in d and d.get("cluster_sha256") != now["cluster_sha256"]
 
 
 #: Refusals said in fewer words, for the top part's short reason. The full
@@ -213,7 +235,8 @@ def stuck(ws: Path, case: Mapping[str, Any], step: Optional[str],
           events: Optional[Sequence[Mapping[str, Any]]] = None) -> Optional[dict[str, Any]]:
     """Whether the finding is stuck at `step`: its newest step-stopped event
     is for this step and stage, and nothing changed since (no later event
-    other than NOT_A_CHANGE, the same repos.yaml, no newer snapshot day).
+    other than NOT_A_CHANGE, the same repos.yaml and cluster.yaml, no newer
+    snapshot day).
     Then {kind: "stuck", step, refusal, short, since, why, clears}; else
     None. Reads only."""
     if not step:
@@ -231,8 +254,7 @@ def stuck(ws: Path, case: Mapping[str, Any], step: Optional[str],
         return None
     if any(e.get("kind") not in NOT_A_CHANGE for e in later):
         return None
-    now = evidence(ws)
-    if d.get("newest_day") != now["newest_day"] or d.get("repos_sha256") != now["repos_sha256"]:
+    if _changed(d, evidence(ws)):
         return None
     refusal = str(d.get("refusal") or "it refused, and said nothing more")
     since = str(ev.get("at") or "")
@@ -246,11 +268,12 @@ def refused_since(ws: Path, case: Mapping[str, Any], step: str,
                   events: Optional[Sequence[Mapping[str, Any]]] = None
                   ) -> Optional[dict[str, Any]]:
     """Whether `step` was refused at the finding's stage since the newest
-    snapshot day and repos.yaml: its newest step-stopped event for this step
-    and stage has the same evidence as now, whatever came after it. stuck()
+    snapshot day, repos.yaml and cluster.yaml: its newest step-stopped event
+    for this step and stage has the same evidence as now, whatever came
+    after it. stuck()
     clears with any later change to the finding; a step tried between the
     study's own steps (a rung 1 study's pool twin, issue #209) asks this
-    instead, so it is tried at most once per new day or repos.yaml.
+    instead, so it is tried at most once per new day, repos.yaml or cluster.yaml.
     {refusal, short, since}, or None. Reads only."""
     if events is None:
         try:
@@ -262,9 +285,7 @@ def refused_since(ws: Path, case: Mapping[str, Any], step: str,
         if ev.get("kind") != STEP_STOPPED or d.get("step") != step \
                 or d.get("stage") != case.get("stage"):
             continue
-        now = evidence(ws)
-        if d.get("newest_day") != now["newest_day"] \
-                or d.get("repos_sha256") != now["repos_sha256"]:
+        if _changed(d, evidence(ws)):
             return None
         refusal = str(d.get("refusal") or "it refused, and said nothing more")
         return {"refusal": refusal, "short": short_reason(refusal),
@@ -276,7 +297,8 @@ def stuck_clears(day: Optional[str]) -> str:
     """What lets a stuck finding go on, in plain words."""
     newer = f"one newer than {day_text(day)}" if day else "the first one"
     return ("Ascender tries the step again by itself once something changes: a change to "
-            "the finding, a change to repos.yaml (the file that names the code repos), or "
+            "the finding, a change to repos.yaml (the file that names the code repos) or to "
+            "cluster.yaml (the pools and their settings), or "
             f"a new day's snapshot (the daily recording of the cluster's data; {newer}). "
             "Fix what the refusal says, and the next run tries again.")
 
