@@ -1752,6 +1752,24 @@ keeps the traffic of the same day and drops another day's. It reads saved
 data only, runs nothing, and needs no go. Exit 0: written; 2: it can't be
 built, with why.
 
+A busy day can have so many problem windows that BLIS runs out of memory.
+Two options make the traffic smaller. `--busiest N` keeps only the N
+problem windows with the most requests. `--max-requests M` adds the
+busiest problem windows one by one while the whole traffic, warm-up
+windows too, stays at M requests or fewer, and skips one that would go
+over. Each kept window still has its warm-up hour. `traffic.json`
+`trimmed` says which windows were kept and which were left out.
+
+Before the first seed, every BLIS run (the check, a before/after run and
+the recheck) counts the requests its traffic makes and estimates the
+memory they need. BLIS keeps every request in memory to the end, so the
+estimate grows with the requests. It is rough: it comes from one run the
+system killed for lack of memory. When it is over 80% of this
+computer's memory, the run does not start, and it says how many requests
+would fit and which `--max-requests` to build the traffic with. When a run
+finds the BLIS lock left by a run that is gone (killed, say), it clears
+the lock, takes it, and says so.
+
 **The check.** `ascender sim check --case ID` runs the finding's twin on its
 traffic in BLIS with 5 seeds, one run after another, and compares the
 simulated requests with what was measured that day, window by window. It

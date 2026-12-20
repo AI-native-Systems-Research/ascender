@@ -554,6 +554,116 @@ def test_the_days_busiest_window_needs_the_whole_day_read(w):
 # --------------------------------------------------------------------------- #
 
 
+# --------------------------------------------------------------------------- #
+# A smaller replay (#252, item 9)
+# --------------------------------------------------------------------------- #
+
+
+def _three_problem_hours(w):
+    """Goal missed 03:00, 10:00 and 22:00. Per 5-minute window the router
+    counts 600 requests, 1200 from 10:00 to 11:00, and 3000 from 22:00 to
+    23:00. With warm-ups: 02:00-04:00 has 14400, 09:00-11:00 has 21600 and
+    21:00-23:00 has 43200, 79200 in all."""
+    w.missed("03:00", "10:00", "22:00")
+    w.router(per_step=lambda t: (300.0 if at("22:00") <= t < at("23:00") else
+                                 120.0 if at("10:00") <= t < at("11:00") else 60.0))
+    w.router_sizes()
+    w.cache()
+    return w
+
+
+def test_busiest_keeps_only_the_busiest_problem_windows(w):
+    _three_problem_hours(w)
+    TR.build(w.ws, CASE, DAY, by="test", busiest=1)
+    doc, rec = w.files()
+    assert TR.problems(doc) == []
+    assert (rec["span"]["start"], rec["span"]["end"], rec["span"]["windows"]) == (
+        "21:00", "23:00", 24)
+    assert rec["requests"] == 43200
+    tm = rec["trimmed"]
+    assert (tm["busiest"], tm["max_requests"], tm["problem_windows"], tm["kept"]) == (
+        1, None, 3, 1)
+    assert (tm["requests_before"], tm["requests_after"]) == (79200, 43200)
+    assert tm["kept_windows"] == [["22:00", "23:00", 36000]]
+    assert tm["left_out"] == [["03:00", "04:00", 7200, "not among the busiest"],
+                              ["10:00", "11:00", 14400, "not among the busiest"]]
+    assert "made smaller: 1 of the 3 problem windows kept" in rec["span"]["notes"][-1]
+    # Every problem window is still listed; only the kept one is replayed.
+    assert rec["span"]["problem_windows"] == [["03:00", "04:00"], ["10:00", "11:00"],
+                                              ["22:00", "23:00"]]
+    assert [r["warm_up"] for r in rec["windows"]] == [True] * 12 + [False] * 12
+
+
+def test_max_requests_adds_the_busiest_windows_that_fit(w):
+    """22:00 (43200) fits under 60000; adding 10:00 would make 64800, so it
+    is skipped; 03:00 still fits (57600)."""
+    _three_problem_hours(w)
+    TR.build(w.ws, CASE, DAY, by="test", max_requests=60000)
+    _doc, rec = w.files()
+    tm = rec["trimmed"]
+    assert rec["requests"] == tm["requests_after"] == 57600
+    assert [k[0] for k in tm["kept_windows"]] == ["03:00", "22:00"]
+    assert tm["left_out"] == [["10:00", "11:00", 14400, "over --max-requests"]]
+    assert [p["start"] for p in rec["span"]["parts"]] == ["02:00", "21:00"]
+
+
+def test_busiest_then_max_requests(w):
+    _three_problem_hours(w)
+    TR.build(w.ws, CASE, DAY, by="test", busiest=2, max_requests=60000)
+    _doc, rec = w.files()
+    tm = rec["trimmed"]
+    assert [k[0] for k in tm["kept_windows"]] == ["22:00"]
+    assert sorted(x[3] for x in tm["left_out"]) == ["not among the busiest",
+                                                    "over --max-requests"]
+
+
+def test_a_cap_under_the_busiest_window_stops_and_writes_nothing(w):
+    _three_problem_hours(w)
+    with pytest.raises(TR.TrafficError) as e:
+        TR.build(w.ws, CASE, DAY, by="test", max_requests=1000)
+    assert ("the busiest problem window (22:00 UTC), with its warm-up hour, has 43200 "
+            "requests, over --max-requests 1000") in str(e.value)
+    assert not (w.study / "twin" / TR.TRAFFIC).exists()
+
+
+def test_a_problem_window_left_out_inside_a_kept_warm_up_is_still_scored(w):
+    """10:00 is left out, but it is the warm-up hour of 11:00, which is
+    kept: its windows are replayed, and still marked as a problem's."""
+    w.missed("10:00", "11:00")
+    w.router(per_step=lambda t: 120.0 if t >= at("11:00") else 60.0)
+    w.router_sizes()
+    TR.build(w.ws, CASE, DAY, by="test", busiest=1)
+    _doc, rec = w.files()
+    assert (rec["span"]["start"], rec["span"]["end"]) == ("10:00", "12:00")
+    assert [k[0] for k in rec["trimmed"]["kept_windows"]] == ["11:00"]
+    assert not any(r["warm_up"] for r in rec["windows"])
+
+
+def test_without_the_options_nothing_is_trimmed(w):
+    w.usual().build()
+    _doc, rec = w.files()
+    assert rec["trimmed"] is None
+
+
+@pytest.mark.parametrize("kw", [{"busiest": 0}, {"max_requests": -5}, {"busiest": True}])
+def test_the_options_need_a_whole_number_of_one_or_more(w, kw):
+    w.usual()
+    with pytest.raises(TR.TrafficError, match="must be a whole number, 1 or more"):
+        TR.build(w.ws, CASE, DAY, by="test", **kw)
+
+
+def test_the_cli_takes_the_options_and_says_what_it_kept(w):
+    _three_problem_hours(w)
+    code, out, err = _cli("sim", "traffic", "--case", CASE, "--day", DAY,
+                          "--workspace", str(w.ws), "--max-requests", "60000")
+    assert code == 0, err
+    assert ("made smaller: kept 2 of 3 problem windows, 57600 of 79200 requests "
+            "(traffic.json `trimmed` says which)") in out
+    code, _out, err = _cli("sim", "traffic", "--case", CASE, "--day", DAY,
+                           "--workspace", str(w.ws), "--busiest", "0")
+    assert code == 2 and "--busiest must be a whole number" in err
+
+
 def _cli(*argv):
     out, err = io.StringIO(), io.StringIO()
     with redirect_stdout(out), redirect_stderr(err):

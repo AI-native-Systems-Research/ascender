@@ -957,8 +957,11 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
                        timeout=timeout, **kw)
     from ascender.sim import lock as LK
     try:
-        with LK.hold(ws, f"the check of {case_id}"):
+        with LK.hold(ws, f"the check of {case_id}") as held:
             runs = runner.run()
+    except BR.TooBig as e:
+        raise CheckError(f"{e}. For this finding: `ascender sim traffic --case {case_id} --day "
+                         f"{day} --max-requests {e.fits}`, then the check again") from None
     except (BR.RunError, LK.Busy) as e:
         raise CheckError(str(e)) from None
     refused = refusals_text(runs)
@@ -1017,7 +1020,8 @@ def run(ws: Path, case_id: str, *, binary: Path, by: str = "ascender sim check",
     files.atomic_write_text(path, json.dumps(doc, indent=1, default=str) + "\n")
     append_log(ws, log_line(doc))
     T.clear_unfit(study, "check")
-    return {"case_id": case_id, "check": str(path), "doc": doc, "asked": asked}
+    return {"case_id": case_id, "check": str(path), "doc": doc, "asked": asked,
+            "lock": held.get("took_over")}
 
 
 def log_line(doc: Mapping[str, Any]) -> dict[str, Any]:

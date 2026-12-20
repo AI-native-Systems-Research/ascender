@@ -98,6 +98,12 @@ def _fail(out: Path, why: str, **extra: Any) -> None:
                               **extra})
 
 
+def _took_over(held: Mapping[str, Any]) -> None:
+    """Say in the run's log (stderr) when it took over a stale BLIS lock."""
+    if held.get("took_over"):
+        print(f"ascender.sim.run: {held['took_over']}", file=sys.stderr)
+
+
 def _side(spec: Mapping[str, Any], prep: Path, name: str, out: Path, state: dict,
           popen: Any = None, keep: Any = False) -> list[BR.SeedRun]:
     kw = {} if popen is None else {"popen": popen}
@@ -134,7 +140,9 @@ def run(prep: Path, *, popen: Any = None, state: Optional[dict] = None) -> dict[
     if spec.get("load"):
         return _load(spec, prep, out, state, popen)
     try:
-        with LK.hold(Path(spec["workspace"]), f"the before/after run of {spec['case_id']}"):
+        with LK.hold(Path(spec["workspace"]),
+                     f"the before/after run of {spec['case_id']}") as held:
+            _took_over(held)
             runs = {name: _side(spec, prep, name, out, state, popen) for name in (BEFORE, AFTER)}
     except LK.Busy as e:
         _fail(out, str(e))
@@ -262,7 +270,8 @@ def _sweep_runs(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
     keep = (spec["seeds"][0],)
     try:
         with LK.hold(Path(spec["workspace"]),
-                     f"the sweep of {sw.get('setting')} for {spec['case_id']}"):
+                     f"the sweep of {sw.get('setting')} for {spec['case_id']}") as held:
+            _took_over(held)
             runs[BEFORE] = _side(spec, prep, BEFORE, out, state, popen, keep)
             for p in pts:
                 runs[p["dir"]] = _side(spec, prep, p["dir"], out, state, popen, keep)
@@ -326,7 +335,8 @@ def _load(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
     pts = list(ld["points"])
     runs: dict[str, list[BR.SeedRun]] = {}
     try:
-        with LK.hold(Path(spec["workspace"]), f"the load run of {spec['case_id']}"):
+        with LK.hold(Path(spec["workspace"]), f"the load run of {spec['case_id']}") as held:
+            _took_over(held)
             runs[BEFORE] = _side(spec, prep, BEFORE, out, state, popen)
             for p in pts:
                 runs[p["dir"]] = _side(spec, prep, p["dir"], out, state, popen)

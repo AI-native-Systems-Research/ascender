@@ -566,6 +566,67 @@ def test_a_run_the_system_killed_says_it_was_likely_memory(w, monkeypatch):
     _nothing_written(w)
 
 
+def test_traffic_requests_counts_what_blis_makes(tmp_path):
+    """Each window makes ceil(trace_rate x seconds) requests, as BLIS does."""
+    (tmp_path / "traffic.yaml").write_text(yaml.safe_dump({"clients": [{"lifecycle": {
+        "windows": [{"start_us": 0, "end_us": 300_000_000, "trace_rate": 1.999},
+                    {"start_us": 300_000_000, "end_us": 600_000_000, "trace_rate": 0.0}]}}]}))
+    assert BR.traffic_requests(tmp_path) == 600
+    # capacity.window_count is the one copy of the rule: a window that is
+    # not 5 minutes long is not a traffic file Ascender wrote.
+    (tmp_path / "traffic.yaml").write_text(yaml.safe_dump({"clients": [{"lifecycle": {
+        "windows": [{"start_us": 0, "end_us": 60_000_000, "trace_rate": 1.0}]}}]}))
+    assert BR.traffic_requests(tmp_path) is None
+    (tmp_path / "traffic.yaml").write_text("clients: []\n")
+    assert BR.traffic_requests(tmp_path) is None
+    assert BR.traffic_requests(tmp_path / "missing") is None
+
+
+def test_the_memory_check_stops_only_a_run_that_would_not_fit():
+    gb = BR.GB
+    assert BR.memory_check(1000, 64 * gb) is None
+    assert BR.memory_check(None, 64 * gb) is None and BR.memory_check(10**9, None) is None
+    big = BR.memory_check(200_000, 64 * gb)
+    assert isinstance(big, BR.TooBig) and big.requests == 200_000
+    assert big.fits == int(64 * gb * BR.MEMORY_SHARE) // BR.BYTES_PER_REQUEST
+    assert BR.memory_check(big.fits, 64 * gb) is None
+    assert BR.memory_check(big.fits + 1, 64 * gb) is not None
+    assert "would likely run out of memory, so it does not start" in str(big)
+    assert f"--max-requests {big.fits}" in str(big) and "--busiest N" in str(big)
+
+
+def test_a_traffic_too_big_for_memory_stops_before_any_seed(w, monkeypatch):
+    """The check estimates the run's memory from its traffic first. When it
+    would not fit, no seed starts, nothing is written, and it says how to
+    build the traffic smaller for this finding (#252)."""
+    w.measured()
+    monkeypatch.setattr(BR, "machine_memory", lambda: 4 * BR.BYTES_PER_REQUEST)
+    with pytest.raises(CK.CheckError) as e:
+        w.run()
+    msg = str(e.value)
+    assert "the BLIS run would likely run out of memory" in msg
+    assert (f"`ascender sim traffic --case {CASE} --day {DAY} --max-requests 3`, then the "
+            "check again") in msg
+    assert not [c for c in w.calls() if c[:1] == ["run"]]
+    _nothing_written(w)
+
+
+def test_the_check_says_when_it_took_over_a_stale_lock(w, monkeypatch):
+    from ascender.sim import lock as LK
+    w.measured()
+    p = LK.lock_path(w.ws)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"pid": 4242, "start": "earlier", "what": "the check of old",
+                             "at": "2026-01-10T09:00:00Z"}))
+    monkeypatch.setattr(LK, "alive", lambda doc: doc.get("what") != "the check of old")
+    code, out, err = _cli("sim", "check", "--case", CASE, "--workspace", str(w.ws),
+                          "--binary", str(w.binary))
+    assert code in (0, 1), err      # it ran (1: it waits on the owner)
+    assert ("cleared a stale BLIS lock left by the check of old (process 4242, since "
+            "2026-01-10T09:00:00Z)") in out
+    assert not p.exists()
+
+
 def test_an_engine_refusal_stops_the_check_with_blis_s_cause(w, monkeypatch):
     """BLIS ends a run where an engine refused mid-run with exit 0; the
     check reads engine_refusals and stops, naming the cause."""

@@ -89,6 +89,25 @@ without per-window settings (generator.go generateRequestsForWindow does
 not add it), so for this file it has no effect yet; the prompt sizes are
 therefore not shortened by it. traffic.json says this too.
 
+**A smaller replay** (#252, item 9). A busy day can have so many problem
+windows that BLIS runs out of memory (blisrun's memory check says so
+before it starts). Two options make the traffic smaller; both pick whole
+problem windows, each still with its warm-up hour:
+
+  --busiest N         only the N problem windows with the most requests
+  --max-requests M    the busiest problem windows, one by one, as long as
+                      the traffic (warm-up windows too) stays at M requests
+                      or fewer; a window that would go over is skipped and
+                      the next smaller one is tried. When even the busiest
+                      one is over M, it stops and says so.
+
+With both, --busiest picks first. A window is ranked by the requests in
+its 5-minute windows (the same counts the file gets); a tie goes to the
+earlier one. traffic.json `trimmed` says what was asked, which problem
+windows were kept and which left out, and the requests before and after.
+A problem window left out that falls inside a kept one's warm-up hour is
+still marked as a problem window, so the check scores it.
+
 **With the twin:** both commands write the same `twin/` folder. This
 command refuses when the folder holds a twin built for another day (build
 both for one day). `ascender sim twin` keeps traffic built for the same day
@@ -776,14 +795,19 @@ def write(target: Path, doc: Mapping[str, Any], head: str, record: Mapping[str, 
         files.atomic_write_text(target / name, text)
 
 
-def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
+def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic",
+          busiest: Optional[int] = None, max_requests: Optional[int] = None
           ) -> dict[str, Any]:
     """_build, and the study's record of traffic the saved day can't give
     (twin.UNFIT): written when Unfit is raised, dropped once traffic is
-    built."""
+    built. `busiest` and `max_requests` make it smaller (see the module
+    doc, "A smaller replay")."""
     from ascender.sim import twin as T
+    for name, v in (("--busiest", busiest), ("--max-requests", max_requests)):
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 1):
+            raise TrafficError(f"{name} must be a whole number, 1 or more, got {v!r}")
     try:
-        out = _build(ws, case_id, day, by=by)
+        out = _build(ws, case_id, day, by=by, busiest=busiest, max_requests=max_requests)
     except Unfit as e:
         T.note_unfit(ws, case_id, "traffic", day, str(e), by=by)
         raise
@@ -791,7 +815,8 @@ def build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
     return out
 
 
-def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
+def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic",
+           busiest: Optional[int] = None, max_requests: Optional[int] = None
            ) -> dict[str, Any]:
     """Build the finding's traffic for `day`. Returns {"traffic", "record"}.
     Raises TrafficError when it can't be built, with why (Unfit when the
@@ -827,7 +852,8 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
             raise Unfit(f"{why}, so there is no problem traffic to replay")
         raise TrafficError(f"{why}. Run the floor (`ascender case floor {case_id}`), or pick "
                            "a day with a flag")
-    doc, record, head = _compose(case_id, day, problem, src, by=by)
+    doc, record, head = _compose(case_id, day, problem, src, by=by,
+                                 trim={"busiest": busiest, "max_requests": max_requests})
     write(target, doc, head, record)
     return {"case_id": case_id, "day": day, "traffic": str(target / TRAFFIC), "record": record}
 
@@ -883,15 +909,77 @@ def _sources(ws: Path, case: Mapping[str, Any], day: str) -> dict[str, Any]:
             "config": config_roles(ws, cluster, pool, day)}
 
 
+def trim_windows(day: str, problem: Mapping[str, Any], wins: Sequence[tuple[float, float]],
+         got: Sequence[Count], *, busiest: Optional[int] = None,
+         max_requests: Optional[int] = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(the problem with only the windows kept, traffic.json's `trimmed`),
+    for --busiest and --max-requests (the module doc, "A smaller replay").
+    `wins` and `got` are the whole span's windows and their counts."""
+    count = {s: n for (s, _e), (n, _how) in zip(wins, got)}
+    pw = [tuple(w) for w in sorted(problem["windows"])]
+
+    def requests(keep: Sequence[int]) -> int:
+        sp = span(day, dict(problem, windows=[pw[k] for k in keep]))
+        return sum(count[s] for s, _e in _windows_of(sp))
+
+    own = [sum(n for s, n in count.items() if s < e and a < s + WINDOW_S) for a, e in pw]
+    order = sorted(range(len(pw)), key=lambda j: (-own[j], j))
+    if busiest is not None:
+        order = order[:busiest]
+    keep: list[int] = []
+    over: list[int] = []
+    for j in order:
+        if max_requests is None or requests(sorted(keep + [j])) <= max_requests:
+            keep.append(j)
+        else:
+            over.append(j)
+    if not keep:
+        top = order[0]
+        raise TrafficError(
+            f"the busiest problem window ({_hhmm(pw[top][0])} UTC), with its warm-up hour, has "
+            f"{requests([top])} requests, over --max-requests {max_requests}: raise the cap, "
+            "or leave it off")
+    keep.sort()
+    left = [j for j in range(len(pw)) if j not in keep]
+    rec = {"busiest": busiest, "max_requests": max_requests,
+           "problem_windows": len(pw), "kept": len(keep),
+           "requests_before": sum(n for n, _how in got), "requests_after": requests(keep),
+           "kept_windows": [[_hhmm(pw[j][0]), _hhmm(pw[j][1]), own[j]] for j in keep],
+           "left_out": [[_hhmm(pw[j][0]), _hhmm(pw[j][1]), own[j],
+                         "over --max-requests" if j in over else "not among the busiest"]
+                        for j in left],
+           "how": ("problem windows ranked by their requests (a tie goes to the earlier "
+                   "one); --busiest keeps the top N; --max-requests then adds them busiest "
+                   "first while the whole traffic, warm-up windows too, stays at the cap or "
+                   "under, and skips one that would go over. Each row is [start, end, "
+                   "requests]")}
+    return dict(problem, windows=[list(pw[j]) for j in keep]), rec
+
+
 def _compose(case_id: str, day: str, problem: Mapping[str, Any], src: Mapping[str, Any], *,
-             by: str) -> tuple[dict[str, Any], dict[str, Any], str]:
+             by: str, trim: Optional[Mapping[str, Any]] = None
+             ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """The traffic of the problem's windows, each with its warm-up hour:
-    (the workload spec, traffic.json's record, the file's head)."""
+    (the workload spec, traffic.json's record, the file's head). `trim`
+    ({"busiest", "max_requests"}) keeps only some problem windows (see
+    trim_windows()); a window left out is still marked as a problem window."""
     from ascender.sim import facts as F
     pool, view, series, config = src["pool"], src["view"], src["series"], src["config"]
     sp = span(day, problem)
     wins = _windows_of(sp)
     rate_src, got = rates(series, view, day, wins, config)
+    trimmed = None
+    if trim and any(v is not None for v in trim.values()):
+        kept, trimmed = trim_windows(day, problem, wins, got, busiest=trim.get("busiest"),
+                                 max_requests=trim.get("max_requests"))
+        by_start = {s: g for (s, _e), g in zip(wins, got)}
+        sp = span(day, kept)
+        sp["notes"].append(
+            f"made smaller: {trimmed['kept']} of the {trimmed['problem_windows']} problem "
+            f"windows kept ({trimmed['requests_before']} requests before, "
+            f"{trimmed['requests_after']} after; `trimmed` says which and why)")
+        wins = _windows_of(sp)
+        got = [by_start[s] for s, _e in wins]
     sizes = {k: size_tables(series, view, day, wins, k, config) for k in ("prompt", "output")}
     whole = {}
     for k, (src, row) in sizes.items():
@@ -1001,6 +1089,7 @@ def _compose(case_id: str, day: str, problem: Mapping[str, Any], src: Mapping[st
             own_windows=sum(r[f"{k}_sizes"] == "this window's" for r in rows))
             for k, (src, _row) in sizes.items()},
         "requests": sum(n for n, _how in got),
+        "trimmed": trimmed,
         "prefix": prefix,
         "windows": rows}
     if pin.get("ref") != FORMAT_REF:
