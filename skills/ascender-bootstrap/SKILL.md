@@ -133,8 +133,7 @@ what to install, and stop until they have.
 
 Then, from `<repo>` (a git folder), `.venv/bin/python -m ascender.investigation.doctor --offline`
 lists the optional tools (BLIS, Spotlights, sim2real; none needed for setup).
-No BLIS and the owner wants simulator runs: offer `.venv/bin/ascender sim install`
-(needs `blis_apparatus_root` and Go; only on their yes; a lock line it prints is theirs to PR).
+Set BLIS up by default anyway, once `install` is done: follow `references/blis.md`.
 
 ### install
 
@@ -465,7 +464,7 @@ by hand. Status notes the values a cost model still leaves empty.
 When status says every step is done, tell the owner: setup is done, phases
 A to E. Ascender sets up nothing more by itself. The next step is the first
 tick: `<repo>/skills/ascender-tick/SKILL.md`. Say where the standing rule
-stands (`ascender standing-rule show --workspace <folder>`). Phase F of
+stands (`ascender standing-rule show --workspace <folder>`), and status's BLIS line. Phase F of
 `<repo>/docs/starter/setup.html` (the schedule) is the owner's to read. Do
 not run the tick, and do not set up a schedule.
 
