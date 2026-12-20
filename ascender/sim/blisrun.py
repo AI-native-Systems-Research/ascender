@@ -54,6 +54,7 @@ before each run.
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import threading
 import time
@@ -170,6 +171,21 @@ def _tail(path: Optional[Path]) -> str:
     return " | ".join(lines[-LOG_TAIL:]) or "no message"
 
 
+def _killed(code: Optional[int]) -> str:
+    """Why a run ended on a signal, in words, or "" for a normal exit. The
+    system kills a process that runs it out of memory with SIGKILL, and BLIS
+    then writes nothing, so its log alone says no more than "no message"."""
+    if not isinstance(code, int) or code >= 0:
+        return ""
+    try:
+        name = signal.Signals(-code).name
+    except ValueError:
+        name = f"signal {-code}"
+    if -code == 9:
+        return f", killed by {name}: most likely the system stopped it for lack of memory"
+    return f", stopped by {name}"
+
+
 class Runner:
     """Runs one twin folder in BLIS with each seed, one process at a time.
 
@@ -254,8 +270,8 @@ class Runner:
         if self._stopped:
             raise RunError("the run was stopped")
         if run.exit != 0:
-            raise RunError(f"the BLIS run with seed {seed} failed (exit {run.exit}): "
-                           f"{_tail(log)}")
+            raise RunError(f"the BLIS run with seed {seed} failed (exit {run.exit}"
+                           f"{_killed(run.exit)}): {_tail(log)}")
         if not result.is_file():
             raise RunError(f"the BLIS run with seed {seed} wrote no Result: {_tail(log)}")
         doc = _read_doc(result)

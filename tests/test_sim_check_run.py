@@ -554,6 +554,18 @@ def test_a_failed_run_stops_the_check_and_writes_nothing(w, monkeypatch, mode, w
     _nothing_written(w)
 
 
+def test_a_run_the_system_killed_says_it_was_likely_memory(w, monkeypatch):
+    """A seed the system kills (SIGKILL, as when memory runs out) writes no
+    message; the check names the signal and the likely cause instead (#252)."""
+    w.measured()
+    monkeypatch.setenv("FAKE_BLIS_RUN", "killed")
+    with pytest.raises(CK.CheckError) as e:
+        w.run()
+    assert ("the BLIS run with seed 1 failed (exit -9, killed by SIGKILL: most likely "
+            "the system stopped it for lack of memory): no message") in str(e.value)
+    _nothing_written(w)
+
+
 def test_an_engine_refusal_stops_the_check_with_blis_s_cause(w, monkeypatch):
     """BLIS ends a run where an engine refused mid-run with exit 0; the
     check reads engine_refusals and stops, naming the cause."""
