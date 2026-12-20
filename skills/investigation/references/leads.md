@@ -19,7 +19,7 @@ checks, each a list of facts with the file that holds them:
 |---|---|
 | onset | when it started, which hours, which of the goal's windows missed |
 | spread | every server or some, which roles, which nodes |
-| change | restarts, pod starts, node moves, warning events, image and setting changes near the start, and what the change record could not see |
+| change | restarts, pod starts, node moves, warning events, image and setting changes near the start, servers and router pods whose saved series ended or began (a rollout or a replacement, even when pods and events were saved late), and what the change record could not see |
 
 These are facts, not causes. "Some servers, on one node, no change" is a
 fact; what it means is your call.
