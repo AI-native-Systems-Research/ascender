@@ -569,8 +569,8 @@ def _install_baseline(f: PromFixture) -> None:
     # EXACTLY 0, and absent_over_time returns 0 meaning "not absent". A
     # presence check alone passes these as healthy.
     for metric in ("vllm:estimated_flops_per_gpu_total",
-                   "vllm:estimated_bytes_transferred_per_gpu_total",
-                   "vllm:estimated_bytes_loaded_per_gpu_total"):
+                   "vllm:estimated_write_bytes_per_gpu_total",
+                   "vllm:estimated_read_bytes_per_gpu_total"):
         f.set_pattern(r"absent_over_time\(" + re.escape(metric), 0.0)
         f.set_pattern(r"count\(" + re.escape(metric), OBSERVED["mfu_series"])
         f.set_pattern(r"sum\(increase\(" + re.escape(metric), 0.0)
