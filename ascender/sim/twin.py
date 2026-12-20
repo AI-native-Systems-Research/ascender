@@ -67,8 +67,10 @@ does not have, no `gpu_type`, a chip the catalog does not have, or no
 fabric for a twin of more than one node: Ascender stops and asks the owner
 one question, as a blind spot of the finding (`twin:model`, `twin:chip`,
 `twin:fabric`; the owner answers with `ascender case supply`). It never
-guesses. The owner's answer is a name from BLIS's catalog, and the next
-run uses it.
+guesses. The chip question lists what the saved pod specs say about the
+GPU (node selector, node, image, GPUs asked for), so the owner can confirm
+a name instead of looking it up. The owner's answer is a name from BLIS's
+catalog, and the next run uses it.
 
 **KV offload.** No Deployment offload block is written yet: the offload
 args are listed in twin.json as left out, until the owner answers open
@@ -86,7 +88,7 @@ import math
 import re
 import shutil
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import yaml
 
@@ -661,18 +663,76 @@ def chip_names(given: str) -> list[str]:
     return out
 
 
+#: Values of one kind chip_clues shows before it says "and N more".
+MAX_CLUES = 3
+
+
+def chip_clues(binary: Path, pods: Mapping[str, Any], roles: Mapping[str, Mapping[str, Any]],
+               src: str) -> str:
+    """What the saved pod specs of the pool's servers say about their GPU,
+    in words, for the question that asks the owner for the chip (#252):
+    the node selector `nvidia.com/gpu.product` (with the catalog name it
+    resolves to, read as chip_names reads it), the nodes they ran on, the
+    vLLM container's image and the GPUs it asks for. Each value once, at
+    most MAX_CLUES of a kind. "" when the specs say none of these. Only
+    shown to the owner: never used as the chip."""
+    from ascender.cluster_discover import gpu_of
+    from ascender.collect import infer
+    by_name = {str((p.get("metadata") or {}).get("name")): p for p in infer.items(pods)}
+    seen: dict[str, list[str]] = {"product": [], "node": [], "image": [], "gpus": []}
+    for r in roles.values():
+        for name in r["pods"]:
+            pod = by_name.get(name) or {}
+            spec = pod.get("spec") or {}
+            c = next((x for x in spec.get("containers") or []
+                      if x.get("name") == r["container"]), {})
+            res = c.get("resources") or {}
+            gpus = ((res.get("limits") or {}).get("nvidia.com/gpu")
+                    or (res.get("requests") or {}).get("nvidia.com/gpu"))
+            for k, v in (("product", gpu_of(pod)), ("node", spec.get("nodeName")),
+                         ("image", c.get("image")), ("gpus", gpus)):
+                if v not in (None, "") and str(v) not in seen[k]:
+                    seen[k].append(str(v))
+
+    def some(vals: list[str]) -> str:
+        more = len(vals) - MAX_CLUES
+        return ", ".join(vals[:MAX_CLUES]) + (f" and {more} more" if more > 0 else "")
+
+    words = []
+    for product in seen["product"][:MAX_CLUES]:
+        known = next((n for n in [product, *chip_names(product)]
+                      if resolve(binary, "chip", n).get("identity")), None)
+        words.append(f"node selector `nvidia.com/gpu.product` {product}"
+                     + (f" (BLIS's catalog knows it as {known})" if known else ""))
+    if len(seen["product"]) > MAX_CLUES:
+        words.append(f"{len(seen['product']) - MAX_CLUES} more GPU products")
+    if seen["node"]:
+        words.append(("node " if len(seen["node"]) == 1 else "nodes ") + some(seen["node"]))
+    if seen["image"]:
+        words.append(("image " if len(seen["image"]) == 1 else "images ")
+                     + some(seen["image"]))
+    if seen["gpus"]:
+        words.append(f"{some(seen['gpus'])} GPUs per server")
+    if not words:
+        return ""
+    return (f" The saved pod specs ({src}) may name it: {'; '.join(words)}. If one of these "
+            "is the chip, answer with its name in BLIS's catalog.")
+
+
 def _catalog(binary: Path, case: Mapping[str, Any], what: str, kind: str,
-             given: Optional[str], given_from: str) -> tuple[dict[str, Any], str, str]:
+             given: Optional[str], given_from: str,
+             clues: Callable[[], str] = lambda: "") -> tuple[dict[str, Any], str, str]:
     """(BLIS's resolve answer, the name, where it came from) for the model or
     chip: the owner's answer first, then `given`. A model given by the
     servers or cluster.yaml that the catalog does not know is tried again
-    by the names model_names reads from it, a chip by chip_names."""
+    by the names model_names reads from it, a chip by chip_names. When the
+    owner is asked, `clues()` is added to the question (chip_clues)."""
     owner = _owner_gave(case, what)
     name, src = (owner, f"the owner ({FACT_KEYS[what]})") if owner else (given, given_from)
     if not name:
         raise Ask(what, f"The pool twin needs the {what}, and {given_from}. Which name in "
                         f"BLIS's catalog is it? (`blis catalog resolve --{kind} NAME` says "
-                        "whether BLIS has it.)")
+                        "whether BLIS has it.)" + clues())
     r = resolve(binary, kind, name)
     if r.get("identity"):
         return r, name, src
@@ -693,7 +753,7 @@ def _catalog(binary: Path, case: Mapping[str, Any], what: str, kind: str,
     raise Ask(what, f"The pool twin needs the {what}. It is {name} ({src}), and BLIS's "
                     f"catalog says: {r.get('reason')}.{also} Which name in BLIS's catalog is it? "
                     f"If BLIS has no entry for it, answer `unknown`: the twin can't be "
-                    "built then.")
+                    "built then." + clues())
 
 
 def _ask(ws: Path, case_id: str, ask: Ask, *, by: str) -> dict[str, Any]:
@@ -857,7 +917,8 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
         chip, chip_name, chip_src = _catalog(
             binary, case, "chip", "chip", pool.gpu_type,
             "cluster.yaml (`gpu_type`)" if pool.gpu_type else
-            "cluster.yaml gives the pool no `gpu_type`")
+            "cluster.yaml gives the pool no `gpu_type`",
+            clues=lambda: chip_clues(binary, pods, roles, src))
         pk = chip.get("packaging") or {}
         widths = {r: width(s["parallel"]) for r, s in per.items()}
         gpn = pk.get("gpus_per_node") or max(widths.values())
