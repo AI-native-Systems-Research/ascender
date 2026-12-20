@@ -763,3 +763,57 @@ def test_a_router_setting_gets_blis_s_answer_on_the_built_twin(w, monkeypatch):
     assert r["answer"] == "yes" and r["router_file"] == "router.yaml"
     r = t.sim_check("flowControl.priorityBands[0].maxRequests", value="refuse-me", twin=twin)
     assert r["answer"] == "no"
+
+
+def _gpu_pod(name, node, product=None, gpus=None):
+    pod = _pod(name, args=SERVE)
+    pod["spec"]["nodeName"] = node
+    if product:
+        pod["spec"]["nodeSelector"] = {"nvidia.com/gpu.product": product}
+    if gpus:
+        pod["spec"]["containers"][0]["resources"] = {"limits": {"nvidia.com/gpu": gpus}}
+    return pod
+
+
+def test_the_chip_question_shows_what_the_saved_specs_say(tmp_path, monkeypatch):
+    # #252 item 7: setup left gpu_type empty, but the saved pod specs name
+    # the GPU. The question lists those clues so the owner only confirms;
+    # the twin still never takes them as the chip.
+    cl = json.loads(json.dumps(CLUSTER))
+    del cl["pools"][0]["gpu_type"]
+    pods = [_gpu_pod("pool-a-vllm-5d9f-aaaaa", "gpu-node-7", "NVIDIA-chip-y-packed", 2),
+            _gpu_pod("pool-a-vllm-5d9f-bbbbb", "gpu-node-7", "NVIDIA-chip-y-packed", 2)]
+    w = Ws(tmp_path, monkeypatch, cluster=cl, pods=pods)
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:chip"
+    q = res["question"]
+    assert "cluster.yaml gives the pool no `gpu_type`" in q
+    assert (f"The saved pod specs (snapshots/{DAY}/cluster-config/{NS}/pods.json) may name "
+            "it: node selector `nvidia.com/gpu.product` NVIDIA-chip-y-packed (BLIS's catalog "
+            "knows it as chip-y-packed); node gpu-node-7; image made-up/vllm; "
+            "2 GPUs per server.") in q
+    assert not (w.study / "twin").exists()
+
+
+def test_the_chip_question_names_a_few_clues_of_a_kind(tmp_path, monkeypatch):
+    cl = json.loads(json.dumps(CLUSTER))
+    cl["pools"][0]["gpu_type"] = "NVIDIA-Unknown-9"
+    pods = [_gpu_pod(f"pool-a-vllm-5d9f-{c * 5}", f"gpu-node-{i}", "NVIDIA-Unknown-9")
+            for i, c in enumerate("abcde")]
+    w = Ws(tmp_path, monkeypatch, cluster=cl, pods=pods)
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:chip"
+    q = res["question"]
+    assert "It also tried nvidia-unknown-9, unknown-9, unknown, and found none" in q
+    # A product the catalog does not know is shown without a catalog name.
+    assert "node selector `nvidia.com/gpu.product` NVIDIA-Unknown-9; " in q
+    assert "nodes gpu-node-0, gpu-node-1, gpu-node-2 and 2 more; image made-up/vllm." in q
+    assert "GPUs per server" not in q
+
+
+def test_chip_clues_are_empty_when_the_specs_say_nothing(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch)
+    pods = {"items": [{"metadata": {"name": "p1"}, "spec": {"containers": [{"name": "vllm"}]}}]}
+    roles = {"colocated": {"pods": ["p1"], "container": "vllm"}}
+    assert T.chip_clues(w.binary, pods, roles, "pods.json") == ""
+    assert not [c for c in w.calls() if c[:2] == ["catalog", "resolve"]]
