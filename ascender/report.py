@@ -75,6 +75,8 @@ OTHER_EVENTS = (
     ("change-seen", "a change touched a done finding only weakly: a note, nothing asked",
      "Phase 5 (ascender.changes.watch)"),
     ("question", "a typed question added to a finding in progress", "Phase 3 (`ascender ask`)"),
+    ("goal-named", "the owner linked a finding that named no goal to one of its pool's goals",
+     "`ascender case goal`"),
     ("set-aside", "a reopened finding's old round (plan, answer, verdict) moved into its "
      "rounds, so it runs again", "`ascender case reopen` or `ascender case finish-reopen`"),
     ("inbox-answered", "the owner answered an inbox item live, in chat or on the "

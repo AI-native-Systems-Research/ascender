@@ -1214,7 +1214,11 @@ progress, most important goal first (`--all` adds the done ones);
 Your choices on a finding are `ascender case merge|split|close|reopen` and
 `ascender ask`. Each names who, is an event in every finding it touches,
 and refuses when `ASCENDER_UNATTENDED` is set, as it is in a scheduled
-session. The host's own guards are in `references/host-setup.md`.
+session. A finding that names no goal can be linked to one of its pool's
+goals with `ascender case goal ID --goal G --who NAME --reason WHY`, so a
+traffic replay can use the windows that goal missed. A merge keeps the
+merged finding's answers to the pool twin's questions (model, chip) when
+both findings are of one pool. The host's own guards are in `references/host-setup.md`.
 
 ## The scheduled run
 
