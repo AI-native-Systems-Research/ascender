@@ -228,6 +228,11 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     expired = ctx.query("Q1_expired", _sum(EXPIRED, lookback)).require_value()
     expired_by_pod = ctx.query(
         "Q2_expired_by_pod", _by_pod(EXPIRED, lookback)).labelled("pod")
+    # Every pod that serves the counter has a row, at 0 when nothing expired
+    # there. Only a pod with an expiry is affected; the rest are the
+    # unaffected ones the recommended action compares them against.
+    affected = sorted(p for p, v in expired_by_pod.items() if v > 0)
+    unaffected = sorted(p for p, v in expired_by_pod.items() if not v > 0)
     expired_7d = ctx.query("Q7_expired_7d", _sum(EXPIRED, "7d"), "7d").value
 
     # Step 2. Rule out the transport-failure bug.
@@ -426,8 +431,9 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             "failed_transfers": failed,
             "avg_prompt_tokens": avg_tokens,
             "expiry_share_of_requests": request_share,
-            "affected_pods": sorted(expired_by_pod),
-            "affected_pod_count": len(expired_by_pod),
+            "affected_pods": affected,
+            "affected_pod_count": len(affected),
+            "unaffected_pods": unaffected,
             "gpu_hours_per_day": gpu_hours,
             "escalate_above_per_day": escalate,
         },
