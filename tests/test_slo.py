@@ -359,6 +359,23 @@ def test_a_missed_window_carries_what_else_that_window_shows(ws):
     assert c["queue_time_p95_s"] == {"prefill": pytest.approx(1.25)}
 
 
+def test_queue_time_without_the_role_label_reads_each_role_from_the_pod_name(ws):
+    # the cluster's Prometheus does not copy the role label onto the series:
+    # the goal check then reads the role from the pod name, and so does this
+    snap = write_day(ws, errors40=lambda h: 60.0 if h == 3 else 3.0)
+    for f in (snap / "series" / "vllm_request_queue_time_seconds_bucket").glob("*"):
+        f.unlink()
+    pod = {"namespace": NS}
+    _write(snap, "vllm_request_queue_time_seconds_bucket",
+           _hist(DAY, dict(pod, pod="pine-prefill-0"),
+                 lambda h: {0.5: 900.0, 2.0: 1000.0, INF: 1000.0})
+           + _hist(DAY, dict(pod, pod="pine-decode-0"),
+                   lambda h: {0.5: 0.0, 2.0: 0.0, 8.0: 1000.0, INF: 1000.0}))
+    c = _slo(_check(ws), "errors")["tiers"]["40"]["context"]["03:00"]
+    assert c["queue_time_p95_s"] == {"decode": pytest.approx(7.7),
+                                     "prefill": pytest.approx(1.25)}
+
+
 def test_context_that_cannot_be_read_says_why_and_changes_nothing(ws):
     snap = write_day(ws, errors40=lambda h: 60.0 if h == 3 else 3.0)
     for d in ("llm_d_epp_request_input_tokens_sum", "vllm_request_queue_time_seconds_bucket"):
