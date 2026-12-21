@@ -164,6 +164,19 @@ def test_a_share_band_is_in_points(ws):
     assert r["change"] == pytest.approx(0.5 - 1 / 3, abs=1e-5) and r["fires"]
 
 
+def test_a_mix_part_missing_today_counts_as_none_on_every_day_it_was_missing(ws):
+    # m-b is on five of the seven days before and gone today: its normal is
+    # the median over all seven days, two of them 0, not over its five days
+    _bands(ws, model_mix=0.15)
+    shares = [None, None, 0.05, 0.10, 0.30, 0.35, 0.40, None, None]
+    for d, x in zip(DAYS, shares):
+        write_day(ws, d, models={"m-a": 1.0 - x, "m-b": x} if x else None)
+    r = _row(shape.check_day(ws, DAYS[8]), "model_mix", "m-b")
+    assert r["value"] == 0.0 and r["normal_days"] == 7
+    assert r["normal"] == pytest.approx(0.10, abs=1e-5)
+    assert r["outside"] is False and not r["fires"]
+
+
 def test_a_new_tier_fires_on_its_second_day_with_no_band(ws):
     for d in DAYS[:7]:
         write_day(ws, d)
