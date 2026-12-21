@@ -314,20 +314,27 @@ def _cfg_items(ws: Path, day: str, ns: str, rtype: str) -> Optional[list[Mapping
 def arg_value(parsed: Mapping[str, Any], field: str) -> tuple[bool, Any]:
     """(known, value) of a vLLM field in parsed args (vllm_args.parse).
     A field the args do not set is NOT_SET; a redacted value, or one the
-    saved spec does not hold, is not known."""
-    head, rest = A.split_dotted(str(field))
+    saved spec does not hold, is not known. vLLM also takes a JSON arg's
+    key in dotted form (`--compilation-config.cudagraph_mode FULL`): the
+    arg that names most of the field is read."""
+    parts = str(field).split(".")
+    best, rest = None, []
     for a in parsed.get("args") or []:
-        if a.get("name") != head:
+        name = str(a.get("name")).split(".")
+        if name != parts[:len(name)]:
             continue
-        if a.get("redacted") or a.get("unknown_value"):
-            return False, None
-        v = a.get("value")
-        for k in (rest.split(".") if rest else []):
-            if not isinstance(v, Mapping) or k not in v:
-                return True, NOT_SET
-            v = v[k]
-        return True, v
-    return True, NOT_SET
+        if best is None or len(name) > len(str(best.get("name")).split(".")):
+            best, rest = a, parts[len(name):]
+    if best is None:
+        return True, NOT_SET
+    if best.get("redacted") or best.get("unknown_value"):
+        return False, None
+    v = best.get("value")
+    for k in rest:
+        if not isinstance(v, Mapping) or k not in v:
+            return True, NOT_SET
+        v = v[k]
+    return True, v
 
 
 def workload_value(ws: Path, day: str, ns: str, rtype: str, name: str, field: str
@@ -384,11 +391,23 @@ def server_count(ws: Path, day: str, cluster: Any, pool: Any, role: Optional[str
                  ) -> tuple[bool, Any, str]:
     """(known, value, why): the pool's running vLLM pods on `day` (of
     `role` when given; else every server)."""
-    pods = _load(Path(ws) / "snapshots" / day / "cluster-config" / pool.namespace / "pods.json")
+    folder = Path(ws) / "snapshots" / day / "cluster-config" / pool.namespace
+    pods = _load(folder / "pods.json")
     if pods is None:
         return False, None, f"no pods saved for {pool.namespace} on {day}"
     members = next((m["value"] for m in infer.membership(pods, cluster, pool.namespace)
                     if m["pool"] == pool.id), [])
+    if not members and pool.server_label is None and cluster.shares_namespace(pool.id):
+        # Its pods can't be told apart by a label: take the ones its own
+        # InferencePool selects, as the twin does (twin.servers). None: not
+        # known, never 0.
+        from ascender.sim import twin
+        members, _ = twin.selected_pods(pods, cluster, pool,
+                                        _load(folder / "inferencepools.json"))
+        if not members:
+            return False, None, (f"pool {pool.id} shares namespace {pool.namespace} and "
+                                 "declares no server_label, and no saved InferencePool of "
+                                 f"it selects its pods on {day}")
     epps = [e.name for e in cluster.epps]
     n = 0
     for pod in infer.items(pods):
@@ -489,6 +508,10 @@ def same(a: Any, b: Any) -> bool:
     """One value, however it was written ("8" and 8, "True" and true)."""
     def norm(x: Any) -> Any:
         if isinstance(x, str) and x != NOT_SET:
+            try:
+                return float(x)          # YAML reads 1e-3 as text; vLLM as a number
+            except ValueError:
+                pass
             try:
                 x = yaml.safe_load(x)
             except yaml.YAMLError:
