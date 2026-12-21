@@ -319,7 +319,7 @@ def test_a_confirmed_run_adds_only_what_was_left_out_and_logs_it(ws):
     assert after["replies/replies.jsonl"] == before["replies/replies.jsonl"]
     added = set(after) - set(before)
     assert {"left-out/replies.jsonl", "left-out/record.json",
-            "left-out/series-count.json"} <= added                  # one namespace: plain names
+            "left-out/series-count.alpha.json"} <= added            # one namespace: no ns in the name
     assert "series/DCGM_FI_DEV_GPU_UTIL/0000.json.gz" in added
     assert all(n.startswith(("left-out/", "series/DCGM_FI_DEV_GPU_UTIL/")) for n in added)
     got = [json.loads(l) for l in (folder / "left-out" / "replies.jsonl").read_text().splitlines()]
@@ -351,6 +351,59 @@ def test_a_confirmed_run_adds_only_what_was_left_out_and_logs_it(ws):
     res2 = leftout.fetch(ws, again, who="Avery", client=c2, pause_s=0, out=quiet, environ={})
     assert c2.asked == [] and res2["sent"] == 0 and _files(folder) == snapshot_now
     assert len(ledger.read(ledger.workspace_events(ws))) == 1
+
+
+def test_two_pools_in_one_namespace_keep_their_own_series_count(ws):
+    """Each pool's count asks about its own left-out metrics; one pool's count
+    must not replace the other's, or every rerun asks it again."""
+    folder = ws / "snapshots" / DAY.isoformat()
+    (alpha,) = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    alpha["metrics"] = {GPU: alpha["metrics"][GPU]}
+    beta = dict(alpha, pool="beta", questions=[], ask=[],
+                metrics={BYTES: {"label": "namespace", "why": "made up"}})
+    res = leftout.fetch(ws, [alpha, beta], who="Avery", client=Client(), pause_s=0, out=quiet,
+                        environ={})
+    assert res["stopped"] is None
+    for row, names in ((alpha, {GPU}), (beta, {BYTES})):
+        unit = leftout._unit(row, folder)
+        assert set(leftout._saved_count(folder, unit) or {}) == names, row["pool"]
+    alpha["ask"] = []                                         # its questions were answered
+    c = Client()
+    leftout.fetch(ws, [alpha, beta], who="Avery", client=c, pause_s=0, out=quiet, environ={})
+    assert c.asked == []                                      # safe to run twice
+
+
+def test_a_count_saved_per_namespace_before_is_still_read(ws):
+    """A day fetched before the count was named per pool stays held."""
+    folder = ws / "snapshots" / DAY.isoformat()
+    rows = leftout.plan(ws, ["alpha"], [DAY], build=fake_build)
+    leftout.fetch(ws, rows, who="Avery", client=Client(), pause_s=0, out=quiet, environ={})
+    unit = leftout._unit(rows[0], folder)
+    mine = leftout.count_file(folder, unit.namespace, unit.qualified, "alpha")
+    mine.rename(leftout.count_file(folder, unit.namespace, unit.qualified))
+    assert leftout._saved_count(folder, unit) == {GPU: 2, BYTES: 0}
+    c = Client()
+    leftout.fetch(ws, rows, who="Avery", client=c, pause_s=0, out=quiet, environ={})
+    assert not [x for x in c.asked if x.label == leftout.COUNT_LABEL]
+
+
+def test_the_reason_names_a_variable_only_where_its_value_stands_alone():
+    gone = {"$DECODE_PODS": "no expected_pods", "$DCGM_SELECTOR": "namespace shared"}
+    now = {"$DECODE_PODS": "2", "$DCGM_SELECTOR": 'exported_namespace="ns-a"'}
+    x = q("rule_pack", "gpu", f'avg_over_time({GPU}{{exported_namespace="ns-a"}}[2h]) < 0.25')
+    why = leftout._why(x, gone, now)
+    assert "$DCGM_SELECTOR" in why and "$DECODE_PODS" not in why
+    y = q("rule_pack", "pods", 'count(vllm:num_requests_running{namespace="ns-a"}) < 2')
+    assert "$DECODE_PODS was not available" in leftout._why(y, gone, now)
+
+
+def test_a_reason_from_variables_json_keeps_its_own_closing_parenthesis(ws):
+    folder = ws / "snapshots" / DAY.isoformat()
+    (folder / manifest.FILE).unlink()                           # the variables.json fallback
+    why = "pool alpha does not say how many decode pods it expects (no expected_pods)"
+    (folder / "variables.json").write_text(json.dumps(
+        {"rule_pack.alpha.$DECODE_PODS": f"(not available: {why})"}))
+    assert leftout.day_unavailable(folder, "alpha") == {"$DECODE_PODS": why}
 
 
 def test_it_never_sends_more_than_the_cap_and_a_rerun_picks_up(ws):

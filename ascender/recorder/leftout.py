@@ -55,9 +55,11 @@ are. New files only, beside them:
 
     left-out/replies.jsonl              one reply per left-out question (newest wins)
     left-out/errors.jsonl               every failed reply ever seen
-    left-out/series-count.<ns>.json     the series count of the left-out metrics
-                                        (plain series-count.json's name style when
-                                        the day exports one namespace)
+    left-out/series-count.<ns>.<pool>.json  the series count of the pool's left-out
+                                        metrics (series-count.<pool>.json when the
+                                        day exports one namespace; a run before
+                                        2026-12-22 saved it per namespace only,
+                                        and that file is still read)
     series/<metric>/<HHMM>[.<ns>].json.gz   the left-out raw series, named as the
                                         day names its other chunks
     left-out/record.json                every run: who, when, the cluster.yaml
@@ -191,9 +193,34 @@ def _qualified(folder: Path, namespace: str) -> bool:
     return p is None or p.name != "series-count.json"
 
 
-def count_file(folder: Path, namespace: str, qualified: bool) -> Path:
-    return folder / FOLDER / (f"series-count.{namespace}.json" if qualified
-                              else "series-count.json")
+def count_file(folder: Path, namespace: str, qualified: bool,
+               pool: Optional[str] = None) -> Path:
+    """Where the left-out series count is saved. Per pool: two pools in one
+    namespace can leave out different metrics, and each count asks about its
+    own. Without `pool`, the per-namespace name a run before 2026-12-22 used."""
+    stem = f"series-count.{namespace}" if qualified else "series-count"
+    return folder / FOLDER / (f"{stem}.{pool}.json" if pool else f"{stem}.json")
+
+
+def _count_matches(p: Path, unit: rawdata.Unit) -> Optional[dict[str, Any]]:
+    """The saved count file `p`, when it asked about this unit's names."""
+    if not p.is_file():
+        return None
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    if (doc.get("question") or {}).get("query") != rawdata.count_query(unit.metrics or {},
+                                                                       unit.namespace):
+        return None
+    return doc
+
+
+def _count_path(folder: Path, unit: rawdata.Unit) -> Path:
+    """The pool's own count file; the old per-namespace one when only it is
+    there and it asked about these names (a day fetched before 2026-12-22)."""
+    mine = count_file(folder, unit.namespace, unit.qualified, unit.pool)
+    old = count_file(folder, unit.namespace, unit.qualified)
+    if not mine.is_file() and _count_matches(old, unit) is not None:
+        return old
+    return mine
 
 
 def _replies(path: Path) -> dict[str, Reply]:
@@ -250,7 +277,8 @@ def day_unavailable(folder: Path, pool: str) -> dict[str, str]:
             continue
         mine = parts[1] == pool if len(parts) == 3 else listed == [pool]
         if mine:
-            out.setdefault(parts[-1], str(value)[len("(not available: "):].rstrip(")"))
+            why = str(value)[len("(not available: "):]
+            out.setdefault(parts[-1], why[:-1] if why.endswith(")") else why)
     return out
 
 
@@ -267,8 +295,14 @@ def _values_now(ws: Path, folder: Path, pool: str) -> dict[str, str]:
         return {}
 
 
+def _stands_alone(value: str, text: str) -> bool:
+    """`value` is in `text` on its own: not inside a longer word or number
+    (a pod count of 2 is not in `[2h]` or `0.25`)."""
+    return re.search(r"(?<![\w.])" + re.escape(value) + r"(?![\w.])", text) is not None
+
+
 def _why(q: Question, gone: Mapping[str, str], now: Mapping[str, str]) -> str:
-    direct = [v for v in sorted(gone) if now.get(v) and str(now[v]) in q.query]
+    direct = [v for v in sorted(gone) if now.get(v) and _stands_alone(str(now[v]), q.query)]
     if direct:
         return "; ".join(f"{v} was not available that day ({gone[v]})" for v in direct)
     words = "the day's own cluster.yaml does not ask it"
@@ -369,12 +403,8 @@ def _unit(found: Mapping[str, Any], folder: Path) -> rawdata.Unit:
 
 def _saved_count(folder: Path, unit: rawdata.Unit) -> Optional[dict[str, int]]:
     """The saved left-out series count, when it asked about these names."""
-    p = count_file(folder, unit.namespace, unit.qualified)
-    if not p.is_file():
-        return None
-    doc = json.loads(p.read_text(encoding="utf-8"))
-    if (doc.get("question") or {}).get("query") != rawdata.count_query(unit.metrics or {},
-                                                                       unit.namespace):
+    doc = _count_matches(_count_path(folder, unit), unit)
+    if doc is None:
         return None
     return rawdata.series_counts(doc.get("body")) if doc.get("ok") else None
 
@@ -624,8 +654,7 @@ def fetch(ws: Path, rows: list[dict[str, Any]], *, who: str, client=None,
                                          folder / "export.jsonl", capped, x_stats, left,
                                          pause_s=pause_s, out=out, sleep=sleep, gzip=gzip,
                                          several=True,
-                                         count_file=count_file(folder, unit.namespace,
-                                                               unit.qualified),
+                                         count_file=_count_path(folder, unit),
                                          count_label=COUNT_LABEL)
             except rawdata.StopUnit as exc:
                 stopped_here = f"stopped for this pool: {exc}"
