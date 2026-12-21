@@ -370,9 +370,19 @@ def test_draft_fills_the_file_and_it_loads(ws, tmp_path):
 
 
 def test_one_pool_alone_in_its_namespace_needs_no_server_label(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["3"])
+    cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
+    assert cl.pool("gamma").server_label is None
+
+
+def test_a_pool_picked_alone_beside_an_unpicked_one_still_gets_a_server_label(ws, tmp_path):
+    # beta-pool shares shared-serving but is not picked (#252): its servers
+    # are in the namespace too, so alpha must still be told apart.
     res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool"])
     cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
-    assert cl.pool("alpha").server_label is None
+    assert [p.id for p in cl.pools] == ["alpha"]
+    assert cl.pool("alpha").server_label == scope.ServerLabel("llm_d_ai_model", "alpha")
+    assert any("server_label llm_d_ai_model=alpha" in n for n in res["notes"])
 
 
 def test_a_pool_with_no_servers_still_drafts_and_says_why(ws, tmp_path):
