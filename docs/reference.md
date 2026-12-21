@@ -1570,7 +1570,14 @@ lead names the one `setting` to change, the simulator can model that
 setting (`sim_check` says yes), the problem was measured on the real
 cluster (`--measured` names the file that holds the value: a saved
 snapshot file, the floor's file, a check's file or a capture), and the
-finding names a goal. Then a new round at rung 2 starts, with the leads
+finding names a goal. It also reads the files the round's pool twin is
+built from (the config saved on the problem's day, the router config, the
+pool's servers), without running BLIS. When one is missing, say a pool
+that shares its namespace and has no way to tell its pods apart, the exit
+is refused until it is fixed, so the round does not go up to rung 2 only
+to stop at its twin. When the saved pool can't be a twin at all (servers
+that disagree, say), the simulator can't answer: take the rung 3 hand-off,
+or name the idea untested. Then a new round at rung 2 starts, with the leads
 list. Its plan is approved under the standing rule's `plan` step if that
 is on, and its run under `launch` if it fits the cost limit and is the
 finding's first run.

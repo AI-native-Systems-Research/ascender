@@ -73,6 +73,16 @@ sim_check's warnings (a value outside the ones BLIS was tested on) go with
 the exit, and the round's draft answer is refused until it carries each,
 word for word (draft_warning_problems).
 
+**The twin's inputs** (#252). The rung 2 round's first box is the pool
+twin of the problem's day, so the exit first reads the files that twin is
+built from (twin_gap: the saved config, the router config, the pool's
+servers; BLIS is not run). An input that is missing, say a pool that
+shares its namespace and has no way to tell its pods apart, refuses the
+exit until it is fixed: else the round would go up to rung 2 only to stop
+at the twin. A pool the saved twin can't represent (servers that disagree,
+a layout BLIS has no place for) means the simulator can't answer, as below:
+the rung 3 hand-off, else the idea is named untested.
+
 **No answer.** When sim_check can't answer (a ToolError: BLIS's field list
 was not made on this machine, or came from another binary), every exit
 that reads it is refused. A setup gap is never "can't model it".
@@ -683,6 +693,48 @@ def _router_twin_problem(ws: Path, case: Mapping[str, Any], sc: Mapping[str, Any
             "kind router), then ask again")
 
 
+def twin_gap(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Why the pool twin of the finding's problem day can't be built from
+    the files saved for it, before a rung 2 round is started for it (#252:
+    a round went up to rung 2 only to stop at its twin). Reads the files the
+    twin takes (twin.saved_inputs: the saved config, the router config, the
+    pool's servers); BLIS is not run. {"day", "why", "unfit"}: `unfit` when
+    the pool as saved can't be a twin at all (or a try of that day found it
+    so), else an input that is missing and can be fixed, say a server_label
+    in cluster.yaml. None when the twin of that day is built, the finding
+    names no day, or the saved files hold what the twin needs. Reads only."""
+    from ascender.sim import twin as twin_mod
+    day = (case.get("baseline") or {}).get("snapshot_id")
+    if not day or twin_mod.for_problem_day(ws, case) is not None:
+        return None
+    bad = twin_mod.read_unfit(twin_mod.study_of(ws, case))
+    if bad is not None and bad.get("box") == "twin" and bad.get("day") == day:
+        return {"day": day, "why": str(bad.get("why")), "unfit": True}
+    try:
+        twin_mod.saved_inputs(ws, str(case.get("pool_id")), str(day))
+    except twin_mod.Unfit as e:
+        return {"day": day, "why": str(e), "unfit": True}
+    except twin_mod.TwinError as e:
+        return {"day": day, "why": str(e), "unfit": False}
+    except (OSError, ValueError) as e:
+        return {"day": day, "why": f"the config saved for {day} can't be read ({e})",
+                "unfit": False}
+    return None
+
+
+def _twin_gap_problem(case: Mapping[str, Any], gap: Mapping[str, Any], lead: Any) -> str:
+    """The simulator exit's refusal for twin_gap, in words."""
+    cid = case["case_id"]
+    if gap["unfit"]:
+        return (f"the pool twin of the problem's day ({gap['day']}) can't represent the pool: "
+                f"{gap['why']}. So the simulator can't answer, and a rung 2 round would stop "
+                f"at its twin: a rung 3 hand-off (--to rung3) if its check passes, else name "
+                f"the idea as untested (`ascender case untested {cid} --lead {lead}`)")
+    return (f"a rung 2 round would stop at the pool twin of the problem's day "
+            f"({gap['day']}): {gap['why']}. Fix that first (cluster.yaml, say), then take "
+            "this exit again")
+
+
 def _measured(ws: Path, sp: Path, measured: Optional[Mapping[str, Any]],
               problems: list[str]) -> Optional[dict[str, Any]]:
     """The fact that the problem was measured on the real cluster: a saved
@@ -828,8 +880,11 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
     if setting:
         sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         twin_first = _router_twin_problem(ws, case, sc, setting)
+        gap = twin_gap(ws, case) if not twin_first and sc.get("answer") == SC.YES else None
         if twin_first:
             problems.append(twin_first)
+        elif gap is not None:
+            problems.append(_twin_gap_problem(case, gap, lead))
         elif sc.get("answer") is not None and sc.get("answer") != SC.YES:
             no_effect = sc.get("answer") == SC.NO_EFFECT
             problems.append(
@@ -925,7 +980,11 @@ def rung3_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: Any,
     sc: dict[str, Any] = {}
     if setting:
         sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
-        if sc.get("answer") == "yes":
+        gap = twin_gap(ws, case) if sc.get("answer") == "yes" and case.get("rung") != 2 \
+            else None
+        if sc.get("answer") == "yes" and not (gap and gap["unfit"]):
+            # A pool twin that can't represent the pool means the simulator
+            # can't answer after all (#252), as when it can't model the setting.
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             "the exit is a simulator run (--to simulator)")
     if rung3_case is None:
@@ -1159,15 +1218,23 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     x = _lead(rows, lead)
     setting = _setting_lead(x, lead, problems)
     sc: dict[str, Any] = {}
-    failed = None
+    failed = unfit = None
     if setting:
         sc = _sim_check(tools, setting, problems, x, ws=ws, case=case)
         failed = twin_failed(ws, case) if sc.get("answer") == "yes" else None
         twin_first = _router_twin_problem(ws, case, sc, setting)
+        if failed is None and not twin_first and sc.get("answer") == "yes" \
+                and case.get("rung") != 2:
+            # Before any rung 2 round: a twin that can't represent the pool
+            # on the problem's day means the simulator can't answer (#252).
+            gap = twin_gap(ws, case)
+            if gap is not None and gap["unfit"]:
+                unfit = (f"the pool twin of the problem's day ({gap['day']}) can't represent "
+                         f"the pool: {gap['why']}")
         if twin_first:
             # Not "can't model it" yet: BLIS was not asked on the twin.
             problems.append(twin_first)
-        elif sc.get("answer") == "yes" and failed is None:
+        elif sc.get("answer") == "yes" and failed is None and unfit is None:
             problems.append(f"sim_check says yes for {setting}: the simulator can model it, so "
                             f"the exit is a simulator run (`ascender case escalate {case_id} "
                             f"--to simulator --lead {lead}`)")
@@ -1200,6 +1267,10 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
     # say why the twin is not there, so the operators know it was not tried.
     no_twin = (twin_blocked(ws, case) if sc.get("kind") == "router"
                and twin_step(ws, case) is not None else None)
+    if unfit is not None:
+        return _record_untested(ws, q, case_id, rows, lead, setting, sc, sp, by=by,
+                                r3_why=r3_why,
+                                why=f"the simulator could not answer for {setting}: {unfit}")
     return _record_untested(ws, q, case_id, rows, lead, setting, sc, sp, by=by, r3_why=r3_why,
                             why=(f"the simulator can't model {setting} (sim_check: "
                                  f"{sc.get('answer')}"
