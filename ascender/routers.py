@@ -840,13 +840,17 @@ def find_takeovers(g: Group, handoff: int, before: Optional[str]
             if len(cands) > 1 else (cands[0] if cands else here[0])
         # B's first step: the start of its run of serving steps up to here
         # (it may have served beside A in a handoff), never before the last
-        # takeover
-        to_first = next((j for j in range(i, -1, -1) if new in served_at(g, j)), i)
-        while to_first - 1 > prev_to and new in served_at(g, to_first - 1):
-            to_first -= 1
+        # takeover. When B does not serve here (a third router served for a
+        # moment), its first serving step ahead.
+        if new in here:
+            to_first = i
+            while to_first - 1 > prev_to and new in served_at(g, to_first - 1):
+                to_first -= 1
+        else:
+            to_first = next((j for j in ahead if new in served_at(g, j)), i)
         out.append(_takeover(g, cur, new, cur_last if cur_last is not None and cur_last >= 0
                              else None, to_first))
-        prev_to, cur, cur_last = to_first, new, i
+        prev_to, cur, cur_last = to_first, new, max(i, to_first)
     return out, cur, cur_last
 
 
