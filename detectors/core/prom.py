@@ -473,7 +473,10 @@ class PromClient:
         raw_text = getattr(resp, "text", "") or ""
         if not isinstance(raw_text, str):
             raw_text = str(raw_text)
-        text = self._scrub(raw_text[:MAX_ERROR_DETAIL]) if raw_text else None
+        # Scrub the whole text before cutting it: a token the cut splits would
+        # keep its first part.
+        raw_text = self._scrub(raw_text)
+        text = raw_text[:MAX_ERROR_DETAIL] if raw_text else None
         json_ok = True
         json_exc: Optional[BaseException] = None
         try:
