@@ -84,6 +84,18 @@ def test_another_pools_words_use_its_own_numbers(fixture):
     assert nx.context_metrics["escalate_above_per_day"] == 50
 
 
+def test_the_miss_share_in_the_caveat_is_this_runs_own(fixture):
+    # The test pool misses 40M of 1.5B prompt tokens (2.7%), with
+    # local_compute at 2.0%. The caveat once said 2.9% and ~2x on every pool.
+    entries = run_all(make_ctx(fixture))
+    pp = _entry(entries, prefix_placement.ENTRY_ID)
+    assert pp.caveats[2].startswith(
+        "EPP routing-time misses (2.7% of prompt tokens) and engine-side "
+        "local_compute (2.0%) can disagree.")
+    text = " ".join(pp.caveats)
+    assert "2.9%" not in text and "~2x" not in text
+
+
 def test_a_fact_the_pool_does_not_record_is_said_never_defaulted(fixture):
     # No Gap A this run, and no baseline for it: said, never defaulted.
     fixture.set_pattern(r"llm_d_epp_prefix_predicted_cached_tokens_sum.*"
