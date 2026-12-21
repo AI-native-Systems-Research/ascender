@@ -390,7 +390,12 @@ def compare(saved: Any, local: Any, rel_tol: float = REL_TOL) -> dict[str, Any]:
     worst = 0.0
     for k in set(a) & set(b):
         x, y = a[k], b[k]
-        if math.isnan(x) and math.isnan(y):
+        if math.isnan(x) and math.isnan(y) or x == y:
+            continue
+        if not (math.isfinite(x) and math.isfinite(y)):
+            # NaN or an infinity against anything else: the answers differ
+            # (the share below would be NaN, and max() would drop it).
+            worst = max(worst, 1.0)
             continue
         scale = max(abs(x), abs(y))
         d = 0.0 if scale < 1e-12 else abs(x - y) / scale
