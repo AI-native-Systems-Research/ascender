@@ -545,7 +545,9 @@ def _install_baseline(f: PromFixture) -> None:
                   OBSERVED["total_requests_24h"])
     f.set_pattern(r"vllm:e2e_request_latency_seconds_count",
                   1_728_000.0)                   # each request twice (P/D)
-    f.set_pattern(r"vllm:e2e_request_latency_seconds_bucket", 1_710_720.0)   # 99%
+    # Only a bound vLLM really writes is answered; an invented le is empty.
+    f.set_pattern(r'vllm:e2e_request_latency_seconds_bucket\{[^}]*le="30\.0"',
+                  1_710_720.0)                   # 99%
 
     # ── HL-004 NIXL expiry ───────────────────────────────────────────────
     f.set_pattern(r"sum\(increase\(vllm:nixl_num_kv_expired_reqs_total",
