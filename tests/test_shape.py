@@ -164,7 +164,7 @@ def test_a_share_band_is_in_points(ws):
     assert r["change"] == pytest.approx(0.5 - 1 / 3, abs=1e-5) and r["fires"]
 
 
-def test_a_mix_part_missing_today_counts_as_none_on_every_day_it_was_missing(ws):
+def test_a_mix_part_gone_today_counts_as_0_on_every_known_day_it_was_missing(ws):
     # m-b is on five of the seven days before and gone today: its normal is
     # the median over all seven days, two of them 0, not over its five days
     _bands(ws, model_mix=0.15)
