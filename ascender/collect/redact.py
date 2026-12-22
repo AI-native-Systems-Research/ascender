@@ -7,9 +7,12 @@
 - Container args and commands: a value after a flag whose name says token,
   password, secret, key or credential is withheld. That holds inside a
   shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
-  string with spaces in it, the word after such a flag is withheld. A
-  quoted value of any other flag is read the same way, so a script inside
-  a script (`sh -c 'exec vllm serve ... --api-key X'`) is covered too.
+  string with spaces in it, the word after such a flag is withheld. The
+  string is split into shell words as a shell does (quoted parts joined
+  into one word, as in `'"'"'`), and any word with a space in it is read
+  the same way, so a script inside a script (`sh -c 'exec vllm serve ...
+  --api-key X'`) is covered too. A script that can't be split is withheld
+  whole when a flag in it says secret.
 - The `kubectl.kubernetes.io/last-applied-configuration` annotation repeats
   the whole spec, env values too: it is withheld. `managedFields` is dropped.
 - ConfigMaps: a key whose name says token, password, secret, key or
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import re
+import shlex
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
@@ -126,41 +130,149 @@ def _env(env: Iterable[Any], reviewed: frozenset[str]) -> list[Any]:
     return out
 
 
-#: A flag and its value inside a script: `--hf-token x`, `--hf-token=x`,
-#: `--hf-token "x y"`, `--hf-token $(NAME)`, or the value on the next line
-#: after a backslash. A bare value may hold escaped characters (`x\ y`),
-#: but stops before an escaped quote, which belongs to an outer script.
-_SCRIPT_FLAG = re.compile(r"""(?<![^\s'"])(-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*)"""
-                          r"""(=|(?:[ \t]|\\\n)+(?!-))"""
-                          r"""('[^']*'|"(?:[^"\\]|\\.)*"|\$\([^)]*\)|\$\{[^}]*\}"""
-                          r"""|(?:[^\s;&|)'"\\]|\\[^'"\n])+)""")
+#: A flag in a script, for a script that can't be split into words.
+_SCRIPT_FLAG = re.compile(r"""(?<![^\s'"])(-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*)""")
+#: Characters that end a word outside quotes (besides white space).
+_OPERATORS = set(";&|()<>")
 
 
-def _withheld(inside: frozenset[str]) -> str:
-    """WITHHELD as one word of a script that sits inside the quotes in
-    `inside`: quoted with a quote that does not end one of them, or, inside
-    both kinds, with its spaces escaped."""
-    for q in ("'", '"'):
-        if q not in inside:
-            return f"{q}{WITHHELD}{q}"
-    return WITHHELD.replace(" ", "\\ ")
+class _Unsplit(ValueError):
+    """A script that can't be split into shell words safely."""
 
 
-def _script(text: str, inside: frozenset[str] = frozenset()) -> str:
+def _closing(text: str, i: int, open_: str, close: str) -> int:
+    """The index just past the `close` that matches the `open_` at i."""
+    depth = 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = text.find("'", i + 1)
+            if j < 0:
+                raise _Unsplit("an open single quote")
+            i = j + 1
+            continue
+        if c == open_:
+            depth += 1
+        elif c == close:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise _Unsplit(f"an open {open_}")
+
+
+def _words(text: str) -> list[tuple[bool, str, str]]:
+    """The script as (is a word, its text, its value) parts, in order: the
+    words, and what lies between them (spaces, line ends, `&&`, `;` ...).
+    One word may be several quoted and bare parts joined
+    (`'a'"'"'b'` is a'b), as the shell reads it. `$(...)` and `${...}`
+    stay as they are, inside their word. _Unsplit when a quote or a
+    bracket is not closed."""
+    out: list[tuple[bool, str, str]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace() or c in _OPERATORS or text.startswith("\\\n", i):
+            j = i + (2 if c == "\\" else 1)
+            out.append((False, text[i:j], text[i:j]))
+            i = j
+            continue
+        raw_start, val = i, []
+        while i < n:
+            c = text[i]
+            if c.isspace() or c in _OPERATORS:
+                break
+            if c == "\\":
+                if i + 1 >= n:
+                    raise _Unsplit("a backslash at the end")
+                if text[i + 1] != "\n":
+                    val.append(text[i + 1])
+                i += 2
+            elif c == "'":
+                j = text.find("'", i + 1)
+                if j < 0:
+                    raise _Unsplit("an open single quote")
+                val.append(text[i + 1:j])
+                i = j + 1
+            elif c == '"':
+                i += 1
+                while True:
+                    if i >= n:
+                        raise _Unsplit("an open double quote")
+                    d = text[i]
+                    if d == '"':
+                        i += 1
+                        break
+                    if d == "\\" and i + 1 < n and text[i + 1] in '"\\$`\n':
+                        if text[i + 1] != "\n":
+                            val.append(text[i + 1])
+                        i += 2
+                        continue
+                    val.append(d)
+                    i += 1
+            elif c == "$" and i + 1 < n and text[i + 1] in "({":
+                j = _closing(text, i + 1, text[i + 1], ")" if text[i + 1] == "(" else "}")
+                val.append(text[i:j])
+                i = j
+            else:
+                val.append(c)
+                i += 1
+        out.append((True, text[raw_start:i], "".join(val)))
+    return out
+
+
+def _quote(value: str) -> str:
+    """One shell word that reads as `value`."""
+    return shlex.quote(value)
+
+
+def _script(text: str) -> str:
     """A string with spaces in it (a shell wrapper's script): the value
-    after each flag whose name says secret is withheld, quoted so the
-    script still reads as the same words. The quoted value of any other
-    flag (`sh -c '...'`, `su avery -c "..."`) may be a script itself, so
-    it is read the same way. `inside` holds the quotes the text sits in."""
-    def hide(m: "re.Match[str]") -> str:
-        flag, sep, value = m.groups()
-        if is_secret_name(flag):
-            return f"{flag}{sep}{_withheld(inside)}"
-        q = value[0]
-        if q in "'\"" and len(value) >= 2:
-            return f"{flag}{sep}{q}{_script(value[1:-1], inside | {q})}{q}"
-        return m.group(0)
-    return _SCRIPT_FLAG.sub(hide, text)
+    after each flag whose name says secret is withheld, as one quoted
+    word, so the script still splits into the same words. Any other word
+    with a space in it (`sh -c '...'`, `su avery -c "..."`) may be a
+    script itself, so it is read the same way and quoted again when it
+    changed. A word may be several quoted parts joined, as a single quote
+    inside single quotes is written (`'"'"'` or `'\''`). A script that
+    can't be split into words is withheld whole when a flag in it says
+    secret: more is withheld rather than less."""
+    try:
+        parts = _words(text)
+    except _Unsplit:
+        if any(is_secret_name(m.group(1)) for m in _SCRIPT_FLAG.finditer(text)):
+            return WITHHELD
+        return text
+    out: list[str] = []
+    hide_next = False
+    for is_word, raw, value in parts:
+        if not is_word:
+            out.append(raw)
+            if raw in _OPERATORS:
+                hide_next = False           # the flag's command ended
+            continue
+        if hide_next and not value.startswith("-"):
+            out.append(_quote(WITHHELD))
+            hide_next = False
+            continue
+        hide_next = False
+        if value.startswith("-"):
+            flag, eq, _val = value.partition("=")
+            if is_secret_name(flag):
+                if eq:
+                    out.append(_quote(f"{flag}={WITHHELD}"))
+                else:
+                    out.append(raw)
+                    hide_next = True
+                continue
+        if any(ch.isspace() for ch in value):
+            inner = _script(value)
+            out.append(raw if inner == value else _quote(inner))
+            continue
+        out.append(raw)
+    return "".join(out)
 
 
 def _args(args: Iterable[Any]) -> list[Any]:
