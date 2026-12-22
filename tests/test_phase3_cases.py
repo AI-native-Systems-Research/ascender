@@ -423,6 +423,52 @@ def test_a_merge_keeps_the_merged_findings_twin_answers(ws):
     assert _q(ws).events(a)[-1]["detail"]["kept_answers"] == ["twin:chip"]
 
 
+def _ask_twin(ws, case_id, key):
+    """An open pool-twin question on the finding, as ascender.sim.twin asks it."""
+    from ascender.cases import stages
+    q = _q(ws)
+    c = q.get(case_id)
+    path, evs = stages.ask_value(ws, c, key=key, question=f"Which {key}?", why="the twin",
+                                 by="agent", about_twin=True)
+    c["waiting"] = "blind-spot"
+    q.save(c)
+    q.add_events(case_id, evs)
+    return path.stem
+
+
+@pytest.mark.parametrize("choice", ["supply", "unknown"])
+def test_a_merged_in_twin_answer_closes_the_kept_findings_question(ws, choice):
+    a, b = _two_cases(ws)
+    iid = _ask_twin(ws, a, "twin:chip")
+    _answer(b, "twin:chip", "h100" if choice == "supply" else None, ws)
+    if choice == "unknown":
+        c = _q(ws).get(b)
+        c["supplied_facts"][-1]["choice"] = "unknown"
+        _q(ws).save(c)
+    edit.merge(ws, a, b, reason="one cause", at=AT, **OWNER)
+    keep = _q(ws).get(a)
+    [spot] = keep["blind_spots"]
+    assert spot["answered"]["choice"] == choice and spot["answered"]["via"] == b
+    assert keep["waiting"] is None
+    assert inbox.status(ws, {"item_id": iid}) == "handled"
+    assert f"(answered on finding {b})" in inbox.handled(ws)[iid]["result"]
+    assert _q(ws).events(a)[-1]["detail"]["answered_items"] == [iid]
+
+
+def test_a_kept_finding_with_another_open_question_still_waits(ws):
+    a, b = _two_cases(ws)
+    chip = _ask_twin(ws, a, "twin:chip")
+    fabric = _ask_twin(ws, a, "twin:fabric")
+    _answer(b, "twin:chip", "h100", ws)
+    edit.merge(ws, a, b, reason="one cause", at=AT, **OWNER)
+    keep = _q(ws).get(a)
+    spots = {s["key"]: s for s in keep["blind_spots"]}
+    assert spots["twin:chip"]["answered"] and not spots["twin:fabric"]["answered"]
+    assert keep["waiting"] == "blind-spot"
+    assert inbox.status(ws, {"item_id": chip}) == "handled"
+    assert inbox.status(ws, {"item_id": fabric}) == "open"
+
+
 def test_a_merge_across_pools_keeps_no_twin_answer(ws):
     fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")],
                                          "elm": [("queue-size-cv", "warn")]})
