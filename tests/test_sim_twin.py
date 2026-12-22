@@ -855,11 +855,15 @@ def test_the_chip_question_shows_the_gpu_model_the_saved_metrics_name(tmp_path, 
 
 
 def test_dcgm_models_skips_a_broken_file_and_a_missing_day(tmp_path, monkeypatch):
+    import gzip
     w = Ws(tmp_path, monkeypatch)
     assert T.dcgm_models(w.ws, DAY, NS, ["p1"]) == []
     _dcgm(w.ws, [(NS, "p1", "GPU-B"), (NS, "p2", "GPU-C")])
     _dcgm(w.ws, [(NS, "p1", "GPU-A")], name="1.json.gz")
     (w.ws / "snapshots" / DAY / "series" / T.DCGM_SERIES / "2.json.gz").write_bytes(b"not gzip")
+    # A good gzip header, then damaged data: zlib.error, not an OSError.
+    (w.ws / "snapshots" / DAY / "series" / T.DCGM_SERIES / "3.json.gz").write_bytes(
+        gzip.compress(b"{}")[:10] + b"\xff" * 20)
     assert T.dcgm_models(w.ws, DAY, NS, ["p1"]) == ["GPU-A", "GPU-B"]
 
 

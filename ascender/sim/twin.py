@@ -679,13 +679,14 @@ def dcgm_models(ws: Path, day: str, namespace: str, pod_names: Sequence[str]) ->
     pods count, so another pool sharing the namespace adds nothing. [] when
     the day saved no such series, or a file of it does not read."""
     import gzip
+    import zlib
     want = set(pod_names)
     folder = Path(ws) / "snapshots" / day / "series" / DCGM_SERIES
     models: set[str] = set()
     for f in sorted(folder.glob("*.json.gz")) if folder.is_dir() else []:
         try:
             doc = json.loads(gzip.decompress(f.read_bytes()))
-        except (OSError, EOFError, ValueError):
+        except (OSError, EOFError, ValueError, zlib.error):
             continue
         body = doc.get("body", doc) if isinstance(doc, dict) else None
         for r in ((body or {}).get("data") or {}).get("result") or []:
