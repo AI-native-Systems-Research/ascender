@@ -901,6 +901,48 @@ def test_tweaks_redraft_and_change_the_code(owner):
     assert sorted(goals["pools"]) == ["app-decode", "app-prefill"]
 
 
+def _cluster_pools(o: Owner) -> dict[str, dict[str, Any]]:
+    cluster = yaml.safe_load((fast.stage(o.ws) / "cluster.yaml").read_text())
+    return {p["id"]: p for p in cluster["pools"]}
+
+
+def test_a_pool_picked_alone_beside_an_unpicked_one_gets_a_server_label(owner):
+    # app-prefill shares the namespace but is not picked (#352): its servers
+    # are there too, so app-decode must still be told apart.
+    o = owner
+    _yes1(o)
+    o.make_token()
+    _draft(o, "--pick", f"{NS1}/app-decode")
+    pools = _cluster_pools(o)
+    assert list(pools) == ["app-decode"]
+    assert pools["app-decode"]["server_label"] == {"name": "llm_d_ai_guide",
+                                                   "value": "app-decode-guide"}
+
+
+def test_a_pool_beside_a_dropped_one_gets_a_server_label(owner):
+    o = owner
+    _yes1(o)
+    o.make_token()
+    _draft(o, "--split", "app", "--drop", "app-prefill")
+    pools = _cluster_pools(o)
+    assert sorted(pools) == ["app-decode", "solo"]
+    assert pools["app-decode"]["server_label"] == {"name": "llm_d_ai_guide",
+                                                   "value": "app-decode-guide"}
+    # solo is alone in its namespace.
+    assert "server_label" not in pools["solo"]
+
+
+def test_a_joined_pair_alone_in_its_namespace_gets_no_server_label(owner):
+    o = owner
+    _yes1(o)
+    o.make_token()
+    _draft(o, "--pick", f"{NS1}/app-decode", "--pick", f"{NS1}/app-prefill")
+    pools = _cluster_pools(o)
+    assert list(pools) == ["app"]
+    assert pools["app"]["inference_pool"] == ["app-decode", "app-prefill"]
+    assert "server_label" not in pools["app"]
+
+
 def test_the_answers_file_holds_goal_overrides(owner):
     o = owner
     _yes1(o)

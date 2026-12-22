@@ -1035,6 +1035,23 @@ def _epp_name(d: Mapping[str, Any]) -> tuple[str, bool]:
     return (v, True) if v else (str(_meta(d).get("name")), False)
 
 
+def neighbours(found: Mapping[str, Any], drafted: Sequence[Mapping[str, Any]],
+               entry: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The other pools in `entry`'s namespace, for `build_pool`: the other
+    drafted pools, then every InferencePool of the find that no drafted pool
+    holds. A pool the owner did not pick, or dropped, still has its servers
+    in the namespace (#252), so the drafted pool needs a server_label. The
+    two halves of a joined prefill/decode pair are one drafted pool, so
+    neither counts as the other's neighbour."""
+    ns = entry["namespace"]
+    others: list[Mapping[str, Any]] = [o for o in drafted
+                                       if o is not entry and o["namespace"] == ns]
+    held = {(ip["namespace"], ip["name"]) for e in drafted for ip in e["inference_pools"]}
+    others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
+               if ip.get("namespace") == ns and (ip.get("namespace"), ip.get("name")) not in held]
+    return others
+
+
 def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
                others_in_ns: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any],
                                                                      list[dict[str, Any]],
@@ -1055,7 +1072,7 @@ def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
         notes.append(f"pool {pid}: no workload in {ns} carries the InferencePool's labels, so "
                      "no server count, model or GPU was found")
     tpls = [m[2] for m in matched]
-    # A server label, only when the namespace holds another picked pool.
+    # A server label, only when the namespace holds another pool, picked or not.
     if others_in_ns:
         keys = sorted({k for p in ips for k in p["selector"]})
         pick = None
@@ -1262,15 +1279,9 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
                    namespaces=[e["namespace"] for e in chosen])
     replies, gaps = read_namespaces(found, chosen, runner=runner, environ=environ)
     pools, epps, notes = [], [], []
-    picked = {(ip["namespace"], ip["name"]) for e in chosen for ip in e["inference_pools"]}
     for entry in chosen:
-        others = [o for o in chosen if o is not entry and o["namespace"] == entry["namespace"]]
-        # An InferencePool the owner did not pick still shares the namespace
-        # (#252): its servers are there too, so the pool needs a server_label.
-        others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
-                   if ip.get("namespace") == entry["namespace"]
-                   and (ip.get("namespace"), ip.get("name")) not in picked]
-        p, e, n = build_pool(entry, replies[entry["namespace"]], others)
+        p, e, n = build_pool(entry, replies[entry["namespace"]],
+                             neighbours(found, chosen, entry))
         pools.append(p)
         epps.extend(e)
         notes.extend(n)

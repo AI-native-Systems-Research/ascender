@@ -528,8 +528,8 @@ def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
         raise FastError("no pool is left to watch; nothing was drafted")
     pools, epps, notes = [], [], []
     for entry in merged:
-        others = [o for o in merged if o is not entry and o["namespace"] == entry["namespace"]]
-        p, e, n = cd.build_pool(entry, replies[entry["namespace"]], others)
+        p, e, n = cd.build_pool(entry, replies[entry["namespace"]],
+                                cd.neighbours(found, merged, entry))
         pools.append(p)
         epps.extend(e)
         notes.extend(n)
