@@ -219,3 +219,34 @@ def test_the_test_cluster_is_core_testdata():
     assert TEST_CLUSTER.is_file()
     assert TEST_CLUSTER.parent.name == "testdata"
     assert Path(TEST_CLUSTER).resolve().parents[1].name == "core"
+
+
+def test_a_dry_run_whose_every_phase_raises_fails_and_lists_the_errors(
+        capsys, tmp_path, monkeypatch):
+    """Issue 415: a broken dry run is not an empty list. It exits non-zero,
+    prints no question, and names each error on stderr."""
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("made up")
+    for name in ("resolve_servers", "discover_census", "scrape_coverage", "check_traffic",
+                 "liveness", "classifier_inputs", "score_metric"):
+        monkeypatch.setattr(pg.Analyzer, name, boom)
+    code = pg.main(["run", "--dry-run", "--at", str(BASE_TS), *CLUSTER_ARGS,
+                    "--state", str(tmp_path / "s")])
+    out = capsys.readouterr()
+    assert code != pg.EXIT_OK
+    assert "[  1]" not in out.out
+    assert "dry run failed: every phase raised" in out.err
+    assert "discover_census: RuntimeError: made up" in out.err
+
+
+def test_a_dry_run_that_asks_nothing_after_an_error_fails(capsys, tmp_path, monkeypatch):
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("made up")
+    for name in ("discover_census", "scrape_coverage", "check_traffic", "liveness",
+                 "classifier_inputs", "score_metric"):
+        monkeypatch.setattr(pg.Analyzer, name, boom)
+    monkeypatch.setattr(pg.Analyzer, "resolve_servers", lambda self: None)
+    code = pg.main(["run", "--dry-run", "--at", str(BASE_TS), *CLUSTER_ARGS,
+                    "--state", str(tmp_path / "s")])
+    assert code != pg.EXIT_OK
+    assert "dry run failed: nothing was asked" in capsys.readouterr().err

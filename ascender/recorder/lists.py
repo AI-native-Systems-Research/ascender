@@ -156,6 +156,10 @@ _RP_LINE = re.compile(r"^\s+(guard\[\d+\])\s+\S+:\s(.*)$|^\s+(value|corroborate)
 #: once before any rule. Its label is the rule pack's own (`servers.pods`).
 _RP_SERVERS = re.compile(r"^\s+servers\[([^\]]+)\]:\s(.*)$")
 _NUMBERED = re.compile(r"^\[\s*(\d+)\] ?(.*)$")
+#: The line a dry run prints when it has nothing to ask, and why (issue 415).
+#: A parser takes an empty list only with it: without a reason, an empty
+#: list may be a tool that broke or changed its print format.
+_NOTHING = re.compile(r"^# nothing to ask: (.+?)\s*$")
 
 
 @dataclass
@@ -167,9 +171,20 @@ class RawQ:
     pool: Optional[str] = None       # the pool whose dry run asked it
 
 
+def nothing_to_ask(text: str) -> Optional[str]:
+    """The reason a dry run gave for asking nothing (`# nothing to ask:
+    <reason>`), or None when it gave none."""
+    for line in text.splitlines():
+        m = _NOTHING.match(line)
+        if m:
+            return m.group(1)
+    return None
+
+
 def parse_rule_pack(text: str) -> list[RawQ]:
     """Parse `run_rules.py run --dry-run`. Labels are `<rule>/<part>`, and
-    `servers.pods` for the pool's server-name question (shared namespace)."""
+    `servers.pods` for the pool's server-name question (shared namespace).
+    No question is an error unless the dry run said why (`nothing_to_ask`)."""
     out: list[RawQ] = []
     rule = None
     for line in text.splitlines():
@@ -192,8 +207,8 @@ def parse_rule_pack(text: str) -> list[RawQ]:
         else:
             part, name, query = m.group(3), f"{m.group(3)}[{m.group(4)}]", m.group(5)
         out.append(RawQ(f"{rule}/{name}", query.strip(), rule=rule, part=part))
-    if not out:
-        raise ValueError("rule-pack dry run printed no queries")
+    if not out and nothing_to_ask(text) is None:
+        raise ValueError("rule-pack dry run printed no queries, and no reason")
     return out
 
 
@@ -203,7 +218,8 @@ def parse_rule_lookbacks(text: str) -> dict[str, str]:
 
 def parse_numbered(text: str) -> list[str]:
     """Parse `[  1] <query>` lines (peer group and headroom). A line that does
-    not start a new entry continues the previous one (multi-line queries)."""
+    not start a new entry continues the previous one (multi-line queries).
+    No question is an error unless the dry run said why (`nothing_to_ask`)."""
     out: list[str] = []
     for line in text.splitlines():
         m = _NUMBERED.match(line)
@@ -213,8 +229,8 @@ def parse_numbered(text: str) -> list[str]:
             out.append(m.group(2))
         elif out and line.strip() and not line.startswith("#"):
             out[-1] += "\n" + line
-    if not out:
-        raise ValueError("dry run printed no queries")
+    if not out and nothing_to_ask(text) is None:
+        raise ValueError("dry run printed no queries, and no reason")
     return out
 
 
@@ -769,8 +785,15 @@ def cluster_for_day(day: date, workspace: Optional[Path],
 
 
 def _renumber(stdouts: list[str]) -> str:
-    """One `[  i] <query>` list from several dry runs (one per pool)."""
-    queries = [q for text in stdouts for q in parse_numbered(text)]
+    """One `[  i] <query>` list from several dry runs (one per pool). A run
+    that does not parse adds nothing here: `_build_from` parses each run
+    again and leaves its pool out with the error."""
+    def parsed(text: str) -> list[str]:
+        try:
+            return parse_numbered(text)
+        except ValueError:
+            return []
+    queries = [q for text in stdouts for q in parsed(text)]
     return "".join(f"[{i:3d}] {q}\n" for i, q in enumerate(queries, 1))
 
 
@@ -960,12 +983,16 @@ class Built:
     #: run that failed. The day stays due for each until it is fixed
     #: (`pools_left_out`). A pool still onboarding is never one of them.
     broken: dict[str, str] = field(default_factory=dict)
+    #: pool -> {tool: why}: a listed pool for which a tool asked nothing,
+    #: and the reason it printed (`nothing_to_ask`). Not a quiet day.
+    asked_nothing: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _runs(dry_tool: dict[str, Any]) -> list[dict[str, Any]]:
     """A tool's per-pool dry runs; canned output with only "stdout" is one
-    run for no particular pool."""
-    if dry_tool.get("runs"):
+    run for no particular pool. An empty "runs" is no run at all (headroom
+    on a day whose only listed pool is provisional), not canned output."""
+    if "runs" in dry_tool:
         return dry_tool["runs"]
     return [{"pool": None, "stdout": dry_tool["stdout"], "sidecar": dry_tool.get("sidecar")}]
 
@@ -1022,12 +1049,12 @@ def _build(day: date, detectors_dir: Path, workspace: Optional[Path],
         built = _build_from(day, detectors_dir, workspace, dry, cluster, ids,
                             traffic=info.get("traffic_blocks"))
         built.traffic = info["traffic"]
-        built.unlisted = dict(info["unlisted"])
         failed = {p: f"its dry run failed ({why})" for p, why in failed.items()}
-        built.unlisted.update(failed)
+        # `built.broken` here: a pool whose dry-run output did not parse.
+        built.unlisted = {**info["unlisted"], **built.broken, **failed}
         # A failed dry run asked nothing for the pool, though it should have:
         # the day stays due for it, as for a broken facts file.
-        built.broken = {**broken, **failed}
+        built.broken = {**broken, **built.broken, **failed}
         return built
 
 
@@ -1040,27 +1067,60 @@ def _build_from(day: date, detectors_dir: Path, workspace: Optional[Path],
     if pool_ids is not None:                     # no stand-in pool ever owns a question
         pools = [p for p in pools if p["id"] in pool_ids]
 
-    per_tool: dict[str, list[RawQ]] = {t: [] for t in TOOLS}
-    for run in _runs(dry["rule_pack"]):
-        raws = parse_rule_pack(run["stdout"])
-        raws += _rule_pack_downgrade(detectors_dir, parse_rule_lookbacks(run["stdout"]), cluster,
-                                     pools=None if run["pool"] is None else [run["pool"]],
-                                     traffic=traffic)
+    # Each pool's output is parsed on its own, as its dry runs ran: output
+    # that does not parse leaves only that pool out (`broken`, so the day
+    # stays due for it), with the tool's name. Only when every pool's fails
+    # does the list fail. Canned output for no pool fails as it is.
+    per_pool: dict[Optional[str], dict[str, list[RawQ]]] = {}
+    unparsed: dict[str, str] = {}
+    first_error: Optional[ValueError] = None
+    asked_nothing: dict[str, dict[str, str]] = {}
+
+    def parse(tool: str, run: dict[str, Any]) -> list[RawQ]:
+        if tool == "rule_pack":
+            raws = parse_rule_pack(run["stdout"])
+            raws += _rule_pack_downgrade(
+                detectors_dir, parse_rule_lookbacks(run["stdout"]), cluster,
+                pools=None if run["pool"] is None else [run["pool"]], traffic=traffic)
+        else:
+            raws = label_from_sidecar(parse_numbered(run["stdout"]), run["sidecar"])
         for r in raws:
             r.pool = r.pool or run["pool"]
-        per_tool["rule_pack"] += raws
-    for tool in ("peer_group", "headroom"):
+        return raws
+
+    for tool in TOOLS:
         for run in _runs(dry[tool]):
-            raws = label_from_sidecar(parse_numbered(run["stdout"]), run["sidecar"])
-            for r in raws:
-                r.pool = run["pool"]
-            per_tool[tool] += raws
+            pid = run["pool"]
+            if pid in unparsed:
+                continue
+            try:
+                raws = parse(tool, run)
+            except ValueError as exc:
+                if pid is None:
+                    raise
+                unparsed[pid] = f"its {tool} question list did not parse ({exc})"
+                first_error = first_error or exc
+                per_pool.pop(pid, None)
+                asked_nothing.pop(pid, None)
+                continue
+            # The tool prints the line only when it printed no question.
+            why = nothing_to_ask(run["stdout"])
+            if why is not None and pid is not None:
+                asked_nothing.setdefault(pid, {})[tool] = why
+            per_pool.setdefault(pid, {t: [] for t in TOOLS})[tool] += raws
+    if first_error is not None and not per_pool:
+        raise first_error
+    per_tool: dict[str, list[RawQ]] = {t: [] for t in TOOLS}
+    for raws_by_tool in per_pool.values():
+        for tool in TOOLS:
+            per_tool[tool] += raws_by_tool[tool]
     # The shared traffic questions are recorded once, under the recorder's
     # extras, never again under a tool (deduped by text across all tools).
     shared = {normalize(q.query) for q in shared_questions(moment)}
     from detectors.core import traffic as core_traffic
     shared |= {normalize(q) for q in core_traffic.all_traffic_texts()}
-    built = Built(questions=[])
+    built = Built(questions=[], broken=unparsed, unlisted=dict(unparsed),
+                  asked_nothing=asked_nothing)
     for tool in TOOLS:
         raws = [r for r in per_tool[tool] if normalize(r.query) not in shared]
         for r in dedupe(raws):
@@ -1537,6 +1597,11 @@ def _cmd_list(args: argparse.Namespace) -> int:
     snap = write_snapshot(args.day, ws, det, built=built)
     counts = {t: sum(1 for q in qs if q.tool == t) for t in TOOLS}
     print(f"wrote {snap / 'questions.jsonl'}: {len(qs)} questions {counts}")
+    for pool, tools in built.asked_nothing.items():
+        for tool, why in tools.items():
+            print(f"  {pool}: {tool} asks nothing: {why}")
+    for pool, why in built.unlisted.items():
+        print(f"  {pool}: not listed: {why}")
     return 0
 
 

@@ -923,3 +923,107 @@ def test_a_facts_file_that_does_not_load_is_not_taken_for_a_new_pool(tmp_path, p
         lists._build(DAY, REAL, ws)
     assert "maple" in str(exc.value)
     assert not lists.broken_facts(ws, []) and lists.broken_facts(ws, ["maple"])
+
+
+# --------------------------------------------------------------------------- #
+# A dry run with nothing to ask (issue 415)
+# --------------------------------------------------------------------------- #
+
+def test_an_empty_list_is_taken_only_with_a_reason():
+    why = "# nothing to ask: no rule runs for this pool (2 rules, each says why above)\n"
+    assert lists.parse_rule_pack("# r (sanity, lookback 1d)\n  not run for this pool: off\n"
+                                 + why) == []
+    assert lists.parse_numbered(why) == []
+    assert lists.nothing_to_ask(why).startswith("no rule runs for this pool")
+    with pytest.raises(ValueError, match="no reason"):
+        lists.parse_numbered("\n# 0 queries.\n")
+    with pytest.raises(ValueError, match="no reason"):
+        lists.parse_rule_pack("# r (sanity, lookback 1d)\n  not run for this pool: off\n")
+
+
+def test_no_run_for_any_pool_is_not_canned_output():
+    """headroom has no run on a day whose only listed pool is provisional:
+    an empty `runs` is no run, never one run of empty canned text."""
+    assert lists._runs({"runs": [], "stdout": ""}) == []
+    assert lists._runs({"stdout": "x"}) == [{"pool": None, "stdout": "x", "sidecar": None}]
+
+
+def _two_pool_dry(tmp_path, b_peer_stdout):
+    (tmp_path / "cluster.yaml").write_text(TWO_POOLS)
+    a_q = 'count(vllm:x{namespace="shared", llm_d_ai_guide="a-guide"})'
+    b_q = 'count(vllm:x{namespace="shared", llm_d_ai_guide="b-guide"})'
+    dry = canned_dry()
+    dry["rule_pack"] = {"cluster": str(tmp_path / "cluster.yaml"), "runs": [
+        {"pool": p, "stdout": f"# r (sanity, lookback 1d)\n  value[v]: {q}\n"}
+        for p, q in (("a", a_q), ("b", b_q))]}
+    dry["peer_group"] = {"runs": [
+        {"pool": "a", "stdout": numbered([a_q + " > 0"]),
+         "sidecar": sidecar(["pa"], [a_q + " > 0"])},
+        {"pool": "b", "stdout": b_peer_stdout, "sidecar": []}]}
+    dry["headroom"] = {"runs": []}
+    return dry
+
+
+def test_one_pools_empty_output_with_no_reason_leaves_only_that_pool_out(tmp_path, detectors):
+    dry = _two_pool_dry(tmp_path, "")
+    built = lists._build(DAY, detectors, tmp_path, dry=dry)
+    assert {q.pool for q in built.questions} - {CLUSTER} == {"a"}
+    assert set(built.broken) == set(built.unlisted) == {"b"}
+    assert "peer_group" in built.broken["b"] and "no reason" in built.broken["b"]
+    assert built.asked_nothing == {}
+
+
+def test_one_pools_empty_output_with_a_reason_is_listed_and_says_why(tmp_path, detectors):
+    dry = _two_pool_dry(tmp_path, "# nothing to ask: made up\n")
+    built = lists._build(DAY, detectors, tmp_path, dry=dry)
+    assert {q.pool for q in built.questions} - {CLUSTER} == {"a", "b"}
+    assert built.broken == {} and built.unlisted == {}
+    assert built.asked_nothing == {"b": {"peer_group": "made up"}}
+
+
+def test_every_pools_output_failing_still_fails_the_list(tmp_path, detectors):
+    dry = _two_pool_dry(tmp_path, "")
+    dry["peer_group"]["runs"][0]["stdout"] = ""
+    dry["peer_group"]["runs"][0]["sidecar"] = []
+    with pytest.raises(ValueError, match="no reason"):
+        lists._build(DAY, detectors, tmp_path, dry=dry)
+
+
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_a_pool_with_every_rule_off_is_listed_with_the_reason(tmp_path):
+    """The rule pack asks nothing and says why; peer group and headroom ask
+    as usual, and the day is not held for the pool."""
+    import yaml
+    ws = tmp_path / "ws"
+    shutil.copytree(helpers.TESTDATA, ws)
+    (ws / "cluster-test.yaml").rename(ws / "cluster.yaml")
+    path = ws / "rules" / "fitted.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    rules = doc["pools"]["maple"]["rules"]
+    for rid in rules:
+        rules[rid] = {"state": "off", "why": "made up"}
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    built = lists._build(DAY, REAL, ws)
+    tools = {q.tool for q in built.questions if q.pool == "maple"}
+    assert {"peer_group", "headroom"} <= tools
+    # Only the recorder's own extra (`_rule_pack_downgrade`) is left.
+    assert all(q.label.endswith("/downgrade_saturation") for q in built.questions
+               if q.tool == "rule_pack")
+    assert built.broken == {} and built.unlisted == {}
+    assert built.asked_nothing["maple"]["rule_pack"].startswith("no rule runs for this pool")
+    snap = lists.write_snapshot(DAY, ws, REAL, built=built)
+    assert lists.pools_left_out(snap) == {}
+
+
+def test_record_list_says_which_tool_asked_nothing_and_which_pool_is_left_out(
+        tmp_path, monkeypatch, capsys):
+    built = lists.Built(questions=[], unlisted={"b": "its peer_group question list did not "
+                                                     "parse (made up)"},
+                        asked_nothing={"a": {"rule_pack": "made up"}})
+    monkeypatch.setattr(lists, "_build", lambda day, det, ws: built)
+    monkeypatch.setattr(lists, "write_snapshot", lambda *a, **k: tmp_path)
+    args = type("A", (), {"day": DAY, "workspace": str(tmp_path), "detectors": str(tmp_path)})
+    assert lists._cmd_list(args) == 0
+    out = capsys.readouterr().out
+    assert "  a: rule_pack asks nothing: made up" in out
+    assert "  b: not listed: its peer_group question list did not parse" in out
