@@ -1979,6 +1979,10 @@ def _cmd_show(args: argparse.Namespace) -> int:
     ws = _ws(args)
     if ws is None:
         return 2
+    if args.days < 1:
+        # [-0:] would be every stored day, and a negative count all but the oldest.
+        print("STOPPED: --days must be 1 or more")
+        return 1
     days = stored_days(ws)[-args.days:][::-1]
     if not days:
         print("No day has a router check yet (ascender routers check --day D, or the tick).")

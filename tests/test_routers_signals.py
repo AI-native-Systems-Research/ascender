@@ -134,6 +134,19 @@ def test_cli_check_and_show(ws, capsys):
     assert "2026-11-14:" in out and "1 takeover(s)" in out
 
 
+def test_cli_show_refuses_a_days_count_below_one(ws, capsys):
+    """--days 0 or a negative count is refused, never read as "every day"
+    (a [-0:] slice) or "all but the oldest" (a negative one)."""
+    from ascender import cli
+    rf.write_day(ws, rf.DAY, rf.serving([(A1, 0, T), (B1, T, rf.STEPS)]))
+    assert cli.main(["routers", "check", "--workspace", str(ws), "--day", rf.DAY]) == 0
+    capsys.readouterr()
+    for n in ("0", "-1"):
+        assert cli.main(["routers", "show", "--workspace", str(ws), "--days", n]) == 1
+        out = capsys.readouterr().out
+        assert "STOPPED: --days must be 1 or more" in out and "2026-11-14:" not in out
+
+
 def test_cli_check_stops_on_a_day_with_no_verdict(ws, capsys):
     from ascender import cli
     assert cli.main(["routers", "check", "--workspace", str(ws), "--day", rf.DAY]) == 1
