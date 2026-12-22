@@ -155,6 +155,9 @@ NAMES: tuple[str, ...] = tuple(s.name for s in STEPS)
 #: meets, when the owner chose to start from today's data so far
 #: (`ascender record so-far`, then `--so-far`; owner, 2026-12-09).
 SO_FAR_OK = ("fit", "cost")
+#: What those steps need in place of the stored day then: the capture reads
+#: Prometheus, so the logins (and through them the guard) come first.
+SO_FAR_NEEDS = "logins"
 #: What comes after setup (phase F, not part of it).
 AFTER = "the first tick: follow <repo>/skills/ascender-tick/SKILL.md"
 

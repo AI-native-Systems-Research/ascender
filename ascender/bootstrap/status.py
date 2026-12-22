@@ -1295,8 +1295,10 @@ def _rows(ctx: Context) -> list[dict[str, Any]]:
         for n in s.needs:
             if n == "snapshot" and s.name in steps.SO_FAR_OK and _so_far(ctx):
                 # The owner chose to start from today's data so far
-                # (`ascender record so-far`; owner, 2026-12-09).
-                continue
+                # (`ascender record so-far`; owner, 2026-12-09). The capture
+                # stands in for the stored day only: it needs the logins, as
+                # the capture does, so the guard stays first.
+                n = steps.SO_FAR_NEEDS
             if n == steps.FINISHED_DAY:
                 # It only holds back the start: a done step is done.
                 block = None if c.done else finished_day_block(ctx)
