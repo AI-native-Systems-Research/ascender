@@ -318,3 +318,196 @@ def test_an_explicit_workspace_is_used_as_given(ws, monkeypatch, capsys):
     monkeypatch.setenv("ASCENDER_WORKSPACE", "/nonexistent/other")
     assert main(["record", "daily", "--workspace", str(ws)]) == 2
     assert FIXED_DUE in capsys.readouterr().out
+
+
+# --- the run's stops and skips, and its preview -------------------------------
+
+def _stub_day(monkeypatch, *, export_rc=0, failed=(), complete=True):
+    """Every step of a day stubbed: nothing is asked, built or exported."""
+    from types import SimpleNamespace
+    from ascender.recorder import lists
+    monkeypatch.setattr(record, "ask_traffic_first", lambda *a, **k: {})
+    monkeypatch.setattr(daily, "_write_carry", lambda *a, **k: None)
+    monkeypatch.setattr(lists, "write_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(record, "record_day",
+                        lambda *a, **k: SimpleNamespace(not_collected=list(failed)))
+    monkeypatch.setattr(rawdata, "export_days", lambda *a, **k: export_rc)
+    monkeypatch.setattr(daily, "day_complete", lambda *a, **k: complete)
+
+
+def _missed(ws):
+    p = ws / "snapshots" / "missed.jsonl"
+    return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
+
+
+def test_nothing_due_says_so_and_sends_nothing(ws, monkeypatch):
+    monkeypatch.setattr(daily, "days_due", lambda w: [])
+    monkeypatch.setattr(record, "probe_retention",
+                        lambda *a, **k: pytest.fail("no probe when nothing is due"))
+    said = []
+    assert daily.run_daily(ws, pause_s=0, out=said.append) == 0
+    assert said == ["Nothing due: every day up to yesterday is complete."]
+
+
+@pytest.mark.parametrize("stop", [daily.SafetyError("made-up refusal"),
+                                  rawdata.StopExport("made-up refusal")])
+def test_a_safety_stop_notes_the_day_and_ends_the_run(ws, monkeypatch, stop):
+    """A refused request stops the whole run at once: later days are not
+    tried, the probe is not refreshed, and the day is noted missed."""
+    monkeypatch.setattr(daily, "days_due", lambda w: [date(2026, 11, 17), date(2026, 11, 18)])
+    tried = []
+
+    def ask(day, *a, **k):
+        tried.append(day)
+        raise stop
+    monkeypatch.setattr(record, "ask_traffic_first", ask)
+    monkeypatch.setattr(record, "probe_retention",
+                        lambda *a, **k: pytest.fail("no probe after a stop"))
+    said = []
+    assert daily.run_daily(ws, pause_s=0, out=said.append) == 1
+    assert tried == ["2026-11-17"]
+    assert "STOPPED on 2026-11-17: made-up refusal" in said
+    assert [(m["day"], m["why"]) for m in _missed(ws)] == [("2026-11-17", "made-up refusal")]
+
+
+@pytest.mark.parametrize("refusal", [daily.SafetyError("made-up safety"),
+                                     ValueError("made-up stale yes")])
+def test_a_refused_probe_does_not_lose_the_recorded_days(ws, monkeypatch, refusal):
+    monkeypatch.setattr(daily, "days_due", lambda w: [date(2026, 11, 17)])
+    _stub_day(monkeypatch)
+
+    def probe(*a, **k):
+        raise refusal
+    monkeypatch.setattr(record, "probe_retention", probe)
+    said = []
+    assert daily.run_daily(ws, pause_s=0, out=said.append) == 0
+    assert f"probe skipped: {refusal}" in said
+    assert _missed(ws) == []
+
+
+def test_a_stopped_export_and_failed_items_are_both_the_reason(ws, monkeypatch):
+    monkeypatch.setattr(daily, "days_due", lambda w: [date(2026, 11, 17)])
+    _stub_day(monkeypatch, export_rc=1, failed=[{"what": "q1"}, {"what": "q2"},
+                                                {"what": "retention probe"}])
+    monkeypatch.setattr(record, "probe_retention", lambda *a, **k: None)
+    assert daily.run_daily(ws, pause_s=0, out=lambda s: None) == 1
+    # The retention probe is not one of the day's items.
+    assert [m["why"] for m in _missed(ws)] == ["export stopped; 2 items not collected"]
+
+
+def test_a_day_left_with_raw_data_to_export_says_so(ws, monkeypatch):
+    monkeypatch.setattr(daily, "days_due", lambda w: [date(2026, 11, 17)])
+    _stub_day(monkeypatch, complete=False)
+    monkeypatch.setattr(record, "probe_retention", lambda *a, **k: None)
+    assert daily.run_daily(ws, pause_s=0, out=lambda s: None) == 1
+    assert [m["why"] for m in _missed(ws)] == ["not complete yet (raw data left to export)"]
+
+
+@pytest.mark.parametrize("where", ["replies/replies.jsonl", "export.jsonl"])
+def test_an_expired_token_stops_the_run_and_says_how_to_renew_it(ws, monkeypatch, where):
+    """A 401/403 among a failed day's last answers: the run stops before the
+    next day and names the owner's token script, never running it."""
+    monkeypatch.setattr(daily, "days_due", lambda w: [date(2026, 11, 17), date(2026, 11, 18)])
+    _stub_day(monkeypatch, export_rc=1)
+    days = []
+    real_note = daily._note_missed
+    monkeypatch.setattr(daily, "_note_missed",
+                        lambda w, d, why: (days.append(d), real_note(w, d, why)))
+    p = ws / "snapshots" / "2026-11-17" / where
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"http_status": 200}) + "\n" + json.dumps({"http_status": 401}) + "\n")
+    probed = []
+    monkeypatch.setattr(record, "probe_retention", lambda *a, **k: probed.append(1))
+    said = []
+    assert daily.run_daily(ws, pause_s=0, out=said.append) == 1
+    assert days == [date(2026, 11, 17)]          # 2026-11-18 is never tried
+    text = "\n".join(said)
+    assert "login token looks expired" in text and "refresh-prom-token.sh" in text
+    assert str(ws) in text
+    assert probed == [1]                         # the probe still runs after the break
+
+
+def test_ok_answers_are_not_an_expired_token(ws):
+    p = ws / "snapshots" / "2026-11-17" / "replies" / "replies.jsonl"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps({"http_status": 200}) + "\n" + json.dumps({"http_status": 500}) + "\n")
+    assert not daily._auth_failed(ws, date(2026, 11, 17))
+    assert not daily._auth_failed(ws, date(2026, 11, 18))    # no files at all
+
+
+def test_a_carry_that_cannot_be_written_is_said_and_the_day_goes_on(ws, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("made-up carry failure")
+    monkeypatch.setattr(record, "asks_endpoints", broken)
+    said = []
+    daily._write_carry(ws, date(2026, 11, 17), said.append)
+    assert said == ["  the traffic carry for 2026-11-17 could not be written (RuntimeError: "
+                    "made-up carry failure); the verdict run writes it"]
+
+
+def test_the_preview_says_when_a_list_cannot_be_built(ws, monkeypatch):
+    from ascender.recorder import lists
+
+    def build(*a, **k):
+        raise ValueError("made-up build failure")
+    monkeypatch.setattr(lists, "_build", build)
+    said = []
+    plan = daily.preview_plan(ws, [date(2026, 11, 17)], say=said.append)
+    assert said == ["The question list for 2026-11-17 cannot be built: ValueError: made-up "
+                    "build failure. The run would reuse another day's list."]
+    day = plan["days"]["2026-11-17"]
+    assert day["unlisted"] == {} and day["_cluster"] >= 1     # buildinfo at least
+    assert plan["total"] >= day["_cluster"] + plan["probe"]
+
+
+def test_preview_requests_is_the_plans_total(ws, monkeypatch):
+    monkeypatch.setattr(daily, "preview_plan", lambda w, due: {"total": 7})
+    assert daily.preview_requests(ws, [date(2026, 11, 17)]) == 7
+
+
+def test_plan_lines_say_each_pools_share_in_plain_words():
+    plan = {"probe": 3, "days": {"2026-11-17": {
+        "_cluster": 4,
+        "pools": {"p": {"questions": 2, "export": 5, "export_how": "left to fetch"},
+                  "q": {"questions": 1, "export": 0, "export_how": "estimate"}},
+        "unlisted": {"r": "its facts file is broken"}}}}
+    assert daily.plan_lines(plan) == [
+        "   2026-11-17: 4 cluster-wide (every namespace at once)",
+        "   2026-11-17: pool p: 2 questions, 5 raw data requests (left to fetch)",
+        "   2026-11-17: pool q: 1 questions, 0 raw data requests",
+        "   2026-11-17: pool r: no detector questions: its facts file is broken",
+        "   retention probe: 3",
+    ]
+
+
+def test_record_daily_with_nothing_due_sends_nothing(ws, monkeypatch, capsys):
+    from ascender.cli import main
+    monkeypatch.setattr(daily, "days_due", lambda w: [])
+    monkeypatch.setattr(daily, "preview_plan", lambda *a, **k: pytest.fail("no preview"))
+    assert main(["record", "daily", "--workspace", str(ws)]) == 2
+    assert capsys.readouterr().out == "Days due: none.\nNothing to send.\n"
+
+
+def test_record_daily_lists_each_pool_only_with_more_than_one(ws, monkeypatch, capsys):
+    from ascender.cli import main
+    monkeypatch.setattr(daily, "days_due", lambda w: [date(2026, 11, 17)])
+    plan = {"total": 9, "probe": 1, "days": {"2026-11-17": {
+        "_cluster": 2, "pools": {"p": {"questions": 6, "export": 0}}, "unlisted": {}}}}
+    monkeypatch.setattr(daily, "preview_plan", lambda *a, **k: plan)
+    assert main(["record", "daily", "--workspace", str(ws)]) == 2
+    one = capsys.readouterr().out
+    assert "This would send 9 GET requests" in one and "pool p:" not in one
+    with (ws / "cluster.yaml").open("a") as f:
+        f.write("  - id: q\n    namespace: ns2\n")
+    assert main(["record", "daily", "--workspace", str(ws)]) == 2
+    two = capsys.readouterr().out
+    assert "   2026-11-17: pool p: 6 questions, 0 raw data requests" in two
+    assert "This would send 9 GET requests" in two
+
+
+def test_record_daily_confirm_runs_the_recording(ws, monkeypatch):
+    from ascender.cli import main
+    seen = []
+    monkeypatch.setattr(daily, "run_daily", lambda w, pause_s: seen.append((w, pause_s)) or 0)
+    assert main(["record", "daily", "--workspace", str(ws), "--confirm", "--pause", "0"]) == 0
+    assert seen == [(ws, 0.0)]
