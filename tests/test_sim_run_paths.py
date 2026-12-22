@@ -249,6 +249,10 @@ def test_a_load_whose_engine_refuses_mid_run_is_left_out(lw, monkeypatch):
     left = doc["load"]["left_out"]
     assert [x["value"] for x in left] == [1.5]
     assert left[0]["why"].startswith("an engine refused part of the twin in its run: ")
+    # The twin can't tell at x1.5, so x2 is not the sure first limit.
+    lim = doc["limit"]
+    assert lim["k"] == 2 and lim["sure"] is False and lim["unsure"][0]["k"] == 1.5
+    assert lim["words"].startswith("the limit is at load x2 or lower: ")
 
 
 def test_main_prints_a_load_run_s_loads_and_limit(lw, capsys):
