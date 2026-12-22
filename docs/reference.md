@@ -611,7 +611,10 @@ Whatever the standing rule says, these still wait for you:
   These widen what
   Ascender reads or runs, so only your go puts them in, never the standing
   rule. With no `--name`, a second change of the same kind on the same day
-  gets the next free name (`<name>-2`). The page's Configuration view drafts every one. You may still edit the file by hand; the next run
+  gets the next free name (`<name>-2`). A go is refused once
+  `cluster.yaml` changed since the draft (another go, or a hand edit):
+  the card then says it is out of date, names the change that moved the
+  file, and asks you to draft the same edits again. The page's Configuration view drafts every one. You may still edit the file by hand; the next run
   reads it. A pool with several routers (prefill and decode, each with its
   own InferencePool) lists them all: `inference_pool: [a, b]`. A pool whose
   routers share one InferencePool's traffic on purpose says
