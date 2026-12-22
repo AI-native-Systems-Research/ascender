@@ -37,6 +37,7 @@ other test in the repo.
 | `traffic/` | per-pool traffic check; server-to-pool inference (a package, below) | no | no |
 | `timing.py` | one moment per run; folder/window names; run kinds; output header | no | no |
 | `files.py` | atomic writes | no | yes |
+| `cli_args.py` | `at_least(n)`: the argparse type every whole-number option takes (a value below `n` is refused when the command line is read) | no | no |
 | `facts.py` | per-pool facts in the workspace: rule fitting, baselines, cost model path, model, expected pods | no | reads them; `copy_facts` writes via `files.py` |
 
 `files.py` is a seventh module, not in the original list: the rule "every
