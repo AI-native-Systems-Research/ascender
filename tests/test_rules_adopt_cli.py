@@ -187,6 +187,31 @@ def test_running_it_twice_changes_nothing_the_second_time(ws, capsys):
     assert len(_events(ws)) == 1
 
 
+def test_a_bare_on_or_off_typed_by_hand_is_the_same_state(ws, capsys):
+    # YAML reads a bare on / off as true / false; the fit is the same as the
+    # draft's, so nothing changes and the owner's own why stays.
+    _fitted(ws).parent.mkdir(exist_ok=True)
+    _fitted(ws).write_text(f"""\
+schema: fitted/1
+pools:
+  pine:
+    fitted_by: {WHO}
+    fitted_on: '{DAY}'
+    rules:
+      made-up-off:
+        state: off
+        why: 'Avery: off until the exporter is fixed.'
+      made-up-rule:
+        state: on
+        why: 'Onboarding: every metric it needs is live.'
+        levels: {{warn_above: 5}}
+""")
+    text = _fitted(ws).read_text()
+    rc, out = _cli(capsys, ws)
+    assert rc == 0 and "nothing to change" in out and "short code" not in out, out
+    assert _fitted(ws).read_text() == text and not _events(ws)
+
+
 def test_a_pool_not_in_cluster_yaml_or_a_draft_outside_the_workspace_stops(ws, capsys,
                                                                            tmp_path):
     rc = cli.main(["rules", "adopt", "--workspace", str(ws), "--pool", "birch",
