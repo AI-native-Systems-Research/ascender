@@ -211,6 +211,14 @@ def _pools_for(obj: Mapping[str, Any], rtype: str, ns: str, cluster: scope.Clust
     return sorted(p.id for p in here), False
 
 
+def workload_pools(obj: Mapping[str, Any], rtype: str, ns: str,
+                   cluster: scope.Cluster) -> tuple[list[str], bool]:
+    """(pool ids, told): the pools a workload belongs to, as the config
+    diff places it (an EPP by its pool, else by its labels)."""
+    epp = _is_epp(obj, rtype, [e.name for e in cluster.epps])
+    return _pools_for(obj, rtype, ns, cluster, epp)
+
+
 def config_facts(folder: Path, cluster: scope.Cluster) -> dict[str, Any]:
     """One snapshot's cluster config, flattened and keyed. Status
     "not collected" (with why) when the snapshot holds none."""
