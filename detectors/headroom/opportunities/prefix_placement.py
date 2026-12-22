@@ -154,8 +154,8 @@ CAVEATS = (
     "profile (load guards and the affinity filter). The cost model's haircut on "
     "`filtered` is {haircut}. {sensitivity}",
     "Gap A is {gap_a}. THE PICKER IS FINE. Do not spend time on picker tuning.",
-    "EPP routing-time misses (2.9% of prompt tokens) and engine-side "
-    "local_compute ({local_compute}) disagree by ~2x. Expected — a routing-time "
+    "EPP routing-time misses ({miss_share} of prompt tokens) and engine-side "
+    "local_compute ({local_compute}) can disagree. Expected — a routing-time "
     "prediction versus an engine-time fact. The smaller is used as a ceiling.",
     "The fourth rung is precise-producer only. If the producer type ever "
     "changes to approx, this entry must go DARK, not degrade quietly.",
@@ -194,8 +194,9 @@ def _measured(value: Any, fmt: str) -> str:
 def words_for(ctx: RunContext, measured: Optional[Mapping[str, Any]] = None
               ) -> dict[str, str]:
     """The numbers for CAVEATS, RECOMMENDED_ACTION and HOW_TO_VERIFY: this
-    run's measurements (`measured`: gap_a, gap_b, and the filtered,
-    not_picked and local_compute shares as fractions), Gap A's baseline when
+    run's measurements (`measured`: gap_a, gap_b, the filtered and
+    not_picked shares of misses, and the miss and local_compute shares of
+    prompt tokens, as fractions), Gap A's baseline when
     the run has no Gap A. A number neither gives reads "not recorded for
     this pool"."""
     m = dict(measured or {})
@@ -220,6 +221,7 @@ def words_for(ctx: RunContext, measured: Optional[Mapping[str, Any]] = None
         "not_picked": _measured(not_picked, ".1%"),
         "placement": _measured(placement, ".1%"),
         "local_compute": _measured(m.get("local_compute"), ".1%"),
+        "miss_share": _measured(m.get("miss_share"), ".1%"),
     }
 
 
@@ -392,8 +394,11 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     if ctx.tier_cap:
         tier_map = {u: worst_tier(t, ctx.tier_cap) for u, t in tier_map.items()}
 
+    miss_share = (safe_divide(total_misses, prompt_tokens, what="miss share")
+                  if prompt_tokens else None)
     words = words_for(ctx, {
         "gap_a": gap_a, "gap_b": gap_b, "local_compute": local_compute_share,
+        "miss_share": miss_share,
         "filtered": safe_divide(filtered, total_misses, what="filtered share")
         if total_misses else None,
         "not_picked": safe_divide(not_picked, total_misses, what="not_picked share")
@@ -457,10 +462,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         context_metrics={
             "gap_a_picker_quality": gap_a,
             "gap_b_filter_loss": gap_b,
-            "miss_share_of_prompt_tokens": (
-                safe_divide(total_misses, prompt_tokens, what="miss share")
-                if prompt_tokens else None
-            ),
+            "miss_share_of_prompt_tokens": miss_share,
             "local_compute_share_of_prompt_tokens": local_compute_share,
             "load_override_share": override_share,
             "reason_mix": misses_by_reason,
