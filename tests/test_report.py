@@ -86,6 +86,30 @@ def test_counts_from_the_owners_choices(ws):
         assert doc["metrics"][mid]["status"] == report.NOT_YET, mid
 
 
+def test_a_verdict_that_closes_the_finding_counts_as_one_close(ws):
+    # stages.verdict at "nothing-to-do" writes a `verdict` event, then closes
+    # the finding with a `closed` event at the same moment.
+    a = _case(ws, "cause-a")
+    q = store.LocalWorkQueue(ws)
+    at = "2026-11-22T00:00:00Z"
+    c = q.get(a)
+    store.mark_closed(c, {"as": "nothing-to-do", "reason": "fine", "who": "t",
+                          "source": "agent", "at": at})
+    q.save(c)
+    q.add_events(a, [ledger.make(kind, who="t", source="agent", cluster_id="madeup",
+                                 pool_id="oak", case_id=a, key=[kind, at], at=at,
+                                 detail={field: "nothing-to-do"})
+                     for kind, field in (("verdict", "level"), ("closed", "as"))])
+    edit.reopen(ws, a, reason="looked again", at="2026-11-23T00:00:00Z", **OWNER)
+    r = report.build(ws)["metrics"]["reopened"]
+    assert r["closes"]["nothing-to-do"] == {"closed": 1, "reopened": 1, "cases": [
+        {"case_id": a, "reopened_by": "the owner", "source": "chat"}]}
+    # Closed that way again in a later round: a second close.
+    edit.close(ws, a, as_="nothing-to-do", reason="still fine", at="2026-11-24T00:00:00Z",
+               **OWNER)
+    assert report.build(ws)["metrics"]["reopened"]["closes"]["nothing-to-do"]["closed"] == 2
+
+
 def test_no_close_yet_is_not_a_rate_of_0(ws):
     _case(ws, "cause-a")
     r = report.build(ws)["metrics"]["reopened"]

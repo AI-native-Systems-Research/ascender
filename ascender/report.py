@@ -397,10 +397,17 @@ def _reopened(events: list[Mapping[str, Any]], has_logs: bool) -> dict[str, Any]
     if not has_logs:
         return _not_yet("no finding's event log yet")
     closes: dict[str, list[Mapping[str, Any]]] = {}
+    seen: set[tuple[Any, ...]] = set()
     for e in events:
         how = (e.get("detail") or {}).get("as") if e.get("kind") == "closed" else \
             (e.get("detail") or {}).get("level") if e.get("kind") == "verdict" else None
         if how in ("nothing-to-do", "cant-tell"):
+            # A verdict at this level closes the finding at the same moment:
+            # its `verdict` and `closed` events are one close, counted once.
+            mark = (how, e.get("case_id"), e.get("at"))
+            if mark in seen:
+                continue
+            seen.add(mark)
             closes.setdefault(how, []).append(e)
     if not closes:
         return {"status": "none yet", "since": _since(events),
