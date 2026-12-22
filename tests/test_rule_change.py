@@ -851,6 +851,25 @@ def test_a_note_is_allowed_unattended(ws, monkeypatch):
     assert notes.add(ws, pool=POOL, rule=RULE, why=WHY, by="tick-agent")["state"] == "added"
 
 
+@pytest.mark.parametrize("head", ["", "id: made-up-other\n", "id: 7\n"])
+def test_a_note_whose_id_is_not_its_file_name_is_named_not_a_crash(ws, capsys, head):
+    """A hand-edited note with no id, or with another file's id, is left out
+    and named by problems(), and the map and the list still work (#368)."""
+    good = notes.add(ws, pool=POOL, rule=RULE, why=WHY, by="x")["id"]
+    bad = notes.notes_dir(ws) / "made-up.md"
+    bad.write_text(f"---\nschema: rule-note/1\n{head}state: open\n---\nbody\n",
+                   encoding="utf-8")
+    with pytest.raises(notes.NoteError, match="id must be the file's name"):
+        notes.read(ws, "made-up")
+    assert [n["id"] for n in notes.all_notes(ws)] == [good]
+    [msg] = notes.problems(ws)
+    assert msg.startswith("rules/notes/made-up.md: ") and "id must be" in msg
+    assert guide.build_map(ws)["top"]["rule_notes"] == 1
+    assert cli.main(["rules", "note", "list", "--workspace", str(ws)]) == 0
+    out = capsys.readouterr().out
+    assert f"{good}: open" in out and "rules/notes/made-up.md" in out
+
+
 def test_the_map_says_how_many_notes_are_open(ws):
     assert guide.build_map(ws)["top"]["rule_notes"] == 0
     assert not any("rule note" in l for l in guide.top_lines(guide.build_map(ws)))
