@@ -49,19 +49,19 @@ class Scan(unittest.TestCase):
         with self.assertRaisesRegex(IM.Refused, "link.txt: symlinks are not imported"):
             self.scan()
 
-    def test_a_binary_file_is_hashed_but_not_read(self):
+    def test_a_binary_file_is_hashed_and_read(self):
         (self.res / "trace.bin").write_bytes(f"cluster=\"{WATCHED_CLUSTER}\"".encode())
         found = self.scan()
         self.assertIn("trace.bin", found["files"])
-        self.assertEqual(found["mentions"], [])
-        self.assertEqual(found["clusters"], [])
+        self.assertEqual(found["mentions"], [(WATCHED_CLUSTER, "trace.bin:1")])
+        self.assertEqual(found["clusters"], [(WATCHED_CLUSTER, "trace.bin (cluster label)")])
 
-    def test_a_file_over_the_size_cap_is_not_read(self):
+    def test_a_file_over_the_size_cap_is_still_read(self):
         (self.res / "big.log").write_text(f"{WATCHED_CLUSTER}\n")
         with mock.patch.object(IM, "MAX_TEXT", 3):
             found = self.scan()
         self.assertIn("big.log", found["files"])
-        self.assertEqual(found["mentions"], [])
+        self.assertEqual(found["mentions"], [(WATCHED_CLUSTER, "big.log:1")])
 
     def test_a_json_file_that_does_not_parse_is_still_scanned_as_text(self):
         (self.res / "broken.json").write_text(
