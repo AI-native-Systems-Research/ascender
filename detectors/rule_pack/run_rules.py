@@ -5740,12 +5740,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         for key, promql in core_traffic.tool_questions(dry_form):
             print(f"  traffic[{core_traffic.question_label(key, dry_form)}]: {promql}")
         servers_question = None
+        # Whether any question was printed below (the traffic check is not
+        # counted: the recorder asks it itself). None at all: say why, so
+        # the recorder can tell "nothing to ask" from a broken dry run.
+        asked = False
         if needs_server_names(scope):
             # A shared namespace: GPU questions name the pool's servers, so
             # this question is asked first, every run (decision C2).
             servers_question = render_names(SERVER_PODS_TEMPLATE, scope)
             print("# the pool's server names (asked once per run, before any rule; not a rule)")
             print(f"  servers[{SERVER_PODS_LABEL}]: {_normalize_query(servers_question)}")
+            asked = True
         for rule in selected:
             lookback = global_lookback or rule.lookback
             print(f"# {rule.id} ({rule.family}, lookback {lookback})")
@@ -5765,11 +5770,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                 print(f"  not run for this pool: {rule.unbound_reason}")
                 continue
             for i, guard in enumerate(rule.guards):
+                asked = True
                 print(
                     f"  guard[{i}] {guard.kind}/{guard.trips_when}: "
                     f"{_normalize_query(substitute_lookback(guard.query, lookback))}"
                 )
             for name, promql in rule.value_queries().items():
+                asked = True
                 print(
                     f"  value[{name}]: "
                     f"{_normalize_query(substitute_lookback(promql, lookback))}"
@@ -5778,10 +5785,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                 if name in rule.corroborate_unavailable:
                     print(f"  corroborate[{name}] not asked: {rule.corroborate_unavailable[name]}")
                     continue
+                asked = True
                 print(
                     f"  corroborate[{name}]: "
                     f"{_normalize_query(substitute_lookback(promql, lookback))}"
                 )
+        if not asked:
+            print(f"# nothing to ask: no rule runs for this pool ({len(selected)} rules, "
+                  "each says why above)")
         print(f"dry run: {len(selected)} rules validated, 0 queries sent")
         return EXIT_OK
 
