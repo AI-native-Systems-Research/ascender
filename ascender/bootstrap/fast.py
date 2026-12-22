@@ -1127,7 +1127,9 @@ def _part_state(ws: Path, bundle: Mapping[str, Any], part: Mapping[str, Any],
         return "todo"            # the discover part writes it just before
     if kind == "guard":
         from ascender.bootstrap import guard
-        if guard.check(ws, str(part["host"]))["state"] == "done":
+        # "owner": Ascender's own rules are all written; only the rules
+        # the host can't hold are left, and those are the owner's (Codex).
+        if guard.check(ws, str(part["host"]))["state"] in ("done", "owner"):
             return "done"
         if str(guard.plan(ws, str(part["host"]))["sha256"]) != sha:
             raise FastError(f"the guard part changed since the owner's yes")
