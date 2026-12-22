@@ -17,7 +17,8 @@ Which rules run is decided once, at the source: each rule's `busy:` value in
     judge     a share, ratio, spread or CV: its level does not depend on the
               window's length, so it is judged on the window
     context   a count with levels per day: the busy figure is "N of the day's
-              M fell in busy windows"; it raises no flag
+              M fell in busy windows" (not known when a window gives no
+              number); it raises no flag
     skip      it defines busy itself, or is a setup check
     not yet   it reads one instant; it needs a window in its question first
 
@@ -124,9 +125,16 @@ def judge_rules(modes: Mapping[str, str], day_rows: Mapping[str, Any],
         entry: dict[str, Any] = {"busy": mode, "day": d, "windows": wins}
         got = [w for w in wins.values() if w and w.get("verdict")]
         if mode == CONTEXT:
-            vals = [w.get("value") for w in got if isinstance(w.get("value"), (int, float))]
+            # Every window must give a number: a window not known makes the
+            # busy part of the day not known, never a smaller sum.
+            vals = [w.get("value") for w in wins.values()
+                    if w and isinstance(w.get("value"), (int, float))]
+            unread = [wid for wid, w in wins.items()
+                      if not (w and isinstance(w.get("value"), (int, float)))]
             dv = (d or {}).get("value")
-            if vals and isinstance(dv, (int, float)):
+            if vals and unread:
+                entry["words"] = f"not known: no value from {', '.join(unread)}"
+            elif vals and isinstance(dv, (int, float)):
                 entry["in_busy"] = round(sum(vals), 6)
                 entry["of_day"] = dv
                 entry["words"] = (f"{sum(vals):g} of the day's {dv:g} fell in busy windows")
