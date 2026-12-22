@@ -271,6 +271,11 @@ def test_good_templates_lint_clean(q):
     ('sum(llm_d_epp_x{$EPP_SELECTOR, name="$EPP_ACTIVE"})', "display_variable_in_matcher"),
     ('sum(up{$NAMESPACE_SELECTOR, ns="$NAMESPACE"})', "display_variable_in_matcher"),
     ('count({__name__=~"vllm:.*", $NAMESPACE_SELECTOR})', "vllm_scoped_by_namespace_only"),
+    # A one-name pattern with anchors or brackets keeps its family too.
+    ('sum({__name__=~"^vllm:x$", $NAMESPACE_SELECTOR})', "vllm_scoped_by_namespace_only"),
+    ('sum({__name__=~"(vllm:x)", $NAMESPACE_SELECTOR})', "vllm_scoped_by_namespace_only"),
+    ('avg({__name__=~"^DCGM_X$", $NAMESPACE_SELECTOR})', "dcgm_scoped_by_namespace_only"),
+    ('sum({__name__=~"^llm_d_epp_x$", $NAMESPACE_SELECTOR})', "epp_unscoped"),
 ])
 def test_bad_templates_are_refused(q, code):
     assert code in codes(q)
