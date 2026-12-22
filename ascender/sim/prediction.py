@@ -399,11 +399,10 @@ def server_count(ws: Path, day: str, cluster: Any, pool: Any, role: Optional[str
                     if m["pool"] == pool.id), [])
     if not members and pool.server_label is None and cluster.shares_namespace(pool.id):
         # Its pods can't be told apart by a label: take the ones its own
-        # InferencePool selects, as the twin does (twin.servers). None: not
+        # InferencePool selects, as the twin does (sim/twin.py servers). None: not
         # known, never 0.
-        from ascender.sim import twin
-        members, _ = twin.selected_pods(pods, cluster, pool,
-                                        _load(folder / "inferencepools.json"))
+        members, _ = infer.selected_pods(pods, cluster, pool,
+                                         _load(folder / "inferencepools.json"))
         if not members:
             return False, None, (f"pool {pool.id} shares namespace {pool.namespace} and "
                                  "declares no server_label, and no saved InferencePool of "
