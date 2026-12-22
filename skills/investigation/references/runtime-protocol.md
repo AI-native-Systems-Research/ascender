@@ -262,6 +262,7 @@ prepare. Values never appear in any stored record or export.
 | State | Meaning |
 |---|---|
 | `accepted` | reserved or spawning: launch in progress |
+| `waiting_for_answer` | a clarification question is recorded and not yet answered (see "Clarification") |
 | `running` | engine alive, or exited and not yet classified |
 | `cancel_requested` | a cancel is recorded; the engine is **not** confirmed stopped |
 | `completed` | engine finished on its own terms. A negative, inconclusive or no-opportunity finding is still `completed` |
@@ -269,6 +270,20 @@ prepare. Values never appear in any stored record or export.
 | `cancelled` | cancel confirmed from native evidence |
 | `recovery_required` | the runtime can't tell whether the engine started. It never relaunches |
 | `rejected` | refused, or reconciled as never launched |
+
+## Clarification
+
+To record a question to the owner on a work item, `submit` an
+`ains.clarification/v1` message with `body.kind: "question"` (shape:
+`runtime-schemas/clarification.v1.json`). A question sent while the work is
+`accepted` moves it to `waiting_for_answer`. The owner's reply is a second
+message with `body.kind: "answer"` and an envelope `reply_to` naming the
+question's `message_id`; it moves the work back to `accepted`. `submit`
+refuses an answer whose `reply_to` is not a clarification question of the
+same work. Unlike a new request revision, which must be newer, a clarification's
+`revision` must equal the work's current revision. `prepare` does not check
+the work state, so do not rely on `waiting_for_answer` to block it: wait for
+the answer before you prepare.
 
 ## Approval (D1, G2)
 
