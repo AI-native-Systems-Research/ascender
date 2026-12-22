@@ -109,6 +109,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 from ascender.recorder import lists, rawdata, record
 from ascender.recorder.model import Question, Reply
+from detectors.core import cli_args
 
 FOLDER = "left-out"
 RECORD = "record.json"
@@ -812,7 +813,7 @@ def register(sub: "argparse._SubParsersAction") -> None:
     p.add_argument("--to", dest="to_day", type=record._parse_day, default=None)
     p.add_argument("--who", default=None,
                    help="the owner's name (needed with --confirm: the owner's go)")
-    p.add_argument("--max-requests", type=int, default=None,
+    p.add_argument("--max-requests", type=cli_args.at_least(0), default=None,
                    help="never send more than this (default: the preview's count)")
     p.add_argument("--show", action="store_true", help="list each left-out question")
     record._common(p)

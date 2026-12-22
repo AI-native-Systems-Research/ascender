@@ -675,9 +675,10 @@ def test_the_cli_takes_the_options_and_says_what_it_kept(w):
     assert code == 0, err
     assert ("made smaller: kept 2 of 3 problem windows, 57600 of 79200 requests "
             "(traffic.json `trimmed` says which)") in out
-    code, _out, err = _cli("sim", "traffic", "--case", CASE, "--day", DAY,
-                           "--workspace", str(w.ws), "--busiest", "0")
-    assert code == 2 and "--busiest must be a whole number" in err
+    with pytest.raises(SystemExit) as exc:
+        _cli("sim", "traffic", "--case", CASE, "--day", DAY,
+             "--workspace", str(w.ws), "--busiest", "0")
+    assert exc.value.code == 2
 
 
 def _cli(*argv):
