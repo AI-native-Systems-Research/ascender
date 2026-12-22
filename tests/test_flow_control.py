@@ -68,7 +68,9 @@ def test_the_ttl_defaults_to_the_epps_own():
 
 
 @pytest.mark.parametrize("text,s", [("900s", 900.0), ("1m30s", 90.0), ("500ms", 0.5),
-                                    ("2h", 7200.0), (20, 20.0), ("ten", None), ("", None)])
+                                    ("2h", 7200.0), (20, 20.0), ("ten", None), ("", None),
+                                    ("0", 0.0), (".5s", 0.5), ("1.5h", 5400.0),
+                                    ("-1s", None), (".s", None)])
 def test_go_durations(text, s):
     assert fc.duration_s(text) == s
 
@@ -227,6 +229,16 @@ def test_the_command_shows_each_pool(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "oak on 2026-11-14: flow control: on" in out and "domain value" in out
     assert cli.main(["flow-control", "show", "--workspace", str(ws), "--day", "2026-01-01"]) == 1
+
+
+@pytest.mark.parametrize("ttl,said", [("0", "TTL 0 s"), (".5s", "TTL 0.5 s"),
+                                      ("ten", "TTL not known (defaultRequestTTL is not a "
+                                              "duration)")])
+def test_the_command_shows_a_ttl_of_zero_a_fraction_or_one_not_known(tmp_path, capsys, ttl,
+                                                                     said):
+    ws, _ = _ws(tmp_path, {tf.EPP: tf.epp_config(ttl=ttl)}, [tf.EPP])
+    assert _show(ws) == 0
+    assert said in capsys.readouterr().out
 
 
 def _show(ws, *more):
