@@ -1288,6 +1288,11 @@ def _question(case: Mapping[str, Any], ws: Optional[Path] = None) -> str:
         cap = capacity.leads_words(capacity.leads_for(ws, case))
         if cap:
             q += f" {cap}"
+        # Issue #403: a peer-group flag points to the router and compare
+        # checks, never to "one server fewer". Suggestions only.
+        peers = capacity.peer_group_words(ws, case)
+        if peers:
+            q += f" {peers}"
     return q
 
 
