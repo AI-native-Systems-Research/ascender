@@ -65,8 +65,10 @@ leaderworkersets and services. From them:
   else the word after `serve`;
 - `gpu_type`: the pod template's `nvidia.com/gpu.product` node selector or
   affinity (often not there; the cost draft reads it from DCGM later);
-- `server_label`: only when the namespace holds more than one picked pool,
-  one selector label that tells them apart. It is taken from the pod
+- `server_label`: only when the namespace holds another InferencePool,
+  picked or not, one selector label that tells them apart (an unpicked
+  pool's vLLM servers carry the same namespace, and the pool twin needs
+  the label to find its own pods). It is taken from the pod
   selector, not from the metrics, so the probe (`ascender record probe`)
   checks that the vLLM series carry it;
 - EPPs: the InferencePool's EPP service, then the deployments that service
@@ -1260,8 +1262,14 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
                    namespaces=[e["namespace"] for e in chosen])
     replies, gaps = read_namespaces(found, chosen, runner=runner, environ=environ)
     pools, epps, notes = [], [], []
+    picked = {(ip["namespace"], ip["name"]) for e in chosen for ip in e["inference_pools"]}
     for entry in chosen:
         others = [o for o in chosen if o is not entry and o["namespace"] == entry["namespace"]]
+        # An InferencePool the owner did not pick still shares the namespace
+        # (#252): its servers are there too, so the pool needs a server_label.
+        others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
+                   if ip.get("namespace") == entry["namespace"]
+                   and (ip.get("namespace"), ip.get("name")) not in picked]
         p, e, n = build_pool(entry, replies[entry["namespace"]], others)
         pools.append(p)
         epps.extend(e)
