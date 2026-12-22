@@ -76,7 +76,7 @@ REQUESTS = ("llm_d_epp_request_total", "inference_objective_request_total")
 TIER_LABEL = "priority"
 EPP_LABEL = "app_kubernetes_io_name"
 _ROUND = 6
-_DURATION = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)")
+_DURATION = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|ms|s|m|h)")
 _UNIT_S = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
 
 
@@ -85,10 +85,12 @@ def _r(x: Optional[float]) -> Optional[float]:
 
 
 def duration_s(text: Any) -> Optional[float]:
-    """A Go duration ("900s", "1m30s", "500ms") in seconds, or None."""
+    """A Go duration ("900s", "1m30s", "500ms", ".5s", "0") in seconds, or None."""
     if isinstance(text, (int, float)) and not isinstance(text, bool):
         return float(text)
     s = str(text or "").strip()
+    if s == "0":
+        return 0.0                  # Go takes a bare 0 with no unit
     if not s:
         return None
     pos, total = 0, 0.0
