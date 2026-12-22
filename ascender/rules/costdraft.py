@@ -128,21 +128,22 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     owner: list[str] = []
     src = f"snapshots/{day}/replies/replies.jsonl"
 
-    # requests per second: the shared traffic question, the pool's namespace
+    # requests per second: the shared traffic question, the pool's namespace.
+    # A namespace other pools share holds their routers too: only the rows of
+    # the pool's own EPPs (by their app label) are its requests.
+    shared = cluster.shares_namespace(pool_id)
+    own_epps = {e.name for e in cluster.epps if e.pool == pool_id}
     req = None
     traffic_label, traffic_reply = discover.traffic_reply(snap)
     rows = _rows(traffic_reply)
     if rows is not None:
-        vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns]
+        vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns
+                and (not shared or lab.get(traffic.EPP_LABEL) in own_epps)]
         if vals and all(v is not None for v in vals):
             hours = ((capture.get("hours") or {}).get(pool_id) if capture else None) or 24
             req = round(sum(vals) / (hours * 3600.0), 3)
-    # servers and EPP pods
-    servers = None
-    rows = _rows(discover._reply(snap, traffic.SERVERS_BY_LABEL_QUERY))
-    if rows is not None:
-        vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns and v is not None]
-        servers = int(sum(vals)) if vals else None
+    # servers (with the pool's server label, as onboarding counts them) and EPP pods
+    servers = discover.servers_counted(snap, pool)
     epp_pods = None
     rows = _rows(discover._reply(snap, traffic.EPP_POOL_FALLBACK_QUERY))
     if rows is not None:
@@ -190,7 +191,10 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                           "generated_tokens_per_second": None, "ttft_p50_seconds": None,
                           "ttft_p99_seconds": None, "tpot_p50_ms": None,
                           "provenance": f"requests_per_second: {traffic_label} "
-                                        f"in {src}, over 86,400 s. The rest: from raw data "
+                                        f"in {src}"
+                                        + (f", the pool's own EPPs ({', '.join(sorted(own_epps))})"
+                                           if shared else "")
+                                        + ", over 86,400 s. The rest: from raw data "
                                         "once stored (rate context only).",
                           "verified_on": day, "tier": "measured"}
     if req is not None:
