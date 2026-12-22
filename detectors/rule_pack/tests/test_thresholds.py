@@ -494,3 +494,20 @@ def test_share_by_label_with_zero_whole_is_an_error():
     v = run_rules.evaluate_rule(rule_by_id("cached-by-source-tier-mix"), cache_for(prom), {})
     assert v.verdict == "error"
     assert v.error["reason"] == "zero_denominator"
+
+
+@pytest.mark.parametrize("bad", ["NaN", "+Inf"])
+def test_share_by_label_with_a_part_that_is_not_finite_is_an_error(bad):
+    """A part that is NaN compares as under every level, so it would read
+    `ok`. It is refused, as a one-number rule refuses it."""
+    prom = FakeProm(
+        {
+            "absent_over_time(vllm:prompt_tokens_cached_by_source_total": EMPTY,
+            "sum by(source)": vecs([("device", 100.0), ("host", bad)], "source"),
+            "sum(rate(vllm:prompt_tokens_cached_by_source_total": vec(120.0),
+        }
+    )
+    v = run_rules.evaluate_rule(rule_by_id("cached-by-source-tier-mix"), cache_for(prom), {})
+    assert v.verdict == "error"
+    assert v.error["reason"] == "non_finite"
+    assert "host" in v.error["detail"]

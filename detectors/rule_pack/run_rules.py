@@ -3864,6 +3864,15 @@ def _evaluate_by_label(rule: Rule, cache: QueryCache, verdict: Verdict, lookback
             f"by_label query returned no samples after a passing guard: {parts_promql}. "
             "A guard is the thing that detects absence, so this is a rule bug.",
         )
+    # A NaN part compares as under every level, so it would read `ok`; an
+    # infinite one has no share. Refused, as `.scalar` refuses a lone value.
+    for sample in parts_result.samples:
+        if not math.isfinite(sample.value):
+            raise RuleError(
+                "non_finite",
+                f"by_label query returned a non-finite value {sample.value!r} for "
+                f"{rule.by_label}={sample.labels.get(rule.by_label, '')!r}: {parts_promql}",
+            )
     whole = whole_result.scalar
     if abs(whole) <= DEFAULT_EPSILON:
         raise RuleError(
