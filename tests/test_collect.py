@@ -7,6 +7,7 @@ real kubectl is never started.
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -437,6 +438,33 @@ def test_a_reviewed_name_that_looks_secret_is_refused(tmp_path):
     ("kv-transfer-config", False)])
 def test_secret_names(name, secret):
     assert redact.is_secret_name(name) is secret
+
+
+@pytest.mark.parametrize("script,kept", [
+    ("exec vllm serve m --port 8000 --api-key avery-made-up-1 --tokenizer m",
+     ["--port", "8000", "--tokenizer", "m"]),
+    ("vllm serve m --hf-token=avery-made-up-1 --max-num-batched-tokens 8192",
+     ["--max-num-batched-tokens", "8192"]),
+    ('vllm serve m --api-key "avery made up 1" --port 1', ["--port", "1"]),
+    ("vllm serve m \\\n  --api-key \\\n  avery-made-up-1 \\\n  --port 1", ["--port", "1"]),
+    ("vllm serve m --api-key $(AVERY_KEY) && echo avery-done", ["&&", "echo", "avery-done"]),
+])
+def test_a_secret_flag_inside_a_shell_wrapper_is_withheld(script, kept):
+    obj = {"kind": "Pod", "spec": {"containers": [
+        {"name": "vllm", "command": ["/bin/sh", "-c"], "args": [script]}]}}
+    out = redact.redact_object(obj)["spec"]["containers"][0]
+    assert out["command"] == ["/bin/sh", "-c"]
+    text = out["args"][0]
+    assert "avery-made-up-1" not in text and "avery made up 1" not in text
+    assert "AVERY_KEY" not in text
+    words = shlex.split(text.replace("\\\n", " "))
+    assert words[:3] == ["vllm", "serve", "m"] or words[:4] == ["exec", "vllm", "serve", "m"]
+    flag = next(w for w in words if w.startswith(("--api-key", "--hf-token")))
+    assert flag.endswith("=" + redact.WITHHELD) or \
+        words[words.index(flag) + 1] == redact.WITHHELD
+    for w in kept:
+        assert w in words
+    assert redact.redact_object(redact.redact_object(obj)) == redact.redact_object(obj)
 
 
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
