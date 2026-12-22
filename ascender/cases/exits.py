@@ -919,18 +919,20 @@ def _sim_text(sc: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _rung3_check(ws: Path, case: Mapping[str, Any], r3: Any, setting: Optional[str], *,
-                 tools: Any, problems: list[str], keep: bool = True) -> bool:
+                 tools: Any, problems: list[str], keep: bool = True,
+                 as_saved: bool = False) -> bool:
     """The sim2real hand-off check (G6) on the rung 3 case `r3`, as the
     hand-off itself runs it (rung3.case_problems, rung3.evidence_problems:
     written to the study's sim2real/rung3-case.json first). True when it
     passes; else its failures are added to `problems`. The case file is
     kept only when the check passes and `keep` is set: else the study's file
     is put back as it was (or removed when there was none), so a refusal
-    writes nothing."""
+    writes nothing. `as_saved`: r3 was read from that file (rung3.case_json,
+    with no measure or algorithm)."""
     from ascender import study_tools as tools_mod
     from ascender.cases import rung3
     from ascender.investigation import sim_check as SC
-    errs = rung3.case_problems(case, r3)
+    errs = rung3.case_problems(case, r3, as_saved=as_saved)
     if errs:
         problems += [f"the rung 3 case: {e}" for e in errs]
         return False
@@ -1247,17 +1249,19 @@ def untested(ws: Path, case_id: str, *, lead: Any, by: str, tools: Any = None,
                                 r3_why="not tried: a rung 3 hand-off starts from a rung 1 "
                                        "study, and this round is at rung 2",
                                 why=f"the simulator could not answer for {setting}: {failed}")
-    r3 = rung3_case
+    r3, as_saved = rung3_case, False
     if r3 is None and (sp / rung3.CASE_FILE).is_file():
         try:
             r3 = json.loads((sp / rung3.CASE_FILE).read_text(encoding="utf-8"))
+            as_saved = True
         except (OSError, ValueError):
             r3 = None
     if r3 is None:
         r3_why = "no rung 3 case was written, so the sim2real hand-off check can't pass"
     else:
         failed: list[str] = []
-        if _rung3_check(ws, case, r3, setting, tools=tools, problems=failed, keep=False):
+        if _rung3_check(ws, case, r3, setting, tools=tools, problems=failed, keep=False,
+                        as_saved=as_saved):
             raise ExitError(
                 "naming the idea as untested is refused: the sim2real hand-off check passes, "
                 f"so the exit is a rung 3 hand-off (`ascender case escalate {case_id} --to "
