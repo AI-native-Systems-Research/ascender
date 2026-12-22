@@ -231,6 +231,32 @@ def test_a_local_replay_loads_each_day_checks_replays_and_stops_prometheus(tmp_p
     assert f8.tree(ws) == before                            # the workspace is only read
 
 
+def test_a_local_replay_loads_every_day_a_rule_reads_through_a_subquery(tmp_path, fake_tools):
+    # A rule with a 3-day lookback, read through a subquery (the rule pack's
+    # own `[$LOOKBACK:1m]` form), needs the 3 days before the replayed day.
+    # The other rule's 48h lookback (later than "3d" as text) must not
+    # shorten that.
+    ws, rules, fit = _workspace(tmp_path)
+    for d in f8.days(4)[2:]:
+        f8.write_day(ws, d, {"vllm:num_requests_running": {"maple": "gauge"}})
+    (rules / "new.yaml").write_text(
+        "- id: made-up-busy\n  title: Share of the window with a request running\n"
+        "  family: imbalance\n  lookback: 3d\n"
+        "  query: 'max(avg_over_time((sum(vllm:num_requests_running{$VLLM_SELECTOR}) > bool 0)"
+        "[$LOOKBACK:1m]))'\n  unit: ratio\n  confidence: high\n"
+        "  explain: 'Value {value}.'\n  tags: [headroom]\n"
+        "- id: made-up-running\n  title: Busiest server's running requests\n"
+        "  family: imbalance\n  lookback: 48h\n  query: 'max(avg_over_time("
+        "vllm:num_requests_running{$VLLM_SELECTOR}[$LOOKBACK]))'\n  unit: count\n"
+        "  confidence: high\n  explain: 'Value {value}.'\n  tags: [headroom]\n",
+        encoding="utf-8")
+    res = promlocal.replay_local(ws, "maple", scratch=tmp_path / "s", rules=rules, fitted=fit,
+                                 days=[f8.days(4)[3]], tools=fake_tools,
+                                 only=["made-up-busy", "made-up-running"])
+    assert res["loaded_days"] == f8.days(4)
+    assert res["by_day"][0]["raw_data_missing_for"] == []
+
+
 def test_a_local_replay_refuses_without_the_pinned_tools(tmp_path, monkeypatch):
     ws, rules, _ = _workspace(tmp_path)
     monkeypatch.setattr(promlocal, "installed", lambda tools=None: None)

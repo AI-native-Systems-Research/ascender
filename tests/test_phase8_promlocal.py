@@ -136,6 +136,17 @@ def test_question_classes_and_windows():
     assert promlocal.days_back(['rate(x{a="b"}[7d])'], "1d") == 7
 
 
+def test_a_subquery_or_a_compound_range_reaches_back_its_whole_length():
+    # The rule pack's own form, `(...)[$LOOKBACK:1m]`: the range before the
+    # colon is how far back the question reads.
+    sub = 'max(avg_over_time((sum(x{a="b"}) > bool 0)[$LOOKBACK:1m]))'
+    assert promlocal.days_back([sub], "7d") == 7
+    assert promlocal.window_s(sub.replace("$LOOKBACK", "3d")) == 3 * 86400
+    assert promlocal.window_s('avg_over_time(g{a="b"}[2d:])') == 2 * 86400
+    assert promlocal.window_s('rate(x{a="b"}[1h30m])') == 5400
+    assert promlocal.days_back(['rate(x{a="b"}[1d12h])'], "1d") == 2
+
+
 def test_compare_says_same_within_the_tolerance_and_lists_missing_series():
     def vec(rows):
         return {"data": {"resultType": "vector", "result": [
