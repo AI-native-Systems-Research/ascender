@@ -500,20 +500,44 @@ def _supplied_file(ws: Path, components: list[str]) -> Optional[dict[str, Any]]:
     return None
 
 
+def _pool_namespace(ws: Path, day: str, pool_id: str) -> Optional[str]:
+    """The pool's namespace on `day`: from the day's snapshot.json, else the
+    cluster.yaml the day ran with; None when neither says."""
+    doc = _load_json(Path(ws) / "snapshots" / day / "snapshot.json")
+    for p in (doc.get("pools") or []) if isinstance(doc, Mapping) else []:
+        if isinstance(p, Mapping) and p.get("pool_id") == pool_id and p.get("namespace"):
+            return str(p["namespace"])
+    day_cluster, _ = cluster_of_day(ws, day)
+    if day_cluster is not None:
+        try:
+            return day_cluster.pool(pool_id).namespace
+        except ValueError:
+            return None
+    return None
+
+
 def _epp_info(ws: Path, day: str, pool_id: str, epp_names: list[str]) -> Optional[dict]:
     """The commits the pool's active EPP pods reported on `day`, from the
-    recorded reply; None when the day did not record it."""
+    recorded reply; None when the day did not record it. The question is
+    asked once per namespace and owned by the namespace's first pool
+    (recorder.record.epp_info_questions), so a pool that shares its
+    namespace reads the reply asked for its namespace."""
     folder = Path(ws) / "snapshots" / day
     p = folder / "replies" / "replies.jsonl"
     if not (folder / "snapshot.json").is_file() or not p.is_file():
         return None
+    ns: Optional[str] = None
     for line in p.read_text(encoding="utf-8").splitlines():
         if EPP_INFO_LABEL not in line:
             continue
         rec = json.loads(line)
         q = rec.get("question") or {}
-        if q.get("label") != EPP_INFO_LABEL or q.get("pool") not in (pool_id, None):
+        if q.get("label") != EPP_INFO_LABEL:
             continue
+        if q.get("pool") not in (pool_id, None):
+            ns = ns if ns is not None else (_pool_namespace(ws, day, pool_id) or "")
+            if not ns or f'namespace="{ns}"' not in str(q.get("query") or ""):
+                continue
         if not rec.get("ok"):
             return {"error": rec.get("error") or f"HTTP {rec.get('http_status')}"}
         rows = (((rec.get("body") or {}).get("data") or {}).get("result")) or []
