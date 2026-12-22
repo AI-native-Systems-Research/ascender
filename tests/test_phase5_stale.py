@@ -943,7 +943,9 @@ def _cond_case(conditions, signals=(DECODE,)):
     ({}, True),                                          # by component: decode
     ({"flag:--max-num-seqs": "64"}, True),
     ({"flag:max-num-seqs": "64"}, True),
+    ({"flag:max_num_seqs": "64"}, True),                 # vLLM's field name
     ({"flag:--max-num": "64"}, False),                   # a whole flag name only
+    ({"flag:--max_num": "64"}, False),
     ({"flag:--block-size": "64"}, False),
     ({"env:VLLM_X": "1"}, False),
     ({"setting:max-num-seqs": "64"}, True),
@@ -953,6 +955,14 @@ def _cond_case(conditions, signals=(DECODE,)):
 ])
 def test_a_config_change_touches_the_conditions_it_names(conditions, want):
     assert bool(recheck.touched(_cond_case(conditions), _cfg_change())) is want
+
+
+def test_a_flag_written_with_underscores_is_the_same_flag():
+    # vLLM reads `--max_num_seqs` as `--max-num-seqs`.
+    ch = _cfg_change(changed=["  --max_num_seqs 64 \\", "  --max_num_seqs=128 \\"])
+    got = recheck.touched_by(_cond_case({"flag:--max-num-seqs": "64"}), ch)
+    assert got is not None and got[1] == recheck.BY_NAME
+    assert recheck.touched(_cond_case({"flag:--max-num": "64"}), ch) is None
 
 
 def test_an_unreadable_change_falls_back_to_the_components():

@@ -161,7 +161,9 @@ def change_texts(ch: Mapping[str, Any]) -> list[str]:
 
 
 def _flag_in(name: str, texts: Iterable[str]) -> bool:
-    n = re.escape(name.lstrip("-"))
+    # vLLM's parser reads `--max_num_seqs` as `--max-num-seqs`, so a dash
+    # and an underscore in the name match each other.
+    n = "[-_]".join(re.escape(p) for p in re.split(r"[-_]", name.lstrip("-")))
     pat = re.compile(rf"(?<![\w-])--?{n}(?![\w-])")
     return any(pat.search(t) for t in texts)
 
