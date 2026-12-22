@@ -626,9 +626,10 @@ def test_a_cap_under_the_busiest_window_stops_and_writes_nothing(w):
     assert not (w.study / "twin" / TR.TRAFFIC).exists()
 
 
-def test_a_problem_window_left_out_inside_a_kept_warm_up_is_still_scored(w):
+def test_a_problem_window_left_out_inside_a_kept_warm_up_is_warm_up(w):
     """10:00 is left out, but it is the warm-up hour of 11:00, which is
-    kept: its windows are replayed, and still marked as a problem's."""
+    kept: its windows are replayed as 11:00's warm-up. The replay starts
+    at 10:00 with an empty simulator, so they are not scored."""
     w.missed("10:00", "11:00")
     w.router(per_step=lambda t: 120.0 if t >= at("11:00") else 60.0)
     w.router_sizes()
@@ -636,7 +637,22 @@ def test_a_problem_window_left_out_inside_a_kept_warm_up_is_still_scored(w):
     _doc, rec = w.files()
     assert (rec["span"]["start"], rec["span"]["end"]) == ("10:00", "12:00")
     assert [k[0] for k in rec["trimmed"]["kept_windows"]] == ["11:00"]
-    assert not any(r["warm_up"] for r in rec["windows"])
+    assert rec["span"]["warm_up_minutes"] == 60
+    assert [r["warm_up"] for r in rec["windows"]] == [True] * 12 + [False] * 12
+
+
+def test_a_problem_window_left_out_after_a_kept_one_is_still_scored(w):
+    """03:00 and 05:00 are kept, 04:00 is left out. The three make one part
+    (02:00 to 06:00); 04:00 comes after 03:00 in it, so it is warm and
+    still scored."""
+    w.missed("03:00", "04:00", "05:00")
+    w.router(per_step=lambda t: 30.0 if at("04:00") <= t < at("05:00") else 60.0)
+    w.router_sizes()
+    TR.build(w.ws, CASE, DAY, by="test", busiest=2)
+    _doc, rec = w.files()
+    assert [k[0] for k in rec["trimmed"]["kept_windows"]] == ["03:00", "05:00"]
+    assert (rec["span"]["start"], rec["span"]["end"]) == ("02:00", "06:00")
+    assert [r["warm_up"] for r in rec["windows"]] == [True] * 12 + [False] * 36
 
 
 def test_without_the_options_nothing_is_trimmed(w):
