@@ -250,6 +250,20 @@ def test_a_running_test_whose_records_cant_be_copied_is_stuck(ws):
     assert f["state"] == "stuck" and "the runtime can't be read" in f["state_text"]
 
 
+def test_with_case_a_stuck_sync_of_another_finding_is_not_offered_first(ws):
+    """`move-on --case ID` offers the same syncs first as the whole list."""
+    ws.case("oak-1", stage="open")
+    ws.case("oak-r", stage="run", checkouts=[gf.checkout()],
+            plan=gf.plan(2, approved=PLAN_OK), rung=2, approvals=[PLAN_OK],
+            launches=[gf.launch("running", started_at="2026-11-25T10:02:00Z")])
+    one = M.next_steps(ws.root, case_id="oak-1", environ={})
+    assert "ascender case sync oak-r" in [f["command"] for f in one["first"]]
+    assert holds.record_refusal(ws.root, "oak-r", "sync", "the runtime can't be read",
+                                by="agent session", environ={}) is not None
+    one = M.next_steps(ws.root, case_id="oak-1", environ={})
+    assert "ascender case sync oak-r" not in [f["command"] for f in one["first"]]
+
+
 # --------------------------------------------------------------------------- #
 # Waiting for data
 # --------------------------------------------------------------------------- #
