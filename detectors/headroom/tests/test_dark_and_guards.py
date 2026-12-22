@@ -473,3 +473,32 @@ def test_dark_entries_name_the_blocking_metric(fixture):
         assert entry.fix, f"{entry.entry_id} has no fix"
         assert entry.what_we_cannot_see
         assert entry.why_it_matters
+
+
+def test_mfu_entry_says_what_it_read_when_the_counters_move(fixture):
+    """Where --enable-mfu-metrics is set, the MFU counters move. The entry
+    must not say their increase is EXACTLY 0, nor tell the owner to set a
+    flag that is already set. It stays dark: this ledger still reads no MFU.
+    The baseline day (counters flat) keeps the trap text and the flag fix."""
+    from detectors.headroom.opportunities.base import DarkEntry
+
+    dark = opportunity_modules()["dark_instrumentation"]
+    flat = dark.mfu_dark(make_ctx(fixture))
+    assert "EXACTLY 0" in flat.detection
+    assert flat.detection_mode == "scraped_but_flat"
+    assert flat.fix_kind == "vllm_flag"
+
+    for metric in dark.MFU_METRICS:
+        fixture.set_pattern(r"sum\(increase\(" + re.escape(metric), 3.5e15)
+    entry = dark.mfu_dark(make_ctx(fixture))
+
+    assert isinstance(entry, DarkEntry)
+    assert entry.increase_7d == 3.5e15
+    assert "EXACTLY 0" not in entry.detection
+    assert "TRAP" not in entry.detection
+    assert "3.5e+15" in entry.detection
+    assert entry.detection_mode == "present_unused"
+    assert "--enable-mfu-metrics on the vLLM" not in entry.fix
+    assert entry.fix_kind == "dashboard"
+    assert any(c.startswith("RECOVERED") for c in entry.caveats)
+    assert not any("confirms the flag" in c for c in entry.caveats)
