@@ -7,7 +7,9 @@
 - Container args and commands: a value after a flag whose name says token,
   password, secret, key or credential is withheld. That holds inside a
   shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
-  string with spaces in it, the word after such a flag is withheld.
+  string with spaces in it, the word after such a flag is withheld. A
+  quoted value of any other flag is read the same way, so a script inside
+  a script (`sh -c 'exec vllm serve ... --api-key X'`) is covered too.
 - The `kubectl.kubernetes.io/last-applied-configuration` annotation repeats
   the whole spec, env values too: it is withheld. `managedFields` is dropped.
 - ConfigMaps: a key whose name says token, password, secret, key or
@@ -126,20 +128,38 @@ def _env(env: Iterable[Any], reviewed: frozenset[str]) -> list[Any]:
 
 #: A flag and its value inside a script: `--hf-token x`, `--hf-token=x`,
 #: `--hf-token "x y"`, `--hf-token $(NAME)`, or the value on the next line
-#: after a backslash.
+#: after a backslash. A bare value may hold escaped characters (`x\ y`),
+#: but stops before an escaped quote, which belongs to an outer script.
 _SCRIPT_FLAG = re.compile(r"""(?<![^\s'"])(-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*)"""
                           r"""(=|(?:[ \t]|\\\n)+(?!-))"""
-                          r"""('[^']*'|"(?:[^"\\]|\\.)*"|\$\([^)]*\)|\$\{[^}]*\}|[^\s;&|)'"]+)""")
+                          r"""('[^']*'|"(?:[^"\\]|\\.)*"|\$\([^)]*\)|\$\{[^}]*\}"""
+                          r"""|(?:[^\s;&|)'"\\]|\\[^'"\n])+)""")
 
 
-def _script(text: str) -> str:
+def _withheld(inside: frozenset[str]) -> str:
+    """WITHHELD as one word of a script that sits inside the quotes in
+    `inside`: quoted with a quote that does not end one of them, or, inside
+    both kinds, with its spaces escaped."""
+    for q in ("'", '"'):
+        if q not in inside:
+            return f"{q}{WITHHELD}{q}"
+    return WITHHELD.replace(" ", "\\ ")
+
+
+def _script(text: str, inside: frozenset[str] = frozenset()) -> str:
     """A string with spaces in it (a shell wrapper's script): the value
     after each flag whose name says secret is withheld, quoted so the
-    script still reads as the same words."""
+    script still reads as the same words. The quoted value of any other
+    flag (`sh -c '...'`, `su avery -c "..."`) may be a script itself, so
+    it is read the same way. `inside` holds the quotes the text sits in."""
     def hide(m: "re.Match[str]") -> str:
-        if not is_secret_name(m.group(1)):
-            return m.group(0)
-        return f"{m.group(1)}{m.group(2)}'{WITHHELD}'"
+        flag, sep, value = m.groups()
+        if is_secret_name(flag):
+            return f"{flag}{sep}{_withheld(inside)}"
+        q = value[0]
+        if q in "'\"" and len(value) >= 2:
+            return f"{flag}{sep}{q}{_script(value[1:-1], inside | {q})}{q}"
+        return m.group(0)
     return _SCRIPT_FLAG.sub(hide, text)
 
 

@@ -467,6 +467,37 @@ def test_a_secret_flag_inside_a_shell_wrapper_is_withheld(script, kept):
     assert redact.redact_object(redact.redact_object(obj)) == redact.redact_object(obj)
 
 
+def _inner_script(words: list[str]) -> list[str]:
+    """The words of the script after `-c` (one shell deeper)."""
+    return shlex.split(words[words.index("-c") + 1])
+
+
+@pytest.mark.parametrize("script,depth", [
+    ("sh -c 'exec vllm serve m --api-key avery-made-up-1 --port 1'", 1),
+    ('sh -c "exec vllm serve m --api-key avery-made-up-1 --port 1"', 1),
+    ("su vllm -c 'vllm serve m --api-key avery-made-up-1 --port 1'", 1),
+    ("sh -c 'su vllm -c \"vllm serve m --api-key avery-made-up-1 --port 1\"'", 2),
+    ('sh -c "su vllm -c \\"vllm serve m --api-key avery-made-up-1 --port 1\\" && echo ok"', 2),
+])
+def test_a_secret_flag_in_a_nested_shell_wrapper_is_withheld(script, depth):
+    obj = {"kind": "Pod", "spec": {"containers": [
+        {"name": "vllm", "command": ["/bin/sh", "-c"], "args": [script]}]}}
+    once = redact.redact_object(obj)
+    text = once["spec"]["containers"][0]["args"][0]
+    assert "avery-made-up-1" not in text
+    words = shlex.split(text)
+    for _ in range(depth):
+        words = _inner_script(words)
+    start = words.index("vllm")
+    assert words[start:] == ["vllm", "serve", "m", "--api-key", redact.WITHHELD, "--port", "1"]
+    assert redact.redact_object(once) == once
+
+
+def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
+    script = "sh -c 'exec vllm serve m --port 1 --tokenizer m' --name \"avery 1\""
+    assert redact._args([script]) == [script]
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [
