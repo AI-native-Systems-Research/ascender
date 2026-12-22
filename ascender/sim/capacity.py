@@ -30,11 +30,12 @@ and the answer says the day's peak was not run.
 
 **Leads** (leads_for). A finding whose flags say servers sit idle (a
 headroom entry of idle capacity, or a peer-group finding whose metric reads
-low as idle) gets the lead "one server fewer"; a finding whose flags say
-traffic grew (the workload shape alert: the request rate above its normal,
-the median of the 7 days before) gets the lead "load xk". They are leads
-only: they are offered in the finding's question, and the agent puts them
-on the leads list if they fit. A flag never starts a run.
+low as idle and whose pod is below its peers, not above them) gets the lead
+"one server fewer"; a finding whose flags say traffic grew (the workload
+shape alert: the request rate above its normal, the median of the 7 days
+before) gets the lead "load xk". They are leads only: they are offered in
+the finding's question, and the agent puts them on the leads list if they
+fit. A flag never starts a run.
 
 Reads files only. Runs nothing.
 """
@@ -395,6 +396,23 @@ def _grew(ws: Path, sig: Mapping[str, Any]) -> bool:
     return False
 
 
+def _below_peers(ws: Path, sig: Mapping[str, Any]) -> bool:
+    """Whether a peer-group signal's pod sat below its peers' median on the
+    last day the finding saw it (signals/<day>.json `below_peers`). A pod
+    above its peers on a metric that reads low as idle is the busy one, not
+    an idle one. When the day file does not say (it is older than the
+    field, or no pod finding gave a value), True, as before."""
+    from ascender import signals as S
+    try:
+        doc = S.read(Path(ws), str(sig.get("last_seen") or ""))
+    except (OSError, ValueError):
+        return True
+    for s in (doc or {}).get("signals") or []:
+        if isinstance(s, Mapping) and s.get("fingerprint") == sig.get("fingerprint"):
+            return s.get("below_peers") is not False
+    return True
+
+
 def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The capacity leads the finding's flags point to (module doc,
     "Leads"), each in the leads list's fields, open. [] when none."""
@@ -407,7 +425,8 @@ def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
         title = str(sig.get("title") or sig.get("what") or key.get("entry") or src)
         if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
             idle.append((IDLE_HEADROOM[str(key["entry"])], f"the headroom flag {title}"))
-        elif src == "peer_group" and key.get("direction") == IDLE_DIRECTION:
+        elif (src == "peer_group" and key.get("direction") == IDLE_DIRECTION
+              and _below_peers(ws, sig)):
             idle.append((_role(key.get("group"), title), f"the peer-group flag {title}"))
         elif src == "shape" and key.get("dimension") in RATE_DIMENSIONS and _grew(ws, sig):
             grew.append(f"the workload shape flag {title}")

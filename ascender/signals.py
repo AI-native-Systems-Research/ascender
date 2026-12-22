@@ -350,8 +350,14 @@ def peer_group_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id:
                 title=f"{key['finding']} on {metric}, {key['group']} ({key['direction']})",
                 level=level, snap_id=snap_id, evidence=[], watch_why=None,
                 confidence=f.get("confidence"), summary=observed[0] if observed else None,
-                pods=[], findings=0)
+                pods=[], findings=0, below_peers=None)
         s = merged[fp]
+        # Whether a pod sits below its peers' median (None: no pod finding
+        # says): on a metric that reads low as idle, only that side is idle
+        # (sim/capacity.leads_for).
+        v, med = f.get("value"), f.get("group_median")
+        if f.get("pod") and isinstance(v, (int, float)) and isinstance(med, (int, float)):
+            s["below_peers"] = bool(s["below_peers"]) or v < med
         if _PEER_RANK.get(level, 1) > _PEER_RANK.get(s["level"], 1):
             s["level"] = level      # the strongest level among the merged findings
         s["pods"] = sorted(set(s["pods"]) | set(pods))

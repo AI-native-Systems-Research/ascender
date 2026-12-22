@@ -74,6 +74,17 @@ def test_findings_of_one_kind_are_one_signal_with_their_pods(ws):
     assert s["findings"] == 3 and len(s["evidence"]) == 3
 
 
+def test_a_peer_signal_says_whether_a_pod_is_below_its_peers(ws):
+    def finding(pod, value, metric):
+        return dict(fk.peer_finding(pod, metric=metric), value=value, group_median=50.0)
+    fk.write_day(ws, "2026-11-14", peer={"oak": fk.peer_doc([
+        finding("oak-decode-1", 90.0, "busy-only"),
+        finding("oak-decode-2", 90.0, "both"), finding("oak-decode-3", 5.0, "both"),
+        fk.peer_finding("oak-decode-4", metric="no-value")])})
+    got = {s["key"]["metric"]: s["below_peers"] for s in signals.build(ws, "2026-11-14")["signals"]}
+    assert got == {"busy-only": False, "both": True, "no-value": None}
+
+
 def test_watch_candidates_and_watch_only_rules_open_no_case(ws):
     (ws / "rules").mkdir()
     (ws / "rules" / "watch-only.yaml").write_text(

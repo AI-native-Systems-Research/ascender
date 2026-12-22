@@ -640,6 +640,24 @@ def test_idle_servers_and_traffic_that_grew_point_to_capacity_leads(tmp_path):
     assert "capacity leads for the simulator" in q
 
 
+def test_a_pod_above_its_peers_on_an_idle_metric_is_no_server_fewer_lead(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "signals").mkdir(parents=True)
+    case = {"case_id": CASE, "signals": [
+        _sig("peer_group", {"direction": "lower_is_idle", "group": "role=decode",
+                            "metric": "vllm:kv_cache_usage_perc"}, "made-up busy pod")]}
+    day = ws / "signals" / f"{DAY}.json"
+
+    def leads(below):
+        day.write_text(json.dumps({"signals": [dict({"fingerprint": "fp-1"}, **below)]}))
+        return [x["setting"] for x in CAP.leads_for(ws, case)]
+    # The pod is the busy one: no server sits idle.
+    assert leads({"below_peers": False}) == []
+    assert leads({"below_peers": True}) == ["one decode server fewer"]
+    # A day file that does not say keeps the lead, as before.
+    assert leads({"below_peers": None}) == leads({}) == ["one decode server fewer"]
+
+
 def test_a_capacity_lead_may_be_a_traffic_or_hardware_lead():
     probs: list[str] = []
     lead = {"id": 1, "look": "x", "kind": "traffic", "setting": "load", "state": "open"}
