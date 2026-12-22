@@ -992,8 +992,9 @@ def next_steps(workspace: Path, *, case_id: Optional[str] = None,
              {"command": COMMANDS["apply"], "why": "act on the answers you wrote"},
              {"command": COMMANDS["start"], "why": "start a run you already approved, when "
                                                    "the simulator is free"}]
-    stuck_sync = {e["case_id"] for e in entries if e["stop"] == "stuck"
-                  and (e.get("hold") or {}).get("step") == "sync"}
+    # Every finding running a test, also with --case: busy is workspace-wide,
+    # and entries hold only the one finding then.
+    stuck_sync = {c for c in busy if holds.stuck(ws, q.get(c), "sync") is not None}
     first += [{"command": COMMANDS["sync"].format(id=c),
                "why": "copy its run's records, to see whether the test ended"} for c in busy
               if c not in stuck_sync]
