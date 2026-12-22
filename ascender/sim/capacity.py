@@ -29,12 +29,21 @@ warm-up), with the hour before it that the traffic holds (busiest, trim),
 and the answer says the day's peak was not run.
 
 **Leads** (leads_for). A finding whose flags say servers sit idle (a
-headroom entry of idle capacity, or a peer-group finding whose metric reads
-low as idle) gets the lead "one server fewer"; a finding whose flags say
-traffic grew (the workload shape alert: the request rate above its normal,
-the median of the 7 days before) gets the lead "load xk". They are leads
-only: they are offered in the finding's question, and the agent puts them
-on the leads list if they fit. A flag never starts a run.
+headroom entry of idle capacity) gets the lead "one server fewer"; a
+finding whose flags say traffic grew (the workload shape alert: the request
+rate above its normal, the median of the 7 days before) gets the lead
+"load xk". They are leads only: they are offered in the finding's question,
+and the agent puts them on the leads list if they fit. A flag never starts
+a run.
+
+A peer-group flag (one server against its peers, on a metric whose low side
+reads as idle) is no "one server fewer" lead, whichever side of its peers
+the server is on: it says load is uneven or that server has a problem, not
+that the pool has a server to spare (when one server is quiet, the others
+may carry its share). Its question points instead to the `router` check
+(did work spread less evenly; left out for a pool with no router) and the
+`compare` check (that server against its peers): peer_group_words. These
+are suggestions only; nothing runs by itself.
 
 Reads files only. Runs nothing.
 """
@@ -407,8 +416,6 @@ def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
         title = str(sig.get("title") or sig.get("what") or key.get("entry") or src)
         if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
             idle.append((IDLE_HEADROOM[str(key["entry"])], f"the headroom flag {title}"))
-        elif src == "peer_group" and key.get("direction") == IDLE_DIRECTION:
-            idle.append((_role(key.get("group"), title), f"the peer-group flag {title}"))
         elif src == "shape" and key.get("dimension") in RATE_DIMENSIONS and _grew(ws, sig):
             grew.append(f"the workload shape flag {title}")
     for role in dict.fromkeys(r for r, _saw in idle):
@@ -430,6 +437,52 @@ def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
             "likely": "medium", "saw": "traffic grew: " + "; ".join(grew), "kind": "traffic",
             "state": "open", "setting": "load"})
     return out
+
+
+def _has_router(ws: Path, case: Mapping[str, Any]) -> bool:
+    """Whether the finding's pool has a router: an EPP cluster.yaml
+    declares for it, or one the verdict names in use on a flag day. False
+    when neither can be read."""
+    from ascender import goals
+    from detectors.core import scope
+    pool_id = case.get("pool_id")
+    try:
+        cluster = scope.load_cluster(Path(ws) / "cluster.yaml")
+    except (OSError, scope.ScopeError):     # no cluster.yaml, or one that doesn't load
+        return False
+    if any(e.pool == pool_id for e in cluster.epps):
+        return True
+    days = {str(d) for sig in case.get("signals") or [] for d in sig.get("days") or []}
+    for day in sorted(days):
+        try:
+            view = goals.pool_views(Path(ws), day, cluster).get(str(pool_id))
+        except (OSError, ValueError):
+            continue
+        if view is not None and (view.epps or view.epp_match):
+            return True
+    return False
+
+
+def peer_group_words(ws: Path, case: Mapping[str, Any]) -> str:
+    """For the finding's question: the checks its peer-group flags on an
+    idle-low metric point to (module doc, "Leads"), or "" when it has none."""
+    titles = [str(sig.get("title") or sig.get("what") or "")
+              for sig in case.get("signals") or []
+              if (sig.get("source") or (sig.get("key") or {}).get("source")) == "peer_group"
+              and (sig.get("key") or {}).get("direction") == IDLE_DIRECTION]
+    if not titles:
+        return ""
+    cid = case.get("case_id") or "ID"
+    checks = [("compare", "that server against its peers")]
+    if _has_router(ws, case):
+        checks.insert(0, ("router", "did work spread less evenly over the servers"))
+    named = " and ".join(f"`{t}` ({why})" for t, why in checks)
+    tools = " or ".join(f"`ascender case check {cid} --tool {t}`" for t, _ in checks)
+    many = len(titles) > 1
+    return (f"Its peer-group flag{'s' if many else ''} ({'; '.join(titles)}) "
+            f"say{'' if many else 's'} one server differs from its peers: load is uneven, or that server has a "
+            "problem. That is not a server to spare. Checks that may tell which: "
+            f"{named}, with {tools}. These are suggestions only: nothing runs by itself.")
 
 
 def leads_words(leads: Sequence[Mapping[str, Any]]) -> str:

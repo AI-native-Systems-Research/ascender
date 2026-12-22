@@ -1964,11 +1964,16 @@ the one the plan's `sim_check` row names (`load` and `load xk` are one
 setting, and a server step whose row names no side covers either side),
 and a k the plan names is the one the run sets. The same match binds a
 round an exit started to its plan. A capacity lead may be a traffic or hardware lead, not
-only a software-settings lead. Two flags point to them: a headroom or
-peer-group flag that servers sit idle points to "one server fewer", and a
-workload shape flag that the request rate rose above its normal (the
-median of the 7 days before) points to "load". The finding's question names
-these leads; they are leads only, and a flag never starts a run.
+only a software-settings lead. Two flags point to them: a headroom flag
+that servers sit idle points to "one server fewer", and a workload shape
+flag that the request rate rose above its normal (the median of the 7 days
+before) points to "load". The finding's question names these leads; they
+are leads only, and a flag never starts a run. A peer-group flag is not a
+"one server fewer" lead, whether the server is above or below its peers:
+one server differing from its peers means load is uneven or that server
+has a problem, not that a server is spare. Its question points to the
+`router` check (left out for a pool with no router) and the `compare`
+check instead, as suggestions only.
 
 **Checking the prediction after a real change.** At the verdict, a
 finding with a finished `blis` run keeps its prediction (`prediction` in
