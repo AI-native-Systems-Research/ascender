@@ -85,11 +85,14 @@ Every step is safe to run twice.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
+import threading
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 import yaml
 
@@ -137,6 +140,45 @@ def _plain(x: Any) -> Any:
 
 def _sha_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+#: How deep this thread is in `fitted_locked`, per rules/ folder.
+_held = threading.local()
+
+
+@contextlib.contextmanager
+def fitted_locked(ws: Path) -> Iterator[None]:
+    """An exclusive lock on rules/fitted.yaml (issue #422): held while an
+    approved change or an adopted fit reads the file, checks it and writes
+    it back, so two writes at once never lose one. It is a flock on the
+    rules/ folder (as cases/store.locked), because each write swaps the file
+    itself. The same thread may take it again inside; other threads and
+    processes wait."""
+    import fcntl  # stdlib, POSIX only
+    d = facts.fitted_path(ws).parent
+    d.mkdir(parents=True, exist_ok=True)
+    key = str(d.resolve())
+    depth = getattr(_held, "depth", None)
+    if depth is None:
+        depth = _held.depth = {}
+    if depth.get(key):
+        depth[key] += 1
+        try:
+            yield
+        finally:
+            depth[key] -= 1
+        return
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        depth[key] = 1
+        try:
+            yield
+        finally:
+            depth[key] = 0
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def _rel(ws: Path, p: Path) -> str:
@@ -847,25 +889,26 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
     if list(r.get("days") or []) != _stored(ws):
         raise ChangeError(f"change-{name}: a day was stored after it was tried; draft again "
                           "(a new draft for the same pool and rule closes this item's card)")
-    fpath = facts.fitted_path(ws)
-    data = fpath.read_bytes()
-    text = data.decode("utf-8")
-    cur = yaml.safe_load(text)
-    if _entry(cur, dr["pool"], dr["rule"]) != _plain(dr["from"]):
-        raise ChangeError(f"rules/fitted.yaml's entry for {dr['rule']} under pool "
-                          f"{dr['pool']} changed since the draft; draft again")
-    new = replace_fit_text(text, dr["pool"], dr["rule"], dr["to"])
-    doc = yaml.safe_load(new)
-    for pid in sorted((doc.get("pools") or {})):
-        facts.fitting_from_dict(doc, str(pid), "rules/fitted.yaml")
-    before = _sha_bytes(data)
-    files.atomic_write_text(fpath, new)
-    ev = ledger.make("rule-fit-changed", who=who, source=source, cluster_id=cid,
-                     pool_id=dr["pool"], key=["approve", name, now],
-                     detail=dict(base, fitted_before_sha256=before,
-                                 fitted_sha256=_sha_bytes(fpath.read_bytes()),
-                                 recorded_late=False))
-    ledger.append(ledger.workspace_events(ws), [ev])
+    with fitted_locked(ws):            # read, check and write as one (issue #422)
+        fpath = facts.fitted_path(ws)
+        data = fpath.read_bytes()
+        text = data.decode("utf-8")
+        cur = yaml.safe_load(text)
+        if _entry(cur, dr["pool"], dr["rule"]) != _plain(dr["from"]):
+            raise ChangeError(f"rules/fitted.yaml's entry for {dr['rule']} under pool "
+                              f"{dr['pool']} changed since the draft; draft again")
+        new = replace_fit_text(text, dr["pool"], dr["rule"], dr["to"])
+        doc = yaml.safe_load(new)
+        for pid in sorted((doc.get("pools") or {})):
+            facts.fitting_from_dict(doc, str(pid), "rules/fitted.yaml")
+        before = _sha_bytes(data)
+        files.atomic_write_text(fpath, new)
+        ev = ledger.make("rule-fit-changed", who=who, source=source, cluster_id=cid,
+                         pool_id=dr["pool"], key=["approve", name, now],
+                         detail=dict(base, fitted_before_sha256=before,
+                                     fitted_sha256=_sha_bytes(fpath.read_bytes()),
+                                     recorded_late=False))
+        ledger.append(ledger.workspace_events(ws), [ev])
     _close_item(ws, ref, now, item, f"approved ({ev['event_id']})")
     _supersede_older(ws, dr, cluster_id=cid, by=who)
     return {"state": "approved", "name": name, "event": ev["event_id"]}

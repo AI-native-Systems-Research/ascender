@@ -58,9 +58,14 @@ step E) has no inbox item. `ascender rules adopt` does it:
 The first form (`preview`) changes nothing: it says what would change and
 gives a short code. The code is the first 12 characters of a sha256 of
 what will be written: the pool, the draft folder, the draft's entry, the
-current rules/fitted.yaml (its bytes, or that it is not there) and the
-plan (what is taken, added and kept). So a changed draft, a changed file,
-or a new choice of the owner's needs a new yes. The second form
+pool's own block in rules/fitted.yaml as text, comments too (or that it is
+not there), and the plan (what is taken, added and kept). So a changed
+draft, a change to the pool's own block, or a new choice of the owner's
+needs a new yes. A change to another pool does not (issue #422): an owner
+can say yes to several pools' fits in one reply, and each is written in
+turn. The read, the checks and the write happen under one lock on rules/
+(`rules.change.fitted_locked`, which `ascender rules change approve` takes
+too), so two writes at once never lose one. The second form
 (`approve`) writes it, source `chat`, with the owner's name and their
 words word for word, which must hold the code. Refused unattended.
 """
@@ -433,11 +438,35 @@ def _read(ws: Path, pool: str, folder: str, who: str, day: str
     return fp, had, data, text, drafted, p
 
 
+def own_block(data: bytes, pool: str) -> Optional[str]:
+    """The pool's own lines in rules/fitted.yaml (its key and its block,
+    comments in it too), or None when the pool is not there. When the pool
+    is there but not as a block, the whole file stands in for it."""
+    text = data.decode("utf-8")
+    doc = yaml.safe_load(text)
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    if not isinstance(pools, Mapping) or pool not in pools:
+        return None
+    lines = text.splitlines(keepends=True)
+    try:
+        start, end = _pool_lines(lines, pool)
+    except AdoptError:
+        return text
+    pin = _indent(lines[start])
+    while end > start + 1 and (not lines[end - 1].strip() or _indent(lines[end - 1]) <= pin):
+        end -= 1                              # a comment after it is the next pool's
+    return "".join(lines[start:end])
+
+
 def code_sha(pool: str, folder: str, had: bool, data: bytes,
              drafted: Mapping[str, Any], p: Mapping[str, Any]) -> str:
     """The sha256 that the short code is the start of. It binds to what will
-    be written. `fitted_by` (who and the day) is left out: the yes says who."""
-    doc = {"pool": pool, "draft": folder, "fitted_sha256": _sha(data) if had else None,
+    be written for this pool only (issue #422): the pool's own block in
+    rules/fitted.yaml, not the whole file, so a yes to one pool never makes
+    another pool's yes stale. `fitted_by` (who and the day) is left out: the
+    yes says who."""
+    doc = {"pool": pool, "draft": folder,
+           "fitted_block": own_block(data, pool) if had else None,
            "draft_entry": {k: v for k, v in drafted.items() if k != "fitted_by"},
            "take": p["take"], "add": p["add"], "kept": p["kept"],
            "keys": {k: v for k, v in p["keys"].items() if k != "fitted_by"}}
@@ -534,48 +563,49 @@ def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
         raise AdoptError("say who approves it (the person's name)")
     ws = Path(ws)
     day = (at or ledger.now_text())[:10]
-    fp, had, data, text, drafted, p = _read(ws, pool, folder, who, day)
-    lines = words(p)
-    if not (p["take"] or p["add"]):
-        return {"changed": False, "plan": p, "lines": lines, "backup": None, "event": None,
+    with rc.fitted_locked(ws):         # read, check and write as one (issue #422)
+        fp, had, data, text, drafted, p = _read(ws, pool, folder, who, day)
+        lines = words(p)
+        if not (p["take"] or p["add"]):
+            return {"changed": False, "plan": p, "lines": lines, "backup": None, "event": None,
+                    "folder": folder}
+        sha = code_sha(pool, folder, had, data, drafted, p)
+        if bundle is not None:
+            from ascender.bootstrap import fastscope
+            draft_file = (ws / folder_in(ws, folder) / "fitted.yaml")
+            fastscope.check_part(bundle, f"fit:{pool}", _sha(draft_file.read_bytes()))
+        elif digest is not None:
+            want = str(digest or "").strip().lower()
+            if len(want) < CODE_LEN or not sha.startswith(want):
+                raise AdoptError(f"the short code of what would be written is {sha[:CODE_LEN]}, "
+                                 f"the answer names {want or 'none'}; nothing was written. Show "
+                                 "the owner what would change now (`ascender rules adopt` without "
+                                 "--digest)")
+            if sha[:CODE_LEN] not in str(quote or ""):
+                raise AdoptError("the owner's words do not hold the short code "
+                                 f"({sha[:CODE_LEN]}); a yes names it")
+        out = new_text(text, pool, p)
+        name = Path(folder).name
+        backup = fp.with_name(f"fitted.yaml.bak-{day}-{name}")
+        if backup.exists() and backup.read_bytes() != data:
+            backup = fp.with_name(f"fitted.yaml.bak-{day}-{name}-{_sha(data)[:8]}")
+        if had and not backup.exists():
+            files.atomic_write_text(backup, data.decode("utf-8"))
+        files.atomic_write_text(fp, out)
+        cid = str((yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8")) or {})
+                  .get("cluster_id") or "") if (ws / "cluster.yaml").is_file() else ""
+        detail = {"draft": folder, "item": item, "changed": sorted(p["take"]),
+                  "added": sorted(p["add"]), "kept": dict(p["kept"]),
+                  "fitted_before_sha256": _sha(data),
+                  "fitted_sha256": _sha(out.encode("utf-8")),
+                  "backup": str(backup.relative_to(ws)) if had else None}
+        if digest is not None:
+            detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote))
+        if bundle is not None:
+            detail.update(source=f"fast path {str(bundle.get('code'))[:CODE_LEN]}")
+        ev = ledger.make(ADOPTED, who=who, source=source, cluster_id=cid, pool_id=pool, at=at,
+                         detail=detail)
+        ledger.append(ledger.workspace_events(ws), [ev])
+        return {"changed": True, "plan": p, "lines": lines,
+                "backup": str(backup.relative_to(ws)) if had else None, "event": ev["event_id"],
                 "folder": folder}
-    sha = code_sha(pool, folder, had, data, drafted, p)
-    if bundle is not None:
-        from ascender.bootstrap import fastscope
-        draft_file = (ws / folder_in(ws, folder) / "fitted.yaml")
-        fastscope.check_part(bundle, f"fit:{pool}", _sha(draft_file.read_bytes()))
-    elif digest is not None:
-        want = str(digest or "").strip().lower()
-        if len(want) < CODE_LEN or not sha.startswith(want):
-            raise AdoptError(f"the short code of what would be written is {sha[:CODE_LEN]}, "
-                             f"the answer names {want or 'none'}; nothing was written. Show "
-                             "the owner what would change now (`ascender rules adopt` without "
-                             "--digest)")
-        if sha[:CODE_LEN] not in str(quote or ""):
-            raise AdoptError(f"the owner's words do not hold the short code ({sha[:CODE_LEN]}); "
-                             "a yes names it")
-    out = new_text(text, pool, p)
-    name = Path(folder).name
-    backup = fp.with_name(f"fitted.yaml.bak-{day}-{name}")
-    if backup.exists() and backup.read_bytes() != data:
-        backup = fp.with_name(f"fitted.yaml.bak-{day}-{name}-{_sha(data)[:8]}")
-    if had and not backup.exists():
-        files.atomic_write_text(backup, data.decode("utf-8"))
-    files.atomic_write_text(fp, out)
-    cid = str((yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8")) or {})
-              .get("cluster_id") or "") if (ws / "cluster.yaml").is_file() else ""
-    detail = {"draft": folder, "item": item, "changed": sorted(p["take"]),
-              "added": sorted(p["add"]), "kept": dict(p["kept"]),
-              "fitted_before_sha256": _sha(data),
-              "fitted_sha256": _sha(out.encode("utf-8")),
-              "backup": str(backup.relative_to(ws)) if had else None}
-    if digest is not None:
-        detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote))
-    if bundle is not None:
-        detail.update(source=f"fast path {str(bundle.get('code'))[:CODE_LEN]}")
-    ev = ledger.make(ADOPTED, who=who, source=source, cluster_id=cid, pool_id=pool, at=at,
-                     detail=detail)
-    ledger.append(ledger.workspace_events(ws), [ev])
-    return {"changed": True, "plan": p, "lines": lines,
-            "backup": str(backup.relative_to(ws)) if had else None, "event": ev["event_id"],
-            "folder": folder}
