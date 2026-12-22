@@ -982,6 +982,15 @@ def _blank(m: "re.Match[str]") -> str:
     return " " * len(m.group(0))
 
 
+#: A quoted string in any of PromQL's three quote styles.
+_QUOTED_TEXT = r"""(?:"([^"]*)"|'([^']*)'|`([^`]*)`)"""
+#: `__name__="..."` or `__name__=~"..."` in a `{...}` block.
+_NAME_IN_BLOCK = re.compile(r"__name__\s*=~?\s*" + _QUOTED_TEXT)
+#: Prometheus 3's quoted metric name: a string with no label before it,
+#: `{"vllm:x", ...}`.
+_QUOTED_NAME = re.compile(r"(?:\{|,)\s*" + _QUOTED_TEXT + r"\s*(?=,|\})")
+
+
 def iter_selectors(promql: str) -> Iterator[Selector]:
     """Every series selector in a PromQL text, in order.
 
@@ -1004,9 +1013,9 @@ def iter_selectors(promql: str) -> Iterator[Selector]:
             name, start = before.group(1), before.start(1)
         block = promql[m.start(): m.end()]
         if name is None:
-            nm = re.search(r'__name__\s*=~?\s*"([^"]*)"', block)
+            nm = _NAME_IN_BLOCK.search(block) or _QUOTED_NAME.search(block)
             if nm:
-                name = nm.group(1)
+                name = next(g for g in nm.groups() if g is not None)
         found.append(Selector(name, block, start))
         for i in range(start, m.end()):
             taken[i] = " "
