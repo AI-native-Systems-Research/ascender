@@ -277,8 +277,9 @@ _POOL_CHOICES = {
                  "draft --why TEXT --by NAME --add-inference-pool POOL=IP`), or fix the pod selectors in the cluster. This card closes by itself "
                  "on the first day the server is in one pool's list")],
     "servers-undeclared-ns": [
-        ("declare", "watch it: add its pool to cluster.yaml (this widens the daily reads, so it "
-                    "is your go, A6)"),
+        ("declare", "watch it: add its pool to cluster.yaml. Give `value:` a new ID to name "
+                    "the pool; with no value it is named after the namespace (this widens the "
+                    "daily reads, so it is your go, A6)"),
         ("not-watched", "leave it out; it is asked about again only if it goes and comes back")],
     "pool-no-servers": [("retire", "the pool is gone: retire it (and its EPPs) in "
                                    "cluster.yaml"),
@@ -417,6 +418,9 @@ def _value_hint(t: Mapping[str, Any], table: str) -> Optional[str]:
     if table == "possible-new-pool":
         return ("<POOL>    # optional, for declare: remove the first # and put a pool's ID in "
                 "place of <POOL>")
+    if table == "servers-undeclared-ns":
+        return ("<POOL>    # optional, for declare: remove the first # and put the new pool's ID "
+                "in place of <POOL>")
     if table == "server-in-no-pool":
         value = t.get("label_value") or "<VALUE>"
         return (f"server_label <POOL>={label}={value}    # for fix: remove the first # and put "
