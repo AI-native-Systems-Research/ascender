@@ -561,9 +561,16 @@ def pool_views(workspace: Path, snap_id: str, cluster: scope.Cluster) -> dict[st
         if epps:
             epps, match, swaps = _user_side(snap, snap_id, pool, epps, match)
         hpath = state_names.output_file(snap / "verdict" / pool.id / "headroom")
+        # A declared label is used even when cluster.yaml names no other
+        # pool in the namespace: an InferencePool the owner did not pick
+        # may still serve there (#400). The day's saved label comes first;
+        # a day that did not see the namespace as shared saved none.
+        label = v.get("server_label") if cluster.shares_namespace(pool.id) else None
+        if not label and pool.server_label is not None:
+            label = {"name": pool.server_label.name, "value": pool.server_label.value}
         out[pool.id] = PoolView(
             pool=pool, shared_namespace=cluster.shares_namespace(pool.id),
-            server_label=(v.get("server_label") if cluster.shares_namespace(pool.id) else None),
+            server_label=label,
             epps=epps, epp_why=why, headroom=_load_json(hpath),
             epp_match=match, epp_swaps=tuple(swaps),
             headroom_file=(f"snapshots/{snap_id}/verdict/{pool.id}/headroom/{hpath.name}"

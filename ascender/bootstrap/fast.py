@@ -624,7 +624,9 @@ def _capture_view(pool: Any, cluster: Any, series: Any) -> Any:
                    if lab.get("namespace") in (None, pool.namespace)
                    and lab.get(goals.EPP_LABEL)})
     label = None
-    if cluster.shares_namespace(pool.id) and pool.server_label is not None:
+    # Used whenever declared: the namespace may hold an InferencePool the
+    # owner did not pick, even with no other pool in cluster.yaml (#400).
+    if pool.server_label is not None:
         label = {"name": pool.server_label.name, "value": pool.server_label.value}
     return goals.PoolView(pool=pool, shared_namespace=cluster.shares_namespace(pool.id),
                           server_label=label,
