@@ -177,3 +177,14 @@ def test_a_secret_key_inside_a_json_value_is_taken_out():
     dotted = parse("vllm", "serve", "model-x",
                    "--kv-transfer-config.kv_connector_extra_config.api_key", "made-up-secret")
     assert dotted["args"][0]["redacted"] is True and "made-up-secret" not in repr(dotted)
+
+
+@pytest.mark.parametrize("key", ["apiKey", "api-key", "x-api-key", "apikey", "accessKey",
+                                 "HFToken", "clientSecret"])
+def test_a_json_key_in_camel_case_or_with_dashes_is_a_secret_too(key):
+    kv = ('{"kv_connector": "C", "kv_connector_extra_config": {"%s": "made-up-secret", '
+          '"ssl_keyfile": "/k", "maxTokens": 8}}' % key)
+    a = arg(parse("vllm", "serve", "model-x", "--kv-transfer-config", kv), "kv_transfer_config")
+    assert "made-up-secret" not in repr(a)
+    assert a["redacted_keys"] == [f"kv_connector_extra_config.{key}"]
+    assert a["value"]["kv_connector_extra_config"] == {"ssl_keyfile": "/k", "maxTokens": 8}

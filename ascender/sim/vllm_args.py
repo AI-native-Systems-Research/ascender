@@ -31,7 +31,8 @@ Flag names become vLLM's field names: `--max-num-seqs` is `max_num_seqs`.
 A value that looks secret is never kept: a flag whose name ends in a word
 that says it holds a key, token, password or secret (`--api-key`,
 `--hf-token`, not `--long-prefill-token-threshold`), or a value that is
-already redacted. Such an arg is listed with `redacted: true` and no value.
+already redacted. Words are split at `_`, `-`, `.` and a camelCase
+boundary, so a JSON key `apiKey`, `x-api-key` or `HFToken` is one too. Such an arg is listed with `redacted: true` and no value.
 Inside a JSON value, each key named that way, and each value already
 redacted, is taken out; the arg keeps the rest and lists the dotted names
 taken out in `redacted_keys`.
@@ -57,10 +58,13 @@ SHORT = {"-q": "quantization", "-tp": "tensor_parallel_size", "-pp": "pipeline_p
          "-n": "nnodes", "-r": "node_rank", "-cc": "compilation_config",
          "-ac": "attention_config"}
 #: The last word of a flag's (or a JSON key's) name that says its value is
-#: a secret: `api_key`, `hf_token`, `kv_connector_extra_config.secret`. A
-#: word in the middle (`long_prefill_token_threshold`) does not.
-_SECRET_NAME = re.compile(r"(?:^|[_.])(?:key|token|secret|password|passwd|credentials?|"
-                          r"authorization)$")
+#: a secret: `api_key`, `hf_token`, `kv_connector_extra_config.secret`,
+#: `x-api-key`, `apikey`. A word in the middle (`long_prefill_token_threshold`)
+#: does not.
+_SECRET_NAME = re.compile(r"(?:^|[-_.])(?:key|apikey|token|secret|password|passwd|"
+                          r"credentials?|authorization)$")
+#: A camelCase boundary (`apiKey`, `HFToken`), read as `_` before matching.
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 #: Values that are already redacted.
 _REDACTED_VALUE = re.compile(r"redacted|\*{3,}|<hidden>", re.I)
 _K8S_VAR = re.compile(r"\$\([A-Za-z_][A-Za-z0-9_]*\)")
@@ -263,7 +267,7 @@ def typed(text: str) -> tuple[Any, Optional[str]]:
 
 
 def secret_name(name: str) -> bool:
-    return bool(_SECRET_NAME.search(name.lower()))
+    return bool(_SECRET_NAME.search(_CAMEL.sub("_", name).lower()))
 
 
 def scrub(value: Any, path: str = "") -> tuple[Any, list[str]]:
