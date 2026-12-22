@@ -1639,7 +1639,7 @@ def check_pool(ws: Path, cluster: scope.Cluster, pool_id: str, day: str, *,
     goal_t = _goal_targets(objective, pool_id)
     handoff = s["handoff_steps"]
     server_label = None
-    if cluster.shares_namespace(pool_id) and pool.server_label:
+    if pool.server_label:          # alone in cluster.yaml, but maybe not in the namespace
         server_label = {"name": pool.server_label.name, "value": pool.server_label.value}
     builds = _builds(snap, pool.namespace)
     seen_routers: set[str] = set()

@@ -383,7 +383,7 @@ def test_inferred_values_and_changes(collected):
     _, out, _ = collected
     by = {(x["what"], x.get("epp") or x.get("pool")): x for x in out.inferred}
     assert by[("epp_pool_name", "main-epp-v4")]["value"] == "main-prod"
-    assert by[("pool_pods", "main")]["from"] == "namespace (one pool in it)"
+    assert by[("pool_pods", "main")]["from"] == "label llm_d_ai_guide=main-prod"
     assert "main-decode-1" in by[("pool_pods", "main")]["value"]
     kinds = {c["kind"]: c for c in out.changes}
     assert "main-epp-v99" in kinds["undeclared_epp"]["message"]
@@ -505,6 +505,33 @@ def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
         {"metadata": {"name": "x0", "labels": {}}}]}
     got = infer.pod_pools(pods, c, "shared-serving")
     assert got["alpha"] == ["a0"] and got[""] == ["x0"] and got["beta"] == []
+
+
+def _lone(tmp_path, server_label=None):
+    pool = {"id": "alpha", "namespace": "shared-serving"}
+    if server_label:
+        pool["server_label"] = server_label
+    return scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml",
+                                               {"cluster_id": "acme", "pools": [pool]}))
+
+
+_TWO_APPS = {"items": [{"metadata": {"name": "alpha-0", "labels": {"app": "alpha"}}},
+                       {"metadata": {"name": "beta-0", "labels": {"app": "beta"}}}]}
+
+
+def test_a_pool_alone_in_cluster_yaml_with_a_server_label_gets_only_its_pods(tmp_path):
+    c = _lone(tmp_path, {"name": "app", "value": "alpha"})
+    got = infer.pod_pools(_TWO_APPS, c, "shared-serving")
+    assert got["alpha"] == ["alpha-0"] and got[""] == ["beta-0"]
+    m = infer.membership(_TWO_APPS, c, "shared-serving")
+    assert m[0]["value"] == ["alpha-0"] and m[0]["from"] == "label app=alpha"
+
+
+def test_a_pool_alone_in_its_namespace_without_a_label_gets_every_pod(tmp_path):
+    c = _lone(tmp_path)
+    assert infer.pod_pools(_TWO_APPS, c, "shared-serving")["alpha"] == ["alpha-0", "beta-0"]
+    assert infer.membership(_TWO_APPS, c, "shared-serving")[0]["from"] == \
+        "namespace (one pool in it)"
 
 
 def test_the_kubernetes_block_never_reaches_the_snapshot_copy(tmp_path):

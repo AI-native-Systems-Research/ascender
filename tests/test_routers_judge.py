@@ -118,6 +118,22 @@ def test_gap_without_vllm_counters_is_not_known_which(ws):
     assert g["result"] == "flag" and g["servers"]["result"] == routers.NOT_KNOWN
 
 
+def test_the_vllm_cross_check_reads_only_the_server_label_s_servers(ws):
+    """A pool alone in cluster.yaml whose namespace also holds another
+    InferencePool's servers (issue #351): their requests are not its own."""
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text())
+    doc["pools"][0]["server_label"] = {"name": "app", "value": "alpha"}
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc))
+    full_day(ws, gap=6, vllm=None)
+    rf.write_series(ws, rf.DAY, "vllm:request_success_total", [
+        rf.counter(rf.DAY, {"namespace": rf.NS, "pod": "srv-1", "app": "alpha"},
+                   lambda i: 0.0 if T <= i < T + 6 else 20.0),
+        rf.counter(rf.DAY, {"namespace": rf.NS, "pod": "other-1", "app": "beta"},
+                   lambda i: 20.0)])
+    g = _one(ws)["checks"]["gap"]
+    assert g["result"] == "flag" and g["servers"]["result"] == "stopped"
+
+
 def test_a_short_gap_does_not_flag(ws):
     full_day(ws, gap=1)
     g = _one(ws)["checks"]["gap"]
