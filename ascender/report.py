@@ -75,6 +75,8 @@ OTHER_EVENTS = (
     ("change-seen", "a change touched a done finding only weakly: a note, nothing asked",
      "Phase 5 (ascender.changes.watch)"),
     ("question", "a typed question added to a finding in progress", "Phase 3 (`ascender ask`)"),
+    ("goal-named", "the owner linked a finding that named no goal to one of its pool's goals",
+     "`ascender case goal`"),
     ("set-aside", "a reopened finding's old round (plan, answer, verdict) moved into its "
      "rounds, so it runs again", "`ascender case reopen` or `ascender case finish-reopen`"),
     ("inbox-answered", "the owner answered an inbox item live, in chat or on the "
@@ -287,10 +289,24 @@ OTHER_EVENTS = (
     # Early baselines and the traffic check.
     ("baselines-adopted", "a pool's new baselines put in use: what changed, what was kept, "
      "and the backup of the old file", "`ascender rules baselines-refresh` or the owner's yes"),
+    ("checks-changed", "the checks that open findings changed (rules/watch-only.yaml "
+     "turned_on): which went on or off, who chose, the backup of the old file",
+     "the owner's answer to the checks question (ascender.checks_review)"),
     ("so-far-captured", "a capture of the day so far saved, after the owner's yes: who, "
      "their words, the hours read", "`ascender record so-far` (chat)"),
     ("epps-measured-widened", "the first day the traffic check measured every EPP of a pool "
      "that had traffic", "the change check (ascender.changes.run)"),
+    # Issue #209, phase 8: the simulator's prediction, checked after a real change.
+    ("prediction-kept", "at the verdict, the finding kept its simulator run's prediction: the "
+     "setting, the value and each goal's expected change", "the verdict "
+     "(ascender.sim.prediction)"),
+    ("prediction-checked", "the prediction checked against the days after the change went "
+     "live: compared, changed to another value, or not seen", "the tick "
+     "(ascender.sim.prediction)"),
+    # Issue #209, phase 9: the owner's yes to a new BLIS release after the recheck.
+    ("blis-move-approved", "the owner said yes to the new BLIS binary after seeing the "
+     "recheck summary: who, their words, the summary's short code", "`ascender sim recheck "
+     "--approve` (chat)"),
 )
 #: Every official event kind.
 EVENT_KINDS = tuple(sorted({k for _m, _q, kinds, _w in METRICS for k in kinds}
@@ -383,10 +399,17 @@ def _reopened(events: list[Mapping[str, Any]], has_logs: bool) -> dict[str, Any]
     if not has_logs:
         return _not_yet("no finding's event log yet")
     closes: dict[str, list[Mapping[str, Any]]] = {}
+    seen: set[tuple[Any, ...]] = set()
     for e in events:
         how = (e.get("detail") or {}).get("as") if e.get("kind") == "closed" else \
             (e.get("detail") or {}).get("level") if e.get("kind") == "verdict" else None
         if how in ("nothing-to-do", "cant-tell"):
+            # A verdict at this level closes the finding at the same moment:
+            # its `verdict` and `closed` events are one close, counted once.
+            mark = (how, e.get("case_id"), e.get("at"))
+            if mark in seen:
+                continue
+            seen.add(mark)
             closes.setdefault(how, []).append(e)
     if not closes:
         return {"status": "none yet", "since": _since(events),

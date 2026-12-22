@@ -25,6 +25,15 @@ def ws(tmp_path: Path) -> Path:
     return p3.write_workspace(tmp_path / "ws")
 
 
+def _c(text):
+    """A cost estimate as Ascender computes it for a simulator run
+    (ascender/sim/cost.py): the limit is checked only against one of these."""
+    from ascender import guide
+    if text is None:
+        return None
+    return dict(guide.parse_estimate(text), computed=True)
+
+
 def _limit(ws: Path, limit) -> None:
     doc = yaml.safe_load((ws / "cluster.yaml").read_text())
     if limit is None:
@@ -47,7 +56,7 @@ def test_off_by_default_and_every_check_asks(ws):
     assert SR.state(ws)["on"] is False
     _limit(ws, {"hours": 10, "dollars": 100})
     for g in (SR.check_plan(ws), SR.check_draft(ws), SR.check_capture(ws),
-              SR.check_launch(ws, capability="nous", estimate_text="about 1 h, $2",
+              SR.check_launch(ws, capability="blis", estimate_text=_c("about 1 h, $2"),
                               runs_before=0)):
         assert g.ok is False and "off" in g.why
         with pytest.raises(SR.RuleError):
@@ -152,7 +161,7 @@ def test_every_grant_names_the_event_that_turned_it_on(ws):
     ev = _on(ws)
     _limit(ws, {"hours": 2, "dollars": 10})
     for g in (SR.check_plan(ws), SR.check_draft(ws), SR.check_capture(ws),
-              SR.check_launch(ws, capability="nous", estimate_text="about 1 h, ~$6",
+              SR.check_launch(ws, capability="blis", estimate_text=_c("about 1 h, ~$6"),
                               runs_before=0)):
         assert g.ok, g.why
         rec = g.record()
@@ -186,7 +195,8 @@ def test_stood_checks_the_event_and_a_later_off(ws):
 def test_no_limit_means_every_simulator_run_asks(ws):
     _on(ws)
     _limit(ws, None)
-    g = SR.check_launch(ws, capability="nous", estimate_text="about 5 min, $0.10", runs_before=0)
+    g = SR.check_launch(ws, capability="blis", estimate_text=_c("about 5 min, $0.10"),
+                        runs_before=0)
     assert not g.ok and "no cost limit" in g.why
 
 
@@ -198,7 +208,7 @@ def test_a_limit_that_cant_be_read_is_no_limit(ws, limit):
     _limit(ws, limit)
     lim = SR.cost_limit(ws)
     assert lim["set"] is False and lim["problem"]
-    assert not SR.check_launch(ws, capability="nous", estimate_text="about 1 min",
+    assert not SR.check_launch(ws, capability="blis", estimate_text=_c("about 1 min"),
                                runs_before=0).ok
 
 
@@ -216,7 +226,7 @@ def test_a_limit_that_cant_be_read_is_no_limit(ws, limit):
 def test_launch_limit_both_parts(ws, estimate, ok, word):
     _on(ws)
     _limit(ws, {"hours": 1, "dollars": 5})
-    g = SR.check_launch(ws, capability="nous", estimate_text=estimate, runs_before=0)
+    g = SR.check_launch(ws, capability="blis", estimate_text=_c(estimate), runs_before=0)
     assert g.ok is ok, g.why
     assert word in g.why
 
@@ -224,12 +234,32 @@ def test_launch_limit_both_parts(ws, estimate, ok, word):
 def test_a_limit_on_one_part_reads_only_that_part(ws):
     _on(ws)
     _limit(ws, {"hours": 1})
-    assert SR.check_launch(ws, capability="nous", estimate_text="about 40 min", runs_before=0).ok
-    assert not SR.check_launch(ws, capability="nous", estimate_text="about 2 h", runs_before=0).ok
-    assert not SR.check_launch(ws, capability="nous", estimate_text="$3", runs_before=0).ok
+    assert SR.check_launch(ws, capability="blis", estimate_text=_c("about 40 min"),
+                           runs_before=0).ok
+    assert not SR.check_launch(ws, capability="blis", estimate_text=_c("about 2 h"),
+                               runs_before=0).ok
+    assert not SR.check_launch(ws, capability="blis", estimate_text=_c("$3"),
+                               runs_before=0).ok
 
 
-@pytest.mark.parametrize("cap", ["spotlights-static", None, "blis-made-up"])
+def test_a_plan_text_is_never_a_simulator_runs_estimate(ws):
+    """A simulator run's cost is checked against the estimate Ascender
+    computed (issue #209), never against text an agent wrote."""
+    _on(ws)
+    _limit(ws, {"hours": 1, "dollars": 5})
+    g = SR.check_launch(ws, capability="blis", estimate_text="about 1 min, $0", runs_before=0)
+    assert not g.ok and "Ascender computed no cost estimate" in g.why
+    assert SR.launch_estimate("blis", {"material": {"adapter_material": {
+        "cost_estimate": _c("about 1 min, $0")}}}, "about 9 h, $90")["text"] == "about 1 min, $0"
+    assert SR.launch_estimate("blis", {}, "about 1 min, $0") is None
+    assert SR.launch_estimate("spotlights-static", {}, "about 1 min") == "about 1 min"
+    why = {"computed": True, "text": None, "hours": "not known", "dollars": 0,
+           "why_not": "the check measured no speed"}
+    g = SR.check_launch(ws, capability="blis", estimate_text=why, runs_before=0)
+    assert not g.ok and "could not compute this run's cost (the check measured no speed)" in g.why
+
+
+@pytest.mark.parametrize("cap", ["spotlights-static", None, "blis-made-up", "nous"])
 def test_only_a_simulator_run_qualifies(ws, cap):
     _on(ws)
     _limit(ws, {"hours": 10, "dollars": 100})
@@ -243,10 +273,10 @@ def test_the_rule_starts_one_simulator_run_per_finding(ws):
     review: else one plan under the limit could start runs with no bound)."""
     _on(ws)
     _limit(ws, {"hours": 1, "dollars": 5})
-    assert SR.check_launch(ws, capability="nous", estimate_text="about 10 min, $1",
+    assert SR.check_launch(ws, capability="blis", estimate_text=_c("about 10 min, $1"),
                            runs_before=0).ok
     for n in (1, 3, -1, True, None, "0", 0.0):
-        g = SR.check_launch(ws, capability="nous", estimate_text="about 10 min, $1",
+        g = SR.check_launch(ws, capability="blis", estimate_text=_c("about 10 min, $1"),
                             runs_before=n)
         assert not g.ok and "another run asks you" in g.why, (n, g.why)
 

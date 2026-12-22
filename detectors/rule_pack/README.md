@@ -168,7 +168,7 @@ data for it (`not_judged_days`).
 ### The traffic check and the `stopped` verdict
 
 Before any rule, `run` asks the shared traffic check (`detectors/core`,
-`traffic.py`) two things for the whole cluster: the requests each EPP served
+`traffic/`) two things for the whole cluster: the requests each EPP served
 over the day (`llm_d_epp_request_total`), and which pool each EPP reports.
 The question texts are core's, the same in all three detectors, so a
 snapshot answers them once. Shares are taken inside the pool's own EPPs.

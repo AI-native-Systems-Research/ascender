@@ -82,7 +82,7 @@ def set_limit(ws, limit):
 
 def cost_row(ws, cid, inv, *, minutes, estimate="about 1 h, ~$4", dollars=3):
     line = guide.run_cost_line(
-        case_id=cid, kind="nous", inv_id=inv, state="completed", estimate_text=estimate,
+        case_id=cid, kind="blis", inv_id=inv, state="completed", estimate_text=estimate,
         started_at="2026-11-20T10:00:00Z", ended_at=f"2026-11-20T{10 + minutes // 60:02d}:"
         f"{minutes % 60:02d}:00Z", dollars=dollars, recorded_by="a test",
         at="2026-11-20T12:00:00Z")

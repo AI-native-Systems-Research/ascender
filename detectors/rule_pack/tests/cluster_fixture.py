@@ -47,6 +47,9 @@ BEST_AVAILABLE = 4_000_000.0
 PROMPT_TOKENS = BEST_AVAILABLE / 0.96  # reuse availability 96%
 # Gap B read per producer on its own role (R3): 0.95.
 BEST_AVAILABLE_OWN_ROLE = BEST_PREDICTED / 0.95
+# Reuse availability read per producer on its own role (#241): 97%. The
+# other producer's prompt tokens (with nothing cached) are not in it.
+PROMPT_TOKENS_OWN_ROLE = BEST_AVAILABLE_OWN_ROLE / 0.97
 
 # Local compute share = 88,000 / 4,000,000 = 2.2%.
 LOCAL_COMPUTE = 88_000.0
@@ -269,6 +272,7 @@ def responses() -> dict[str, Any]:
     out[OWN + "orrate(llm_d_epp_prefix_best_predicted_cached_tokens_sum"] = vec(BEST_PREDICTED)
     out[OWN + "orrate(llm_d_epp_prefix_best_available_cached_tokens_sum"] = vec(
         BEST_AVAILABLE_OWN_ROLE)
+    out[OWN + "orrate(llm_d_epp_prefix_prompt_tokens_sum"] = vec(PROMPT_TOKENS_OWN_ROLE)
     own_whole = 200_000.0
     out["sumby(reason)(rate(llm_d_epp_prefix_gpu_miss_tokens_total" + SCOPED + OWN] = vecs(
         [
@@ -358,10 +362,10 @@ def responses() -> dict[str, Any]:
     out["llm_d_epp_average_running_requests{"] = vec(2.0)
 
     # DCGM scoped by exported_namespace (DCGM's own `namespace` label is the
-    # exporter's), over the test pool's 160 GPUs.
-    out['max(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"})'] = vec(98)
-    out['min(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"})'] = vec(4)
-    out['avg(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"})'] = vec(75.0)
+    # exporter's), over the test pool's 160 GPUs: per-GPU window averages.
+    out['max(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"}'] = vec(98)
+    out['min(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"}'] = vec(4)
+    out['avg(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace="maple-serving"}'] = vec(75.0)
 
     # ---------------- 30-waste --------------------------------------------- #
     out["sum(increase(vllm:nixl_num_kv_expired_reqs_total{ namespace="] = vec(150)

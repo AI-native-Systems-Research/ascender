@@ -36,7 +36,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -45,6 +44,7 @@ from ascender.investigation import _config  # noqa: E402
 from ascender.investigation import _study  # noqa: E402
 from ascender.investigation import study_status as SS  # noqa: E402
 from ascender.investigation.runtime import goes  # noqa: E402
+from detectors.core import files  # noqa: E402
 
 REVIEW_KIND = "draft"
 
@@ -136,10 +136,7 @@ def finalize(study: Path, *, env=None, go_id: str | None = None) -> dict:
             raise Refused(f"{final} already exists and differs from the draft; it is never "
                           "overwritten")
     else:
-        final.parent.mkdir(parents=True, exist_ok=True)
-        tmp = final.with_name(f".{final.name}.tmp-{os.getpid()}")
-        tmp.write_bytes(data)
-        os.replace(tmp, final)
+        files.atomic_write_bytes(final, data)
         copied = True
     extra = {"draft_sha256": sha, "approval_check": note}
     if proof.get("source") == goes.RULE_SOURCE:

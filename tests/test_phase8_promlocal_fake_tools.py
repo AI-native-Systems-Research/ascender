@@ -333,6 +333,17 @@ def test_compare_handles_scalars_nan_and_other_reply_kinds():
     assert promlocal.compare(zero, None)["same"] is None
 
 
+def test_compare_says_nan_or_infinity_against_a_number_differs():
+    def vec(v):
+        return {"data": {"resultType": "vector", "result": [{"metric": {}, "value": [0, v]}]}}
+    for saved, local in (("5", "NaN"), ("NaN", "5"), ("+Inf", "5"), ("5", "-Inf"),
+                         ("+Inf", "-Inf"), ("NaN", "+Inf")):
+        got = promlocal.compare(vec(saved), vec(local))
+        assert got["same"] is False, (saved, local)
+        assert got["worst_rel_diff"] == 1.0, (saved, local)
+    assert promlocal.compare(vec("+Inf"), vec("+Inf"))["same"] is True
+
+
 def test_metric_names_skip_grouping_words():
     q = 'sum by (pod) (rate(a_total{x="1"}[5m])) / on (pod) b{y="2"}'
     assert promlocal.metric_names(q) == {"a_total", "b"}

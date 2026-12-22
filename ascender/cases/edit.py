@@ -1,5 +1,5 @@
 """The owner's choices on cases (plan Phase 3): merge, split, close, reopen,
-and a typed question (`ascender ask`).
+naming a finding's goal, and a typed question (`ascender ask`).
 
 Each is a human choice, so each:
 
@@ -26,6 +26,9 @@ IN_FLIGHT = ("accepted", "running", "cancel_requested", "recovery_required")
 #: Where a case choice may come from: chat, an inbox answer, or the local
 #: case page (`ui`).
 CASE_SOURCES = ledger.HUMAN_SOURCES
+#: The keys of the owner's answers to the pool twin's questions
+#: (ascender.sim.twin.FACT_KEYS: twin:model, twin:chip, twin:fabric).
+TWIN_KEY_PREFIX = "twin:"
 
 
 class EditError(ValueError):
@@ -79,6 +82,7 @@ def merge(workspace: Path, keep_id: str, other_id: str, *, who: str, source: str
                                     "title": s.get("title"), "snapshot_id": d,
                                     "level": (s.get("levels") or {}).get(d)})
     keep["questions"] += [x for x in other.get("questions") or [] if x not in keep["questions"]]
+    kept = _keep_twin_answers(keep, other)
     if other["pool_id"] != keep["pool_id"]:
         keep["also_pools"] = sorted(set(keep.get("also_pools") or [])
                                     | {other["pool_id"], *(other.get("also_pools") or [])})
@@ -96,11 +100,30 @@ def merge(workspace: Path, keep_id: str, other_id: str, *, who: str, source: str
     q.add_events(keep_id, [_ev(kind, keep, who, source, at,
                                {"from": other_id, "reason": reason,
                                 "fingerprints": sorted(store.fingerprints(other)),
-                                "ended_items": ending})])
+                                "ended_items": ending,
+                                **({"kept_answers": kept} if kept else {})})])
     q.add_events(other_id, [_ev(kind, other, who, source, at,
                                 {"into": keep_id, "reason": reason,
                                  **({"ended_items": dead} if dead else {})})])
     return keep
+
+
+def _keep_twin_answers(keep: dict[str, Any], other: Mapping[str, Any]) -> list[str]:
+    """Copy `other`'s answers to the pool twin's questions (model, chip,
+    fabric: keys `twin:*`) into `keep`, so a merge does not ask the owner
+    again (#252, item 8). Only between findings of one pool, since they
+    describe the pool, and only for a question `keep` has no answer to:
+    `keep`'s own answer stands. Returns the keys copied."""
+    if other["pool_id"] != keep["pool_id"]:
+        return []
+    have = {str(f.get("key")) for f in keep.get("supplied_facts") or []}
+    copied: list[str] = []
+    for f in other.get("supplied_facts") or []:
+        key = str(f.get("key") or "")
+        if key.startswith(TWIN_KEY_PREFIX) and key not in have:
+            keep.setdefault("supplied_facts", []).append(dict(f, from_case=other["case_id"]))
+            copied.append(key)
+    return sorted(set(copied))
 
 
 def split(workspace: Path, case_id: str, fingerprints: Sequence[str], *, cause_label: str,
@@ -248,6 +271,42 @@ def reopen(workspace: Path, case_id: str, *, reason: str, who: str, source: str,
     q.save(case)
     q.add_events(case_id, [_ev("reopened", case, who, source, at,
                                {"reason": reason, "was_closed": was})] + aside)
+    return case
+
+
+def name_goal(workspace: Path, case_id: str, goal: str, *, who: str, source: str,
+              reason: str, at: Optional[str] = None,
+              environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+    """Link a finding in progress that names no goal to one of its pool's
+    goals in objective.yaml (#252, item 8). Before, only a merge into a
+    finding with a goal could do it. A finding that already names a goal
+    keeps it: this does not change one goal for another."""
+    _check(who, source, "naming a finding's goal", environ)
+    if not str(reason or "").strip():
+        raise EditError("naming a finding's goal: say why (--reason)")
+    ws = Path(workspace)
+    q = store.LocalWorkQueue(ws)
+    case = q.get(case_id)
+    if case["status"] != "open":
+        raise EditError(f"finding {case['case_id']} is done; reopen it first")
+    named = (case.get("goal") or {}).get("goal_id")
+    if named:
+        raise EditError(f"finding {case['case_id']} already names goal {named!r}")
+    pool = str(case["pool_id"])
+    goals = store.goal_priorities(ws).get(pool) or {}
+    if goal not in goals:
+        raise EditError(f"{goal!r} is not a goal of pool {pool} in objective.yaml"
+                        + (f" (its goals: {', '.join(sorted(goals))})" if goals else ""))
+    at = at or ledger.now_text()
+    was = (case.get("goal") or {}).get("why")
+    case["goal"] = {"goal_id": goal, "priority": goals[goal], "why": None}
+    q.save(case)
+    q.add_events(case["case_id"], [_ev("goal-named", case, who, source, at,
+                                       {"goal": goal, "priority": goals[goal],
+                                        "reason": reason, "was_why": was})])
+    q.append_grouping(case["case_id"],
+                      f"## Goal named\n\n`{goal}` (objective.yaml, pool {pool}), named by "
+                      f"{who} ({source}) on {at[:10]}: {reason}\n")
     return case
 
 

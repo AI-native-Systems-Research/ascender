@@ -125,6 +125,39 @@ def test_signals_wait_for_the_agent_and_a_group_becomes_one_case(ws):
     assert ev["source"] == "grouping" and ev["who"] == "test agent"
 
 
+def _group_kv(ws, pending):
+    group.apply(ws, _grouping(ws, [{
+        "pool": "oak", "title": "Load spread", "cause_label": "load-spread", "goal": None,
+        "goal_why": "no goal measures spread", "signals": sorted(pending),
+        "reason": "it measures spread across pods (verdicts[id=...])"}]), at=AT)
+    [c] = _q(ws).all()
+    [s] = c["signals"]
+    return s
+
+
+def test_a_flag_that_rises_while_it_waits_keeps_each_days_level(ws):
+    # Issue #244: the grouped finding gave every waiting day the newest level.
+    fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")]})
+    fk.write_day(ws, "2026-11-15", rules={"oak": [("kv-utilization-cv", "crit")]})
+    _tick(ws, "2026-11-14", "2026-11-15", mode="agent")
+    pending = group.read_pending(ws)
+    assert [r["levels"] for r in pending.values()] == [
+        {"2026-11-14": "warn", "2026-11-15": "crit"}]
+    s = _group_kv(ws, pending)
+    assert s["levels"] == {"2026-11-14": "warn", "2026-11-15": "crit"}
+
+
+def test_a_waiting_flag_saved_without_levels_takes_them_from_the_days_flags(ws):
+    fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")]})
+    fk.write_day(ws, "2026-11-15", rules={"oak": [("kv-utilization-cv", "crit")]})
+    _tick(ws, "2026-11-14", "2026-11-15", mode="agent")
+    pending = group.read_pending(ws)
+    old = {fp: {k: v for k, v in r.items() if k != "levels"} for fp, r in pending.items()}
+    group.write_pending(ws, old)
+    s = _group_kv(ws, old)
+    assert s["levels"] == {"2026-11-14": "warn", "2026-11-15": "crit"}
+
+
 def test_a_group_may_not_mix_pools(ws):
     fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")],
                                           "elm": [("kv-utilization-cv", "warn")]})
@@ -314,6 +347,92 @@ def test_close_and_reopen_record_who_and_why(ws):
     ev = _q(ws).events(a)
     assert [e["kind"] for e in ev][-2:] == ["closed", "reopened"]
     assert ev[-1]["source"] == "inbox" and ev[-1]["detail"]["was_closed"]["as"] == "cant-tell"
+
+
+def test_the_owner_links_a_finding_with_no_goal_to_a_goal_of_its_pool(ws):
+    a, _ = _two_cases(ws)
+    assert _q(ws).get(a)["goal"]["goal_id"] is None
+    edit.name_goal(ws, a, "ttft-p95", reason="its pool missed TTFT that day", at=AT, **OWNER)
+    c = _q(ws).get(a)
+    assert c["goal"] == {"goal_id": "ttft-p95", "priority": 2, "why": None}
+    ev = _q(ws).events(a)[-1]
+    assert ev["kind"] == "goal-named" and ev["who"] == "the owner" and ev["source"] == "chat"
+    assert ev["detail"]["goal"] == "ttft-p95" and ev["detail"]["priority"] == 2
+    assert ev["detail"]["reason"] == "its pool missed TTFT that day"
+    grouping = (store.case_dir(ws, a) / store.GROUPING_FILE).read_text()
+    assert "`ttft-p95`" in grouping and "its pool missed TTFT that day" in grouping
+
+
+def test_naming_a_goal_refuses_what_it_cannot_do(ws, monkeypatch):
+    a, b = _two_cases(ws)
+    with pytest.raises(edit.EditError, match="not a goal of pool oak.*ttft-p95"):
+        edit.name_goal(ws, a, "no-such-goal", reason="r", at=AT, **OWNER)
+    with pytest.raises(edit.EditError, match="say why"):
+        edit.name_goal(ws, a, "errors", reason=" ", at=AT, **OWNER)
+    edit.name_goal(ws, a, "errors", reason="r", at=AT, **OWNER)
+    with pytest.raises(edit.EditError, match="already names goal 'errors'"):
+        edit.name_goal(ws, a, "ttft-p95", reason="r", at=AT, **OWNER)
+    assert _q(ws).get(a)["goal"]["goal_id"] == "errors"
+    edit.close(ws, b, as_="cant-tell", reason="not collected", at=AT, **OWNER)
+    with pytest.raises(edit.EditError, match="reopen it first"):
+        edit.name_goal(ws, b, "errors", reason="r", at=AT, **OWNER)
+    reopened = edit.reopen(ws, b, reason="collected now", at=AT, **OWNER)
+    with pytest.raises(edit.EditError, match="name the person"):
+        edit.name_goal(ws, b, "errors", reason="r", at=AT, who="agent", source="chat")
+    monkeypatch.setenv(unattended.ENV, "1")
+    with pytest.raises(unattended.Refused):
+        edit.name_goal(ws, b, "errors", reason="r", at=AT, **OWNER)
+    assert _q(ws).get(reopened["case_id"])["goal"]["goal_id"] is None
+
+
+def test_case_goal_on_the_command_line(ws, capsys):
+    from ascender.cli import main
+    a, _ = _two_cases(ws)
+    base = ["case", "goal", a, "--workspace", str(ws), "--who", "the owner",
+            "--reason", "its pool missed this goal"]
+    assert main(base + ["--goal", "no-such-goal"]) == 1
+    assert "STOPPED" in capsys.readouterr().out
+    assert main(base + ["--goal", "errors"]) == 0
+    assert "linked to goal errors of pool oak" in capsys.readouterr().out
+    assert _q(ws).get(a)["goal"]["goal_id"] == "errors"
+
+
+def _answer(case_id, key, value, ws):
+    c = _q(ws).get(case_id)
+    c.setdefault("supplied_facts", []).append(
+        {"key": key, "value": value, "choice": "supply", "who": "the owner", "source": "chat",
+         "at": AT, "day": AT[:10], "item_id": None, "note": None, "supplied_by_owner": True})
+    _q(ws).save(c)
+
+
+def test_a_merge_keeps_the_merged_findings_twin_answers(ws):
+    from ascender.sim import twin
+    a, b = _two_cases(ws)
+    _answer(a, "twin:model", "model-kept", ws)
+    _answer(b, "twin:model", "model-merged", ws)
+    _answer(b, "twin:chip", "h100", ws)
+    _answer(b, "commit:vllm", "abc1234", ws)
+    edit.merge(ws, a, b, reason="one cause", at=AT, **OWNER)
+    keep = _q(ws).get(a)
+    assert twin.supplied(keep, "chip")["value"] == "h100"
+    assert twin.supplied(keep, "chip")["from_case"] == b
+    # The finding kept answered the model itself: its answer stands.
+    assert twin.supplied(keep, "model")["value"] == "model-kept"
+    # Only the twin's answers move: a commit is asked per finding's day.
+    assert [f["key"] for f in keep["supplied_facts"]] == ["twin:model", "twin:chip"]
+    assert _q(ws).events(a)[-1]["detail"]["kept_answers"] == ["twin:chip"]
+
+
+def test_a_merge_across_pools_keeps_no_twin_answer(ws):
+    fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn")],
+                                         "elm": [("queue-size-cv", "warn")]})
+    _tick(ws, "2026-11-14")
+    [a] = [c["case_id"] for c in _q(ws).all() if c["pool_id"] == "oak"]
+    [b] = [c["case_id"] for c in _q(ws).all() if c["pool_id"] == "elm"]
+    _answer(b, "twin:chip", "h100", ws)
+    edit.merge(ws, a, b, reason="one cause", at=AT, **OWNER)
+    assert not _q(ws).get(a).get("supplied_facts")
+    assert "kept_answers" not in _q(ws).events(a)[-1]["detail"]
 
 
 def test_ask_opens_a_case_with_a_label_and_no_fingerprint(ws):

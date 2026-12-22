@@ -50,7 +50,7 @@ class EnvPolicy(unittest.TestCase):
         # _-delimited segments never equal one (regression: an unanchored
         # pattern matched 9 of these and made e.g. git identity values
         # forbidden strings in messages, records and exports).
-        for n in ("HOME", "PATH", "CLAUDE_CODE_ENTRYPOINT", "NOUS_CAMPAIGN_PARENT",
+        for n in ("HOME", "PATH", "CLAUDE_CODE_ENTRYPOINT", "SIM_CAMPAIGN_PARENT",
                   "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL",
                   "GIT_COMMITTER_EMAIL", "WEBAUTH_URL", "AUTHORIZED_KEYS",
                   "WEBAUTHN", "AUTHORIZATION", "MYTOKEN", "MY-TOKEN",
@@ -117,12 +117,12 @@ class Planting(unittest.TestCase):
 
     def test_planted_secret_in_records_is_refused(self):
         self.assertTrue(self.store.submit(request(), env=ENV).ok)
-        rec = {"capability": "nous", "material": {"q": "x"},
+        rec = {"capability": "blis", "material": {"q": "x"},
                "env": {"FAKE_API_TOKEN": SECRET}}
         with self.assertRaises(S.StoreError) as cm:
             self.store.insert_preparation("p-1", "w-1", rec, env=ENV)
         self.assertNotIn(SECRET, str(cm.exception))
-        ok = {"capability": "nous", "material": {"q": "x"},
+        ok = {"capability": "blis", "material": {"q": "x"},
               "env": {"FAKE_API_TOKEN": "present"}}
         d = self.store.insert_preparation("p-1", "w-1", ok, env=ENV)
         with self.assertRaises(S.StoreError):
@@ -186,7 +186,7 @@ class EventGuards(unittest.TestCase):
         self.db = self.tmp / "runs" / S.DB_NAME
         self.store = S.open_store(self.db)
         self.assertTrue(self.store.submit(request(), env=ENV).ok)
-        rec = {"capability": "nous", "material": {"q": "x"}}
+        rec = {"capability": "blis", "material": {"q": "x"}}
         d = self.store.insert_preparation("prep-1", "w-1", rec, env=ENV)
         self.store.insert_approval("appr-1", "prep-1", d, "chat", "go, code abc",
                                    who="owner", env=ENV)
@@ -320,7 +320,7 @@ class EngineNativeRedaction(unittest.TestCase):
                     "HOME": str(self.tmp), "CLAUDE_CODE_ENTRYPOINT": "cli",
                     "FAKE_API_TOKEN": SECRET}
         # The engine-shaped classification: reason/warnings quoting the
-        # token, exactly what nous.classify builds from halt.json's message.
+        # token, as an engine's classify might build from its log.
         self.adapter.classify = lambda invocation, record, ctx: NativeState(
             "failed", "halt", partial=True,
             reason=f"engine log: bearer {SECRET}",

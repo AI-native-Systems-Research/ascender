@@ -360,3 +360,21 @@ def test_the_replay_cli_takes_one_kind_of_bands(ws, tmp_path, capsys):
     assert cli.main(["shape", "replay", "--workspace", str(ws), "--bands", str(bands),
                      "--default-bands"]) == 2
     assert "not both" in capsys.readouterr().out
+
+
+def test_the_checks_question_tries_the_default_bands_on_stored_days(ws):
+    """The one-time checks question (ascender.checks_review, issue #192)
+    tries the default bands in memory on a pool with no band set."""
+    from ascender import checks_review
+    from detectors.core import scope
+    for d in DAYS[:7]:
+        write_day(ws, d)
+    write_day(ws, DAYS[7], busy=3.0)
+    write_day(ws, DAYS[8], busy=3.0)
+    cluster = scope.load_cluster(ws / "cluster.yaml")
+    trial = checks_review.default_band_trial(ws, cluster, DAYS[:9])
+    assert "pine" in trial["pools"] and trial["why"] is None
+    assert trial["judged"] == 5                  # each needs 4 of the 7 days before
+    assert trial["fires"] == 1 and trial["days"] == 1
+    assert trial["examples"][0].startswith(f"{DAYS[8]} pine: request_rate_peak")
+    assert not (ws / "shape.yaml").exists()      # nothing written

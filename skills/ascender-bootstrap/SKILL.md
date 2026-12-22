@@ -131,10 +131,9 @@ older than 3.11. So check these yourself first: `python3 --version` (3.11
 or newer) and `git --version`. If one is missing or too old, tell the owner
 what to install, and stop until they have.
 
-Once the `.venv` is there, the tools check lists the optional tools (Nous,
-BLIS, Spotlights, sim2real; kubectl is reported). None is needed for setup.
-Run it from `<repo>`, which must be a git folder:
-`.venv/bin/python -m ascender.investigation.doctor --offline`.
+Then, from `<repo>` (a git folder), `.venv/bin/python -m ascender.investigation.doctor --offline`
+lists the optional tools (BLIS, Spotlights, sim2real; none needed for setup).
+Set BLIS up by default anyway, once `install` is done: follow `references/blis.md`.
 
 ### install
 
@@ -297,7 +296,8 @@ in this skill's folder.
 
 Three small files: `recording.yaml` (the first day to record),
 `repos.yaml` (where the code clones are) and `collect.yaml` (which env
-values may be stored).
+values may be stored). The draft adds `shape.yaml` (default shape bands)
+and `rules/watch-only.yaml` (six new checks on, so they open findings).
 
 This step needs a finished day: a whole UTC day that Prometheus fully
 holds. On a new cluster there is none yet, and status shows this step
@@ -317,7 +317,9 @@ probe again first (the probe step is `next` again).
    needs `--components NAME=A,B` (the draft says which). If the owner has
    no clone yet, they make one, or ask you to with the URL they give.
 3. Ask if any env values may be stored. The default is none (every value
-   withheld). Names that look like secrets are refused.
+   withheld). Names that look like secrets are refused. Ask if the six
+   checks should open findings from day one (the default), or only watch
+   (`--checks-off`). Either way, after a week one inbox item asks again.
 4. Draft:
    `ascender bootstrap files draft --workspace <folder> --by <you> --clone vllm=<path> --clone llm-d-router=<path>`
    Add `--days N` or `--start YYYY-MM-DD`, and `--env NAME` for each name
@@ -462,7 +464,7 @@ by hand. Status notes the values a cost model still leaves empty.
 When status says every step is done, tell the owner: setup is done, phases
 A to E. Ascender sets up nothing more by itself. The next step is the first
 tick: `<repo>/skills/ascender-tick/SKILL.md`. Say where the standing rule
-stands (`ascender standing-rule show --workspace <folder>`). Phase F of
+stands (`ascender standing-rule show --workspace <folder>`), and status's BLIS line. Phase F of
 `<repo>/docs/starter/setup.html` (the schedule) is the owner's to read. Do
 not run the tick, and do not set up a schedule.
 

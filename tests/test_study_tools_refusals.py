@@ -134,26 +134,29 @@ def test_sim_check_of_an_empty_setting_is_a_tool_error(tools, setting):
     _no_refusal(ei)
 
 
-def test_sim_check_reads_the_map_named_in_the_given_environ(tmp_path, monkeypatch):
-    doc = SC.load_default()
-    seen = {}
-
-    def load_map(path):
-        seen["path"] = path
-        return doc
-    monkeypatch.setattr(SC, "load_map", load_map)
-    monkeypatch.setattr(SC, "load_default", _raise(AssertionError("default read")))
-    t = study_tools.StudyTools(workspace=tmp_path,
-                               environ={SC.MAP_ENV: str(tmp_path / "map.json")})
-    out = t.sim_check("max_num_seqs")
-    assert seen["path"] == tmp_path / "map.json"
-    assert out["map"]["path"] == str(tmp_path / "map.json")
+def test_sim_check_reads_the_facts_named_in_the_given_environ(tmp_path, monkeypatch):
+    from blis_fakes import write_facts
+    monkeypatch.delenv(SC.FACTS_ENV, raising=False)
+    p = write_facts(tmp_path / "facts.json")
+    t = study_tools.StudyTools(workspace=tmp_path, environ={SC.FACTS_ENV: str(p)})
+    out = t.sim_check("--max-num-seqs", value=4)
+    assert (out["answer"], out["field"]) == ("yes", "max_num_seqs")
+    assert out["warnings"]
+    assert t.sim_check("MADE_UP_PROVEN_ENV")["answer"] == "no effect"
+    # A router setting with no twin waits for the twin; no binary is looked for.
+    out = t.sim_check("flowControl.maxRequests")
+    assert out["answer"] == "not established" and SC.NO_TWIN in out["why"]
 
 
-def test_sim_check_with_an_unreadable_map_is_a_tool_error(tmp_path):
-    t = study_tools.StudyTools(workspace=tmp_path,
-                               environ={SC.MAP_ENV: str(tmp_path / "missing.json")})
-    with pytest.raises(study_tools.ToolError, match="sim_check: cannot read") as ei:
+@pytest.mark.parametrize("how", ["missing", "another binary"])
+def test_sim_check_with_missing_or_stale_facts_is_a_tool_error(tmp_path, how):
+    """A setup gap is no answer: the exits refuse on it, and never take it
+    for "the simulator can't model it"."""
+    from blis_fakes import write_facts
+    p = (tmp_path / "missing.json" if how == "missing"
+         else write_facts(tmp_path / "facts.json", sha256="0" * 64))
+    t = study_tools.StudyTools(workspace=tmp_path, environ={SC.FACTS_ENV: str(p)})
+    with pytest.raises(study_tools.ToolError, match="ascender sim facts") as ei:
         t.sim_check("max_num_seqs")
     _no_refusal(ei)
 

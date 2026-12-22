@@ -1,10 +1,23 @@
-"""`ascender bootstrap files draft | approve`: setup step D's three small
-files, drafted, then written on the owner's yes.
+"""`ascender bootstrap files draft | approve`: setup step D's small files,
+drafted, then written on the owner's yes.
 
     ascender bootstrap files draft --workspace W --by WHO [--clone NAME=PATH ...]
           [--components NAME=A,B ...] [--env NAME ...] [--no-clones]
-          [--days N | --start DAY | --start first]
+          [--days N | --start DAY | --start first] [--checks-off]
     ascender bootstrap files approve --workspace W --digest CODE --who NAME --quote "..."
+
+The step needs recording.yaml, repos.yaml and collect.yaml. Two more are
+drafted with them (issue #192), and the same yes writes them:
+
+**shape.yaml.** Cautious default bands for every pool (shape.DEFAULT_BANDS,
+under `defaults:`), so the shape check can fire on a new workspace.
+
+**rules/watch-only.yaml.** `turned_on:` with the six checks that start
+watch-only (signals.NEW_SOURCES), so they open findings from day one.
+Taking one out of `turned_on:` turns it off again. Not drafted with
+`--checks-off`. A watch-only.yaml that is there already is left as it is,
+with its per-pool entries; the one-time checks question (ascender
+.checks_review) asks which checks to turn on once a week of days is stored.
 
 **recording.yaml.** The first day the daily run records (`start`), and the
 day it starts to ask the EPP for its build info (`epp_info_from`), the
@@ -79,7 +92,13 @@ from detectors.core import scope
 ROOT = "bootstrap"
 DRAFT = "files-draft"
 META = "draft.json"
-FILES = ("recording.yaml", "repos.yaml", "collect.yaml")
+#: The step's own files: setup step D is done once these are there and load.
+NEEDED = ("recording.yaml", "repos.yaml", "collect.yaml")
+SHAPE = "shape.yaml"
+WATCH_ONLY = "rules/watch-only.yaml"
+#: Every file the draft may hold. The last two are drafted with the step's
+#: files, but the step does not wait on them (issue #192).
+FILES = NEEDED + (SHAPE, WATCH_ONLY)
 SCHEMA_DRAFT = "bootstrap-files-draft/1"
 WRITTEN = "bootstrap-files-written"
 CODE_LEN = 12
@@ -268,6 +287,34 @@ def render_recording(start: str, day: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# shape.yaml and rules/watch-only.yaml: the six checks on (issue #192)
+# --------------------------------------------------------------------------- #
+
+
+def render_shape(day: str) -> str:
+    from ascender import shape
+    out = [f"# Drafted by `ascender bootstrap files draft` on {day}.",
+           "# Cautious default bands for the workload shape check, for every pool. A",
+           "# ratio band of 2.0 fires when a number is over 2x or under half its normal",
+           "# (the median of the 7 days before); a share band of 0.15 fires when a share",
+           "# moves more than 15 points. It fires only on 2 days in a row. A pool's own",
+           "# `bands:` under `pools:` replace these for that pool. Try other bands on the",
+           "# stored days with `ascender shape replay --bands FILE`.",
+           "defaults:", "  bands:"]
+    out += [f"    {k}: {v}" for k, v in shape.DEFAULT_BANDS.items()]
+    return "\n".join(out) + "\n"
+
+
+def render_watch_only(day: str) -> str:
+    from ascender import signals
+    return "\n".join([
+        f"# Drafted by `ascender bootstrap files draft` on {day}.",
+        "# These checks open findings. Take one out of turned_on to turn it off: its",
+        "# flags are then only for watching.",
+        f"turned_on: [{', '.join(signals.NEW_SOURCES)}]"]) + "\n"
+
+
+# --------------------------------------------------------------------------- #
 # repos.yaml
 # --------------------------------------------------------------------------- #
 
@@ -410,12 +457,14 @@ def render_collect(names: Sequence[str], day: str) -> str:
 
 def check_loads(texts: Mapping[str, str]) -> None:
     """Read the files with the readers the daily run uses, in a temp folder."""
+    from ascender import shape, signals
     from ascender.cases import versions
     from ascender.collect import redact
     from ascender.recorder import daily, record, summed
     with tempfile.TemporaryDirectory(prefix="ascender-files-") as tmp:
         d = Path(tmp)
         for name, text in texts.items():
+            (d / name).parent.mkdir(parents=True, exist_ok=True)
             (d / name).write_text(text, encoding="utf-8")
         try:
             if "recording.yaml" in texts:
@@ -429,9 +478,14 @@ def check_loads(texts: Mapping[str, str]) -> None:
                 versions.load_repos(d)
             if "collect.yaml" in texts:
                 redact.load_reviewed(d)
+            if SHAPE in texts:
+                shape.load_config(d)
+            if WATCH_ONLY in texts:
+                signals.load_turned_on(d)
+                signals.load_watch_only(d)
         except yaml.YAMLError:
             raise FilesError("a drafted file is not valid YAML; nothing was written") from None
-        except (KeyError, TypeError, ValueError, SystemExit) as exc:
+        except (KeyError, TypeError, ValueError, SystemExit, signals.SignalError) as exc:
             raise FilesError(f"a drafted file does not load ({exc}); nothing was "
                              "written") from None
 
@@ -448,20 +502,23 @@ def _repo_line(r: Mapping[str, Any]) -> str:
 def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence[str] = (),
           envs: Sequence[str] = (), days: Optional[int] = None, start: Optional[str] = None,
           today: Optional[date] = None, at: Optional[str] = None,
-          allow_empty: bool = False) -> dict[str, Any]:
-    """Draft each of the three files that is not there yet, in
-    bootstrap/files-draft/. Writes nothing else. `allow_empty`: repos.yaml
-    with no clone yet (the fast path's default; owner, 2026-12-15)."""
+          allow_empty: bool = False, checks_off: bool = False) -> dict[str, Any]:
+    """Draft each file that is not there yet, in bootstrap/files-draft/.
+    Writes nothing else. `allow_empty`: repos.yaml with no clone yet (the
+    fast path's default; owner, 2026-12-15). `checks_off`: no
+    rules/watch-only.yaml, so the six new checks stay watch-only. Once the
+    step's own three files are all there, nothing is drafted: a workspace
+    set up before is asked about the checks in the inbox instead."""
     ws = Path(ws)
     if not str(by or "").strip():
         raise FilesError("say who drafts it (--by)")
     today = _today(today)
     day = today.isoformat()
     have = [n for n in FILES if (ws / n).exists()]
-    todo = [n for n in FILES if n not in have]
-    if not todo:
+    if all(n in have for n in NEEDED):
         raise FilesError("recording.yaml, repos.yaml and collect.yaml are all there already; "
                          "nothing to draft. Edit one by hand to change it")
+    todo = [n for n in FILES if n not in have and not (checks_off and n == WATCH_ONLY)]
     texts: dict[str, str] = {}
     lines: list[str] = []
     notes: list[str] = []
@@ -505,7 +562,28 @@ def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence
             f"the values of {', '.join(names)} are stored; every other env value is withheld."
             if names else "no env value is stored; each is saved as \"set, value withheld\"."))
         info["env_values"] = names
+    if SHAPE in todo:
+        texts[SHAPE] = render_shape(day)
+        lines.append("shape.yaml: cautious default bands for the traffic shape check on every "
+                     "pool (the peak request rate and the p95 prompt and answer sizes at 2x, "
+                     "the tier and model mix at 15 points).")
+    if WATCH_ONLY in todo:
+        from ascender import signals
+        texts[WATCH_ONLY] = render_watch_only(day)
+        lines.append(f"{WATCH_ONLY}: the checks {', '.join(signals.NEW_SOURCES)} are on, so "
+                     "they open findings from the first day. Take one out of turned_on to "
+                     "turn it off.")
+        notes.append("Once a week of days is stored, one inbox item shows what each check "
+                     "found and asks which to keep on.")
+    elif checks_off and WATCH_ONLY not in have:
+        notes.append("the six new checks stay only for watching (--checks-off); once a week "
+                     "of days is stored, one inbox item asks which to turn on.")
     for n in have:
+        if n == WATCH_ONLY:
+            notes.append(f"{n} is there already, so it is not drafted and the checks it turns "
+                         "on stay as they are; once a week of days is stored, one inbox item "
+                         "asks which to turn on.")
+            continue
         notes.append(f"{n} is there already, so it is not drafted; edit it by hand to change "
                      "it.")
     check_loads(texts)
@@ -724,7 +802,8 @@ def run(args: Any) -> int:
         if args.files_command == "draft":
             res = draft(ws, by=args.by, clones=args.clone or [],
                         components=args.components or [], envs=args.env or [],
-                        days=args.days, start=args.start, allow_empty=args.no_clones)
+                        days=args.days, start=args.start, allow_empty=args.no_clones,
+                        checks_off=args.checks_off)
             print(f"draft {res['folder']}/ (short code {res['code']}): "
                   f"{', '.join(res['files'])}")
             for line in res["lines"]:
@@ -765,10 +844,11 @@ def run(args: Any) -> int:
 
 
 def add_parser(sub: Any) -> None:
-    p = sub.add_parser("files", help="setup step D: draft recording.yaml, repos.yaml and "
-                                     "collect.yaml, then write them on the owner's yes")
+    p = sub.add_parser("files", help="setup step D: draft recording.yaml, repos.yaml, "
+                                     "collect.yaml, shape.yaml and rules/watch-only.yaml, then "
+                                     "write them on the owner's yes")
     fsub = p.add_subparsers(dest="files_command", required=True)
-    c = fsub.add_parser("draft", help="draft each of the three files not there yet, in "
+    c = fsub.add_parser("draft", help="draft each file not there yet, in "
                                       f"{ROOT}/{DRAFT}/ (writes nothing else)")
     c.add_argument("--workspace", default=None,
                    help="the workspace folder (default: $ASCENDER_WORKSPACE)")
@@ -787,6 +867,8 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--start", default=None, metavar="DAY|first",
                    help="the first day to record, in place of --days; `first` starts at the "
                         "first finished day (a new cluster)")
+    c.add_argument("--checks-off", action="store_true",
+                   help=f"draft no {WATCH_ONLY}: the six new checks stay only for watching")
     c.set_defaults(func=run)
     c = fsub.add_parser("approve", help="the owner's yes: write each drafted file not there "
                                         "yet (never replaces one)")

@@ -145,6 +145,44 @@ def test_only_judge_and_context_rules_of_the_library_run():
     assert "judge" in modes.values() and "context" in modes.values()
 
 
+def _main_questions() -> dict[str, dict[str, str]]:
+    """rule ID -> {name: PromQL} of each rule-pack rule's own questions (not
+    its guards or cross-checks)."""
+    from detectors.rule_pack import run_rules
+    from detectors.rule_pack.tests.conftest import RULES_DIR
+    out = {}
+    for rule in run_rules.load_rules(RULES_DIR):
+        qs = dict(rule.queries or {})
+        if rule.query:
+            qs["query"] = rule.query
+        out[rule.id] = qs
+    return out
+
+
+def test_a_rule_run_on_busy_windows_asks_about_a_window_not_one_moment():
+    """Issue #242: a rule that reads one moment (23:59:59) gives a quiet
+    moment's spread, not the day's. A rule judged or counted on busy windows
+    must ask about a window; a `not yet` rule is one that still reads one
+    moment."""
+    modes = br.rule_modes()
+    for rid, qs in _main_questions().items():
+        one_moment = sorted(k for k, q in qs.items() if "[" not in q)
+        if modes.get(rid) in ("judge", "context"):
+            assert not one_moment, (rid, one_moment)
+        if modes.get(rid) == "not yet":
+            assert one_moment, rid
+
+
+@pytest.mark.parametrize("rid", ["kv-utilization-cv", "queue-size-cv",
+                                 "running-requests-cv", "gpu-util-spread-dcgm"])
+def test_the_spread_rules_read_the_day_average_not_23_59_59(rid):
+    """Issue #242: each server's (or the router's) average over the window,
+    so one idle moment does not set the spread."""
+    assert br.rule_modes()[rid] == "judge"
+    for name, q in _main_questions()[rid].items():
+        assert "avg_over_time(" in q and "[$LOOKBACK])" in q, (rid, name)
+
+
 # --- the pass, with stand-ins for the local Prometheus and the rule pack ---
 
 class _Fake:

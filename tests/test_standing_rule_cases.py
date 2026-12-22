@@ -17,7 +17,7 @@ still asks.
   unattended.
 
 Temp workspaces only (tests/phase4_fakes.World: the no-cost fake engine,
-registered as capability nous). No network, no GitHub, no simulator. The
+registered as capability blis). No network, no GitHub, no simulator. The
 only processes are the fake runtime's own, stopped by World.cleanup by the
 identities the runtime recorded.
 """
@@ -327,7 +327,7 @@ def test_a_run_under_the_limit_starts_with_no_go_and_adds_one_cost_line(world, u
     assert ev["source"] == "standing-rule" and ev["detail"]["rule_event"] == on["event_id"]
     (line,) = guide.read_run_costs(w.ws)
     assert (line["case_id"], line["inv_id"], line["kind"], line["state"]) == \
-        (w.case_id, inv, "nous", "completed")
+        (w.case_id, inv, "blis", "completed")
     assert line["estimate"]["text"] == UNDER and line["recorded_by"] == "test sync"
     took = line["took"]
     assert took["started_at"] == launch["started_at"] and took["ended_at"] == \
@@ -454,7 +454,7 @@ def test_the_go_card_shows_the_past_runs_cost_history(world):
     w = world
     for n in (1, 2):
         guide.append_run_cost(w.ws, guide.run_cost_line(
-            case_id=f"p1-old-{n}", kind="nous", inv_id=f"inv-old-{n}", state="completed",
+            case_id=f"p1-old-{n}", kind="blis", inv_id=f"inv-old-{n}", state="completed",
             estimate_text="about 1 h", started_at="2026-10-20T10:00:00Z",
             ended_at=f"2026-10-20T1{n}:30:00Z", recorded_by="test"))
     rows = guide.read_run_costs(w.ws)

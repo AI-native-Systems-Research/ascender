@@ -1,69 +1,170 @@
 #!/usr/bin/env python3
-"""Can the simulator (BLIS) model this setting? Offline; reads two files.
+"""Can the simulator (BLIS) model this setting? BLIS's own answer.
 
-    sim_check.py [--map FILE] [--json] SETTING
+    python -m ascender.investigation.sim_check [--facts FILE] [--value V]
+        [--twin DIR --binary PATH] [--json] [--] SETTING
 
-The answer is exactly one of three words, on the first line of output:
+The answer is exactly one of four, on the first line of output:
 
-  yes              the setting map names it, with BLIS knobs the runtime
-                   accepts (references/upstreams/blis.json representable_knobs)
-  no               the runtime's refused list matches the text
-                   (blis.json not_representable), or the map names it as "no"
-  not established  anything else: the setting is in no entry, the map says
-                   "not established", or the map says "yes" but a knob it
-                   names is not in the runtime's representable set
+  yes              a vLLM setting `blis fields` lists as modelled (with
+                   where to write it), a server count (the instance run
+                   flags; also one server fewer or more), load xk, or a
+                   router setting when `blis run --check` accepts the pool
+                   twin with the change written into its router config
+  no               a vLLM setting `blis fields` lists as not_modelled (with
+                   its BLIS issue), or a router change `blis run --check`
+                   refuses while it accepts the twin as it is (with BLIS's
+                   own message)
+  no effect        a vLLM setting BLIS proves can't change the result
+                   (proven_inert): the lead can be ruled out with BLIS's
+                   proof as the reason. For the exits it is like "no".
+  not established  anything else: BLIS thinks the setting has no effect but
+                   has not proven it (inert_unproven), a KV offload setting
+                   (see below), a router setting that can't be checked yet
+                   (no pool twin, no value, a path the twin's router config
+                   does not have), or a name that is none of these
 
-An unknown setting is "not established", never "no".
+A name nothing matches is "not established", never "no".
 
-The setting map is the owner's list that links serving setting names (vLLM
-flags, EPP parameters) to BLIS's names. Its format is in
-references/method-plan.md ("Can the simulator model this setting?"). The
-default map is references/upstreams/blis-settings.json: generic names only,
-accepted by the owner, and refused when an upstream it cites has a new lock
-(upstreams.settings_map). --map (or $INVESTIGATION_SIM_MAP) uses another map
-instead. A map whose status is not "accepted" still answers, and says it is
-not accepted yet.
+**What it reads.** BLIS's field list, saved by `ascender sim facts` next to
+the lock (blis-facts.json, ascender/sim/facts.py), read through facts.load:
+a file from another binary is refused. That file is made once per machine
+and is not in git, so it may be missing. Then there is no answer at all,
+not "not established": the reason says to run `ascender sim facts`, and
+the command exits 1 (NoFacts). A setup gap is never taken for BLIS's
+answer. --facts (or $ASCENDER_BLIS_FACTS) names another file, still
+refused unless it came from the pinned binary.
 
-Order of the checks:
-  1. the refused list. The runtime refuses any nous-blis request whose text
-     mentions one of these, so no map entry can overrule it.
-  2. the map: the text equals one of an entry's names (case and spacing
-     ignored).
-  3. otherwise not established.
+**A vLLM setting** is given as a flag (`--max-num-batched-tokens`, also
+`--flag=value`) or a field name (`max_num_batched_tokens`, an env name, a
+dotted name such as `kv_transfer_config.kv_connector`). Case doesn't
+matter. A value given with it (`--value`, or `--flag=value`) that is outside
+the values BLIS was tested on still says yes, with a warning that the
+answer carries into the draft.
 
-Stdlib only, except PyYAML for a .yaml/.yml map. Reads no network.
+**KV offload.** BLIS v0.26.0 models KV offload from the scenario's
+Deployment offload block, not from vLLM's own fields, so `blis fields` lists
+vLLM's kv_offloading_* and kv_connector* fields as not_modelled. Those
+answer "not established", not "no": how a study writes that block waits
+for the owner (open question 5 on issue #209).
 
-Exit codes: 0 answered (whatever the answer); 2 bad usage, or a map that is
-missing, unreadable, malformed or (the default) stale against the lock
-(nothing is guessed from a bad map).
+**A server count** (`--num-instances`, `--prefill-instances`,
+`--decode-instances`, "decode servers", "replicas", ...) is yes: the
+instance run flags set it.
+
+**Capacity questions** (#209, phase 7) are not vLLM fields:
+
+  load xk          "load", "load xk", "load ×k", "traffic load": every
+                   window of the twin's traffic carries k times its
+                   requests (the sizes kept). Yes: the answer does not
+                   depend on what the twin holds. The run needs the
+                   finding's pool twin and its traffic, as every run does;
+                   move-on builds them before the launch, and the run's
+                   checks refuse to start without them. A k given (--value)
+                   must be a number above 0, else not established. With no
+                   k, the run tries DEFAULT_LOADS (1.2, 1.5 and 2), each
+                   with BLIS's settle detector, as one run.
+  one server fewer "one server fewer", "one decode server more", "one fewer
+  or more         prefill server", ...: the instance run flags, one up or
+                   down. Yes. In a pool with prefill and decode servers, the
+                   name (or the run's role) says which side. The run covers
+                   one 5-minute window: the day's busiest, with its warm-up
+                   (the busiest of the problem's windows when the saved day
+                   can't be read whole, and the answer says so).
+
+The plan's row and the run's change are matched by setting_key (each way
+of writing a setting gives one key) and covers: a server step whose row
+names no side covers either side, as a vLLM setting's row covers each
+role.
+
+**A router setting** is any path in the EPP's EndpointPickerConfig
+(`flowControl.priorityBands[0].maxRequests`), a plugin's parameter
+(`prefix-cache-scorer.matchLengthWeight`, the plugin named by its name or
+type), a scorer's weight (`weight.prefix-cache-scorer`, in every scheduling
+profile that uses it), or anything after `epp:`. BLIS runs the router's own
+code, so there is no list of router settings: the answer is `blis run
+--check` on the pool's twin (--twin, with the pinned binary), with the
+change written in. The twin's scenario names its router config file
+(`router: {endpoint_picker_config: FILE}`, a file in the twin's folder).
+The path must be there already; only a plugin parameter BLIS's router index
+names may be new. First the twin as it is is checked: when BLIS refuses
+it, the change can't be checked (not established). Then a copy of the twin,
+in a temporary folder, with the value written at the path: yes when BLIS
+accepts it, no when it refuses it. The twin itself is never changed. After
+the owner moved the BLIS pin, there is no answer for a router setting
+until `ascender sim recheck` has run and the owner said yes to it
+(ascender/sim/recheck.py): the check would run the new binary (Held, exit
+1), so it is not "not established" either.
+`ascender sim twin --case ID --day D` builds the twin in the finding's
+study folder (ascender/sim/twin.py), and the exits pass it here when it is
+there; until a twin is given, the answer is "not established".
+
+Reads no network. Runs no process, except `blis run --check` (twice) for a
+router setting with a twin.
+
+Exit codes: 0 answered (whatever the answer); 1 no answer, because BLIS's
+field list can't be used, or BLIS may not run yet (Held); 2 bad usage.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
-import re
 import sys
 from pathlib import Path
+from typing import Any, Mapping, Optional
 
 sys.dont_write_bytecode = True   # an installed skill must not leave __pycache__ behind
-from ascender.investigation import upstreams as U  # noqa: E402
+# BLIS field reading lives in ascender/sim/fields.py, so ascender/sim never
+# imports this module; these names stay here for every caller.
+from ascender.sim.fields import (  # noqa: E402
+    DEFAULT_LOADS, FACTS_ENV, INSTANCE_FLAGS, _key, _split, capacity, facts_file,
+    find_field, is_kv_offload, load_facts, load_k, outside_tested, router_path,
+    router_places, server_count, step_words, tested_words, where_words)
 
-YES, NO, NOT_ESTABLISHED = "yes", "no", "not established"
-ANSWERS = (YES, NO, NOT_ESTABLISHED)
-MAP_SCHEMA = "sim-setting-map/1"
-MAP_STATUSES = ("draft", "accepted")
-MAP_ENV = "INVESTIGATION_SIM_MAP"
+YES, NO, NO_EFFECT, NOT_ESTABLISHED = "yes", "no", "no effect", "not established"
+ANSWERS = (YES, NO, NO_EFFECT, NOT_ESTABLISHED)
+#: `blis fields` status -> the answer.
+STATUS_ANSWER = {"modelled": YES, "not_modelled": NO, "proven_inert": NO_EFFECT,
+                 "inert_unproven": NOT_ESTABLISHED}
+#: The pool twin's files (ascender/sim/twin.py). The scenario names its
+#: router config file itself (`router: {endpoint_picker_config: FILE}`).
+TWIN_SCENARIO, TWIN_FLAGS = "scenario.yaml", "flags.json"
+ROUTER_FILE_KEY = "endpoint_picker_config"
+NO_TWIN = ("no pool twin was given: `ascender sim twin --case ID --day D` builds one in the "
+           "finding's study folder, for the finding's problem day (its baseline snapshot), "
+           "from the saved config and `blis run --check` only, and `ascender move-on` names "
+           "that step before the simulator exit; then ask again")
+OFFLOAD_WHY = (
+    "BLIS models KV offload from the scenario's Deployment offload block (tiers, "
+    "connector, spec, eviction_policy, connector_options), not from vLLM's own "
+    "kv_offloading_* and kv_connector* fields. Whether a study writes that block, and how "
+    "the servers' settings map onto it, waits for the owner (open question 5 on issue #209)")
 
-# The runtime's own lists, compiled the way the Nous adapter compiles them.
-REFUSED = tuple((re.compile(k["pattern"], re.I), k["label"])
-                for k in U.fact("blis", "not_representable"))
-REPRESENTABLE = tuple(re.compile(r"\A(?:" + k["pattern"] + r")\Z")
-                      for k in U.fact("blis", "representable_knobs"))
+
+class Held(Exception):
+    """BLIS may not run yet: the owner moved the BLIS pin and has not said
+    yes to the recheck (ascender/sim/recheck.py). No answer, never "not
+    established"."""
 
 
-class MapError(Exception):
-    pass
+def held_by_move(twin: Path, ws: Optional[Path] = None) -> Optional[str]:
+    """Why BLIS may not run on this twin yet (the workspace's recheck gate),
+    or None. The workspace is `ws`, else the nearest folder above the twin
+    that holds a cluster.yaml (none found: None)."""
+    if ws is None:
+        ws = next((p for p in Path(twin).resolve().parents
+                   if (p / "cluster.yaml").is_file()), None)
+    if ws is None:
+        return None
+    from ascender.sim import recheck as RC
+    g = RC.gate(Path(ws))
+    return None if g["state"] == "ok" else g["why"]
+
+
+class NoFacts(Exception):
+    """BLIS's field list can't be used, so there is no answer: a setup gap
+    (`ascender sim facts` not run on this machine, or a file from another
+    binary), never BLIS's own answer."""
 
 
 def norm(text: str) -> str:
@@ -71,169 +172,344 @@ def norm(text: str) -> str:
     return " ".join(str(text).strip().strip("`'\"").split()).lower()
 
 
-def load_map(path: Path) -> dict:
-    """Read and check a setting map. Raises MapError on anything wrong."""
+# --------------------------------------------------------------------------- #
+# BLIS's field list
+# --------------------------------------------------------------------------- #
+
+
+def _evidence_words(ev: Any) -> str:
+    if not isinstance(ev, Mapping) or not ev:
+        return "no evidence given"
+    if ev.get("issue"):
+        return f"BLIS issue {ev['issue']}"
+    if ev.get("proof"):
+        return f"BLIS's proof {ev['proof']}"
+    if ev.get("traces"):
+        t = [str(x) for x in ev["traces"]]
+        more = f" and {len(t) - 3} more" if len(t) > 3 else ""
+        return "BLIS's traces " + ", ".join(t[:3]) + more
+    if ev.get("note"):
+        return f"BLIS's note: {ev['note']}"
+    return json.dumps(dict(ev), sort_keys=True)
+
+
+# --------------------------------------------------------------------------- #
+# Server counts and router settings
+# --------------------------------------------------------------------------- #
+
+
+def setting_key(text: str, role: Optional[str] = None) -> str:
+    """One key for each way of writing a setting: a vLLM flag or field name
+    as _key gives it, "load" for load xk, and "server-1:decode" (the step and
+    the side; `role` when the name gives none) for one server fewer or
+    more. A server step with no side, or the role "colocated" (a pool with
+    no prefill/decode split), is "server-1:all"."""
+    name = _split(str(text))[0]
+    cap = capacity(name)
+    if cap is None:
+        return _key(name)
+    if cap["kind"] == "load":
+        return "load"
+    side = cap["role"] or (role if role in ("prefill", "decode") else None)
+    return f"server{cap['step']:+d}:{side or 'all'}"
+
+
+def covers(row: str, change: str, *, row_role: Optional[str] = None,
+           change_role: Optional[str] = None) -> bool:
+    """Whether the setting a plan (or an exit) names covers the change: the
+    same key (setting_key), or a server step that names no side and the same
+    step on either side. A plan row "one server fewer" covers a run's "one
+    decode server fewer" (or "one server fewer" with role decode), as a
+    vLLM setting's row covers the change on each role; a row "one prefill
+    server fewer" does not cover the decode side."""
+    a, b = setting_key(row, row_role), setting_key(change, change_role)
+    if a == b:
+        return True
+    if capacity(_split(str(row))[0]) is None or not a.endswith(":all"):
+        return False
+    return capacity(_split(str(change))[0]) is not None and \
+        b.split(":", 1)[0] == a.split(":", 1)[0]
+
+
+def _twin_flags(twin: Path) -> dict:
+    p = twin / TWIN_FLAGS
+    if not p.is_file():
+        return {}
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    if isinstance(doc, Mapping) and isinstance(doc.get("flags"), Mapping):
+        doc = doc["flags"]
+    if not isinstance(doc, Mapping):
+        raise ValueError(f"{p} is not a mapping of run flags")
+    return dict(doc)
+
+
+def _router_file(twin: Path) -> tuple[Optional[Path], str]:
+    """The router config file the twin's scenario names (router.
+    endpoint_picker_config, from the scenario's folder), or (None, why)."""
+    import yaml
+    sc = twin / TWIN_SCENARIO
     try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as e:
-        raise MapError(f"cannot read the setting map {path}: {e}") from e
-    if path.suffix.lower() in (".yaml", ".yml"):
-        try:
-            import yaml
-        except ImportError as e:
-            raise MapError(f"{path} is YAML and PyYAML is not installed "
-                           "(pip install pyyaml), or give a .json map") from e
-        try:
-            doc = yaml.safe_load(raw)
-        except yaml.YAMLError as e:
-            raise MapError(f"{path}: not valid YAML: {e}") from e
-    else:
-        try:
-            doc = json.loads(raw)
-        except ValueError as e:
-            raise MapError(f"{path}: not valid JSON: {e}") from e
-    check_map(doc, str(path))
-    return doc
+        docs = list(yaml.safe_load_all(sc.read_text(encoding="utf-8")))
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        return None, f"{sc} can't be read: {' '.join(str(e).split())}"
+    names = [d["router"][ROUTER_FILE_KEY] for d in docs if isinstance(d, Mapping)
+             and isinstance(d.get("router"), Mapping) and d["router"].get(ROUTER_FILE_KEY)]
+    if not names:
+        return None, f"{sc} names no router config file (router.{ROUTER_FILE_KEY})"
+    root = twin.resolve()
+    p = (root / str(names[0])).resolve()
+    if root not in p.parents:
+        return None, f"{sc} names the router config file {names[0]}, which is not in the twin"
+    if not p.is_file():
+        return None, f"{sc} names the router config file {names[0]}, which is not there"
+    return p, str(p.relative_to(root))
 
 
-def load_default() -> dict:
-    """The default map, references/upstreams/blis-settings.json. Raises
-    U.UpstreamError when it is stale against the lock, MapError when bad."""
-    doc = U.settings_map()
-    check_map(doc, U.SETTINGS_MAP.name)
-    return doc
+def _typed(value: Any) -> Any:
+    """A value as the router config's YAML would type it ("8" is 8)."""
+    if not isinstance(value, str):
+        return value
+    import yaml
+    try:
+        return yaml.safe_load(value)
+    except yaml.YAMLError:
+        return value
 
 
-def check_map(doc, where: str = "the setting map") -> None:
-    if not isinstance(doc, dict):
-        raise MapError(f"{where}: not a mapping")
-    if doc.get("schema") != MAP_SCHEMA:
-        raise MapError(f"{where}: schema is {doc.get('schema')!r}, want {MAP_SCHEMA!r}")
-    if doc.get("status") not in MAP_STATUSES:
-        raise MapError(f"{where}: status must be one of {list(MAP_STATUSES)}, "
-                       f"got {doc.get('status')!r}")
-    entries = doc.get("entries")
-    if not isinstance(entries, list):
-        raise MapError(f"{where}: entries must be a list")
-    seen: dict[str, tuple[str, str]] = {}
-    ids = set()
-    for i, e in enumerate(entries):
-        at = f"{where}: entries[{i}]"
-        if not isinstance(e, dict):
-            raise MapError(f"{at}: not a mapping")
-        eid = e.get("id")
-        if not isinstance(eid, str) or not eid.strip():
-            raise MapError(f"{at}: id is required")
-        if eid in ids:
-            raise MapError(f"{at}: id {eid!r} is used twice")
-        ids.add(eid)
-        if e.get("answer") not in ANSWERS:
-            raise MapError(f"{at} ({eid}): answer must be one of {list(ANSWERS)}, "
-                           f"got {e.get('answer')!r}")
-        names = list(e.get("names") or []) + list(e.get("names_cluster_local") or [])
-        if not names or not all(isinstance(n, str) and n.strip() for n in names):
-            raise MapError(f"{at} ({eid}): names must be a non-empty list of strings")
-        for n in names:
-            key = norm(n)
-            if key in seen and seen[key][1] != e["answer"]:
-                raise MapError(f"{at} ({eid}): name {n!r} is also in {seen[key][0]!r} "
-                               "with a different answer")
-            seen.setdefault(key, (eid, e["answer"]))
-        blis = e.get("blis") or []
-        if not isinstance(blis, list) or not all(isinstance(b, dict) for b in blis):
-            raise MapError(f"{at} ({eid}): blis must be a list of mappings")
-
-
-def knobs_of(entry: dict) -> list[str]:
-    return [b["knob"] for b in entry.get("blis") or [] if isinstance(b.get("knob"), str)]
-
-
-def find_entry(setting: str, doc: dict):
-    key = norm(setting)
-    for e in doc.get("entries") or []:
-        names = list(e.get("names") or []) + list(e.get("names_cluster_local") or [])
-        if key in (norm(n) for n in names):
-            return e
-    return None
-
-
-def check(setting: str, doc: dict | None = None, map_path: str | None = None) -> dict:
-    """The answer for one setting, with the reason and what it came from."""
-    out = {"setting": setting, "answer": NOT_ESTABLISHED, "why": "", "entry": None,
-           "refused_by_runtime": [], "map": None}
-    if doc is not None:
-        out["map"] = {"path": map_path, "status": doc.get("status"),
-                      "accepted": doc.get("status") == "accepted"}
-    hits = [label for rx, label in REFUSED if rx.search(setting)]
-    if hits:
-        out["answer"] = NO
-        out["refused_by_runtime"] = hits
-        out["why"] = ("the runtime refuses any nous-blis request that mentions "
-                      + ", ".join(hits) + " (references/upstreams/blis.json "
-                      "not_representable)")
+def _router_answer(out: dict, path: str, value: Any, facts: Mapping[str, Any],
+                   twin: Optional[Path], binary: Optional[Path],
+                   held: Optional[str] = None) -> dict:
+    out.update(kind="router", path=path)
+    head = f"{path} is a router setting"
+    if twin is None:
+        out["why"] = (f"{head}: BLIS runs the router's own code, and `blis run --check` on "
+                      f"this pool's twin, with the change, says whether it takes it, and "
+                      f"{NO_TWIN}")
         return out
-    if doc is None:
-        out["why"] = ("no setting map was given, and the runtime's refused list does "
-                      "not name it; only a map can say yes")
+    twin = Path(twin)
+    if not (twin / TWIN_SCENARIO).is_file():
+        out["why"] = f"{head}, but {twin} holds no {TWIN_SCENARIO}"
         return out
-    e = find_entry(setting, doc)
-    if e is None:
-        out["why"] = "the setting map has no entry for it"
+    if binary is None:
+        out["why"] = (f"{head}, but Ascender can't find the pinned BLIS binary "
+                      "(blis_apparatus_root in the machine config, then `ascender sim "
+                      "install`) to check the twin")
         return out
-    out["entry"] = e["id"]
-    if e["answer"] == YES:
-        knobs = knobs_of(e)
-        bad = [k for k in knobs if not any(rx.fullmatch(k) for rx in REPRESENTABLE)]
-        if not knobs:
-            out["why"] = (f"the map says yes ({e['id']}) but names no BLIS knob, so the "
-                          "runtime could not accept a request for it")
+    import shutil
+    import tempfile
+    import yaml
+    rfile, name = _router_file(twin)
+    if rfile is None:
+        out["why"] = f"{head}, but {name}"
+        return out
+    out["router_file"] = name
+    try:
+        cfg = yaml.safe_load(rfile.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        out["why"] = f"{head}, but the twin's {name} can't be read: {' '.join(str(e).split())}"
+        return out
+    places, bad = router_places(cfg, path, facts)
+    if bad:
+        out["why"] = f"{head}, but {bad}, so there is no change to check"
+        return out
+    if value is None:
+        out["why"] = (f"{head}: give the value the change would set (--value V, or "
+                      f"{path}=V), so `blis run --check` can check the changed router config")
+        return out
+    if held:
+        raise Held(f"{head}, and its answer is `blis run --check` on the twin, which may not "
+                   f"run yet: {held}")
+    for block, key in places:
+        block[key] = _typed(value)
+    from ascender.sim import facts as F, runcheck
+    try:
+        flags = _twin_flags(twin)
+        base = runcheck.run_check(Path(binary), twin, TWIN_SCENARIO, flags=flags)
+        out["baseline_check"] = base
+        if not base["valid"]:
+            how = "refuses" if base["exit"] == 1 else "could not run on"
+            out["why"] = (f"{head}, but `blis run --check` {how} this pool's twin as it is "
+                          f"(exit {base['exit']}): "
+                          f"{'; '.join(base['refusals']) or 'no message'}. So the change "
+                          "can't be checked")
             return out
-        if bad:
-            out["why"] = (f"the map says yes ({e['id']}) but {', '.join(bad)} is not in the "
-                          "runtime's representable set (references/upstreams/blis.json "
-                          "representable_knobs)")
-            return out
+        with tempfile.TemporaryDirectory(prefix="ascender-router-check-") as tmp:
+            copy = Path(tmp) / "twin"
+            shutil.copytree(twin, copy)
+            (copy / name).write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+            res = runcheck.run_check(Path(binary), copy, TWIN_SCENARIO, flags=flags)
+    except (F.FactsError, OSError, ValueError) as e:
+        out["why"] = f"{head}, but the twin's check did not run: {e}"
+        return out
+    out["check"] = res
+    out["warnings"] += res["warnings"]
+    msg = "; ".join(res["refusals"]) or "no message"
+    change = f"{path} set to {value} in {name}"
+    if res["valid"]:
         out["answer"] = YES
-        out["knobs"] = knobs
-        out["why"] = f"the map says yes ({e['id']}); BLIS knob(s): {', '.join(knobs)}"
+        out["why"] = (f"{head}: BLIS runs the router's own code, and `blis run --check` "
+                      f"accepts this pool's twin with {change}")
+    elif res["exit"] == 1:
+        out["answer"] = NO
+        out["why"] = (f"`blis run --check` accepts this pool's twin as it is, but refuses it "
+                      f"with {change}: {msg}")
+    else:
+        out["why"] = (f"`blis run --check` could not run on this pool's twin with {change} "
+                      f"(exit {res['exit']}): {msg}")
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# The answer
+# --------------------------------------------------------------------------- #
+
+
+def _load_answer(out: dict, value: Any, twin: Optional[Path]) -> dict:
+    """load xk: yes (a k given must be a number above 0). The answer does
+    not depend on the twin's files: the run needs them, as every run does,
+    and its own checks refuse to start without them."""
+    from ascender.sim import traffic as TR
+    ks = DEFAULT_LOADS
+    out.update(kind="load")
+    head = ("load xk is a capacity question: every window of the twin's traffic carries k "
+            "times its requests, the sizes kept")
+    if value is not None:
+        k = load_k(value)
+        if k is None:
+            out["why"] = f"{head}, and k must be a number above 0, not {value!r}"
+            return out
+        ks = (k,)
+    out["loads"] = list(ks)
+    out["answer"] = YES
+    there = twin is not None and all((Path(twin) / n).is_file()
+                                     for n in (TWIN_SCENARIO, TR.TRAFFIC, TR.RECORD))
+    out["why"] = (f"{head}; the run tries k = " + ", ".join(f"{k:g}" for k in ks)
+                  + ", each with BLIS's settle detector (--detectors settle), as one run. "
+                  + ("The finding's pool twin and its traffic are there" if there else
+                     "It runs on the finding's pool twin and its traffic: `ascender sim twin` "
+                     "and `ascender sim traffic --case ID --day D` build them before the "
+                     "launch (move-on names them)"))
+    return out
+
+
+def _field_answer(out: dict, f: Mapping[str, Any], value: Any) -> dict:
+    st, fname = f.get("status"), f.get("name")
+    out.update(kind="vllm", field=fname, status=st, write_as=f.get("write_as"),
+               evidence=f.get("evidence"), tested=f.get("value_classes"))
+    ev = _evidence_words(f.get("evidence"))
+    if st == "not_modelled" and is_kv_offload(str(fname)):
+        out["why"] = f"`blis fields` lists {fname} as not_modelled ({ev}). {OFFLOAD_WHY}"
         return out
-    out["answer"] = e["answer"]
-    out["why"] = f"the map says {e['answer']} ({e['id']})"
+    if st not in STATUS_ANSWER:
+        out["why"] = f"`blis fields` gives {fname} a status Ascender does not know: {st!r}"
+        return out
+    out["answer"] = STATUS_ANSWER[st]
+    if st == "modelled":
+        tested = tested_words(f.get("value_classes"))
+        out["why"] = (f"BLIS models {fname}: write it in {where_words(f.get('write_as'))}"
+                      + (f"; tested on {tested}" if tested else "") + f" ({ev})")
+        warn = outside_tested(value, f.get("value_classes"))
+        if warn:
+            out["warnings"].append(f"{warn}, so BLIS's answer for it is less sure")
+    elif st == "not_modelled":
+        out["why"] = f"BLIS does not model {fname} ({ev})"
+    elif st == "proven_inert":
+        out["why"] = (f"BLIS proves {fname} can't change the result ({ev}), so a lead about "
+                      "it can be ruled out with that proof")
+    else:
+        out["why"] = f"BLIS thinks {fname} has no effect, but has not proven it ({ev})"
+    return out
+
+
+def check(setting: str, facts: Optional[Mapping[str, Any]] = None, *,
+          facts_problem: Optional[str] = None, value: Any = None,
+          twin: Optional[Path] = None, binary: Optional[Path] = None,
+          held: Optional[str] = None) -> dict:
+    """The answer for one setting, with the reason and what it came from.
+    `facts` is BLIS's field list (load_facts); None raises NoFacts, with
+    `facts_problem` as the reason: no answer, never "not established".
+    `held`: why BLIS may not run yet (held_by_move); a router setting then
+    raises Held instead of running `blis run --check`."""
+    name, given = _split(setting)
+    value = value if value is not None else given
+    out: dict[str, Any] = {"setting": setting, "answer": NOT_ESTABLISHED, "why": "",
+                           "kind": None, "warnings": [], "facts": None}
+    if value is not None:
+        out["value"] = value
+    if facts is None:
+        raise NoFacts("BLIS's own field list can't be used, so there is no answer (a setup "
+                      f"gap, not BLIS's answer): {facts_problem or 'none was given'}. Run "
+                      "`ascender sim facts` once on this machine (doctor says whether it is "
+                      "there)")
+    out["facts"] = {"ref": facts.get("ref"), "binary_sha256": facts.get("binary_sha256")}
+    f = find_field(name, facts)
+    if f is not None:
+        return _field_answer(out, f, value)
+    cap = capacity(name)
+    if cap is not None and cap["kind"] == "load":
+        return _load_answer(out, value, twin)
+    if cap is not None:
+        flag = INSTANCE_FLAGS[cap["role"]]
+        out.update(kind="server-step", answer=YES, step=cap["step"], role=cap["role"],
+                   flag=flag,
+                   why=(f"{step_words(cap['step'], cap['role'])}: a server count, which BLIS "
+                        f"sets with the run flag {flag}"
+                        + ("" if cap["role"] else " (or the prefill or decode flag, in a pool "
+                                                  "with both)")
+                        + "; the run covers one 5-minute window only: the day's busiest, with "
+                          "its warm-up hour (the busiest of the problem's windows when the "
+                          "saved day can't be read whole)"))
+        return out
+    flag = server_count(name)
+    if flag:
+        out.update(kind="server-count", answer=YES, flag=flag,
+                   why=f"a server count: BLIS sets it with the run flag {flag}")
+        return out
+    path = router_path(name, facts)
+    if path:
+        return _router_answer(out, path, value, facts, twin, binary, held)
+    out["why"] = (f"`blis fields` has no vLLM setting named {name}, and it is not a server "
+                  "count or a router setting path")
     return out
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        description="Can the simulator model this setting? Answers yes, no or "
-                    "not established. Offline.")
-    ap.add_argument("setting", help="a setting name, as vLLM, the EPP or BLIS spells it")
-    ap.add_argument("--map", default=None,
-                    help=f"a setting map (.json, .yaml or .yml) to use instead of the "
-                         f"default; default ${MAP_ENV}, else "
-                         "references/upstreams/blis-settings.json")
+        description="Can the simulator model this setting? Answers yes, no, no effect or "
+                    "not established, from BLIS's own field list (`ascender sim facts`).")
+    ap.add_argument("setting", help="a vLLM flag or field name, a server count (also \"one "
+                                    "server fewer\" or \"one server more\"), \"load\" (load xk), "
+                                    "or a router setting path")
+    ap.add_argument("--facts", default=None,
+                    help=f"BLIS's field list to read; default ${FACTS_ENV}, else the one "
+                         "`ascender sim facts` saved next to the lock")
+    ap.add_argument("--value", default=None, help="the value the change would set: a value "
+                    "outside the ones BLIS was tested on adds a warning; a router setting "
+                    "needs it; for load xk, the k")
+    ap.add_argument("--twin", default=None, help="the pool twin's folder, for a router "
+                    "setting or load xk (`ascender sim twin` builds it)")
+    ap.add_argument("--binary", default=None, help="the pinned BLIS binary, for --twin")
     ap.add_argument("--json", action="store_true", help="print the full result as JSON")
     args = ap.parse_args(argv)
     if not args.setting.strip():
         print("sim_check: the setting is empty", file=sys.stderr)
         return 2
-    map_path = args.map or os.environ.get(MAP_ENV) or None
+    facts, problem = load_facts(facts_file(given=args.facts))
     try:
-        if map_path:
-            doc = load_map(Path(map_path).expanduser())
-        else:
-            doc, map_path = load_default(), str(U.SETTINGS_MAP)
-    except (MapError, U.UpstreamError) as e:
+        res = check(args.setting, facts, facts_problem=problem, value=args.value,
+                    twin=Path(args.twin) if args.twin else None,
+                    binary=Path(args.binary) if args.binary else None,
+                    held=held_by_move(Path(args.twin)) if args.twin else None)
+    except (NoFacts, Held) as e:
         print(f"sim_check: {e}", file=sys.stderr)
-        return 2
-    res = check(args.setting, doc, map_path)
+        return 1
     if args.json:
         print(json.dumps(res, indent=2, sort_keys=True))
         return 0
     print(res["answer"])
     print(f"  why: {res['why']}")
-    if res["map"] and not res["map"]["accepted"]:
-        print(f"  note: the setting map is {res['map']['status']!r}, not yet accepted "
-              "by its owner")
+    for w in res["warnings"]:
+        print(f"  warning: {w}")
     return 0
 
 

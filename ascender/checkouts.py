@@ -23,6 +23,9 @@ git only through `git()` below, and only these:
     ls-remote          the refs `origin` has (read only, writes nothing)
     clone              a new bare clone of a repo URL, into a new folder
                        Ascender owns, with the fixed options in CLONE_OPTIONS
+    archive            the files of one commit, as a tar on stdout (read only:
+                       `ascender sim install` unpacks it into a new empty
+                       folder to build the pinned BLIS; archive_tree below)
 
 After the command, options that would write a file, start another program,
 read outside the clone or change git's settings are refused: `--output...`,
@@ -38,7 +41,12 @@ exact shape, and anything else is refused:
     -C <clone> ls-remote origin <refs/heads/*|refs/tags/*|refs/tags/<tag>>...
     clone <CLONE_OPTIONS> -- <url> <absolute new folder>
 
-They only read from the code host. A fetch by sha adds objects to the clone
+`archive` reaches nothing but the clone, and has one exact shape too:
+
+    -C <clone> archive --format=tar <40-hex sha>
+
+(no `--remote`, no `--output`, no other format, whose filter command git
+would start). They only read from the code host. A fetch by sha adds objects to the clone
 and nothing else: no branch, remote-tracking ref or tag moves (`--refmap=`,
 `--no-tags`), no FETCH_HEAD (`--no-write-fetch-head`), no gc, maintenance
 or commit-graph run, no submodule fetch, and git's settings, the index and
@@ -63,7 +71,8 @@ from typing import Any, Optional, Sequence
 
 ALLOWED = (("rev-parse",), ("remote", "get-url"), ("worktree", "add"),
            ("worktree", "remove"), ("log",), ("diff", "--name-status"),
-           ("status", "--porcelain"), ("fetch",), ("ls-remote",), ("clone",))
+           ("status", "--porcelain"), ("fetch",), ("ls-remote",), ("clone",),
+           ("archive",))
 #: Refused when an argument after the command starts with one of these.
 REFUSED_PREFIXES = ("--output", "--ext-diff", "--textconv", "--exec", "--config",
                     "--git-dir", "--work-tree", "--upload-pack", "--receive-pack",
@@ -94,6 +103,9 @@ _URLS = (re.compile(r"^https://[A-Za-z0-9][^\s]*$"),
 #: already names its own list (the tests name `file` only: no network).
 PROTOCOLS = "https:ssh:git:file"
 TIMEOUT = {"fetch": 600, "ls-remote": 120, "clone": 1800}
+#: The one shape of `archive`: `-C <clone> archive --format=tar <full sha>`.
+ARCHIVE_OPTIONS = ("--format=tar",)
+ARCHIVE_TIMEOUT = 600
 
 
 class GitNotAllowed(ValueError):
@@ -163,6 +175,12 @@ def check(args: Sequence[str]) -> list[str]:
                                 "file, start a program or change git's settings")
     if found[0][0] in NETWORK:
         _check_network(found[0][0], rest, has_c)
+    if found[0][0] == "archive":
+        tail = rest[1:]
+        if not has_c or tuple(tail[:-1]) != ARCHIVE_OPTIONS or len(tail) != 2 \
+                or not FULL_SHA.match(tail[-1]):
+            raise GitNotAllowed("git archive runs only as `-C <clone> archive "
+                                f"{' '.join(ARCHIVE_OPTIONS)} <full sha>`; refused")
     return a
 
 
@@ -183,6 +201,8 @@ def network_env(environ: Optional[dict] = None) -> dict[str, str]:
 def git(*args: str) -> subprocess.CompletedProcess:
     a = check(args)
     cmd = (a[2:] if a[:1] == ["-C"] else a)[0]
+    if cmd == "archive":
+        raise GitNotAllowed("git archive prints a tar, not text: use archive_tree")
     if cmd not in NETWORK:
         return subprocess.run(["git", *a], capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=120)
@@ -304,28 +324,43 @@ def fetch_commit(clone: str, commit: str) -> dict[str, Any]:
     return out
 
 
-def fetch_tag(clone: str, tag: str) -> dict[str, Any]:
+def fetch_tag(clone: str, tag: str, origin_first: bool = False) -> dict[str, Any]:
     """The commit of tag `tag`: from the clone, or else from `origin` (looked
     up with ls-remote and fetched by its sha; no tag is written in the
-    clone). {full, fetched, where: clone|origin|None, why}."""
-    full = full_commit(clone, f"refs/tags/{tag}")
-    if full:
-        return {"full": full, "fetched": False, "where": "clone", "why": None}
-    out: dict[str, Any] = {"full": None, "fetched": False, "where": None, "why": None}
+    clone). {full, fetched, where: clone|origin|None, why}.
+
+    With `origin_first`, `origin` is asked first, so a tag moved on the code
+    host since the clone got its tags is seen (Ascender's fetches add no
+    tags). Only when origin can't be asked is the clone's own tag used, and
+    `why` then says why origin was not asked."""
     ref = f"refs/tags/{tag}"
+    if not origin_first:
+        full = full_commit(clone, ref)
+        if full:
+            return {"full": full, "fetched": False, "where": "clone", "why": None}
+    out: dict[str, Any] = {"full": None, "fetched": False, "where": None, "why": None}
     if not _pattern_ok(ref):
         return dict(out, why="not a tag name Ascender looks up")
     if origin_url(clone) is None:
-        return dict(out, why=f"the clone has no `{REMOTE}` remote to look it up on")
+        why = f"the clone has no `{REMOTE}` remote to look it up on"
+        return _clone_tag(clone, ref, why) if origin_first else dict(out, why=why)
     listed = remote_refs(clone, [ref])
     if not listed["ok"]:
-        return dict(out, why=listed["why"])
+        return _clone_tag(clone, ref, listed["why"]) if origin_first else \
+            dict(out, why=listed["why"])
     sha = listed["refs"].get(ref)
     if sha is None:
-        return dict(out, why=f"{REMOTE} has no tag {tag} either")
+        return dict(out, why=f"{REMOTE} has no tag {tag}" + ("" if origin_first else " either"))
     got = fetch_commit(clone, sha)          # an annotated tag's sha brings its commit
     return {"full": got["full"], "fetched": got["fetched"],
             "where": "origin" if got["full"] else None, "why": got["why"]}
+
+
+def _clone_tag(clone: str, ref: str, origin_why: str) -> dict[str, Any]:
+    """The clone's own tag, when origin could not be asked."""
+    full = full_commit(clone, ref)
+    return {"full": full, "fetched": False, "where": "clone" if full else None,
+            "why": f"{REMOTE} could not be asked ({origin_why})"}
 
 
 def make_clone(url: str, dest: Path) -> dict[str, Any]:
@@ -344,6 +379,73 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
     return {"ok": True, "why": None}
 
 
+def archive_tree(clone: str, commit: str, dest: Path) -> Optional[str]:
+    """Unpack the files of `commit` (a full sha the clone holds) into `dest`,
+    a new empty folder. None, or why it failed, in plain words. The tar is
+    read with tarfile's `data` filter: no file lands outside `dest`, and no
+    device, absolute path or link out of it is made. A Python without that
+    filter (before 3.11.4) checks each member the same way itself."""
+    import tarfile
+    import tempfile
+    dest = Path(dest)
+    if not dest.is_dir() or any(dest.iterdir()):
+        return f"{dest} is not a new empty folder"
+    a = check(["-C", str(clone), "archive", *ARCHIVE_OPTIONS, str(commit)])
+    with tempfile.TemporaryFile() as tar:
+        try:
+            r = subprocess.run(["git", *a], stdout=tar, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL, timeout=ARCHIVE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            # subprocess.run stopped git itself, through its own handle.
+            return f"git archive timed out after {ARCHIVE_TIMEOUT}s"
+        if r.returncode != 0:
+            why = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            return f"git archive failed: {why[-1] if why else 'no message'}"
+        tar.seek(0)
+        try:
+            with tarfile.open(fileobj=tar, mode="r:") as tf:
+                if hasattr(tarfile, "data_filter"):
+                    tf.extractall(dest, filter="data")
+                else:
+                    # Python before 3.11.4 has no filters: check each member
+                    # the same way first, and refuse the whole archive.
+                    members = tf.getmembers()
+                    bad = _unsafe_member(members, dest)
+                    if bad:
+                        return f"the archive could not be unpacked: {bad}"
+                    for m in members:
+                        m.mode &= 0o755          # no set-user-id bits, no write for others
+                    tf.extractall(dest, members=members)
+        except (tarfile.TarError, OSError) as e:
+            return f"the archive could not be unpacked: {e}"
+    return None
+
+
+def _unsafe_member(members, dest: Path) -> Optional[str]:
+    """Why one of these tar members could land outside `dest` or is not a
+    plain file, folder or link inside it (None: all are safe). For a Python
+    whose tarfile has no `data` filter."""
+    import os.path
+    root = os.path.realpath(dest)
+
+    def inside(path: str) -> bool:
+        real = os.path.realpath(os.path.join(root, path))
+        return real == root or real.startswith(root + os.sep)
+
+    for m in members:
+        name = m.name
+        if name.startswith(("/", "\\")) or os.path.isabs(name) or not inside(name):
+            return f"{name} would land outside the folder"
+        if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+            return f"{name} is not a plain file, folder or link"
+        if m.issym() and (os.path.isabs(m.linkname) or
+                          not inside(os.path.join(os.path.dirname(name), m.linkname))):
+            return f"{name} links outside the folder"
+        if m.islnk() and (os.path.isabs(m.linkname) or not inside(m.linkname)):
+            return f"{name} links outside the folder"
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # Is a checkout safe to remove? (A19; was groundwork's own checkout tool)
 # --------------------------------------------------------------------------- #
@@ -352,8 +454,7 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
 # hold:
 #
 #   1. it is a linked git worktree, not the repo's main checkout (the main
-#      checkout holds the branches, such as Nous's nous/<run> branches, and
-#      the other worktrees);
+#      checkout holds the branches and the other worktrees);
 #   2. it has no uncommitted or untracked changes;
 #   3. it holds no study (`investigations/<slug>/` inside it would go with it);
 #   4. no runtime invocation whose target is this checkout is still in flight
@@ -361,8 +462,9 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
 #      recovery), and every completed Spotlights static run on it has been
 #      collected (its citations are read from the checkout's code).
 #
-# Nous worktrees inside the checkout (.nous-experiments/<run>) are listed as
-# notes; removing the checkout removes them too. A path that no longer exists
+# Worktrees old Nous runs left inside the checkout (.nous-experiments/<run>;
+# Nous is gone, issue #209) are listed as notes; removing the checkout
+# removes them too. A path that no longer exists
 # is reported as gone (safe). The runtime DBs read are those of every study
 # under <workspace>/runs/<repo>/ and under <old root>/<repo>/ for each
 # pre-merge run root (the repo name is from the checkout's origin remote),
@@ -374,6 +476,8 @@ def make_clone(url: str, dest: Path) -> dict[str, Any]:
 # git runs only through git() above: rev-parse and status --porcelain.
 
 IN_FLIGHT_STATES = ("reserved", "spawning", "running", "exited", "recovery_required")
+#: Where old Nous runs left their worktrees (Nous is gone, issue #209).
+OLD_NOUS_WORKTREES = ".nous-experiments"
 COLLECT_EVENT = "collect:result"
 NEEDS_CODE_TO_COLLECT = ("spotlights-static",)
 
@@ -465,7 +569,6 @@ def _repo_name(top: Path) -> str:
 def safe_to_remove(checkout: Path, studies: Sequence[Path] = (), *,
                    runs_root: Optional[Path] = None) -> dict[str, Any]:
     """Whether `checkout` is safe to remove, and why not. Raises CantTell."""
-    from ascender.investigation import upstreams
     checkout = Path(checkout).expanduser()
     if not checkout.exists():
         return {"checkout": str(checkout), "safe": True, "state": "gone",
@@ -485,8 +588,8 @@ def safe_to_remove(checkout: Path, studies: Sequence[Path] = (), *,
     linked = Path(git_dir).resolve() != common_p.resolve()
     if not linked:
         reasons.append("this is the repo's main checkout, not a linked worktree: removing "
-                       "it removes the branches (including nous/<run>) and other worktrees")
-    wt_name = upstreams.fact("nous", "worktree_dir")
+                       "it removes the branches and other worktrees")
+    wt_name = OLD_NOUS_WORKTREES
     dirty = _git_out(top, "status", "--porcelain", "--untracked-files=normal", "--",
                      ":(top)", f":(exclude,top){wt_name}")
     if dirty is None:
@@ -503,8 +606,8 @@ def safe_to_remove(checkout: Path, studies: Sequence[Path] = (), *,
     if wt.is_dir():
         runs = sorted(p.name for p in wt.iterdir() if p.is_dir())
         if runs:
-            notes.append(f"Nous worktrees that go with it: {', '.join(runs)} (their "
-                         "nous/<run> branches stay in the main repo)")
+            notes.append(f"worktrees old Nous runs left, which go with it: "
+                         f"{', '.join(runs)} (their branches stay in the main repo)")
     invs = []
     for db in candidate_dbs(_repo_name(top), [Path(s) for s in studies], runs_root):
         invs += runs_using(db, top)

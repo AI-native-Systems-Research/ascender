@@ -689,6 +689,37 @@ def test_a_server_label_changed_since_the_probe_is_checked_again(setup):
     assert any("not the llm_d_ai_guide=old-guide the probe checked" in x for x in row["notes"])
 
 
+def test_a_role_label_the_series_do_not_carry_is_a_note_with_its_fix(setup):
+    """Issue #239: the servers carry their role in another label, so every
+    role-filtered rule reads nothing. A note with the label to set."""
+    setup.upto("probe")
+    from ascender.recorder import record
+    q = record.Question(tool="extra", label="server_label.shared-serving", query="x",
+                        kind="instant", time=f"{DAYS[-1]}T23:59:59Z")
+    r = record.Reply(question=q, captured_at=f"{DAYS[-1]}T01:00:00Z", ok=True, body={
+        "status": "success", "data": {"result": [
+            {"metric": {"namespace": "shared-serving", "llm_d_ai_guide": "oak-guide",
+                        "pd_role": role}, "value": [0, "1"]} for role in ("prefill", "decode")]}})
+    pools = json.loads(json.dumps(f8.CLUSTER))["pools"]
+    roles = record.read_role_labels([r], pools)
+    assert roles["oak"]["state"] == "no_match"
+    _probe_doc(setup, {"held_from": "2026-09-16T00:00:00Z",
+                       "oldest_day_fully_held": "2026-09-16", "role_labels": roles},
+               _day_after(DAYS[-1]))
+    row = _row(setup.status(), "probe")
+    assert row["state"] == "done"
+    (note,) = [x for x in row["notes"] if x.startswith("pool oak:")]
+    assert "role label llm_d_ai_role" in note and "`role_label: pd_role` on pool oak" in note
+    # Once cluster.yaml names another role label, the old check says nothing.
+    doc = yaml.safe_load((setup.ws / "cluster.yaml").read_text())
+    for p in doc["pools"]:
+        if p["id"] == "oak":
+            p["role_label"] = "pd_role"
+    (setup.ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    row = _row(setup.status(), "probe")
+    assert not any(x.startswith("pool oak:") and "role label" in x for x in row["notes"])
+
+
 @pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")
 def test_d_files_say_what_is_missing_or_wrong(setup):
     """A missing file is the agent's to draft. One that is there but wrong
@@ -1343,7 +1374,10 @@ def test_write_credential_values_are_never_shown(setup, capsys, monkeypatch):
 
 
 def _cli_env(monkeypatch, setup, **extra):
-    for k in ("KUBE_TOKEN", "KUBECONFIG_WRITE", "OC_TOKEN_ADMIN"):
+    # The config folder too: status reads the machine config (BLIS's root)
+    # from the made-up home only.
+    for k in ("KUBE_TOKEN", "KUBECONFIG_WRITE", "OC_TOKEN_ADMIN", "INVESTIGATION_CONFIG_HOME",
+              "XDG_CONFIG_HOME"):
         monkeypatch.delenv(k, raising=False)
     for k, v in dict(setup.env, ASCENDER_WORKSPACE=str(setup.ws), **extra).items():
         monkeypatch.setenv(k, v)
@@ -1364,6 +1398,7 @@ def test_the_json_shape(setup, capsys, monkeypatch):
     firsts = [r for r in doc["steps"] if r["state"] in ("next", "waiting on you")]
     assert len(firsts) == 1 and firsts[0] == doc["next"]
     assert doc["next"]["step"] == "logins" and doc["done"] is False and doc["after"] is None
+    assert doc["blis"]["state"] in (status.BLIS_READY, status.BLIS_FACTS, status.BLIS_INSTALL)
 
 
 @pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")
@@ -1632,3 +1667,106 @@ def test_a_so_far_draft_counts_as_a_draft_and_a_full_day_one_wins(tmp_path):
     assert st._onboard_drafts(ws, "maple") == [f"onboard-maple-{DAYS[0]}",
                                                f"onboard-maple-{DAYS[-1]}-so-far",
                                                f"onboard-maple-{DAYS[-1]}"]
+
+
+# --------------------------------------------------------------------------- #
+# BLIS readiness (issue #246): shown by status, never holds setup up
+# --------------------------------------------------------------------------- #
+
+
+def _machine_root(setup: "Setup", root: Path) -> None:
+    """The made-up home's machine config names the BLIS root."""
+    cfg = setup.home / ".config" / "investigation" / "config.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f"blis_apparatus_root: {root}\n")
+
+
+@pytest.fixture
+def blis_lock(tmp_path, monkeypatch):
+    """A fake BLIS binary and a lock entry for it; facts go to a temp folder."""
+    from test_sim_facts import entry_for, make_fake
+    from ascender.investigation import upstreams as U
+    from ascender.sim import facts as F
+    binary = make_fake(tmp_path / "apparatus")
+    ent = entry_for(binary)
+    real = U.entry
+    monkeypatch.setattr(U, "entry", lambda name: ent if name == "blis" else real(name))
+    up = tmp_path / "upstreams"
+    up.mkdir()
+    monkeypatch.setattr(F, "facts_path", lambda entry=None: up / "blis-facts.json")
+    monkeypatch.delenv("FAKE_BLIS_MODE", raising=False)
+    return {"binary": binary, "root": tmp_path / "apparatus"}
+
+
+@pytest.mark.skipif(not GIT, reason="git is needed to make a made-up clone")
+def test_blis_not_set_up_is_shown_but_setup_still_ends(setup):
+    setup.upto("cost")
+    setup.goals("confirmed")
+    doc = setup.status()
+    assert doc["done"] is True
+    b = doc["blis"]
+    assert b["ready"] is False and b["state"] == status.BLIS_INSTALL
+    assert "no blis_apparatus_root" in b["why"] and "sim install --root" in b["how"]
+    assert "after your yes" in b["who"]
+    text = "\n".join(status.words(doc))
+    assert "BLIS (simulator runs): not ready" in text and "Setup is done" in text
+
+
+def test_blis_readiness_follows_the_binary_and_its_facts(setup, blis_lock):
+    from ascender.sim import facts as F
+    _machine_root(setup, setup.tmp / "nowhere")
+    b = setup.status()["blis"]
+    assert b["state"] == status.BLIS_INSTALL and "is not there" in b["why"]
+    assert b["how"].startswith("`ascender sim install` ")
+
+    _machine_root(setup, blis_lock["root"])
+    b = setup.status()["blis"]
+    assert b["state"] == status.BLIS_FACTS and b["who"] == "agent"
+    assert "ascender sim facts" in b["how"] and "no network" in b["how"]
+    assert "BLIS facts" in b["why"]
+
+    F.write(F.build(blis_lock["binary"]), F.facts_path())
+    doc = setup.status()
+    assert doc["blis"]["ready"] is True and doc["blis"]["state"] == status.BLIS_READY
+    assert any(line.startswith("BLIS (simulator runs): ready") for line in status.words(doc))
+
+    blis_lock["binary"].write_text(blis_lock["binary"].read_text() + "# changed\n")
+    b = setup.status()["blis"]
+    assert b["state"] == status.BLIS_INSTALL and "sim install --redo" in b["how"]
+
+
+def test_blis_readiness_reads_the_machine_config_of_the_environment_given(setup,
+                                                                           monkeypatch):
+    """Status reads the config folder from the environment it is given, never
+    the process's own, so no test (and no other home) reads the real one."""
+    monkeypatch.setenv("INVESTIGATION_CONFIG_HOME", str(setup.tmp / "process-own"))
+    _machine_root(setup, setup.tmp / "from-the-given-home")
+    b = setup.status()["blis"]
+    assert b["binary"] and str(setup.tmp / "from-the-given-home") in b["binary"]
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root reads a mode-000 file")
+def test_blis_binary_that_cannot_be_read_is_shown_not_raised(setup, blis_lock):
+    """Issue #272: one chmod on the binary must not break all of status."""
+    _machine_root(setup, blis_lock["root"])
+    binary = blis_lock["binary"]
+    mode = binary.stat().st_mode
+    binary.chmod(0)
+    try:
+        b = setup.status()["blis"]
+    finally:
+        binary.chmod(mode)
+    assert b["state"] == status.BLIS_INSTALL and b["ready"] is False
+    assert "can't be read" in b["why"] and str(binary) in b["why"]
+    assert "readable" in b["how"] and "sim install --redo" in b["how"]
+    assert setup.status()["blis"]["state"] == status.BLIS_FACTS
+
+
+def test_machine_config_that_is_not_utf8_is_shown_not_raised(setup):
+    cfg = setup.home / ".config" / "investigation" / "config.yaml"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_bytes(b"blis_apparatus_root: \xff\xfe\n")
+    b = setup.status()["blis"]
+    assert b["state"] == status.BLIS_INSTALL and b["who"] == "you"
+    assert "machine config can't be read" in b["why"] and str(cfg) in b["how"]

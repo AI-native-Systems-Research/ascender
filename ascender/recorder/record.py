@@ -24,17 +24,17 @@ import hashlib
 import json
 import os
 import shlex
-import tempfile
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from ascender.recorder.model import (
     CLUSTER, Manifest, Question, Reply, question_from_dict, to_json,
 )
 from ascender.recorder import prom
 from ascender.recorder.prom import PromClient, PromSettings, buildinfo_question
+from detectors.core import files
 
 #: No default path: the workspace is found by ascender.recorder.cli
 #: (--workspace, else $ASCENDER_WORKSPACE, else the current folder when it
@@ -99,7 +99,7 @@ EXTRA_QUERIES: tuple[tuple[str, str], ...] = (
 #: The pods form of 1a (router facts, Step 0): the same metric per router
 #: pod, with the app label and the served name kept. It takes 1a's place on
 #: a day from recording.yaml's `pod_traffic_from` on (see `traffic_form`).
-#: Exact text of detectors/core/traffic.py POD_TRAFFIC_QUERY.
+#: Exact text of detectors/core/traffic/questions.py POD_TRAFFIC_QUERY.
 EXTRA_QUERIES_POD: tuple[str, str] = (
     "traffic_check.requests_by_pod",
     "sum by (namespace, pod, app_kubernetes_io_name, target_model_name) "
@@ -112,7 +112,7 @@ LEGACY_TRAFFIC_LABEL = "traffic_check.request_total"
 #: so two EPPs that report the same InferencePool stay apart. Asked from
 #: recording.yaml's `endpoint_lists_from` on (see `extra_questions`); from
 #: step 2 on, such a day's pools are scoped by it (asks_endpoints). Exact
-#: text of detectors/core/traffic.py ENDPOINTS_QUERY.
+#: text of detectors/core/traffic/questions.py ENDPOINTS_QUERY.
 EXTRA_QUERIES_ENDPOINTS: tuple[str, str] = (
     "epp_endpoints.per_endpoint_queue_size",
     "group by (namespace, pod, app_kubernetes_io_name, name, model_server_endpoint) "
@@ -137,6 +137,13 @@ SERVER_LABEL_CHECK = "server_label."
 SERVER_LABEL_TEMPLATE = ("group without ({drop}) "
                          "(last_over_time(vllm:kv_cache_usage_perc{{{ns}}}[{window}]))")
 SERVER_LABEL_DROP = ("instance", "pod")
+#: The role-label check (issue #239): the same label-set question, asked for
+#: each namespace with a pool but no server-label check (one that has one
+#: reads that reply). It tells whether each pool's role_label is on its
+#: series, and which label holds prefill/decode when it is not.
+ROLE_LABEL_CHECK = "role_label."
+#: The values a role label holds on prefill and decode servers.
+ROLE_VALUES = ("prefill", "decode")
 
 # --------------------------------------------------------------------------- #
 # Small helpers
@@ -171,20 +178,7 @@ def moment_for(day: str) -> str:
 
 
 def atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
+    files.atomic_write_text(path, text)
 
 
 def _write_jsonl(path: Path, items: Iterable[Any]) -> None:
@@ -558,7 +552,8 @@ def probe_points(capture_date: date, targets: Iterable[str]) -> list[str]:
 def probe_questions(capture_date: date, targets: Optional[Iterable[str]] = None,
                     workspace: Path | str | None = None) -> list[Question]:
     """buildinfo, one windowed question per point (newest first), then, with
-    a workspace, one server-label check per namespace (`server_label_questions`)."""
+    a workspace, one server-label check per namespace (`server_label_questions`)
+    and one role-label check per other namespace (`role_label_questions`)."""
     targets = probe_target_days(capture_date) if targets is None else targets
     times = probe_points(capture_date, targets)
     qs = [buildinfo_question()]
@@ -572,6 +567,7 @@ def probe_questions(capture_date: date, targets: Optional[Iterable[str]] = None,
                            kind="instant", time=t))
     if workspace is not None:
         qs += server_label_questions(capture_date, workspace)
+        qs += role_label_questions(capture_date, workspace)
     return qs
 
 
@@ -604,6 +600,28 @@ def server_label_questions(capture_date: date, workspace: Path | str) -> list[Qu
                                 drop=drop, ns=scope.matcher("namespace", ns),
                                 window=SERVER_LABEL_WINDOW),
                             kind="instant", time=at, pool=str(pools[0]["id"])))
+    return out
+
+
+def role_label_questions(capture_date: date, workspace: Path | str) -> list[Question]:
+    """One question per namespace that holds a pool but gets no server-label
+    check: the label sets its vLLM series carried, as `server_label_questions`
+    asks them. A namespace with a server-label check needs no second
+    question: its role-label check reads that reply."""
+    from detectors.core import scope
+    at = moment_for((capture_date - timedelta(days=1)).isoformat())
+    labelled = {str(p["namespace"]) for p in _label_pools(workspace)}
+    out, seen = [], set()
+    for p in _cluster_pools(workspace):
+        ns = str(p["namespace"])
+        if ns in labelled or ns in seen:
+            continue
+        seen.add(ns)
+        out.append(Question(tool="extra", label=ROLE_LABEL_CHECK + ns,
+                            query=SERVER_LABEL_TEMPLATE.format(
+                                drop=", ".join(SERVER_LABEL_DROP),
+                                ns=scope.matcher("namespace", ns), window=SERVER_LABEL_WINDOW),
+                            kind="instant", time=at, pool=str(p["id"])))
     return out
 
 
@@ -763,12 +781,101 @@ def read_server_labels(replies: list[Reply], pools: Iterable[dict[str, Any]]
     return out
 
 
+def suggest_role_label(rows: list[dict[str, str]], skip: str = ""
+                       ) -> Optional[dict[str, Any]]:
+    """The label on these vLLM series that holds prefill or decode: {name,
+    values}, or None. A name that ends in `role` comes first."""
+    names = sorted({k for m in rows for k in m if k not in ("__name__", skip)}
+                   - _NOT_A_POOL_LABEL, key=lambda k: (not k.endswith("role"), k))
+    for k in names:
+        values = sorted({m[k] for m in rows if m.get(k)})
+        if set(values) & set(ROLE_VALUES):
+            return {"name": k, "values": values}
+    return None
+
+
+def check_role_label(pool_id: str, namespace: str, role_label: str, r: Optional[Reply], *,
+                     server_label: Optional[Mapping[str, Any]] = None,
+                     expected_roles: Iterable[str] = ()) -> dict[str, Any]:
+    """One pool's role-label check (issue #239), from its namespace's label
+    sets: is the pool's role_label on its vLLM series? With a server_label
+    that some series carry, only those series are read.
+
+    state: "matches" (the series carry the label); "no_match" (they do
+    not, and another label holds prefill or decode, or cluster.yaml's
+    expected_pods names one: every role-filtered rule reads nothing);
+    "no_roles" (no label holds a role, and the pool expects none: servers
+    with no prefill/decode split, not a problem); "no_series" (no vLLM
+    series in the window, so it cannot be checked yet); "unknown" (the
+    question failed, or was not asked)."""
+    out: dict[str, Any] = {"namespace": namespace, "name": role_label,
+                           "window": SERVER_LABEL_WINDOW, "at": r.question.time if r else None}
+    if r is None or not r.ok:
+        why = "not asked" if r is None else f"the check failed: {r.error}"
+        return {**out, "state": "unknown", "why": why}
+    rows = _rows(r)
+    if isinstance(server_label, Mapping):
+        mine = [m for m in rows
+                if m.get(str(server_label.get("name"))) == str(server_label.get("value"))]
+        rows = mine or rows
+    if not rows:
+        return {**out, "state": "no_series",
+                "why": f"no vLLM series in {namespace} in the {SERVER_LABEL_WINDOW} before "
+                       f"{out['at']}, so the role label {role_label} cannot be checked yet"}
+    seen = sorted({m[role_label] for m in rows if m.get(role_label)})
+    if seen:
+        return {**out, "state": "matches", "values": seen,
+                "why": f"the vLLM series carry {role_label} ({_few(seen)})"}
+    s = suggest_role_label(rows, role_label)
+    wanted = sorted(set(expected_roles) & set(ROLE_VALUES))
+    if s is None and not wanted:
+        return {**out, "state": "no_roles",
+                "why": f"no label on the vLLM series in {namespace} holds prefill or decode, "
+                       f"and cluster.yaml expects no such role for pool {pool_id}"}
+    why = (f"no vLLM series of pool {pool_id} in {namespace} carries its role label "
+           f"{role_label}, so every rule that reads one role (prefill or decode) reads "
+           "nothing for it. ")
+    if s:
+        why += (f"Its servers' role is in {s['name']} ({_few(s['values'])}).")
+        fix = (f"set `role_label: {s['name']}` on pool {pool_id} in cluster.yaml (the "
+               "owner's change)")
+    else:
+        why += (f"cluster.yaml expects {', '.join(wanted)} servers, but no label on the "
+                f"series holds a role. The series carry: "
+                f"{_few(sorted({k for m in rows for k in m if k != '__name__'}), 12)}.")
+        fix = (f"find the label that holds the role on pool {pool_id}'s vLLM series and set "
+               "it as `role_label` in cluster.yaml (the owner's change)")
+    return {**out, "state": "no_match", "suggest": s, "fix": fix, "why": why}
+
+
+def read_role_labels(replies: list[Reply], pools: Iterable[dict[str, Any]]
+                     ) -> dict[str, dict[str, Any]]:
+    """Each pool's role-label check (`check_role_label`), from its
+    namespace's server-label reply, else its role-label reply."""
+    from detectors.core import scope
+    by_label = {r.question.label: r for r in replies
+                if r.question.label.startswith((SERVER_LABEL_CHECK, ROLE_LABEL_CHECK))}
+    out = {}
+    for p in pools:
+        if not isinstance(p, dict) or not p.get("id") or not p.get("namespace"):
+            continue
+        ns = str(p["namespace"])
+        r = by_label.get(SERVER_LABEL_CHECK + ns) or by_label.get(ROLE_LABEL_CHECK + ns)
+        ep = p.get("expected_pods")
+        out[str(p["id"])] = check_role_label(
+            str(p["id"]), ns, str(p.get("role_label") or scope.DEFAULT_ROLE_LABEL), r,
+            server_label=p.get("server_label"),
+            expected_roles=[str(k) for k in ep] if isinstance(ep, dict) else ())
+    return out
+
+
 def summarize_probe(replies: list[Reply], targets: Iterable[str], captured_at: str, *,
                     questions: Optional[list[Question]] = None,
                     pools: Optional[Iterable[dict[str, Any]]] = None) -> dict[str, Any]:
     """probe.json. `questions`: only replies to these count (the folder can
     hold replies to an older probe's questions). `pools`: check their
-    server labels too. See the comment above for how a point is read."""
+    server labels and role labels too. See the comment above for how a
+    point is read."""
     if questions is not None:
         keys = {q.key() for q in questions}
         replies = [r for r in replies if r.question.key() in keys]
@@ -809,7 +916,9 @@ def summarize_probe(replies: list[Reply], targets: Iterable[str], captured_at: s
         "days": days,
     }
     if pools is not None:
+        pools = list(pools)
         doc["server_labels"] = read_server_labels(replies, pools)
+        doc["role_labels"] = read_role_labels(replies, pools)
     return doc
 
 
@@ -880,6 +989,13 @@ def probe_lines(summary: dict[str, Any], capture_date: Optional[date] = None) ->
                        "The probe checks again on its next run.")
         else:
             out.append(f"Pool {pid}: server label {lab} was not checked: {c['why']}.")
+    for pid, c in (summary.get("role_labels") or {}).items():
+        if c["state"] == "matches":
+            out.append(f"Pool {pid}: role label {c['name']} matches its vLLM series "
+                       f"({_few(c.get('values') or [])}).")
+        elif c["state"] == "no_match":
+            out.append(f"Pool {pid}: PROBLEM: {c['why']} To fix it: {c['fix']}, then the "
+                       "probe again.")
     return out
 
 
@@ -890,8 +1006,8 @@ def probe_retention(workspace: Path | str, *, client: Optional[PromClient] = Non
                     sleep: Callable[[float], None] = time.sleep,
                     server_labels: bool = False) -> dict[str, Any]:
     """Ask the probe's questions and write snapshots/_probe/<day>/probe.json.
-    `server_labels`: also check each pool's server_label (one question per
-    namespace); `ascender record probe` does."""
+    `server_labels`: also check each pool's server_label and role_label (one
+    question per namespace); `ascender record probe` does."""
     workspace = Path(os.path.expanduser(str(workspace)))
     from ascender.bootstrap import fastscope
     try:
@@ -947,6 +1063,17 @@ def latest_server_labels(workspace: Path) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for doc in probe_docs(workspace):
         for pid, c in (doc.get("server_labels") or {}).items():
+            if pid not in out or (out[pid]["state"] == "unknown" and c.get("state") != "unknown"):
+                out[pid] = {**c, "captured_at": doc.get("captured_at")}
+    return out
+
+
+def latest_role_labels(workspace: Path) -> dict[str, dict[str, Any]]:
+    """Each pool's newest role-label check (one that got an answer, if any
+    did), with the probe's captured_at. Probes before issue #239 have none."""
+    out: dict[str, dict[str, Any]] = {}
+    for doc in probe_docs(workspace):
+        for pid, c in (doc.get("role_labels") or {}).items():
             if pid not in out or (out[pid]["state"] == "unknown" and c.get("state") != "unknown"):
                 out[pid] = {**c, "captured_at": doc.get("captured_at")}
     return out
@@ -1156,12 +1283,15 @@ def _cmd_probe(args: argparse.Namespace) -> int:
     qs = probe_questions(datetime.now(timezone.utc).date(), workspace=ws)
     n = len(qs)
     k = sum(1 for q in qs if q.label.startswith(SERVER_LABEL_CHECK))
+    rl = sum(1 for q in qs if q.label.startswith(ROLE_LABEL_CHECK))
     w = sum(1 for q in qs if q.label.startswith(PROBE_POINT_LABEL))
     if not args.confirm:
         print(f"Retention probe: 1 version question, {w} small questions, each about a "
               "window of vLLM data"
               + (f", and {k} server-label check(s), one per namespace whose pools have a "
-                 "server_label" if k else "") + ".")
+                 "server_label" if k else "")
+              + (f", and {rl} role-label check(s), one per other namespace with a pool"
+                 if rl else "") + ".")
         return _refuse(n, ws)
     try:
         probe_retention(ws, pause_s=args.pause, server_labels=True)

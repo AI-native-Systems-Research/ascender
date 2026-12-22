@@ -11,5 +11,5 @@ import _runtime_fake_adapter as fake  # noqa: E402
 from ascender.investigation.runtime.cli import main  # noqa: E402
 
 if __name__ == "__main__":
-    fake.use()
+    fake.use_both()
     sys.exit(main())

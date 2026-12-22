@@ -52,7 +52,7 @@ cost limit, never the limit itself. One line:
 
     {"schema": "run-cost/1",
      "case_id": "<the finding>",
-     "kind": "<kind of run: the launch's capability, e.g. nous>",
+     "kind": "<kind of run: the launch's capability, e.g. blis>",
      "inv_id": "<the runtime's invocation ID; one line per run>",
      "state": "<how the run ended: completed, failed, cancelled>",
      "estimate": {"text": "<the plan's cost_estimate, as written>",
@@ -399,6 +399,7 @@ INPUT_WHAT = {
     "baselines-update": "approve better early baselines",
     "early-refit": "re-tune checks set up from little data",
     "setup": "fix something on this machine or in its access",
+    "checks-review": "choose which checks open findings",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -422,6 +423,7 @@ AFFECTS = {
     "baselines-update": "how far from typical a day must be before Ascender warns",
     "early-refit": "what the pool's daily checks warn about",
     "setup": "the findings it lists wait until it is fixed",
+    "checks-review": "which checks open findings, on every pool",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.
@@ -578,6 +580,10 @@ def item_plain_for(ws: Path, it: Mapping[str, Any], words: Optional[str] = None
     kind = str(it.get("kind") or "")
     if kind == STALE_KIND and cid and _SAFE_NAME.match(str(cid)) and cid not in (".", ".."):
         out.update(stale_card(ws, str(cid), iid, why=True))
+    if kind == "cluster-change" and (it.get("state") or inbox.status(ws, it)) != "handled":
+        # A go that would be refused now says why on the card (issue #252).
+        from ascender import cluster_change
+        out["out_of_date"] = cluster_change.out_of_date(ws, it)
     what = GO_WHAT.get(kind, "give your go") if kind in GO_KINDS \
         else INPUT_WHAT.get(kind, "answer a question")
     out["few"] = plain.item_few(notes, iid) or what[:1].upper() + what[1:]
@@ -670,7 +676,24 @@ def _rung(case: Mapping[str, Any]) -> Any:
 
 
 def _estimate(case: Mapping[str, Any]) -> Any:
-    return (((case.get("plan") or {}).get("fields") or {}).get("cost_estimate"))
+    """The plan's cost estimate (its text); for a simulator run, the newest
+    one Ascender computed and wrote into the plan's record
+    (stages._write_estimate), as it is: a mapping parse_estimate takes
+    whole, never re-read from its words. _estimate_text gives its words."""
+    plan = case.get("plan") or {}
+    computed = [e for e in (plan.get("cost_computed") or {}).values()
+                if isinstance(e, Mapping) and e.get("computed") is True]
+    if computed:
+        return dict(computed[-1])
+    return (plan.get("fields") or {}).get("cost_estimate")
+
+
+def _estimate_text(est: Any) -> Optional[str]:
+    """The words of an estimate _estimate gave: a computed one's text (or why
+    it has no figure), else the plan's text."""
+    if isinstance(est, Mapping) and est.get("computed") is True:
+        return str(est.get("text") or est.get("why_not") or "") or None
+    return str(est) if est is not None and str(est).strip() else None
 
 
 def _launch_text(launches: Sequence[Mapping[str, Any]]) -> str:
@@ -744,7 +767,7 @@ def _steps(case: Mapping[str, Any], events: Sequence[Mapping[str, Any]], *, done
     # Test plan
     plan = case.get("plan") or {}
     rung = _rung(case)
-    est = _estimate(case)
+    est = _estimate_text(_estimate(case))
     method = METHODS.get(rung, "the method is not chosen yet")
     desc = method + (f" ({est})" if est else "")
     plan_ok = _approval(case, events, ("plan",), ("plan-approved",))
@@ -1586,9 +1609,12 @@ def _go_card(f: Mapping[str, Any], case: Mapping[str, Any], ref: Mapping[str, An
                             "hours": None, "dollars": None}
     if costed:
         p = parse_estimate(est)
-        cost.update(estimate=_short(est, 400) if str(est or "").strip() else None,
+        words = _estimate_text(est)
+        computed = isinstance(est, Mapping) and est.get("computed") is True
+        cost.update(estimate=_short(words, 400) if words else None,
                     hours=p["hours"], dollars=p["dollars"])
-        cost["text"] = (f"the plan's estimate: {cost['estimate']}" if cost["estimate"]
+        whose = "Ascender's computed estimate" if computed else "the plan's estimate"
+        cost["text"] = (f"{whose}: {cost['estimate']}" if cost["estimate"]
                         else "the plan gives no cost estimate")
     return {"item_id": ref["item_id"], "kind": kind, "ask": GO_ASK.get(kind, "give your go?"),
             "label": GO_LABEL.get(kind, "Give the go"),
@@ -1931,7 +1957,8 @@ KIND_LIST = {
                                  "merge-offer", "due", "plan-approval")},
     **{k: "daily-checks" for k in ("metric-change", "rule-change", "rule-promotion",
                                    "early-refit", "objective-change", "pool-change",
-                                   "rule-approval", "baselines-update", "fact-approval")},
+                                   "rule-approval", "baselines-update", "fact-approval",
+                                   "checks-review")},
     "handoff": "handoffs",
 }
 #: The list of the findings whose next step needs a session with you (state
@@ -2773,7 +2800,15 @@ def parse_estimate(text: Any) -> dict[str, Any]:
     two times, two prices, GPU-hours, "none", a rate or a product ("30 min
     per arm", "$2 per hour", "12 x 30 min"), and a figure with a thousands
     comma or a scale ("$1,200", "$5k"). Never a small figure where the
-    text meant a big one."""
+    text meant a big one.
+
+    A simulator run's estimate is not text: Ascender computes it
+    (ascender/sim/cost.py, {"computed": True, "text", "hours", "dollars"}),
+    and it is taken as it is, with nothing read from words."""
+    if isinstance(text, Mapping) and text.get("computed") is True:
+        return {"text": text.get("text") or None,
+                "hours": text["hours"] if _known(text.get("hours")) else NOT_KNOWN,
+                "dollars": text["dollars"] if _known(text.get("dollars")) else NOT_KNOWN}
     s = "" if text is None else str(text)
     hours: Any = NOT_KNOWN
     h = list(_HOURS.finditer(s))

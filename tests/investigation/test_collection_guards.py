@@ -1,8 +1,8 @@
 """Branch coverage for _collection.py — the shared collection.json merge.
 
 Measured on main 8d40c69 (CI run 43504194546, unit 3.12) at 83%: the
-existing coverage is behavioural-through-CLIs only (test_collect.py,
-test_collect_telemetry.py, test_collect_spotlights.py run the collectors
+existing coverage is behavioural-through-CLIs only
+(test_collect_telemetry.py, test_collect_spotlights.py run the collectors
 as subprocesses and never import the helper), so the helper's own guard
 branches read as uncovered:
 
@@ -49,7 +49,7 @@ class ReadCollectionGuards(unittest.TestCase):
         with self.assertRaisesRegex(C.CollectionError, "not valid JSON"):
             C.read_collection(self.study)
         with self.assertRaisesRegex(C.CollectionError, "not valid JSON"):
-            C.merge_section(self.study, "nous", {"run_id": "x"})
+            C.merge_section(self.study, "spotlights", {"run_id": "x"})
         self.assertEqual(p.read_text(), "{nope")
         self.assertEqual(list(self.study.iterdir()), [p])   # no temp file left
 
@@ -60,7 +60,7 @@ class UpdateCollectionCrashCleanup(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.study = Path(self.tmp.name)
         (self.study / "collection.json").write_text(json.dumps(
-            {"collection_version": 2, "nous": {"run_id": "keep-me"}}))
+            {"collection_version": 2, "spotlights": {"run_id": "keep-me"}}))
 
     def test_failed_write_cleans_the_temp_and_keeps_the_original(self):
         # os.replace failing (or the write raising) must unlink the
@@ -68,11 +68,11 @@ class UpdateCollectionCrashCleanup(unittest.TestCase):
         # the docstring's "a crash leaves the old file" promise.
         with mock.patch("os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
-                C.merge_section(self.study, "nous", {"run_id": "new"})
+                C.merge_section(self.study, "spotlights", {"run_id": "new"})
         leftovers = [p for p in self.study.iterdir() if p.name != "collection.json"]
         self.assertEqual(leftovers, [])
         self.assertEqual(
-            json.loads((self.study / "collection.json").read_text())["nous"],
+            json.loads((self.study / "collection.json").read_text())["spotlights"],
             {"run_id": "keep-me"})
 
     def test_unlink_failure_during_cleanup_does_not_mask_the_error(self):
@@ -91,7 +91,7 @@ class UpdateCollectionCrashCleanup(unittest.TestCase):
             # passes if the cleanup's own failure replaces the original
             # error, which is exactly what this test exists to forbid.
             with self.assertRaisesRegex(OSError, "disk full"):
-                C.merge_section(self.study, "nous", {"run_id": "new"})
+                C.merge_section(self.study, "spotlights", {"run_id": "new"})
         self.assertEqual(
-            json.loads((self.study / "collection.json").read_text())["nous"],
+            json.loads((self.study / "collection.json").read_text())["spotlights"],
             {"run_id": "keep-me"})

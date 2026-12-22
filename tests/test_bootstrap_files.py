@@ -95,7 +95,7 @@ def _events(ws):
 def test_the_start_is_14_finished_days_back_by_default(ws, clones):
     from ascender.recorder import daily, record, summed
     res = _draft(ws, clones)
-    assert res["files"] == ["recording.yaml", "repos.yaml", "collect.yaml"]
+    assert res["files"] == list(files.FILES)
     text = res["texts"]["recording.yaml"]
     for key in files.RECORDING_KEYS:
         assert f"{key}: 2026-03-01\n" in text
@@ -264,7 +264,7 @@ def test_approve_writes_the_files_and_an_event_with_who_and_their_words(ws, clon
     res = _draft(ws, clones)
     out = _yes(ws, res, quote=f"Yes, write them ({res['code']})")
     assert out["state"] == "written"
-    assert out["written"] == ["recording.yaml", "repos.yaml", "collect.yaml"]
+    assert out["written"] == list(files.FILES)
     for n in files.FILES:
         assert (ws / n).read_text() == res["texts"][n]
     [ev] = _events(ws)
@@ -282,12 +282,13 @@ def test_a_file_that_is_there_is_never_drafted_or_overwritten(ws, clones):
     with pytest.raises(files.FilesError, match="--env is not used"):
         _draft(ws, clones, envs=["OTHER"])
     res = _draft(ws, clones)
-    assert res["files"] == ["recording.yaml", "repos.yaml"]
+    assert res["files"] == ["recording.yaml", "repos.yaml", files.SHAPE, files.WATCH_ONLY]
     assert any("collect.yaml is there already" in n and "by hand" in n for n in res["notes"])
     # A file made after the draft is left alone too.
     (ws / "repos.yaml").write_text("repos: []\n")
     out = _yes(ws, res)
-    assert out["written"] == ["recording.yaml"] and out["left"] == ["repos.yaml"]
+    assert out["written"] == ["recording.yaml", files.SHAPE, files.WATCH_ONLY]
+    assert out["left"] == ["repos.yaml"]
     assert (ws / "repos.yaml").read_text() == "repos: []\n"
     assert (ws / "collect.yaml").read_text() == "env_values: [MADE_UP_KEPT]\n"
     assert _events(ws)[0]["detail"]["left_alone"] == ["repos.yaml"]
@@ -296,11 +297,14 @@ def test_a_file_that_is_there_is_never_drafted_or_overwritten(ws, clones):
     (ws / "repos.yaml").unlink()
     out = _yes(ws, res)
     assert out["written"] == ["repos.yaml"]
-    assert [e["detail"]["written"] for e in _events(ws)] == [["recording.yaml"], ["repos.yaml"]]
+    assert [e["detail"]["written"] for e in _events(ws)] == [
+        ["recording.yaml", files.SHAPE, files.WATCH_ONLY], ["repos.yaml"]]
 
 
 def test_every_file_there_already_drafts_nothing(ws, clones):
-    for n in files.FILES:
+    # The step's own three are enough: a workspace set up before is asked
+    # about the checks in the inbox, not here.
+    for n in files.NEEDED:
         (ws / n).write_text("# by hand\n")
     with pytest.raises(files.FilesError, match="nothing to draft"):
         _draft(ws, clones, clones=[])
@@ -443,7 +447,7 @@ def test_a_hand_made_recording_yaml_does_not_block_the_other_files(ws, clones):
     (ws / "recording.yaml").write_text("start: 2026-03-10\n")
     _probe(ws, "2026-03-05", taken="2026-03-16")
     out = _yes(ws, res, today=date(2026, 3, 16))
-    assert out["written"] == ["repos.yaml", "collect.yaml"]
+    assert out["written"] == ["repos.yaml", "collect.yaml", files.SHAPE, files.WATCH_ONLY]
     assert out["left"] == ["recording.yaml"]
     assert (ws / "recording.yaml").read_text() == "start: 2026-03-10\n"
 
@@ -509,3 +513,53 @@ def test_a_probe_from_an_earlier_day_with_no_finished_day_says_run_it_again_now(
         _draft(ws, clones)
     text = str(exc.value)
     assert "run the probe again now" in text and "00:00 UTC" not in text
+
+
+# --------------------------------------------------------------------------- #
+# shape.yaml and rules/watch-only.yaml: the six checks on (issue #192)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_six_checks_are_on_and_shape_has_default_bands_only_after_the_yes(ws, clones):
+    from ascender import shape, signals
+    res = _draft(ws, clones)
+    assert not (ws / files.SHAPE).exists() and not (ws / files.WATCH_ONLY).exists()
+    assert signals.load_turned_on(ws) == set()
+    _yes(ws, res)
+    assert signals.load_turned_on(ws) == set(signals.NEW_SOURCES)
+    config, _ = shape.load_config(ws)
+    assert config[shape.DEFAULTS_KEY]["bands"] == shape.DEFAULT_BANDS
+    # Any pool, named in shape.yaml or not, gets the default bands.
+    assert shape._settings(config, "pool-a")["bands"] == shape.DEFAULT_BANDS
+    assert any("Take one out of turned_on" in line for line in res["lines"])
+
+
+def test_checks_off_drafts_no_watch_only_file(ws, clones):
+    from ascender import signals
+    res = _draft(ws, clones, checks_off=True)
+    assert files.WATCH_ONLY not in res["files"] and files.SHAPE in res["files"]
+    assert any("--checks-off" in n for n in res["notes"])
+    _yes(ws, res)
+    assert signals.load_turned_on(ws) == set()
+
+
+def test_a_watch_only_file_that_is_there_keeps_its_pool_entries(ws, clones):
+    from ascender import signals
+    text = ("pools:\n  pool-a:\n    - {source: rule_pack, id: made-up-rule, why: noisy here}\n")
+    (ws / "rules").mkdir()
+    (ws / files.WATCH_ONLY).write_text(text)
+    res = _draft(ws, clones)
+    assert files.WATCH_ONLY not in res["files"]
+    assert any(n.startswith(f"{files.WATCH_ONLY} is there already") and "inbox" in n
+               for n in res["notes"])
+    _yes(ws, res)
+    assert (ws / files.WATCH_ONLY).read_text() == text
+    assert signals.load_watch_only(ws)["pool-a"][0]["id"] == "made-up-rule"
+
+
+def test_the_cli_takes_checks_off(ws, clones, capsys):
+    rc = cli.main(["bootstrap", "files", "draft", "--workspace", str(ws), "--by", BY,
+                   "--no-clones", "--checks-off"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"--- {files.SHAPE}" in out and f"--- {files.WATCH_ONLY}" not in out

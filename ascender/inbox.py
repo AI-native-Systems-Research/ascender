@@ -92,6 +92,8 @@ SCHEMA = "inbox-item/1"
 #: from the session, a tool or a login). It is not a question: its one
 #: choice is `fixed`, and answering it runs the preflight again
 #: (ascender.preflight). It names no finding; its text lists those that wait.
+#: `checks-review` (issue #192) asks once which of the six new checks open
+#: findings (ascender.checks_review).
 KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "goal-not-known",
          "change-recheck", "metric-change", "pool-change", "epp-rollout", "staleness",
@@ -99,7 +101,7 @@ KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "rung3-approval", "blind-spot", "hand-score", "code-review", "objective-change",
          "handoff", "follow-up", "rung3-results", "fact-approval", "rule-approval",
          "rule-promotion", "rule-change", "try-again", "cluster-change", "baselines-update",
-         "early-refit", "setup")
+         "early-refit", "setup", "checks-review")
 #: Go kinds: a card with a short code; the answer is `go` with that code.
 #: All but `cluster-change` are checked by groundwork's runtime, not read
 #: here; `cluster-change` by ascender.cluster_change.
@@ -638,18 +640,8 @@ def check_answer(fields: Mapping[str, str], *, iid: str, code: str) -> str:
 
 def write_read_only(path: Path, data: bytes) -> None:
     """Write a read-only copy, safe to run twice (temp file, then rename)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    if tmp.exists():
-        os.chmod(tmp, 0o600)
-        tmp.unlink()
-    tmp.write_bytes(data)
-    os.chmod(tmp, 0o444)
-    os.replace(tmp, path)
+    files.atomic_write_bytes(path, data, mode=0o444)
 
 
 def write_text_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    files.atomic_write_bytes(path, data)

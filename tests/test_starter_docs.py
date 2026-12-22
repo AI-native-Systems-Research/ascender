@@ -475,6 +475,19 @@ def test_each_page_speaks_of_findings(name):
     assert "finding" in _page_prose(name).lower(), name
 
 
+def test_the_launch_card_names_the_sim_commands_that_run_blis_without_a_go():
+    """Only a finding's `blis` run waits for a go card. Ascender's own sim
+    commands run the binary too, with none (#209), so the page names them
+    and never says nothing calls blis outside the study runtime."""
+    text = html.unescape(re.sub(r"<[^>]+>", " ",
+                                (STARTER / "architecture.html").read_text(encoding="utf-8")))
+    text = " ".join(text.split())
+    for cmd in ("ascender sim facts", "ascender sim twin", "ascender sim check",
+                "ascender sim recheck"):
+        assert cmd in text, cmd
+    assert "Nothing calls blis" not in text
+
+
 # --------------------------------------------------------------------------- #
 # (e) No real person
 # --------------------------------------------------------------------------- #

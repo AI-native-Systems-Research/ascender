@@ -324,7 +324,8 @@ def test_one_check_per_namespace_and_the_preview_counts_it(tmp_path, token, caps
     points = sum(1 for q in record.probe_questions(datetime.now(timezone.utc).date())
                  if q.label.startswith(record.PROBE_POINT_LABEL))
     assert f"1 version question, {points} small questions, each about a window" in out
-    assert points + 2 == n
+    assert "1 role-label check" in out          # ns-c has no server-label check
+    assert points + 3 == n
 
 
 def test_a_matching_server_label(tmp_path, token):
@@ -429,6 +430,102 @@ def _reply(rows):
                         time="2026-11-20T23:59:59Z")
     return record.Reply(question=q, captured_at="2026-11-21T00:00:00Z", ok=True, body={
         "status": "success", "data": {"result": [{"metric": r, "value": [0, "1"]} for r in rows]}})
+
+
+# --------------------------------------------------------------------------- #
+# The role-label check (issue #239)
+# --------------------------------------------------------------------------- #
+
+ROLES = ("  - id: pool-a\n    namespace: ns-a\n"
+         "    expected_pods: {prefill: 1, decode: 2}\n"
+         "  - id: pool-b\n    namespace: ns-b\n")
+
+
+def _ns(ns, *rows):
+    base = {"container": "vllm", "job": ns + "/vllm", "namespace": ns}
+    return [{**base, **r} for r in rows]
+
+
+def test_one_role_check_per_namespace_without_a_server_label_check(tmp_path, token):
+    ws = make_ws(tmp_path, token, SHARED)
+    qs = record.role_label_questions(CAPTURE, ws)
+    assert [q.label for q in qs] == ["role_label.ns-c"]
+    assert 'namespace="ns-c"' in qs[0].query and "group without (instance, pod)" in qs[0].query
+    assert qs[0].time == "2026-11-20T23:59:59Z"
+
+
+def test_a_role_in_another_label_is_a_problem_with_its_fix(tmp_path, token):
+    """The servers carry their role as pd_role, and cluster.yaml names no
+    role_label: every role-filtered rule reads nothing."""
+    ws = make_ws(tmp_path, token, ROLES)
+    server = WindowProm([(FAR_BACK, "2026-11-21T00:00:00Z")], series={
+        "ns-a": _ns("ns-a", {"pd_role": "prefill"}, {"pd_role": "decode"}),
+        "ns-b": _ns("ns-b", {"model_name": "model-b"})})
+    lines: list[str] = []
+    s = probe(ws, server, token, labels=True, lines=lines)
+    assert len(server.calls) == len(record.probe_questions(CAPTURE, workspace=ws))
+    a = s["role_labels"]["pool-a"]
+    assert (a["state"], a["name"]) == ("no_match", "llm_d_ai_role")
+    assert a["suggest"] == {"name": "pd_role", "values": ["decode", "prefill"]}
+    assert "`role_label: pd_role` on pool pool-a" in a["fix"]
+    assert s["role_labels"]["pool-b"]["state"] == "no_roles"
+    (line,) = [l for l in lines if l.startswith("Pool pool-a: PROBLEM")]
+    assert "pd_role" in line and "reads nothing" in line
+    assert not any(l.startswith("Pool pool-b") for l in lines)
+
+
+def test_a_role_label_on_the_series_matches(tmp_path, token):
+    ws = make_ws(tmp_path, token, ROLES.replace("    expected_pods",
+                                                "    role_label: pd_role\n    expected_pods"))
+    server = WindowProm([(FAR_BACK, "2026-11-21T00:00:00Z")], series={
+        "ns-a": _ns("ns-a", {"pd_role": "prefill"}, {"pd_role": "decode"})})
+    lines: list[str] = []
+    s = probe(ws, server, token, labels=True, lines=lines)
+    a = s["role_labels"]["pool-a"]
+    assert (a["state"], a["name"], a["values"]) == ("matches", "pd_role", ["decode", "prefill"])
+    assert any("Pool pool-a: role label pd_role matches" in l for l in lines)
+    assert s["role_labels"]["pool-b"]["state"] == "no_series"
+
+
+def test_expected_roles_with_no_role_on_the_series_is_a_problem():
+    q = record.Question(tool="extra", label="role_label.ns-a", query="x", kind="instant",
+                        time="2026-11-20T23:59:59Z")
+    r = record.Reply(question=q, captured_at="2026-11-21T01:00:00Z", ok=True, body={
+        "status": "success", "data": {"result": [
+            {"metric": m, "value": [0, "1"]} for m in _ns("ns-a", {"model_name": "m"})]}})
+    c = record.check_role_label("pool-a", "ns-a", "llm_d_ai_role", r,
+                                expected_roles=["decode", "prefill"])
+    assert c["state"] == "no_match" and c["suggest"] is None
+    assert "expects decode, prefill servers" in c["why"] and "model_name" in c["why"]
+    assert record.check_role_label("pool-a", "ns-a", "llm_d_ai_role", r)["state"] == "no_roles"
+
+
+def test_the_role_check_reads_the_server_label_reply_and_only_the_pools_series(tmp_path, token):
+    """A shared namespace: no second question, and the other pool's role
+    label does not make this pool's check pass."""
+    pools = SHARED.replace("    server_label: {name: llm_d_ai_guide, value: b-guide}\n",
+                           "    server_label: {name: llm_d_ai_guide, value: b-guide}\n"
+                           "    role_label: pd_role\n")
+    ws = make_ws(tmp_path, token, pools)
+    assert [q.label for q in record.role_label_questions(CAPTURE, ws)] == ["role_label.ns-c"]
+    server = WindowProm([(FAR_BACK, "2026-11-21T00:00:00Z")], series={"ns-shared": _series(
+        {"llm_d_ai_guide": "a-guide", "llm_d_ai_role": "decode"},
+        {"llm_d_ai_guide": "b-guide", "llm_d_ai_role": "decode"})})
+    s = probe(ws, server, token, labels=True)
+    assert s["role_labels"]["pool-a"]["state"] == "matches"
+    b = s["role_labels"]["pool-b"]
+    assert b["state"] == "no_match" and b["suggest"]["name"] == "llm_d_ai_role"
+    assert s["role_labels"]["pool-c"]["state"] == "no_series"
+
+
+def test_without_labels_the_probe_asks_no_role_check(tmp_path, token):
+    ws = make_ws(tmp_path, token, ROLES)
+    server = WindowProm([(FAR_BACK, "2026-11-21T00:00:00Z")])
+    s = probe(ws, server, token)
+    assert "role_labels" not in s
+    assert not any("group without" in str(c["params"].get("query", ""))
+                   for c in server.calls)
+    assert record.latest_role_labels(ws) == {}
 
 
 def test_the_newest_answered_check_per_pool_is_used(tmp_path):

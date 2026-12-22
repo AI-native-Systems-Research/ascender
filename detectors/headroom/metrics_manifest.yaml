@@ -199,12 +199,12 @@ metrics:
     guard: required
     expected_state: scraped_but_flat
     note: "One series per server, increase EXACTLY 0 over 7d while --enable-mfu-metrics is unset."
-  - name: vllm:estimated_bytes_transferred_per_gpu_total
+  - name: vllm:estimated_write_bytes_per_gpu_total
     type: counter
     guard: required
     expected_state: scraped_but_flat
     note: "Same trap, same cause: zero increase over 7d."
-  - name: vllm:estimated_bytes_loaded_per_gpu_total
+  - name: vllm:estimated_read_bytes_per_gpu_total
     type: counter
     guard: required
     expected_state: scraped_but_flat
@@ -282,6 +282,8 @@ forbidden_names:
   - vllm:kv_block_hits_total        # does not exist
   - llm_d_epp_prefix_affinity_decisions_total  # does not exist; use llm_d_epp_prefix_cache_affinity_filter_decisions_total
   - llm_d_epp_prefix_load_override_total       # does not exist; outcome="load_override" on the filter-decisions counter
+  - vllm:estimated_bytes_transferred_per_gpu_total  # no such name; vLLM has estimated_write_bytes_per_gpu_total
+  - vllm:estimated_bytes_loaded_per_gpu_total       # no such name; vLLM has estimated_read_bytes_per_gpu_total
 
 # The pool's EPP deployments, active and spare, are listed in cluster.yaml,
 # not here. Spares emit FULL metric sets at zero and would poison any

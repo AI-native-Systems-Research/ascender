@@ -119,8 +119,12 @@ read-only captures for one finding. Left out, each is its default (8 and
 read are no loop, and `show` says why. The loop approves nothing new: a
 free read needs no go, and a capture still needs `capture` on the list.
 
-**One run per finding.** The limit is checked against the plan's own
-estimate, which is for the plan's test, not for each of many runs. So the
+**One run per finding.** The limit is checked against the run's estimate,
+which is for the plan's test, not for each of many runs. For a simulator
+run (`blis`, issue #209) Ascender computes it and writes it into the run's
+preparation (ascender/sim/cost.py; launch_estimate): the plan's text is not
+read for it. For a `blis` run the pool twin's check is part of the run, not
+a second one. So the
 rule starts at most one simulator run for a finding: the caller says how
 many runs the rule already approved for it (`runs_before`), and any more
 ask the owner. Otherwise one plan under the limit could start runs one
@@ -220,8 +224,9 @@ STILL_ASKS = (
 )
 #: The launch capabilities that run the simulator (ascender.cases.stages
 #: SIM_CAPABILITIES; a test holds them equal). Only these can be a "simulator
-#: run under the cost limit".
-SIM_CAPABILITIES = ("nous",)
+#: run under the cost limit". `blis`: the before/after run on a pool twin
+#: (issue #209), whose cost estimate Ascender computes (computed_estimate).
+SIM_CAPABILITIES = ("blis",)
 LIMIT_SECTION = "guide"
 LIMIT_KEY = "free_run_limit"
 LIMIT_PARTS = ("hours", "dollars")
@@ -232,6 +237,11 @@ LIMIT_PARTS = ("hours", "dollars")
 LOOP_KEY = "loop_limits"
 LOOP_PARTS = ("steps", "captures")
 LOOP_DEFAULTS = {"steps": 8, "captures": 3}
+#: The pool twin's check tolerance, next to the cost limit (guide.sim_tolerance;
+#: issue #209 phase 5): no default; with none set, every check waits for the
+#: owner (sim_tolerance).
+TOLERANCE_KEY = "sim_tolerance"
+TOLERANCE_PARTS = ("level", "shape")
 NOT_KNOWN = "not known"
 _SLUG = re.compile(r"[^a-z0-9._-]+")
 
@@ -1181,6 +1191,61 @@ def loop_text(lim: Mapping[str, Any]) -> str:
             + ("" if lim.get("set") else " (the defaults)"))
 
 
+def sim_tolerance(ws: Path) -> dict[str, Any]:
+    """The owner's tolerance for the pool twin's check (`ascender sim check`,
+    ascender/sim/check.py), from cluster.yaml guide.sim_tolerance:
+    {"set": bool, "level": number | None, "shape": number | None,
+    "problem": text | None}. `level` is the most the twin's level score (the
+    median error over the windows, 0.25 = 25%) may be; `shape` the least
+    its shape score (the rank correlation, -1 to 1) may be. Both parts are
+    needed. Not set, or not readable: "set" is False and every check waits
+    for the owner. There is no default."""
+    out: dict[str, Any] = {"set": False, "level": None, "shape": None, "problem": None}
+    try:
+        doc = _cluster_doc(ws)
+    except RuleError as exc:
+        return dict(out, problem=str(exc))
+    sec = doc.get(LIMIT_SECTION) if isinstance(doc, Mapping) else None
+    if sec is None:
+        return out
+    if not isinstance(sec, Mapping):
+        return dict(out, problem=f"cluster.yaml `{LIMIT_SECTION}:` is not a mapping")
+    tol = sec.get(TOLERANCE_KEY)
+    if tol is None:
+        return out
+    where = f"cluster.yaml `{LIMIT_SECTION}.{TOLERANCE_KEY}`"
+    if not isinstance(tol, Mapping) or not tol:
+        return dict(out, problem=f"{where} must be a mapping such as "
+                                 "{level: 0.25, shape: 0.7}")
+    extra = sorted(str(k) for k in tol if k not in TOLERANCE_PARTS)
+    if extra:
+        return dict(out, problem=f"{where} has {', '.join(extra)}: only level and shape "
+                                 "are read, so the tolerance is not used")
+    got: dict[str, float] = {}
+    for part in TOLERANCE_PARTS:
+        v = tol.get(part)
+        if v is None:
+            return dict(out, problem=f"{where} has no {part}: give both level and shape")
+        if not _number(v):
+            return dict(out, problem=f"{where}.{part} is {v!r}: give a number")
+        if part == "level" and v < 0:
+            return dict(out, problem=f"{where}.level is {v!r}: give a share of 0 or more "
+                                     "(0.25 is 25%)")
+        if part == "shape" and not -1 <= v <= 1:
+            return dict(out, problem=f"{where}.shape is {v!r}: give a rank correlation "
+                                     "from -1 to 1")
+        got[part] = float(v)
+    return dict(out, set=True, **got)
+
+
+def tolerance_text(tol: Mapping[str, Any]) -> str:
+    """The tolerance in plain words, or why there is none."""
+    if not tol.get("set"):
+        return "no tolerance set" + (f" ({tol['problem']})" if tol.get("problem") else "")
+    return (f"level error up to {tol['level']:.0%}, shape (rank correlation) at least "
+            f"{tol['shape']:g}")
+
+
 def limit_text(lim: Mapping[str, Any]) -> str:
     """The limit in plain words: "1 h / $5", or why there is none."""
     if not lim.get("set"):
@@ -1199,10 +1264,12 @@ def check_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
     (SIM_CAPABILITIES), the rule approved no other run for this finding
     (`runs_before`, the count of the finding's other launches approved under
     the rule: one run per finding, module docstring), a cost limit is set,
-    and the plan's own estimate gives a figure for every part the limit
-    sets, none of them over it. Anything else asks: a second run, over either
-    part, no estimate, no limit, another kind of launch. `estimate_text` is
-    the plan's cost_estimate, as written. It stops at once when the rule
+    and the estimate Ascender computed for the run gives a figure for every
+    part the limit sets, none of them over it. Anything else asks: a second
+    run, over either part, no estimate, no limit, another kind of launch.
+    `estimate_text` is launch_estimate's: the computed estimate (a mapping,
+    ascender/sim/cost.py); anything else, such as the plan's text, counts
+    as no estimate. It stops at once when the rule
     does not cover the step; the conditions alone are read_launch's."""
     g = covers(ws, LAUNCH)
     if not g.ok:
@@ -1242,11 +1309,20 @@ def read_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
                       "the run's cost to", **facts)
     c.yes(limit_text(lim))
     from ascender import guide
-    est = guide.parse_estimate(estimate_text)
+    # A simulator run's estimate is Ascender's own (launch_estimate): text an
+    # agent wrote in the plan is never read for it.
+    computed = is_computed(estimate_text)
+    est = guide.parse_estimate(estimate_text if computed else None)
     facts["estimate"] = est
+    says = "Ascender computed"
     if not est.get("text"):
-        return c.stop("the plan gives no cost estimate, so this run asks you",
-                      detail="the plan gives none", means="with no estimate, Ascender can't "
+        why_not = estimate_text.get("why_not") if computed else None
+        return c.stop(f"Ascender could not compute this run's cost ({why_not}), so this run "
+                      "asks you" if why_not else
+                      "Ascender computed no cost estimate for this run (its preparation "
+                      "holds none), so this run asks you",
+                      detail="none was computed",
+                      means="with no estimate, Ascender can't "
                       "tell whether the run stays under the limit", **facts)
     c.yes(repr(est["text"]))
     over, missing = [], []
@@ -1261,19 +1337,44 @@ def read_launch(ws: Path, *, capability: Optional[str], estimate_text: Any,
             over.append(f"{v:g} {part} is over the limit of {cap:g}")
     if over:
         return c.stop(f"over the cost limit ({limit_text(lim)}): " + "; ".join(over)
-                      + f" (the plan says {est['text']!r})", detail="; ".join(over),
+                      + f" ({says} {est['text']!r})", detail="; ".join(over),
                       means="this run may cost more than you let Ascender spend by itself",
                       **facts)
     if missing:
-        return c.stop(f"the plan's estimate {est['text']!r} gives no figure for "
+        return c.stop(f"the computed estimate {est['text']!r} gives no figure for "
                       f"{' or '.join(missing)}, which the limit ({limit_text(lim)}) "
                       "sets, so this run asks you",
                       detail=f"it gives no figure for {' or '.join(missing)}",
                       result=NOT_KNOWN, means="Ascender can't tell whether the run stays "
                       "under the limit", **facts)
     c.yes(f"under {limit_text(lim)}")
-    return c.passed(f"under the cost limit ({limit_text(lim)}): the plan says "
+    return c.passed(f"under the cost limit ({limit_text(lim)}): {says} "
                    f"{est['text']!r}", **facts)
+
+
+def is_computed(estimate: Any) -> bool:
+    """Whether a cost estimate is one Ascender computed (ascender/sim/cost.py),
+    not text an agent wrote in the plan."""
+    return isinstance(estimate, Mapping) and estimate.get("computed") is True
+
+
+def computed_estimate(record: Any) -> Optional[dict[str, Any]]:
+    """The cost estimate Ascender computed for a simulator run's preparation
+    (the adapter's material, `cost_estimate`; ascender/sim/cost.py), or None."""
+    mat = record.get("material") if isinstance(record, Mapping) else None
+    am = mat.get("adapter_material") if isinstance(mat, Mapping) else None
+    est = am.get("cost_estimate") if isinstance(am, Mapping) else None
+    return dict(est) if is_computed(est) else None
+
+
+def launch_estimate(capability: Any, record: Any, plan_estimate: Any) -> Any:
+    """What a launch's cost is checked against: for a simulator run, the
+    estimate Ascender computed and wrote into its preparation (None when it
+    has none: then the run asks), never the plan's text; for any other
+    launch, the plan's cost_estimate as written."""
+    if capability in SIM_CAPABILITIES:
+        return computed_estimate(record)
+    return plan_estimate
 
 
 #: The conditions of check_launch, in order.
@@ -1281,7 +1382,7 @@ LAUNCH_CONDITIONS = (
     "It is a simulator run",
     "The standing rule approved no other simulator run for this finding",
     "A cost limit is set in cluster.yaml",
-    "The plan gives a cost estimate",
+    "Ascender computed the run's cost",
     "The estimate is under the limit, with a figure for every part the limit sets",
 )
 
@@ -1506,6 +1607,12 @@ SESSION_STEPS: dict[str, Optional[str]] = {
     "finish-reopen": None,  # set aside the old round a reopen kept (approves nothing)
     "study": DRAFT,      # rung 1: do the study and draft its answer
     "launch": LAUNCH,    # prepare a simulator run and ask for it (the rule or the owner)
+    # A rung 2 round's `blis` run (issue #209): its pool twin, the twin's
+    # traffic and its check come first. They are part of the run, so they
+    # rest on the run's step: unattended only while the rule covers launches.
+    "twin": LAUNCH,      # `ascender sim twin`: build the pool twin from saved config
+    "traffic": LAUNCH,   # `ascender sim traffic`: the problem's hours, from saved series
+    "check": LAUNCH,     # `ascender sim check`: run the twin in BLIS against its day
     "collect": DRAFT,    # a run ended: collect it and draft the answer
     "draft": DRAFT,      # make the draft answer final
     # The verdict follows the answer: under the rule Ascender finishes both
@@ -1528,6 +1635,9 @@ SESSION_TEXT = {
     "stale": "looking at the change that paused it, and recommending what to do",
     "study": "doing the study and drafting its answer",
     "launch": "preparing a simulator run and asking for it",
+    "twin": "building the finding's pool twin for the simulator",
+    "traffic": "rebuilding the problem's traffic for the simulator",
+    "check": "checking the pool twin against its day in the simulator",
     "collect": "collecting a finished run and drafting its answer",
     "draft": "making the draft answer final", "verdict": "giving the verdict",
     "finish-reopen": "setting aside the old round of a reopened finding",

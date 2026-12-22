@@ -41,7 +41,7 @@ class Base(unittest.TestCase):
         self.inbox = self.tmp / "ws" / "inbox"
         self.inbox.mkdir(parents=True)
         self.plan = self.tmp / "plan.md"
-        self.plan.write_text("# Plan\n\n1. Read the code.\n2. Ask for a Nous run.\n")
+        self.plan.write_text("# Plan\n\n1. Read the code.\n2. Ask for a blis run.\n")
         env = mock.patch.dict(os.environ, OFF)
         env.start()
         self.addCleanup(env.stop)

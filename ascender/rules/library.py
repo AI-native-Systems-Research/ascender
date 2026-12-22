@@ -291,3 +291,28 @@ def pack_rule_ids(rules_dir: Path = RULES_DIR) -> list[str]:
             if isinstance(r, Mapping) and r.get("id"):
                 out.append(str(r["id"]))
     return out
+
+
+#: A question's role filter: `$ROLE_LABEL="prefill"`.
+_ROLE_FILTER = re.compile(r'\$ROLE_LABEL\s*=\s*"([^"]+)"')
+
+
+def pack_rule_roles(rules_dir: Path = RULES_DIR) -> dict[str, set[str]]:
+    """The pod roles each rule pack rule's value questions (`query`,
+    `queries`) filter on (`$ROLE_LABEL="prefill"`), by rule ID. A rule is
+    listed only when every value question has a role filter: one that reads
+    every pod reads the pool whatever its roles. Guards and corroborating
+    questions are not read; they do not make the value."""
+    out: dict[str, set[str]] = {}
+    for f in sorted(Path(rules_dir).glob("*.yaml")):
+        for r in yaml.safe_load(f.read_text(encoding="utf-8")) or []:
+            if not (isinstance(r, Mapping) and r.get("id")):
+                continue
+            queries = r.get("queries")
+            texts = [r.get("query")] + (list(queries.values())
+                                        if isinstance(queries, Mapping) else [])
+            texts = [t for t in texts if isinstance(t, str)]
+            found = [set(_ROLE_FILTER.findall(t)) for t in texts]
+            if found and all(found):
+                out[str(r["id"])] = set().union(*found)
+    return out

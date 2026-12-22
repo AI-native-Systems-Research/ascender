@@ -1145,5 +1145,7 @@ def _strip_vars(block: str) -> str:
 
 
 def _alternatives(name: str) -> list[str]:
-    """`a|b` from a __name__ regex, or the plain name."""
-    return [part.strip("()^$") for part in name.split("|")] if "|" in name else [name]
+    """`a|b` from a __name__ regex, or the plain name. Anchors and brackets
+    go with or without a `|`: "^vllm:x$" is a vllm: name, as "^(vllm:x|vllm:y)$"
+    is two."""
+    return [part.strip("()^$") for part in name.split("|")]

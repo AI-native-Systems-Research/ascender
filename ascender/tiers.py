@@ -692,9 +692,13 @@ def calm_levels(d: Day, settings: Mapping[str, Any], cache: Cache) -> dict[str, 
                     f"{f.get('requests') or 0:g} calm requests this day (fewer than "
                     f"{settings['min_requests']}) and none of the {CALM_DAYS} days before had "
                     "enough")
-    for tier, a in own["arrivals"].items():
+    # every tier, not only those with calm arrivals this day: a day with no
+    # calm step has none, and still takes the days before
+    for tier in tiers_of(d):
+        a = own["arrivals"].get(tier)
         if own["steps"] >= 10:
-            out["arrivals"][tier] = {"per_min": a, "from": "this day"}
+            if a is not None:
+                out["arrivals"][tier] = {"per_min": a, "from": "this day"}
             continue
         if before is None:
             before = [(x, cache.calm(x, d.pool)) for x in _days_before(d.day, CALM_DAYS)]
@@ -922,7 +926,10 @@ def _cause(d: Day, high: str, lows: list[str], idx: list[int], calm: Mapping[str
     """Whose arrivals rose at the level. A lower tier with fewer than
     `min_requests` there is left out: a rise from a handful of requests says
     nothing."""
-    few = [t for t in lows if (hist_figures(d, measure, t, idx).get("requests") or 0) < min_req]
+    # a tier whose histogram was not read there is not "few": not known is
+    # never zero, and its arrivals come from the counter
+    reqs = {t: hist_figures(d, measure, t, idx).get("requests") for t in lows}
+    few = [t for t in lows if reqs[t] is not None and reqs[t] < min_req]
     lows = [t for t in lows if t not in few]
     rh = _arr_rise(d, high, idx, calm)
     rl = {t: _arr_rise(d, t, idx, calm) for t in lows}

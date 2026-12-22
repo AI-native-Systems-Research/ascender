@@ -322,7 +322,7 @@ def _loop_step(w, n):
 
 @pytest.mark.parametrize("edit", [
     ("rung: 1", "rung: 2"),
-    ("methods: [code-reading, telemetry-snapshot]", "methods: [code-reading, nous-blis]"),
+    ("methods: [code-reading, telemetry-snapshot]", "methods: [code-reading, blis]"),
     ("- code-reading\n", "- code-reading\n- spotlights-static\n"),
 ], ids=["rung", "ledger-method", "methods-chosen"])
 def test_a_scope_edit_after_the_go_makes_the_next_loop_step_refuse(world, edit):

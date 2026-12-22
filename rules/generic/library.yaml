@@ -715,9 +715,9 @@ rules:
       note: Set against an instant reading. On day averages they will almost never fire. Needs new levels.
 
   kv-utilization-cv:
-    busy: 'not yet'
-    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
-    measures: How unevenly KV cache use is spread across servers, as the EPP reports it (std dev over mean).
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
+    measures: How unevenly KV cache use is spread across servers, as the EPP reports it (std dev over mean, day averages).
     serves: [cost]
     needs: [llm_d_epp_average_kv_cache_utilization, llm_d_epp_std_dev_kv_cache_utilization]
     context: [llm_d_epp_flow_control_pool_saturation, vllm:num_requests_waiting_by_reason]
@@ -726,12 +726,12 @@ rules:
     default:
       threshold_source: hand_picked
       levels: {warn_above: 0.5, crit_above: 0.9, baseline_drift_warn_pct: 20}
-      note: Set by hand. On the pool it was set for, the normal day is already above warn.
+      note: Set by hand against an instant reading. On the pool it was set for, the normal day was already above warn. Day averages may sit elsewhere; needs new levels.
 
   queue-size-cv:
-    busy: 'not yet'
-    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
-    measures: How unevenly queues are spread across servers (std dev over mean).
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
+    measures: How unevenly queues are spread across servers (std dev over mean, day averages).
     serves: [latency, cost]
     needs: [llm_d_epp_average_queue_size, llm_d_epp_std_dev_queue_size]
     context: [llm_d_epp_flow_control_pool_saturation, vllm:num_requests_waiting_by_reason]
@@ -740,12 +740,12 @@ rules:
     default:
       threshold_source: hand_picked
       levels: {warn_above: 4.0, baseline_drift_warn_pct: 40}
-      note: Set by hand above the pool's baseline. The 4.0 level is a judgment call.
+      note: Set by hand above the pool's baseline, against an instant reading. The 4.0 level is a judgment call; day averages may need a new one.
 
   running-requests-cv:
-    busy: 'not yet'
-    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
-    measures: How unevenly running requests are spread across servers (std dev over mean).
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
+    measures: How unevenly running requests are spread across servers (std dev over mean, day averages).
     serves: [cost, throughput]
     needs: [llm_d_epp_average_running_requests, llm_d_epp_std_dev_running_requests]
     context: [llm_d_epp_flow_control_pool_saturation]
@@ -754,12 +754,12 @@ rules:
     default:
       threshold_source: hand_picked
       levels: {warn_above: 1.5, baseline_drift_warn_pct: 40}
-      note: Set by hand with no baseline to compare against.
+      note: Set by hand, against an instant reading, with no baseline to compare against. Day averages may need a new level.
 
   gpu-util-spread-dcgm:
-    busy: 'not yet'
-    busy_why: "it reads one moment (23:59:59 UTC), not a window: its question needs a window first (an owner's go, it changes the daily questions)"
-    measures: Gap in GPU utilisation between the busiest and idlest GPU of the pool.
+    busy: judge
+    busy_why: "a share, ratio, spread or CV: its level does not depend on the window's length"
+    measures: Gap in GPU utilisation between the busiest and idlest GPU of the pool (day average per GPU).
     serves: [cost]
     needs: [DCGM_FI_DEV_GPU_UTIL]
     context: [llm_d_epp_flow_control_pool_saturation]
@@ -768,7 +768,7 @@ rules:
     default:
       threshold_source: hand_picked
       levels: {warn_above: 80}
-      note: Set by hand with no baseline. The 80-point level is a judgment call.
+      note: Set by hand, against an instant reading, with no baseline. The 80-point level is a judgment call; day averages may need a new one.
 
   nixl-kv-expired-reqs:
     busy: context

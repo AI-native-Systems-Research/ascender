@@ -13,6 +13,9 @@ pyvenv.cfg, its site-packages and its Ascender install record; the
   files only, under $HOME of the environment it is given (the real home
   only when HOME is not set). A link it would leave alone is a note.
 
+- BLIS's readiness (`blis` in --json) reads the machine config, the
+  pinned binary (for its sha256) and its facts file; it never runs the
+  binary, and it is not a step: it never holds setup up.
 - The token file is never opened: only its size, owner and mode are looked
   at (`stat`).
 - Write credentials in the environment are named, never shown: only the
@@ -590,6 +593,14 @@ def _label_notes(ctx: Context) -> list[str]:
                          f"{c.get('why')}")
         elif c.get("state") != "matches":
             notes.append(f"pool {p.id}'s server label {lab} was not checked: {c.get('why')}")
+    # The role label (issue #239): a note only when the newest probe found
+    # it on none of the pool's series, and cluster.yaml still names it.
+    roles = record.latest_role_labels(ctx.ws)
+    for p in ctx.cluster.pools:
+        c = roles.get(p.id)
+        if c and c.get("state") == "no_match" and c.get("name") == p.role_label:
+            notes.append(f"pool {p.id}: {c.get('why')} To fix it: {c.get('fix')}; then "
+                         "run `ascender record probe` again")
     return notes
 
 
@@ -1183,6 +1194,67 @@ CHECKS: dict[str, Callable[[Context], Check]] = {
 
 
 # --------------------------------------------------------------------------- #
+# BLIS, the simulator: set up by default, but not a setup step
+# --------------------------------------------------------------------------- #
+
+BLIS_READY, BLIS_FACTS, BLIS_INSTALL = "ready", "make facts", "install"
+
+
+def blis_readiness(ctx: Context) -> dict[str, Any]:
+    """Is BLIS ready for simulator runs: the pinned binary is there, passes
+    the pin check, and `ascender sim facts` was run for it (issue #246)?
+    Studies are planned right after setup, and with no facts every plan
+    rules out a simulator run. Setup can still finish without it: it is
+    not a step, and it never holds `done`.
+
+    `state`: `ready`; `make facts` (the binary is right, the facts file is
+    missing or from another binary: the agent runs `ascender sim facts`,
+    local and in seconds); `install` (no root, no binary or a wrong one:
+    `ascender sim install`, on the owner's yes, as it needs Go and the
+    network). Reads files only: the machine config, the binary (for its
+    sha256) and the facts file. Never runs the binary."""
+    from ascender.investigation import _config, doctor
+    try:
+        root = _config.load_machine_config(ctx.environ).get("blis_apparatus_root")
+    except (_config.ConfigError, UnicodeDecodeError) as exc:  # bad YAML, or not UTF-8
+        return {"state": BLIS_INSTALL, "ready": False, "who": "you",
+                "why": f"the machine config can't be read: {_load_why('it', exc)}",
+                "how": f"fix {_config.machine_config_path(ctx.environ)}", "binary": None}
+    try:
+        info = doctor.blis_binary_info(root)
+    except OSError as exc:  # the binary is there but can't be read (issue #272)
+        where = exc.filename or "the pinned BLIS binary"
+        return {"state": BLIS_INSTALL, "ready": False, "who": "you",
+                "why": f"{where} can't be read ({exc.strerror or exc})",
+                "how": f"make {where} readable, or `ascender sim install --redo`",
+                "binary": exc.filename}
+    out = {"binary": info.get("path"), "ref": info.get("tag")}
+    if info.get("sha256_ok") and info.get("facts_ok"):
+        return dict(out, state=BLIS_READY, ready=True, who=None, how=None,
+                    why=f"the pinned binary ({info.get('tag')}) passes the pin check, and "
+                        "its facts are made")
+    if info.get("sha256_ok"):
+        return dict(out, state=BLIS_FACTS, ready=False, who="agent",
+                    why=info.get("problem") or "the BLIS facts are not made",
+                    how="`ascender sim facts` (local, no network, a few seconds)")
+    how = ("`ascender sim install --redo`" if info.get("present") else
+           "`ascender sim install`" if root else
+           "`ascender sim install --root DIR`, then save the root line it prints")
+    return dict(out, state=BLIS_INSTALL, ready=False, who="agent, after your yes",
+                why=info.get("problem") or "the pinned BLIS binary is not set up",
+                how=f"{how} (needs Go and the network)")
+
+
+def blis_words(b: Mapping[str, Any]) -> list[str]:
+    """BLIS's readiness in plain words."""
+    if b.get("ready"):
+        return [f"BLIS (simulator runs): ready; {b['why']}."]
+    return [f"BLIS (simulator runs): not ready; {b['why']}. Setup can finish without it, "
+            "but until it is ready no study plan can pick a simulator run.",
+            f"  How: {b['how']}; who: {b['who']}."]
+
+
+# --------------------------------------------------------------------------- #
 # The whole status
 # --------------------------------------------------------------------------- #
 
@@ -1320,7 +1392,7 @@ def status(workspace: Optional[Path], *, environ: Optional[Mapping[str, str]] = 
            "steps": rows, "next": ready[0] if ready else None,
            "ready": [r["step"] for r in ready], "waits": waits, "done": done,
            "after": steps.AFTER if done else None,
-           "fast_path": _fast(ctx)}
+           "fast_path": _fast(ctx), "blis": blis_readiness(ctx)}
     doc["summary"] = summary(doc)
     return doc
 
@@ -1374,6 +1446,8 @@ def words(doc: Mapping[str, Any]) -> list[str]:
         for n in r["notes"]:
             out.append(f"  {'':<{wl}}  {'':<{sl}}  (note: {n})")
     out.append("")
+    if doc.get("blis"):
+        out += blis_words(doc["blis"])
     out += _fast_words(doc.get("fast_path"))
     nxt = doc.get("next")
     if doc.get("done"):

@@ -166,13 +166,13 @@ def test_stale_keep_going_names_a_turned_off_rule_and_still_refuses(ws):
 
 
 @pytest.mark.parametrize("cap, before, limit, est, results", [
-    ("blis", 0, {"hours": 1}, "1 h", [NO, NC, NC, NC, NC]),
-    ("nous", 1, {"hours": 1}, "1 h", [YES, NO, NC, NC, NC]),
-    ("nous", 0, None, "1 h", [YES, YES, NO, NC, NC]),
-    ("nous", 0, {"hours": 1}, "", [YES, YES, YES, NO, NC]),
-    ("nous", 0, {"hours": 1}, "3 h", [YES, YES, YES, YES, NO]),
-    ("nous", 0, {"dollars": 5}, "about 2 h", [YES, YES, YES, YES, NK]),
-    ("nous", 0, {"hours": 1, "dollars": 5}, "0.5 h, $2", [YES] * 5),
+    ("nous", 0, {"hours": 1}, "1 h", [NO, NC, NC, NC, NC]),
+    ("blis", 1, {"hours": 1}, "1 h", [YES, NO, NC, NC, NC]),
+    ("blis", 0, None, "1 h", [YES, YES, NO, NC, NC]),
+    ("blis", 0, {"hours": 1}, "", [YES, YES, YES, NO, NC]),
+    ("blis", 0, {"hours": 1}, "3 h", [YES, YES, YES, YES, NO]),
+    ("blis", 0, {"dollars": 5}, "about 2 h", [YES, YES, YES, YES, NK]),
+    ("blis", 0, {"hours": 1, "dollars": 5}, "0.5 h, $2", [YES] * 5),
 ])
 def test_launch_checklist(ws, cap, before, limit, est, results):
     if limit:
@@ -180,6 +180,8 @@ def test_launch_checklist(ws, cap, before, limit, est, results):
         doc["guide"] = {"free_run_limit": limit}
         (ws / "cluster.yaml").write_text(yaml.safe_dump(doc))
     _on(ws)
+    # The estimate Ascender computed for the run (ascender/sim/cost.py).
+    est = dict(guide.parse_estimate(est), computed=True) if est else None
     g = sr.check_launch(ws, capability=cap, estimate_text=est, runs_before=before)
     assert _results(g) == results and [c.label for c in g.checks] == list(sr.LAUNCH_CONDITIONS)
     assert g.ok == all(r == YES for r in results)

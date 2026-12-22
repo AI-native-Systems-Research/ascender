@@ -274,3 +274,33 @@ def test_the_command_shows_an_epp_off_one_with_no_holdback_and_the_notes(tmp_pat
     assert "  oak-epp-prefill: on; bands 80, 0; others get a default band; TTL 900 s" in out
     assert "    no holdback (no usageLimitPolicyPluginRef" in out
     assert "  note: " in out
+
+
+def test_a_twin_matched_by_pod_is_read_from_its_own_deployment(tmp_path):
+    # EPPs told apart by pod name: the prefill EPP holds back, its decode
+    # twin has flow control off. The twin's config is its own Deployment's.
+    ws = tmp_path / "ws"
+    tf.write_cluster(ws)
+    tf.write_config(ws, tf.DAY, {"pre-epp": tf.epp_config(holdback=HOLD_VALUE),
+                                 "dec-epp": tf.epp_config(on=False)})
+    pre, dec = "pre-epp-5d9b-hzh7k", "dec-epp-7f8c-qq2wz"
+    v = ws / "snapshots" / tf.DAY / "verdict"
+    v.mkdir(parents=True, exist_ok=True)
+    (v / "summary.json").write_text(json.dumps({"pools": {tf.POOL: {
+        "epps_in_use": [pre], "epp_match": {"label": "pod", "values": [pre]}}}}),
+        encoding="utf-8")
+
+    def lab(pod, **more):
+        return dict({"namespace": tf.NS, "pod": pod}, **more)
+    tf.write_series(ws, tf.DAY, "llm_d_epp_request_total",
+                    [tf.counter(tf.DAY, lab(p, priority="0"), lambda _t: 1.0) for p in (pre, dec)])
+    tf.write_series(ws, tf.DAY, "llm_d_epp_request_output_tokens_sum",
+                    [tf.counter(tf.DAY, lab(pre), lambda _t: 1.0),
+                     tf.counter(tf.DAY, lab(dec), lambda _t: 200.0)])
+    tf.write_series(ws, tf.DAY, "llm_d_epp_request_output_tokens_count",
+                    [tf.counter(tf.DAY, lab(p), lambda _t: 1.0) for p in (pre, dec)])
+    d = fc.pool_day(ws, scope.load_cluster(ws / "cluster.yaml"), tf.POOL, tf.DAY)
+    assert d["twins"] == [dec]
+    assert "Deployment pre-epp" in d["epps"][pre]["config"]
+    assert "Deployment dec-epp" in d["epps"][dec]["config"]
+    assert d["epps"][dec]["on"] is False

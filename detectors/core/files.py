@@ -3,41 +3,61 @@
 A reader never sees a half-written file. Writing the same content twice
 leaves the same file, so every write is safe to run twice. A file that is
 replaced keeps its mode (the temp file would be 0600): rewriting a 0644
-cluster.yaml leaves it 0644. A new file is 0600, private.
+cluster.yaml leaves it 0644. A new file is 0600, private. A writer that
+needs another mode (a read-only copy) passes `mode=`.
 """
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Union
+from typing import IO, Any, Iterator, Optional, Union
 
 PathLike = Union[str, "os.PathLike[str]"]
 
 
-def atomic_write_bytes(path: PathLike, data: bytes) -> Path:
-    """Write `data` to `path` via a temp file and os.replace. Returns the path."""
+@contextmanager
+def atomic_open(path: PathLike, *, binary: bool = False,
+                mode: Optional[int] = None) -> Iterator[IO[Any]]:
+    """A file handle on a temp file beside `path`, for a writer that streams.
+
+    When the `with` block ends normally the data is synced and the temp file
+    renamed over `path`. When it raises, the temp file is removed and `path`
+    is left as it was. Text is UTF-8. `mode` sets the file's mode; without it
+    a replaced file keeps its mode and a new file is 0600.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
     try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
+        with (os.fdopen(fd, "wb") if binary else os.fdopen(fd, "w", encoding="utf-8")) as fh:
+            yield fh
             fh.flush()
             os.fsync(fh.fileno())
-        try:
-            os.chmod(tmp, target.stat().st_mode & 0o7777)
-        except FileNotFoundError:
-            pass                          # a new file: mkstemp's 0600
+        if mode is not None:
+            os.chmod(tmp, mode)
+        else:
+            try:
+                os.chmod(tmp, target.stat().st_mode & 0o7777)
+            except FileNotFoundError:
+                pass                      # a new file: mkstemp's 0600
         os.replace(tmp, target)
     except BaseException:
         try:
             os.unlink(tmp)
-        except FileNotFoundError:
-            pass
+        except OSError:
+            pass                          # best effort: keep the first error
         raise
-    return target
+
+
+def atomic_write_bytes(path: PathLike, data: bytes, *, mode: Optional[int] = None) -> Path:
+    """Write `data` to `path` via a temp file and os.replace. Returns the path.
+    `mode`, when given, is the file's mode (0o444 for a read-only copy)."""
+    with atomic_open(path, binary=True, mode=mode) as fh:
+        fh.write(data)
+    return Path(path)
 
 
 def atomic_write_text(path: PathLike, text: str) -> Path:

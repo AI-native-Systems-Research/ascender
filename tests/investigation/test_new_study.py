@@ -149,7 +149,7 @@ class TestScaffold(NewStudyBase):
         self.assertIn(head, q)
         self.assertIn("git@github.com:org/router.git", q)  # the upstream URL is pinned
         self.assertIn("`main`", q)
-        self.assertIn("Engine `nous`", q)
+        self.assertIn("Engine `sim2real`", q)
         self.assertIn("Engine `spotlights-engine`", q)
         self.assertIn(str(self.tmp / "runs" / "router" / "block-size"), q)
         self.assertNotIn("{{", q)
@@ -267,22 +267,23 @@ class TestScaffold(NewStudyBase):
         self.assertEqual(yaml.safe_load(cfgp.read_text())["upstream_remote"], "upstream")
 
     def test_engine_rows_render_rich_versions_in_question_md(self):
-        # A configured engine checkout (machine config engines.nous) gives
+        # A configured engine checkout (machine config engines.spotlights-engine) gives
         # engine_rows() a found engine with version, sha, ref and pin, plus
         # the unpushed-HEAD warning: the markdown table a real question.md
         # ships with, not just "not found" rows.
         eng = make_repo(self.tmp / "eng", {"origin": "git@x:org/eng.git"})
         sh("git", "tag", "v1.2.3", cwd=eng)
         self.cfg.mkdir(parents=True, exist_ok=True)
-        (self.cfg / "config.yaml").write_text(f"engines:\n  nous: {eng}\n")
+        (self.cfg / "config.yaml").write_text(f"engines:\n  spotlights-engine: {eng}\n")
         repo = self.fork_repo()
         r = self.run_ns(repo, "--slug", "a", "--tracking", "fork")
         self.assertEqual(r.returncode, 0, r.stderr)
         q = (repo / "investigations/a/question.md").read_text()
-        row = next(line for line in q.splitlines() if "Engine `nous`" in line)
+        row = next(line for line in q.splitlines() if "Engine `spotlights-engine`" in line)
         self.assertIn("v1.2.3 @ ", row)
         self.assertIn("(main) via config", row)
-        self.assertIn("; pin nous-v2-fixes@e224cc1", row)
+        from ascender.investigation import upstreams
+        self.assertIn(f"; pin {upstreams.pin('spotlights')}", row)
         self.assertIn("WARN: ", row)
         self.assertIn("not found", next(line for line in q.splitlines()
                                         if "Engine `sim2real`" in line))

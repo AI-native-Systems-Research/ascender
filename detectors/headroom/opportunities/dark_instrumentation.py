@@ -46,8 +46,8 @@ MFU_ENTRY_ID = "HL-005-mfu-dark"
 # Three counters, scraped on every server, increase EXACTLY 0 over 7 days.
 MFU_METRICS = (
     "vllm:estimated_flops_per_gpu_total",
-    "vllm:estimated_bytes_transferred_per_gpu_total",
-    "vllm:estimated_bytes_loaded_per_gpu_total",
+    "vllm:estimated_write_bytes_per_gpu_total",
+    "vllm:estimated_read_bytes_per_gpu_total",
 )
 
 # ─── HL-005-predictor-dark ────────────────────────────────────────────────
@@ -257,20 +257,57 @@ def mfu_dark(ctx: RunContext) -> DarkEntry:
         "D3_mfu_absent", _absent(primary, ctx.absent_window),
         ctx.absent_window).value
 
+    # The text says what was read. A counter that moved means the flag is
+    # set: saying "EXACTLY 0" and "set the flag" there would be a made-up
+    # reading. The entry stays dark (this ledger still reads no MFU), as the
+    # predictor family stays dark on a partial recovery.
+    moving = increase_7d is not None and increase_7d > 0
+    if moving:
+        increase_text = (f"is {increase_7d:g}, so the counter moves "
+                         f"(--enable-mfu-metrics looks set)")
+    elif increase_7d is None:
+        increase_text = "could not be read"
+    else:
+        increase_text = "is EXACTLY 0"
     detection = (
         f"{int(series) if series is not None else 0} series scraped; "
-        f"increase over {ctx.guard_window} is EXACTLY 0; and "
+        f"increase over {ctx.guard_window} {increase_text}; and "
         f"absent_over_time over {ctx.absent_window} returns "
         f"{int(absent) if absent is not None else 0} "
-        f"(meaning NOT absent). THIS IS THE TRAP: the absent check passes and "
-        f"the counter is still dead."
+        f"(meaning NOT absent). "
+        + ("This ledger still does not read the MFU counters."
+           if moving else
+           "THIS IS THE TRAP: the absent check passes and "
+           "the counter is still dead.")
     )
+
+    caveats = [
+        "NO RECOVERABLE NUMBER IS EMITTED. Not even a range. We have no "
+        "idea whether MFU is 25% or 70%, and the gap between those two is "
+        "most of the cluster.",
+        "absent_over_time on these counters returns 0, which reads as "
+        "healthy. Any check that relies on absence alone passes them. The "
+        "increase check is what catches it, and it is not optional.",
+    ]
+    if moving:
+        caveats.append(
+            "RECOVERED: " + primary + " moved over " + ctx.guard_window
+            + ". The flag may have been set. Re-check whether this entry "
+            "can close.")
+    else:
+        caveats.append(
+            "0 metric names matching *mfu* exist in the index, which confirms "
+            "the flag rather than a scrape problem.")
+    caveats.append(
+        "DCGM_FI_DEV_GPU_UTIL is the closest available substitute and it "
+        "is already deployed. See " + DCGM_ENTRY_ID + ".")
 
     return DarkEntry(
         entry_id=MFU_ENTRY_ID,
         title="MFU counters scraped but flat",
         detection=detection,
-        detection_mode=_mode_from_guards(guards, "scraped_but_flat"),
+        detection_mode=_mode_from_guards(
+            guards, "present_unused" if moving else "scraped_but_flat"),
         guards=tuple(guards),
         what_we_cannot_see=(
             f"Model FLOPs utilization. Whether {gpu_words(ctx.gpu_type)} are doing useful "
@@ -284,26 +321,18 @@ def mfu_dark(ctx: RunContext) -> DarkEntry:
             "the prefix-placement and KV-imbalance entries have to model "
             "rather than measure."
         ),
-        fix="Set --enable-mfu-metrics on the vLLM engines.",
-        fix_kind="vllm_flag",
-        cost_of_fix="A rollout. Not free, not expensive.",
+        fix=("The counters move, so the flag looks set. Read them, as for "
+             "DCGM." if moving else
+             "Set --enable-mfu-metrics on the vLLM engines."),
+        fix_kind="dashboard" if moving else "vllm_flag",
+        cost_of_fix=("Free. The counters are already scraped." if moving
+                     else "A rollout. Not free, not expensive."),
         metrics=MFU_METRICS,
         series_count=int(series) if series is not None else None,
         increase_7d=increase_7d,
         absent_over_7d=int(absent) if absent is not None else None,
         detection_query=_increase(primary, ctx.guard_window),
-        caveats=(
-            "NO RECOVERABLE NUMBER IS EMITTED. Not even a range. We have no "
-            "idea whether MFU is 25% or 70%, and the gap between those two is "
-            "most of the cluster.",
-            "absent_over_time on these counters returns 0, which reads as "
-            "healthy. Any check that relies on absence alone passes them. The "
-            "increase check is what catches it, and it is not optional.",
-            "0 metric names matching *mfu* exist in the index, which confirms "
-            "the flag rather than a scrape problem.",
-            "DCGM_FI_DEV_GPU_UTIL is the closest available substitute and it "
-            "is already deployed. See " + DCGM_ENTRY_ID + ".",
-        ),
+        caveats=tuple(caveats),
         model_version=MODEL_VERSION,
     )
 

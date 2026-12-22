@@ -370,9 +370,19 @@ def test_draft_fills_the_file_and_it_loads(ws, tmp_path):
 
 
 def test_one_pool_alone_in_its_namespace_needs_no_server_label(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["3"])
+    cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
+    assert cl.pool("gamma").server_label is None
+
+
+def test_a_pool_picked_alone_beside_an_unpicked_one_still_gets_a_server_label(ws, tmp_path):
+    # beta-pool shares shared-serving but is not picked (#252): its servers
+    # are in the namespace too, so alpha must still be told apart.
     res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool"])
     cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
-    assert cl.pool("alpha").server_label is None
+    assert [p.id for p in cl.pools] == ["alpha"]
+    assert cl.pool("alpha").server_label == scope.ServerLabel("llm_d_ai_model", "alpha")
+    assert any("server_label llm_d_ai_model=alpha" in n for n in res["notes"])
 
 
 def test_a_pool_with_no_servers_still_drafts_and_says_why(ws, tmp_path):
@@ -818,6 +828,96 @@ def test_a_router_with_no_ready_pods_drafts_no_mode():
 def test_one_router_drafts_no_mode(ws, tmp_path):
     res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool", "2"])
     assert "epp_mode" not in res["text"]
+
+
+# --------------------------------------------------------------------------- #
+# LeaderWorkerSets: the StatefulSets they make are not counted again
+# --------------------------------------------------------------------------- #
+
+
+def _lws(name: str, role: str, replicas: int, size: int) -> dict:
+    tpl = {"metadata": {"labels": dict(SEL_A, **{"llm-d.ai/role": role})},
+           "spec": {"containers": [{"name": "vllm", "args": ["--model", "made-up/alpha-7b"]}]}}
+    return {"metadata": {"name": name},
+            "spec": {"replicas": replicas,
+                     "leaderWorkerTemplate": {"size": size, "workerTemplate": tpl}}}
+
+
+def _lws_sts(name: str, lws: str, role: str, replicas: int, owner_kind: str) -> dict:
+    """A StatefulSet a LeaderWorkerSet made: the leader set (owned by the
+    LeaderWorkerSet) or a worker set (owned by a leader pod). Both carry
+    the LeaderWorkerSet's labels and the role label."""
+    return {"metadata": {"name": name, "labels": {cd.LWS_NAME_LABEL: lws},
+                         "ownerReferences": [{"kind": owner_kind, "name": lws if owner_kind ==
+                                              "LeaderWorkerSet" else lws + "-0"}]},
+            "spec": {"replicas": replicas,
+                     "template": {"metadata": {"labels": dict(SEL_A, **{"llm-d.ai/role":
+                                                                         role})},
+                                  "spec": {"containers": [{"name": "vllm", "args": [
+                                      "--model", "made-up/alpha-7b"]}]}}}}
+
+
+def _lws_replies(read_lws: bool = True) -> dict:
+    reps: dict = {
+        "deployments.apps": {"items": []},
+        "statefulsets.apps": {"items": [
+            _lws_sts("alpha-decode", "alpha-decode", "decode", 2, "LeaderWorkerSet"),
+            _lws_sts("alpha-decode-0", "alpha-decode", "decode", 1, "Pod"),
+            _lws_sts("alpha-decode-1", "alpha-decode", "decode", 1, "Pod"),
+            _lws_sts("alpha-prefill", "alpha-prefill", "prefill", 3, "LeaderWorkerSet")]},
+        "services": {"items": []}}
+    if read_lws:
+        reps["leaderworkersets.leaderworkerset.x-k8s.io"] = {"items": [
+            _lws("alpha-decode", "decode", replicas=2, size=2),
+            _lws("alpha-prefill", "prefill", replicas=3, size=1)]}
+    return reps
+
+
+def test_a_leaderworkerset_pool_counts_each_server_once():
+    pool, _, _ = cd.build_pool(ENTRY, _lws_replies(), [])
+    # 2 decode groups of 2 pods (leader and one worker), 3 prefill groups of 1.
+    assert pool["expected_pods"] == {"decode": 4, "prefill": 3}
+    assert pool["expected_servers"] == 7
+
+
+def test_statefulsets_count_when_the_leaderworkersets_could_not_be_read():
+    pool, _, _ = cd.build_pool(ENTRY, _lws_replies(read_lws=False), [])
+    assert pool["expected_pods"] == {"decode": 4, "prefill": 3}
+
+
+def test_a_statefulset_of_its_own_is_still_counted():
+    reps = _lws_replies()
+    reps["statefulsets.apps"]["items"].append(
+        _role_sts("alpha-extra", "alpha", "decode"))
+    reps["statefulsets.apps"]["items"][-1]["spec"]["template"]["metadata"]["labels"].update(
+        SEL_A)
+    pool, _, _ = cd.build_pool(ENTRY, reps, [])
+    assert pool["expected_pods"] == {"decode": 6, "prefill": 3}
+
+
+@pytest.mark.parametrize("key", ["pd_role", "pd-role", "example.com/pd-role", "role"])
+def test_a_role_in_another_label_is_drafted_as_the_role_label(key):
+    """Issue #239: servers that carry the role as, say, `pd_role` instead of
+    llm-d.ai/role. Discovery drafts that label as role_label and counts
+    the pods per role, so the role-filtered rules read the right series."""
+    reps = {"deployments.apps": {"items": [
+                vllm_deploy("alpha-prefill", dict(SEL_A, **{key: "prefill"}), 2,
+                            ["--model", "made-up/alpha-7b"]),
+                vllm_deploy("alpha-decode", dict(SEL_A, **{key: "decode"}), 3,
+                            ["--model", "made-up/alpha-7b"])]},
+            "statefulsets.apps": {"items": []}, "services": {"items": []}}
+    pool, _, _ = cd.build_pool(ENTRY, reps, [])
+    assert pool["role_label"] == key.replace("-", "_").replace(".", "_").replace("/", "_")
+    assert pool["expected_pods"] == {"decode": 3, "prefill": 2}
+
+
+def test_a_label_named_like_a_role_with_other_values_is_not_the_role_label():
+    reps = {"deployments.apps": {"items": [
+                vllm_deploy("alpha", dict(SEL_A, **{"team_role": "serving"}), 2,
+                            ["--model", "made-up/alpha-7b"])]},
+            "statefulsets.apps": {"items": []}, "services": {"items": []}}
+    pool, _, _ = cd.build_pool(ENTRY, reps, [])
+    assert "role_label" not in pool and "expected_pods" not in pool
 
 
 # --------------------------------------------------------------------------- #

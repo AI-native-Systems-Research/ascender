@@ -57,11 +57,9 @@ def _first_word(node: ast.AST) -> str | None:
 #: group, and stops only that group (tests/investigation/test_capture_prom.py,
 #: test_safety_scan.py ALLOWED). doctor.py only looks kubectl up on PATH and
 #: reports it (tool("kubectl") passes no arguments, so nothing runs).
-#: adapters/nous.py only names it as a dict key with no path.
 CLI_ALLOWED = {"collect/kube.py": {"kubectl"}, "github.py": {"gh"},
                "investigation/capture_prom.py": {"kubectl"},
-               "investigation/doctor.py": {"kubectl"},
-               "investigation/runtime/adapters/nous.py": {"kubectl"}}
+               "investigation/doctor.py": {"kubectl"}}
 
 #: Network modules a file may import anyway: none. Since merge step 3,
 #: capture_prom.py asks Prometheus only through the recorder's client
@@ -152,8 +150,7 @@ def test_the_cli_allow_list_is_exactly_kubectl_in_the_collector_and_gh_in_github
     kubectl only (see CLI_ALLOWED)."""
     assert CLI_ALLOWED == {"collect/kube.py": {"kubectl"}, "github.py": {"gh"},
                            "investigation/capture_prom.py": {"kubectl"},
-                           "investigation/doctor.py": {"kubectl"},
-                           "investigation/runtime/adapters/nous.py": {"kubectl"}}
+                           "investigation/doctor.py": {"kubectl"}}
     assert IMPORT_ALLOWED == {}
     # capture_prom.py sends only through the recorder's client: every
     # .send( call names "GET" and the range path, it builds the client only
@@ -293,28 +290,48 @@ def test_no_secrets_in_snapshot_outputs(recorded):
 #   _config.py, collect_spotlights.py, validate_answer.py: git (read-only
 #     lookups, with a timeout)
 #   doctor.py: `git --version` (kubectl and npx are only looked up on PATH)
-#   verify_upstreams.py: `<engine> run --help`
 #   capture_prom.py: kubectl port-forward (see CLI_ALLOWED)
 #   runtime/procid.py: ps, read-only, to read start times (identity)
 #   runtime/supervisor.py: the runtime's own supervisor and the engine a
 #     go approved (tests/investigation/test_runtime_*.py)
 #   runtime/results.py: the answer validator
-#   runtime/adapters/nous.py, adapters/spotlights_static.py: the engine's
+#   runtime/adapters/spotlights_static.py: the engine's
 #     dry run / doctor check before a launch
 # Stopping what they start goes through procid's identity checks; the kill
 # scan below holds them to groundwork's ALLOWED lines.
 INVESTIGATION_STARTERS = {
     "investigation/_config.py", "investigation/collect_spotlights.py",
     "investigation/validate_answer.py", "investigation/doctor.py",
-    "investigation/verify_upstreams.py", "investigation/capture_prom.py",
+    "investigation/capture_prom.py",
     "investigation/runtime/procid.py", "investigation/runtime/supervisor.py",
-    "investigation/runtime/results.py", "investigation/runtime/adapters/nous.py",
+    "investigation/runtime/results.py",
     "investigation/runtime/adapters/spotlights_static.py"}
 #: notify.py (findings guide design, owner 2026-11-25, "Telling you") runs
 #: the owner's own notify command from cluster.yaml, once per decision that
 #: starts waiting: an argv list, no shell, no input, a timeout (subprocess.run
 #: stops it by its own handle), and never a shell, kubectl, the GitHub CLI or
 #: ascender itself (tests/test_notify.py pins each).
+#: sim/facts.py runs the pinned BLIS binary (`blis version`, `blis fields`,
+#: `blis router-configs`, and `blis catalog resolve` for the pool twin,
+#: sim/twin.py), only after its sha256 matched the lock: an argv
+#: list, no shell, a timeout, and subprocess.run stops it by its own handle
+#: (tests/test_sim_facts.py, with a fake blis). sim/runcheck.py runs that
+#: binary's `blis run --check` the same way, after the same sha256 check
+#: (tests/investigation/test_sim_check.py, with a fake blis). sim/blisrun.py
+#: runs that binary's `blis run` on the pool twin (`ascender sim check`), one
+#: process at a time after the same sha256 check: an argv list, no shell,
+#: a timeout, and it kills only the process it started, through its own
+#: Popen handle (tests/test_sim_check_run.py, with a fake blis).
+#: sim/front.py runs that binary's `blis front` on a sweep's Results (#209,
+#: phase 6) the same way: after the same sha256 check, an argv list, no
+#: shell, a timeout, and it kills only the process it started, through its
+#: own Popen handle (tests/test_sim_sweep.py, with a fake blis).
+#: sim/install.py (`ascender sim install`, #209) runs the lock's Go build of
+#: the pinned BLIS commit (`go` with the lock's args: an argv list, no
+#: shell, a timeout, stopped only through its own Popen handle), then the
+#: new binary's `blis version --json` through sim/facts.py. Git goes
+#: through checkouts.py only. Attended only (tests/test_sim_install.py,
+#: with a fake go and a local git repo).
 #: ui/helper.py runs the owner's own helper bot command from cluster.yaml
 #: (guide.helper_command), once per question the owner asks in the page: an
 #: argv list checked as the notify command is, no shell, no input, with
@@ -322,7 +339,9 @@ INVESTIGATION_STARTERS = {
 #: stopped after a timeout through its own handle (tests/test_ui_helper.py).
 PROGRAM_STARTERS = {"recorder/lists.py", "detect.py", "collect/kube.py", "rules/promlocal.py",
                     "launcher.py", "checkouts.py", "github.py",
-                    "notify.py", "ui/helper.py"} | INVESTIGATION_STARTERS
+                    "notify.py", "ui/helper.py", "sim/facts.py",
+                    "sim/runcheck.py", "sim/blisrun.py", "sim/front.py",
+                    "sim/install.py"} | INVESTIGATION_STARTERS
 
 
 def test_only_known_files_start_programs():

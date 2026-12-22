@@ -11,6 +11,7 @@
     ascender case split ID --signals FP,FP --cause-label L --title T --who W --reason R
     ascender case close ID --as nothing-to-do|cant-tell --who W --reason R [--end-items]
     ascender case reopen ID --who W --reason R
+    ascender case goal ID --goal G --who W --reason R
     ascender ask "question" [--pool P] [--goal G] [--cause-label L] --who W
 
 Wherever a command takes a finding's ID, its short ID works too: F-33 or
@@ -137,6 +138,13 @@ def _reopen(ws: Path, args) -> int:
     return 0
 
 
+def _goal(ws: Path, args) -> int:
+    c = edit.name_goal(ws, args.case_id, args.goal, who=args.who, source=args.source,
+                       reason=args.reason)
+    print(f"Finding {c['case_id']} is linked to goal {args.goal} of pool {c['pool_id']}.")
+    return 0
+
+
 def _ask(ws: Path, args) -> int:
     c, opened = edit.ask(ws, args.question, pool_id=args.pool, who=args.who, source=args.source,
                          cause_label=args.cause_label, goal=args.goal)
@@ -206,7 +214,14 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     r.add_argument("--reason", required=True)
     _human(r)
     r.set_defaults(func=lambda a: _run(_reopen, a))
-    for p in (s, m, sp, cl, r):
+    go = sub.add_parser("goal", help="link a finding that names no goal to one of its "
+                        "pool's goals")
+    go.add_argument("case_id")
+    go.add_argument("--goal", required=True, help="a goal id of the pool in objective.yaml")
+    go.add_argument("--reason", required=True)
+    _human(go)
+    go.set_defaults(func=lambda a: _run(_goal, a))
+    for p in (s, m, sp, cl, r, go):
         p.add_argument("--workspace", default=None)
     # Phase 4: running a case, stage by stage; the inbox read side; approvals.
     from ascender.cases import run_cli

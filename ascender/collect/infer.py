@@ -89,14 +89,18 @@ def epp_pool_names(deployments: Optional[Mapping[str, Any]], cluster: scope.Clus
 def pod_pools(pods: Optional[Mapping[str, Any]], cluster: scope.Cluster,
               namespace: str) -> dict[str, list[str]]:
     """pool id -> its pod names in this namespace; "" -> pods in no pool;
-    "*two*" -> pods two pools' labels both claim (should never happen)."""
+    "*two*" -> pods two pools' labels both claim (should never happen).
+    A pool alone in cluster.yaml for its namespace gets every pod there,
+    unless it declares a server_label: the namespace may hold an
+    InferencePool the owner did not pick, so its label says which pods are
+    the pool's (issue #351)."""
     pools = cluster.pools_in_namespace(namespace)
     out: dict[str, list[str]] = {p.id: [] for p in pools}
     out[""] = []
     for pod in items(pods):
         name = str(_meta(pod).get("name"))
         labels = _meta(pod).get("labels") or {}
-        if len(pools) == 1:
+        if len(pools) == 1 and pools[0].server_label is None:
             out[pools[0].id].append(name)
             continue
         hits = [p.id for p in pools if p.server_label is not None
@@ -115,8 +119,8 @@ def membership(pods: Optional[Mapping[str, Any]], cluster: scope.Cluster,
     got = pod_pools(pods, cluster, namespace)
     out = []
     for p in cluster.pools_in_namespace(namespace):
-        by = ("namespace (one pool in it)" if len(cluster.pools_in_namespace(namespace)) == 1
-              else f"label {p.server_label.name}={p.server_label.value}" if p.server_label
+        by = (f"label {p.server_label.name}={p.server_label.value}" if p.server_label
+              else "namespace (one pool in it)" if len(cluster.pools_in_namespace(namespace)) == 1
               else "no server label declared")
         out.append({"what": "pool_pods", "pool": p.id, "namespace": namespace,
                     "value": got.get(p.id, []), "from": by})

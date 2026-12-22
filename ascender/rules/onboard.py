@@ -21,6 +21,9 @@ Steps, in order:
                                     with no expected_pods at all the count
                                     is unknown, not zero, and the missing
                                     levels stay a question for the owner)
+     every question filtered on pod roles the pool does not have
+                                  -> off, whatever its levels (its filter
+                                    matches nothing; same expected_pods rule)
    Levels are the library's defaults, with formulas filled in from
    cluster.yaml (expected servers per role) and the GPU series counted.
 3. Review the objective (objective.yaml, drafted in Phase 2): which rules
@@ -132,7 +135,8 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
              library: Optional[lib_mod.Library] = None,
              older_census: Optional[Mapping[str, Any]] = None,
              counted_servers: Optional[int] = None,
-             expected_roles: Optional[set[str]] = None) -> dict[str, Any]:
+             expected_roles: Optional[set[str]] = None,
+             query_roles: Optional[set[str]] = None) -> dict[str, Any]:
     """One rule's draft entry for a pool, plus `_look` (why a person should
     look) when onboarding could not tell.
 
@@ -143,6 +147,11 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
     of a role that cannot be there, so it is not run and needs no look. With
     no `expected_pods` at all, the counts are the owner's question, and the
     rule is fitted as its metrics say.
+
+    `query_roles`: the pod roles the rule's questions filter on
+    (library.pack_rule_roles). When the pool has none of them, the filter
+    matches nothing, so the rule is fitted `off` even when its levels are
+    fixed numbers (issue #238).
 
     An older EPP build may report a metric under its older name only (the
     library's `older_name`). The rule pack's questions read the new name, so
@@ -162,6 +171,15 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
                             f"The rule is sized for {name} pods; there are none, so it is "
                             "not run."),
                     "levels": levels}
+    if query_roles and expected_roles is not None and query_roles.isdisjoint(expected_roles):
+        # Every question filters on pod roles this pool does not have: they
+        # match nothing, whatever the levels (issue #238).
+        name = "/".join(sorted(query_roles))
+        return {"state": "off",
+                "why": (f"Onboarding: this pool has no {name} role: cluster.yaml's "
+                        f"expected_pods names {', '.join(sorted(expected_roles)) or 'no roles'}. "
+                        f"The rule reads only {name} pods; there are none, so it is not run."),
+                "levels": lib_mod.resolve_levels(rule, pool_facts)[0]}
     mets = census["metrics"]
     st = {m: mets.get(m, {"status": "not_checked", "days": {}})["status"] for m in rule.needs}
     older: dict[str, tuple[str, Optional[str]]] = {}
@@ -459,6 +477,7 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                            "`ascender rules pools` for the pools the EPPs report")
     lib = library or lib_mod.load()
     pack = lib_mod.pack_rule_ids()
+    pack_roles = lib_mod.pack_rule_roles()
     if set(pack) != set(lib.rules):
         raise OnboardError(
             "the rule library and the rule pack list different rules: only in the pack "
@@ -507,7 +526,8 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                          library=lib, older_census=older_census if older_there else None,
                          counted_servers=counted,
                          expected_roles=(None if pool.expected_pods is None
-                                         else set(pool.expected_pods)))
+                                         else set(pool.expected_pods)),
+                         query_roles=pack_roles.get(rid))
         for item in entry.pop("_look", []):
             look.append(f"{rid}: {item}")
         fit[rid] = entry

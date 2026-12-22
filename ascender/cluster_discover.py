@@ -59,13 +59,16 @@ leaderworkersets and services. From them:
 
 - the pool's servers: workloads whose pod template carries every label of
   the InferencePool's selector; `expected_servers` and `expected_pods` (by
-  the role label) from their replica counts;
+  the role label) from their replica counts. The StatefulSets a
+  LeaderWorkerSet makes are not counted again;
 - `model`: the vLLM container's `--served-model-name`, else `--model`,
   else the word after `serve`;
 - `gpu_type`: the pod template's `nvidia.com/gpu.product` node selector or
   affinity (often not there; the cost draft reads it from DCGM later);
-- `server_label`: only when the namespace holds more than one picked pool,
-  one selector label that tells them apart. It is taken from the pod
+- `server_label`: only when the namespace holds another InferencePool,
+  picked or not, one selector label that tells them apart (an unpicked
+  pool's vLLM servers carry the same namespace, and the pool twin needs
+  the label to find its own pods). It is taken from the pod
   selector, not from the metrics, so the probe (`ascender record probe`)
   checks that the vLLM series carry it;
 - EPPs: the InferencePool's EPP service, then the deployments that service
@@ -506,10 +509,18 @@ def found_words(found: Mapping[str, Any]) -> list[str]:
 # --------------------------------------------------------------------------- #
 
 
+def _is_role_key(key: str) -> bool:
+    """A label key that may hold the server role: llm-d.ai/role, or any key
+    whose last part is `role` or ends in `_role` or `-role` (for example
+    `pd_role`, `example.com/pd-role`). The caller still checks the value."""
+    tail = key.rsplit("/", 1)[-1]
+    return key == ROLE_KEY or tail == "role" or tail.endswith(("_role", "-role"))
+
+
 def _tpl_role(tpl: Mapping[str, Any]) -> Optional[str]:
     """This template's prefill/decode role label, else None."""
     for k, v in _labels(tpl).items():
-        if (k == ROLE_KEY or k.endswith("/role")) and v in ("prefill", "decode"):
+        if _is_role_key(k) and v in ("prefill", "decode"):
             return str(v)
     return None
 
@@ -888,12 +899,12 @@ def gpu_of(tpl: Mapping[str, Any]) -> Optional[str]:
 
 
 def _role_key(templates: Sequence[Mapping[str, Any]]) -> Optional[str]:
-    """The label that holds prefill/decode: llm-d.ai/role, else any
-    `.../role` label whose values are roles."""
+    """The label that holds prefill/decode: llm-d.ai/role, else any role
+    key (`_is_role_key`, such as `pd_role`) whose values are roles."""
     keys = set()
     for t in templates:
         for k, v in _labels(t).items():
-            if k == ROLE_KEY or (k.endswith("/role") and v in ("prefill", "decode")):
+            if k == ROLE_KEY or (_is_role_key(k) and v in ("prefill", "decode")):
                 keys.add(k)
     if ROLE_KEY in keys:
         return ROLE_KEY
@@ -985,12 +996,35 @@ def read_namespaces(found: Mapping[str, Any], pools: Sequence[Mapping[str, Any]]
     return got, gaps
 
 
+#: The label a LeaderWorkerSet puts on the StatefulSets it makes.
+LWS_NAME_LABEL = "leaderworkerset.sigs.k8s.io/name"
+
+
+def _made_by_lws(sts: Mapping[str, Any], lws_names: set[str]) -> bool:
+    """Is this StatefulSet one a read LeaderWorkerSet made? Its leader set
+    is owned by the LeaderWorkerSet; its worker sets are owned by a leader
+    pod. Both carry the LeaderWorkerSet's name label."""
+    m = _meta(sts)
+    named = (m.get("labels") or {}).get(LWS_NAME_LABEL)
+    if named is not None and str(named) in lws_names:
+        return True
+    return any(isinstance(o, Mapping) and o.get("kind") == "LeaderWorkerSet"
+               and str(o.get("name")) in lws_names
+               for o in m.get("ownerReferences") or [])
+
+
 def _workloads(replies: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
-    out = []
-    for t, kind in (("deployments.apps", "deploy"), ("statefulsets.apps", "sts"),
-                    ("leaderworkersets.leaderworkerset.x-k8s.io", "lws")):
-        for w in infer.items(replies.get(t)):
-            out.append((kind, w))
+    """(kind, workload) for each Deployment, StatefulSet and LeaderWorkerSet.
+    A StatefulSet a LeaderWorkerSet made is left out: its pods are already
+    counted with the LeaderWorkerSet. When the LeaderWorkerSets could not
+    be read, the StatefulSets stay in."""
+    lws = infer.items(replies.get("leaderworkersets.leaderworkerset.x-k8s.io"))
+    lws_names = {str(_meta(w).get("name")) for w in lws}
+    out: list[tuple[str, Mapping[str, Any]]] = []
+    out += [("deploy", w) for w in infer.items(replies.get("deployments.apps"))]
+    out += [("sts", w) for w in infer.items(replies.get("statefulsets.apps"))
+            if not _made_by_lws(w, lws_names)]
+    out += [("lws", w) for w in lws]
     return out
 
 
@@ -1228,8 +1262,14 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
                    namespaces=[e["namespace"] for e in chosen])
     replies, gaps = read_namespaces(found, chosen, runner=runner, environ=environ)
     pools, epps, notes = [], [], []
+    picked = {(ip["namespace"], ip["name"]) for e in chosen for ip in e["inference_pools"]}
     for entry in chosen:
         others = [o for o in chosen if o is not entry and o["namespace"] == entry["namespace"]]
+        # An InferencePool the owner did not pick still shares the namespace
+        # (#252): its servers are there too, so the pool needs a server_label.
+        others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
+                   if ip.get("namespace") == entry["namespace"]
+                   and (ip.get("namespace"), ip.get("name")) not in picked]
         p, e, n = build_pool(entry, replies[entry["namespace"]], others)
         pools.append(p)
         epps.extend(e)

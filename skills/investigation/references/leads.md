@@ -19,7 +19,7 @@ checks, each a list of facts with the file that holds them:
 |---|---|
 | onset | when it started, which hours, which of the goal's windows missed |
 | spread | every server or some, which roles, which nodes |
-| change | restarts, pod starts, node moves, warning events, image and setting changes near the start, and what the change record could not see |
+| change | restarts, pod starts, node moves, warning events, image and setting changes near the start, servers and router pods whose saved series ended or began (a rollout or a replacement, even when pods and events were saved late), and what the change record could not see |
 
 These are facts, not causes. "Some servers, on one node, no change" is a
 fact; what it means is your call.
@@ -120,6 +120,19 @@ points there.
   `router`.
 - Whether one server is slow (so work piles up there) or the router
   chooses badly: compare its load with its speed. Saved data; `compare`.
+
+**Servers sit idle, or traffic grew** (capacity)
+
+- A headroom or peer-group flag that servers sit idle: would the pool
+  still meet its goals with one server fewer? A simulator lead, `kind:
+  hardware`, `setting: one server fewer` (`one prefill server fewer` or
+  `one decode server fewer` in a pool with both). It runs on the day's
+  busiest window only.
+- A workload shape flag that the request rate rose above its normal: at
+  what load does a goal break? A simulator lead, `kind: traffic`, `setting:
+  load` (k = 1.2, 1.5 and 2 unless you name one).
+- The finding's question names these when its flags point there. They are
+  leads, not runs: a run needs the plan and its go, like any other.
 
 **The numbers moved, but maybe not the service**
 

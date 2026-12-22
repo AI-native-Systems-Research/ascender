@@ -1,7 +1,7 @@
 """upstreams.py: the lock-integrity refusal faces no suite reaches.
 
 test_upstreams.py pins the happy contract — every facts file verified
-against its lock entry, the representability table, no restated versions —
+against its lock entry, no restated versions —
 but it only ever reads the real, valid references/upstreams/ tree. Measured
 on main 8d40c69 (CI run 43504194546, unit 3.12; reproduced locally with
 .coveragerc subprocess tracing, full-suite discover + combine) the module
@@ -114,9 +114,19 @@ class RealLockFaces(unittest.TestCase):
         # fact() is how the runtime cites upstream facts; a key that is
         # not in the facts file must refuse naming the file and the key.
         with self.assertRaises(U.UpstreamError) as cm:
-            U.fact("nous", "no-such-fact")
+            U.fact("spotlights", "no-such-fact")
         self.assertIn("no fact 'no-such-fact'", str(cm.exception))
-        self.assertIn(U.entry("nous")["facts"], str(cm.exception))
+        self.assertIn(U.entry("spotlights")["facts"], str(cm.exception))
+
+    def test_an_upstream_with_no_facts_file_is_refused(self):
+        # blis has no hand-written facts file (`ascender sim facts` makes
+        # one from the binary): facts() must say so, not KeyError.
+        self.assertNotIn("facts", U.entry("blis"))
+        with self.assertRaises(U.UpstreamError) as cm:
+            U.facts("blis")
+        self.assertIn("upstream 'blis' has no facts file", str(cm.exception))
+        self.assertNotIn("blis", U.with_facts())
+        self.assertIn("spotlights", U.with_facts())
 
 
 if __name__ == "__main__":

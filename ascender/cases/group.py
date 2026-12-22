@@ -83,8 +83,28 @@ def _add_pending(pending: dict[str, Any], sig: Mapping[str, Any]) -> None:
     old = pending.get(fp)
     days = sorted(set((old or {}).get("days") or []) | {day})
     newest = sig if old is None or day >= old["signal"]["snapshot_id"] else old["signal"]
-    pending[fp] = {"signal": dict(newest), "days": days, "first_seen": days[0],
-                   "last_seen": days[-1]}
+    # Each day's own level (issue #244): `signal` is only the newest sighting.
+    levels = dict((old or {}).get("levels") or {}, **{day: sig.get("level")})
+    pending[fp] = {"signal": dict(newest), "days": days, "levels": levels,
+                   "first_seen": days[0], "last_seen": days[-1]}
+
+
+def _pending_sighting(ws: Path, row: Mapping[str, Any], day: str,
+                      read: dict[str, Optional[dict[str, Any]]]) -> dict[str, Any]:
+    """The waiting flag as it was seen on `day`, with that day's level. A
+    row written before rows kept their levels takes it from the day's
+    signal file; `read` caches those files."""
+    sig = dict(row["signal"], snapshot_id=day)
+    levels = row.get("levels") or {}
+    if day in levels:
+        sig["level"] = levels[day]
+        return sig
+    if day not in read:
+        read[day] = sigmod.read(ws, day)
+    got = sigmod.by_fingerprint((read[day] or {}).get("signals") or []).get(sig["fingerprint"])
+    if got is not None:
+        sig["level"] = got.get("level")
+    return sig
 
 
 # --------------------------------------------------------------------------- #
@@ -336,6 +356,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
                            "merge_offers": []}
     from detectors.core import scope
     cluster = scope.load_cluster(ws / "cluster.yaml")
+    day_files: dict[str, Optional[dict[str, Any]]] = {}
     for g in doc.get("groups") or []:
         fps = list(g["signals"])
         rows = [pending[fp] for fp in fps]
@@ -382,7 +403,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
         if target is not None:
             for r in rows:
                 for d in r["days"]:
-                    store.add_signal(target, dict(r["signal"], snapshot_id=d))
+                    store.add_signal(target, _pending_sighting(ws, r, d, day_files))
             if who not in target["grouping"]["by"]:
                 target["grouping"]["by"].append(who)
             q.save(target)
@@ -410,7 +431,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             opened_by=who, opened_from="signals", at=at)
         for r in rows:
             for d in r["days"]:
-                store.add_signal(case, dict(r["signal"], snapshot_id=d))
+                store.add_signal(case, _pending_sighting(ws, r, d, day_files))
         case["grouping"]["by"].append(who)
         other = [c for c in q.with_label(label, pool_id=None, status="open")
                  if c["pool_id"] != pool]

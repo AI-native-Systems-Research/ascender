@@ -59,6 +59,12 @@ FORBIDDEN_EXACT = (
     # llm_d_epp_prefix_cache_affinity_filter_decisions_total{outcome=...}.
     "llm_d_epp_prefix_affinity_decisions_total",
     "llm_d_epp_prefix_load_override_total",
+    # Not vLLM's names for the MFU byte counters (vllm/v1/metrics/perf.py),
+    # so they read missing even with --enable-mfu-metrics on. The real ones
+    # are vllm:estimated_read_bytes_per_gpu_total and
+    # vllm:estimated_write_bytes_per_gpu_total.
+    "vllm:estimated_bytes_transferred_per_gpu_total",
+    "vllm:estimated_bytes_loaded_per_gpu_total",
 )
 
 # Counters that need _total. Dropping the suffix returns an empty result.

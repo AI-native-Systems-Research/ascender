@@ -22,7 +22,11 @@ relaunches or retries anything; its only outputs are DB transitions.
   exited              supervisor recorded the exit code          adapter.classify
 
 A classification is terminal: completed | failed | cancelled. `unknown`
-becomes `failed` (reason unclassified_native_state). While a cancel is
+becomes `failed` (reason unclassified_native_state). A run whose adapter
+was removed (adapters.gone, e.g. an old study's Nous run) is not
+classified by an adapter: it ends `failed` (or `cancelled`, after a
+cancel) with the reason, and cancel stops its engine by the recorded
+process identity. While a cancel is
 recorded and a process is still alive in any process group a cancel
 signalled, the invocation stays non-terminal and is reported as
 cancel_requested with the survivors listed.
@@ -145,10 +149,24 @@ def evidence(store: Store, inv: dict, env: Mapping[str, str]) -> dict:
     return out
 
 
+def _gone_state(inv: dict, why: str) -> A.NativeState:
+    """The classification of a run whose adapter was removed (A.gone): its
+    engine has stopped, but nothing can read its native output any more, so
+    it ends cancelled (a cancel was recorded) or failed, never stuck."""
+    if inv.get("cancel_requested_at"):
+        return A.NativeState(CANCELLED, None, partial=True,
+                             reason=f"cancelled; its native output can't be read: {why}")
+    return A.NativeState(FAILED, None, partial=True,
+                         reason=f"ended without a classification: {why}")
+
+
 def _classify(store: Store, inv: dict, env: Mapping[str, str]) -> dict:
     rec, ctx = _ctx(store, inv, env)
-    adapter = A.get(rec["capability"])
-    ns = adapter.classify(_adapter_view(inv), rec, ctx)
+    why = A.gone(rec["capability"])
+    if why:
+        ns = _gone_state(inv, why)
+    else:
+        ns = A.get(rec["capability"]).classify(_adapter_view(inv), rec, ctx)
     if not isinstance(ns, A.NativeState) or ns.state not in A.NativeState.STATES:
         raise RecoveryError("adapter.classify returned no valid NativeState")
     d = ns.as_dict()
@@ -394,8 +412,16 @@ def cancel(store: Store, inv_id: str, *, interrupt: bool = False,
     if inv["state"] == RUNNING:
         rec, ctx = _ctx(store, inv, env)
         try:
-            result = A.get(rec["capability"]).cancel(_adapter_view(inv), rec, ctx,
-                                                     interrupt=interrupt)
+            why = A.gone(rec["capability"])
+            if why:
+                # No adapter, so no native stop: stop the engine by its
+                # recorded identity (pid + start + argv), as Spotlights does.
+                result = (A.Adapter.interrupt_engine if interrupt
+                          else A.Adapter.stop_process_tree)(_adapter_view(inv))
+                result["note"] = f"stopped by its recorded process: {why}"
+            else:
+                result = A.get(rec["capability"]).cancel(_adapter_view(inv), rec, ctx,
+                                                         interrupt=interrupt)
         except Exception as e:
             result = {"requested": False, "error": f"adapter cancel failed: {e}"}
         if not isinstance(result, dict):

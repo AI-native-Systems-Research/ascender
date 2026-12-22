@@ -57,10 +57,15 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
                      other kinds of cause ruled out or blocked, a code lead's module in the
                      checkout, doctor says available; its go always asks the owner); the
                      simulator (one setting sim_check says yes for, the problem measured, a
-                     goal: rung 2); rung 3 (sim_check no, the hand-off check passes)
+                     goal: rung 2); rung 3 (sim_check no, no effect or not established,
+                     the hand-off check passes)
     ascender case untested ID --lead N [--rung3-case F]   the simulator can't model the
                      lead's setting and there is no rung 3 hand-off: the answer names it as
                      untested, with the reason (the draft is refused until it does)
+    ascender case sim-check ID --lead N [--json]   BLIS's proof that the lead's setting
+                     has no effect, written to the study's sim-check/lead-N.json for the
+                     lead to be ruled out citing it; any other answer is refused, nothing
+                     written; reads BLIS's field list only, no go
     ascender case try-again ID --key K --choice supply|try-again|end [--value V] [--note N]
                      --who W     the owner's answer to it, in chat
     ascender case hand-score ID --who W            after the owner filled hand-score.md
@@ -188,7 +193,7 @@ def _record_no_change(ws: Path, args: argparse.Namespace, step: str, before) -> 
     if ev is not None:
         print(f"recorded: finding {args.case_id} is stuck at this step: {holds.NO_CHANGE}. "
               "`ascender move-on` holds it until something changes (a change to the "
-              "finding, to repos.yaml, or a new day's snapshot)")
+              "finding, to repos.yaml or cluster.yaml, or a new day's snapshot)")
 
 
 def _record_stop(ws: Path, args: argparse.Namespace, step: str, text: str) -> None:
@@ -203,7 +208,8 @@ def _record_stop(ws: Path, args: argparse.Namespace, step: str, text: str) -> No
         return
     if ev is not None:
         print(f"recorded: finding {args.case_id} is stuck at this step until something "
-              "changes (a change to the finding, to repos.yaml, or a new day's snapshot); "
+              "changes (a change to the finding, to repos.yaml or cluster.yaml, or a new day's "
+              "snapshot); "
               "`ascender move-on` holds it until then. If the refusal was a mistake in "
               "this command (a missing or wrong option), fix it and run the step again: "
               "a step that works ends it")
@@ -562,6 +568,8 @@ def _inbox_show(ws, a):
           + (f"   short code: {doc['short_code']}" if doc["short_code"] else ""))
     p = doc["plain"]
     print(f"In plain words: {p['ask']}")
+    if p.get("out_of_date"):
+        print(p["out_of_date"])
     if p.get("affects"):
         print(f"What it affects: {p['affects']}")
     for c in p["choices"]:

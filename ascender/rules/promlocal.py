@@ -315,8 +315,7 @@ def write_day(snapshot: Path, metrics: Sequence[str], dest: Path,
               keep: Callable[[Mapping[str, str]], bool]) -> dict[str, int]:
     """One day's OpenMetrics file. Returns samples per metric."""
     counts: dict[str, int] = {}
-    tmp = dest.with_name(f".{dest.name}.tmp")
-    with tmp.open("w", encoding="utf-8") as f:
+    with files.atomic_open(dest) as f:
         for m in sorted(metrics):
             n = 0
             for line in day_lines(snapshot, m, keep):
@@ -324,7 +323,6 @@ def write_day(snapshot: Path, metrics: Sequence[str], dest: Path,
                 n += 1
             counts[m] = n
         f.write("# EOF\n")
-    os.replace(tmp, dest)
     return counts
 
 
@@ -392,7 +390,12 @@ def compare(saved: Any, local: Any, rel_tol: float = REL_TOL) -> dict[str, Any]:
     worst = 0.0
     for k in set(a) & set(b):
         x, y = a[k], b[k]
-        if math.isnan(x) and math.isnan(y):
+        if math.isnan(x) and math.isnan(y) or x == y:
+            continue
+        if not (math.isfinite(x) and math.isfinite(y)):
+            # NaN or an infinity against anything else: the answers differ
+            # (the share below would be NaN, and max() would drop it).
+            worst = max(worst, 1.0)
             continue
         scale = max(abs(x), abs(y))
         d = 0.0 if scale < 1e-12 else abs(x - y) / scale

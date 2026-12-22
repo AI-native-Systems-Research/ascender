@@ -5,7 +5,8 @@
 
 - approve() still refuses source standing-rule: chat, inbox and ui only.
 - approve_under_rule approves only what ascender/standing_rule.py approves:
-  the rule on, a simulator run, a limit set, the plan's estimate under it.
+  the rule on, a simulator run, a limit set, the estimate Ascender computed
+  into the preparation under it (the caller's text is not read for it).
 - use_rule approves only a plan or a draft, only with the rule on, once.
 - require (finalize_answer) accepts a rule row only while the rule stood
   for it: turned off before its time, it is refused.
@@ -82,16 +83,17 @@ def test_approve_still_refuses_source_standing_rule(world):
 def test_approve_under_rule_approves_only_what_the_rule_does(world, setup, word):
     w = world
     _opened(w)
-    prep = w.prepared()
+    est = {"over": "about 3 h, $1", "no-estimate": None}.get(setup, UNDER)
+    prep = w.prepared(cost=est)
     if setup != "off":
         SR.turn_on(w.ws, who="Robin Owner", environ={})
     if setup not in ("off", "no-limit"):
         _limit(w, {"hours": 1, "dollars": 5})
-    est = {"over": "about 3 h, $1", "no-estimate": None}.get(setup, UNDER)
     st = _store(w)
     try:
         with pytest.raises(A.ApprovalError, match=word):
-            A.approve_under_rule(st, prep["prep_id"], workspace=w.ws, estimate_text=est)
+            # The caller's text is not what is checked: the preparation's is.
+            A.approve_under_rule(st, prep["prep_id"], workspace=w.ws, estimate_text=UNDER)
         assert st.get_approval(prep["prep_id"]) is None
     finally:
         st.close()
@@ -100,7 +102,7 @@ def test_approve_under_rule_approves_only_what_the_rule_does(world, setup, word)
 def test_only_a_simulator_run_is_approved_under_the_rule(world):
     w = world
     _opened(w)
-    prep = w.prepared()
+    prep = w.prepared(cost=UNDER)
     SR.turn_on(w.ws, who="Robin Owner", environ={})
     _limit(w, {"hours": 1, "dollars": 5})
     st = _store(w)
@@ -128,7 +130,7 @@ def test_only_a_simulator_run_is_approved_under_the_rule(world):
 def test_a_launch_under_the_rule_is_recorded_with_its_event_and_used_once(world, env):
     w = world
     _opened(w)
-    prep = w.prepared()
+    prep = w.prepared(cost=UNDER)
     on = SR.turn_on(w.ws, who="Robin Owner", environ={})["event"]
     _limit(w, {"hours": 1, "dollars": 5})
     res = calls.approve_launch_under_rule(w.study(), prep["prep_id"], workspace=w.ws,
@@ -140,7 +142,7 @@ def test_a_launch_under_the_rule_is_recorded_with_its_event_and_used_once(world,
         assert (a["source"], a["who"]) == ("standing-rule", "ascender")
         quote = json.loads(a["owner_quote"])
         assert quote["rule_event"] == on["event_id"] and quote["rule_by"] == "Robin Owner"
-        assert quote["step"] == "launch" and quote["facts"]["capability"] == "nous"
+        assert quote["step"] == "launch" and quote["facts"]["capability"] == "blis"
         with pytest.raises(A.ApprovalError, match="already approved"):
             A.approve_under_rule(st, prep["prep_id"], workspace=w.ws, estimate_text=UNDER)
     finally:
@@ -156,7 +158,7 @@ def test_the_runtime_approves_one_run_per_study_under_the_rule(world):
     run per finding"), whatever the caller says; the owner's go still works."""
     w = world
     _opened(w)
-    first, second = w.prepared(), w.prepared()
+    first, second = w.prepared(cost=UNDER), w.prepared(cost=UNDER)
     SR.turn_on(w.ws, who="Robin Owner", environ={})
     _limit(w, {"hours": 1, "dollars": 5})
     st = _store(w)
@@ -181,7 +183,7 @@ def test_status_carries_the_spend_the_last_collect_reported(world):
     from ascender.investigation.runtime import recovery
     w = world
     _opened(w)
-    prep = w.prepared()
+    prep = w.prepared(cost=UNDER)
     calls.approve_launch(w.study(), prep["prep_id"], source="chat", code=prep["short_code"],
                          quote=f"go {prep['prep_id']} {prep['short_code']}", who="Avery",
                          env={})
@@ -203,7 +205,7 @@ def test_status_carries_the_spend_the_last_collect_reported(world):
 def test_an_owners_launch_approval_names_no_rule_event(world):
     w = world
     _opened(w)
-    prep = w.prepared()
+    prep = w.prepared(cost=UNDER)
     calls.approve_launch(w.study(), prep["prep_id"], source="chat", code=prep["short_code"],
                          quote=f"go {prep['prep_id']} {prep['short_code']}", who="Avery",
                          env={})

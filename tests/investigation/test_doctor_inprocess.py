@@ -9,14 +9,13 @@ child processes whose coverage is lost to the scrubbed environment — doctor.py
 read 56% at main 0cb1552 while every helper it calls was individually covered.
 
 These tests import doctor in-process and drive the same scenarios with
-env-vars swapped per test (the mock.patch.dict pattern test_runtime_nous.py
-uses), so the report shape and every fallback string is asserted directly:
+env-vars swapped per test (the mock.patch.dict pattern), so the report shape and every fallback string is asserted directly:
 
   * collect()  — config layers (machine/repo, home fallback, shadowed,
                 unparseable), repo_info's remote heuristics, runs roots,
                 warnings and unconfigured lists, engine wiring via checkouts
   * methods()  — every availability reason, the telemetry note, sim2real's
-                nous-blis dependency
+                blis dependency
   * gate_on_runtime() — governed methods and the sim2real rewrite
   * human()    — every section and fallback string, including the ones the
                 subprocess tests can't reach offline (latest-release lines)
@@ -75,13 +74,16 @@ def fake_report(**overrides) -> dict:
                     "repo": {"path": "/r", "location": "committed", "present": True,
                              "parseable": True, "keys": ["tracking"], "error": None,
                              "tracking": "fork"}},
-         "pins": {"nous-pin": "main@aaaaaaa"},
-         "engines": {"nous": {"found": True, "source": "config", "path": "/eng",
+         "pins": {"sim2real-pin": "main@aaaaaaa"},
+         "engines": {"sim2real": {"found": True, "source": "config", "path": "/eng",
                               "version": "v1", "sha": "a" * 40, "ref": "main",
                               "pin": "main@aaaaaaa",
                               "latest_release": {"tag": "v9.9.9", "sha": "b" * 40},
                               "latest_checked": True, "warnings": []}},
-         "blis": {"apparatus_root": "/blis", "configured": True, "exists": True},
+         "blis": {"apparatus_root": "/blis", "configured": True, "exists": True,
+                  "binary": {"tag": "v9.9.9", "path": "/blis/bin/blis-v9.9.9",
+                             "present": True, "sha256_ok": True, "facts_ok": True,
+                             "problem": None}},
          "runs": {"root": "/runs", "study_runs": "/runs/t/<slug>", "source": "default",
                   "free_bytes": 5_000_000_000, "free_gb": 5.0},
          "runtime": {"present": True, "package": "/p", "cli": "/c", "version": "0.1.0",
@@ -109,8 +111,8 @@ class InProcessEnv(unittest.TestCase):
 
     def env(self, **extra):
         # PATH holds only the system folders (os.defpath), git's and this
-        # Python's: engines installed on this machine (nous, spotlights-engine
-        # on ~/.local/bin) must not be found.
+        # Python's: engines installed on this machine (spotlights-engine on
+        # ~/.local/bin) must not be found.
         base = {"HOME": str(self.home), "INVESTIGATION_CONFIG_HOME": str(self.cfg),
                 "ASCENDER_WORKSPACE": str(self.runs.parent),
                 "PATH": os.pathsep.join(dict.fromkeys(
@@ -147,7 +149,7 @@ class TestCollectConfigLayers(InProcessEnv):
 
     def test_machine_config_keys_listed(self):
         (self.cfg / "config.yaml").write_text(
-            "runs_dir: /r\nrepos:\n  a: /a\nmodels:\n  nous_session: x\n")
+            "runs_dir: /r\nrepos:\n  a: /a\nmodels:\n  session: x\n")
         repo = make_repo(self.tmp / "t")
         r = self.collect(repo)
         self.assertEqual(r["config"]["machine"]["keys"], ["models", "repos", "runs_dir"])
@@ -276,7 +278,6 @@ class TestCollectEngines(InProcessEnv):
         (eng / "src/spotlights_engine/signal_pipeline").mkdir(parents=True)
         (self.cfg / "config.yaml").write_text(textwrap.dedent(f"""\
             engines:
-              nous: {eng}
               spotlights-engine: {eng}
               signal-pipeline: {eng}
               sim2real: {eng}
@@ -293,13 +294,20 @@ class TestCollectEngines(InProcessEnv):
             self.assertTrue(e["found"], name)
             self.assertEqual(e["source"], "config")
         self.assertTrue(r["blis"]["exists"])
-        self.assertEqual(r["unconfigured"], [])
+        # The apparatus root holds no pinned BLIS binary: the one thing left.
+        self.assertFalse(r["blis"]["binary"]["present"])
+        self.assertEqual(len(r["unconfigured"]), 1)
+        self.assertTrue(r["unconfigured"][0].startswith("BLIS binary "), r["unconfigured"])
         m = r["methods"]
         self.assertTrue(m["code-reading"]["available"])
         self.assertTrue(m["telemetry-snapshot"]["available"])
         self.assertTrue(m["spotlights-static"]["available"])
-        self.assertTrue(m["nous-blis"]["available"])
-        self.assertTrue(m["sim2real-prep"]["available"])
+        # No pinned binary: blis is unavailable for that, and sim2real prep
+        # (which follows a blis win) with it.
+        self.assertFalse(m["blis"]["available"])
+        self.assertIn("pinned BLIS binary", m["blis"]["reason"])
+        self.assertIn("needs blis", m["sim2real-prep"]["reason"])
+        self.assertTrue(m["sim2real-handoff"]["available"])
         self.assertFalse(m["spotlights-telemetry"]["available"])  # by design (metrics only)
 
     def test_engine_warnings_are_prefixed_in_the_report(self):
@@ -313,7 +321,7 @@ class TestCollectEngines(InProcessEnv):
     def test_unconfigured_engines_listed(self):
         repo = make_repo(self.tmp / "t")
         r = self.collect(repo)
-        for name in ("engine nous", "engine spotlights-engine",
+        for name in ("engine spotlights-engine",
                      "engine signal-pipeline", "engine sim2real"):
             self.assertIn(name, r["unconfigured"])
 
@@ -321,7 +329,7 @@ class TestCollectEngines(InProcessEnv):
         (self.cfg / "config.yaml").write_text("engines: not-a-mapping\n")
         repo = make_repo(self.tmp / "t")
         r = self.collect(repo)
-        self.assertFalse(r["engines"]["nous"]["found"])
+        self.assertFalse(r["engines"]["sim2real"]["found"])
 
     def test_blis_apparatus_root_expanduser_and_missing(self):
         (self.cfg / "config.yaml").write_text("blis_apparatus_root: ~/apparatus\n")
@@ -331,12 +339,12 @@ class TestCollectEngines(InProcessEnv):
         self.assertTrue(r["blis"]["configured"])
         self.assertFalse(r["blis"]["exists"])
 
-    def test_blis_applicable_false_disables_nous_blis(self):
+    def test_blis_applicable_false_disables_blis(self):
         repo = make_repo(self.tmp / "t")
         (repo / "investigations").mkdir()
         (repo / "investigations/config.yaml").write_text("blis_applicable: false\n")
         r = self.collect(repo)
-        self.assertIn("blis_applicable: false", r["methods"]["nous-blis"]["reason"])
+        self.assertIn("blis_applicable: false", r["methods"]["blis"]["reason"])
 
     def test_runtime_pin_mismatch_warns(self):
         repo = make_repo(self.tmp / "t")
@@ -374,7 +382,7 @@ class TestCollectPythonAndPyyaml(InProcessEnv):
         self.assertFalse(r["tools"]["pyyaml"]["available"])
         self.assertTrue(any("PyYAML missing" in w for w in r["warnings"]))
         self.assertIn("PyYAML missing", r["methods"]["telemetry-snapshot"]["reason"])
-        self.assertIn("PyYAML missing", r["methods"]["nous-blis"]["reason"])
+        self.assertIn("PyYAML missing", r["methods"]["blis"]["reason"])
         self.assertIn("PyYAML", r["runtime"]["reason"])
 
 
@@ -383,7 +391,7 @@ class TestMethods(unittest.TestCase):
 
     TOOLS = {"pyyaml": {"available": True}, "git": {"path": "/bin/git"},
              "kubectl": {"path": None}, "npx": {"path": None}}
-    ENGINES = {"nous": {"found": True}, "spotlights-engine": {"found": True},
+    ENGINES = {"spotlights-engine": {"found": True},
                "signal-pipeline": {"found": True}, "sim2real": {"found": True}}
     BLIS = {"configured": True, "exists": True, "apparatus_root": "/blis"}
 
@@ -394,10 +402,10 @@ class TestMethods(unittest.TestCase):
     def test_all_present_makes_every_launchable_method_available(self):
         m = self.methods()
         for name in ("code-reading", "telemetry-snapshot", "spotlights-static",
-                     "nous-blis", "sim2real-prep"):
+                     "blis", "sim2real-prep"):
             self.assertIn(name, m)
         self.assertTrue(m["code-reading"]["available"])
-        self.assertTrue(m["nous-blis"]["available"])
+        self.assertTrue(m["blis"]["available"])
         self.assertTrue(m["sim2real-prep"]["available"])
         self.assertFalse(m["telemetry-snapshot"]["available"])  # no kubectl, no url
         self.assertFalse(m["spotlights-telemetry"]["available"])  # by design
@@ -456,11 +464,11 @@ class TestMethods(unittest.TestCase):
         self.assertTrue(m["telemetry-snapshot"]["available"])
         self.assertIn("no clusters named", m["telemetry-snapshot"]["note"])
 
-    def test_missing_pyyaml_disables_telemetry_and_nous(self):
+    def test_missing_pyyaml_disables_telemetry_and_blis(self):
         tools = dict(self.TOOLS, pyyaml={"available": False})
         m = self.methods(tools=tools)
         self.assertIn("PyYAML missing", m["telemetry-snapshot"]["reason"])
-        self.assertIn("PyYAML missing", m["nous-blis"]["reason"])
+        self.assertIn("PyYAML missing", m["blis"]["reason"])
 
     def test_spotlights_missing_reason(self):
         engines = dict(self.ENGINES, **{"spotlights-engine": {"found": False}})
@@ -472,23 +480,31 @@ class TestMethods(unittest.TestCase):
         m = self.methods(engines=engines)
         self.assertIn("signal-pipeline not found", m["spotlights-telemetry"]["reason"])
 
-    def test_nous_blis_reasons_stack(self):
-        engines = dict(self.ENGINES, **{"nous": {"found": False}})
+    def test_blis_reasons_stack(self):
+        tools = dict(self.TOOLS, pyyaml={"available": False})
         blis = {"configured": False, "exists": False, "apparatus_root": None}
-        m = self.methods(engines=engines, blis=blis)
-        self.assertIn("nous not found", m["nous-blis"]["reason"])
-        self.assertIn("no BLIS apparatus configured", m["nous-blis"]["reason"])
+        m = self.methods(tools=tools, blis=blis, repo_cfg={"blis_applicable": False})
+        self.assertIn("no BLIS apparatus configured", m["blis"]["reason"])
+        self.assertIn("PyYAML missing", m["blis"]["reason"])
+        self.assertIn("blis_applicable: false", m["blis"]["reason"])
+
+    def test_binary_problem_is_the_reason(self):
+        blis = dict(self.BLIS, binary={"problem": "/blis/bin/x is not the pinned BLIS "
+                                                  "binary (its sha256 differs)"})
+        m = self.methods(blis=blis)
+        self.assertFalse(m["blis"]["available"])
+        self.assertIn("is not the pinned BLIS binary", m["blis"]["reason"])
 
     def test_apparatus_missing_dir_reason(self):
         blis = {"configured": True, "exists": False, "apparatus_root": "/nope"}
         m = self.methods(blis=blis)
         self.assertIn("BLIS apparatus root /nope does not exist",
-                      m["nous-blis"]["reason"])
+                      m["blis"]["reason"])
 
-    def test_sim2real_needs_nous_blis(self):
-        engines = dict(self.ENGINES, **{"nous": {"found": False}})
-        m = self.methods(engines=engines)
-        self.assertIn("needs nous-blis", m["sim2real-prep"]["reason"])
+    def test_sim2real_needs_blis(self):
+        blis = {"configured": False, "exists": False, "apparatus_root": None}
+        m = self.methods(blis=blis)
+        self.assertIn("needs blis", m["sim2real-prep"]["reason"])
 
     def test_sim2real_unconfigured_reason(self):
         engines = dict(self.ENGINES, **{"sim2real": {"found": False}})
@@ -496,30 +512,30 @@ class TestMethods(unittest.TestCase):
         self.assertIn("no sim2real checkout configured", m["sim2real-prep"]["reason"])
         self.assertIn("no sim2real checkout configured", m["sim2real-handoff"]["reason"])
 
-    def test_sim2real_handoff_needs_no_nous_win(self):
+    def test_sim2real_handoff_needs_no_blis_win(self):
         # A15: a config-only case may go to rung 3 without a simulator win.
-        engines = dict(self.ENGINES, **{"nous": {"found": False}})
-        m = self.methods(engines=engines)
+        blis = {"configured": False, "exists": False, "apparatus_root": None}
+        m = self.methods(blis=blis)
         self.assertFalse(m["sim2real-prep"]["available"])
         self.assertTrue(m["sim2real-handoff"]["available"])
 
 
 class TestGateOnRuntime(unittest.TestCase):
     def test_governed_methods_unavailable_with_own_reason_kept(self):
-        m = {"nous-blis": {"available": False, "reason": "nous not found"},
+        m = {"blis": {"available": False, "reason": "no BLIS apparatus"},
              "spotlights-static": {"available": True},
              "spotlights-telemetry": {"available": False, "reason": "x"},
              "sim2real-prep": {"available": True}}
         doctor.gate_on_runtime(m, {"available": False, "reason": "no ps"})
-        self.assertEqual(m["nous-blis"]["reason"], "nous not found; runtime unavailable: no ps")
+        self.assertEqual(m["blis"]["reason"], "no BLIS apparatus; runtime unavailable: no ps")
         self.assertEqual(m["spotlights-static"], {"available": False,
                                                   "reason": "runtime unavailable: no ps"})
         self.assertEqual(m["spotlights-telemetry"]["reason"], "x")  # not governed (D10)
         self.assertFalse(m["sim2real-prep"]["available"])
-        self.assertIn("needs nous-blis", m["sim2real-prep"]["reason"])
+        self.assertIn("needs blis", m["sim2real-prep"]["reason"])
 
     def test_available_runtime_is_a_passthrough(self):
-        m = {"nous-blis": {"available": True}, "spotlights-static": {"available": True},
+        m = {"blis": {"available": True}, "spotlights-static": {"available": True},
              "spotlights-telemetry": {"available": False, "reason": "x"},
              "sim2real-prep": {"available": True}}
         doctor.gate_on_runtime(m, {"available": True})
@@ -537,6 +553,7 @@ class TestHuman(unittest.TestCase):
         self.assertIn("UPSTREAM: commit guard will refuse", out)
         self.assertIn("free 5.0 GB", out)
         self.assertIn("start-time method proc-stat", out)
+        self.assertIn("BLIS binary     v9.9.9  /blis/bin/blis-v9.9.9  ok", out)
 
     def test_missing_state_renders_fallbacks(self):
         r = fake_report(
@@ -566,7 +583,10 @@ class TestHuman(unittest.TestCase):
                            "sha": None, "ref": None, "pin": None,
                            "latest_release": None, "latest_checked": False,
                            "warnings": []}},
-            blis={"apparatus_root": "/nope", "configured": True, "exists": False},
+            blis={"apparatus_root": "/nope", "configured": True, "exists": False,
+                  "binary": {"tag": "v9.9.9", "path": "/nope/bin/blis-v9.9.9",
+                             "present": False, "sha256_ok": None, "facts_ok": None,
+                             "problem": "not there"}},
             runs={"root": "/runs", "study_runs": "/runs/t/<slug>", "source": "default",
                   "free_bytes": None, "free_gb": None},
             runtime={"present": True, "package": "/p", "cli": "/c", "version": None,
@@ -594,6 +614,7 @@ class TestHuman(unittest.TestCase):
         self.assertIn("latest release: unknown (ls-remote failed or no tags)", out)
         self.assertIn("c                  not found", out)
         self.assertIn("BLIS apparatus  /nope  (MISSING)", out)
+        self.assertIn("BLIS binary     v9.9.9  /nope/bin/blis-v9.9.9  MISSING", out)
         self.assertIn("free ? GB", out)
         self.assertIn("Runtime  ?  UNAVAILABLE", out)
         self.assertIn("store schema ?; export ?; start-time method NONE", out)
@@ -606,8 +627,8 @@ class TestHuman(unittest.TestCase):
         out = doctor.human(r)
         self.assertNotIn("latest release: unknown", out)
         r["offline"] = True
-        r["engines"]["nous"]["latest_release"] = None
-        r["engines"]["nous"]["upstream_url"] = "u"
+        r["engines"]["sim2real"]["latest_release"] = None
+        r["engines"]["sim2real"]["upstream_url"] = "u"
         out = doctor.human(r)
         self.assertNotIn("latest release: unknown", out)
         r["offline"] = False
@@ -718,16 +739,16 @@ class TestHelpers(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         p = tmp / "SKILL.md"
-        p.write_text("---\nmetadata:\n  version: 9\n  nous-pin: stale@0000000\n---\n")
+        p.write_text("---\nmetadata:\n  version: 9\n  sim2real-pin: stale@0000000\n---\n")
         pins = doctor.read_pins(p)
         self.assertEqual(pins["version"], "9")
-        self.assertEqual(pins["nous-pin"], "nous-v2-fixes@e224cc1")  # lock.json wins
+        self.assertEqual(pins["sim2real-pin"], "main@28a8e98")  # lock.json wins
         self.assertEqual(pins["spotlights-pin"], "v0.1.1@cccc290")
 
     def test_read_pins_unreadable_lock_is_not_fatal(self):
         from ascender.investigation import upstreams
         with mock.patch.object(upstreams, "pin", side_effect=Exception("boom")):
-            self.assertIsNone(doctor.read_pins().get("nous-pin"))
+            self.assertIsNone(doctor.read_pins().get("sim2real-pin"))
 
     def test_split_pin_shapes(self):
         self.assertEqual(doctor.split_pin(None), (None, None))
@@ -858,14 +879,14 @@ class TestEngineInfoInProcess(unittest.TestCase):
         self.assertEqual(e["pin"], "v0.1.1@cccc290")
 
     def test_sim2real_has_no_pin_key(self):
-        e = self.engine("sim2real", {}, {"nous-pin": "x@y"})
+        e = self.engine("sim2real", {}, {"spotlights-pin": "x@y"})
         self.assertIsNone(e["pin"])
 
     def test_broken_checkout_cannot_read_sha_but_is_found(self):
         repo = make_repo(self.tmp / "broken")
         (repo / ".git/HEAD").write_text("garbage\n")
-        e = self.engine("nous", {"engines": {"nous": str(repo)}},
-                        {"nous-pin": "main@0000000"})
+        e = self.engine("sim2real", {"engines": {"sim2real": str(repo)}},
+                        {"sim2real-pin": "main@0000000"})
         self.assertTrue(e["found"])
         self.assertEqual(e["warnings"],
                          ["can't read the installed sha to compare with pin main@0000000"])
@@ -888,7 +909,7 @@ class TestEngineInfoInProcess(unittest.TestCase):
     def test_ls_remote_failure_leaves_latest_unchecked(self):
         eng = make_repo(self.tmp / "eng", {"origin": "git@x:org/eng.git"})
         with mock.patch.object(doctor, "latest_release", return_value=None):
-            e = self.engine("nous", {"engines": {"nous": str(eng)}}, offline=False)
+            e = self.engine("sim2real", {"engines": {"sim2real": str(eng)}}, offline=False)
         self.assertIsNone(e["latest_release"])
         self.assertFalse(e["latest_checked"])
 
@@ -896,7 +917,7 @@ class TestEngineInfoInProcess(unittest.TestCase):
         eng = make_repo(self.tmp / "eng", {"origin": "git@x:org/eng.git"})
         with mock.patch.object(doctor, "latest_release",
                                return_value={"tag": None, "sha": None}):
-            e = self.engine("nous", {"engines": {"nous": str(eng)}}, offline=False)
+            e = self.engine("sim2real", {"engines": {"sim2real": str(eng)}}, offline=False)
         self.assertEqual(e["latest_release"], {"tag": None, "sha": None})
         self.assertTrue(e["latest_checked"])
 
@@ -904,8 +925,8 @@ class TestEngineInfoInProcess(unittest.TestCase):
         eng = make_repo(self.tmp / "eng", {"origin": "git@x:org/eng.git"})
         with mock.patch.object(doctor, "latest_release",
                                return_value={"tag": "v2.0.0", "sha": "b" * 40}):
-            e = self.engine("nous", {"engines": {"nous": str(eng)}},
-                            {"nous-pin": "main@" + "0" * 7}, offline=False)
+            e = self.engine("sim2real", {"engines": {"sim2real": str(eng)}},
+                            {"sim2real-pin": "main@" + "0" * 7}, offline=False)
         self.assertFalse(any("is not the latest release" in w for w in e["warnings"]))
 
 

@@ -7,6 +7,7 @@ real kubectl is never started.
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -382,7 +383,7 @@ def test_inferred_values_and_changes(collected):
     _, out, _ = collected
     by = {(x["what"], x.get("epp") or x.get("pool")): x for x in out.inferred}
     assert by[("epp_pool_name", "main-epp-v4")]["value"] == "main-prod"
-    assert by[("pool_pods", "main")]["from"] == "namespace (one pool in it)"
+    assert by[("pool_pods", "main")]["from"] == "label llm_d_ai_guide=main-prod"
     assert "main-decode-1" in by[("pool_pods", "main")]["value"]
     kinds = {c["kind"]: c for c in out.changes}
     assert "main-epp-v99" in kinds["undeclared_epp"]["message"]
@@ -439,6 +440,64 @@ def test_secret_names(name, secret):
     assert redact.is_secret_name(name) is secret
 
 
+@pytest.mark.parametrize("script,kept", [
+    ("exec vllm serve m --port 8000 --api-key avery-made-up-1 --tokenizer m",
+     ["--port", "8000", "--tokenizer", "m"]),
+    ("vllm serve m --hf-token=avery-made-up-1 --max-num-batched-tokens 8192",
+     ["--max-num-batched-tokens", "8192"]),
+    ('vllm serve m --api-key "avery made up 1" --port 1', ["--port", "1"]),
+    ("vllm serve m \\\n  --api-key \\\n  avery-made-up-1 \\\n  --port 1", ["--port", "1"]),
+    ("vllm serve m --api-key $(AVERY_KEY) && echo avery-done", ["&&", "echo", "avery-done"]),
+])
+def test_a_secret_flag_inside_a_shell_wrapper_is_withheld(script, kept):
+    obj = {"kind": "Pod", "spec": {"containers": [
+        {"name": "vllm", "command": ["/bin/sh", "-c"], "args": [script]}]}}
+    out = redact.redact_object(obj)["spec"]["containers"][0]
+    assert out["command"] == ["/bin/sh", "-c"]
+    text = out["args"][0]
+    assert "avery-made-up-1" not in text and "avery made up 1" not in text
+    assert "AVERY_KEY" not in text
+    words = shlex.split(text.replace("\\\n", " "))
+    assert words[:3] == ["vllm", "serve", "m"] or words[:4] == ["exec", "vllm", "serve", "m"]
+    flag = next(w for w in words if w.startswith(("--api-key", "--hf-token")))
+    assert flag.endswith("=" + redact.WITHHELD) or \
+        words[words.index(flag) + 1] == redact.WITHHELD
+    for w in kept:
+        assert w in words
+    assert redact.redact_object(redact.redact_object(obj)) == redact.redact_object(obj)
+
+
+def _inner_script(words: list[str]) -> list[str]:
+    """The words of the script after `-c` (one shell deeper)."""
+    return shlex.split(words[words.index("-c") + 1])
+
+
+@pytest.mark.parametrize("script,depth", [
+    ("sh -c 'exec vllm serve m --api-key avery-made-up-1 --port 1'", 1),
+    ('sh -c "exec vllm serve m --api-key avery-made-up-1 --port 1"', 1),
+    ("su vllm -c 'vllm serve m --api-key avery-made-up-1 --port 1'", 1),
+    ("sh -c 'su vllm -c \"vllm serve m --api-key avery-made-up-1 --port 1\"'", 2),
+    ('sh -c "su vllm -c \\"vllm serve m --api-key avery-made-up-1 --port 1\\" && echo ok"', 2),
+])
+def test_a_secret_flag_in_a_nested_shell_wrapper_is_withheld(script, depth):
+    obj = {"kind": "Pod", "spec": {"containers": [
+        {"name": "vllm", "command": ["/bin/sh", "-c"], "args": [script]}]}}
+    once = redact.redact_object(obj)
+    text = once["spec"]["containers"][0]["args"][0]
+    assert "avery-made-up-1" not in text
+    words = shlex.split(text)
+    for _ in range(depth):
+        words = _inner_script(words)
+    start = words.index("vllm")
+    assert words[start:] == ["vllm", "serve", "m", "--api-key", redact.WITHHELD, "--port", "1"]
+    assert redact.redact_object(once) == once
+
+
+def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
+    script = "sh -c 'exec vllm serve m --port 1 --tokenizer m' --name \"avery 1\""
+    assert redact._args([script]) == [script]
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [
@@ -446,6 +505,33 @@ def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
         {"metadata": {"name": "x0", "labels": {}}}]}
     got = infer.pod_pools(pods, c, "shared-serving")
     assert got["alpha"] == ["a0"] and got[""] == ["x0"] and got["beta"] == []
+
+
+def _lone(tmp_path, server_label=None):
+    pool = {"id": "alpha", "namespace": "shared-serving"}
+    if server_label:
+        pool["server_label"] = server_label
+    return scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml",
+                                               {"cluster_id": "acme", "pools": [pool]}))
+
+
+_TWO_APPS = {"items": [{"metadata": {"name": "alpha-0", "labels": {"app": "alpha"}}},
+                       {"metadata": {"name": "beta-0", "labels": {"app": "beta"}}}]}
+
+
+def test_a_pool_alone_in_cluster_yaml_with_a_server_label_gets_only_its_pods(tmp_path):
+    c = _lone(tmp_path, {"name": "app", "value": "alpha"})
+    got = infer.pod_pools(_TWO_APPS, c, "shared-serving")
+    assert got["alpha"] == ["alpha-0"] and got[""] == ["beta-0"]
+    m = infer.membership(_TWO_APPS, c, "shared-serving")
+    assert m[0]["value"] == ["alpha-0"] and m[0]["from"] == "label app=alpha"
+
+
+def test_a_pool_alone_in_its_namespace_without_a_label_gets_every_pod(tmp_path):
+    c = _lone(tmp_path)
+    assert infer.pod_pools(_TWO_APPS, c, "shared-serving")["alpha"] == ["alpha-0", "beta-0"]
+    assert infer.membership(_TWO_APPS, c, "shared-serving")[0]["from"] == \
+        "namespace (one pool in it)"
 
 
 def test_the_kubernetes_block_never_reaches_the_snapshot_copy(tmp_path):

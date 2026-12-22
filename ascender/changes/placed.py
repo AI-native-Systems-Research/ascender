@@ -2,7 +2,7 @@
 
 An `unmapped-epp` or `possible-new-pool` item asks the owner which pool an
 InferencePool belongs to. On a pods-form day the traffic check places each
-InferencePool itself (detectors/core/traffic.py, `place_inference_pools`):
+InferencePool itself (detectors/core/traffic/placement.py, `place_inference_pools`):
 by cluster.yaml (rule a), by rule b or c, or carried from an earlier day's
 placement. Those placements are kept in the day's verdict and its frozen
 carry (snapshots/<day>/traffic-carry.json), not in cluster.yaml. Pick-up

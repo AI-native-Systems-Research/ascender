@@ -902,11 +902,11 @@
       "confidence": "high",
       "confidence_note": null,
       "unit": "percent",
-      "value": 96.0,
-      "value_fmt": "96.0%",
+      "value": 97.0,
+      "value_fmt": "97.0%",
       "baseline": 95.0,
       "baseline_date": "2026-10-01",
-      "drift_pct": 1.1,
+      "drift_pct": 2.1,
       "drift_exceeded": false,
       "thresholds": {
         "warn_below": 90.0
@@ -916,16 +916,16 @@
       "compute": "share",
       "queries": {
         "part": {
-          "promql": "sum(rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "promql": "sum(\n  rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_best_available_cached_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
           "sample_count": 1,
-          "value": 4000000.0,
-          "value_fmt": "4,000,000"
+          "value": 2105263.157894737,
+          "value_fmt": "2.105e+06"
         },
         "whole": {
-          "promql": "sum(rate(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
+          "promql": "sum(\n  rate(llm_d_epp_prefix_prompt_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n  }[1d])\n  or\n  rate(llm_d_epp_prefix_prompt_tokens_sum{\n    namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n  }[1d])\n)",
           "sample_count": 1,
-          "value": 4166666.666666667,
-          "value_fmt": "4.167e+06"
+          "value": 2170374.3895822032,
+          "value_fmt": "2.17e+06"
         }
       },
       "corroborate": {},
@@ -935,10 +935,16 @@
           "tripped": false,
           "query": "absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[24h])",
           "observed": "0 samples"
+        },
+        {
+          "kind": "presence",
+          "tripped": false,
+          "query": "absent_over_time(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"prefill\", plugin_name=\"approx-prefix-cache-producer\"\n}[24h])\nand on()\nabsent_over_time(llm_d_epp_prefix_prompt_tokens_sum{\n  namespace=\"maple-serving\", app_kubernetes_io_name=\"maple-production-epp-v7\", endpoint_role=\"decode\", plugin_name=\"decode-prefix-producer\"\n}[24h])",
+          "observed": "0 samples"
         }
       ],
       "tripped_guards": [],
-      "explain": "96.0% of prompt tokens are cached somewhere in the fleet (best_available 4,000,000 tok/s vs prompt 4.167e+06 tok/s). Baseline 95.0%; drift 1.1%. The raw material for reuse is there — the loss is downstream, in filtering.",
+      "explain": "97.0% of prompt tokens are cached somewhere in the fleet (best_available 2.105e+06 tok/s vs prompt 2.17e+06 tok/s, each prefix producer read on the picks of the role its index holds). Baseline 95.0%; drift 2.1%. The raw material for reuse is there — the loss is downstream, in filtering.",
       "lookback": "1d",
       "tags": [
         "headroom",
@@ -1721,13 +1727,13 @@
       "compute": "cv",
       "queries": {
         "std_dev": {
-          "promql": "avg(llm_d_epp_std_dev_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "promql": "avg(avg_over_time(llm_d_epp_std_dev_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
           "sample_count": 1,
           "value": 0.11,
           "value_fmt": "0.11"
         },
         "mean": {
-          "promql": "avg(llm_d_epp_average_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "promql": "avg(avg_over_time(llm_d_epp_average_kv_cache_utilization{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
           "sample_count": 1,
           "value": 0.2,
           "value_fmt": "0.2"
@@ -1762,7 +1768,7 @@
         }
       ],
       "tripped_guards": [],
-      "explain": "KV utilization CV is 0.550 (std_dev 0.11 / mean 0.2). Baseline 0.600; drift -8.3%. This is the \"dispersion at a healthy mean\" signal: the average looks fine, the spread does not. These std_dev gauges ship on by default and cost one query. Classified headroom.",
+      "explain": "KV utilization CV is 0.550 (1d averages: std_dev 0.11 / mean 0.2). Baseline 0.600; drift -8.3%. This is the \"dispersion at a healthy mean\" signal: the average looks fine, the spread does not. These std_dev gauges ship on by default and cost one query. Classified headroom.",
       "lookback": "1d",
       "tags": [
         "headroom",
@@ -1796,13 +1802,13 @@
       "compute": "cv",
       "queries": {
         "std_dev": {
-          "promql": "avg(llm_d_epp_std_dev_queue_size{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "promql": "avg(avg_over_time(llm_d_epp_std_dev_queue_size{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
           "sample_count": 1,
           "value": 0.3,
           "value_fmt": "0.3"
         },
         "mean": {
-          "promql": "avg(llm_d_epp_average_queue_size{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "promql": "avg(avg_over_time(llm_d_epp_average_queue_size{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
           "sample_count": 1,
           "value": 0.1,
           "value_fmt": "0.1"
@@ -1831,7 +1837,7 @@
         }
       ],
       "tripped_guards": [],
-      "explain": "Queue size CV is 3.000 (std_dev 0.3 / mean 0.1). Baseline 2.500; drift 20.0%. A high CV on a tiny mean is normal: most pods have an empty queue and one briefly does not. Only worry if capacity-waiting is sustained (share of window 0 above 0.01) at the same time. Classified n/a.",
+      "explain": "Queue size CV is 3.000 (1d averages: std_dev 0.3 / mean 0.1). Baseline 2.500; drift 20.0%. A high CV on a tiny mean is normal: most pods have an empty queue and one briefly does not. Only worry if capacity-waiting is sustained (share of window 0 above 0.01) at the same time. Classified n/a.",
       "lookback": "1d",
       "tags": [
         "headroom"
@@ -1863,13 +1869,13 @@
       "compute": "cv",
       "queries": {
         "std_dev": {
-          "promql": "avg(llm_d_epp_std_dev_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "promql": "avg(avg_over_time(llm_d_epp_std_dev_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
           "sample_count": 1,
           "value": 2.4,
           "value_fmt": "2.4"
         },
         "mean": {
-          "promql": "avg(llm_d_epp_average_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "promql": "avg(avg_over_time(llm_d_epp_average_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
           "sample_count": 1,
           "value": 2.0,
           "value_fmt": "2"
@@ -1883,7 +1889,7 @@
           "sample_count": 1
         },
         "raw_std_dev": {
-          "promql": "avg(llm_d_epp_std_dev_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n})",
+          "promql": "avg(avg_over_time(llm_d_epp_std_dev_running_requests{\n  namespace=\"maple-serving\",\n  app_kubernetes_io_name=\"maple-production-epp-v7\"\n}[1d]))",
           "value": 2.4,
           "value_fmt": "2.4",
           "sample_count": 1
@@ -1898,7 +1904,7 @@
         }
       ],
       "tripped_guards": [],
-      "explain": "Running-requests CV is 1.200 (std_dev 2.4 / mean 2). Baseline —. Classified n/a.",
+      "explain": "Running-requests CV is 1.200 (1d averages: std_dev 2.4 / mean 2). Baseline —. Classified n/a.",
       "lookback": "1d",
       "tags": [
         "headroom"
@@ -1914,7 +1920,7 @@
       "classification": "headroom",
       "downgrade_applied": false,
       "confidence": "low",
-      "confidence_note": "Scoped to maple-serving via exported_namespace (one series per GPU). Instant max/min, so one idle GPU at the query instant sets the minimum. A pool may have no baseline recorded. Treat as directional.",
+      "confidence_note": "Scoped to maple-serving via exported_namespace (one series per GPU). Max/min of each GPU's average over the window, so a GPU idle for the whole window still sets the minimum. A pool may have no baseline recorded. Treat as directional.",
       "unit": "percent",
       "value": 94.0,
       "value_fmt": "94.0%",
@@ -1930,13 +1936,13 @@
       "compute": "delta_spread",
       "queries": {
         "max": {
-          "promql": "max(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"})",
+          "promql": "max(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"}[1d]))",
           "sample_count": 1,
           "value": 98.0,
           "value_fmt": "98"
         },
         "min": {
-          "promql": "min(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"})",
+          "promql": "min(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"}[1d]))",
           "sample_count": 1,
           "value": 4.0,
           "value_fmt": "4"
@@ -1944,7 +1950,7 @@
       },
       "corroborate": {
         "gpu_mean": {
-          "promql": "avg(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"})",
+          "promql": "avg(avg_over_time(DCGM_FI_DEV_GPU_UTIL{exported_namespace=\"maple-serving\"}[1d]))",
           "value": 75.0,
           "value_fmt": "75",
           "sample_count": 1
@@ -1965,7 +1971,7 @@
         }
       ],
       "tripped_guards": [],
-      "explain": "DCGM GPU utilization spans 94.0% points (max 98, min 4, mean 75). With no baseline recorded, today's value starts one. This rule exists to start the series where DCGM is deployed but unread. Classified headroom.",
+      "explain": "DCGM GPU utilization spans 94.0% points across per-GPU 1d averages (max 98, min 4, mean 75). With no baseline recorded, today's value starts one. This rule exists to start the series where DCGM is deployed but unread. Classified headroom.",
       "lookback": "1d",
       "tags": [
         "headroom",

@@ -5,9 +5,9 @@ Two layers (see SKILL.md / references):
   machine  ~/.config/investigation/config.yaml        never committed
            keys: blis_apparatus_root, runs_dir (read only to find an old
                  study's runs; new output always goes to <workspace>/runs),
-                 engines: {nous, spotlights-engine, signal-pipeline, sim2real}  (checkout paths)
+                 engines: {spotlights-engine, signal-pipeline, sim2real}  (checkout paths)
                  repos:   {<repo-name>: <path>}         (for --check-citations)
-                 models:  {nous_session, spotlights_claude, spotlights_codex}
+                 models:  {spotlights_claude, spotlights_codex}
                           (defaults the agent puts in runtime requests)
   repo     <toplevel>/investigations/config.yaml      committed (tracking: fork)
            or ~/.config/investigation/repos/<repo>.yaml (tracking: untracked)
@@ -26,21 +26,13 @@ import os
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 DEFAULT_RUNS = "~/.cache/investigation"   # before the merge; read-only now
 
 
 class ConfigError(Exception):
     """A config file exists but can't be read or parsed, or PyYAML is missing."""
-
-
-def yaml_available() -> bool:
-    try:
-        import yaml  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 def load_yaml(path: Path) -> Any:
@@ -56,16 +48,20 @@ def load_yaml(path: Path) -> Any:
         raise ConfigError(f"{path}: {e}") from e
 
 
-def config_home() -> Path:
-    if os.environ.get("INVESTIGATION_CONFIG_HOME"):
-        return Path(os.environ["INVESTIGATION_CONFIG_HOME"]).expanduser()
-    if os.environ.get("XDG_CONFIG_HOME"):
-        return Path(os.environ["XDG_CONFIG_HOME"]).expanduser() / "investigation"
-    return Path.home() / ".config" / "investigation"
+def config_home(environ: Mapping[str, str] | None = None) -> Path:
+    """The config folder. `environ`: the environment to read it from (the
+    process's own when None); its HOME stands for the home folder."""
+    env = os.environ if environ is None else environ
+    if env.get("INVESTIGATION_CONFIG_HOME"):
+        return Path(env["INVESTIGATION_CONFIG_HOME"]).expanduser()
+    if env.get("XDG_CONFIG_HOME"):
+        return Path(env["XDG_CONFIG_HOME"]).expanduser() / "investigation"
+    home = Path(env["HOME"]) if environ is not None and env.get("HOME") else Path.home()
+    return home / ".config" / "investigation"
 
 
-def machine_config_path() -> Path:
-    return config_home() / "config.yaml"
+def machine_config_path(environ: Mapping[str, str] | None = None) -> Path:
+    return config_home(environ) / "config.yaml"
 
 
 def _load_mapping(path: Path) -> dict:
@@ -79,8 +75,8 @@ def _load_mapping(path: Path) -> dict:
     return data
 
 
-def load_machine_config() -> dict:
-    return _load_mapping(machine_config_path())
+def load_machine_config(environ: Mapping[str, str] | None = None) -> dict:
+    return _load_mapping(machine_config_path(environ))
 
 
 # --- git / repo -------------------------------------------------------------

@@ -342,6 +342,17 @@ def test_gap_b_reads_each_producer_on_its_own_role_and_has_no_baseline(report):
     assert rule["drift_exceeded"] is False
 
 
+def test_reuse_availability_reads_each_producer_on_its_own_role(report):
+    """#241: a producer whose index holds only the other role counts every
+    prompt token but finds none cached. The share reads each producer on the
+    picks of its own role, like Gap B (97% here; the old sum over every
+    producer would read 96%)."""
+    rule = by_id(report)["prefix-reuse-availability"]
+    assert rule["value"] == pytest.approx(97.0, abs=0.05)
+    for q in ("part", "whole"):
+        assert 'plugin_name="approx-prefix-cache-producer"' in rule["queries"][q]["promql"]
+
+
 # --------------------------------------------------------------------------- #
 # Shadow EPP
 # --------------------------------------------------------------------------- #

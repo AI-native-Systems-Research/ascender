@@ -389,7 +389,10 @@ def pool_day(workspace: Path, cluster: Any, pool_id: str, day: str, *,
         if by_pods is None:
             by_pods = deployments_by_pods(series, day, pool.namespace, who["label"],
                                           who["values"] + who["twins"])
-        vals = [epp] if who["label"] == EPP_LABEL else who["values"]
+        # an EPP named by a label value (a twin, or an in-use value) goes by
+        # its own pods, never by another EPP's
+        own = who["label"] == EPP_LABEL or epp in who["twins"] or epp in who["values"]
+        vals = [epp] if own else who["values"]
         found = None
         for cday in cdays:
             got = _epp_config(ws / "snapshots" / cday / "cluster-config" / pool.namespace,
