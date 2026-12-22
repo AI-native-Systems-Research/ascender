@@ -923,3 +923,29 @@ def test_a_facts_file_that_does_not_load_is_not_taken_for_a_new_pool(tmp_path, p
         lists._build(DAY, REAL, ws)
     assert "maple" in str(exc.value)
     assert not lists.broken_facts(ws, []) and lists.broken_facts(ws, ["maple"])
+
+
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_one_broken_approved_rule_no_longer_takes_every_pool_out(tmp_path):
+    """Issue #414: every pool loads the workspace's approved rules, so one
+    rule that fails the lint at run time once left every pool out of the
+    day's list. Now only that rule asks nothing; both pools are listed, and
+    the rule keeps no pool, and so not the day, due."""
+    import yaml
+    from detectors.core import facts as core_facts
+    ws = _two_pools(tmp_path)
+    pack = yaml.safe_load((REAL / "rule_pack" / "rules" / "30-waste.yaml")
+                          .read_text(encoding="utf-8"))
+    rule = dict(next(r for r in pack if r["id"] == "preemptions"))
+    rule["id"] = "zz-broken-cluster-rule"
+    rule["query"] = 'sum(increase(vllm:num_preemptions_total{namespace="zz-literal"}[1d]))'
+    rule.pop("guards", None)
+    approved = ws / core_facts.APPROVED_RULES_DIR
+    approved.mkdir(parents=True)
+    (approved / "zz-broken.yaml").write_text(yaml.safe_dump([rule]), encoding="utf-8")
+    built = lists._build(DAY, REAL, ws)
+    assert {q.pool for q in built.questions} - {CLUSTER} == {"maple", "flash"}
+    assert not any("zz-literal" in q.query for q in built.questions)
+    assert built.broken == {}
+    snap = lists.write_snapshot(DAY, ws, REAL, built=built)
+    assert lists.pools_left_out(snap) == {}
