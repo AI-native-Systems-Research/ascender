@@ -99,7 +99,12 @@ refusal says which condition is missing:
   (or a router lead that names one router setting), `sim_check` says yes
   for it, F (a saved snapshot file, the floor's or a
   check's file, or a capture) holds the value that shows the problem was
-  measured on the cluster, and the finding has a goal. The new round is at
+  measured on the cluster, and the finding has a goal. The exit also
+  reads the files the round's pool twin is built from (no BLIS run): when
+  one is missing (say, nothing tells the pool's pods apart from another
+  pool's), it is refused until that is fixed; when the saved pool can't be
+  a twin at all, the simulator can't answer, so take the rung 3 hand-off
+  or name the idea untested. The new round is at
   rung 2. Once its plan is approved, `ascender move-on` names its boxes in
   turn: the pool twin (`ascender sim twin`, from the config saved on the
   problem's day), its traffic (`ascender sim traffic`), the twin's check

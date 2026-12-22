@@ -826,6 +826,38 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
     return out
 
 
+def saved_inputs(ws: Path, pool_id: str, day: str) -> dict[str, Any]:
+    """What the pool twin of `day` takes from the saved files alone: the
+    pool in cluster.yaml, the config saved for the day (config_day), the
+    pool's one router config (router_config) and its running vLLM servers
+    (servers). Reads files only: BLIS is not run and nothing is written or
+    asked, so it may be read before a rung 2 round starts (cases/exits:
+    #252, a round that went up to rung 2 only to stop at its twin).
+    {"cluster", "pool", "config_day", "folder", "src", "pods", "text",
+    "where", "epps", "roles", "notes"}. Raises TwinError for a missing input
+    (no saved config, no router config, no way to tell the pool's pods
+    apart), Unfit when the pool as saved can't be a twin."""
+    from detectors.core import scope
+    ws = Path(ws)
+    try:
+        cluster = scope.load_cluster(ws / "cluster.yaml")
+        pool = cluster.pool(str(pool_id))
+    except scope.ScopeError as e:
+        raise TwinError(str(e)) from None
+    cday = config_day(ws, pool.namespace, day)
+    folder = ws / "snapshots" / cday / "cluster-config" / pool.namespace
+    src = _rel(ws, folder / "pods.json")
+    pods = json.loads((folder / "pods.json").read_text(encoding="utf-8"))
+    text, where, epps = router_config(ws, cluster, pool.id, day, folder)
+    ip_file = folder / "inferencepools.json"
+    ips = json.loads(ip_file.read_text(encoding="utf-8")) if ip_file.is_file() else None
+    roles, notes = servers(pods, cluster, pool, src, one_profile=profiles(text) == 1,
+                           inference_pools=ips)
+    return {"cluster": cluster, "pool": pool, "config_day": cday, "folder": folder, "src": src,
+            "pods": pods, "text": text, "where": where, "epps": epps, "roles": roles,
+            "notes": notes}
+
+
 def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str, Any],
            by: str = "ascender sim twin") -> dict[str, Any]:
     """Build the finding's pool twin for `day`. Returns {"state", ...}:
@@ -844,7 +876,6 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
     (servers that disagree, ...)."""
     from ascender.cases import store
     from ascender.sim import runcheck
-    from detectors.core import scope
     ws = Path(ws)
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(day)):
         raise TwinError(f"--day {day!r} is not a day (YYYY-MM-DD)")
@@ -865,20 +896,11 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
         # After the owner moved the BLIS pin, building a twin (catalog
         # resolve, `blis run --check`) waits for the recheck and their yes.
         raise TwinError(gate["why"])
-    try:
-        cluster = scope.load_cluster(ws / "cluster.yaml")
-        pool = cluster.pool(str(case["pool_id"]))
-    except scope.ScopeError as e:
-        raise TwinError(str(e)) from None
-    cday = config_day(ws, pool.namespace, day)
-    folder = ws / "snapshots" / cday / "cluster-config" / pool.namespace
-    src = _rel(ws, folder / "pods.json")
-    pods = json.loads((folder / "pods.json").read_text(encoding="utf-8"))
-    text, where, epps = router_config(ws, cluster, pool.id, day, folder)
-    ip_file = folder / "inferencepools.json"
-    ips = json.loads(ip_file.read_text(encoding="utf-8")) if ip_file.is_file() else None
-    roles, notes = servers(pods, cluster, pool, src, one_profile=profiles(text) == 1,
-                           inference_pools=ips)
+    got = saved_inputs(ws, str(case["pool_id"]), day)
+    pool, cday, folder, src, pods = got["pool"], got["config_day"], got["folder"], got["src"], \
+        got["pods"]
+    text, where, epps, roles, notes = got["text"], got["where"], got["epps"], got["roles"], \
+        got["notes"]
     if cday != day:
         notes.insert(0, f"no config was saved on {day}; the one saved on {cday} is used")
     pd = "colocated" not in roles
