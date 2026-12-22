@@ -139,6 +139,18 @@ def test_a_context_rule_says_how_much_of_the_day_fell_in_busy_windows_and_raises
     assert rules["count-gone"]["words"].startswith("not known")
 
 
+def test_a_context_rule_with_a_window_that_gave_no_count_is_not_known():
+    # A window with no output, no row or no number is not a count of 0 (#339).
+    modes = {"c": "context"}
+    day = {"c": _w("warn", 12.0)}
+    per_window = {"a": {"c": _w("info", 7.0)}, "b": {"c": None}, "c": {}, "d": {"c": _w(None)},
+                  "e": {"c": _w("info")}}
+    rules, flags = br.judge_rules(modes, day, per_window, {})
+    assert flags == []
+    assert rules["c"]["words"] == "not known: no value from b, c, d, e"
+    assert "in_busy" not in rules["c"] and "of_day" not in rules["c"]
+
+
 def test_only_judge_and_context_rules_of_the_library_run():
     modes = br.rule_modes()
     assert set(modes.values()) <= {"judge", "context", "skip", "not yet"}

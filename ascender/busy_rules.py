@@ -126,7 +126,14 @@ def judge_rules(modes: Mapping[str, str], day_rows: Mapping[str, Any],
         if mode == CONTEXT:
             vals = [w.get("value") for w in got if isinstance(w.get("value"), (int, float))]
             dv = (d or {}).get("value")
-            if vals and isinstance(dv, (int, float)):
+            # A window with no count makes the busy total not known, never a
+            # smaller sum (#339).
+            missing = [wid for wid, w in wins.items()
+                       if not (w and w.get("verdict")
+                               and isinstance(w.get("value"), (int, float)))]
+            if vals and missing:
+                entry["words"] = f"not known: no value from {', '.join(missing)}"
+            elif vals and isinstance(dv, (int, float)):
                 entry["in_busy"] = round(sum(vals), 6)
                 entry["of_day"] = dv
                 entry["words"] = (f"{sum(vals):g} of the day's {dv:g} fell in busy windows")
