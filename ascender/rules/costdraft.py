@@ -147,9 +147,14 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     epp_pods = None
     rows = _rows(discover._reply(snap, traffic.EPP_POOL_FALLBACK_QUERY))
     if rows is not None:
+        # By InferencePool name when the pool declares one. A pool that
+        # declares none and shares its namespace takes only its own EPPs'
+        # pods (by their app label): never the other pools'. With no
+        # declared EPP either, its count is not known.
         pods = {lab.get("pod") for lab, _v in rows
                 if (lab.get("namespace") or "") == ns and lab.get("pod")
-                and (not pool.inference_pools or lab.get("name") in pool.inference_pools)}
+                and (lab.get("name") in pool.inference_pools if pool.inference_pools
+                     else not shared or lab.get(traffic.EPP_LABEL) in own_epps)}
         epp_pods = len(pods) if pods else None
     gpu = _gpu_facts(snap, ns) if day in discover.pool_days(ws, ns, upto=day) else None
 
@@ -192,7 +197,8 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                           "ttft_p99_seconds": None, "tpot_p50_ms": None,
                           "provenance": f"requests_per_second: {traffic_label} "
                                         f"in {src}"
-                                        + (f", the pool's own EPPs ({', '.join(sorted(own_epps))})"
+                                        + ((f", the pool's own EPPs ({', '.join(sorted(own_epps))})"
+                                            if own_epps else ", no declared EPPs")
                                            if shared else "")
                                         + ", over 86,400 s. The rest: from raw data "
                                         "once stored (rate context only).",

@@ -6,6 +6,7 @@ EPP's requests, never the whole namespace's.
 """
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -63,3 +64,43 @@ def test_a_server_count_not_known_is_not_left_out_of_the_sum(ws):
     rows["servers"].append(({"namespace": "maple-serving", "llm_d_ai_guide": "x"}, 3))
     f8.write_cluster_replies(ws / "snapshots" / DAY, DAY, rows)
     assert _draft(ws, "maple")["fleet"]["servers"] is None
+
+
+def _epp_rows(ws, *, inference_pools: bool = True, epps: bool = True):
+    """One EPP pod per pool in epp_pool.ready_endpoints (two for maple),
+    and cluster.yaml with or without each pool's inference_pool and the
+    shared pools' declared EPPs (issue 401)."""
+    rows = f8.default_cluster_rows()
+    rows["epp_pools_fallback"] = [
+        ({"namespace": f8.NS[p], traffic.EPP_LABEL: f8.EPP[p], "name": f"{p}-pool",
+          "pod": f"{f8.EPP[p]}-{n}"}, 1) for p in ("maple", "oak", "elm")
+        for n in range(2 if p == "maple" else 1)]
+    f8.write_cluster_replies(ws / "snapshots" / DAY, DAY, rows)
+    doc = copy.deepcopy(f8.CLUSTER)
+    if not inference_pools:
+        for p in doc["pools"]:
+            p.pop("inference_pool")
+    if not epps:
+        doc["epps"] = [e for e in doc["epps"] if e["pool"] == "maple"]
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("inference_pools", [True, False])
+def test_each_pool_in_a_shared_namespace_counts_only_its_own_epp_pods(ws, inference_pools):
+    _epp_rows(ws, inference_pools=inference_pools)
+    oak, elm = _draft(ws, "oak"), _draft(ws, "elm")
+    assert oak["fleet"]["epp_pods"] == 1 and elm["fleet"]["epp_pods"] == 1
+
+
+def test_a_pool_alone_in_its_namespace_counts_every_epp_pod_there(ws):
+    _epp_rows(ws, inference_pools=False)
+    assert _draft(ws, "maple")["fleet"]["epp_pods"] == 2
+
+
+def test_a_shared_pool_with_no_inference_pool_and_no_declared_epp_has_no_epp_count(ws):
+    _epp_rows(ws, inference_pools=False, epps=False)
+    oak = _draft(ws, "oak")
+    assert oak["fleet"]["epp_pods"] is None
+    assert oak["traffic"]["requests_per_second"] is None
+    assert ", no declared EPPs," in oak["traffic"]["provenance"]
+    assert "own EPPs ()" not in oak["traffic"]["provenance"]
