@@ -1656,6 +1656,18 @@ def test_a_so_far_capture_lets_fit_and_cost_start_before_a_finished_day(setup):
     assert _row(doc, "snapshot")["state"] == "not yet"        # days of record still wait
 
 
+def test_a_so_far_capture_does_not_let_fit_and_cost_skip_the_guard(setup):
+    """The capture stands in for the stored day, not for the steps before it."""
+    setup.upto("logins")
+    _so_far_capture(setup.ws)
+    (setup.ws / ".claude" / "settings.json").unlink()
+    doc = setup.status()
+    assert _next(doc) == ("guard", "next") and doc["ready"] == ["guard"]
+    for name in ("fit", "cost"):
+        row = _row(doc, name)
+        assert row["state"] == "not yet" and row["blocked_by"] == ["guard"], name
+
+
 def test_a_so_far_draft_counts_as_a_draft_and_a_full_day_one_wins(tmp_path):
     from ascender.bootstrap import status as st
     ws = tmp_path
