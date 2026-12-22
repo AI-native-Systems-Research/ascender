@@ -649,16 +649,27 @@ def context(cache: Cache, day: str, view: Any, series: wr.Series, length: Any, i
         out["queue_time_p95_s"] = {"not known": f"no {QUEUE}_bucket stored"}
     else:
         role_label = view.pool.role_label
-        t = table("bucket", QUEUE + "_bucket", (role_label,), goals.server_keep(view, None))
+        # by pod too, so a series without the role label gets its role from
+        # the pod name, as the goal check reads it (goals.server_role)
+        t = table("bucket", QUEUE + "_bucket", (role_label, "pod"),
+                  goals.server_keep(view, None))
         if not t.known:
             out["queue_time_p95_s"] = {"not known": t.why}
         else:
+            rows: dict[str, list[wr.Reading]] = {}
+            for (label, pod), row in sorted(t.groups.items()):
+                role = goals.server_role({role_label: label, "pod": pod}, role_label)[0]
+                rows.setdefault(role, []).append(row[i])
             per = {}
-            for (role,), row in t.groups.items():
-                r = row[i]
-                q = wr.quantile(r.value, 0.95) if r.known else None
-                per[role or "(no role)"] = (_r(q) if q is not None else
-                                            {"not known": r.why or "no requests in the window"})
+            for role, rs in sorted(rows.items()):
+                gap = next((r for r in rs if r.missing == wr.GAP), None)
+                known = [r.value for r in rs if r.known]
+                buckets = wr.add_buckets(known)[0] if gap is None and known else None
+                q = wr.quantile(buckets, 0.95) if buckets else None
+                why = (gap.why if gap is not None else
+                       next((r.why for r in rs if not r.known), None) if not known else None)
+                per[role] = (_r(q) if q is not None else
+                             {"not known": why or "no requests in the window"})
             out["queue_time_p95_s"] = per
     return out
 
