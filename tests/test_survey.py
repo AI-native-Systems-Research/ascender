@@ -112,6 +112,26 @@ def _changes(ws: Path, day: str, *, versions: Iterable[Mapping[str, Any]] = ()) 
     p.write_text(json.dumps(doc), encoding="utf-8")
 
 
+#: The pool's Deployments and their revision on every made-up day.
+REVISIONS = {"oak-decode": "4", "oak-prefill": "2"}
+
+
+def _deployments(ws: Path, day: str, revisions: Mapping[str, Optional[str]]) -> Path:
+    """cluster-config/<ns>/deployments.json: name -> revision annotation
+    (None: no annotation)."""
+    items = []
+    for name, rev in sorted(revisions.items()):
+        meta: dict[str, Any] = {"name": name, "namespace": NS}
+        if rev is not None:
+            meta["annotations"] = {"deployment.kubernetes.io/revision": rev}
+        items.append({"metadata": meta, "spec": {"template": {"spec": {"containers": [
+            {"name": "vllm", "image": "made-up/vllm:1"}]}}}})
+    path = ws / "snapshots" / day / "cluster-config" / NS / "deployments.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"items": items}), encoding="utf-8")
+    return path
+
+
 def write_day(ws: Path, day: str, servers, *, slow: set[str], router: bool,
               share_shift: bool = True) -> None:
     epps = [EPP] if router else []
@@ -140,6 +160,7 @@ def write_day(ws: Path, day: str, servers, *, slow: set[str], router: bool,
                         [tf.gauge(day, tf.epp_labels(), lambda t: float(len(servers)))])
     sf.pods_json(ws, {pod: {"node": node, "restarts": 0} for pod, _r, node in servers}, day)
     sf.events_json(ws, [], day)
+    _deployments(ws, day, REVISIONS)
     sf.not_collected(ws, [], day)
     _series_count(snap, rows)
     if day in FLAGGED:
@@ -335,7 +356,7 @@ def test_change_sees_nothing_and_says_what_the_record_hides(ws):
     assert d["seen"] == 0 and d["words"] == "no change seen near the start"
     assert d["parts_not_read"] == 0 and doc["change"]["not_known"] == []
     for k in ("restarts", "pod_starts", "node_moves", "events", "images", "settings",
-              "series_changes"):
+              "series_changes", "rollouts"):
         assert d[k] == [], k
     assert d["series_read"] == {"servers": ITL, "router": "llm_d_epp_ready_endpoints"}
     hidden = fact(doc, "change", "setting values hidden on both days")
@@ -457,6 +478,54 @@ def test_change_sees_a_router_pod_swapped_during_the_day(ws):
     assert x["ended"] == [{"pod": old_pod, "last_hour": "09:00"}]
     assert fact(doc, "change", f"router pods replaced on {first}")["value"] == "yes"
     assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_sees_a_deployment_rollout_from_its_revision(ws):
+    """The decode Deployment rolled out twice on the first flagged day (its
+    revision went from 4 to 6). Pods, events and series show nothing, as
+    when they were saved after the old pods were gone; the revision on
+    deployments.json names the rollouts (issue 245)."""
+    first, second = FLAGGED
+    for day in FLAGGED:
+        _deployments(ws, day, dict(REVISIONS, **{"oak-decode": "6"}))
+        seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["rollouts"] == [{"id": f"{first}/oak-decode", "day": first,
+                              "deployment": "oak-decode", "since": BEFORE[-1], "from": "4",
+                              "to": "6", "steps": 2}]
+    assert d["series_changes"] == [] and d["pod_starts"] == []
+    assert d["seen"] == 1 and d["words"] == "1 change seen near the start"
+    assert doc["change"]["not_known"] == []
+    rolled = fact(doc, "change", f"Deployment oak-decode rolled out by {first}")
+    assert rolled["value"] == "6"
+    assert rolled["file"].endswith(f"snapshots/{first}/cluster-config/{NS}/deployments.json")
+    assert fact(doc, "change", "Deployment oak-decode: revision steps")["value"] == 2
+    assert not [f for f in facts_of(doc, "change") if second in f["what"]
+                and "rolled out" in f["what"]]
+    assert_fields(doc, "change")
+    assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_says_rollouts_are_not_known_with_no_deployments_json(ws):
+    """A window day with no deployments.json is not a day with no rollout:
+    that day, and the day after it (nothing to compare with), are not
+    known; a Deployment with no revision on one side is not known either."""
+    first, second = FLAGGED
+    (ws / "snapshots" / first / "cluster-config" / NS / "deployments.json").unlink()
+    seal(ws, first)
+    _deployments(ws, BEFORE[-1], dict(REVISIONS, **{"oak-prefill": None}))
+    seal(ws, BEFORE[-1])
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["rollouts"] == [] and d["seen"] == 0
+    whats = {n["what"]: n["why"] for n in doc["change"]["not_known"]}
+    assert whats[f"Deployment rollouts on {first}"] == "not found in the snapshot"
+    assert whats[f"Deployment rollouts on {second}"].startswith(
+        f"the revisions on {first} are not known")
+    assert whats[f"Deployment oak-prefill rollouts on {BEFORE[-1]}"].startswith(
+        "no revision annotation")
+    assert d["words"].startswith("no change seen near the start in the parts read")
 
 
 def test_change_counts_a_restart_seen_on_two_days_once(ws):
