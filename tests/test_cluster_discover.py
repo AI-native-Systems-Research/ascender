@@ -424,6 +424,14 @@ def test_model_from_an_env_reference(ref):
     assert cd.model_of(tpl) == "made-up/m-2"
 
 
+@pytest.mark.parametrize("args", [
+    ["vllm", "serve", "/models/m-3", "--served_model_name", "made-up/m-3"],
+    ["--model", "/models/m-3", "--served_model_name=made-up/m-3"]])
+def test_served_model_name_written_with_underscores(args):
+    tpl = {"spec": {"containers": [{"args": args}]}}
+    assert cd.model_of(tpl) == "made-up/m-3"
+
+
 def test_model_left_out_when_the_env_reference_cannot_be_filled_in():
     tpl = {"spec": {"containers": [{
         "args": ["--model", "$(MODEL_NAME)"],

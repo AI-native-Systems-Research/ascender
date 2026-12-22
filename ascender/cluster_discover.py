@@ -868,7 +868,8 @@ def model_of(tpl: Mapping[str, Any]) -> Optional[str]:
         found: dict[str, str] = {}
         for i, w in enumerate(words):
             flag, eq, val = w.partition("=")
-            name = flag.lstrip("-")
+            # vLLM reads `--served_model_name` as `--served-model-name`.
+            name = flag.lstrip("-").replace("_", "-")
             if flag.startswith("-") and name in ("served-model-name", "model"):
                 v = val if eq else (words[i + 1] if i + 1 < len(words) else "")
                 if v and not v.startswith("-"):
