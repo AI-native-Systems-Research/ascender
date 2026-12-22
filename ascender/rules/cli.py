@@ -47,6 +47,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from typing import Optional
 
 
 def _ws(args: argparse.Namespace) -> Path:
@@ -107,8 +108,19 @@ def _pools(args: argparse.Namespace) -> int:
     return 0
 
 
+def _below_one(flag: str, n: Optional[int]) -> bool:
+    """Say STOPPED for a day count below 1: a [-0:] slice would read every
+    stored day, and a negative count all but the oldest."""
+    if n is not None and n < 1:
+        print(f"STOPPED: {flag} must be 1 or more")
+        return True
+    return False
+
+
 def _onboard(args: argparse.Namespace) -> int:
     from ascender.rules import onboard
+    if _below_one("--window", args.window):
+        return 1
     try:
         res = onboard.onboard(_ws(args), args.pool, day=args.day, window=args.window,
                               so_far=args.so_far)
@@ -217,6 +229,8 @@ def _baselines_refresh(args: argparse.Namespace) -> int:
 
 def _baselines(args: argparse.Namespace) -> int:
     from ascender.rules import baselines
+    if _below_one("--days", args.days):
+        return 1
     try:
         doc = baselines.learn(_ws(args), args.pool, upto=args.upto, window=args.days,
                               replay_file=Path(args.from_replay) if args.from_replay else None,
@@ -271,6 +285,8 @@ def _replay(args: argparse.Namespace) -> int:
 
 def _health(args: argparse.Namespace) -> int:
     from ascender.rules import health
+    if _below_one("--days", args.days):
+        return 1
     doc = health.check(_ws(args), args.pool, upto=args.upto, window=args.days)
     print("\n".join(health.lines(doc)))
     print(f"  written: {doc['path']}")

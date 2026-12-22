@@ -226,6 +226,22 @@ def test_health_prints_its_lines_and_where_it_wrote(ws, monkeypatch, capsys):
     assert seen == {"upto": "2026-02-03", "window": 5}
 
 
+@pytest.mark.parametrize("cmd,mod,name,flag", [
+    ("onboard", onboard, "onboard", "--window"),
+    ("baselines", baselines, "learn", "--days"),
+    ("health", health, "check", "--days"),
+])
+@pytest.mark.parametrize("n", ["0", "-1"])
+def test_a_day_count_below_one_is_refused(ws, monkeypatch, capsys, cmd, mod, name, flag, n):
+    """A count of 0 or below is refused, never read as "every stored day"
+    (a [-0:] slice) or "all but the oldest" (a negative one)."""
+    called = []
+    monkeypatch.setattr(mod, name, lambda *a, **k: called.append(k))
+    rc, out = run(capsys, cmd, "--workspace", str(ws), "--pool", "oak", flag, n)
+    assert (rc, out) == (1, f"STOPPED: {flag} must be 1 or more\n")
+    assert called == []
+
+
 # --------------------------------------------------------------------------- #
 # tools
 # --------------------------------------------------------------------------- #
