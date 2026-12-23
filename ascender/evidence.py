@@ -686,7 +686,11 @@ def _hours_record(p: Mapping[str, Any], day: str, tiers_doc: Optional[Mapping[st
         cap = f"busiest hour {clock(s)} UTC: {fmt(x, 'per_s')}" + (
             f", normal day mean {fmt(normal, 'per_s')}" if normal is not None else "")
         if all(x == 0 for _s, x in known):
-            cap = "no requests that day"
+            # Missing is never zero: an hour not read may hold the requests.
+            gone = len(pts) - len(known)
+            cap = ("no requests that day" if not gone else
+                   f"no requests in the hours read; {gone} of {len(pts)} hours could not "
+                   "be read")
     return _record("shape", "request rate by hour", [line("request rate", pts)], unit="per_s",
                    span=[t0, t0 + DAY_S],
                    baseline=({"value": normal, "words": "normal day mean"}
