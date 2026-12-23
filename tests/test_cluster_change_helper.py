@@ -99,6 +99,24 @@ def test_turning_off_the_setup_agent_with_nothing_named(ws):
     assert _guide(ws)["helper_command"] is False
     with pytest.raises(cc.ClusterChangeError, match="already off"):
         _draft(ws, clear_helper_command=True)
+    # Turned back on: the card says it was off, not "none".
+    res = _draft(ws, set_helper_command='["claude", "-p"]')
+    assert any("guide.helper_command): off -> [claude, -p]" in x
+               for x in res["explain"]["lines"])
+
+
+def test_taking_the_command_out_says_the_setup_agent_comes_back(ws, tmp_path):
+    # A whole-file draft that drops helper_command: false turns the setup
+    # agent back on, so the card lists it as a widening, and the go is the
+    # owner's alone.
+    _approve(ws, _draft(ws, clear_helper_command=True))
+    whole = tmp_path / "proposed.yaml"
+    whole.write_text((ws / "cluster.yaml").read_text().replace("  helper_command: false\n", ""))
+    res = cc.draft(ws, why="a made-up reason", by=WHO, file=whole, name="helper-back")
+    assert any("Takes the helper bot's command out (was off)" in x
+               for x in res["explain"]["lines"])
+    assert any("runs the agent setup was run with" in x for x in res["explain"]["widens"])
+    assert "guide.helper_command" in cc.owner_only_changes(ws, cc.load(ws, res["name"]))
 
 
 @pytest.mark.parametrize("kw, words", [

@@ -1017,6 +1017,14 @@ def _epp_words(e: scope.Epp) -> str:
     return f"{e.name} ({e.role}" + (f", since {e.since}" if e.since else "") + f", pool {e.pool})"
 
 
+def _helper_words(value: Any) -> str:
+    """guide.helper_command as a card says it: "off" for false, "none"
+    when it is not there."""
+    if value is False:
+        return "off"
+    return _flow(_plain(value)) if value else "none"
+
+
 def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
             old: scope.Cluster, new: scope.Cluster) -> dict[str, Any]:
     """{"lines": what changes, "widens": what it widens, "new_reads": the
@@ -1164,13 +1172,17 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
                      + (_flow(_plain(was_h)) if was_h else "the agent setup was run with")
                      + "): the page's chat asks no agent until you turn it on again.")
     elif og.get(HELPER_KEY) != ng.get(HELPER_KEY) and ng.get(HELPER_KEY) is None:
+        was_h = og.get(HELPER_KEY)
         lines.append(f"Takes the helper bot's command out (was "
-                     f"{_flow(_plain(og.get(HELPER_KEY)))}): the page's helper goes back to "
-                     "the agent setup was run with.")
+                     f"{_helper_words(was_h)}): the page's helper "
+                     "goes back to the agent setup was run with.")
+        widens.append("the helper bot: the local page runs the agent setup was run with (the "
+                      "one the workspace's guard file is for) once per question you ask it, "
+                      "with ASCENDER_UNATTENDED=1")
     elif og.get(HELPER_KEY) != ng.get(HELPER_KEY):
         was_h = og.get(HELPER_KEY)
         lines.append(f"Helper bot command (guide.helper_command): "
-                     f"{_flow(_plain(was_h)) if was_h else 'none'} -> "
+                     f"{_helper_words(was_h)} -> "
                      f"{_flow(_plain(ng.get(HELPER_KEY)))}.")
         widens.append(f"the helper bot: the local page runs {_flow(_plain(ng.get(HELPER_KEY)))} "
                       "once per question you ask it, with ASCENDER_UNATTENDED=1")
