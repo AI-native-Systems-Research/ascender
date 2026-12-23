@@ -104,6 +104,11 @@ A change should add no new problem. Today one skill already fails it:
   only you do" in [docs/getting-started.md](docs/getting-started.md).
   Code must not take these steps without the owner's own yes, and a
   scheduled session (`ASCENDER_UNATTENDED=1`) must not record them.
+- One card per decision; pods, days and flags are evidence. When many
+  things ask the owner the same question with the same choices, write
+  one inbox card and list them on it. Key the card by what the owner
+  decides (a namespace and a set of pools, say), not by a pod name, so a
+  rollout or a day with missing data does not ask again.
 
 ## Docs
 
