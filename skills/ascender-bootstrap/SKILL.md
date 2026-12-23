@@ -324,8 +324,8 @@ probe again first (the probe step is `next` again).
 4. Draft:
    `ascender bootstrap files draft --workspace <folder> --by <you> --clone vllm=<path> --clone llm-d-router=<path>`
    Add `--days N` or `--start YYYY-MM-DD`, and `--env NAME` for each name
-   the owner gave. It never drafts over a file that is there: the owner
-   edits that one by hand.
+   the owner gave. The owner edits a file already there by hand. To move recording.yaml's start,
+   preview `ascender recording set-start DAY`; on their yes add `--confirm --by <owner-name>`.
 5. Explain each file from what it printed, and show the files. Ask for the
    owner's yes; their reply must hold the short code.
 6. `ascender bootstrap files approve --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`

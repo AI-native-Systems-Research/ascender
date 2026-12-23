@@ -100,9 +100,13 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
     lines = vd.ledger(ws)
     after = lines[-1]["day"] if lines else None
     days = []
+    rstart = _recording_start(ws)
     start = seed.get("first_day") or (lines[0]["day"] if lines else None)
     if start is None:
-        known = sorted(set(recorded_days(ws)) | set(due))
+        # A new chain starts no earlier than the recording start: a day
+        # folder before it is never recorded again (issue #416).
+        known = sorted(d for d in set(recorded_days(ws)) | set(due)
+                       if rstart is None or d >= rstart)
         if not known:
             return [], "no day is recorded yet"
         start = known[0]
@@ -120,9 +124,24 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
             mine = None if watched is None else set(watched)
             why = "".join(f"; pool {p} is left out of its list: {w}" for p, w in left.items()
                           if mine is None or p in mine)
+            if rstart is not None and s < rstart:
+                why += (f". {s} is before the recording start {rstart} in recording.yaml, "
+                        f"so it will never be recorded: run `ascender recording set-start "
+                        f"{rstart}` to see how the verdict chain starts again")
             return days, f"{s} is not complete yet; later verdicts wait for it{why}"
         days.append(s)
     return days, None
+
+
+def _recording_start(ws: Path) -> Optional[str]:
+    """recording.yaml's start, or None when there is none to read."""
+    from ascender.recorder import daily as rdaily
+    if not (Path(ws) / "recording.yaml").is_file():
+        return None
+    try:
+        return rdaily.recording_start(Path(ws)).isoformat()
+    except Exception:  # noqa: BLE001 - the files step says why; the plan goes on
+        return None
 
 
 # --------------------------------------------------------------------------- #

@@ -745,6 +745,23 @@ names each such pool and tool, with the reason, and so does the top of
 `ascender map` for the latest day. That pool's day is not a quiet one for
 that tool: the tool did not look.
 
+**Moving the recording start.** `ascender recording set-start DAY` moves
+`start` in `recording.yaml` and keeps the verdict chain in step. Without
+`--confirm` it only says which days become due or stop being due, and what
+happens to the chain. With `--confirm --by NAME` it keeps the old file as
+`recording.yaml.bak-<day>`, changes only `start`, and adds an event to
+`events.jsonl`. If the chain would wait on a day before the new start that
+is not complete (the daily run never records it), the chain starts again:
+its verdicts, the ledger, `seed.json` and every pool's state move to
+`set-aside/verdicts-<day>/` (never deleted; the seeds stay), and the next
+`ascender snapshot` runs verdicts from the new start. Moving the start
+later over complete days only moves the start. Moving it earlier records
+the new early days, but the chain does not judge them unless you add
+`--restart`; then the verdicts run again offline from the stored days, and
+the next tick runs those days again. A chain that waits on a day before
+the start is named by `ascender snapshot` and `ascender bootstrap status`,
+with this command. It is refused in an unattended session.
+
 **Summed exports.** The EPP's per-request histograms (time to first
 token, request time, time per output token, prompt, answer and cached
 tokens) carry `fairness_id`, one value per caller, which makes them about

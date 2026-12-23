@@ -532,7 +532,7 @@ def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence
                          "collect.yaml by hand to change it")
     if "recording.yaml" not in todo and (days is not None or start is not None):
         raise FilesError("recording.yaml is there already, so --days and --start are not "
-                         "used; edit recording.yaml by hand to change it")
+                         "used; to change its start, run `ascender recording set-start DAY`")
     if "recording.yaml" in todo:
         s = start_day(ws, today=today, days=days, start=start)
         texts["recording.yaml"] = render_recording(s["start"], day)
