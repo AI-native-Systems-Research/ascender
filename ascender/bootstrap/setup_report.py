@@ -314,6 +314,22 @@ def _status(ws: Path, environ: Mapping[str, str], today: Optional[date],
                     lambda: status.status(ws, environ=environ, today=today, repo=repo), None)
 
 
+def off_path(ws: Path, *, today: Optional[date] = None) -> int:
+    """How many things the records show off the normal path: the agent's
+    notes, open or closed, and days missed and recorded later. These are the
+    report's "not the normal path" part and its open notes. It is the count
+    `bootstrap status` gives in one line; it does not call status, and it
+    reads local files only."""
+    unread: list[str] = []
+    day = today or datetime.now(timezone.utc).date()
+    return len(notes(read_events(ws, unread))) + len(_days(ws, day, unread)["missed_then_done"])
+
+
+def again(ws: Path) -> str:
+    """The command that makes the report again."""
+    return f"ascender bootstrap report --workspace {shlex.quote(str(ws))}"
+
+
 def _item(text: str, *, said: bool = False) -> dict[str, Any]:
     return {"text": text, "from": "the agent said" if said else "checked"}
 
@@ -374,7 +390,7 @@ def build(ws: Path, *, environ: Optional[Mapping[str, str]] = None,
     parts["cant_know"] = [_item(t) for t in CANT_KNOW]
     return {"schema": SCHEMA, "workspace": str(ws), "made_at": ledger.now_text()
             if now is None else moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "again": f"ascender bootstrap report --workspace {shlex.quote(str(ws))}",
+            "again": again(ws),
             "parts": parts, "unread": unread}
 
 
