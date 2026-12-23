@@ -1279,6 +1279,18 @@ missed. A goal named before goals lived on flags counts as chosen. A merge keeps
 merged finding's answers to the pool twin's questions (model, chip) when
 both findings are of one pool. The host's own guards are in `references/host-setup.md`.
 
+Waste can be a goal of its own, set per pool in `objective.yaml` outside
+the `goals:` list: `waste: {state: "on", by: Avery, at: "2026-12-22",
+servers: may-change, keep_spare: 0}`. The state is `on` or `off`, and
+`off` says who turned it off and on which day; no `waste` key means
+nobody has decided yet. YAML reads a bare `on` as true, so `on`, `"on"`
+and `true` mean the same. `servers` (`may-change`, the default, or
+`fixed`) says whether the number of servers may change, and `keep_spare`
+(0 by default, or per role like `{prefill: 1}`) how many spare servers
+you keep. A key that leaves them out means the defaults, and Ascender
+writes both whenever it writes the key. The goal ID `waste` is kept for
+it: `ascender objective check` refuses a goal in `goals:` with that ID.
+
 ## The scheduled run
 
 After the tick and the grouping, the same scheduled session runs the
