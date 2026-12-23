@@ -1162,7 +1162,11 @@ def test_servers_in_two_endpoint_lists_offer_no_edit(ws):
     _run(ws)
     card = _pool_cards(ws, D2)["server-in-two-pools"]
     assert [c["choice"] for c in card["choices"]] == ["wait", "say"]
-    assert "Nothing in cluster.yaml can settle this" in card["body"]
+    # Merging the pools settles it when they are one pool behind two
+    # routers (issue #420), so the card no longer says nothing can.
+    assert "Nothing in cluster.yaml can settle this" not in card["body"]
+    assert "Merging helps only when pools oak and pine are really one pool" in card["body"]
+    assert "Ascender never edits cluster.yaml for this card" in card["body"]
     text = (inbox.inbox_dir(ws) / f"{card['item_id']}.md").read_text()
     assert "# value:" not in text
 

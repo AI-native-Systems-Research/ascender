@@ -901,13 +901,32 @@ longer asks about it:
   card that names them. A provisional pool whose list names a server
   another pool's list names too gets its card, so the owner can add it
   to that pool.
-- Servers in two pools' endpoint lists are still a card ("in two pools"),
-  with only `wait`. When both are declared pools, nothing in
-  `cluster.yaml` can settle it: the InferencePools' pod selectors
-  overlap. When one is a provisional pool, adding its InferencePool to
-  the other pool settles it (its possible-new-pool card's `declare` with
-  `value:` that pool, or `ascender cluster change draft
-  --why TEXT --by NAME --add-inference-pool POOL=IP`); the card says so.
+- Servers in two pools' endpoint lists are one card ("servers in two
+  pools") per namespace and exact set of pools, not one per pod. It says
+  how many servers they share, names a few of them and counts the rest.
+  A pod also in a third pool's list is on the card for the three pools,
+  not on the first one. The daily view has one "To confirm" line for the
+  set. The card offers only `wait` and `say`, and neither edits anything.
+  `wait` means Ascender stops asking while the overlap lasts; the daily
+  view still shows it. The InferencePools' pod selectors overlap, so the
+  same servers are checked for each pool, and one problem may show up as
+  two findings. If the pools are really one pool behind two routers,
+  declaring both InferencePools under one pool settles it (`ascender
+  cluster change draft --why TEXT --by NAME --add-inference-pool POOL=IP
+  --retire-pool OTHER`); the card says how. When one is a provisional
+  pool, adding its InferencePool to the other pool settles it (its
+  possible-new-pool card's `declare` with `value:` that pool); the card
+  says so.
+- The card stays the same while the overlap lasts, also when a rollout
+  gives every pod a new name. On each later day whose endpoint lists
+  were usable for each of its pools, an open card shows the count that
+  day and the count when first seen. A day whose lists could not be read
+  changes nothing and closes nothing, and the day after it asks nothing
+  new. An overlap that ended and came back gets a new card. A card the
+  owner answered is never written again; its `change-answered` event
+  keeps the pools, the count and the pod names the card showed. Cards
+  written one per pod before this are marked "replaced by" the card for
+  their set of pools.
 
 On a day scoped by label, the cards stay, but each offers only choices
 that can be acted on. A `fix` shows the form its value needs in the
@@ -920,8 +939,10 @@ An earlier day's server card (`server-in-no-pool`, `server-in-two-pools`,
 check was read and no longer shows it, and no later stored day shows it
 again. A day that cannot place the servers (an EPP in the namespace gave
 no usable list, or the pods' names are not known) closes nothing, and a
-card about a server in two pools' endpoint lists closes only on a day
-whose lists were read and usable for both pools. A `possible-new-pool` card closes once its InferencePool is
+card about servers in two pools' endpoint lists closes only on a day
+whose lists were read and usable for each of its pools, once no server
+is in all of their lists. When the servers are in another set of pools'
+lists instead, it says so and names that set's card. A `possible-new-pool` card closes once its InferencePool is
 watched as a provisional pool. Only open cards with no answer close, and
 a day ticked again out of order closes nothing newer than itself. The
 card is marked handled by the tick, with why; nothing in `cluster.yaml`

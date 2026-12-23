@@ -213,7 +213,8 @@ def test_a_card_from_the_endpoint_lists_needs_a_lists_day_to_close(ws, d3, close
     res = _end(ws, D3)
     assert (card in res["cleared"]) is closes
     if closes:
-        assert "is in one pool's endpoint list only" in inbox.handled(ws)[card]["result"]
+        assert "in the endpoint lists of pools oak and pine together any more" in \
+            inbox.handled(ws)[card]["result"]
     else:
         assert _states(ws)[card] == "open"
 

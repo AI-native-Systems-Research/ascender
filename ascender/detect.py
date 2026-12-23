@@ -622,8 +622,16 @@ def changes_from_checks(cluster: scope.Cluster, checks: Mapping[str, Any]) -> li
     servers = checks["servers"]
     for u in servers["unassigned"]:
         out.append(_record(cid, CLUSTER, "server_in_no_pool", u["message"]))
+    # Servers in the endpoint lists of the same pools are one line per set of
+    # pools, the pods as evidence (issue #420); other rows one each.
+    from ascender.changes import pools as poolmod
     for t in servers["in_two_pools"]:
+        if t.get("from") == "endpoint_lists" and t.get("pod"):
+            continue
         out.append(_record(cid, CLUSTER, "server_in_two_pools", t["message"]))
+    for g in poolmod.overlap_groups(servers["in_two_pools"]):
+        out.append(_record(cid, CLUSTER, "server_in_two_pools",
+                           poolmod.overlap_message(g["namespace"], g["pools"], g["pods"])))
     for pool in cluster.pools:
         for note in servers["pools"][pool.id]["notes"]:
             kind = "server_label_inferred" if "inferred, not confirmed" in note else "servers"
