@@ -620,9 +620,11 @@ def test_idle_servers_and_traffic_that_grew_point_to_capacity_leads(tmp_path):
     (ws / "signals" / f"{DAY}.json").write_text(json.dumps({"signals": [
         {"fingerprint": "fp-rate", "value": 3.0, "normal": 1.0}]}))
     leads = CAP.leads_for(ws, case)
-    # The peer-group flag is no "one server fewer" lead (issue 403).
-    assert [x["setting"] for x in leads] == ["one prefill server fewer", "load"]
-    assert [x["kind"] for x in leads] == ["hardware", "traffic"]
+    # The peer-group flag is no "one server fewer" lead (issue 403), and the
+    # idle headroom flag alone is none either: only a role the room check
+    # finds room in leads to it (issue 404, tests/test_room.py).
+    assert [x["setting"] for x in leads] == ["load"]
+    assert [x["kind"] for x in leads] == ["traffic"]
     assert all(x["cost"] == "simulator" and x["state"] == "open" for x in leads)
     from ascender.cases import leads as leads_mod
     for x in leads:
@@ -631,13 +633,14 @@ def test_idle_servers_and_traffic_that_grew_point_to_capacity_leads(tmp_path):
     # Traffic that fell is no "load xk" lead.
     (ws / "signals" / f"{DAY}.json").write_text(json.dumps({"signals": [
         {"fingerprint": "fp-rate", "value": 0.5, "normal": 1.0}]}))
-    assert [x["setting"] for x in CAP.leads_for(ws, case)] == ["one prefill server fewer"]
+    assert CAP.leads_for(ws, case) == []
     assert CAP.leads_for(ws, {"signals": []}) == []
     words = CAP.leads_words(leads)
-    assert "\"one prefill server fewer\"" in words and "start nothing" in words
+    assert "\"load\"" in words and "start nothing" in words
     q = stages._question({"case_id": CASE, "title": "Made-up", "pool_id": "pool-a",
                           "signals": case["signals"]}, ws)
-    assert "capacity leads for the simulator" in q
+    assert "capacity leads for the simulator" not in q      # the rate fell, no room known
+    assert "is no \"one server fewer\" lead" in q
 
 
 def _peer_ws(tmp_path, *, router: bool):

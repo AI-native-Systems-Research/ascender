@@ -68,6 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
     # Busy periods: each pool's busy windows, the goals and rules judged on them.
     from ascender import busy_cli
     busy_cli.add_parser(sub)
+    # Room at peak: could each role lose one server at its busiest time (offline).
+    from ascender import room
+    room.add_parser(sub)
     tick.add_parser(sub)
     cases_cli.add_parser(sub)
     # What this machine and session can do for a study, found before a

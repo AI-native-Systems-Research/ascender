@@ -1285,9 +1285,15 @@ def _question(case: Mapping[str, Any], ws: Optional[Path] = None) -> str:
     # point to a capacity lead. A lead only: it starts nothing.
     if ws is not None:
         from ascender.sim import capacity
-        cap = capacity.leads_words(capacity.leads_for(ws, case))
+        # Issue #404: only a role with room at its busiest time leads to
+        # "one server fewer"; an idle flag with no room says why not.
+        found = capacity.room_for(ws, case)
+        cap = capacity.leads_words(capacity.leads_for(ws, case, found=found))
         if cap:
             q += f" {cap}"
+        no_room = capacity.room_words(found)
+        if no_room:
+            q += f" {no_room}"
         # Issue #403: a peer-group flag points to the router and compare
         # checks, never to "one server fewer". Suggestions only.
         peers = capacity.peer_group_words(ws, case)

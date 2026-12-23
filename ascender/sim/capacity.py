@@ -28,13 +28,20 @@ twin's traffic's problem windows (traffic.json `windows`, the ones not
 warm-up), with the hour before it that the traffic holds (busiest, trim),
 and the answer says the day's peak was not run.
 
-**Leads** (leads_for). A finding whose flags say servers sit idle (a
-headroom entry of idle capacity) gets the lead "one server fewer"; a
-finding whose flags say traffic grew (the workload shape alert: the request
-rate above its normal, the median of the 7 days before) gets the lead
-"load xk". They are leads only: they are offered in the finding's question,
-and the agent puts them on the leads list if they fit. A flag never starts
-a run.
+**Leads** (leads_for). "One server fewer" is offered only for a role that
+has spare room at its busiest time (ascender/room.py, #404): the room check
+on the newest day of the finding's idle flags (a headroom entry of idle
+capacity) answers `room` for it. The lead names that role ("one prefill
+server fewer", "one decode server fewer", or "one server fewer" in a pool
+with no prefill/decode split). An idle flag alone is no such lead: uneven
+load is not spare room, and the role may need every server at its peak.
+When the check answers `no room` or `can't tell`, the finding's question
+says so, with why (room_words). A finding whose flags say traffic grew (the
+workload shape alert: the request rate above its normal, the median of the
+7 days before) gets the lead "load xk". They are leads only: they are
+offered in the finding's question, and the agent puts them on the leads
+list if they fit. A flag never starts a run, and a twin run still needs its
+plan and its go.
 
 A peer-group flag (one server against its peers, on a metric whose low side
 reads as idle) is no "one server fewer" lead, whichever side of its peers
@@ -404,30 +411,102 @@ def _grew(ws: Path, sig: Mapping[str, Any]) -> bool:
     return False
 
 
-def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _idle(case: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """(the titles of the finding's idle-server flags, the days they were
+    seen, sorted)."""
+    titles, days = [], set()
+    for sig in case.get("signals") or []:
+        key = sig.get("key") or {}
+        src = sig.get("source") or key.get("source")
+        if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
+            titles.append(f"the headroom flag "
+                          f"{sig.get('title') or sig.get('what') or key.get('entry')}")
+            days.update(str(d) for d in sig.get("days") or [] if d)
+            if sig.get("last_seen"):
+                days.add(str(sig["last_seen"]))
+    return titles, sorted(days)
+
+
+def room_for(ws: Path, case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """The room check (ascender/room.py) for the finding's pool, on the
+    newest stored day of its idle-server flags: {"day", "pool", "roles"} or
+    {"day", "pool", "why"}; None when it has no idle-server flag."""
+    from ascender import room
+    titles, days = _idle(case)
+    if not titles:
+        return None
+    pool_id = str(case.get("pool_id") or "")
+    stored = [d for d in days if (Path(ws) / "snapshots" / d).is_dir()]
+    if not stored:
+        return {"day": days[-1] if days else None, "pool": pool_id, "titles": titles,
+                "why": "no stored day of its idle-server flags to read"}
+    day = stored[-1]
+    try:
+        doc = room.find_day(Path(ws), day, pools=[pool_id])
+    except (OSError, ValueError, KeyError) as exc:     # RoomError, ScopeError are ValueErrors
+        return {"day": day, "pool": pool_id, "titles": titles,
+                "why": f"the room check could not run: {exc}"}
+    p = (doc.get("pools") or {}).get(pool_id)
+    if p is None:
+        return {"day": day, "pool": pool_id, "titles": titles,
+                "why": f"pool {pool_id!r} is not in cluster.yaml"}
+    if not p.get("roles"):
+        return {"day": day, "pool": pool_id, "titles": titles,
+                "why": p.get("why") or "no servers read"}
+    return {"day": day, "pool": pool_id, "titles": titles, "roles": p["roles"]}
+
+
+def room_words(found: Optional[Mapping[str, Any]]) -> str:
+    """For the finding's question: why its idle-server flags are no "one
+    server fewer" lead (no role has room), or ""."""
+    from ascender import room
+    if not found:
+        return ""
+    roles = found.get("roles") or {}
+    if any(a.get("answer") == room.ROOM for a in roles.values()):
+        return ""
+    day = found.get("day")
+    why = ("; ".join(room.role_words(r, a) for r, a in sorted(roles.items()))
+           if roles else f"{room.CANT_TELL}: {found.get('why')}")
+    return (f"Its idle-server flag{'s' if len(found.get('titles') or []) > 1 else ''} "
+            f"({'; '.join(found.get('titles') or [])}) "
+            f"{'are' if len(found.get('titles') or []) > 1 else 'is'} no \"one server fewer\" "
+            f"lead: no role has room at its busiest time on {day} ({why}). See `ascender room "
+            f"--day {day}`. Only a role with room leads to \"one server fewer\".")
+
+
+_UNSET: Any = object()
+
+
+def leads_for(ws: Path, case: Mapping[str, Any], *, found: Any = _UNSET
+              ) -> list[dict[str, Any]]:
     """The capacity leads the finding's flags point to (module doc,
-    "Leads"), each in the leads list's fields, open. [] when none."""
+    "Leads"), each in the leads list's fields, open. [] when none. `found`:
+    room_for's answer, when the caller has it already."""
+    from ascender import room
     out: list[dict[str, Any]] = []
-    idle: list[tuple[Optional[str], str]] = []
     grew: list[str] = []
     for sig in case.get("signals") or []:
         key = sig.get("key") or {}
         src = sig.get("source") or key.get("source")
         title = str(sig.get("title") or sig.get("what") or key.get("entry") or src)
-        if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
-            idle.append((IDLE_HEADROOM[str(key["entry"])], f"the headroom flag {title}"))
-        elif src == "shape" and key.get("dimension") in RATE_DIMENSIONS and _grew(ws, sig):
+        if src == "shape" and key.get("dimension") in RATE_DIMENSIONS and _grew(ws, sig):
             grew.append(f"the workload shape flag {title}")
-    for role in dict.fromkeys(r for r, _saw in idle):
-        saw = "; ".join(s for r, s in idle if r == role)
-        setting = f"one {role + ' ' if role else ''}server fewer"
+    if found is _UNSET:
+        found = room_for(ws, case)
+    for role, a in sorted(((found or {}).get("roles") or {}).items()):
+        if a.get("answer") != room.ROOM:
+            continue
+        setting = f"one {'' if role == room.ALL else role + ' '}server fewer"
         out.append({
             "look": f"{setting}, on the pool twin",
             "shows": (f"whether the pool still meets its goals in its busiest window with "
                       f"{setting}: if it does, that server is not needed then"),
             "uses": "the pool twin and its traffic (a BLIS run)", "cost": "simulator",
-            "likely": "medium", "saw": f"servers sit idle: {saw}", "kind": "hardware",
-            "state": "open", "setting": setting})
+            "likely": "medium",
+            "saw": (f"servers sit idle: {'; '.join(found['titles'])}; and the room check on "
+                    f"{found['day']} says {room.role_words(role, a)}"),
+            "kind": "hardware", "state": "open", "setting": setting})
     if grew:
         out.append({
             "look": "the pool under more traffic (load xk), on the pool twin",
