@@ -128,6 +128,10 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
                 why += (f". {s} is before the recording start {rstart} in recording.yaml, "
                         f"so it will never be recorded: run `ascender recording set-start "
                         f"{rstart}` to see how the verdict chain starts again")
+            else:
+                not_built = rlists.list_not_built(ws / "snapshots" / s)
+                if not_built is not None:
+                    why += "; " + reused_text(s, not_built)
             return days, f"{s} is not complete yet; later verdicts wait for it{why}"
         days.append(s)
     return days, None
@@ -142,6 +146,49 @@ def _recording_start(ws: Path) -> Optional[str]:
         return rdaily.recording_start(Path(ws)).isoformat()
     except Exception:  # noqa: BLE001 - the files step says why; the plan goes on
         return None
+
+
+def reused_text(day: str, why: str) -> str:
+    """What to say about a day recorded with another day's list (#417)."""
+    return (f"its own question list could not be built ({why}), so it was recorded with "
+            "another day's list. The next run builds it again; once the cause is fixed, "
+            f"`ascender snapshot --redo {day}` records the day afresh instead")
+
+
+def reused_waits(ws: Path) -> list[dict[str, str]]:
+    """[{"day", "why"}] for each stored day after the newest verdict that was
+    recorded with another day's list, oldest first: the verdicts wait on the
+    first of them. A day before the recording start is left out: it is never
+    recorded again, so neither the next run nor --redo helps it. Reads files
+    only."""
+    from ascender.recorder import lists as rlists
+    rstart = _recording_start(ws)
+    lines = vd.ledger(ws)
+    after = lines[-1]["day"] if lines else ""
+    snaps = ws / "snapshots"
+    out = []
+    for folder in (wrap.day_folders(snaps) if snaps.is_dir() else []):
+        if folder.name <= after or (rstart is not None and folder.name < rstart):
+            continue
+        try:
+            why = rlists.list_not_built(folder)
+        except (OSError, ValueError):
+            continue
+        if why is not None:
+            out.append({"day": folder.name, "why": why})
+    return out
+
+
+def reused_wait_line(ws: Path) -> Optional[str]:
+    """One plain line naming the oldest reused day the verdicts wait on, its
+    current error, and the way out; None when there is none."""
+    waits = reused_waits(ws)
+    if not waits:
+        return None
+    w = waits[0]
+    more = f" ({len(waits) - 1} later day(s) too)" if len(waits) > 1 else ""
+    return (f"{w['day']} holds back every later verdict{more}: "
+            f"{reused_text(w['day'], w['why'])}.")
 
 
 # --------------------------------------------------------------------------- #

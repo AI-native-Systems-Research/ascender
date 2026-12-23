@@ -1000,6 +1000,14 @@ seeds, below),
 on a scratch copy), `ascender snapshot labels --day D`, and
 `ascender objective questions|draft|check` (each pool's goals).
 
+A day whose own question list could not be built is recorded with another
+day's list. It stays due, and every later verdict waits on it. The preview,
+`ascender bootstrap status` and `ascender map --top` name the day and the
+error. `ascender snapshot --redo DAY` records one day afresh: a preview
+by default, `--confirm` to run. It moves the day's folder to
+`snapshots/_set-aside/` (never deleted) and logs an event. It refuses a
+day the verdict ledger holds, and a day Prometheus no longer fully holds.
+
 **Seeds: where a pool's memory starts.** The detectors remember past
 windows per pool (`tool-state/<pool>/`). A seed is that memory as of the
 end of one day, frozen and named: `tool-state/_seeds/<pool>/<seed-id>/`,

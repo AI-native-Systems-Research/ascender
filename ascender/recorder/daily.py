@@ -93,8 +93,11 @@ def _note_missed(workspace: Path, day: date, why: str) -> None:
 
 
 def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 0.5,
-              out=print) -> int:
+              out=print, only: Optional[list[date]] = None) -> int:
+    """`only`: record just these of the due days (`ascender snapshot --redo`)."""
     due = days_due(workspace)
+    if only is not None:
+        due = [d for d in due if d in set(only)]
     if not due:
         out("Nothing due: every day up to yesterday is complete.")
         return 0
@@ -239,16 +242,34 @@ def preview_plan(ws: Path, due: list[date], *, say=print) -> dict[str, Any]:
         day = d.isoformat()
         built: Optional[list[Question]] = None
         unlisted: dict[str, str] = {}
-        if not (ws / "snapshots" / day / "questions.jsonl").is_file():
+        snap = ws / "snapshots" / day
+        # A day recorded with another day's list stays due so the run builds
+        # its own list again: the preview tries that build too (#417).
+        reused = (snap / "questions.jsonl").is_file() and lists.list_was_reused(snap)
+        if reused or not (snap / "questions.jsonl").is_file():
             try:
                 b = lists._build(d, DETECTORS, ws)
                 built, unlisted = b.questions, dict(b.unlisted)
             except Exception as exc:  # noqa: BLE001 - the preview says so and goes on
-                say(f"The question list for {d} cannot be built: {type(exc).__name__}: "
-                    f"{exc}. The run would reuse another day's list.")
+                if reused:
+                    say(f"The question list for {d} still cannot be built: "
+                        f"{type(exc).__name__}: {exc}. The day was recorded with another "
+                        "day's list; the run would reuse one again, and the day stays due.")
+                else:
+                    say(f"The question list for {d} cannot be built: {type(exc).__name__}: "
+                        f"{exc}. The run would reuse another day's list.")
+        replies = snap / "replies" / "replies.jsonl"
+        if reused and built is not None:
+            # As the run asks once write_snapshot has put the built list in.
+            todo = record.pending([buildinfo_question()] + list(built)
+                                  + record.extra_questions(day, ws), replies)
+            say(f"The question list for {d} builds now: {len(todo)} questions still to ask. "
+                "The run replaces the reused list with it.")
+        else:
+            todo = None
         try:
-            todo = record.pending(record.day_questions(day, ws),
-                                  ws / "snapshots" / day / "replies" / "replies.jsonl")
+            if todo is None:
+                todo = record.pending(record.day_questions(day, ws), replies)
         except FileNotFoundError:
             # buildinfo, then the list, then the recorder's extras for the day
             # (the shared traffic questions, and each namespace's EPP build info).

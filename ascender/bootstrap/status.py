@@ -850,6 +850,13 @@ def check_snapshot(ctx: Context) -> Check:
     broken: list[str] = []
     done = [d for d in found if _complete(ws, d, broken)]
     cant = f" (could not read {'; '.join(broken[:2])})" if broken else ""
+    from ascender.snapshot import daily as sdaily
+    try:
+        reused = sdaily.reused_wait_line(ws)      # a day recorded with another's list (#417)
+    except (OSError, ValueError):
+        reused = None
+    if reused and not done:
+        notes.append(reused)
     if not done:
         if found:
             return Check(False, f"{len(found)} day(s) started, none complete yet; run it "
@@ -865,8 +872,11 @@ def check_snapshot(ctx: Context) -> Check:
         return Check(False, f"{len(done)} day(s) complete, but {len(left)} day(s) up to "
                             f"{found[-1].isoformat()} are not ({shown}): the snapshot "
                             "stopped part way, or a day could not be recorded. Run the "
-                            "snapshot preview again: it asks only for what is missing" + cant,
+                            "snapshot preview again: it asks only for what is missing" + cant
+                            + (f". {reused.rstrip('.')}" if reused else ""),
                      notes=notes)
+    if reused:
+        notes.append(reused)
     newer = _days(found[-1] + timedelta(days=1), yesterday)
     if newer:
         notes.append(f"{len(newer)} newer finished day(s) are not recorded yet (through "
