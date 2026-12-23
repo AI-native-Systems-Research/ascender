@@ -127,6 +127,12 @@ findings as the item's words say, and needs the owner's reason as
 owner runs `ascender case merge` on the same two findings instead, the
 card closes by itself.
 
+A grouping question (`grouping-unsure`) is answered here too.
+`one-case` puts the waiting flags in one finding, and `separate` gives
+each its own. `watch-only` opens no finding and stops the flags waiting.
+`say` needs the owner's words as `--note`; the flags wait for the next
+grouping.
+
 A traffic stop (`traffic-stop`) is answered here too. `confirm-epp` runs
 `ascender pool confirm-epp` for the pool and the item's day, with the
 router the owner names as `--value`. `wait` records the choice; `say`

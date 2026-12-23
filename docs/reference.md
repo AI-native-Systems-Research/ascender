@@ -1246,6 +1246,14 @@ playbook says (`references/grouping.md`): `ascender group draft`, edit,
 progress, most important goal first (`--all` adds the done ones);
 `ascender ask "QUESTION" --who NAME` opens one from your own question.
 
+When the agent is not sure how to group some flags, a grouping question
+(`grouping-unsure`) asks you, and the flags wait. You answer it like any
+other card. `one-case` puts the flags that still wait in one finding.
+`separate` gives each its own finding. `watch-only` opens no finding: the
+flags stop waiting in `signals/pending.json`, and a later sighting waits
+again. `say` needs a note; the flags keep waiting for the next grouping.
+A later grouping that places all the flags also closes the card.
+
 Your choices on a finding are `ascender case merge|split|close|reopen` and
 `ascender ask`. Each names who, is an event in every finding it touches,
 and refuses when `ASCENDER_UNATTENDED` is set, as it is in a scheduled
