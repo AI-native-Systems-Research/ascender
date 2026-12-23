@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from ascender import cli, inbox, ledger
+from ascender import cli, inbox, ledger, unattended
 from ascender import report as metrics
 from ascender.bootstrap import setup_report as sr
 from test_bootstrap_status import DAYS, Setup
@@ -208,6 +208,21 @@ def test_one_bad_events_line_and_one_unreadable_file_are_named_and_the_rest_prin
     assert "Could not read (the rest is shown):" in sr.words(doc)
 
 
+def test_a_missed_days_file_that_does_not_read_is_named_and_the_rest_prints(setup):
+    path = setup.ws / "snapshots" / "missed.jsonl"
+    path.write_bytes(b"\xff\xfe not utf-8")
+    doc = build(setup)
+    assert "snapshots/missed.jsonl: UnicodeDecodeError" in doc["unread"]
+    assert doc["parts"]["set_up"]
+    path.write_text('["not", "an object"]\n5\n'
+                    + json.dumps({"day": DAYS[0], "why": "login token expired"}) + "\n")
+    doc = build(setup)
+    assert [u for u in doc["unread"] if "missed.jsonl" in u] == [
+        "snapshots/missed.jsonl line 1: not a missed day",
+        "snapshots/missed.jsonl line 2: not a missed day"]
+    assert any("login token expired" in t for t in texts(doc, "not_normal"))
+
+
 # --------------------------------------------------------------------------- #
 # Notes
 # --------------------------------------------------------------------------- #
@@ -279,3 +294,13 @@ def test_a_note_is_not_added_to_an_events_file_that_does_not_read(setup):
     code, out = run("bootstrap", "note", "add", "--workspace", str(setup.ws),
                     "--text", "moved a folder aside")
     assert code == 1 and out.startswith("STOPPED:") and "events.jsonl" in out
+
+
+def test_adding_or_closing_a_note_is_refused_unattended(setup, monkeypatch):
+    n, _ = sr.add_note(setup.ws, "moved a folder aside", environ=setup.env)
+    before = files_of(setup.ws)
+    monkeypatch.setenv(unattended.ENV, "1")
+    for argv in (("add", "--text", "moved another folder"), ("close", n["id"])):
+        code, out = run("bootstrap", "note", *argv, "--workspace", str(setup.ws))
+        assert code == 1 and out.startswith("STOPPED:") and "unattended" in out
+    assert files_of(setup.ws) == before

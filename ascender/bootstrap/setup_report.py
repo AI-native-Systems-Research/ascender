@@ -38,7 +38,8 @@ A note is the agent's own word, never checked: the report shows each as
 "the agent said". `note add` writes one `bootstrap-note-added` event in the
 workspace's events.jsonl; `note close` writes one `bootstrap-note-closed`.
 The same text added again while its note is open writes nothing. Text
-that looks like a secret is refused, and never shown.
+that looks like a secret is refused, and never shown. Both are refused in
+an unattended session, as setup's other writing commands are.
 
 A file that can't be read, or a line of events.jsonl that is not JSON, is
 named under "could not read"; the rest of the report still prints.
@@ -235,12 +236,19 @@ def _missed(ws: Path, unread: list[str]) -> dict[str, str]:
     path = ws / "snapshots" / "missed.jsonl"
     if not path.is_file():
         return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        unread.append(f"snapshots/missed.jsonl: {type(exc).__name__}")
+        return {}
     out: dict[str, str] = {}
-    for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for i, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
         try:
             row = json.loads(line)
+            if not isinstance(row, dict):
+                raise TypeError("not an object")
             out[str(row["day"])] = str(row.get("why") or "no reason given")
         except (ValueError, KeyError, TypeError):
             unread.append(f"snapshots/missed.jsonl line {i}: not a missed day")
@@ -432,9 +440,12 @@ def _have(ws: Path) -> dict[str, dict[str, Any]]:
 
 def add_note(ws: Path, text: str, *, by: str = "agent",
              environ: Optional[Mapping[str, str]] = None) -> tuple[dict[str, Any], bool]:
-    """(the note, written). The same text while its note is open writes nothing."""
+    """(the note, written). The same text while its note is open writes nothing.
+    Refused unattended."""
+    from ascender import unattended
     from ascender.bootstrap import guard
     env = dict(os.environ if environ is None else environ)
+    unattended.refuse_if_set("writing a setup note", env)
     text = _check_text("the note", text, env)
     nid = note_id(text)
     have = _have(ws)
@@ -451,9 +462,12 @@ def add_note(ws: Path, text: str, *, by: str = "agent",
 
 def close_note(ws: Path, nid: str, *, why: Optional[str] = None, by: str = "agent",
                environ: Optional[Mapping[str, str]] = None) -> tuple[dict[str, Any], bool]:
-    """(the note, written). A note closed already writes nothing."""
+    """(the note, written). A note closed already writes nothing. Refused
+    unattended."""
+    from ascender import unattended
     from ascender.bootstrap import guard
     env = dict(os.environ if environ is None else environ)
+    unattended.refuse_if_set("closing a setup note", env)
     have = _have(ws)
     if nid not in have:
         raise NoteError(f"no note {nid}; `ascender bootstrap report` lists them")
@@ -493,6 +507,7 @@ def run_report(args: Any) -> int:
 
 
 def run_note(args: Any) -> int:
+    from ascender import unattended
     from ascender.bootstrap import files as bfiles
     ws = bfiles._workspace(args)
     if ws is None:
@@ -507,7 +522,7 @@ def run_note(args: Any) -> int:
             print(f"closed: {n['id']}" if new else f"closed already: {n['id']}; "
                   "nothing was written")
         return 0
-    except (NoteError, ledger.EventError, OSError) as exc:
+    except (NoteError, ledger.EventError, unattended.Refused, OSError) as exc:
         print(f"STOPPED: {exc}")
         return 1
 
