@@ -104,12 +104,13 @@ def waits_before(ws: Path, start: date, today: Optional[date] = None,
 
 def unjudged(ws: Path, start: date, today: Optional[date] = None) -> list[str]:
     """The finished days from `start` that come before the verdict chain's
-    first day: recorded, but never judged."""
+    first day and have a day folder: recorded, but never judged."""
     first = chain_first(ws)
     if first is None:
         return []
     end = min(date.fromisoformat(first), _today(today)) - timedelta(days=1)
-    return [d.isoformat() for d in _days(start, end)]
+    return [d.isoformat() for d in _days(start, end)
+            if (Path(ws) / "snapshots" / d.isoformat()).is_dir()]
 
 
 def chain_notes(ws: Path, today: Optional[date] = None) -> list[str]:
@@ -158,13 +159,17 @@ def plan(ws: Path, new: date, *, restart: bool = False,
     not_due = [d.isoformat() for d in _days(old, min(new - timedelta(days=1), yesterday))
                if not whole(d)]
     lines = vd.ledger(ws)
+    first = chain_first(ws)
+    judged_later = unjudged(ws, new, today)
+    # Days the next daily run records, but the chain starts after them.
+    wont_judge = [d for d in due_now if first and d < first and d not in judged_later]
     stuck = waits_before(ws, new, today)
     do_restart = bool(lines) and (bool(stuck) or restart)
     out: dict[str, Any] = {
         "old": old.isoformat(), "new": new.isoformat(), "changed": new != old,
         "due_now": due_now, "not_due": not_due, "stuck": stuck,
-        "first": chain_first(ws), "newest": lines[-1]["day"] if lines else None,
-        "unjudged": unjudged(ws, new, today), "restart_asked": restart,
+        "first": first, "newest": lines[-1]["day"] if lines else None,
+        "unjudged": judged_later, "wont_judge": wont_judge, "restart_asked": restart,
         "restart": do_restart, "running": (vd.state_root(ws) / vd.CLUSTER / vd.RUNNING
                                             ).is_file(),
         "days": [], "pools": [], "ticked": [], "findings": [], "seeded": {}}
@@ -226,6 +231,10 @@ def words(p: Mapping[str, Any]) -> list[str]:
         out.append(f"Recorded but not judged: {_span(p['unjudged'])}, before the chain's "
                    f"first day {p['first']}. Add --restart to start the chain again from "
                    f"{p['new']}; the verdicts then run again offline from the stored data.")
+    if p["wont_judge"] and not p["restart"]:
+        out.append(f"Will be recorded but not judged: {_span(p['wont_judge'])}, before the "
+                   f"chain's first day {p['first']}. --restart starts the chain again from "
+                   f"{p['new']}, so they are judged once they are recorded.")
     if p["restart_asked"] and p["newest"] is None:
         out.append("--restart: there is no verdict yet, so there is nothing to start again.")
     if p["restart"]:
@@ -326,16 +335,22 @@ def set_aside(ws: Path, p: Mapping[str, Any], *, who: str, at: str) -> Path:
     return folder
 
 
+def _start_text(ws: Path) -> tuple[bytes, str]:
+    """recording.yaml's bytes and text, with one `start:` line to change."""
+    data = (ws / "recording.yaml").read_bytes()
+    text = data.decode("utf-8")
+    if len(_START_LINE.findall(text)) != 1:
+        raise StartError("recording.yaml does not have one `start:` line at the top level; "
+                         "fix it by hand first")
+    return data, text
+
+
 def write_start(ws: Path, new: str, at: str) -> str:
     """recording.yaml with only `start` changed; returns the backup's name."""
     from ascender.bootstrap import files as bfiles
     from ascender.recorder import daily
     p = ws / "recording.yaml"
-    data = p.read_bytes()
-    text = data.decode("utf-8")
-    if len(_START_LINE.findall(text)) != 1:
-        raise StartError("recording.yaml does not have one `start:` line at the top level; "
-                         "fix it by hand first")
+    data, text = _start_text(ws)
     new_text = _START_LINE.sub(f"start: {new}", text)
     day = at[:10]
     b = p.with_name(f"recording.yaml.bak-{day}")
@@ -353,14 +368,19 @@ def write_start(ws: Path, new: str, at: str) -> str:
 def apply(ws: Path, new: date, *, who: str, restart: bool = False,
           today: Optional[date] = None, environ: Optional[Mapping[str, str]] = None,
           at: Optional[str] = None) -> dict[str, Any]:
-    """Do it. Refused unattended, without a name, and while a verdict run
-    did not finish. Returns the plan with `set_aside`, `backup`, `event`."""
+    """Do it. Refused unattended, without a person's name, and while a
+    verdict run did not finish. Every check runs before the first write, so
+    a refusal leaves the workspace as it was. Returns the plan with `set_aside`, `backup`, `event`."""
     from ascender import ledger, unattended
     from detectors.core import scope
     ws = Path(ws)
     unattended.refuse_if_set("changing recording.yaml", environ)
-    if not str(who or "").strip():
+    who = str(who or "").strip()
+    if not who:
         raise StartError("say who asks for it (--by)")
+    if who.lower() in ledger.NOT_A_PERSON or who.lower() == "standing-rule":
+        raise StartError(f"`{who}` is not a person; --by needs the name of the person who "
+                         "asks for it")
     p = plan(ws, new, restart=restart, today=today)
     if p["running"]:
         raise StartError("a verdict run did not finish (tool-state/_cluster/"
@@ -369,11 +389,13 @@ def apply(ws: Path, new: date, *, who: str, restart: bool = False,
     if not has_work(p):
         return p
     at = at or ledger.now_text()
+    cid = scope.load_cluster(ws / "cluster.yaml").cluster_id
+    if p["changed"]:
+        _start_text(ws)
     if p["restart"]:
         p["set_aside"] = set_aside(ws, p, who=who, at=at).relative_to(ws).as_posix()
     if p["changed"]:
         p["backup"] = write_start(ws, p["new"], at)
-    cid = scope.load_cluster(ws / "cluster.yaml").cluster_id
     detail = {k: p[k] for k in ("old", "new", "due_now", "not_due", "stuck", "restart",
                                 "days", "pools", "ticked", "findings", "set_aside",
                                 "backup")}
@@ -390,8 +412,9 @@ def apply(ws: Path, new: date, *, who: str, restart: bool = False,
 
 
 def _cmd_set_start(args: argparse.Namespace) -> int:
-    from ascender import unattended
+    from ascender import ledger, unattended
     from ascender.recorder import cli as rcli
+    from detectors.core import scope
     if not rcli.resolve_workspace(args):
         return 2
     ws = Path(os.path.expanduser(args.workspace)).resolve()
@@ -411,7 +434,10 @@ def _cmd_set_start(args: argparse.Namespace) -> int:
             print("Re-run with --confirm --by NAME to do it.")
             return 2
         p = apply(ws, new, who=args.by, restart=args.restart)
-    except (StartError, unattended.Refused) as exc:
+    except scope.ClusterConfigError as exc:
+        print(f"STOPPED: cluster.yaml cannot be read: {exc}")
+        return 1
+    except (StartError, ledger.EventError, unattended.Refused) as exc:
         print(f"STOPPED: {exc}")
         return 1
     if not has_work(p):

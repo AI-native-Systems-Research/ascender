@@ -259,6 +259,58 @@ def test_refused_without_a_name_or_unattended(env, kw, why):
     assert rdaily.recording_start(ws) == D[0]
 
 
+@pytest.mark.parametrize("who", ["ascender", "Agent", " tick ", "standing-rule"])
+def test_a_name_that_is_no_person_is_refused_before_anything_moves(env, who, capsys):
+    ws, complete = env
+    _stuck(ws, complete)
+    before = _tree(ws)
+    with pytest.raises(start.StartError, match="not a person"):
+        start.apply(ws, D[3], who=who, today=TODAY)
+    rc = cli.main(["recording", "set-start", DAYS[3], "--confirm", "--by", who,
+                   "--workspace", str(ws)])
+    assert rc == 1 and "STOPPED:" in capsys.readouterr().out
+    assert _tree(ws) == before
+
+
+def test_a_start_line_it_cannot_change_is_refused_before_anything_moves(env):
+    ws, complete = env
+    _stuck(ws, complete)
+    (ws / "recording.yaml").write_text(f'"start": {DAYS[0]}\nepp_info_from: 2026-11-10\n')
+    before = _tree(ws)
+    with pytest.raises(start.StartError, match="one `start:` line"):
+        start.apply(ws, D[3], who="Avery", today=TODAY)
+    assert _tree(ws) == before
+
+
+@pytest.mark.parametrize("text", [None, "cluster_id: [not closed\n", "- a list\n"])
+@pytest.mark.parametrize("more", [[], ["--confirm", "--by", "Avery"]])
+def test_a_cluster_yaml_that_does_not_read_stops_with_one_line(env, capsys, text, more):
+    ws, complete = env
+    _stuck(ws, complete)
+    if text is None:
+        (ws / "cluster.yaml").unlink()
+    else:
+        (ws / "cluster.yaml").write_text(text)
+    before = _tree(ws)
+    rc = cli.main(["recording", "set-start", DAYS[3], "--workspace", str(ws), *more])
+    out = capsys.readouterr().out
+    assert rc == 1 and out.startswith("STOPPED: cluster.yaml cannot be read"), out
+    assert _tree(ws) == before
+
+
+def test_only_days_with_a_folder_are_named_as_recorded(env):
+    ws, complete = env
+    _late_chain(ws)
+    for n in ("08", "09"):                       # never recorded: no folder
+        complete.discard(f"2026-11-{n}")
+    p = start.plan(ws, date(2026, 11, 8), today=TODAY)
+    assert p["unjudged"] == DAYS[:2]
+    assert p["wont_judge"] == ["2026-11-08", "2026-11-09"]
+    text = "\n".join(start.words(p))
+    assert "Recorded but not judged: 2026-11-10 to 2026-11-11" in text
+    assert "Will be recorded but not judged: 2026-11-08 to 2026-11-09" in text
+
+
 def test_a_day_after_today_is_refused(env):
     ws, _ = env
     _recording(ws, DAYS[0])
