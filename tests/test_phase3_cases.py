@@ -354,7 +354,9 @@ def test_the_owner_links_a_finding_with_no_goal_to_a_goal_of_its_pool(ws):
     assert _q(ws).get(a)["goal"]["goal_id"] is None
     edit.name_goal(ws, a, "ttft-p95", reason="its pool missed TTFT that day", at=AT, **OWNER)
     c = _q(ws).get(a)
-    assert c["goal"] == {"goal_id": "ttft-p95", "priority": 2, "why": None}
+    assert (c["goal"]["goal_id"], c["goal"]["priority"], c["goal"]["why"]) == ("ttft-p95", 2,
+                                                                             None)
+    assert c["goal"]["step"] == "owner" and c["goal"]["chosen"]["who"] == "the owner"
     ev = _q(ws).events(a)[-1]
     assert ev["kind"] == "goal-named" and ev["who"] == "the owner" and ev["source"] == "chat"
     assert ev["detail"]["goal"] == "ttft-p95" and ev["detail"]["priority"] == 2
@@ -370,9 +372,8 @@ def test_naming_a_goal_refuses_what_it_cannot_do(ws, monkeypatch):
     with pytest.raises(edit.EditError, match="say why"):
         edit.name_goal(ws, a, "errors", reason=" ", at=AT, **OWNER)
     edit.name_goal(ws, a, "errors", reason="r", at=AT, **OWNER)
-    with pytest.raises(edit.EditError, match="already names goal 'errors'"):
-        edit.name_goal(ws, a, "ttft-p95", reason="r", at=AT, **OWNER)
     assert _q(ws).get(a)["goal"]["goal_id"] == "errors"
+    was = _q(ws).get(b)["goal"]["goal_id"]
     edit.close(ws, b, as_="cant-tell", reason="not collected", at=AT, **OWNER)
     with pytest.raises(edit.EditError, match="reopen it first"):
         edit.name_goal(ws, b, "errors", reason="r", at=AT, **OWNER)
@@ -382,7 +383,7 @@ def test_naming_a_goal_refuses_what_it_cannot_do(ws, monkeypatch):
     monkeypatch.setenv(unattended.ENV, "1")
     with pytest.raises(unattended.Refused):
         edit.name_goal(ws, b, "errors", reason="r", at=AT, **OWNER)
-    assert _q(ws).get(reopened["case_id"])["goal"]["goal_id"] is None
+    assert _q(ws).get(reopened["case_id"])["goal"]["goal_id"] == was
 
 
 def test_case_goal_on_the_command_line(ws, capsys):

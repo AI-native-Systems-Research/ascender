@@ -73,6 +73,7 @@ import yaml
 from ascender import ledger, unattended
 from detectors.core import files as fileio
 from detectors.core import scope
+from ascender.recorder import pace
 
 from ascender.bootstrap.fastscope import (ANSWERS, APPROVED, BUNDLE, CODE_LEN, \
         FastError, HOURS, READS, ROOT, SCHEMA_ANSWERS, SCHEMA_BUNDLE, STAGE, \
@@ -181,6 +182,7 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
             "one Prometheus probe (how far back it keeps data)",
             "today's data so far for the picked pools (the last 24 hours), twice: once to "
             "draft, and once right after yes 2 so the rules run",
+            f"every Prometheus request {pace.words()}",
         ]
     else:
         reads = [
@@ -200,6 +202,7 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
             "one Prometheus probe (how far back it keeps data)",
             "today's data so far for the picked pools (the last 24 hours), twice: once to "
             "draft, and once right after yes 2 so the rules run",
+            f"every Prometheus request {pace.words()}",
         ]
     pools_from = "deployments" if from_deployments else "inferencepools"
     fallback = None if from_deployments else ("deployments" if nss else "list-namespaces")
@@ -624,7 +627,9 @@ def _capture_view(pool: Any, cluster: Any, series: Any) -> Any:
                    if lab.get("namespace") in (None, pool.namespace)
                    and lab.get(goals.EPP_LABEL)})
     label = None
-    if cluster.shares_namespace(pool.id) and pool.server_label is not None:
+    # Used whenever declared: the namespace may hold an InferencePool the
+    # owner did not pick, even with no other pool in cluster.yaml (#400).
+    if pool.server_label is not None:
         label = {"name": pool.server_label.name, "value": pool.server_label.value}
     return goals.PoolView(pool=pool, shared_namespace=cluster.shares_namespace(pool.id),
                           server_label=label,
@@ -1625,7 +1630,8 @@ def add_parser(sub: Any) -> None:
                    help="capture today's data so far again, in place of reusing the day's "
                         "capture")
     c.add_argument("--pause", type=float, default=0.5,
-                   help="seconds between Prometheus questions (default 0.5)")
+                   help="seconds between Prometheus questions (default 0.5; shorter only "
+                        "when cluster.yaml's prometheus.min_pause_s allows it)")
     c.set_defaults(func=run)
     c = fsub.add_parser("approve", help="yes 2: write every part through today's writers, "
                                         "capture today's data again so the rules run, and "
@@ -1637,5 +1643,6 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--quote", required=True, help="the owner's reply, word for word, with the "
                                                   "short code")
     c.add_argument("--pause", type=float, default=0.5,
-                   help="seconds between Prometheus questions (default 0.5)")
+                   help="seconds between Prometheus questions (default 0.5; shorter only "
+                        "when cluster.yaml's prometheus.min_pause_s allows it)")
     c.set_defaults(func=run)

@@ -52,8 +52,8 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 
 from ascender import inbox, ledger, routers, signals as sigmod
 from ascender import windows as wr
-from ascender.changes import (diff, metrics, objective_watch, pools as poolmod, recheck,
-                              rollout, stale, watch)
+from ascender.changes import (diff, metrics, objective_watch, placed, pools as poolmod,
+                              recheck, rollout, stale, watch)
 from ascender.cases import store
 from ascender.seams import work_queue
 from detectors.core import files, scope
@@ -156,12 +156,15 @@ def _version_signals(d: Mapping[str, Any], *, day: str, was: Optional[str], cid:
 
 def _item(*, kind: str, key: Any, title: str, body: str, choices: list[dict[str, str]],
           cluster_id: str, pool_id: str, case_id: Optional[str] = None,
-          refs: Iterable[str] = (), value_hint: Optional[str] = None) -> dict[str, Any]:
+          refs: Iterable[str] = (), value_hint: Optional[str] = None,
+          header: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     out = {"kind": kind, "key": key, "title": title, "body": body, "choices": choices,
            "cluster_id": cluster_id, "pool_id": pool_id, "case_id": case_id,
            "refs": list(refs)}
     if value_hint:
         out["value_hint"] = value_hint
+    if header:
+        out["header"] = dict(header)
     return out
 
 
@@ -173,7 +176,9 @@ def _raise(ws: Path, day: str, item: Mapping[str, Any], at: Optional[str]) -> di
                                cluster_id=item["cluster_id"], pool_id=item["pool_id"],
                                case_id=item.get("case_id"), refs=item.get("refs") or (),
                                created_by="ascender changes", at=at,
-                               value_hint=item.get("value_hint"))
+                               value_hint=item.get("value_hint"),
+                               header=item.get("header"))
+    rec.pop("header", None)
     rec["status"] = "in inbox"
     rec["path"] = Path(path).relative_to(Path(ws)).as_posix()
     return rec
@@ -264,10 +269,17 @@ _POOL_CHOICES = {
                                     "`value: server_label POOL=LABEL=VALUE` for one of them"),
                             ("wait", "look again on the next tick")],
     # A server two pools' endpoint lists both name: the InferencePools' pod
-    # selectors overlap, which cluster.yaml cannot fix.
+    # selectors overlap, which cluster.yaml cannot fix (kept for the cards
+    # written one per pod before issue #420).
     "server-in-two-pools/lists": [
         ("wait", "the two InferencePools' pod selectors overlap; fix that in the cluster. This "
                  "card closes by itself on the first day the server is in one pool's list")],
+    # Servers a set of pools' endpoint lists all name, one card per set
+    # (issue #420). Neither choice edits anything.
+    "server-in-two-pools/set": [
+        ("wait", "Ascender stops asking about these pools while the overlap lasts, and the "
+                 "daily view still shows it. This card closes by itself on the first day no "
+                 "server is in all of their endpoint lists")],
     # One of the two is a provisional pool (a new InferencePool not in
     # cluster.yaml): adding it to the other pool settles it, on its own
     # possible-new-pool card or with a draft, not on this card.
@@ -277,8 +289,9 @@ _POOL_CHOICES = {
                  "draft --why TEXT --by NAME --add-inference-pool POOL=IP`), or fix the pod selectors in the cluster. This card closes by itself "
                  "on the first day the server is in one pool's list")],
     "servers-undeclared-ns": [
-        ("declare", "watch it: add its pool to cluster.yaml (this widens the daily reads, so it "
-                    "is your go, A6)"),
+        ("declare", "watch it: add its pool to cluster.yaml. Give `value:` a new ID to name "
+                    "the pool; with no value it is named after the namespace (this widens the "
+                    "daily reads, so it is your go, A6)"),
         ("not-watched", "leave it out; it is asked about again only if it goes and comes back")],
     "pool-no-servers": [("retire", "the pool is gone: retire it (and its EPPs) in "
                                    "cluster.yaml"),
@@ -350,6 +363,8 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
         return _item(kind="epp-rollout", key=[pid, epp], title=f"Pool {pid}: {what} on {day}",
                      body=body, cluster_id=cid, pool_id=pid, choices=choices,
                      refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"])
+    if poolmod.by_lists(t):
+        return _overlap_item(t, day, cid)
     table = kind
     if kind == "server-in-two-pools" and t.get("from") == "endpoint_lists":
         table = f"{kind}/provisional" if t.get("provisional") else f"{kind}/lists"
@@ -388,6 +403,107 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
                  value_hint=_value_hint(t, table))
 
 
+def _overlap_item(t: Mapping[str, Any], day: str, cid: str, *,
+                  first: Optional[Mapping[str, Any]] = None,
+                  counted_on: Optional[str] = None) -> dict[str, Any]:
+    """The one card for servers a set of pools' endpoint lists all name
+    (issue #420): its pods are evidence. `day`: the day it was first seen;
+    `first`: that day's thing, when `t` is a later day's (`counted_on`)."""
+    ns, pools = str(t.get("namespace") or ""), [str(p) for p in t.get("pools") or []]
+    pods = [str(p) for p in t.get("pods") or []]
+    first = first or t
+    n0 = int(first.get("servers") or len(first.get("pods") or []))
+    on = counted_on or day
+    lines = [f"{poolmod.overlap_message(ns, pools, pods)} (on {on})."]
+    if on != day:
+        lines.append(f"When first seen, on {day}: {n0} server{'s' if n0 != 1 else ''}.")
+    if t.get("first_seen"):
+        lines.append("This is the first day with this data, so it may have been there before.")
+    lines += ["", "One card for the whole set: the pods are listed as evidence. The card stays "
+              "the same while the overlap lasts, also when a rollout gives the pods new names."]
+    lines += ["", "The InferencePools' pod selectors overlap, so the same servers are checked "
+              "for each of these pools, and one problem may show up as a finding of each."]
+    ips = t.get("inference_pools") or {}
+    keep, *rest = pools
+    add = [f"--add-inference-pool {keep}={ip}" for p in rest for ip in ips.get(p) or ["<IP>"]]
+    lines += ["", f"Merging helps only when pools {poolmod._and(pools)} are really one pool "
+              "behind several routers. Then declare their InferencePools under one pool, and "
+              "retire the others: `ascender cluster change draft --why TEXT --by NAME "
+              + " ".join(add + [f"--retire-pool {p}" for p in rest])
+              + "`, and give your go on its card. If they are different pools, fix the pod "
+              "selectors in the cluster."]
+    for pv in t.get("provisional") or []:
+        others = [p for p in pools if p != pv.get("pool")]
+        lines += ["", f"InferencePool {pv.get('inference_pool')} is watched as provisional "
+                  f"pool {pv.get('pool')} (not in cluster.yaml). If it is another router of pool "
+                  f"{poolmod._and(others)}, adding it to that pool in cluster.yaml settles this: "
+                  "answer its possible-new-pool card with `declare` and `value:` the pool, or "
+                  "draft it with `ascender cluster change draft --add-inference-pool "
+                  f"POOL={pv.get('inference_pool')}`."]
+    lines += ["", "Ascender looks at this again on each new day whose endpoint lists were usable "
+              "for each of these pools. It updates the count here, and closes this card by "
+              "itself, saying why, once no server is in all of their lists. A day whose lists "
+              "could not be read changes nothing.", "",
+              "Ascender never edits cluster.yaml for this card: `wait` and `say` only record "
+              "your answer."]
+    choices = [{"choice": c, "means": m} for c, m in _POOL_CHOICES["server-in-two-pools/set"]]
+    choices.append({"choice": "say", "means": "something else; write it in note"})
+    shown = pods[:poolmod.SHOWN_PODS]
+    header = {"overlap": {"namespace": ns, "pools": pools, "servers": len(pods),
+                          "pods": pods, "shown": shown, "more": len(pods) - len(shown),
+                          "counted_on": on, "first_day": day, "first_servers": n0}}
+    return _item(kind="pool-change", key=[t["kind"], *t["key"]],
+                 title=f"servers in two pools: {ns}, shared by pools {poolmod._and(pools)} "
+                       f"({day})",
+                 body="\n".join(lines), choices=choices, cluster_id=cid, pool_id=t["pool_id"],
+                 refs=[f"snapshots/{on}/verdict/summary.json", f"changes/{day}.json"],
+                 header=header)
+
+
+def _overlap_cards(ws: Path, day: str, pnow: Mapping[str, Any], new: list[dict[str, Any]],
+                   cid: str, at: Optional[str]) -> list[dict[str, Any]]:
+    """For each set of pools whose endpoint lists share servers on `day`
+    and is not new: bring its open card's count up to `day` (an answered
+    card is never written again, and an older day never changes a newer
+    count). Returns the sets to raise a card for today: one with no card of
+    an earlier day while an older card for one of its pods waits (cards
+    were one per pod before issue #420)."""
+    want = [t for t in (pnow.get("things") or {}).values()
+            if poolmod.by_lists(t) and not any(n.get("kind") == t["kind"]
+                                               and n.get("key") == t["key"] for n in new)]
+    if not want:
+        return []
+    cards = placed.pool_cards(ws)
+    done = inbox.handled(ws)
+    raise_now = []
+    for t in sorted(want, key=lambda x: list(x["key"])):
+        it = placed.card_of(cards, t["kind"], t["key"], before=day)
+        if it is None:
+            ns = str(t.get("namespace") or "")
+            if any(str(x.get("namespace") or "") == ns and x.get("pod") in (t.get("pods") or [])
+                   and x.get("kind") == t["kind"] and x.get("from") == "endpoint_lists"
+                   and not poolmod.by_lists(x) and str(o.get("day")) < day
+                   and (o.get("state") == "open" or str((done.get(str(o["item_id"])) or {})
+                                                        .get("result") or "")
+                        .startswith("replaced by"))
+                   for o, x in cards):
+                raise_now.append(dict(t, replaces_pod_cards=True))
+            continue
+        if it.get("state") != "open":
+            continue
+        ov = it.get("overlap") if isinstance(it.get("overlap"), Mapping) else {}
+        if str(ov.get("counted_on") or it.get("day")) >= day:
+            continue
+        first = next((x for o, x in cards if o["item_id"] == it["item_id"]), t)
+        rec = _overlap_item(t, str(it["day"]), cid, first=first, counted_on=day)
+        inbox.write_item(ws, day=str(it["day"]), kind=rec["kind"], key=rec["key"],
+                         title=rec["title"], body=rec["body"], choices=rec["choices"],
+                         cluster_id=rec["cluster_id"], pool_id=rec["pool_id"],
+                         refs=rec["refs"], created_by="ascender changes", at=at,
+                         header=rec["header"], replace=True)
+    return raise_now
+
+
 def _clears(t: Mapping[str, Any]) -> Optional[str]:
     """When the card's question is gone (ascender/changes/expiry.py), in
     words; None for a kind that does not close by itself."""
@@ -417,6 +533,9 @@ def _value_hint(t: Mapping[str, Any], table: str) -> Optional[str]:
     if table == "possible-new-pool":
         return ("<POOL>    # optional, for declare: remove the first # and put a pool's ID in "
                 "place of <POOL>")
+    if table == "servers-undeclared-ns":
+        return ("<POOL>    # optional, for declare: remove the first # and put the new pool's ID "
+                "in place of <POOL>")
     if table == "server-in-no-pool":
         value = t.get("label_value") or "<VALUE>"
         return (f"server_label <POOL>={label}={value}    # for fix: remove the first # and put "
@@ -622,9 +741,19 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
     mdiff = mdiffs["metrics"] if mparts == ["metrics"] else {
         _ns_of(part): d for part, d in mdiffs.items()}
     pnow = facts.get("pools", day)
+
+    def look_back(t: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+        for d in reversed([x for x in days if x < day]):
+            f = facts.get("pools", d)
+            if f.get("status") == poolmod.COLLECTED and poolmod.known(f, t):
+                return f
+        return None
+
     if pnow.get("status") == "collected":
         new, gone, unknown = poolmod.new_things(
-            facts.get("pools", prev["pools"]) if prev["pools"] else None, pnow)
+            facts.get("pools", prev["pools"]) if prev["pools"] else None, pnow,
+            look_back=look_back)
+        new += _overlap_cards(ws, day, pnow, new, cid, at)
     else:
         new, gone, unknown = [], [], []
     doc["config"], doc["versions"], doc["metrics"] = cdiff, vdiff, mdiff

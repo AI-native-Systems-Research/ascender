@@ -299,7 +299,7 @@ def _cmd_daily(args: argparse.Namespace) -> int:
         plan = preview_plan(ws, due)
         if len(record.load_cluster(ws).get("pools") or []) > 1:
             print("\n".join(plan_lines(plan)))
-        return record._refuse(plan["total"], ws)
+        return record._refuse(plan["total"], ws, args.pause)
     return run_daily(ws, pause_s=args.pause)
 
 

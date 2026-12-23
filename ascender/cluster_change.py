@@ -16,6 +16,7 @@ reads the file as it is, as before.
           [--set-cost-limit hours=H,dollars=D | --clear-cost-limit]
           [--set-loop-limits steps=N,captures=N]
           [--set-prometheus-url URL] [--set-kube-context NAME] [--set-kube-server URL]
+          [--set-min-pause S]
           [--set-notify-command '["prog", "arg"]' | --clear-notify-command]
           [--set-helper-command '["prog", "arg"]' [--set-helper-folder PATH]
            | --clear-helper-command]
@@ -102,6 +103,9 @@ drafts these, and the owner's go is the same `cluster-change` card.
 `--set-prometheus-url URL` writes `prometheus.url`, `--set-kube-context
 NAME` and `--set-kube-server URL` write `kubernetes.context` and
 `kubernetes.server` (the block needs both, so the first time give both),
+`--set-min-pause S` writes `prometheus.min_pause_s`, the shortest pause
+between Prometheus requests the owner allows a `--pause` to ask for (0 up
+to the default, ascender.recorder.pace),
 `--set-notify-command '["prog", "arg"]'` writes `guide.notify_command`
 (an argv list, checked the way ascender.notify reads it, so a draft never
 writes a command that is then refused), and `--clear-notify-command`
@@ -129,6 +133,7 @@ from typing import Any, Mapping, Optional, Sequence
 import yaml
 
 from ascender import inbox, ledger, unattended
+from ascender.recorder import pace
 from detectors.core import files, scope
 
 SCHEMA = "cluster-change/1"
@@ -150,12 +155,13 @@ OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label
        "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle", "set_cost_limit",
        "clear_cost_limit", "set_loop_limits", "set_prometheus_url", "set_kube_context",
        "set_kube_server", "set_notify_command", "clear_notify_command",
-       "set_helper_command", "set_helper_folder", "clear_helper_command")
+       "set_helper_command", "set_helper_folder", "clear_helper_command", "set_min_pause")
 #: Edits only the owner's go applies (step 8): another server to read, or a
 #: program to run on the owner's machine. The standing rule never does.
 OWNER_ONLY_OPS = ("set_prometheus_url", "set_kube_context", "set_kube_server",
                   "set_notify_command", "clear_notify_command",
-                  "set_helper_command", "set_helper_folder", "clear_helper_command")
+                  "set_helper_command", "set_helper_folder", "clear_helper_command",
+                  "set_min_pause")
 KUBE = "kubernetes"
 NOTIFY_KEY = "notify_command"
 #: The local page's helper bot (ascender.ui.helper.COMMAND_KEY, FOLDER_KEY;
@@ -174,7 +180,7 @@ LOOP_PARTS = ("steps", "captures")
 #: compares these between the file and the draft too, so a draft made from
 #: a whole file (`--file`, no ops) cannot carry one past it.
 OWNER_ONLY_KEYS = (("prometheus", "url"), (KUBE,), (GUIDE, NOTIFY_KEY), (GUIDE, HELPER_KEY),
-                   (GUIDE, HELPER_FOLDER_KEY))
+                   (GUIDE, HELPER_FOLDER_KEY), ("prometheus", pace.MIN_PAUSE_KEY))
 #: What a new namespace adds to the daily run (A6, A7).
 PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
               "list) and its EPP build info")
@@ -318,6 +324,7 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
               set_prometheus_url: Optional[str] = None,
               set_kube_context: Optional[str] = None,
               set_kube_server: Optional[str] = None,
+              set_min_pause: Any = None,
               set_notify_command: Any = None,
               clear_notify_command: bool = False,
               set_helper_command: Any = None,
@@ -380,6 +387,8 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
     if set_kube_server is not None:
         ops.append({"op": "set_kube_server",
                     "server": url_value(set_kube_server, "--set-kube-server").rstrip("/")})
+    if set_min_pause is not None:
+        ops.append({"op": "set_min_pause", "seconds": min_pause_value(set_min_pause)})
     if set_cost_limit is not None and clear_cost_limit:
         raise ClusterChangeError("--set-cost-limit and --clear-cost-limit: give one of the two")
     if set_cost_limit is not None:
@@ -407,6 +416,14 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
     if clear_helper_command:
         ops.append({"op": "clear_helper_command"})
     return ops
+
+
+def min_pause_value(text: Any) -> float:
+    """prometheus.min_pause_s: seconds, 0 up to the default pause."""
+    try:
+        return pace.min_pause_value(text)
+    except pace.PaceError as exc:
+        raise ClusterChangeError(str(exc)) from None
 
 
 def url_value(text: Any, flag: str) -> str:
@@ -635,6 +652,11 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]], *, whole: bool = Tr
             if not isinstance(prom, dict):
                 raise ClusterChangeError("cluster.yaml's prometheus: is not a mapping")
             prom["url"] = url_value(op["url"], "--set-prometheus-url")
+        elif kind == "set_min_pause":
+            prom = out.setdefault("prometheus", {})
+            if not isinstance(prom, dict):
+                raise ClusterChangeError("cluster.yaml's prometheus: is not a mapping")
+            prom[pace.MIN_PAUSE_KEY] = min_pause_value(op["seconds"])
         elif kind in ("set_kube_context", "set_kube_server"):
             k = out.setdefault(KUBE, {})
             if not isinstance(k, dict):
@@ -955,6 +977,8 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
             t.set_top_key(GUIDE, LOOP_KEY, dict(op["limits"]), make=True)
         elif kind == "set_prometheus_url":
             t.set_top_key("prometheus", "url", op["url"], make=True)
+        elif kind == "set_min_pause":
+            t.set_top_key("prometheus", pace.MIN_PAUSE_KEY, op["seconds"], make=True)
         elif kind == "set_kube_context":
             t.set_top_key(KUBE, "context", op["context"], make=True)
         elif kind == "set_kube_server":
@@ -1118,6 +1142,24 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
                      f"checked against{same}).")
     op_.pop("ca_bundle", None)
     np_.pop("ca_bundle", None)
+    pause_was = op_.pop(pace.MIN_PAUSE_KEY, None)
+    pause_now = np_.pop(pace.MIN_PAUSE_KEY, None)
+    if pause_was != pause_now:
+        def secs(v: Any) -> str:
+            return f"{v:g} s" if isinstance(v, (int, float)) else (
+                f"{pace.DEFAULT_PAUSE_S:g} s (the default)" if v is None else repr(v))
+
+        def floor(v: Any) -> float:
+            try:
+                return pace.min_pause({pace.MIN_PAUSE_KEY: v})
+            except pace.PaceError:
+                return 0.0
+        lines.append(f"Shortest pause between Prometheus requests (prometheus."
+                     f"{pace.MIN_PAUSE_KEY}): {secs(pause_was)} -> {secs(pause_now)}. A "
+                     "command's --pause may not go below it.")
+        if floor(pause_now) < floor(pause_was):
+            widens.append(f"a shorter pause between Prometheus requests: a command may send "
+                          f"them {secs(pause_now)} apart, so it presses harder on Prometheus")
     if op_ != np_ and op_.get("url") == np_.get("url"):
         lines.append("The prometheus settings change (same server).")
     if (old_doc.get("kubernetes") or {}) != (new_doc.get("kubernetes") or {}):
@@ -1264,7 +1306,8 @@ def default_name(day: str, ops: Sequence[Mapping[str, Any]]) -> str:
     words = {"set_ca_bundle": "ca-bundle", "set_cost_limit": "cost-limit",
              "clear_cost_limit": "cost-limit", "set_loop_limits": "loop-limits",
              "set_prometheus_url": "prometheus", "set_kube_context": "kubernetes",
-             "set_kube_server": "kubernetes", "set_notify_command": "notify-command",
+             "set_kube_server": "kubernetes", "set_min_pause": "prometheus-pause",
+             "set_notify_command": "notify-command",
              "clear_notify_command": "notify-command", "set_helper_command": "helper",
              "set_helper_folder": "helper", "clear_helper_command": "helper"}
     what = "-".join(str(o.get("pool") or o.get("name") or words.get(str(o.get("op")), ""))
@@ -1917,6 +1960,19 @@ def ops_for_pool_change(ws: Path, item: Mapping[str, Any], choice: str,
                 ops.append({"op": "set_epp", "name": e, "pool": pid, "role": "active",
                             "since": day or None})
         return ops, why
+    if kind == "servers-undeclared-ns" and choice == "declare":
+        ns = str(sig.get("namespace") or key[1])
+        here = cluster.pools_in_namespace(ns)
+        if here:
+            return [], f"namespace {ns} holds pool {here[0].id} now"
+        pid = _safe_id(value or ns)
+        if pid in cluster.pool_ids():
+            raise ClusterChangeError(f"pool {pid} is already declared in namespace "
+                                     f"{cluster.pool(pid).namespace}; name the new pool in "
+                                     "value:")
+        return [{"op": "add_pool", "pool": pid, "namespace": ns}], \
+            (f"watch the vLLM servers in namespace {ns} as pool {pid}, as the owner answered "
+             f"on {item['item_id']}")
     if kind == "epps-together" and choice == "active-active":
         pid = str(sig.get("pool_id") or key[1])
         epps = [str(e) for e in sig.get("epps") or []] or str(key[2]).split("+")
@@ -2048,6 +2104,7 @@ def _run(args: Any) -> int:
                             set_prometheus_url=args.set_prometheus_url,
                             set_kube_context=args.set_kube_context,
                             set_kube_server=args.set_kube_server,
+                            set_min_pause=args.set_min_pause,
                             set_notify_command=args.set_notify_command,
                             clear_notify_command=args.clear_notify_command,
                             set_helper_command=args.set_helper_command,
@@ -2129,6 +2186,10 @@ def add_parser(top: Any) -> None:
                    help="set kubernetes.context: the kubeconfig context kubectl reads with")
     c.add_argument("--set-kube-server", default=None, metavar="URL",
                    help="set kubernetes.server: the API server that context must name")
+    c.add_argument("--set-min-pause", default=None, metavar="SECONDS",
+                   help="set prometheus.min_pause_s: the shortest pause between Prometheus "
+                        f"requests a --pause may ask for (0 to {pace.DEFAULT_PAUSE_S:g}; "
+                        "missing means the default)")
     note = c.add_mutually_exclusive_group()
     note.add_argument("--set-notify-command", default=None, metavar="JSON_LIST",
                       help="set guide.notify_command, the program run once per decision "

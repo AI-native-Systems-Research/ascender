@@ -288,6 +288,54 @@ def test_the_write_changes_that_one_entry_only_and_is_logged(ws, capsys):
         _off(ws)
 
 
+def test_an_approve_and_an_adopt_at_the_same_time_both_end_up_in_the_file(ws, monkeypatch):
+    # Issue #422: both take one lock on rules/fitted.yaml, so neither write
+    # is lost, and a yes to another pool's fit is not made stale by this one.
+    import threading
+    import time
+
+    from ascender.rules import adopt
+    fp = facts.fitted_path(ws)
+    fp.write_text(FITTED.replace("  elm:\n    rules: {}\n", ""), encoding="utf-8")
+    folder = "rules/drafts/onboard-elm-2026-02-03"
+    (ws / folder).mkdir(parents=True)
+    (ws / folder / "fitted.yaml").write_text(yaml.safe_dump({"schema": "fitted/1", "pools": {
+        "elm": {"fitted_by": "a draft", "fitted_on": "2026-02-03", "rules": {
+            "made-up-rule": {"state": "on", "why": "Onboarding: made up.",
+                             "levels": {"warn_above": 5}}}}}}, sort_keys=False))
+    res = _off(ws)
+    pv = adopt.preview(ws, pool="elm", folder=folder)
+    real = change.replace_fit_text
+
+    def slow(*a, **k):                        # the approve has read the file; it waits
+        out = real(*a, **k)
+        time.sleep(0.4)
+        return out
+    monkeypatch.setattr(change, "replace_fit_text", slow)
+    errors = []
+
+    def run(fn):
+        try:
+            fn()
+        except Exception as exc:              # noqa: BLE001 - reported below
+            errors.append(exc)
+    a = threading.Thread(target=run, args=(lambda: change.decide(
+        ws, res["name"], "approve", digest=res["sha256"], who="Avery", source="chat",
+        environ=ENV),))
+    b = threading.Thread(target=run, args=(lambda: adopt.approve(
+        ws, pool="elm", folder=folder, digest=pv["code"], who="Avery",
+        quote=f"yes {pv['code']}", environ=ENV),))
+    a.start()
+    time.sleep(0.1)
+    b.start()
+    a.join()
+    b.join()
+    assert not errors
+    assert facts.load_fitting(ws, POOL).rule(RULE).state == "off"
+    assert facts.load_fitting(ws, "elm").rules["made-up-rule"].levels == {"warn_above": 5}
+    assert len(_events(ws, "rule-fit-changed")) == 1 and len(_events(ws, "fitted-adopted")) == 1
+
+
 def test_reject_changes_no_file(ws):
     res = _off(ws)
     before = p8.tree(ws)

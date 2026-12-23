@@ -1909,6 +1909,11 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
     if dropped and dropped[0].get("round"):
         raise StageError(f"{plan_md} is the plan set aside when the finding was reopened "
                          f"({dropped[0]['dropped']}); draft it again")
+    if dropped and "for_goal" in dropped[0]:
+        raise StageError(f"{plan_md} is the plan drafted for goal "
+                         f"{dropped[0]['for_goal'] or 'none'}; the finding's main goal is now "
+                         f"{(case.get('goal') or {}).get('goal_id') or 'none'}, so draft it "
+                         "again")
     if dropped:
         raise StageError(f"{plan_md} is the plan made on the old evidence "
                          f"({dropped[0]['dropped']}); draft it again from the new baseline "
@@ -1926,6 +1931,9 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
         if not rule.ok:
             return {"state": "already", "item_id": old.get("item_id"), "case": case}
         # Carded before the rule was on: the rule approves it now.
+        stale = _goal_moved(ws, q, case, by=f"ascender case plan ({by})")
+        if stale:
+            raise StageError(f"{case_id}'s plan can't be approved: {stale}")
         try:
             used = appr.use_rule_go(case, sp, "plan", plan_md,
                                     for_what=f"plan approval of {case_id}")
@@ -1979,6 +1987,9 @@ def record_plan(ws: Path, case_id: str, *, by: str, tools: Optional[tools_mod.St
                     "sha256": digest, "fields": doc, "shared": shared,
                     "drafted_at": ledger.now_text(), "drafted_by": by, "item_id": iid,
                     "short_code": card.get("short_code"), "approved": None,
+                    # The main goal it was drafted for (ascender.cases.main_goal):
+                    # a plan for another goal is not approved.
+                    "goal_id": (case.get("goal") or {}).get("goal_id"),
                     **({"sim_check_warnings": sim_warnings} if sim_warnings else {}),
                     **({"sim_candidates": sim_candidates} if sim_candidates else {}),
                     "history": list(old.get("history") or [])
@@ -2231,6 +2242,30 @@ def _plan_approved_under_rule(ws: Path, q: store.LocalWorkQueue, case: dict[str,
                     f"{rec['why']}"]}
 
 
+def _goal_moved(ws: Path, q: store.LocalWorkQueue, case: dict[str, Any], *, by: str
+               ) -> Optional[str]:
+    """Why the plan may not be approved: the finding's main goal changed
+    after the plan was drafted for another (ascender.cases.main_goal). The
+    finding goes back to Plan, and the plan's go card ends, so the plan is
+    drafted again. None: the plan is for the main goal now."""
+    from ascender.cases import main_goal
+    why = main_goal.stale_plan(case)
+    if why is None:
+        return None
+    plan = case["plan"]
+    ev = _stage(ws, case, "plan", by=by, why=f"plan not approved: {why}")
+    iid = plan.get("item_id")
+    # These bytes are never recorded again: the plan is drafted again.
+    plan["history"] = list(plan.get("history") or []) + [{
+        "sha256": plan["sha256"], "item_id": iid, "dropped": ledger.now_text(),
+        "for_goal": plan.get("goal_id")}]
+    q.save(case)
+    q.add_events(case["case_id"], [ev] if ev else [])
+    if iid:
+        _supersede(ws, iid, by=by, result=f"superseded: {why}")
+    return why
+
+
 #: Why the plan can't be sent back once a run rests on it.
 UNDER_A_RUN = "a run was approved or started under this plan; the plan can't change under it"
 
@@ -2332,6 +2367,9 @@ def review_plan(ws: Path, case_id: str, decision: str, *, source: str,
     now_sha = hashlib.sha256(body).hexdigest()
     at = ledger.now_text()
     if decision == "approve":
+        stale = _goal_moved(ws, q, case, by=f"ascender case review ({who or source})")
+        if stale:
+            raise StageError(f"{case_id}'s plan can't be approved: {stale}")
         if now_sha != plan["sha256"]:
             raise StageError("plan.md changed since its card was made; record the owner's edit "
                              "(`--decision edit`) or draft it again")

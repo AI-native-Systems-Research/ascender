@@ -157,10 +157,12 @@ other choices are recorded and change nothing.
 
 A server card (`server-in-no-pool`, `server-in-two-pools`,
 `pool-no-servers`) offers only choices that can be acted on. Servers in
-two pools' endpoint lists offer only `wait`. When both pools are
-declared, nothing in `cluster.yaml` can settle that. When one is a
-provisional pool, the card says how to add its InferencePool to the
-other pool. These cards, and a `possible-new-pool` card whose
+two pools' endpoint lists are one card per set of pools, with the pods
+as evidence, and it offers only `wait` and `say`; neither edits
+anything. `wait` means Ascender stops asking while the overlap lasts.
+The card says how to merge the pools, which helps only when they are
+one pool behind two routers. When one is a provisional pool, the card
+says how to add its InferencePool to the other pool. These cards, and a `possible-new-pool` card whose
 InferencePool is now watched as a provisional pool, close by themselves
 on a later day once what they asked about is gone; the handled note says
 why. A closed card needs no answer. Servers in no endpoint list are not

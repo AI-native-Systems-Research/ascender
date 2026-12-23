@@ -765,7 +765,7 @@ waits. The rest is there when you want to do a step yourself.
 | `ascender case leads ID` | One finding's leads list. Changes nothing |
 | `ascender cluster change list` | Each drafted change to `cluster.yaml`, and where it stands |
 | `ascender pool routers --pool P` | A pool's routers hour by hour on the newest stored day, and whether they serve together. Changes nothing |
-| `ascender bootstrap status` | Each setup step: done, next, waiting on you, ready, or not yet (and what it waits on, until when). Reads local files only |
+| `ascender bootstrap status` | Each setup step: done, next, waiting on you, ready, or not yet (and what it waits on, until when). Each pool's state too: a pool that joined after setup is listed as onboarding and does not undo "done". Reads local files only |
 | `ascender skills link` | Shows the links from your agents' skills folders into the clone, and a short code. Writes only on your yes with that code |
 
 Use them from `~/git/ascender/.venv/bin/`. Add `--workspace PATH`, or set
