@@ -1609,7 +1609,8 @@ lead names the one `setting` to change, the simulator can model that
 setting (`sim_check` says yes), the problem was measured on the real
 cluster (`--measured` names the file that holds the value: a saved
 snapshot file, the floor's file, a check's file or a capture), and the
-finding names a goal. It also reads the files the round's pool twin is
+finding names a goal. A capacity question ("load xk", "one server fewer"
+or more) needs no goal: it checks every goal of the pool. It also reads the files the round's pool twin is
 built from (the config saved on the problem's day, the router config, the
 pool's servers), without running BLIS. When one is missing, say a pool
 that shares its namespace and has no way to tell its pods apart, the exit
@@ -1775,7 +1776,11 @@ windows close together share one part; the hours between parts far apart
 are not replayed (a whole busy day takes BLIS many minutes), and the file
 keeps each part at its own time. The problem's windows are the ones the
 finding's goal missed that day (`verdict/goals.json`), else the hours the
-floor's onset found off that day (`ascender case floor ID`). The request
+floor's onset found off that day (`ascender case floor ID`). With neither,
+a round for a capacity question ("load xk", "one server fewer" or more)
+takes the day's busiest 5-minute window, and `traffic.json` says
+`day_peak: true`. Its answer says it is safe for that day's traffic only.
+The request
 rate comes from the router's request counter (`llm_d_epp_request_total`)
 for the pool's EPPs, else from vLLM's `request_success_total` over the
 pool's servers. In a pool with prefill and decode servers only the decode

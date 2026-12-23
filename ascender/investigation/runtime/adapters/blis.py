@@ -108,7 +108,9 @@ change's setting may also be:
 Each answer's caveats are the run's `warnings` (the material's), so the
 draft answer must carry them word for word: the twin was checked at today's
 load only (load xk); only one window ran, which one, and whether the twin's
-check covered it or the day's peak could not be read (a server step).
+check covered it or the day's peak could not be read (a server step); and,
+for both, that the run used one saved day's traffic, so an answer that the
+pool has room is safe for that day's traffic only (day_gap; #487).
 
 Both are bound to the plan as any change is: the setting is one the plan's
 sim_check row names (matched by sim_check.covers, so "load xk" is
@@ -142,6 +144,14 @@ BinaryProbe = Callable[[AdapterContext], Optional[Path]]
 LOAD_GAP = ("the twin's check compared it with today's load only: no measured day had the "
             "higher loads, so the answers for k above 1 are the twin's, not checked against "
             "the cluster")
+
+
+def day_gap(day: str) -> str:
+    """What a capacity answer (load xk, one server fewer or more) can't
+    stand on: it ran one saved day's traffic, the finding's own (#487). It
+    goes in the run's warnings, so the draft answer must carry it."""
+    return (f"the run used the traffic of {day} only, the finding's own day: an answer that "
+            "the pool has room is safe for that day's traffic, not for a busier day")
 
 
 class BlisError(Exception):
@@ -569,11 +579,12 @@ class BlisAdapter(Adapter):
                 which="today's load and k = " + ", ".join(f"{p['value']:g}"
                                                           for p in load["points"]))
             # A warning, not only a known gap: the draft answer must carry it.
-            warnings = [LOAD_GAP] + list(warnings)
+            warnings = [LOAD_GAP] + list(warnings) + [day_gap(day)]
         elif cap is not None:
             before, sides, what, warnings, checks, busy, run_traffic = self._step_sides(
                 before, dict(sem["change"]), traffic, ws=ws, case_id=str(case["case_id"]),
                 facts=facts, record=rec, binary=Path(binary))  # type: ignore[arg-type]
+            warnings = list(warnings) + [day_gap(day)]
             wins = [w for w in CK.windows_of(run_traffic, day) if w["hhmm"] == busy["start"]
                     and not w["warm_up"]]
             horizon = BR.horizon_us(busy["end_us"])
