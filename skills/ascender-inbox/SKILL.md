@@ -54,8 +54,9 @@ the owner asks to be walked through their findings.
 
 1. Run `ascender inbox show <item-id> --json`. It gives the kind, the finding,
    the choices, the short code (for a go), whether it can be answered here
-   (`answerable_here`), the item's words, and `plain`: what it asks, what it
-   affects and each choice, in plain words.
+   (`answerable_here`), the item's words, `plain`: what it asks, what it
+   affects and each choice, in plain words, and `digest`: the version of the
+   item you show the owner. Keep it for `--seen`.
 2. If it helps, read the files the item's words point to (a plan, a draft
    answer, a hand-off), so you can explain. Read only; change nothing.
 3. Explain the item in a few short sentences:
@@ -77,12 +78,15 @@ the owner asks to be walked through their findings.
 
    ```
    ascender inbox answer <item-id> --choice <choice> --who "<owner's name>" \
-       [--value "<value>"] [--note "<note>"]
+       --seen "<digest>" [--value "<value>"] [--note "<note>"]
    ```
 
+   Always pass `--seen` with the `digest` from step 1. It refuses the answer
+   when the item changed after the owner saw it.
 7. Pass on what it printed (`done: ...` or `STOPPED: ...`). If it stopped,
    explain the reason in plain words and ask what to do. Don't retry with a
-   different choice on your own.
+   different choice on your own. If it stopped because the item changed,
+   show the item again from step 1 and ask again.
 
 ## A go (launch, plan, draft answer, issue, rung 3, a cluster.yaml change)
 
@@ -99,7 +103,7 @@ what proves the owner saw this exact card.
 
    ```
    ascender inbox answer <item-id> --choice go --who "<owner's name>" \
-       --quote "<the owner's reply, verbatim>"
+       --seen "<digest>" --quote "<the owner's reply, verbatim>"
    ```
 
 5. A "no" (or "rework" / "deny" for a plan) needs no code and no `--quote`.

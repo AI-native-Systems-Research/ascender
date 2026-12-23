@@ -598,7 +598,8 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
            quote: Optional[str] = None, by: Optional[str] = None,
            tools: Optional[tools_mod.StudyTools] = None,
            appr: Optional[approvals_mod.LocalApprovals] = None,
-           environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+           environ: Optional[Mapping[str, str]] = None,
+           seen: Optional[str] = None) -> dict[str, Any]:
     """The owner answers one open item now, in chat or on the case page,
     instead of writing its answer file. The same checks and the same code as
     `ascender inbox apply` (act), then an `inbox-answered` event and the
@@ -606,7 +607,11 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
 
     A go (`choice: go` on a go item) needs `quote`: what the owner typed,
     with the item's short code in it (groundwork checks it, and a go is used
-    once). Refused when the unattended flag is set, before anything is read."""
+    once). Refused when the unattended flag is set, before anything is read.
+
+    `seen` is the item's digest as `ascender inbox show --json` gave it: an
+    item whose file changed since then is refused, before anything is done
+    (issue #427)."""
     ws = Path(ws)
     if source not in ledger.LIVE_SOURCES:
         raise stages.StageError(f"a live answer comes from {ledger.LIVE_SOURCES}, not "
@@ -623,6 +628,9 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
     note = (str(note).strip() or None) if note is not None else None
     value = (str(value).strip() or None) if value is not None else None
     item = inbox.find_item(ws, iid)
+    if seen is not None and str(seen).strip() != inbox.item_digest(item):
+        raise stages.StageError(f"item {iid} changed since it was shown; show it again "
+                                "(`ascender inbox show`) and ask the owner again")
     kind = item.get("kind")
     state = inbox.status(ws, item)
     if state == "handled":

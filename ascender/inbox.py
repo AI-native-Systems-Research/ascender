@@ -474,6 +474,13 @@ def answer_text(workspace: Path, iid: str) -> Optional[str]:
     return _regular(path, "answer").decode("utf-8", errors="replace")
 
 
+def item_digest(item: Mapping[str, Any]) -> str:
+    """The sha256 of an item's file as it is now (hex, as the page's). `inbox
+    show --json` gives it, and `inbox answer --seen` refuses an item whose
+    file no longer has it: the answer is tied to the card the owner saw."""
+    return hashlib.sha256(Path(str(item["path"])).read_bytes()).hexdigest()
+
+
 def item_text(item: Mapping[str, Any]) -> str:
     """An item's words: everything after its YAML header."""
     text = Path(str(item["path"])).read_text(encoding="utf-8")
