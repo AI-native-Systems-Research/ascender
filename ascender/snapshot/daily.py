@@ -100,9 +100,13 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
     lines = vd.ledger(ws)
     after = lines[-1]["day"] if lines else None
     days = []
+    rstart = _recording_start(ws)
     start = seed.get("first_day") or (lines[0]["day"] if lines else None)
     if start is None:
-        known = sorted(set(recorded_days(ws)) | set(due))
+        # A new chain starts no earlier than the recording start: a day
+        # folder before it is never recorded again (issue #416).
+        known = sorted(d for d in set(recorded_days(ws)) | set(due)
+                       if rstart is None or d >= rstart)
         if not known:
             return [], "no day is recorded yet"
         start = known[0]
@@ -120,12 +124,27 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
             mine = None if watched is None else set(watched)
             why = "".join(f"; pool {p} is left out of its list: {w}" for p, w in left.items()
                           if mine is None or p in mine)
+            if rstart is not None and s < rstart:
+                why += (f". {s} is before the recording start {rstart} in recording.yaml, "
+                        f"so it will never be recorded: run `ascender recording set-start "
+                        f"{rstart}` to see how the verdict chain starts again")
             not_built = rlists.list_not_built(ws / "snapshots" / s)
             if not_built is not None:
                 why += "; " + reused_text(s, not_built)
             return days, f"{s} is not complete yet; later verdicts wait for it{why}"
         days.append(s)
     return days, None
+
+
+def _recording_start(ws: Path) -> Optional[str]:
+    """recording.yaml's start, or None when there is none to read."""
+    from ascender.recorder import daily as rdaily
+    if not (Path(ws) / "recording.yaml").is_file():
+        return None
+    try:
+        return rdaily.recording_start(Path(ws)).isoformat()
+    except Exception:  # noqa: BLE001 - the files step says why; the plan goes on
+        return None
 
 
 def reused_text(day: str, why: str) -> str:
@@ -308,7 +327,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         environ: Optional[dict[str, str]] = None,
         run_detect: Optional[Callable[..., Any]] = None,
         out: Callable[[str], None] = print) -> int:
-    from ascender.recorder import daily as rdaily, record
+    from ascender.recorder import daily as rdaily, pace, record
     ws = Path(ws).expanduser().resolve()
     now = now or _now()
     cluster = scope.load_cluster(ws / "cluster.yaml")
@@ -328,7 +347,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
             due_days = [date.fromisoformat(d) for d in due]
             plan = rdaily.preview_plan(ws, due_days) if len(cluster.pools) > 1 else None
             n = plan["total"] if plan else rdaily.preview_requests(ws, due_days)
-            out(f"1. Record {', '.join(due)}: {n} GET requests, one at a time, to "
+            out(f"1. Record {', '.join(due)}: {n} GET requests, {pace.words(pause_s)}, to "
                 f"{record._prom_host(ws)} (the same count as `ascender record daily`).")
             for line in rdaily.plan_lines(plan) if plan else []:
                 out(line)
@@ -400,6 +419,8 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         problems = vd.bad_outcomes(line)
         out(f"Verdict {d}: " + ("every detector gave its output from the snapshot."
                                 if not problems else "; ".join(problems)))
+        for words in vd.asked_nothing_lines(line):
+            out(f"  {words}.")
         bad += 1 if problems else 0
         touched.add(d)
     if wait:
@@ -563,7 +584,8 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                    help="actually do it (without it, only print the plan)")
     p.add_argument("--no-kube", action="store_true", help="do not run kubectl this time")
     p.add_argument("--pause", type=float, default=0.5,
-                   help="seconds between Prometheus requests (default %(default)s)")
+                   help="seconds between Prometheus requests (default %(default)s; shorter "
+                        "only when cluster.yaml's prometheus.min_pause_s allows it)")
     p.add_argument("--redo", default=None, metavar="DAY",
                    help="record one day afresh: move its folder aside (kept) and record it "
                         "again (preview unless --confirm)")

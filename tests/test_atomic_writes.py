@@ -24,6 +24,7 @@ RENAMES_ON_PURPOSE = {
     ("ascender/recorder/so_far.py", "_set_aside"): "swaps whole folders",
     ("ascender/recorder/so_far.py", "_move_back"): "swaps whole folders",
     ("ascender/recorder/so_far.py", "_put_back_now"): "swaps whole folders",
+    ("ascender/recorder/start.py", "_move"): "moves files and folders aside",
     ("ascender/recorder/lists.py", "write_snapshot"): "swaps a staging folder in",
     ("ascender/investigation/runtime/export.py", "export_study"): "swaps a folder in",
     ("ascender/investigation/import_sim2real.py", "import_results"): "moves a filled folder in",

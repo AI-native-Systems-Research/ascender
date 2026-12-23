@@ -925,6 +925,32 @@ def test_a_facts_file_that_does_not_load_is_not_taken_for_a_new_pool(tmp_path, p
     assert not lists.broken_facts(ws, []) and lists.broken_facts(ws, ["maple"])
 
 
+@pytest.mark.skipif(not (REAL / "rule_pack").is_dir(), reason="no detectors copy")
+def test_one_broken_approved_rule_no_longer_takes_every_pool_out(tmp_path):
+    """Issue #414: every pool loads the workspace's approved rules, so one
+    rule that fails the lint at run time once left every pool out of the
+    day's list. Now only that rule asks nothing; both pools are listed, and
+    the rule keeps no pool, and so not the day, due."""
+    import yaml
+    from detectors.core import facts as core_facts
+    ws = _two_pools(tmp_path)
+    pack = yaml.safe_load((REAL / "rule_pack" / "rules" / "30-waste.yaml")
+                          .read_text(encoding="utf-8"))
+    rule = dict(next(r for r in pack if r["id"] == "preemptions"))
+    rule["id"] = "zz-broken-cluster-rule"
+    rule["query"] = 'sum(increase(vllm:num_preemptions_total{namespace="zz-literal"}[1d]))'
+    rule.pop("guards", None)
+    approved = ws / core_facts.APPROVED_RULES_DIR
+    approved.mkdir(parents=True)
+    (approved / "zz-broken.yaml").write_text(yaml.safe_dump([rule]), encoding="utf-8")
+    built = lists._build(DAY, REAL, ws)
+    assert {q.pool for q in built.questions} - {CLUSTER} == {"maple", "flash"}
+    assert not any("zz-literal" in q.query for q in built.questions)
+    assert built.broken == {}
+    snap = lists.write_snapshot(DAY, ws, REAL, built=built)
+    assert lists.pools_left_out(snap) == {}
+
+
 # --------------------------------------------------------------------------- #
 # A dry run with nothing to ask (issue 415)
 # --------------------------------------------------------------------------- #
@@ -1013,6 +1039,37 @@ def test_a_pool_with_every_rule_off_is_listed_with_the_reason(tmp_path):
     assert built.asked_nothing["maple"]["rule_pack"].startswith("no rule runs for this pool")
     snap = lists.write_snapshot(DAY, ws, REAL, built=built)
     assert lists.pools_left_out(snap) == {}
+    # Kept beside the list, for the verdict and the map (issue #415).
+    assert lists.pools_asked_nothing(snap) == built.asked_nothing
+
+
+def test_which_tool_asked_nothing_is_kept_with_the_day_and_cleared_when_none(tmp_path):
+    snap = tmp_path / "snap"
+    snap.mkdir()
+    assert lists.pools_asked_nothing(snap) == {}
+    lists._set_asked_nothing(snap, {"a": {"rule_pack": "made up"}})
+    assert lists.pools_asked_nothing(snap) == {"a": {"rule_pack": "made up"}}
+    lists._set_asked_nothing(snap, {})
+    assert not (snap / lists.ASKED_NOTHING).exists()
+
+
+@pytest.mark.parametrize("text", ["[]", '{"a": "made up"}', '{"a": {"rule_pack": 3}}'])
+def test_an_asked_nothing_file_of_the_wrong_shape_is_an_error_naming_it(tmp_path, text):
+    (tmp_path / lists.ASKED_NOTHING).write_text(text)
+    with pytest.raises(ValueError, match="asked_nothing.json"):
+        lists.pools_asked_nothing(tmp_path)
+
+
+def test_a_reused_list_drops_what_the_day_said_it_asked_nothing_for(tmp_path):
+    ws = tmp_path / "ws"
+    other = ws / "snapshots" / "2026-11-16"
+    other.mkdir(parents=True)
+    (other / "questions.jsonl").write_text("")
+    snap = ws / "snapshots" / DAY.isoformat()
+    snap.mkdir(parents=True)
+    lists._set_asked_nothing(snap, {"a": {"rule_pack": "made up"}})
+    assert lists.write_fallback_snapshot(DAY, ws, "made up") == "2026-11-16"
+    assert lists.pools_asked_nothing(snap) == {}
 
 
 def test_record_list_says_which_tool_asked_nothing_and_which_pool_is_left_out(

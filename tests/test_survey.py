@@ -458,6 +458,75 @@ def test_change_sees_a_server_gone_since_the_day_before(ws):
     assert_cites(doc, ["change"], study(ws))
 
 
+def test_change_does_not_date_a_change_across_a_day_not_saved(ws):
+    """The day before the window is not saved, so the first flagged day is
+    compared with an older day. A server read all day there may have
+    begun on the day not saved, and one gone since may have ended then:
+    neither is said to have changed on the flagged day. A server that
+    starts at 06:00 still began that day."""
+    first = FLAGGED[0]
+    shutil.rmtree(ws / "snapshots" / BEFORE[-1])
+    keep = [(p, r, 0.0, 86400.0) for p, r, _n in SPLIT if p != "oak-decode-3"]
+    tf.write_series(ws, first, ITL + "_bucket", _itl_rows(
+        first, keep + [("oak-decode-8", "decode", 0.0, 86400.0),
+                       ("oak-decode-9", "decode", SLOW_FROM, 86400.0)]))
+    seal(ws, first)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["window"]["days_not_saved"] == [BEFORE[-1]]
+    x = d["series_changes"][0]
+    assert x["id"] == f"{first}/servers" and x["since"] is None
+    assert x["began"] == [{"pod": "oak-decode-9", "first_hour": "06:00"}]
+    assert x["ended"] == []
+    assert fact(doc, "change", f"servers whose series began on {first}")["value"] \
+        == "oak-decode-9"
+    assert_cites(doc, ["change"], study(ws))
+
+
+def _stops_at_14_on_the_day_before(ws: Path, *, back_on: Optional[str] = None,
+                                   drop: Optional[str] = FLAGGED[0]) -> dict[str, Any]:
+    """oak-decode-3 is read until 14:00 on the day before the window.
+    `drop` is a window day not saved; `back_on` a day oak-decode-3 is read
+    all day (on every other day after, it is not read). The change data."""
+    before = BEFORE[-1]
+    keep = [(p, r, 0.0, 86400.0) for p, r, _n in SPLIT if p != "oak-decode-3"]
+    tf.write_series(ws, before, ITL + "_bucket", _itl_rows(
+        before, keep + [("oak-decode-3", "decode", 0.0, 14 * 3600.0)]))
+    seal(ws, before)
+    if drop:
+        shutil.rmtree(ws / "snapshots" / drop)
+    for day in FLAGGED:
+        if day == drop:
+            continue
+        back = [("oak-decode-3", "decode", 0.0, 86400.0)] if day == back_on else []
+        tf.write_series(ws, day, ITL + "_bucket", _itl_rows(day, keep + back))
+        seal(ws, day)
+    return survey.floor(ws, CASE)["doc"]["change"]["data"]
+
+
+def _ended(d: Mapping[str, Any], day: str) -> list:
+    return [e for x in d["series_changes"] if x["id"] == f"{day}/servers" for e in x["ended"]]
+
+
+@pytest.mark.parametrize("back_on", [None, FLAGGED[1]])
+def test_change_does_not_judge_an_end_by_a_day_after_a_day_not_saved(ws, back_on):
+    """The day after is not saved, so a later day can't tell if a server
+    that stopped at 14:00 came back the next day: it ended that day, on
+    its last reading alone, whether or not the later day reads it (issue
+    496)."""
+    d = _stops_at_14_on_the_day_before(ws, back_on=back_on)
+    assert d["window"]["days_not_saved"] == [FLAGGED[0]]
+    assert _ended(d, BEFORE[-1]) == [{"pod": "oak-decode-3", "last_hour": "13:00"}]
+
+
+def test_change_a_server_back_the_day_after_did_not_end(ws):
+    """With the day after saved and reading the server all day, its stop at
+    14:00 is not an end (unchanged by issue 496)."""
+    d = _stops_at_14_on_the_day_before(ws, back_on=FLAGGED[0], drop=None)
+    assert d["window"]["days_not_saved"] == []
+    assert _ended(d, BEFORE[-1]) == []
+
+
 def test_change_sees_a_router_pod_swapped_during_the_day(ws):
     """The router's pod is replaced at 10:00: its old series stops and a
     new pod's starts, with no event saved."""

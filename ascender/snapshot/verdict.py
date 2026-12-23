@@ -273,6 +273,12 @@ def run_verdict(workspace: Path, day: str, *,
     folder = workspace / "snapshots" / day
     if not (folder / "replies" / "replies.jsonl").is_file():
         raise VerdictError(f"{folder} has no saved replies")
+    from ascender.recorder import lists as rlists
+    try:
+        asked_nothing = rlists.pools_asked_nothing(folder)
+    except (OSError, ValueError) as exc:
+        raise VerdictError(f"which tool asked nothing for which pool could not be read: {exc}"
+                           ) from None
     cluster = scope.load_cluster(workspace / "cluster.yaml")
     started = starts_on(workspace, day, cluster, say)
     if lines:
@@ -311,6 +317,8 @@ def run_verdict(workspace: Path, day: str, *,
             "state_before": before, "outcomes": _outcomes(summary),
             **({"provisional_outcomes": _outcomes(summary, "provisional_pools")}
                if prov else {}),
+            # A pool a tool asked nothing for: not a quiet day for that tool.
+            **({"asked_nothing": asked_nothing} if asked_nothing else {}),
             "state_after": {pid: {t: v.get("digest") for t, v in a.items()}
                             for pid, a in after.items()},
             "code": code.code_versions()["tree_digest"],
@@ -389,6 +397,15 @@ def bad_outcomes(line: Mapping[str, Any]) -> list[str]:
             elif o["replies_not_recorded"]:
                 out.append(f"{pid}/{tool}: {o['replies_not_recorded']} replies not recorded")
     return out
+
+
+def asked_nothing_lines(line: Mapping[str, Any]) -> list[str]:
+    """One line for each pool a tool asked nothing for that day, with the
+    tool's reason: its verdict says nothing of that tool, so the day is not
+    a quiet one for it."""
+    return [f"{pid}/{tool}: asked nothing ({why}), so this is not a quiet day for it"
+            for pid, tools in sorted((line.get("asked_nothing") or {}).items())
+            for tool, why in sorted(tools.items())]
 
 
 # --------------------------------------------------------------------------- #

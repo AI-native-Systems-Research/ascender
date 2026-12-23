@@ -80,6 +80,7 @@ either way: follow `references/standing-rule.md`.
    you can do. Then tell the owner what is done, what waits on them, and
    what waits on time and until when (status's `waits`, with its
    `until_words`). Running this skill again picks up from there.
+   A `pools` row with `held_out` joined later: say what it needs (`missing`).
 
 When a step waits only on the owner's yes to a draft (status says a draft
 waits, with its short code), that is not a stop: show the draft again, and
@@ -324,7 +325,8 @@ probe again first (the probe step is `next` again).
    `ascender bootstrap files draft --workspace <folder> --by <you> --clone vllm=<path> --clone llm-d-router=<path>`
    Add `--days N` or `--start YYYY-MM-DD`, and `--env NAME` for each name
    the owner gave. It never drafts over a file that is there: the owner
-   edits that one by hand.
+   edits that one by hand. To move recording.yaml's start, show the preview of
+   `ascender recording set-start DAY`, then add `--confirm --by <owner-name>` on their yes.
 5. Explain each file from what it printed, and show the files. Ask for the
    owner's yes; their reply must hold the short code.
 6. `ascender bootstrap files approve --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`

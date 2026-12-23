@@ -90,7 +90,6 @@ import hashlib
 import json
 import os
 import re
-import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
@@ -142,43 +141,17 @@ def _sha_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-#: How deep this thread is in `fitted_locked`, per rules/ folder.
-_held = threading.local()
-
-
 @contextlib.contextmanager
 def fitted_locked(ws: Path) -> Iterator[None]:
     """An exclusive lock on rules/fitted.yaml (issue #422): held while an
-    approved change or an adopted fit reads the file, checks it and writes
-    it back, so two writes at once never lose one. It is a flock on the
+    approved change, an adopted fit or an approved rule (rules/drafts.py,
+    issue #475) reads the file, checks it and writes it back, so two writes
+    at once never lose one. It is a flock on the
     rules/ folder (as cases/store.locked), because each write swaps the file
     itself. The same thread may take it again inside; other threads and
     processes wait."""
-    import fcntl  # stdlib, POSIX only
-    d = facts.fitted_path(ws).parent
-    d.mkdir(parents=True, exist_ok=True)
-    key = str(d.resolve())
-    depth = getattr(_held, "depth", None)
-    if depth is None:
-        depth = _held.depth = {}
-    if depth.get(key):
-        depth[key] += 1
-        try:
-            yield
-        finally:
-            depth[key] -= 1
-        return
-    fd = os.open(d, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        depth[key] = 1
-        try:
-            yield
-        finally:
-            depth[key] = 0
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+    with files.folder_locked(facts.fitted_path(ws).parent):
+        yield
 
 
 def _rel(ws: Path, p: Path) -> str:

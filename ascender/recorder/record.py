@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 from ascender.recorder.model import (
     CLUSTER, Manifest, Question, Reply, question_from_dict, to_json,
 )
-from ascender.recorder import prom
+from ascender.recorder import pace, prom
 from ascender.recorder.prom import PromClient, PromSettings, buildinfo_question
 from detectors.core import files
 
@@ -40,7 +40,7 @@ from detectors.core import files
 #: (--workspace, else $ASCENDER_WORKSPACE, else the current folder when it
 #: is a workspace). No default names a cluster.
 DEFAULT_WORKSPACE = None
-DEFAULT_PAUSE_S = 0.5
+DEFAULT_PAUSE_S = pace.DEFAULT_PAUSE_S
 CHECKPOINT_EVERY = 10
 
 #: How many finished days back the probe reports on: whether each one's
@@ -1271,8 +1271,8 @@ def _preview_day(day: str, workspace: Path) -> Optional[int]:
     return n
 
 
-def _refuse(total: int, workspace: Path) -> int:
-    print(f"Not sending anything. This would send {total} GET requests, one at a time, "
+def _refuse(total: int, workspace: Path, pause_s: float = DEFAULT_PAUSE_S) -> int:
+    print(f"Not sending anything. This would send {total} GET requests, {pace.words(pause_s)}, "
           f"to {_prom_host(workspace)}.")
     print("Re-run with --confirm to send them.")
     return REFUSED
@@ -1292,7 +1292,7 @@ def _cmd_probe(args: argparse.Namespace) -> int:
                  "server_label" if k else "")
               + (f", and {rl} role-label check(s), one per other namespace with a pool"
                  if rl else "") + ".")
-        return _refuse(n, ws)
+        return _refuse(n, ws, args.pause)
     try:
         probe_retention(ws, pause_s=args.pause, server_labels=True)
     except ValueError as exc:      # the fast path's read scope refuses here too
@@ -1306,7 +1306,7 @@ def _run_days(days: list[str], args: argparse.Namespace) -> int:
     counts = {d: _preview_day(d, ws) for d in days}
     total = sum(n for n in counts.values() if n is not None)
     if not args.confirm:
-        return _refuse(total, ws)
+        return _refuse(total, ws, args.pause)
     bad = 0
     for d in days:  # oldest first
         if counts[d] is None:
@@ -1331,7 +1331,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--confirm", action="store_true",
                    help="actually send the requests (without it, only print how many)")
     p.add_argument("--pause", type=float, default=DEFAULT_PAUSE_S,
-                   help="seconds between requests (default %(default)s)")
+                   help="seconds between requests (default %(default)s; shorter only when "
+                        "cluster.yaml's prometheus.min_pause_s allows it)")
 
 
 def register(sub: "argparse._SubParsersAction") -> None:

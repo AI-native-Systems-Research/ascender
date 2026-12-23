@@ -79,6 +79,19 @@ def test_no_gpu_data_is_not_known_never_zero(tmp_path):
     assert block["gpu_hours"] is None and "ns1" in block["gpu_why"]
 
 
+def test_a_pod_without_a_gpu_series_makes_the_namespace_not_known(tmp_path):
+    # srv-old-1 has no stored GPU series: its GPU-hours are not known, so
+    # the namespace's sum and the cluster total are not known either.
+    _dcgm(tmp_path, [("ns1", "srv-old-0", "0", 120)])
+    got, why = unrouted.gpu_hours(tmp_path, {"ns1": ["srv-old-0", "srv-old-1"]})
+    assert why is None
+    assert got["ns1"]["gpus"] is None and got["ns1"]["gpu_hours"] is None
+    assert "srv-old-1" in got["ns1"]["gpu_why"] and "srv-old-0" not in got["ns1"]["gpu_why"]
+    block = {"namespaces": {"ns1": {"state": "unrouted", "pods": ["srv-old-0", "srv-old-1"]}}}
+    unrouted.add_gpu(block, tmp_path)
+    assert block["gpu_hours"] is None and "ns1" in block["gpu_why"]
+
+
 def test_the_cluster_total_adds_the_unrouted_namespaces(tmp_path):
     _dcgm(tmp_path, [("ns1", "srv-old-0", "0", 120), ("ns2", "srv-q-0", "0", 240)])
     block = {"namespaces": {"ns1": {"state": "unrouted", "pods": ["srv-old-0"]},

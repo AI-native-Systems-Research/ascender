@@ -48,6 +48,11 @@ waits on time, with its `until`. `next` is the first ready step, or None
 when no step is ready (setup waits on time, or is done). Exit 0 when every
 step is done (setup reaches the end of phase E), 1 otherwise.
 
+A pool that joined after setup (named in an `add_pool` edit applied to
+cluster.yaml) is listed apart while it is onboarding: the per-pool steps
+leave it out, so it does not undo "done". `pools` in --json gives each
+pool's state and what it still needs (issue #423).
+
 The workspace comes from --workspace or $ASCENDER_WORKSPACE, else the
 current folder when it holds a cluster.yaml. With none, or
 with no folder there yet, status still runs and says the workspace step is
@@ -109,6 +114,9 @@ class Context:
     tz: Optional[tzinfo] = None
     #: Filled as the checks go: each step's check so far, by name.
     results: dict[str, "Check"] = field(default_factory=dict)
+    #: Filled once cluster.yaml loads: the pools that joined later and are
+    #: still onboarding, with what each needs (`_joined_later`).
+    later: Optional[dict[str, list[str]]] = None
 
     @property
     def day(self) -> date:
@@ -833,6 +841,12 @@ def check_snapshot(ctx: Context) -> Check:
         notes.append(f"{len(early)} day folder(s) before the recording start "
                      f"{start.isoformat()} ({early[0].isoformat()} to "
                      f"{early[-1].isoformat()}) are not counted")
+    if start is not None:
+        from ascender.recorder import start as rstart
+        try:
+            notes.extend(rstart.chain_notes(ws, ctx.day))
+        except Exception:  # noqa: BLE001 - one note never stops the status
+            pass
     broken: list[str] = []
     done = [d for d in found if _complete(ws, d, broken)]
     cant = f" (could not read {'; '.join(broken[:2])})" if broken else ""
@@ -903,7 +917,10 @@ def check_pools(ctx: Context) -> Check:
                             "cannot be checked: " + "; ".join(doc["problems"][:2]),
                      how=census)
     problems, notes = [], []
+    later = _joined_later(ctx)
     for pool in ctx.cluster.pools:
+        if pool.id in later:
+            continue
         rows = seen.get(pool.id)
         if not rows:
             problems.append(f"pool {pool.id} ({pool.namespace}): the EPPs report no such "
@@ -980,7 +997,7 @@ def check_fit(ctx: Context) -> Check:
                          who="you", how=fix)
     held = (doc or {}).get("pools") or {}
     fitted, drafted, bare, bad = [], [], [], []
-    for pid in ctx.cluster.pool_ids():
+    for pid in _setup_ids(ctx):
         if pid in held:
             try:
                 facts.fitting_from_dict(doc, pid, source="rules/fitted.yaml")
@@ -1033,7 +1050,8 @@ def check_goals(ctx: Context) -> Check:
     if doc is None:
         return Check(False, "objective.yaml is not there yet; ask the questions",
                      how="`ascender objective questions`")
-    errs = objective.validate(doc, ctx.cluster)
+    doc, left = _goals_for_setup(ctx, doc)
+    errs = objective.validate(doc, _setup_cluster(ctx, doc))
     if errs:
         shown = "; ".join(errs[:3]) + ("; and more" if len(errs) > 3 else "")
         if not isinstance(doc, Mapping) or doc.get("status") == "confirmed":
@@ -1045,7 +1063,7 @@ def check_goals(ctx: Context) -> Check:
         return Check(False, f"`ascender objective check` finds: {shown}")
     # A goal on the EPP's TTFT that the stored days show the router does
     # not send: a note, with vLLM's TTFT to read instead (2026-12-08 brief).
-    notes = objective.ttft_goal_notes(ws, doc, ctx.cluster)
+    notes = left + objective.ttft_goal_notes(ws, doc, ctx.cluster)
     # Confirmed: `ascender objective confirm` on the owner's yes (decision 2),
     # or the owner's own edit.
     if doc.get("status") != "confirmed":
@@ -1055,7 +1073,7 @@ def check_goals(ctx: Context) -> Check:
                          "short code; the same with `--digest CODE --who NAME --quote "
                          "\"...\"` confirms them after your yes")
     return Check(True, f"objective.yaml is confirmed for every pool "
-                       f"({', '.join(ctx.cluster.pool_ids())})", notes=notes)
+                       f"({', '.join(_setup_ids(ctx))})", notes=notes)
 
 
 def check_baselines(ctx: Context) -> Check:
@@ -1066,7 +1084,7 @@ def check_baselines(ctx: Context) -> Check:
     if ws is None or ctx.cluster is None:
         return Check(False, "needs cluster.yaml first")
     have, missing, bad = [], [], []
-    for pid in ctx.cluster.pool_ids():
+    for pid in _setup_ids(ctx):
         path = facts.baselines_path(ws, pid)
         if not (path.exists() or path.is_symlink()):
             missing.append(pid)
@@ -1109,7 +1127,7 @@ def check_cost(ctx: Context) -> Check:
     if ws is None or ctx.cluster is None:
         return Check(False, "needs cluster.yaml first")
     have, bare, drafted, bad, notes = [], [], [], [], []
-    for pid in ctx.cluster.pool_ids():
+    for pid in _setup_ids(ctx):
         try:
             path = facts.cost_model_path(ws, pid)
         except facts.FactsError:
@@ -1177,7 +1195,7 @@ def check_cost(ctx: Context) -> Check:
                          "shows the file and its short code; the same with --write, "
                          "--digest, --who and --quote writes it after your yes",
                      notes=notes)
-    states = pool_state.pool_states(ws, ctx.cluster)
+    states = pool_state.pool_states(ws, ctx.cluster, _setup_ids(ctx))
     off = [f"{pid}: {s.why()}" for pid, s in states.items() if not s.watched]
     # A pool is watched when its fit and baselines are there too. While one
     # of those steps is not done, it is that step's to say; this one is done.
@@ -1191,6 +1209,160 @@ def check_cost(ctx: Context) -> Check:
         return Check(False, "not every pool is watched yet: " + "; ".join(off), notes=notes)
     return Check(True, f"every pool has its cost model, and is watched: {', '.join(have)}",
                  notes=notes)
+
+
+# --------------------------------------------------------------------------- #
+# Pools that joined after setup (issue #423)
+# --------------------------------------------------------------------------- #
+
+GOALS = "goals"
+
+
+def _applied_ops(ws: Path, op: str) -> set[str]:
+    """The pool IDs named in `op` edits of cluster.yaml that were applied
+    (`cluster-yaml-changed` events). Empty when the log cannot be read:
+    then no pool is left out, as before."""
+    from ascender import cluster_change, ledger
+    try:
+        events = ledger.read(ledger.workspace_events(ws))
+    except (OSError, ValueError):
+        return set()
+    out: set[str] = set()
+    for e in events:
+        if not isinstance(e, Mapping) or e.get("kind") != cluster_change.CHANGED:
+            continue
+        for o in (e.get("detail") or {}).get("ops") or []:
+            if isinstance(o, Mapping) and o.get("op") == op and isinstance(o.get("pool"), str):
+                out.add(o["pool"])
+    return out
+
+
+def _goal_pools(ws: Path) -> Optional[set[str]]:
+    """The pool IDs objective.yaml gives goals for; None when it cannot be
+    read (the goals step says why)."""
+    import yaml
+    from ascender import objective
+    try:
+        doc = objective.load(ws)
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    return {str(k) for k in pools} if isinstance(pools, Mapping) else set()
+
+
+def _pool_needs(ctx: Context, pid: str, goals: Optional[set[str]]) -> list[str]:
+    """What the pool still needs to be watched, and its goals."""
+    from ascender import pool_state
+    need = list(pool_state.pool_state(ctx.ws, pid).missing)
+    if goals is not None and pid not in goals:
+        need.append(GOALS)
+    return need
+
+
+def _joined_later(ctx: Context) -> dict[str, list[str]]:
+    """The pools that joined after setup and are still onboarding, each
+    with what it still needs. A pool joined later when an `add_pool` edit
+    of cluster.yaml named it and was applied (by the owner's go or under
+    the standing rule); the first cluster.yaml's pools are setup's own.
+    The per-pool steps leave these out, so a pool picked up later does not
+    undo a finished setup. Once it has everything it is checked as the
+    others are. When every pool joined later, none is left out."""
+    if ctx.ws is None or ctx.cluster is None:
+        return {}
+    if ctx.later is not None:
+        return ctx.later
+    out: dict[str, list[str]] = {}
+    added = _applied_ops(ctx.ws, "add_pool")
+    ids = ctx.cluster.pool_ids()
+    if added & set(ids):
+        goals = _goal_pools(ctx.ws)
+        for pid in ids:
+            if pid in added:
+                try:
+                    need = _pool_needs(ctx, pid, goals)
+                except Exception:  # noqa: BLE001 - checked as the others; its step says why
+                    need = []
+                if need:
+                    out[pid] = need
+        if len(out) == len(ids):
+            out = {}
+    ctx.later = out
+    return out
+
+
+def _setup_ids(ctx: Context) -> list[str]:
+    """The pool IDs the per-pool steps check: every pool in cluster.yaml
+    but the ones that joined later and are still onboarding."""
+    later = _joined_later(ctx)
+    return [pid for pid in ctx.cluster.pool_ids() if pid not in later]
+
+
+def _setup_cluster(ctx: Context, doc: Any) -> Any:
+    """cluster.yaml for the goals check: an onboarding pool that joined
+    later is left out unless objective.yaml already gives it goals (then
+    they are checked as the others are)."""
+    from dataclasses import replace
+    later = _joined_later(ctx)
+    if not later:
+        return ctx.cluster
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    have = set(pools) if isinstance(pools, Mapping) else set()
+    return replace(ctx.cluster, pools=tuple(p for p in ctx.cluster.pools
+                                            if p.id not in later or p.id in have))
+
+
+def _goals_for_setup(ctx: Context, doc: Any) -> tuple[Any, list[str]]:
+    """objective.yaml without the goals of pools retired by an applied
+    edit of cluster.yaml, and a note for them: they are no longer read, so
+    they hold nothing up. Goals for a pool that was never declared stay a
+    problem."""
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    if not isinstance(pools, Mapping):
+        return doc, []
+    declared = set(ctx.cluster.pool_ids())
+    gone = sorted((set(pools) - declared) & _applied_ops(ctx.ws, "retire_pool"), key=str)
+    if not gone:
+        return doc, []
+    kept = dict(doc, pools={k: v for k, v in pools.items() if k not in gone})
+    return kept, [f"objective.yaml still gives goals for {_and(gone)}, retired from "
+                  "cluster.yaml by an applied edit; they are not read. Take them out of "
+                  "objective.yaml when you like"]
+
+
+def pool_rows(ctx: Context) -> list[dict[str, Any]]:
+    """Each pool in cluster.yaml: its state (watched or onboarding), what
+    it still needs, and whether it joined after setup. Empty until
+    cluster.yaml loads."""
+    from ascender import pool_state
+    if ctx.ws is None or ctx.cluster is None:
+        return []
+    later = _joined_later(ctx)
+    added = _applied_ops(ctx.ws, "add_pool")
+    goals = _goal_pools(ctx.ws)
+    rows = []
+    for pid in ctx.cluster.pool_ids():
+        need = later.get(pid)
+        if need is None:
+            try:
+                need = _pool_needs(ctx, pid, goals)
+            except Exception:  # noqa: BLE001 - its step says what is wrong
+                need = []
+        rows.append({"pool": pid,
+                     "state": pool_state.ONBOARDING if need else pool_state.WATCHED,
+                     "missing": need, "joined_later": pid in added,
+                     "held_out": pid in later})
+    return rows
+
+
+def pool_words(doc: Mapping[str, Any]) -> list[str]:
+    """A line for each pool that joined later and is still onboarding."""
+    out = []
+    for r in doc.get("pools") or []:
+        if r.get("held_out"):
+            out.append(f"Pool {r['pool']} joined after setup and is onboarding: it still "
+                       f"needs {_and(r['missing'])}. Setup's steps leave it out until "
+                       f"then; `ascender rules onboard --pool {r['pool']}` starts its fit.")
+    return out
 
 
 CHECKS: dict[str, Callable[[Context], Check]] = {
@@ -1404,7 +1576,7 @@ def status(workspace: Optional[Path], *, environ: Optional[Mapping[str, str]] = 
            "steps": rows, "next": ready[0] if ready else None,
            "ready": [r["step"] for r in ready], "waits": waits, "done": done,
            "after": steps.AFTER if done else None,
-           "fast_path": _fast(ctx), "blis": blis_readiness(ctx)}
+           "fast_path": _fast(ctx), "blis": blis_readiness(ctx), "pools": pool_rows(ctx)}
     doc["summary"] = summary(doc)
     return doc
 
@@ -1458,12 +1630,14 @@ def words(doc: Mapping[str, Any]) -> list[str]:
         for n in r["notes"]:
             out.append(f"  {'':<{wl}}  {'':<{sl}}  (note: {n})")
     out.append("")
+    out += pool_words(doc)
     if doc.get("blis"):
         out += blis_words(doc["blis"])
     out += _fast_words(doc.get("fast_path"))
     nxt = doc.get("next")
     if doc.get("done"):
-        out.append("Setup is done, phases A to E. Ascender sets up nothing more by itself.")
+        out.append("Setup is done, phases A to E: the workspace is set up. Ascender sets up "
+                   "nothing more by itself.")
         out.append(f"Next: {doc['after']}.")
         return out
     out += doc.get("summary") or summary(doc)

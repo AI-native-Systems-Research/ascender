@@ -53,7 +53,9 @@ compared with before, on every goal, and compare.json holds `load` (the
 loads tried and the settle verdicts of today's load), `candidates` (each
 k's comparison and settle verdicts) and `limit` (capacity.limit: the first
 k where a goal met today is missed, or the twin overloads). A k whose
-engine refused part of the twin mid-run is left out, with why.
+engine refused part of the twin mid-run is left out, with why; the twin
+can't tell at it, so one below the limit makes the limit "at that k or
+lower", never sure.
 
 **One server fewer or more** (#209, phase 7) is a before/after run whose
 traffic is the day's busiest window and its warm-up only (the adapter
@@ -355,25 +357,26 @@ def _load(spec: Mapping[str, Any], prep: Path, out: Path, state: dict,
     t0, wins, specs = float(spec["t0"]), spec["windows"], spec.get("goals") or []
     b_rows = [r.rows for r in runs[BEFORE]]
     today = CAP.settle([r.saturation for r in runs[BEFORE]])
-    cands, left_out = [], list(ld.get("left_out") or [])
+    cands, refused_pts = [], []
     for p in pts:
         refused = CK.refusals_text(runs[p["dir"]])
         if refused:
-            left_out.append({"id": p["id"], "value": p["value"],
-                             "why": f"an engine refused part of the twin in its run: {refused}"})
+            refused_pts.append({"id": p["id"], "value": p["value"],
+                                "why": f"an engine refused part of the twin in its run: "
+                                       f"{refused}"})
             continue
         got = CP.build(b_rows, [r.rows for r in runs[p["dir"]]], specs=specs, t0=t0,
                        wins=wins)
         cands.append({"id": p["id"], "value": p["value"], "what": p["change"]["what"],
                       "change": p["change"],
                       "settle": CAP.settle([r.saturation for r in runs[p["dir"]]]), **got})
-    lim = CAP.limit(today, cands)
+    lim = CAP.limit(today, cands, left_out=refused_pts)
     secs = sum(r.seconds for rs in runs.values() for r in rs)
     reqs = sum(len(r.rows) for rs in runs.values() for r in rs)
     doc = _head(spec, runs, reqs, secs)
     doc.update(load={"setting": ld.get("setting"), "values": [p["value"] for p in pts],
                      "how": ld.get("how"), "detector": CAP.DETECTOR, "today": today,
-                     "left_out": left_out},
+                     "left_out": list(ld.get("left_out") or []) + refused_pts},
                candidates=cands, limit=lim,
                side_effects=[f"with {c['what']}: {e}" for c in cands
                              for e in c.get("side_effects") or []],

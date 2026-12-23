@@ -259,15 +259,21 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
 
     lookback = ctx.lookback
 
-    # Step 1. Prompt tokens through the prefix plugin.
-    prompt_tokens = ctx.query("Q1_prompt_tokens", _q1(lookback)).require_value()
+    # Step 1. Prompt tokens through the prefix plugin. Q1 and Q2 are totals
+    # over the lookback; per_day() makes them counts per day (issue #370).
+    prompt_total = ctx.query("Q1_prompt_tokens", _q1(lookback)).require_value()
 
     # Step 2/3. Miss tokens, split by reason.
-    misses_by_reason = ctx.query("Q2_miss_by_reason", _q2(lookback)).labelled("reason")
-    if not misses_by_reason:
+    misses_total = ctx.query("Q2_miss_by_reason", _q2(lookback)).labelled("reason")
+    if not misses_total:
         raise ValueError(
             "miss counter returned no reason labels; refusing to attribute"
         )
+    per_day_steps = ctx.per_day_steps(
+        "tokens/day", prompt_tokens=prompt_total,
+        total_miss_tokens=sum(misses_total.values()))
+    prompt_tokens = ctx.per_day(prompt_total)
+    misses_by_reason = {r: ctx.per_day(v) for r, v in misses_total.items()}
     total_misses = sum(misses_by_reason.values())
 
     filtered = misses_by_reason.get("filtered", 0.0)
@@ -326,7 +332,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     gpu_seconds = (tokens_to_gpu_seconds(capped, "prefill", ctx.const)
                    if rate is not None else None)
 
-    arithmetic = [
+    arithmetic = per_day_steps + [
         ArithmeticStep(
             "prompt_tokens",
             f"{prompt_tokens:.0f}",
