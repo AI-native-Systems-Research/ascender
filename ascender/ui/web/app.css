@@ -244,8 +244,13 @@ svg.strip .run { fill: none; stroke: var(--cds-interactive); stroke-width: 1.2; 
 .bp-head { display: flex; align-items: center; gap: var(--u); margin-bottom: var(--u); min-width: 0; }
 .bp-about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-head .tool, .bp-head .thread-tools { flex: none; }
-/* A gap between the thread's tools and the window's (Expand, Close). */
-.bp-head .thread-tools { margin-right: var(--u); }
+/* A bar either side of the thread's tools (New chat) sets them apart from
+   the title and from the window's own buttons. Expand sits close to Close. */
+.bp-head .thread-tools { align-items: center; }
+.bp-head .thread-tools::before, .bp-head .thread-tools::after { content: ""; width: 1px; height: 20px;
+  background: var(--cds-border-subtle); }
+.bp-head .thread-tools:empty { display: none; }
+.bp-head .expand { margin-right: calc(-0.5 * var(--u)); }
 .bot-panel .thread { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .bot-panel .msgs { flex: 1; min-height: 120px; }
 /* Expanded (the toolbar's Expand button): wider, and as tall as the room

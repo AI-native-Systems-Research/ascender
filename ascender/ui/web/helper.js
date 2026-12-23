@@ -113,7 +113,7 @@ function drawPanel() {
     panel.appendChild(head);
   }
   const words = head.querySelector(".bp-about");
-  words.textContent = `about ${about}`;
+  words.textContent = about;
   words.title = `Your questions are sent with ${about}`;
   const old = panel.querySelector(".thread");
   if (old && old.dataset.key === key) return;
