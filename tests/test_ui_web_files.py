@@ -72,3 +72,16 @@ def test_the_page_has_no_inline_script_or_style():
     assert " style=" not in html and "<style" not in html
     assert not re.search(r"\son[a-z]+=", html)
     assert "script-src 'self'" in server.HEADERS["Content-Security-Policy"]
+
+
+def test_the_pools_view_has_its_own_button_and_no_config_tab():
+    """Pools: goals and rules is read only, so it is a view of its own, with
+    a header button between the inbox and Configuration, not a
+    Configuration tab."""
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    order = [html.index(f'id="nav-{v}"') for v in ("inbox", "pools", "config")]
+    assert order == sorted(order) and 'id="pools-view"' in html
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    assert 'icon("dashboard", 20)' in app and 'go("#/pools")' in app
+    assert '["goals",' not in (WEB / "config.js").read_text(encoding="utf-8")
+    assert "function goals()" in (WEB / "pools.js").read_text(encoding="utf-8")

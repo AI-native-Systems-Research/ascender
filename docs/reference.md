@@ -199,13 +199,16 @@ opens in place of the list. The window uses IBM's Carbon design, in a light or a
   only). The detail stays in `ascender goals --day D`, `ascender shape
   check --day D`, `ascender tiers check --day D`, `ascender stalls show
   --day D` and `ascender routers show`.
+- **Pools: goals and rules** (the dashboard button, top right, between
+  the inbox and the gear): each pool's goals, with their target, value
+  and result on the newest day and the line of what the check judged,
+  window by window; how many of its rules are on, off or blind; and each
+  rule, with its state and what it found, pool by pool. It is read only:
+  a rule is changed in Configuration, Rule fits, and the goals in
+  `objective.yaml`, by hand.
 - **Configuration** (the gear button, top right) has one tab each:
   - **Cluster**: what Ascender reads from (`cluster.yaml`: Prometheus,
     Kubernetes, the pools, the EPPs), and any file it could not read.
-  - **Pools: goals and rules**: each pool's goals, with their target,
-    value and result on the newest day and the line of what the check
-    judged, window by window; how many of its rules are on, off or blind;
-    and each rule, with its state and what it found, pool by pool.
   - **Rule fits**: each pool's rules in `rules/fitted.yaml`: on or off,
     and their alert levels.
   - **Baselines**: each pool's baselines (how many Ascender learned, how

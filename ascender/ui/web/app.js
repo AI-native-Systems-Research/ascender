@@ -1,6 +1,7 @@
 // The window: the header, the router, the live check, and the one way every
 // button acts (preview, then Confirm, then a toast). The inbox, the reading
-// pane, the Configuration view and the helper are their own modules.
+// pane, the Pools view, the Configuration view and the helper are their own
+// modules.
 import "/web/vendor/carbon/ui-shell.min.js";
 import "/web/vendor/carbon/button.min.js";
 import "/web/vendor/carbon/icon-button.min.js";
@@ -21,6 +22,7 @@ import { h, clear, icon, getJSON, postJSON, toast, setToken, setWho, who, values
 import * as inbox from "/web/inbox.js";
 import * as pane from "/web/pane.js";
 import * as config from "/web/config.js";
+import * as pools from "/web/pools.js";
 import * as helper from "/web/helper.js";
 import * as split from "/web/split.js";
 
@@ -38,11 +40,16 @@ export const app = {
 // #/<folder>                 a folder
 // #/<folder>/finding/<id>    a folder, with a finding open in the pane
 // #/<folder>/item/<id>       a folder, with an item open
+// #/pools                    the Pools view: each pool's goals and rules
 // #/config[/<tab>]           the Configuration view
 
 function parse() {
   const parts = (location.hash || "#/needs").replace(/^#\/?/, "").split("/")
     .map(decodeURIComponent);
+  // #/config/goals was the Pools view's tab once: old links still work.
+  if (parts[0] === "pools" || (parts[0] === "config" && parts[1] === "goals")) {
+    return { view: "pools" };
+  }
   if (parts[0] === "config") return { view: "config", tab: parts[1] || "" };
   const folder = inbox.FOLDERS.includes(parts[0]) ? parts[0] : "needs";
   const open = (parts[1] === "finding" || parts[1] === "item") && parts[2]
@@ -63,19 +70,25 @@ export function go(hash) {
 async function route() {
   const r = parse();
   const inboxView = document.getElementById("inbox-view");
+  const poolsView = document.getElementById("pools-view");
   const configView = document.getElementById("config-view");
-  document.getElementById("nav-inbox").classList.toggle("on", r.view === "inbox");
-  document.getElementById("nav-config").classList.toggle("on", r.view === "config");
+  for (const v of ["inbox", "pools", "config"]) {
+    document.getElementById(`nav-${v}`).classList.toggle("on", r.view === v);
+  }
+  inboxView.hidden = r.view !== "inbox";
+  poolsView.hidden = r.view !== "pools";
+  configView.hidden = r.view !== "config";
+  if (r.view === "pools") {
+    app.state.view = "pools";
+    await pools.show(poolsView);
+    return;
+  }
   if (r.view === "config") {
     app.state.view = "config";
     app.state.tab = r.tab;
-    inboxView.hidden = true;
-    configView.hidden = false;
     await config.show(configView, r.tab);
     return;
   }
-  inboxView.hidden = false;
-  configView.hidden = true;
   split.fit();
   const folderChanged = app.state.view !== "inbox" || app.state.folder !== r.folder;
   app.state.view = "inbox";
@@ -121,6 +134,7 @@ async function poll() {
     await inbox.refresh({ keep: true });
     await pane.changed();
   }
+  if ((cases || cfg) && app.state.view === "pools") await pools.changed();
   if ((cases || cfg) && app.state.view === "config") await config.changed();
 }
 
@@ -130,6 +144,8 @@ export async function refreshAll() {
   if (app.state.view === "inbox") {
     await inbox.refresh({ keep: true });
     await pane.reload();
+  } else if (app.state.view === "pools") {
+    await pools.changed(true);
   } else {
     await config.changed(true);
   }
@@ -298,8 +314,10 @@ function initTheme() {
 async function boot() {
   initTheme();
   document.getElementById("nav-inbox").appendChild(icon("email", 20));
+  document.getElementById("nav-pools").appendChild(icon("dashboard", 20));
   document.getElementById("nav-config").appendChild(icon("settings", 20));
   document.getElementById("nav-inbox").addEventListener("click", () => go(link(app.state.folder)));
+  document.getElementById("nav-pools").addEventListener("click", () => go("#/pools"));
   document.getElementById("nav-config").addEventListener("click", () => go("#/config"));
   try {
     app.session = await getJSON("/api/session");
