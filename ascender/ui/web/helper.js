@@ -15,6 +15,11 @@ const labels = new Map();        // "type:id" -> its short ID and title, once th
 const talks = new Map();         // key -> {turns: [{who, text}], live, views: Set, loaded}
 const GENERAL = "general";
 let big = false;                 // the floating panel is expanded (for this page load)
+// Where each thread was scrolled to, so going back to a card goes back to
+// the same place: "panel:KEY" or "pane:KEY" -> a scrollTop, or END (the
+// newest reply, which a thread also starts at).
+const scrolls = new Map();
+const END = "end";
 
 function settings() { return (app.session && app.session.helper) || {}; }
 
@@ -216,7 +221,31 @@ function draw(key, el) {
   el.appendChild(h("div", { class: "ask-box" }, ta, go_));
   requestAnimationFrame(fit);
   if (focused) ta.focus();
-  msgs.scrollTop = msgs.scrollHeight;
+  keepScroll(key, el, msgs);
+}
+
+// Put the thread where it was last left, and remember each scroll. At the
+// end, it stays at the end as the reply comes in. A new thread is drawn
+// before it is on the page, so that waits a frame.
+function keepScroll(key, el, msgs) {
+  const where = () => `${el.closest("#bot-panel") ? "panel" : "pane"}:${key}`;
+  const put = () => {
+    if (!msgs.isConnected) return;
+    const at = scrolls.get(where());
+    msgs.scrollTop = at === undefined || at === END ? msgs.scrollHeight : at;
+  };
+  msgs.addEventListener("scroll", () => {
+    if (!msgs.isConnected) return;
+    const end = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 8;
+    scrolls.set(where(), end ? END : msgs.scrollTop);
+  });
+  if (msgs.isConnected) put(); else requestAnimationFrame(put);
+}
+
+// A new question, or a new chat: both places go to the end.
+function toEnd(key) {
+  scrolls.delete(`panel:${key}`);
+  scrolls.delete(`pane:${key}`);
 }
 
 function tool(name, label, onclick, off, cls = "") {
@@ -278,6 +307,7 @@ async function newChat(key) {
   }
   t.turns = [];
   t.live = null;
+  toEnd(key);
   redraw(key);
   for (const el of t.views) { const ta = el.querySelector("textarea"); if (ta) { ta.focus(); break; } }
 }
@@ -298,6 +328,7 @@ async function send(key, text) {
   t.turns.push({ who: "owner", text });
   for (const el of t.views) { const ta = el.querySelector("textarea"); if (ta) ta.value = ""; }
   t.live = { turn: res.turn, text: "", state: "running" };
+  toEnd(key);
   redraw(key);
   const es = new EventSource(`/api/helper/${encodeURIComponent(res.turn)}`);
   t.live.es = es;

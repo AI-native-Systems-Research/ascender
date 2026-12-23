@@ -114,3 +114,12 @@ def test_only_the_floating_panel_can_expand():
     wide = css.split("@media (min-width: 672px) {", 1)[1].split("\n}\n", 1)[0]
     assert ".bot-panel.big {" in wide and ".bot-panel.big .msgs { max-height: none; }" in wide
     assert ".tool.expand { display: none; }" in css
+
+
+def test_a_thread_keeps_its_place():
+    """Each drawing of a thread puts it back where it was scrolled to; a
+    new question or a new chat goes to the newest reply."""
+    js = (WEB / "helper.js").read_text(encoding="utf-8")
+    assert "keepScroll(key, el, msgs);" in js and "msgs.scrollTop = msgs.scrollHeight;" not in js
+    for fn in ("async function send(", "async function newChat("):
+        assert "toEnd(key);" in js.split(fn, 1)[1].split("\n}\n", 1)[0]
