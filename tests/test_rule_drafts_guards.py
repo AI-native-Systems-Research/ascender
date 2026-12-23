@@ -411,6 +411,56 @@ def test_approval_keeps_an_equal_approved_file_and_fit_and_refuses_a_different_f
     assert ev["detail"]["fitted_before_sha256"] == ev["detail"]["fitted_sha256"]
 
 
+def test_a_rule_approval_and_an_adopt_at_the_same_time_both_end_up_in_the_file(
+        ws, monkeypatch):
+    # Issue #475: a rule approval takes the same lock on rules/fitted.yaml as
+    # `rules adopt` (#422), so neither write is lost.
+    import threading
+    import time
+
+    from ascender.rules import adopt
+    _store(ws, DAY1)
+    _fake_replay(monkeypatch)
+    _draft(ws)
+    res = drafts.propose(ws, NAME, by="agent-x")
+    folder = "rules/drafts/onboard-gamma-2026-02-03"
+    (ws / folder).mkdir(parents=True)
+    (ws / folder / "fitted.yaml").write_text(_fitted({"gamma": {
+        "fitted_by": "a draft", "fitted_on": "2026-02-03", "rules": {
+            "made-up-rule": {"state": "on", "why": "Onboarding: made up.",
+                             "levels": {"warn_above": 5}}}}}))
+    pv = adopt.preview(ws, pool="gamma", folder=folder)
+    real = drafts.merge_fit_text
+
+    def slow(*a, **k):                        # the approval has read the file; it waits
+        out = real(*a, **k)
+        time.sleep(0.4)
+        return out
+    monkeypatch.setattr(drafts, "merge_fit_text", slow)
+    errors = []
+
+    def run(fn):
+        try:
+            fn()
+        except Exception as exc:              # noqa: BLE001 - reported below
+            errors.append(exc)
+    a = threading.Thread(target=run, args=(lambda: drafts.decide(
+        ws, NAME, "approve", digest=res["sha256"], who="Avery", source="chat",
+        environ={}),))
+    b = threading.Thread(target=run, args=(lambda: adopt.approve(
+        ws, pool="gamma", folder=folder, digest=pv["code"], who="Avery",
+        quote=f"yes {pv['code']}", environ={}),))
+    a.start()
+    time.sleep(0.1)
+    b.start()
+    a.join()
+    b.join()
+    assert not errors
+    assert RULE_ID in facts.load_fitting(ws, POOL).rules
+    assert facts.load_fitting(ws, "gamma").rules["made-up-rule"].levels == {"warn_above": 5}
+    assert len(_events(ws, "rule-approved")) == 1 and len(_events(ws, "fitted-adopted")) == 1
+
+
 def test_answer_refuses_an_item_that_names_no_draft_or_no_sha256(ws, tmp_path):
     with pytest.raises(drafts.DraftError, match="the item names no rule draft"):
         drafts.answer(ws, {"item_id": "i1", "refs": []}, {"choice": "approve", "who": "Avery"})

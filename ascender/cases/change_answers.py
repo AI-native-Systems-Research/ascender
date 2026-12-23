@@ -108,7 +108,11 @@ def _record(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
         snapshot_id=item.get("day"),
         detail={"item_id": item["item_id"], "kind": item.get("kind"),
                 "choice": ans["choice"], "note": ans.get("note"),
-                "value": ans.get("value"), "result": result})])
+                "value": ans.get("value"), "result": result,
+                # A card about servers a set of pools share: what it showed
+                # (the pools, the count and the pod names; issue #420).
+                **({"shown": dict(item["overlap"])}
+                   if isinstance(item.get("overlap"), Mapping) else {})})])
 
 
 def _case_note(ws: Path, case: Mapping[str, Any], ans: Mapping[str, Any], src: str,

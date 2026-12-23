@@ -574,6 +574,60 @@ def test_arg_values_as_vllm_reads_them():
     assert P.same("8", 8) and P.same(True, "true") and not P.same(P.NOT_SET, 8)
 
 
+def test_a_json_arg_key_given_in_dotted_form_is_read():
+    from ascender.sim import vllm_args as A
+    p = A.parse(["vllm", "serve", "model-x", "--compilation-config", '{"level": 3}',
+                 "--compilation-config.cudagraph_mode", "FULL"])
+    assert P.arg_value(p, "compilation_config.cudagraph_mode") == (True, "FULL")
+    assert P.arg_value(p, "compilation_config.level") == (True, 3)
+    assert P.arg_value(p, "compilation_config.mode") == (True, P.NOT_SET)
+
+
+def test_one_number_written_with_an_exponent_is_the_same_value():
+    assert P.same("1e-3", 0.001) and P.same("1.0e5", 100000) and P.same(1e-3, "1e-3")
+    assert not P.same("1e-3", 0.01) and P.same("8", 8) and not P.same("auto", 8)
+
+
+def _shared_pool_day(tmp_path, n, *, ips=True):
+    """Pools pool-a and pool-b share NS, with no server_label; pool-a's own
+    InferencePool selects its `n` running vLLM pods."""
+    doc = {"cluster_id": "c1",
+           "pools": [{"id": "pool-a", "namespace": NS, "inference_pool": "ip-a"},
+                     {"id": "pool-b", "namespace": NS, "inference_pool": "ip-b"}],
+           "epps": [{"name": "pool-a-epp", "pool": "pool-a", "role": "active", "since": None}]}
+    ws = tmp_path / "shared"
+    f = ws / "snapshots" / D[1] / "cluster-config" / NS
+    f.mkdir(parents=True)
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc))
+
+    def pod(name, app):
+        return {"metadata": {"name": name, "labels": {"app": app}},
+                "spec": {"containers": [{"name": "vllm", "command": ["vllm", "serve"],
+                                         "args": ["model-x"]}]},
+                "status": {"phase": "Running"}}
+    pods = [pod(f"pool-a-vllm-{k}", "pool-a") for k in range(n)] + [pod("pool-b-vllm-0", "pool-b")]
+    (f / "pods.json").write_text(json.dumps({"items": pods}))
+    if ips:
+        (f / "inferencepools.json").write_text(json.dumps({"items": [
+            {"metadata": {"name": name, "namespace": NS},
+             "spec": {"selector": {"matchLabels": {"app": app}}}}
+            for name, app in (("ip-a", "pool-a"), ("ip-b", "pool-b"))]}))
+    cluster = scope.load_cluster(ws / "cluster.yaml")
+    return ws, cluster, cluster.pool("pool-a")
+
+
+def test_a_server_count_in_a_shared_namespace_takes_the_pools_own_inferencepool(tmp_path):
+    ws, cluster, pool = _shared_pool_day(tmp_path, 3)
+    known, n, _why = P.server_count(ws, D[1], cluster, pool, None)
+    assert (known, n) == (True, 3)
+
+
+def test_a_server_count_that_cant_tell_the_pools_pods_apart_is_not_known(tmp_path):
+    ws, cluster, pool = _shared_pool_day(tmp_path, 3, ips=False)
+    known, n, why = P.server_count(ws, D[1], cluster, pool, None)
+    assert (known, n) == (False, None) and "no server_label" in why        # never 0
+
+
 def test_a_finding_done_as_shipped_is_still_checked(w):
     _usual(w)
     w.case()

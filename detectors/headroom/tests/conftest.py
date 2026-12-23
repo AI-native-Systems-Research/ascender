@@ -515,6 +515,9 @@ def _install_baseline(f: PromFixture) -> None:
                   r"min\(avg_over_time", OBSERVED["decode_spread"])
     f.set_pattern(r"max\(max_over_time\(vllm:kv_cache_usage_perc",
                   OBSERVED["kv_max"])
+    # The most prefill pods serving at one time: every pod, all day.
+    f.set_pattern(r"^max_over_time\(count\(count by \(pod\) "
+                  r"\(vllm:kv_cache_usage_perc", float(OBSERVED["prefill_pods"]))
     # The saturation gate over the 24h lookback. Nothing is suffering in a
     # sustained way. The two "share of the window" reads are a ~0.1% spike,
     # well under the 1% sustained limit.

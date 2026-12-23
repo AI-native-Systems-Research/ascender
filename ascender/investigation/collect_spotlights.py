@@ -63,6 +63,7 @@ sys.dont_write_bytecode = True  # an install inside a target repo must not dirty
 from ascender.investigation import _collection  # noqa: E402
 from ascender.investigation import _config  # noqa: E402
 from ascender.investigation import _study  # noqa: E402
+from detectors.core import cli_args  # noqa: E402
 from ascender.investigation._telemetry import sha256_file  # noqa: E402
 
 DEFAULT_TOP = 5
@@ -569,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--study", required=True, metavar="DIR")
     parser.add_argument("--run-dir", required=True, metavar="DIR",
                         help="the Spotlights output folder (read-only)")
-    parser.add_argument("--top", type=int, default=DEFAULT_TOP, metavar="N",
+    parser.add_argument("--top", type=cli_args.at_least(1), default=DEFAULT_TOP, metavar="N",
                         help=f"cite the top N candidates (default {DEFAULT_TOP})")
     parser.add_argument("--repo", metavar="PATH", default=None,
                         help="target repo checkout to cite from (default: the study's "

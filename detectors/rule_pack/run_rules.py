@@ -62,6 +62,7 @@ from detectors.core import safety as core_safety
 from detectors.core import scope as core_scope
 from detectors.core import timing as core_timing
 from detectors.core import traffic as core_traffic
+from detectors.core import cli_args
 
 SCHEMA_VERSION = "1.0"
 SCRIPT_VERSION = "1.0.0"
@@ -5312,8 +5313,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--dry-run", action="store_true")
     run_p.add_argument("--fixtures", type=Path, default=None)
     run_p.add_argument("--timeout", type=float, default=None)
-    run_p.add_argument("--retries", type=int, default=None)
-    run_p.add_argument("--max-concurrency", type=int, default=None)
+    run_p.add_argument("--retries", type=cli_args.at_least(0), default=None)
+    run_p.add_argument("--max-concurrency", type=cli_args.at_least(1), default=None)
     run_p.add_argument(
         "--record-replies",
         type=Path,
@@ -5367,7 +5368,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="per-rule review report from local history. no network, no token.",
     )
     shared(hist_p)
-    hist_p.add_argument("--days", type=int, default=DEFAULT_HISTORY_DAYS)
+    hist_p.add_argument("--days", type=cli_args.at_least(1), default=DEFAULT_HISTORY_DAYS)
     hist_p.add_argument("--today", default=None, help="last day of the report, YYYY-MM-DD (default: today, UTC)")
     hist_p.add_argument("--include-fixtures", action="store_true")
     hist_p.add_argument("--out", type=Path, default=None, help="also write the JSON report here")

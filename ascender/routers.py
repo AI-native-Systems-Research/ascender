@@ -129,6 +129,7 @@ import yaml
 
 from ascender import steps, windows as wr
 from detectors.core import files, scope
+from detectors.core import cli_args
 
 SCHEMA = "routers/1"
 FILE = "routers.json"
@@ -2006,5 +2007,5 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                                     "plain text (reads routers.json only)")
     s.add_argument("--workspace", default=None)
     s.add_argument("--pool", default=None)
-    s.add_argument("--days", type=int, default=7, help="how many stored days (default 7)")
+    s.add_argument("--days", type=cli_args.at_least(1), default=7, help="how many stored days (default 7)")
     s.set_defaults(func=_cmd_show)
