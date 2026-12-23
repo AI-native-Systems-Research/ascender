@@ -22,7 +22,35 @@ def main(argv: list[str] | None = None) -> int:
         from ascender.recorder import cli as recorder_cli
         if not recorder_cli.resolve_workspace(args):
             return 2
+    why = pause_refusal(args)
+    if why:
+        print(f"STOPPED: {why}")
+        return 2
     return int(args.func(args) or 0)
+
+
+def pause_refusal(args: argparse.Namespace) -> str | None:
+    """Why a command's `--pause` (seconds between Prometheus requests) is
+    refused, or None: below the default only when cluster.yaml's
+    prometheus.min_pause_s allows it (ascender.recorder.pace). Checked here,
+    once, so no command that reads Prometheus can skip it."""
+    if getattr(args, "pause", None) is None:
+        return None
+    from pathlib import Path
+
+    from ascender.recorder import pace
+    from detectors.core import facts
+    ws = getattr(args, "workspace", None)
+    if ws is None:
+        try:
+            ws = facts.find_workspace()
+        except facts.FactsError:
+            ws = None          # no workspace yet (a first setup): the default holds
+    try:
+        pace.check_pause(args.pause, pace.workspace_prom(Path(ws) if ws else None))
+    except pace.PaceError as exc:
+        return str(exc)
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:

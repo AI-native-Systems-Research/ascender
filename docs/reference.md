@@ -607,10 +607,14 @@ Whatever the standing rule says, these still wait for you:
   `--set-prometheus-url URL`, `--set-kube-context NAME` and
   `--set-kube-server URL` (the `kubernetes:` block needs both), and
   `--set-notify-command` / `--clear-notify-command`, and the helper bot's
-  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`.
-  These widen what
+  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`,
+  and `--set-min-pause S`. These widen what
   Ascender reads or runs, so only your go puts them in, never the standing
-  rule. With no `--name`, a second change of the same kind on the same day
+  rule. `--set-min-pause S` writes `prometheus.min_pause_s`: the shortest
+  pause between Prometheus requests you allow, from 0 up to the default of
+  0.5 s. Every command that reads Prometheus sends one request at a time,
+  with that pause between them, and its preview says so. A `--pause` below
+  0.5 s is refused unless this setting allows it. With no `--name`, a second change of the same kind on the same day
   gets the next free name (`<name>-2`). A go is refused once
   `cluster.yaml` changed since the draft (another go, or a hand edit):
   the card then says it is out of date, names the change that moved the

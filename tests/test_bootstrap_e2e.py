@@ -53,6 +53,9 @@ from detectors.core import facts, safety, timing
 from test_bootstrap_status import SKILL_NAMES, fake_repo, not_the_real_home, tree
 from test_cluster_discover import FakeKubectl as DiscoverKubectl
 
+#: Commands here run with `--pause 0` (tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("no_pause_floor")
+
 CTX = "made-up/api-demo:6443/me"
 SERVER = "https://api.demo.example.test:6443"
 PROM_HOST = "thanos-querier.apps.demo.example.test"
