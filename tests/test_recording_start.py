@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import detect_fakes as fk
-from ascender import cli, ledger, unattended
+from ascender import cli, ledger, report, unattended
 from ascender.bootstrap import files as bfiles, status
 from ascender.recorder import daily as rdaily, start
 from ascender.snapshot import daily, verdict as vd
@@ -234,6 +234,7 @@ def test_the_write_keeps_the_other_keys_backs_up_and_logs_an_event(env):
     assert res["due_now"] == []                   # every day is complete already
     ev = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == start.KIND]
     assert len(ev) == 1 and ev[0]["who"] == "Avery" and ev[0]["event_id"] == res["event"]
+    assert start.KIND in report.EVENT_KINDS
     assert ev[0]["detail"]["old"] == DAYS[2] and ev[0]["detail"]["new"] == DAYS[0]
 
 
