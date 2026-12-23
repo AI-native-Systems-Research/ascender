@@ -280,6 +280,25 @@ def test_a_load_the_twin_cant_tell_is_never_called_fine(point, words):
                                    "below it the twin can't tell: at x2:")
 
 
+def test_a_load_left_out_below_the_limit_makes_it_unsure():
+    """A k that did not run (its engine refused part of the twin) is a k
+    the twin can't tell at: the next limit is "that k or lower"."""
+    skipped = [{"value": 1.5, "why": "an engine refused part of the twin in its run: x"}]
+    pts = [_point(1.2, "met", "met"), _point(2, "met", "missed")]
+    got = CAP.limit({"overloaded": "no"}, pts, left_out=skipped)
+    assert got["k"] == 2 and got["sure"] is False
+    assert got["unsure"] == [{"k": 1.5, "why": ["left out: " + skipped[0]["why"]]}]
+    assert got["words"].startswith("the limit is at load x2 or lower: goal g1 is missed; "
+                                   "below it the twin can't tell: at x1.5: left out: ")
+    # Above the limit, or with no limit, it is said too only where it matters.
+    above = CAP.limit({"overloaded": "no"}, pts, left_out=[{"value": 3, "why": "x"}])
+    assert above["k"] == 2 and above["sure"] is True
+    none = CAP.limit({"overloaded": "no"}, pts[:1], left_out=skipped)
+    assert none["k"] is None and none["sure"] is False
+    assert none["words"].startswith("no limit is shown up to load x1.2 (tried k = 1.2), "
+                                    "but the twin can't tell: at x1.5: left out: ")
+
+
 def test_a_settle_verdict_not_sure_today_is_said():
     got = CAP.limit({"overloaded": "not known", "states": {"INCOMPLETE": 5},
                      "incomplete": ["made-up reason"]}, [_point(1.2, "met", "met")])
