@@ -121,8 +121,19 @@ def test_a_thread_keeps_its_place():
     new question goes to the top, with its reply below it; a new chat goes
     to the end. The page's own scrolling is never taken for the owner's."""
     js = (WEB / "helper.js").read_text(encoding="utf-8")
-    assert "keepScroll(key, el, msgs);" in js and "msgs.scrollTop = msgs.scrollHeight;" not in js
+    assert "keepScroll(key, el, msgs, was);" in js and "msgs.scrollTop = msgs.scrollHeight;" not in js
     body = lambda fn: js.split(fn, 1)[1].split("\n}\n", 1)[0]
     assert "scrollNext(key, ASKED);" in body("async function send(")
     assert "scrollNext(key, END);" in body("async function newChat(")
-    assert "msgs.scrollTop === ours) return;" in body("function keepScroll(")
+    assert "msgs.scrollTop === ours.at) return;" in body("function keepScroll(")
+
+
+def test_the_glide_and_the_fade_respect_reduced_motion():
+    """A new question glides to the top and the reply fades in, each on one
+    clock that a redraw carries on. With reduced motion, neither moves."""
+    js = (WEB / "helper.js").read_text(encoding="utf-8")
+    css = (WEB / "app.css").read_text(encoding="utf-8")
+    assert "!calm()" in js and 'matchMedia("(prefers-reduced-motion: reduce)")' in js
+    assert "glides.get(where())" in js and "b.style.animationDelay" in js
+    assert ".msg.fresh { animation: msg-in 240ms" in css and "const FADE_MS = 240;" in js
+    assert "@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }" in css

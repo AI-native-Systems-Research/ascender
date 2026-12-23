@@ -22,6 +22,9 @@ let big = false;                 // the floating panel is expanded (for this pag
 const scrolls = new Map();
 const END = "end";
 const ASKED = "asked";
+const GLIDE_MS = 400;
+const FADE_MS = 240;             // app.css .msg.fresh
+const glides = new Map();        // "panel:KEY" -> {from, to, start}: a glide under way
 
 function settings() { return (app.session && app.session.helper) || {}; }
 
@@ -170,6 +173,8 @@ function draw(key, el) {
   const focused = old && document.activeElement === old;
   const bar = el._tools;
   const barFocused = bar.contains(document.activeElement);
+  const before = el.querySelector(".msgs");
+  const was = before ? before.scrollTop : null;    // where the thread being redrawn was
   clear(el);
   clear(bar);
   if (!s.command || s.problem) {
@@ -193,9 +198,9 @@ function draw(key, el) {
   // The welcome comes first, always: what the helper is for and what it can do.
   const msgs = h("div", { class: "msgs", role: "log", "aria-live": "polite" },
     bubble("helper", s.welcome || s.only_buttons || ""));
-  for (const m of t.turns) msgs.appendChild(bubble(m.who, m.text));
+  for (const m of t.turns) msgs.appendChild(fadeIn(bubble(m.who, m.text), m.since));
   if (t.live) {
-    msgs.appendChild(bubble("helper", t.live.text || "", t.live.state));
+    msgs.appendChild(fadeIn(bubble("helper", t.live.text || "", t.live.state), t.live.since));
   }
   el.appendChild(msgs);
   if (!t.turns.length && !busy && el._prompts.length) {
@@ -223,36 +228,75 @@ function draw(key, el) {
   el.appendChild(h("div", { class: "ask-box" }, ta, go_));
   requestAnimationFrame(fit);
   if (focused) ta.focus();
-  keepScroll(key, el, msgs);
+  keepScroll(key, el, msgs, was);
 }
 
 // Put the thread where it was last left, and remember each scroll the
 // owner makes. At the end, it stays at the end as a reply comes in. Just
 // after a question, the question stays at the top while its reply comes
 // in, so a long reply is read from its start. A new thread is drawn before
-// it is on the page, so that waits a frame.
-function keepScroll(key, el, msgs) {
+// it is on the page, so that waits a frame. `was`: where the thread being
+// redrawn was scrolled to; the move to a new question glides from there.
+function keepScroll(key, el, msgs, was) {
   const where = () => `${el.closest("#bot-panel") ? "panel" : "pane"}:${key}`;
-  let ours = null;               // the scrollTop put() set, whose scroll event is not the owner's
+  const ours = { at: null };     // the scrollTop the page set, whose scroll event is not the owner's
   const put = () => {
     if (!msgs.isConnected) return;
     const at = scrolls.get(where());
     if (at === ASKED) {
       const q = [...msgs.querySelectorAll(".msg.owner")].pop();
-      msgs.scrollTop = q ? msgs.scrollTop + q.getBoundingClientRect().top
-        - msgs.getBoundingClientRect().top - 8 : msgs.scrollHeight;
+      const to = q ? Math.min(msgs.scrollHeight - msgs.clientHeight, msgs.scrollTop
+        + q.getBoundingClientRect().top - msgs.getBoundingClientRect().top - 8) : msgs.scrollHeight;
+      const now = performance.now();
+      let g = glides.get(where());
+      if (!(g && now - g.start < GLIDE_MS && Math.abs(g.to - to) <= 2)) {
+        g = was !== null && Math.abs(to - was) > 2 && !calm() ? { from: was, to, start: now } : null;
+        glides.set(where(), g);
+      }
+      if (g) { glide(msgs, g, ours); return; }
+      msgs.scrollTop = to;
     } else {
       msgs.scrollTop = at === undefined || at === END ? msgs.scrollHeight : at;
     }
-    ours = msgs.scrollTop;
+    ours.at = msgs.scrollTop;
   };
   msgs.addEventListener("scroll", () => {
-    if (!msgs.isConnected || msgs.scrollTop === ours) return;
-    ours = null;
+    if (!msgs.isConnected || msgs.scrollTop === ours.at) return;
+    ours.at = null;
     const end = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 8;
     scrolls.set(where(), end ? END : msgs.scrollTop);
   });
   if (msgs.isConnected) put(); else requestAnimationFrame(put);
+}
+
+function calm() { return matchMedia("(prefers-reduced-motion: reduce)").matches; }
+
+// Scroll along glide g ({from, to, start}), speeding up then slowing down.
+// A thread drawn again mid-glide carries on along the same g. It stops if
+// the owner scrolls meanwhile (scrollTop is not the one it set).
+function glide(msgs, g, ours) {
+  const ease = (x) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2);
+  const at = (now) => g.from + (g.to - g.from) * ease(Math.min(1, (now - g.start) / GLIDE_MS));
+  msgs.scrollTop = at(performance.now());
+  ours.at = msgs.scrollTop;
+  const step = (now) => {
+    if (!msgs.isConnected || Math.abs(msgs.scrollTop - ours.at) > 1) return;
+    msgs.scrollTop = at(now);
+    ours.at = msgs.scrollTop;
+    if (now - g.start < GLIDE_MS) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+// A reply's words fade in once, from `since` (when they first showed). A
+// bubble drawn again mid-fade carries on from where the fade was.
+function fadeIn(b, since) {
+  const gone = since ? performance.now() - since : FADE_MS;
+  if (gone < FADE_MS) {
+    b.classList.add("fresh");
+    b.style.animationDelay = `-${Math.round(gone)}ms`;
+  }
+  return b;
 }
 
 // Where both places go next: END (a new chat) or ASKED (a new question).
@@ -348,11 +392,15 @@ async function send(key, text) {
   es.onmessage = (m) => {
     let ev;
     try { ev = JSON.parse(m.data); } catch (_) { return; }
-    if (ev.text) { t.live.text += ev.text; redraw(key); }
+    if (ev.text) {
+      if (!t.live.text) t.live.since = performance.now();   // the first words fade in
+      t.live.text += ev.text;
+      redraw(key);
+    }
     if (ev.end) {
       es.close();
       const reply = t.live.text.trim() || (ev.error ? `(${ev.error})` : "");
-      if (reply) t.turns.push({ who: "helper", text: reply });
+      if (reply) t.turns.push({ who: "helper", text: reply, since: t.live.since || performance.now() });
       t.live = ev.state === "done" ? null : { text: "", state: ev.state };
       if (t.live && !t.live.text) t.live = null;
       if (ev.state !== "done") toast("warning", `The helper ${ev.state === "timeout" ? "took too long" : ev.state}`, ev.error || "");

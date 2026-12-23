@@ -344,6 +344,9 @@ svg.strip .run { fill: none; stroke: var(--cds-interactive); stroke-width: 1.2; 
   0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
   30% { opacity: 1; transform: translateY(-3px); }
 }
+/* A reply's first words fade in, rising a little (helper.js "fresh"). */
+.msg.fresh { animation: msg-in 240ms ease-out; }
+@keyframes msg-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .dots span { animation: none; opacity: 0.6; }
 }
