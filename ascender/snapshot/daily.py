@@ -255,6 +255,8 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         problems = vd.bad_outcomes(line)
         out(f"Verdict {d}: " + ("every detector gave its output from the snapshot."
                                 if not problems else "; ".join(problems)))
+        for words in vd.asked_nothing_lines(line):
+            out(f"  {words}.")
         bad += 1 if problems else 0
         touched.add(d)
     if wait:

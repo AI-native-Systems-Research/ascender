@@ -204,6 +204,29 @@ def test_a_reply_not_recorded_is_a_bad_outcome(ws):
     assert vd.bad_outcomes(line) == [f"main/{t}: 2 replies not recorded" for t in code.TOOLS]
 
 
+def test_a_pool_a_tool_asked_nothing_for_is_named_in_the_verdict(ws):
+    """Issue #415: the verdict says so, with the reason; not a quiet day."""
+    from ascender.recorder import lists
+    lists._set_asked_nothing(ws / "snapshots" / DAYS[0],
+                             {"main": {"rule_pack": "every rule is off for this pool"}})
+    line = vd.run_verdict(ws, DAYS[0], run_detect=fake_run_detect())
+    assert line["asked_nothing"] == {"main": {"rule_pack": "every rule is off for this pool"}}
+    assert vd.asked_nothing_lines(line) == [
+        "main/rule_pack: asked nothing (every rule is off for this pool), so this is not a "
+        "quiet day for it"]
+    assert vd.ledger(ws)[-1]["asked_nothing"] == line["asked_nothing"]
+    other = vd.run_verdict(ws, DAYS[1], run_detect=fake_run_detect())
+    assert "asked_nothing" not in other and vd.asked_nothing_lines(other) == []
+
+
+def test_a_broken_asked_nothing_file_stops_the_verdict_before_it_runs(ws):
+    (ws / "snapshots" / DAYS[0] / "asked_nothing.json").write_text("[]")
+    calls = []
+    with pytest.raises(vd.VerdictError, match="asked nothing"):
+        vd.run_verdict(ws, DAYS[0], run_detect=fake_run_detect(calls))
+    assert calls == [] and vd.ledger(ws) == []
+
+
 # --------------------------------------------------------------------------- #
 # ascender snapshot
 # --------------------------------------------------------------------------- #
@@ -285,6 +308,16 @@ def test_a_full_run_records_collects_and_gives_verdicts(ws, run_env):
     assert any(x["what"] == "epp_pool_name" and x["inferred"] for x in doc["inferred"])
     assert manifest.verify(newest) == []
     assert any("To confirm" in l and "main-epp-v99" in l for l in lines)
+
+
+def test_the_daily_run_says_which_tool_asked_nothing_under_the_verdict(ws, run_env):
+    from ascender.recorder import lists
+    lists._set_asked_nothing(ws / "snapshots" / DAYS[0], {"main": {"headroom": "made up"}})
+    rc, lines = _run(ws, run_env)
+    assert rc == 0, lines
+    at = lines.index(f"Verdict {DAYS[0]}: every detector gave its output from the snapshot.")
+    assert lines[at + 1] == ("  main/headroom: asked nothing (made up), so this is not a quiet "
+                             "day for it.")
 
 
 def test_running_twice_does_nothing_new(ws, run_env):

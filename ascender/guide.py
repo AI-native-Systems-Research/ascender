@@ -1887,6 +1887,20 @@ def _open_notes(ws: Path, problems: list[str]) -> int:
         return 0
 
 
+def _asked_nothing(ws: Path, day: Optional[str], problems: list[str]
+                   ) -> dict[str, dict[str, str]]:
+    """{pool: {tool: why}} for each pool a tool asked nothing for on the
+    latest day (recorder.lists.pools_asked_nothing): not a quiet day."""
+    if not day:
+        return {}
+    from ascender.recorder import lists
+    try:
+        return lists.pools_asked_nothing(ws / "snapshots" / day)
+    except (OSError, ValueError) as exc:
+        problems.append(f"which tool asked nothing for which pool could not be read ({exc})")
+        return {}
+
+
 def _count(x: Any) -> int:
     """A tick line's count; 0 for anything that is not a whole number."""
     return x if isinstance(x, int) and not isinstance(x, bool) and x > 0 else 0
@@ -2342,6 +2356,7 @@ def build_map(workspace: Path, *, case_id: Optional[str] = None) -> dict[str, An
                            "problems": problems}
     doc["top"] = _top(doc, tick_line, _pending_count(ws, problems))
     doc["top"]["rule_notes"] = _open_notes(ws, problems)
+    doc["top"]["asked_nothing"] = _asked_nothing(ws, latest_day, problems)
     if case_id is not None:
         doc["findings"] = [f for f in inprog if f["case_id"] == case_id]
         doc["done"] = [f for f in done if f["case_id"] == case_id]
@@ -2454,6 +2469,10 @@ def top_lines(doc: Mapping[str, Any]) -> list[str]:
                    f"answer: {', '.join(parts)}.")
     fl = t.get("latest_flags")
     out.append(f"  Latest flags: {fl['text']}" if fl else "  Latest flags: no tick yet.")
+    for pid, tools in sorted((t.get("asked_nothing") or {}).items()):
+        for tool, why in sorted(tools.items()):
+            out.append(f"  Pool {pid}: {tool} asked nothing on {doc.get('latest_data')} ({why}), "
+                       "so that day is not a quiet one for it.")
     rn = t.get("rule_notes") or 0
     if rn:
         out.append(f"  {_n(rn, 'rule note')} open: a session said a rule looks wrong; the "
