@@ -1,11 +1,13 @@
 """The helper bot: a read-only chat with the owner's own agent, in the page.
 
-It works from the start: with no helper named in cluster.yaml, it asks the
-agent setup was run with (the host whose guard is in the workspace,
-guard.HELPER_COMMANDS: Claude Code and Codex), in the workspace. Nothing is
-written for that, so nothing waits on a go; the helper runs only when the
-owner asks it a question in the page. The owner can name another agent, or
-turn it off, in cluster.yaml:
+It works from the start: with no helper command named in cluster.yaml, it
+asks the agent setup was run with (the host whose guard file is in the
+workspace now, HELPER_COMMANDS: Claude Code and Codex), in the workspace or
+in helper_folder if one is named. With no guard file there is no default:
+the agent would run without its deny rules. Nothing is written for the
+default, so nothing waits on a go; the helper runs only when the owner asks
+it a question in the page. The owner can name another agent, or turn it
+off, in cluster.yaml:
 
     guide:
       helper_command: ["<agent>", "<arg>", ...]   an argv list, no shell
@@ -47,7 +49,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional
 import yaml
 
 from ascender import unattended
-from ascender.bootstrap.guard import HELPER_COMMANDS
+from ascender.bootstrap import guard
 
 SECTION = "guide"
 COMMAND_KEY = "helper_command"
@@ -65,12 +67,21 @@ MAX_CARD_CHARS = 8 * 1024
 MAX_REPLY_CHARS = 64 * 1024
 #: The general conversation's key (findings use their case ID).
 GENERAL = "general"
+#: The helper's command for each known host, used while cluster.yaml names
+#: none: the host's agent, run once per question, read-only. Nothing is
+#: written to cluster.yaml for it; the owner's question starts each run.
+#: Another host has none: the owner names theirs.
+HELPER_COMMANDS: dict[str, tuple[str, ...]] = {
+    "claude-code": ("claude", "-p", "--permission-mode", "dontAsk"),
+    "codex": ("codex", "exec", "--sandbox", "read-only"),
+}
 #: The examples the page and the docs give: the known hosts' commands.
 EXAMPLES = tuple(list(argv) for argv in HELPER_COMMANDS.values())
 #: The one line both ways in show.
 ONLY_BUTTONS = "The helper can explain; only the buttons in the pane act."
-NOT_SET = ("No helper command is set, and Ascender knows no command for the agent setup "
-           "was run with. Set one in Configuration, Helper bot: your agent's "
+NOT_SET = ("No helper command is set, and this workspace has no guard file from an agent "
+           "Ascender knows (Claude Code or Codex) to take one from. Set one in "
+           "Configuration, Helper bot: your agent's "
            "command as a list, such as [\"claude\", \"-p\", \"--permission-mode\", \"dontAsk\"]. "
            "Your go on its card in Needs you puts it in cluster.yaml.")
 OFF = ("The helper bot is off (cluster.yaml has guide.helper_command: false). Turn it on in "
@@ -101,16 +112,30 @@ def check_argv(argv: Any) -> Optional[str]:
 
 
 def default(ws: Path) -> Optional[dict[str, Any]]:
-    """The helper used while cluster.yaml names none: the agent setup was
-    run with (the host whose guard is in the workspace, guard.detect_host),
-    its command, and the workspace as the folder. None for a host with no
-    known command."""
-    from ascender.bootstrap import guard
+    """The helper used while cluster.yaml names no command: {"host",
+    "command", "folder"} for the agent setup was run with, with the
+    workspace's full path as the folder. Only a guard file in the workspace
+    now counts (guard.guard_host), never an event that says it was once set
+    up: without the file the agent would run without its deny rules. None
+    with no guard file, or one that cannot be read."""
     try:
-        host = guard.detect_host(ws)
+        host = guard.guard_host(ws)
     except (OSError, ValueError):
         return None
-    return guard.helper_for(host, ws)
+    argv = HELPER_COMMANDS.get(str(host or ""))
+    if argv is None:
+        return None
+    return {"host": str(host), "command": list(argv),
+            "folder": str(Path(ws).expanduser().resolve())}
+
+
+def _folder_problem(folder: Any) -> Optional[str]:
+    """Why helper_folder cannot be used, or None (None when it is unset)."""
+    if folder is not None and not isinstance(folder, str):
+        return f"{SECTION}.{FOLDER_KEY} must be a folder's path"
+    if isinstance(folder, str) and not Path(folder).expanduser().is_dir():
+        return f"{SECTION}.{FOLDER_KEY} is not a folder: {folder}"
+    return None
 
 
 def settings(ws: Path) -> dict[str, Any]:
@@ -126,18 +151,16 @@ def settings(ws: Path) -> dict[str, Any]:
     if argv is False:
         return dict(base, command=None, folder=None, source="off", host=None, problem=None,
                     not_set=OFF)
-    if COMMAND_KEY not in g and folder is None:
+    if COMMAND_KEY not in g:
         d = default(ws)
         if d is not None:
-            return dict(base, command=d["command"], folder=d["folder"], source="setup",
-                        host=d["host"], problem=None, not_set=NOT_SET)
-    problem = None
-    if argv is not None:
-        problem = check_argv(argv)
-    if folder is not None and not isinstance(folder, str):
-        problem = problem or f"{SECTION}.{FOLDER_KEY} must be a folder's path"
-    elif isinstance(folder, str) and not Path(folder).expanduser().is_dir():
-        problem = problem or f"{SECTION}.{FOLDER_KEY} is not a folder: {folder}"
+            # A folder named alone keeps the default command, run there.
+            return dict(base, command=d["command"],
+                        folder=folder if isinstance(folder, str) else d["folder"],
+                        source="setup", host=d["host"], problem=_folder_problem(folder),
+                        not_set=NOT_SET)
+    problem = check_argv(argv) if argv is not None else None
+    problem = problem or _folder_problem(folder)
     return dict(base, command=[str(a) for a in argv] if isinstance(argv, list) else None,
                 folder=folder if isinstance(folder, str) else None,
                 source="cluster.yaml" if argv is not None else None, host=None,

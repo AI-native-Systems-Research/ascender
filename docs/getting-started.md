@@ -652,8 +652,10 @@ the plan, reject a work item, or reopen a finding.
   (untick any first), then one Confirm; each is recorded as your own
   answer. The Configuration view (the gear button) shows what Ascender
   reads, and drafts a change to it. The helper bot (the round button,
-  and "Ask about this finding") is a read-only chat with your own agent,
-  once you set its command (docs/reference.md, "The helper bot").
+  and "Ask about this finding") is a read-only chat with your own agent.
+  It works from the start with the agent you ran setup with (Claude Code
+  or Codex); for another agent, set its command (docs/reference.md, "The
+  helper bot").
 - **In chat:** ask your agent "walk me through my findings" (the
   `ascender-guide` skill). A go in chat needs your reply with the item's
   short code.

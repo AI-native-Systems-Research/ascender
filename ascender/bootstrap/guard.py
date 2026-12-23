@@ -134,26 +134,6 @@ FILES: dict[str, Path] = {
     "codex": CODEX_RULES / "ascender.rules",
 }
 
-#: The helper bot's command for each known host (`guide.helper_command`):
-#: the host's agent, run once per question, read-only. Setup drafts it into
-#: cluster.yaml with the workspace as its folder, so the owner's yes on
-#: cluster.yaml covers it. Another host has none: the owner names theirs.
-HELPER_COMMANDS: dict[str, tuple[str, ...]] = {
-    "claude-code": ("claude", "-p", "--permission-mode", "dontAsk"),
-    "codex": ("codex", "exec", "--sandbox", "read-only"),
-}
-
-
-def helper_for(host: Optional[str], folder: Path) -> Optional[dict[str, Any]]:
-    """The helper bot setup drafts for this host: {"host", "command",
-    "folder"} with the folder's full path, or None for a host with no
-    known command."""
-    argv = HELPER_COMMANDS.get(str(host or ""))
-    if argv is None:
-        return None
-    return {"host": str(host), "command": list(argv),
-            "folder": str(Path(folder).expanduser().resolve())}
-
 def _lead(rule: str) -> tuple[str, ...]:
     """The words before the `*` of a rule such as `Bash(NAME *)`. (The
     program's name is not written out on its own: the safety scans keep any
@@ -203,14 +183,23 @@ def _codex_files(ws: Path) -> list[Path]:
     return sorted(p for p in d.glob("*.rules") if p.is_file()) if d.is_dir() else []
 
 
-def detect_host(ws: Path) -> Optional[str]:
-    """The host whose guard file is already in the workspace, or the host
-    of the owner's latest word that they set the rules up, or None."""
+def guard_host(ws: Path) -> Optional[str]:
+    """The known host whose guard file is in the folder now, or None. Only
+    the files count, never an event that says they were once set up."""
     p = guard_file(ws, "claude-code")
     if p is not None and p.is_file():
         return "claude-code"
     if _codex_files(ws):
         return "codex"
+    return None
+
+
+def detect_host(ws: Path) -> Optional[str]:
+    """The host whose guard file is already in the workspace, or the host
+    of the owner's latest word that they set the rules up, or None."""
+    host = guard_host(ws)
+    if host is not None:
+        return host
     try:
         ev = _latest_set_up(ws, None)
     except GuardError:

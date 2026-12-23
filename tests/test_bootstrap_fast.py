@@ -991,7 +991,7 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     # once, with the agent setup was run with, and nothing written for it.
     assert (o.ws / ".claude" / "settings.json").is_file()
     hs = helper.settings(o.ws)
-    assert hs["command"] == list(guard.HELPER_COMMANDS["claude-code"]) and hs["problem"] is None
+    assert hs["command"] == list(helper.HELPER_COMMANDS["claude-code"]) and hs["problem"] is None
     assert hs["source"] == "setup" and hs["folder"] == str(o.ws.resolve())
     assert "guide" not in yaml.safe_load((o.ws / "cluster.yaml").read_text())
     for folder in (".agents", ".claude"):

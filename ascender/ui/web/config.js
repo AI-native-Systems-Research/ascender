@@ -383,7 +383,7 @@ function helper() {
   "ascender cluster change draft --set-helper-command '[...]'",
   kv([["Command", s.command ? h("code", {}, JSON.stringify(s.command)) : null],
     ["Folder", s.folder],
-    ["From", { setup: `the agent setup was run with (${s.host}); nothing in cluster.yaml`,
+    ["From", { setup: `the agent setup was run with (${s.host}); no command in cluster.yaml`,
       "cluster.yaml": "cluster.yaml", off: "off (cluster.yaml says helper_command: false)" }[s.source]],
     ...(s.problem ? [["Problem", s.problem]] : [])]),
   h("p", { class: "small muted" }, "For example: ", ex.join("  or  "), ". The folder is where " +

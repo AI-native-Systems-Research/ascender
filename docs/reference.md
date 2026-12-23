@@ -281,14 +281,21 @@ pane, with two or three quick questions drawn from the finding's open
 leads and its next step. Each finding has its own thread; the button's
 panel shows the same thread when that finding is open.
 
-- **It works from the start.** With no helper named in `cluster.yaml`,
-  it asks the agent you ran setup with (the one the workspace's guard
-  file is for), in the workspace: `["claude", "-p", "--permission-mode",
-  "dontAsk"]` for Claude Code, `["codex", "exec", "--sandbox",
-  "read-only"]` for Codex. Nothing is written for that, so there is
-  nothing to approve. For another agent, name yours as below.
-  Configuration, Helper bot, says which one is in use and where it comes
-  from.
+- **It works from the start.** With no helper command named in
+  `cluster.yaml`, it asks the agent you ran setup with (the one the
+  workspace's guard file is for), in the workspace: `["claude", "-p",
+  "--permission-mode", "dontAsk"]` for Claude Code, `["codex", "exec",
+  "--sandbox", "read-only"]` for Codex. If you name only a folder, it
+  asks that agent in that folder. Nothing is written for that, so there
+  is nothing to approve. The guard file must be in the workspace: without
+  it the agent would run without its deny rules, so there is no helper
+  until you put the guard back or name a command. For another agent,
+  name yours as below. Configuration, Helper bot, says which one is in
+  use and where it comes from.
+- **If you turned the helper off before `helper_command: false`
+  existed**, taking it out left no `helper_command` in `cluster.yaml`.
+  The helper now reads that as "use the agent setup was run with", so it
+  is on again. Turn it off once more (below) to write `false`.
 - **Change it** in Configuration, Helper bot, or with `ascender cluster
   change draft --why TEXT --by NAME --set-helper-command '["claude", "-p",
   "--permission-mode", "dontAsk"]'` (or `["codex", "exec", "--sandbox",

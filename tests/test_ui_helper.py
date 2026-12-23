@@ -125,7 +125,7 @@ def test_with_none_named_the_helper_asks_the_setup_agent(gws, helpers):
     # workspace, with nothing written to cluster.yaml for it.
     _guard(gws)
     s = helper.settings(gws)
-    assert s["command"] == list(guard.HELPER_COMMANDS["claude-code"]) and s["problem"] is None
+    assert s["command"] == list(helper.HELPER_COMMANDS["claude-code"]) and s["problem"] is None
     assert s["source"] == "setup" and s["host"] == "claude-code"
     assert s["folder"] == str(gws.resolve())
     seen = []
@@ -137,7 +137,7 @@ def test_with_none_named_the_helper_asks_the_setup_agent(gws, helpers):
     _, end = _reply(h, h.ask("what is this?")["turn"])
     assert end["state"] == "failed"
     argv, cwd, mark = seen[0]
-    assert argv[:-1] == list(guard.HELPER_COMMANDS["claude-code"])
+    assert argv[:-1] == list(helper.HELPER_COMMANDS["claude-code"])
     assert cwd == str(gws.resolve()) and mark == "1"
 
 
@@ -146,6 +146,53 @@ def test_a_named_helper_wins_over_the_setup_agent(gws):
     _set(gws, ["codex", "exec"])
     s = helper.settings(gws)
     assert s["command"] == ["codex", "exec"] and s["source"] == "cluster.yaml"
+
+
+def _set_folder(ws: Path, folder) -> None:
+    p = ws / "cluster.yaml"
+    doc = yaml.safe_load(p.read_text()) or {}
+    doc.setdefault("guide", {})["helper_folder"] = str(folder)
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def test_a_folder_named_alone_keeps_the_setup_agent_there(gws, tmp_path):
+    _guard(gws)
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    _set_folder(gws, folder)
+    s = helper.settings(gws)
+    assert s["command"] == list(helper.HELPER_COMMANDS["claude-code"])
+    assert s["source"] == "setup" and s["folder"] == str(folder) and s["problem"] is None
+    _set_folder(gws, tmp_path / "not-there")
+    assert "is not a folder" in helper.settings(gws)["problem"]
+
+
+def test_with_no_guard_file_there_is_no_default(gws):
+    # The owner's word that Codex was set up stays in the events, but the
+    # rules file is gone: the agent would run without its deny rules.
+    plan = guard.plan(gws, "codex")
+    guard.write(gws, "codex", digest=plan["code"], who="Avery", quote=f"yes, {plan['code']}",
+                environ={})
+    code = guard.set_up_code("codex", guard.owner_part(gws, "codex"))[:guard.CODE_LEN]
+    guard.owner_set_up(gws, "codex", digest=code, who="Avery", quote=f"done, {code}",
+                       environ={})
+    assert helper.settings(gws)["source"] == "setup"
+    for p in (gws / guard.CODEX_RULES).glob("*.rules"):
+        p.unlink()
+    assert guard.detect_host(gws) == "codex"      # the event still names it
+    s = helper.settings(gws)
+    assert s["command"] is None and s["source"] is None and s["not_set"] == helper.NOT_SET
+
+
+def test_a_guard_file_that_cannot_be_read_gives_no_default(gws, monkeypatch):
+    _guard(gws)
+
+    def refused(ws):
+        raise OSError("made-up read error")
+
+    monkeypatch.setattr(guard, "guard_host", refused)
+    s = helper.settings(gws)
+    assert s["command"] is None and s["source"] is None
 
 
 def test_off_is_off_even_with_a_setup_agent(gws, helpers):
