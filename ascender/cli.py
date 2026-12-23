@@ -86,6 +86,9 @@ def build_parser() -> argparse.ArgumentParser:
     # Phase 2: the snapshot-first daily run.
     from ascender.snapshot import daily as snapshot_daily
     snapshot_daily.add_parser(sub)
+    # `ascender snapshot --redo DAY`, kept out of daily.py: the tick imports that.
+    from ascender.snapshot import redo as snapshot_redo
+    snapshot_redo.add_option(sub)
     from ascender import objective
     objective.add_parser(sub)
     # Phase 3: the goal check, the tick, and cases.

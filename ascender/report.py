@@ -228,6 +228,8 @@ OTHER_EVENTS = (
     ("bootstrap-baselines-written", "the owner's yes wrote each new pool's first baselines "
      "file, which says it has none yet: who, their words and the pools",
      "`ascender bootstrap baselines --write` (chat)"),
+    ("snapshot-day-redone", "a day's snapshot folder was moved aside and the day recorded "
+     "afresh", "issue #417 (ascender.snapshot.redo)"),
     ("recording-start-changed", "a person moved the recording start, and the verdict chain "
      "with it when needed", "issue #416 (ascender.recorder.start)"),
     ("bootstrap-note-added", "the agent wrote down a setup step it did outside "
