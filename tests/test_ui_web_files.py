@@ -117,9 +117,12 @@ def test_only_the_floating_panel_can_expand():
 
 
 def test_a_thread_keeps_its_place():
-    """Each drawing of a thread puts it back where it was scrolled to; a
-    new question or a new chat goes to the newest reply."""
+    """Each drawing of a thread puts it back where it was scrolled to. A
+    new question goes to the top, with its reply below it; a new chat goes
+    to the end. The page's own scrolling is never taken for the owner's."""
     js = (WEB / "helper.js").read_text(encoding="utf-8")
     assert "keepScroll(key, el, msgs);" in js and "msgs.scrollTop = msgs.scrollHeight;" not in js
-    for fn in ("async function send(", "async function newChat("):
-        assert "toEnd(key);" in js.split(fn, 1)[1].split("\n}\n", 1)[0]
+    body = lambda fn: js.split(fn, 1)[1].split("\n}\n", 1)[0]
+    assert "scrollNext(key, ASKED);" in body("async function send(")
+    assert "scrollNext(key, END);" in body("async function newChat(")
+    assert "msgs.scrollTop === ours) return;" in body("function keepScroll(")

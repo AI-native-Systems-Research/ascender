@@ -16,10 +16,12 @@ const talks = new Map();         // key -> {turns: [{who, text}], live, views: S
 const GENERAL = "general";
 let big = false;                 // the floating panel is expanded (for this page load)
 // Where each thread was scrolled to, so going back to a card goes back to
-// the same place: "panel:KEY" or "pane:KEY" -> a scrollTop, or END (the
-// newest reply, which a thread also starts at).
+// the same place: "panel:KEY" or "pane:KEY" -> a scrollTop, END (the
+// newest reply, which a thread also starts at), or ASKED (the newest
+// question at the top, with its reply coming in below it).
 const scrolls = new Map();
 const END = "end";
+const ASKED = "asked";
 
 function settings() { return (app.session && app.session.helper) || {}; }
 
@@ -224,28 +226,39 @@ function draw(key, el) {
   keepScroll(key, el, msgs);
 }
 
-// Put the thread where it was last left, and remember each scroll. At the
-// end, it stays at the end as the reply comes in. A new thread is drawn
-// before it is on the page, so that waits a frame.
+// Put the thread where it was last left, and remember each scroll the
+// owner makes. At the end, it stays at the end as a reply comes in. Just
+// after a question, the question stays at the top while its reply comes
+// in, so a long reply is read from its start. A new thread is drawn before
+// it is on the page, so that waits a frame.
 function keepScroll(key, el, msgs) {
   const where = () => `${el.closest("#bot-panel") ? "panel" : "pane"}:${key}`;
+  let ours = null;               // the scrollTop put() set, whose scroll event is not the owner's
   const put = () => {
     if (!msgs.isConnected) return;
     const at = scrolls.get(where());
-    msgs.scrollTop = at === undefined || at === END ? msgs.scrollHeight : at;
+    if (at === ASKED) {
+      const q = [...msgs.querySelectorAll(".msg.owner")].pop();
+      msgs.scrollTop = q ? msgs.scrollTop + q.getBoundingClientRect().top
+        - msgs.getBoundingClientRect().top - 8 : msgs.scrollHeight;
+    } else {
+      msgs.scrollTop = at === undefined || at === END ? msgs.scrollHeight : at;
+    }
+    ours = msgs.scrollTop;
   };
   msgs.addEventListener("scroll", () => {
-    if (!msgs.isConnected) return;
+    if (!msgs.isConnected || msgs.scrollTop === ours) return;
+    ours = null;
     const end = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 8;
     scrolls.set(where(), end ? END : msgs.scrollTop);
   });
   if (msgs.isConnected) put(); else requestAnimationFrame(put);
 }
 
-// A new question, or a new chat: both places go to the end.
-function toEnd(key) {
-  scrolls.delete(`panel:${key}`);
-  scrolls.delete(`pane:${key}`);
+// Where both places go next: END (a new chat) or ASKED (a new question).
+function scrollNext(key, at) {
+  scrolls.set(`panel:${key}`, at);
+  scrolls.set(`pane:${key}`, at);
 }
 
 function tool(name, label, onclick, off, cls = "") {
@@ -307,7 +320,7 @@ async function newChat(key) {
   }
   t.turns = [];
   t.live = null;
-  toEnd(key);
+  scrollNext(key, END);
   redraw(key);
   for (const el of t.views) { const ta = el.querySelector("textarea"); if (ta) { ta.focus(); break; } }
 }
@@ -328,7 +341,7 @@ async function send(key, text) {
   t.turns.push({ who: "owner", text });
   for (const el of t.views) { const ta = el.querySelector("textarea"); if (ta) ta.value = ""; }
   t.live = { turn: res.turn, text: "", state: "running" };
-  toEnd(key);
+  scrollNext(key, ASKED);
   redraw(key);
   const es = new EventSource(`/api/helper/${encodeURIComponent(res.turn)}`);
   t.live.es = es;

@@ -283,8 +283,9 @@ the standing rule?"), and "Ask about this finding" at the foot of the
 pane, with two or three quick questions drawn from the finding's open
 leads and its next step. Each finding has its own thread; the button's
 panel shows the same thread when that finding is open (Esc closes the
-panel). Going back to a finding shows its thread where you left it; a
-new question goes to the newest reply. Each thread opens
+panel). Going back to a finding shows its thread where you left it. A new
+question moves to the top of the thread, and its reply comes in below
+it, so a long reply reads from its start. Each thread opens
 with a short welcome that says what the helper is for and what it can't
 do. Type in the box and press Enter, or the arrow inside the box (it
 turns into a stop button while the helper answers). The New chat button
