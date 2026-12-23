@@ -287,6 +287,97 @@ def test_a_grouping_question_the_owner_answered_is_left_for_inbox_apply(ws, monk
     assert inbox.status(ws, item) == "answered"
 
 
+def _two_flag_question(ws):
+    """A grouping question about two waiting flags of pool oak."""
+    fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn"),
+                                                 ("queue-size-cv", "warn")]})
+    _tick(ws, "2026-11-14", mode="agent")
+    pend = sorted(group.read_pending(ws))
+    group.apply(ws, _grouping(ws, [{"pool": "oak", "title": "Load spread",
+                                    "cause_label": "load-spread", "goal": None,
+                                    "goal_why": "x", "signals": pend, "reason": "r",
+                                    "unsure": "One problem or two?"}]), at=AT)
+    [item] = inbox.items(ws)
+    return item, pend
+
+
+def _answer_file(ws, item, text):
+    p = inbox.answer_path(ws, item["item_id"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(f"item: {item['item_id']}\n{text}who: the owner\n")
+
+
+def test_a_grouping_question_is_answerable_in_chat_and_on_the_page(ws):
+    from ascender.cases import apply as apply_mod
+    item, _ = _two_flag_question(ws)
+    assert "grouping-unsure" in apply_mod.ANSWERABLE
+    assert apply_mod.choices_for(item) == ["one-case", "separate", "watch-only", "say"]
+    assert "until you answer here" in inbox.item_text(item)
+
+
+def test_one_case_in_chat_puts_the_flags_in_one_finding(ws):
+    from ascender.cases import apply as apply_mod
+    item, pend = _two_flag_question(ws)
+    res = apply_mod.answer(ws, item["item_id"], choice="one-case", note="same pods",
+                           environ={}, **OWNER)
+    [c] = _q(ws).all()
+    assert sorted(store.fingerprints(c)) == pend and c["title"] == "Load spread"
+    assert group.read_pending(ws) == {}
+    assert res["result"] == f"grouped: opened {c['case_id']}"
+    row = inbox.handled(ws)[item["item_id"]]
+    assert row["result"] == res["result"]          # not "not needed: ..."
+    assert "the owner said they are one problem" in (
+        ws / "cases" / c["case_id"] / "grouping.md").read_text()
+
+
+def test_separate_from_an_answer_file_opens_one_finding_per_flag(ws):
+    from ascender.cases import apply as apply_mod
+    item, pend = _two_flag_question(ws)
+    _answer_file(ws, item, "choice: separate\n")
+    out = apply_mod.apply(ws, out=lambda line: None)
+    cases = _q(ws).all()
+    assert len(cases) == 2 and sorted(fp for c in cases for fp in store.fingerprints(c)) == pend
+    assert len({c["cause_label"] for c in cases}) == 2
+    assert out["left"] == [] and inbox.status(ws, item) == "handled"
+    assert group.read_pending(ws) == {}
+
+
+def test_watch_only_drops_the_flags_and_opens_nothing(ws):
+    from ascender.cases import apply as apply_mod
+    item, pend = _two_flag_question(ws)
+    res = apply_mod.answer(ws, item["item_id"], choice="watch-only", environ={}, **OWNER)
+    assert _q(ws).all() == [] and group.read_pending(ws) == {}
+    assert res["result"].startswith("watching only: ") and all(fp in res["result"]
+                                                               for fp in pend)
+    assert inbox.status(ws, item) == "handled"
+
+
+def test_watch_only_is_offered_on_a_card_written_without_it(ws):
+    item = {"kind": "grouping-unsure", "choices": ["one-case", "separate", "say"]}
+    assert group.unsure_choices(item) == ["one-case", "separate", "say", "watch-only"]
+
+
+def test_say_needs_a_note_and_leaves_the_flags_waiting(ws):
+    from ascender.cases import apply as apply_mod
+    from ascender.cases import stages
+    item, pend = _two_flag_question(ws)
+    with pytest.raises(stages.StageError, match="note"):
+        apply_mod.answer(ws, item["item_id"], choice="say", environ={}, **OWNER)
+    res = apply_mod.answer(ws, item["item_id"], choice="say", note="split by router",
+                           environ={}, **OWNER)
+    assert "wait for the next grouping" in res["result"]
+    assert sorted(group.read_pending(ws)) == pend and _q(ws).all() == []
+
+
+def test_an_answer_after_a_later_grouping_placed_the_flags_does_nothing(ws, monkeypatch):
+    from ascender.cases import apply as apply_mod
+    item, c, _ = _unsure_then_grouped(ws, monkeypatch)
+    _answer_file(ws, item, "choice: separate\n")
+    apply_mod.apply(ws, out=lambda line: None)
+    assert [x["case_id"] for x in _q(ws).all()] == [c["case_id"]]
+    assert inbox.handled(ws)[item["item_id"]]["result"].startswith("nothing to do")
+
+
 def test_a_signal_in_two_open_cases_asks_which(ws):
     fk.write_day(ws, "2026-11-14", rules={"oak": [("kv-utilization-cv", "warn"),
                                                  ("queue-size-cv", "warn")]})
