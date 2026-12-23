@@ -83,6 +83,7 @@ def merge(workspace: Path, keep_id: str, other_id: str, *, who: str, source: str
                                     "level": (s.get("levels") or {}).get(d)})
     keep["questions"] += [x for x in other.get("questions") or [] if x not in keep["questions"]]
     kept = _keep_twin_answers(keep, other)
+    answered = _answer_kept_questions(keep, kept, other_id)
     if other["pool_id"] != keep["pool_id"]:
         keep["also_pools"] = sorted(set(keep.get("also_pools") or [])
                                     | {other["pool_id"], *(other.get("also_pools") or [])})
@@ -97,11 +98,25 @@ def merge(workspace: Path, keep_id: str, other_id: str, *, who: str, source: str
                                       answering=answering, at=at)
     # The merged finding's own cards that can never work now (issue #37).
     dead = ended_cards.end(workspace, other, by=f"ascender case merge ({source})", at=at)
+    # The kept finding's twin questions the copied answers settle: their
+    # cards wait no more (#350).
+    for b in answered:
+        if not b.get("shared_with") \
+                and inbox.status(workspace, {"item_id": b["item_id"]}) == "open":
+            f = next(f for f in keep["supplied_facts"] if f.get("key") == b["key"])
+            inbox.mark_handled(workspace, b["item_id"],
+                               by=f"ascender case merge ({source}, {who})",
+                               result=f"{b['key']}: {f.get('choice')}"
+                                      + (f" {f['value']}" if f.get("value") else "")
+                                      + f" (answered on finding {other_id})",
+                               answer_digest=None, at=at)
     q.add_events(keep_id, [_ev(kind, keep, who, source, at,
                                {"from": other_id, "reason": reason,
                                 "fingerprints": sorted(store.fingerprints(other)),
                                 "ended_items": ending,
-                                **({"kept_answers": kept} if kept else {})})])
+                                **({"kept_answers": kept} if kept else {}),
+                                **({"answered_items": [b["item_id"] for b in answered]}
+                                   if answered else {})})])
     q.add_events(other_id, [_ev(kind, other, who, source, at,
                                 {"into": keep_id, "reason": reason,
                                  **({"ended_items": dead} if dead else {})})])
@@ -124,6 +139,27 @@ def _keep_twin_answers(keep: dict[str, Any], other: Mapping[str, Any]) -> list[s
             keep.setdefault("supplied_facts", []).append(dict(f, from_case=other["case_id"]))
             copied.append(key)
     return sorted(set(copied))
+
+
+def _answer_kept_questions(keep: dict[str, Any], kept: Sequence[str],
+                           other_id: str) -> list[dict[str, Any]]:
+    """Mark `keep`'s open questions for the twin answers just copied in
+    (`kept`) answered, naming the finding the answer came from, as
+    `ascender case supply` would (#350). `keep` stops waiting when no
+    question is left open. Returns the blind spots answered."""
+    facts = {f.get("key"): f for f in keep.get("supplied_facts") or []}
+    answered: list[dict[str, Any]] = []
+    for b in keep.get("blind_spots") or []:
+        if b.get("answered") or b.get("key") not in kept:
+            continue
+        f = facts[b["key"]]
+        b["answered"] = {"choice": f.get("choice"), "who": f.get("who"),
+                         "source": f.get("source"), "at": f.get("at"), "via": other_id}
+        answered.append(b)
+    if answered and keep.get("waiting") == "blind-spot" \
+            and not any(not b.get("answered") for b in keep.get("blind_spots") or []):
+        keep["waiting"] = None
+    return answered
 
 
 def split(workspace: Path, case_id: str, fingerprints: Sequence[str], *, cause_label: str,

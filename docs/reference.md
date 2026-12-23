@@ -1253,7 +1253,8 @@ session. A finding that names no goal can be linked to one of its pool's
 goals with `ascender case goal ID --goal G --who NAME --reason WHY`, so a
 traffic replay can use the windows that goal missed. A merge keeps the
 merged finding's answers to the pool twin's questions (model, chip) when
-both findings are of one pool. The host's own guards are in `references/host-setup.md`.
+both findings are of one pool, and closes the kept finding's own open
+question on the same thing. The host's own guards are in `references/host-setup.md`.
 
 ## The scheduled run
 
