@@ -322,6 +322,10 @@ its top right.
   `--clear-helper-command` turns the helper off: it writes
   `helper_command: false` and takes the folder out (in the page: "Turn
   the helper bot off"). Name a command again to turn it back on.
+  `--default-helper-command` (in the page: "Use the agent setup was run
+  with") takes `helper_command` and `helper_folder` out, so the page goes
+  back to the default above, with its read commands and docs. A command
+  you named runs exactly as you wrote it, without them.
   These write `guide.helper_command` and `guide.helper_folder` in
   `cluster.yaml`, only on your go on the `cluster-change` card. The
   standing rule never applies them. The command is a list, checked as the
@@ -658,8 +662,8 @@ Whatever the standing rule says, these still wait for you:
   `--set-prometheus-url URL`, `--set-kube-context NAME` and
   `--set-kube-server URL` (the `kubernetes:` block needs both), and
   `--set-notify-command` / `--clear-notify-command`, and the helper bot's
-  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`.
-  These widen what
+  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`
+  / `--default-helper-command`. These widen what
   Ascender reads or runs, so only your go puts them in, never the standing
   rule. With no `--name`, a second change of the same kind on the same day
   gets the next free name (`<name>-2`). A go is refused once

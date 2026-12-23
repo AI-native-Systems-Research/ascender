@@ -18,7 +18,7 @@ reads the file as it is, as before.
           [--set-prometheus-url URL] [--set-kube-context NAME] [--set-kube-server URL]
           [--set-notify-command '["prog", "arg"]' | --clear-notify-command]
           [--set-helper-command '["prog", "arg"]' [--set-helper-folder PATH]
-           | --clear-helper-command]
+           | --clear-helper-command | --default-helper-command]
           | --file PROPOSED.yaml
     ascender cluster change approve NAME --digest D --who W --quote "the owner's words"
     ascender cluster change reject  NAME --digest D --who W [--note N]
@@ -110,7 +110,9 @@ takes it out. `--set-helper-command '["prog", "arg"]'` writes
 the same way), `--set-helper-folder PATH` writes `guide.helper_folder`,
 the folder it runs in, and `--clear-helper-command` turns the helper off
 (it writes `helper_command: false` and takes the folder out: with no
-helper named, the page uses the agent setup was run with). Each
+helper named, the page uses the agent setup was run with), and
+`--default-helper-command` takes the command and the folder out, so the
+page uses the agent setup was run with again. Each
 widens what Ascender reads or runs, so the card says so. These are the owner's alone (OWNER_ONLY_OPS): the standing rule
 never applies them (apply_under_rule refuses, by the draft's ops and by
 what the files say, OWNER_ONLY_KEYS, so a `--file` draft is held too),
@@ -152,12 +154,14 @@ OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label
        "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle", "set_cost_limit",
        "clear_cost_limit", "set_loop_limits", "set_prometheus_url", "set_kube_context",
        "set_kube_server", "set_notify_command", "clear_notify_command",
-       "set_helper_command", "set_helper_folder", "clear_helper_command")
+       "set_helper_command", "set_helper_folder", "clear_helper_command",
+       "default_helper_command")
 #: Edits only the owner's go applies (step 8): another server to read, or a
 #: program to run on the owner's machine. The standing rule never does.
 OWNER_ONLY_OPS = ("set_prometheus_url", "set_kube_context", "set_kube_server",
                   "set_notify_command", "clear_notify_command",
-                  "set_helper_command", "set_helper_folder", "clear_helper_command")
+                  "set_helper_command", "set_helper_folder", "clear_helper_command",
+                  "default_helper_command")
 KUBE = "kubernetes"
 NOTIFY_KEY = "notify_command"
 #: The local page's helper bot (ascender.ui.helper.COMMAND_KEY, FOLDER_KEY;
@@ -324,7 +328,8 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
               clear_notify_command: bool = False,
               set_helper_command: Any = None,
               set_helper_folder: Optional[str] = None,
-              clear_helper_command: bool = False) -> list[dict[str, Any]]:
+              clear_helper_command: bool = False,
+              default_helper_command: bool = False) -> list[dict[str, Any]]:
     """The command line's edits as op dicts, in a fixed order (pools first,
     then their InferencePools and labels, then EPPs, then retirements, then
     the Prometheus server and CA file, then Kubernetes, then the standing
@@ -401,6 +406,10 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
     if clear_helper_command and (set_helper_command is not None or set_helper_folder is not None):
         raise ClusterChangeError("--clear-helper-command takes the helper out: give it alone, "
                                  "or give --set-helper-command and --set-helper-folder")
+    if default_helper_command and (clear_helper_command or set_helper_command is not None
+                                   or set_helper_folder is not None):
+        raise ClusterChangeError("--default-helper-command goes back to the agent setup was "
+                                 "run with: give it alone")
     if set_helper_command is not None:
         ops.append({"op": "set_helper_command",
                     "argv": helper_command_value(set_helper_command)})
@@ -408,6 +417,8 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
         ops.append({"op": "set_helper_folder", "path": helper_folder_value(set_helper_folder)})
     if clear_helper_command:
         ops.append({"op": "clear_helper_command"})
+    if default_helper_command:
+        ops.append({"op": "default_helper_command"})
     return ops
 
 
@@ -669,6 +680,18 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]], *, whole: bool = Tr
                                          f"{GUIDE}.{HELPER_KEY}: false)")
             g[HELPER_KEY] = False
             g.pop(HELPER_FOLDER_KEY, None)
+        elif kind == "default_helper_command":
+            # Both keys out: the page uses the agent setup was run with
+            # (ascender.ui.helper.default), in the workspace.
+            g = _guide_of(out, make=False)
+            if g is None or not (HELPER_KEY in g or HELPER_FOLDER_KEY in g):
+                raise ClusterChangeError("the helper already uses the agent setup was run with "
+                                         f"(cluster.yaml has no {GUIDE}.{HELPER_KEY} and no "
+                                         f"{GUIDE}.{HELPER_FOLDER_KEY})")
+            g.pop(HELPER_KEY, None)
+            g.pop(HELPER_FOLDER_KEY, None)
+            if not g:
+                del out[GUIDE]
         elif kind == "retire_pool":
             _pool_of(out, op["pool"])
             out["pools"] = [p for p in out["pools"]
@@ -973,6 +996,10 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
             t.set_top_key(GUIDE, HELPER_KEY, False, make=True)
             if HELPER_FOLDER_KEY in (doc.get(GUIDE) or {}):
                 t.drop_top_key(GUIDE, HELPER_FOLDER_KEY)
+        elif kind == "default_helper_command":
+            for key in (HELPER_KEY, HELPER_FOLDER_KEY):
+                if key in (doc.get(GUIDE) or {}):
+                    t.drop_top_key(GUIDE, key)
         doc = apply_to_doc(doc, [op], whole=False)
     new = t.text()
     try:
@@ -1285,7 +1312,8 @@ def default_name(day: str, ops: Sequence[Mapping[str, Any]]) -> str:
              "set_prometheus_url": "prometheus", "set_kube_context": "kubernetes",
              "set_kube_server": "kubernetes", "set_notify_command": "notify-command",
              "clear_notify_command": "notify-command", "set_helper_command": "helper",
-             "set_helper_folder": "helper", "clear_helper_command": "helper"}
+             "set_helper_folder": "helper", "clear_helper_command": "helper",
+             "default_helper_command": "helper"}
     what = "-".join(str(o.get("pool") or o.get("name") or words.get(str(o.get("op")), ""))
                     for o in ops[:2]) or "file"
     name = re.sub(r"[^a-z0-9-]+", "-", f"{day}-{what}".lower()).strip("-")[:63].strip("-")
@@ -2084,7 +2112,8 @@ def _run(args: Any) -> int:
                             clear_notify_command=args.clear_notify_command,
                             set_helper_command=args.set_helper_command,
                             set_helper_folder=args.set_helper_folder,
-                            clear_helper_command=args.clear_helper_command)
+                            clear_helper_command=args.clear_helper_command,
+                            default_helper_command=args.default_helper_command)
             res = draft(ws, why=args.why, by=args.by, ops=ops,
                         file=Path(args.file) if args.file else None, name=args.name)
             print(f"cluster change {res['name']} ({res['folder']}, sha256 {res['sha256'][:12]})")
@@ -2176,6 +2205,9 @@ def add_parser(top: Any) -> None:
                    help="set guide.helper_folder, the folder the helper's agent runs in")
     c.add_argument("--clear-helper-command", action="store_true",
                    help="turn the helper bot off (helper_command: false; the folder is taken out)")
+    c.add_argument("--default-helper-command", action="store_true",
+                   help="use the agent setup was run with again (takes helper_command and "
+                        "helper_folder out)")
     c = ws(csub.add_parser("approve",help="the owner's go on a draft (chat)"))
     c.add_argument("name")
     c.add_argument("--digest", required=True, help="the draft's sha256 (12+ characters)")

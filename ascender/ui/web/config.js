@@ -299,7 +299,14 @@ function helper() {
         h("p", { class: "small muted" }, "Writes helper_command: false in cluster.yaml. The " +
           "page's chat then asks nothing of your agent, and says the helper is off. Leave " +
           "the two boxes above empty when you tick this. Name a command here to turn it on " +
-          "again.")] : [])))))];
+          "again.")] : []),
+      // Back to the default, from a command named in cluster.yaml or from off.
+      ...(s.source === "cluster.yaml" || s.source === "off" ? [
+        h("cds-checkbox", { name: "default_helper", value: "1" }, "Use the agent setup was run with"),
+        h("p", { class: "small muted" }, "Takes helper_command and helper_folder out of " +
+          "cluster.yaml. The page then asks the agent you ran setup with (Claude Code or " +
+          "Codex), in the workspace, and lets it run Ascender's read commands and read its " +
+          "docs. Leave the other boxes empty when you tick this.")] : [])))))];
 }
 
 // -- Environment ------------------------------------------------------------- //
