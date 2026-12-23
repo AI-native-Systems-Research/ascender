@@ -53,6 +53,9 @@ export async function open(target) {
   shown = { ...target, data };
   dirty = false;
   draw();
+  const f = data.finding;
+  helper.about(target, target.type === "finding"
+    ? [f && f.short_id, data.title].filter(Boolean).join(": ") : cap(data.title || ""));
 }
 
 export async function reload() {

@@ -80,12 +80,14 @@ async function route() {
   configView.hidden = r.view !== "config";
   if (r.view === "pools") {
     app.state.view = "pools";
+    helper.context(null);             // no card shows here
     await pools.show(poolsView);
     return;
   }
   if (r.view === "config") {
     app.state.view = "config";
     app.state.tab = r.tab;
+    helper.context(null);
     await config.show(configView, r.tab);
     return;
   }

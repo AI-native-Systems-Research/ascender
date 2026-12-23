@@ -282,13 +282,29 @@ the round button at the bottom right (a general chat, such as "What is
 the standing rule?"), and "Ask about this finding" at the foot of the
 pane, with two or three quick questions drawn from the finding's open
 leads and its next step. Each finding has its own thread; the button's
-panel shows the same thread when that finding is open.
+panel shows the same thread when that finding is open (Esc closes the
+panel). Each thread opens
+with a short welcome that says what the helper is for and what it can't
+do. Type in the box and press Enter, or the arrow inside the box (it
+turns into a stop button while the helper answers). The toolbar at the
+top of the thread holds the New chat button, which forgets the thread
+and starts again. Replies are drawn from Markdown (lists,
+bold, `code`, tables), never as HTML; a code block has a copy button at
+its top right.
 
 - **It works from the start.** With no helper command named in
   `cluster.yaml`, it asks the agent you ran setup with (the one the
   workspace's guard file is for), in the workspace: `["claude", "-p",
   "--permission-mode", "dontAsk"]` for Claude Code, `["codex", "exec",
-  "--sandbox", "read-only"]` for Codex. If you name only a folder, it
+  "--sandbox", "read-only"]` for Codex. For Claude Code, the page adds
+  one `--settings` argument: it lets the agent read Ascender's `docs/`
+  folder, and run only the read commands the skill lists (`ascender map`,
+  `ascender case show ID`, `ascender inbox`, `ascender inbox show ITEM`,
+  `ascender standing-rule show`), by the full path of the `ascender` the
+  page runs from. Under `dontAsk`, anything else that needs a yes is refused, and
+  the guard file still denies what it denies. It reads the workspace's
+  own files as it is. A command you name in `cluster.yaml` runs as you
+  wrote it. If you name only a folder, it
   asks that agent in that folder. Nothing is written for that, so there
   is nothing to approve. The guard file must be in the workspace: without
   it the agent would run without its deny rules, so there is no helper
@@ -313,8 +329,10 @@ panel shows the same thread when that finding is open.
   `ascender` as the program. The folder is where the agent runs, with
   that folder's own guards: the scheduled run's folder can be used again.
 - **How it runs**: once per question, with the question, the open card's
-  map entry and the conversation so far as its last argument. It follows
-  `skills/ascender-helper/SKILL.md`. It runs with `ASCENDER_UNATTENDED=1`,
+  map entry and the conversation so far as its last argument. The prompt
+  holds the text of `skills/ascender-helper/SKILL.md`, the `ascender`
+  command's full path and the docs folder, so the agent needs no read
+  outside the workspace to know its rules. It runs with `ASCENDER_UNATTENDED=1`,
   so every command that records your choice refuses: the helper can
   explain, and only the buttons in the pane act. One reply runs at a
   time; a reply is stopped after 3 minutes, or when you press Stop.

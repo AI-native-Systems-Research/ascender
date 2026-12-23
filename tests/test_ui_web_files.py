@@ -85,3 +85,14 @@ def test_the_pools_view_has_its_own_button_and_no_config_tab():
     assert 'icon("dashboard", 20)' in app and 'go("#/pools")' in app
     assert '["goals",' not in (WEB / "config.js").read_text(encoding="utf-8")
     assert "function goals()" in (WEB / "pools.js").read_text(encoding="utf-8")
+
+
+def test_the_helpers_markdown_classes_are_its_own():
+    """The server's Markdown (ascender.ui.md) uses .md, .md-code and
+    .md-table, and .md scrolls on its own. The helper's replies use their
+    own names, so a long reply never gets a second scroll bar."""
+    js = (WEB / "md.js").read_text(encoding="utf-8") + (WEB / "helper.js").read_text(encoding="utf-8")
+    used = set(re.findall(r'class: "([^"]+)"', js))
+    words = {w for c in used for w in c.split()}
+    assert not words & {"md", "md-code", "md-table", "md-copy", "md-h"}
+    assert {"chat-md", "chat-code", "chat-copy", "chat-table"} <= words

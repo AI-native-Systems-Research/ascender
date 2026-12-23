@@ -125,7 +125,7 @@ def test_with_none_named_the_helper_asks_the_setup_agent(gws, helpers):
     # workspace, with nothing written to cluster.yaml for it.
     _guard(gws)
     s = helper.settings(gws)
-    assert s["command"] == list(helper.HELPER_COMMANDS["claude-code"]) and s["problem"] is None
+    assert s["command"] == helper.host_command("claude-code") and s["problem"] is None
     assert s["source"] == "setup" and s["host"] == "claude-code"
     assert s["folder"] == str(gws.resolve())
     seen = []
@@ -137,7 +137,7 @@ def test_with_none_named_the_helper_asks_the_setup_agent(gws, helpers):
     _, end = _reply(h, h.ask("what is this?")["turn"])
     assert end["state"] == "failed"
     argv, cwd, mark = seen[0]
-    assert argv[:-1] == list(helper.HELPER_COMMANDS["claude-code"])
+    assert argv[:-1] == helper.host_command("claude-code")
     assert cwd == str(gws.resolve()) and mark == "1"
 
 
@@ -161,7 +161,7 @@ def test_a_folder_named_alone_keeps_the_setup_agent_there(gws, tmp_path):
     folder.mkdir()
     _set_folder(gws, folder)
     s = helper.settings(gws)
-    assert s["command"] == list(helper.HELPER_COMMANDS["claude-code"])
+    assert s["command"] == helper.host_command("claude-code")
     assert s["source"] == "setup" and s["folder"] == str(folder) and s["problem"] is None
     _set_folder(gws, tmp_path / "not-there")
     assert "is not a folder" in helper.settings(gws)["problem"]
@@ -387,3 +387,95 @@ def test_the_server_stops_a_reply_through_its_handle(gws, tmp_path, app):
     while app.srv.helper.turns[turn].proc.poll() is None and time.monotonic() < deadline:
         time.sleep(0.05)
     assert app.srv.helper.turns[turn].proc.poll() is not None
+
+
+# --------------------------------------------------------------------------- #
+# What the setup agent may read and run, the prompt, and "New chat".
+
+
+def test_the_claude_default_allows_only_the_read_commands_and_the_docs(gws):
+    _guard(gws)
+    argv = helper.settings(gws)["command"]
+    assert argv[:4] == list(helper.HELPER_COMMANDS["claude-code"]) and argv[4] == "--settings"
+    perms = json.loads(argv[5])["permissions"]
+    assert perms["additionalDirectories"] == [str(helper.DOCS)]
+    asc = helper.ascender_command()
+    assert asc and Path(asc).is_file()
+    assert perms["allow"] == [f"Bash({asc} {r})" for r in helper.READ_RULES]
+    # Never a rule that would let it answer, apply or record.
+    for word in ("answer", "apply", "set", "on", "off", "decide", "approve"):
+        assert not any(f" {word}" in r.split(asc, 1)[1] for r in perms["allow"])
+    assert len(argv) == 6                 # the question goes after it, on its own
+
+
+def test_the_codex_default_is_left_as_it_is():
+    assert helper.host_command("codex") == list(helper.HELPER_COMMANDS["codex"])
+    assert helper.host_command("other") is None
+
+
+def test_with_no_ascender_beside_python_nothing_is_allowed(monkeypatch):
+    monkeypatch.setattr(helper, "ascender_command", lambda: None)
+    perms = json.loads(helper.host_command("claude-code")[5])["permissions"]
+    assert perms["allow"] == []
+
+
+def test_the_prompt_holds_the_skill_the_command_and_the_docs(gws):
+    p = helper.prompt(gws, "what is this?", [], case_id=None, card=None)
+    skill = helper.skill_text()
+    assert skill and skill in p and "name: ascender-helper" not in p
+    assert helper.ascender_command() in p and str(helper.DOCS) in p
+    assert p.endswith("The owner asks now:\nwhat is this?")
+
+
+def test_the_welcome_is_in_the_settings(gws):
+    s = helper.settings(gws)
+    assert s["welcome"] == helper.WELCOME and "can't record, approve or change" in s["welcome"]
+
+
+def test_new_chat_forgets_only_that_conversation(gws, tmp_path, helpers):
+    _set(gws, [_agent(tmp_path, "echo-agent", ECHO)])
+    h = helpers(gws)
+    _reply(h, h.ask("one", case_id="oak-1")["turn"])
+    _reply(h, h.ask("two")["turn"])
+    assert h.clear("oak-1") == 2
+    assert h.history("oak-1") == [] and len(h.history(helper.GENERAL)) == 2
+    assert h.clear("oak-1") == 0
+    # The next question starts again: no old turns in its prompt.
+    text, _ = _reply(h, h.ask("three", case_id="oak-1")["turn"])
+    assert "The conversation so far" not in json.loads(text)["prompt"]
+
+
+def test_new_chat_waits_while_its_reply_runs(gws, tmp_path, helpers):
+    _set(gws, [_agent(tmp_path, "slow-agent", SLEEP)])
+    h = helpers(gws)
+    first = h.ask("one")
+    with pytest.raises(helper.HelperError) as exc:
+        h.clear(helper.GENERAL)
+    assert exc.value.busy
+    assert h.clear("oak-1") == 0          # another conversation is fine
+    h.stop(first["turn"])
+    _reply(h, first["turn"])
+    n = len(h.history(helper.GENERAL))
+    assert n >= 1 and h.clear(helper.GENERAL) == n
+
+
+def test_the_server_clears_a_conversation(gws, tmp_path, app):
+    _set(gws, [_agent(tmp_path, "echo-agent", ECHO)])
+    st, _, body = app.req("POST", "/api/helper", {"text": "hi"})
+    turn = json.loads(body)["turn"]
+    app.req("GET", f"/api/helper/{turn}")
+    st, _, body = app.req("POST", "/api/talk/clear", {"case_id": None})
+    assert st == 200 and json.loads(body) == {"key": helper.GENERAL, "cleared": 2}
+    st, _, body = app.req("GET", "/api/talk")
+    assert json.loads(body)["turns"] == []
+    assert app.req("GET", "/api/talk/clear")[0] == 405
+
+
+def test_new_chat_needs_the_pages_token(gws):
+    from ui_fakes import Running
+    r = Running(gws)
+    try:
+        assert r.req("POST", "/api/talk/clear", body={}, token=False)[0] == 403
+        assert r.req("POST", "/api/talk/clear", body={}, origin=False)[0] == 403
+    finally:
+        r.stop()

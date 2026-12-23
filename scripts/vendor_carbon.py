@@ -86,7 +86,7 @@ ICONS = ("email", "folder", "settings", "chat", "light", "asleep", "send", "stop
          "close", "checkmark", "checkmark--filled", "warning--filled", "error--filled",
          "information", "document", "filter", "add", "arrow--left", "renew", "bot",
          "list--checked", "launch", "copy", "circle-dash", "incomplete", "help", "view",
-         "user", "email--new", "pin", "pin--filled", "dashboard")
+         "user", "email--new", "pin", "pin--filled", "dashboard", "arrow--up", "chat--launch")
 
 #: The theme blocks kept from @carbon/styles' css/styles.css: the tokens of
 #: the g10 (light) and g100 (dark) themes, and the :root blocks that set

@@ -1,12 +1,17 @@
 // The helper bot: one read-only chat with the owner's own agent, with two
 // ways in: the floating bot (bottom right) and the "Ask about this finding"
 // thread in the reading pane. Each finding has one conversation, kept in
-// the server's memory; both ways in show the same one.
+// the server's memory; both ways in show the same one. "New chat" forgets
+// it. The helper's words are Markdown (md.js), drawn as text, never as HTML.
 import { h, clear, icon, getJSON, postJSON, toast } from "/web/dom.js";
-import { go } from "/web/app.js";
+import { go, copy, modalOpen } from "/web/app.js";
+import { render } from "/web/md.js";
+
+const MD = { h, icon, copy };
 
 let app = null;
 let current = null;              // the card open in the pane: {type, id} | null
+const labels = new Map();        // "type:id" -> its short ID and title, once the pane has it
 const talks = new Map();         // key -> {turns: [{who, text}], live, views: Set, loaded}
 const GENERAL = "general";
 
@@ -22,6 +27,23 @@ export function init(a) {
   const bot = document.getElementById("bot");
   bot.appendChild(icon("bot", 24));
   bot.addEventListener("click", () => toggle());
+  document.addEventListener("keydown", escape);
+}
+
+// Esc closes the panel, and puts the focus back on the round button. Not
+// while a Confirm or form is open (Esc closes that), and not while the owner
+// types in another box on the page (Esc there is that box's own, such as
+// clearing the search).
+function escape(e) {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  const panel = document.getElementById("bot-panel");
+  const bot = document.getElementById("bot");
+  if (panel.hidden || modalOpen()) return;
+  const at = document.activeElement;
+  if (at && at !== document.body && at !== bot && !panel.contains(at)) return;
+  e.preventDefault();
+  toggle(false);
+  bot.focus();
 }
 
 // Read the helper's settings again (after a change to cluster.yaml, from
@@ -34,9 +56,20 @@ export async function refresh() {
   for (const key of talks.keys()) redraw(key);
 }
 
-// The pane says which card is open: the floating panel follows it.
-export function context_(open) { current = open; }
+// The router says which card is open (null on the Pools and Configuration
+// views): the floating panel follows it, thread and heading both.
+export function context_(open) {
+  current = open;
+  drawPanel();
+}
 export { context_ as context };
+
+// The pane says what the open card is called, once it has loaded it.
+export function about(open, label) {
+  if (!open) return;
+  labels.set(`${open.type}:${open.id}`, label || "");
+  if (current && current.type === open.type && current.id === open.id) drawPanel();
+}
 
 function panelKey() {
   return current && current.type === "finding" ? current.id : GENERAL;
@@ -49,20 +82,45 @@ function toggle(force) {
   panel.hidden = !show;
   bot.setAttribute("aria-expanded", String(show));
   if (!show) return;
-  const key = panelKey();
-  const where = key === GENERAL
-    ? (current ? `the open card (${current.id})` : "your workspace")
-    : `finding ${key}`;
-  clear(panel).append(
-    h("div", { class: "bp-head" }, h("strong", {}, "Helper"),
-      h("span", { class: "muted small" }, ` · about ${where}`),
-      h("button", { type: "button", class: "bp-close", "aria-label": "Close the helper",
-        onclick: () => toggle(false) }, icon("close", 16))),
-    thread(key, key === GENERAL ? ["What is the standing rule?", "What waits on me first?",
-      "What does a go cost?"] : ["What is this card asking me?", "What happens if I say no?"]),
-  );
+  clear(panel);
+  drawPanel();
   const ta = panel.querySelector("textarea");
   if (ta) ta.focus();
+}
+
+// What the panel is about: the card its questions are sent with.
+function aboutWords() {
+  if (!current) return "your workspace";
+  return labels.get(`${current.type}:${current.id}`) ||
+    (current.type === "finding" ? "this finding" : "this card");
+}
+
+// The open panel's heading and thread, for the card open now. Moving to
+// another finding moves to its thread, with what was typed kept.
+function drawPanel() {
+  const panel = document.getElementById("bot-panel");
+  if (!panel || panel.hidden) return;
+  const key = panelKey();
+  const about = aboutWords();
+  let head = panel.querySelector(".bp-head");
+  if (!head) {
+    head = h("div", { class: "bp-head" }, h("strong", {}, "Helper"),
+      h("span", { class: "bp-about muted small" }),
+      h("button", { type: "button", class: "bp-close", "aria-label": "Close the helper",
+        onclick: () => toggle(false) }, icon("close", 16)));
+    panel.appendChild(head);
+  }
+  const words = head.querySelector(".bp-about");
+  words.textContent = `about ${about}`;
+  words.title = `Your questions are sent with ${about}`;
+  const old = panel.querySelector(".thread");
+  if (old && old.dataset.key === key) return;
+  const typed = old && old.querySelector("textarea") ? old.querySelector("textarea").value : "";
+  const el = thread(key, key === GENERAL ? ["What is the standing rule?", "What waits on me first?",
+    "What does a go cost?"] : ["What is this card asking me?", "What happens if I say no?"]);
+  if (old) old.replaceWith(el); else panel.appendChild(el);
+  const ta = el.querySelector("textarea");
+  if (ta && typed) { ta.value = typed; ta.dispatchEvent(new Event("input")); }
 }
 
 // One thread's element, for the pane or the panel. `key`: a case ID, or
@@ -93,10 +151,10 @@ function redraw(key) {
 function draw(key, el) {
   const t = talk(key);
   const s = settings();
-  const typed = el.querySelector("textarea") ? el.querySelector("textarea").value : "";
+  const old = el.querySelector("textarea");
+  const typed = old ? old.value : "";
+  const focused = old && document.activeElement === old;
   clear(el);
-  el.appendChild(h("p", { class: "only small muted" },
-    s.only_buttons || "The helper can explain; only the buttons in the pane act."));
   if (!s.command || s.problem) {
     el.appendChild(h("cds-inline-notification", { kind: "info", "low-contrast": true,
       "hide-close-button": true,
@@ -107,38 +165,95 @@ function draw(key, el) {
       onclick: () => go("#/config/helper") }, "Open Configuration")));
     return;
   }
-  const msgs = h("div", { class: "msgs", role: "log", "aria-live": "polite" });
+  const busy = !!(t.live && t.live.state === "running");
+  // The toolbar: icon buttons, each with its name as its tooltip and label.
+  const nothing = !t.turns.length;
+  el.appendChild(h("div", { class: "thread-tools", role: "toolbar", "aria-label": "Helper tools" },
+    tool("chat--launch", busy ? "New chat (wait for the reply, or stop it)"
+      : nothing ? "New chat (nothing to clear yet)" : "New chat",
+    () => newChat(key), busy || nothing)));
+  // The welcome comes first, always: what the helper is for and what it can do.
+  const msgs = h("div", { class: "msgs", role: "log", "aria-live": "polite" },
+    bubble("helper", s.welcome || s.only_buttons || ""));
   for (const m of t.turns) msgs.appendChild(bubble(m.who, m.text));
   if (t.live) {
     msgs.appendChild(bubble("helper", t.live.text || "", t.live.state));
   }
   el.appendChild(msgs);
-  const busy = t.live && t.live.state === "running";
   if (!t.turns.length && !busy && el._prompts.length) {
     el.appendChild(h("div", { class: "prompts" }, el._prompts.map((p) =>
       h("button", { type: "button", class: "prompt", onclick: () => send(key, p) }, p))));
   }
-  const ta = h("textarea", { class: "ask-box", rows: 2, "aria-label": "Your question",
-    placeholder: "Ask about this…", prop: { value: typed } });
+  const ta = h("textarea", { rows: 1, "aria-label": "Your question",
+    placeholder: "Ask Ascender Helper", prop: { value: typed } });
+  const go_ = busy
+    ? h("button", { type: "button", class: "ask-go stop", title: "Stop the reply",
+      "aria-label": "Stop the reply", onclick: () => stop(key) }, icon("stop--filled", 16))
+    : h("button", { type: "button", class: "ask-go", title: "Send", "aria-label": "Send",
+      disabled: !typed.trim() || null, onclick: () => send(key, ta.value) }, icon("arrow--up", 16));
+  // The box grows with what is typed, up to a limit (not while it is hidden).
+  const fit = () => {
+    if (!busy) go_.disabled = !ta.value.trim();
+    if (!ta.offsetParent) return;
+    ta.style.height = "auto";
+    ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
+  };
+  ta.addEventListener("input", fit);
   ta.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(key, ta.value); }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!busy) send(key, ta.value); }
   });
-  el.appendChild(h("div", { class: "ask-row" }, ta,
-    busy
-      ? h("cds-button", { kind: "secondary", size: "sm", onclick: () => stop(key) },
-        icon("stop--filled", 16), "Stop")
-      : h("cds-button", { kind: "primary", size: "sm", onclick: () => send(key, ta.value) },
-        icon("send", 16), "Ask")));
+  el.appendChild(h("div", { class: "ask-box" }, ta, go_));
+  requestAnimationFrame(fit);
+  if (focused) ta.focus();
   msgs.scrollTop = msgs.scrollHeight;
 }
 
+function tool(name, label, onclick, off) {
+  return h("button", { type: "button", class: "tool", title: label, "aria-label": label,
+    disabled: off || null, onclick }, icon(name, 16));
+}
+
+// One turn. The owner's words are plain text, in a bubble at the right; the
+// helper's are Markdown, on the panel's own background.
 function bubble(who, text, state) {
-  const words = state === "running" && !text ? "Thinking…" : text;
-  return h("div", { class: `msg ${who}` + (state === "running" ? " running" : "") },
-    h("span", { class: "who small" }, who === "owner" ? "You" : "Helper"),
-    h("div", { class: "text" }, words),
-    state && state !== "running" && state !== "done"
+  const running = state === "running";
+  const body = who === "owner"
+    ? h("div", { class: "text" }, text)
+    : running && !text
+      ? h("div", { class: "thinking", role: "status" },
+        h("span", { "aria-hidden": "true" }, "Thinking"), dots(), h("span", { class: "skip" }, "Thinking…"))
+      : h("div", { class: "chat-md" }, render(text, MD));
+  return h("div", { class: `msg ${who}` + (running ? " running" : "") },
+    h("span", { class: "skip" }, who === "owner" ? "You:" : "Helper:"),
+    body,
+    running && text ? h("div", { class: "still" }, dots()) : "",
+    state && !running && state !== "done"
       ? h("span", { class: "small muted" }, `(${state})`) : "");
+}
+
+// Three dots that rise and fade in turn while the helper answers. The
+// thread is drawn again for each piece of the reply, so the animation's
+// start is set from the clock: it runs on smoothly, not from the start.
+const DOTS_MS = 1200;
+function dots() {
+  const el = h("span", { class: "dots", "aria-hidden": "true" }, h("span", {}), h("span", {}), h("span", {}));
+  el.style.setProperty("--phase", `-${Math.round(performance.now() % DOTS_MS)}ms`);
+  return el;
+}
+
+async function newChat(key) {
+  const t = talk(key);
+  if (t.live && t.live.state === "running") { toast("warning", "The helper is still answering."); return; }
+  try {
+    await postJSON("/api/talk/clear", { case_id: key === GENERAL ? null : key });
+  } catch (err) {
+    toast(err.kind === "busy" ? "warning" : "error", "The conversation was not cleared", err.message);
+    return;
+  }
+  t.turns = [];
+  t.live = null;
+  redraw(key);
+  for (const el of t.views) { const ta = el.querySelector("textarea"); if (ta) { ta.focus(); break; } }
 }
 
 async function send(key, text) {

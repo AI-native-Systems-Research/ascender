@@ -26,6 +26,7 @@ the same code the CLI uses, with `source: ui`.
     POST /api/helper              ask the helper bot (ascender.ui.helper)
     GET  /api/helper/<turn>       its reply, as it comes (server-sent events)
     POST /api/helper/<turn>/stop  stop it
+    POST /api/talk/clear          forget one conversation ("New chat"; JSON: case_id)
 
 Safety:
 
@@ -76,7 +77,7 @@ from ascender.ui import actions, api, data, helper as helper_mod
 WEB = Path(__file__).resolve().parent / "web"
 #: The window's own files (the vendored ones are listed in their manifest).
 WEB_FILES = ("index.html", "app.css", "app.js", "dom.js", "inbox.js", "pane.js",
-             "config.js", "pools.js", "helper.js", "split.js", "plex.css", "favicon.svg")
+             "config.js", "pools.js", "helper.js", "md.js", "split.js", "plex.css", "favicon.svg")
 COOKIE = "ascender_ui"     # the port is added: one cookie per running server
 #: Each workspace's own port is PORT_BASE plus a number from its path, below
 #: PORT_SPAN.
@@ -102,6 +103,7 @@ _ACTION = re.compile(r"^/api/action/([a-z-]+)(?:/([^/]+))?$")
 _FINDING = re.compile(r"^/api/finding/([^/]+)$")
 _ITEM = re.compile(r"^/api/item/([^/]+)$")
 _FILE = re.compile(r"^/api/file/([^/]+)$")
+TALK_CLEAR = "/api/talk/clear"
 _HELPER = re.compile(r"^/api/helper/([A-Za-z0-9_-]{1,64})(/stop)?$")
 #: The actions the window may name (actions.run knows each one).
 ACTION_NAMES = ("ask", "answer", *actions.CASE_ACTIONS, *actions.FINDING_ACTIONS,
@@ -271,7 +273,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not path.startswith("/api/"):
             raise Refusal(HTTPStatus.NOT_FOUND, "not found", "not-found")
-        if _ACTION.match(path) or path == "/api/helper" or hm:
+        if _ACTION.match(path) or path in ("/api/helper", TALK_CLEAR) or hm:
             raise Refusal(HTTPStatus.METHOD_NOT_ALLOWED, "refused: an action must be a POST")
         with self.server.lock:
             self._json(200, self._view(path, q))
@@ -351,6 +353,9 @@ class Handler(BaseHTTPRequestHandler):
             if hm and hm.group(2):
                 self._json(200, {"stopped": self.server.helper.stop(hm.group(1))})
                 return
+            if path == TALK_CLEAR:
+                self._json(200, self._talk_clear(body))
+                return
             m = _ACTION.match(path)
             if not m or m.group(1) not in ACTION_NAMES:
                 raise Refusal(HTTPStatus.NOT_FOUND, "no such action", "not-found")
@@ -392,6 +397,16 @@ class Handler(BaseHTTPRequestHandler):
         except helper_mod.HelperError as exc:
             raise Refusal(HTTPStatus.CONFLICT if exc.busy else HTTPStatus.BAD_REQUEST,
                           str(exc), "busy" if exc.busy else "helper") from None
+
+    def _talk_clear(self, body: Any) -> Any:
+        if not isinstance(body, dict):
+            raise Refusal(HTTPStatus.BAD_REQUEST, "the body must be a JSON object",
+                          "bad-request")
+        key = str(body.get("case_id") or "") or helper_mod.GENERAL
+        try:
+            return {"key": key, "cleared": self.server.helper.clear(key)}
+        except helper_mod.HelperError as exc:
+            raise Refusal(HTTPStatus.CONFLICT, str(exc), "busy") from None
 
     def _helper_stream(self, turn: str) -> None:
         """The reply as server-sent events: `data:` lines of JSON, one per
