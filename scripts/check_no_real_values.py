@@ -43,7 +43,9 @@ How a value matches:
 - Text values in any case. A value of 5 or more characters matches anywhere;
   a shorter one only as a whole word (not next to a letter or digit). The
   model is searched whole and by its parts (org, name, each word of the
-  name), since a part alone can tell what runs.
+  name), since a part alone can tell what runs. So is the GPU, but a common
+  data center GPU (COMMON_GPUS, such as an H100, however it is written) is
+  not searched: many clusters use one, and examples name them.
 - Shape: a role (prefill, decode, ...) or "server" with its real count within
   a few words on the same line, either order ("prefill: N", "N decode
   pods"). Counts below 3 are skipped: they tell nothing.
@@ -120,6 +122,25 @@ GENERIC = frozenset({
 
 #: GPU name parts that are a size or a form, not the model.
 _GPU_GENERIC_PART = re.compile(r"^(\d+gb|hbm\d*e?|sxm\d*|pcie|nvl\d*)$", re.I)
+
+#: Common data center GPU products, by model (the owner's decision of
+#: 2026-12-23, issue #504). Many clusters use the same few products, and the
+#: code, docs and tests name them as examples, so a workspace whose gpu_type
+#: is one of them says nothing about whose cluster it is. They are not
+#: searched for. The list is the same for everyone: it is never built from a
+#: workspace. A GPU that is not on it is still searched, whole and by parts.
+COMMON_GPUS = frozenset({
+    "t4", "v100", "a10", "a10g", "a30", "a40", "a100", "a800", "l4", "l20", "l40",
+    "l40s", "h20", "h100", "h200", "h800", "gh200", "b100", "b200", "b300", "gb200",
+    "gb300", "mi210", "mi250", "mi250x", "mi300a", "mi300x", "mi325x", "mi355x",
+    "gaudi2", "gaudi3",
+})
+
+#: GPU name parts that name the vendor or the product line, not the model.
+_GPU_VENDOR_PART = frozenset({"nvidia", "amd", "intel", "habana", "tesla", "instinct", "gpu"})
+
+#: A memory size written without the B (`80G`, `80Gi`).
+_GPU_SIZE = re.compile(r"^\d+(g|gi|gib)$", re.I)
 
 #: Numbers that are common constants, not measurements.
 _COMMON_NUMBERS = frozenset(Decimal(x).normalize() for x in (
@@ -311,6 +332,16 @@ def _gpu_parts(gpu: str) -> list[str]:
             and not _GPU_GENERIC_PART.match(p)]
 
 
+def _common_gpu(text: str) -> bool:
+    """Is `text` (a gpu_type, or a part of one) a common GPU product
+    (COMMON_GPUS), however it is written: with or without the vendor, the
+    memory size or the form (`NVIDIA-H100-80GB-HBM3`, `h100 sxm5`)?"""
+    model = [p for p in re.split(r"[-_\s/]+", text.lower())
+             if p and p not in _GPU_VENDOR_PART and not _GPU_GENERIC_PART.match(p)
+             and not _GPU_SIZE.match(p)]
+    return len(model) == 1 and model[0] in COMMON_GPUS
+
+
 def _read_yaml(path: Path) -> Any:
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -373,9 +404,9 @@ def real_values(workspace: Path, *, all_dates: bool = False) -> RealValues:
             found.append(("model", model))
             found += [("model", p) for p in _model_parts(model)]
         gpu = pool.get("gpu_type")
-        if isinstance(gpu, str):
+        if isinstance(gpu, str) and not _common_gpu(gpu):
             found.append(("gpu", gpu))
-            found += [("gpu", p) for p in _gpu_parts(gpu)]
+            found += [("gpu", p) for p in _gpu_parts(gpu) if not _common_gpu(p)]
         servers = pool.get("expected_servers")
         if isinstance(servers, int) and not isinstance(servers, bool):
             needles += _shape_needles("server", servers)
