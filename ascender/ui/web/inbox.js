@@ -177,8 +177,9 @@ function cardEl(c, group) {
     ? (c.seen.days === 1 ? `seen 1 day, on ${c.seen.last}` : `seen ${c.seen.days} days, last on ${c.seen.last}`)
     : "";
   const meta = [c.short_id, poolWords(c.pool), seenDays || when(c)].filter(Boolean).join(" · ");
+  // A pinned routine card starts unticked: pinning says "I'll answer this one".
   const tick = (group === "routine" || app.state.folder === "handoffs") && c.digest
-    ? h("cds-checkbox", { class: "tick", checked: group === "routine" || null,
+    ? h("cds-checkbox", { class: "tick", checked: (group === "routine" && !pinned) || null,
       "aria-label": `Tick ${c.title}`, dataset: { id: c.id }, onclick: (e) => e.stopPropagation() })
     : "";
   const el = h("div", {
@@ -311,8 +312,8 @@ function ship() {
 
 function routineBar() {
   return h("div", { class: "routine-bar" },
-    h("p", { class: "small muted" }, "Every item is ticked. Untick any you want to answer on " +
-      "its own, then Approve all. Each is recorded on its own, as your own answer."),
+    h("p", { class: "small muted" }, "Every item is ticked (a pinned one is not). Untick any " +
+      "you want to answer on its own, then Approve all. Each is recorded on its own, as your own answer."),
     h("cds-button", { kind: "primary", size: "sm", onclick: approveAll }, "Approve all"));
 }
 

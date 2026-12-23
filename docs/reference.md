@@ -174,8 +174,9 @@ opens in place of the list. The window uses IBM's Carbon design, in a light or a
   has no checks of its own for a plan). A paused finding Ascender says can
   go on as it was, and a finding's own decision fact, are routine only
   when every check the standing rule would make passes. Every card is
-  ticked, with what Ascender suggests. Untick any you want to answer on
-  its own, give your name, and press "Approve all": the check step lists
+  ticked, with what Ascender suggests, but a pinned one starts unticked:
+  pinning says you will answer it yourself. Untick any you want to answer
+  on its own, give your name, and press "Approve all": the check step lists
   each item and its `ascender inbox answer` command, then one Confirm
   records each one on its own, as your own answer (`source: ui`). A
   plan's go uses that plan's own short code. If an item changed, its
