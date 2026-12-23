@@ -734,6 +734,13 @@ what it would do. With it, in order:
 4. It writes `snapshot.json` (every part, every file's fingerprint, a token
    scan) and `not_collected.json` (every missing part, and why).
 
+**A tool that asked nothing.** When a tool has nothing to ask for a pool
+(every rule off for it, or a provisional pool headroom skips), it says why,
+and the day's list keeps that in `asked_nothing.json`. The day's verdict
+names each such pool and tool, with the reason, and so does the top of
+`ascender map` for the latest day. That pool's day is not a quiet one for
+that tool: the tool did not look.
+
 **Summed exports.** The EPP's per-request histograms (time to first
 token, request time, time per output token, prompt, answer and cached
 tokens) carry `fairness_id`, one value per caller, which makes them about
