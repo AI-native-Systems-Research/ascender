@@ -498,3 +498,14 @@ def test_primary_epp_is_carried_only_when_several_epps_are_in_use():
     none = scope.pool_scope(c, "pool-a", traffic={"epps": ["pool-a-epp-1", "pool-a-epp-2"],
                                                   "primary_epp": None})
     assert none.primary_epp is None
+
+
+def test_narrows_by_label_when_shared_or_labelled():
+    doc = {"cluster_id": "x", "pools": [
+        {"id": "alpha", "namespace": "a", "server_label": {"name": "app", "value": "alpha"}},
+        {"id": "solo", "namespace": "s"},
+        {"id": "p", "namespace": "n"}, {"id": "q", "namespace": "n"}]}
+    c = scope.cluster_from_dict(doc)
+    assert c.narrows_by_label("alpha") and not c.shares_namespace("alpha")
+    assert not c.narrows_by_label("solo")
+    assert c.narrows_by_label("p") and c.narrows_by_label("q")

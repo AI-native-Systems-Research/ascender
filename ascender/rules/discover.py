@@ -134,10 +134,29 @@ def epp_match_of(snapshot: Path, pool_id: str) -> Optional[dict[str, Any]]:
     return None
 
 
+def own_pods(snapshot: Path, cluster: scope.Cluster, pool_id: str) -> Optional[frozenset[str]]:
+    """The pool's own pods that day, to narrow its GPU (DCGM) rows by
+    `exported_pod`: the pods `collect.infer.pod_pools` gives it from the
+    day's saved pods.json (issue #405). None, so every row in the namespace
+    is taken as before, when its rows need no narrowing, when it has no
+    server label to tell its pods by, or when the day saved no pod list."""
+    pool = cluster.pool(pool_id)
+    if pool.server_label is None or not cluster.narrows_by_label(pool_id):
+        return None
+    from ascender.collect import infer
+    doc = _load(Path(snapshot) / "cluster-config" / pool.namespace / "pods.json")
+    if doc is None:
+        return None
+    return frozenset(infer.pod_pools(doc, cluster, pool.namespace).get(pool_id) or [])
+
+
 def _in_pool(lab: Mapping[str, str], *, component: str, pool: scope.Pool, shared: bool,
              epps: Optional[Sequence[str]],
-             epp_match: Optional[Mapping[str, Any]] = None) -> bool:
+             epp_match: Optional[Mapping[str, Any]] = None,
+             pods: Optional[frozenset[str]] = None) -> bool:
     if lab.get(_scope_label(component), lab.get("namespace")) != pool.namespace:
+        return False
+    if component == "gpu" and pods is not None and lab.get("exported_pod") not in pods:
         return False
     if shared and pool.server_label and component == "vllm":
         name = pool.server_label.name
@@ -163,10 +182,12 @@ def _series_status(points: list[tuple[float, float]], counter: bool) -> str:
 def day_status(snapshot: Path, metric: lib_mod.Metric, *, pool: scope.Pool, shared: bool,
                epps: Optional[Sequence[str]], counts: Optional[Mapping[str, int]],
                asked: set[str], covered: bool = True,
-               epp_match: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+               epp_match: Optional[Mapping[str, Any]] = None,
+               pods: Optional[frozenset[str]] = None) -> dict[str, Any]:
     """One metric on one day for one pool: {status, series, how}.
     `covered`: the day's raw data covers the pool's namespace (see
-    `pool_days`); a day that did not record it says nothing: not checked."""
+    `pool_days`); a day that did not record it says nothing: not checked.
+    `pods`: the pool's own pods (`own_pods`), for its GPU rows."""
     if not covered:
         return {"status": "not_checked", "series": None,
                 "how": f"the day did not record namespace {pool.namespace}"}
@@ -178,7 +199,7 @@ def day_status(snapshot: Path, metric: lib_mod.Metric, *, pool: scope.Pool, shar
             for r in _results(f):
                 lab = r.get("metric") or {}
                 if not _in_pool(lab, component=metric.component, pool=pool, shared=shared,
-                                epps=epps, epp_match=epp_match):
+                                epps=epps, epp_match=epp_match, pods=pods):
                     continue
                 k = tuple(sorted(lab.items()))
                 for t, v in r.get("values") or []:
@@ -219,7 +240,7 @@ def _guess(name: str) -> lib_mod.Metric:
 
 
 def _one_day(job: tuple) -> dict[str, dict[str, Any]]:
-    snapshot, metrics, pool, shared, pool_id = job
+    snapshot, metrics, pool, shared, pool_id, pods = job
     s = Path(snapshot)
     from ascender.recorder import rawdata
     counts, asked = counted_names(s, pool.namespace)
@@ -227,7 +248,8 @@ def _one_day(job: tuple) -> dict[str, dict[str, Any]]:
     covered = pool.namespace in rawdata.count_files(s)
     match = epp_match_of(s, pool_id)
     return {m.name: day_status(s, m, pool=pool, shared=shared, epps=epps, counts=counts,
-                               asked=asked, covered=covered, epp_match=match) for m in metrics}
+                               asked=asked, covered=covered, epp_match=match, pods=pods)
+            for m in metrics}
 
 
 def metric_census(workspace: Path, cluster: scope.Cluster, pool_id: str, *,
@@ -237,7 +259,7 @@ def metric_census(workspace: Path, cluster: scope.Cluster, pool_id: str, *,
     """{"days": [...], "metrics": {name: {status, series, days: {day: ...}}}}."""
     library = library or lib_mod.load()
     pool = cluster.pool(pool_id)
-    shared = cluster.shares_namespace(pool_id)
+    shared = cluster.narrows_by_label(pool_id)
     out: dict[str, Any] = {}
     snaps = {d: Path(workspace) / "snapshots" / d for d in days}
     # An older build's name (the library's `older_name`) is read as the
@@ -247,7 +269,8 @@ def metric_census(workspace: Path, cluster: scope.Cluster, pool_id: str, *,
                or (dataclasses.replace(older[n], name=n, older_name=None, older_note=None)
                    if n in older else None)
                or _guess(n) for n in sorted(set(names))]
-    jobs = [(str(s), metrics, pool, shared, pool_id) for s in snaps.values()]
+    jobs = [(str(s), metrics, pool, shared, pool_id, own_pods(s, cluster, pool_id))
+            for s in snaps.values()]
     if len(jobs) > 1 and workers != 1:
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(max_workers=min(len(jobs), workers or 4)) as ex:
