@@ -520,6 +520,22 @@ def unsure_flags(item: Mapping[str, Any]) -> list[str]:
     return sorted(set(_FLAG_LINE.findall(flags)))
 
 
+def distinct_labels(groups: list[dict[str, Any]]) -> None:
+    """Give each group a cause label no group before it has, in place: two
+    flags with the same label would join one finding. The second `foo` is
+    `foo-2`, the third `foo-3`; a label that is taken too, such as a flag's
+    own `foo-2`, gets the next number that is free (issue #517)."""
+    taken: set[str] = set()
+    for g in groups:
+        base = label = str(g["cause_label"])
+        n = 1
+        while label in taken:
+            n += 1
+            label = store.normalize_label(f"{base[:60]}-{n}")
+        taken.add(label)
+        g["cause_label"] = label
+
+
 def answer_unsure(workspace: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
                   at: Optional[str] = None) -> str:
     """Act on the owner's answer to a grouping question (issue #501).
@@ -572,12 +588,8 @@ def answer_unsure(workspace: Path, item: Mapping[str, Any], ans: Mapping[str, An
                        goal_why=None if goal else "not linked to a goal yet",
                        signals=list(waiting), reason=said)]
     else:
-        seen: dict[str, int] = {}
+        distinct_labels(groups)
         for g in groups:
-            # Two flags with the same label would join one finding.
-            n = seen[g["cause_label"]] = seen.get(g["cause_label"], 0) + 1
-            if n > 1:
-                g["cause_label"] = store.normalize_label(f"{g['cause_label'][:60]}-{n}")
             g["reason"] = said
     res = apply(ws, {"schema": GROUPING_SCHEMA, "grouped_by": who, "groups": groups}, at=at)
     done = [f"opened {c}" for c in res["opened"]] + [f"added to {c}" for c in res["attached"]]
