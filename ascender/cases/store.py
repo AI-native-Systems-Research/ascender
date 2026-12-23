@@ -30,7 +30,6 @@ import hashlib
 import json
 import os
 import re
-import threading
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping, Optional
 
@@ -96,11 +95,6 @@ def case_dir(workspace: Path, case_id: str) -> Path:
     return cases_dir(workspace) / case_id
 
 
-#: How deep this thread is in `locked`, per cases/ folder, so a save that
-#: gives a number (numbers.take) can take the lock it already holds.
-_held = threading.local()
-
-
 @contextlib.contextmanager
 def locked(workspace: Path) -> Iterator[None]:
     """An exclusive lock on cases/ (issue #148): held while case.json is
@@ -109,31 +103,8 @@ def locked(workspace: Path) -> Iterator[None]:
     pack locks its history file, because each write swaps the file itself.
     The same thread may take it again inside; other threads and processes
     wait."""
-    import fcntl  # stdlib, POSIX only
-    d = cases_dir(workspace)
-    d.mkdir(parents=True, exist_ok=True)
-    key = str(d.resolve())
-    depth = getattr(_held, "depth", None)
-    if depth is None:
-        depth = _held.depth = {}
-    if depth.get(key):
-        depth[key] += 1
-        try:
-            yield
-        finally:
-            depth[key] -= 1
-        return
-    fd = os.open(d, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        depth[key] = 1
-        try:
-            yield
-        finally:
-            depth[key] = 0
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+    with files.folder_locked(cases_dir(workspace)):
+        yield
 
 
 def normalize_label(text: str) -> str:
