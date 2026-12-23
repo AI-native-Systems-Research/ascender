@@ -981,7 +981,11 @@ Running it twice does nothing new. Other commands, all offline:
 seeds, below),
 `ascender snapshot check --day D` (fingerprints, and a rerun of the verdict
 on a scratch copy), `ascender snapshot labels --day D`, and
-`ascender objective questions|draft|check` (each pool's goals).
+`ascender objective questions|draft|check` (each pool's goals), and
+`ascender objective change draft|approve|reject|list|show`: a change to
+confirmed goals, drafted beside `objective.yaml` with the old and new side
+by side and each saved day's result under both, then the owner's yes with
+the short code (refused unattended; the old file is kept as a dated copy).
 
 **Seeds: where a pool's memory starts.** The detectors remember past
 windows per pool (`tool-state/<pool>/`). A seed is that memory as of the

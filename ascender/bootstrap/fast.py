@@ -419,8 +419,8 @@ def _require_active(ws: Path, now: Optional[datetime] = None) -> dict[str, Any]:
                         "shows the reads and a short code)")
     if approved_event(ws) is not None:
         raise FastError("the fast path is approved already; use today's commands to change "
-                        "things (`ascender cluster change`, `ascender objective`, the "
-                        "ascender-rule-change skill)")
+                        "things (`ascender cluster change`, `ascender objective change`, "
+                        "the ascender-rule-change skill)")
     if _ran_out(ev, now):
         raise FastError("the fast path's read yes ran out; nothing was drafted. Show the "
                         "owner the reads again (`ascender bootstrap fast start`) for a new "
@@ -936,7 +936,7 @@ def _starter_goals_for(pool: Any, seen: Optional[bool]) -> tuple[list[dict[str, 
     if seen is None:
         return goals_, ["no request went through the EPP in the capture, so it is not known "
                         f"whether the router sends {objective.EPP_TTFT}; if it does not, "
-                        "change the metric by hand later (`ascender objective`)"]
+                        "change the metric later (`ascender objective change`)"]
     return goals_, []
 
 
@@ -1049,7 +1049,8 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
     out.append("")
     out.append("The goals: the starter goals, with their targets unchanged. They are "
                "starting points, not targets from your data; change any of them now, or "
-               "later with `ascender objective`.")
+               "later with `ascender objective change` (a draft, the old and new side by "
+               "side, then your yes).")
     for n in goal_notes:
         out.append(f"  - {n}")
     for pid, rows in missed.items():

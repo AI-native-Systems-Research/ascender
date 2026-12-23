@@ -5,6 +5,8 @@
     ascender objective check            check objective.yaml against cluster.yaml
     ascender objective confirm          the goals and their short code, for the owner's yes
     ascender objective confirm --digest CODE --who NAME --quote "..."   (the owner's yes)
+    ascender objective change draft|approve|reject|list|show
+                                        change confirmed goals (ascender/objective_change.py)
 
 Any agent can run the interview: print the questions, ask the owner, write
 the answers to a file, then run `draft`. `questions` also prints a starter
@@ -19,7 +21,8 @@ characters of the file's sha256); with the code, the owner's name and their
 words (holding the code), it sets `status: confirmed` and writes an
 `objective-confirmed` event. It runs only when `check` passes, is refused
 unattended, changes only the status line (comments stay), and does nothing
-the second time. `draft` refuses to overwrite a confirmed file.
+the second time. `draft` refuses to overwrite a confirmed file: a confirmed
+file is changed with `ascender objective change`, or by hand.
 
 The file (one goal set per declared pool, C1 and C3):
 
@@ -733,3 +736,5 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
             s.add_argument("--quote", default=None, help="the owner's reply, word for word, "
                                                          "with the short code")
         s.set_defaults(func=func)
+    from ascender import objective_change
+    objective_change.add_parser(sub)
