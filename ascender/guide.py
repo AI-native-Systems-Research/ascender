@@ -400,6 +400,7 @@ INPUT_WHAT = {
     "early-refit": "re-tune checks set up from little data",
     "setup": "fix something on this machine or in its access",
     "checks-review": "choose which checks open findings",
+    "rule-lint": "see a rule the daily run left out",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -424,6 +425,7 @@ AFFECTS = {
     "early-refit": "what the pool's daily checks warn about",
     "setup": "the findings it lists wait until it is fixed",
     "checks-review": "which checks open findings, on every pool",
+    "rule-lint": "the rule asks nothing on the pools it names until its file lints clean",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.
@@ -2002,7 +2004,7 @@ KIND_LIST = {
     **{k: "daily-checks" for k in ("metric-change", "rule-change", "rule-promotion",
                                    "early-refit", "objective-change", "pool-change",
                                    "rule-approval", "baselines-update", "fact-approval",
-                                   "checks-review")},
+                                   "checks-review", "rule-lint")},
     "handoff": "handoffs",
 }
 #: The list of the findings whose next step needs a session with you (state

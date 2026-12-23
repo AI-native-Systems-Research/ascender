@@ -342,6 +342,28 @@ def _checks_question(ws: Path, cluster: scope.Cluster, snap_id: str, res: dict[s
     return [iid]
 
 
+def _rule_lint_cards(ws: Path, cluster: scope.Cluster, snap_id: str, sdoc: Mapping[str, Any],
+                     res: dict[str, Any], at: Optional[str],
+                     out: Callable[[str], None]) -> list[str]:
+    """One card per rule the day's run left out because its rule file fails
+    the lint (issue #414); an earlier card closes by itself once the rule
+    runs again (ascender.rule_lint)."""
+    from ascender import rule_lint
+    try:
+        got = rule_lint.cards(ws, snap_id, cluster=cluster, pools=sdoc.get("pools") or {}, at=at)
+    except (inbox.InboxError, OSError, ValueError) as exc:
+        res["problems"].append(f"rule lint cards: {exc}")
+        out(f"  rule lint cards: STOPPED: {exc}")
+        return []
+    if got["closed"]:
+        res["rule_lint_cards_closed"] = got["closed"]
+        out(f"  rule lint: {_n(len(got['closed']), 'card')} closed by itself: the rule "
+            "lints clean now.")
+    for iid in got["written"]:
+        out(f"  rule lint: {iid} says a rule was left out because its file fails the lint.")
+    return list(got["written"])
+
+
 def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: str = "agent",
                 at: Optional[str] = None, out: Callable[[str], None] = print,
                 run_timings: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
@@ -437,6 +459,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     _prediction_checks(ws, snap_id, res, at, out)
     items += _follow_ups(ws, snap_id, res, at, out)
     items += _checks_question(ws, cluster, snap_id, res, at, out)
+    items += _rule_lint_cards(ws, cluster, snap_id, sdoc, res, at, out)
     timer.lap("follow-ups and inbox items")
     for pid, p in sdoc["pools"].items():
         for nj in p.get("not_judged") or []:
