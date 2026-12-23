@@ -833,6 +833,12 @@ def check_snapshot(ctx: Context) -> Check:
         notes.append(f"{len(early)} day folder(s) before the recording start "
                      f"{start.isoformat()} ({early[0].isoformat()} to "
                      f"{early[-1].isoformat()}) are not counted")
+    if start is not None:
+        from ascender.recorder import start as rstart
+        try:
+            notes.extend(rstart.chain_notes(ws, ctx.day))
+        except Exception:  # noqa: BLE001 - one note never stops the status
+            pass
     broken: list[str] = []
     done = [d for d in found if _complete(ws, d, broken)]
     cant = f" (could not read {'; '.join(broken[:2])})" if broken else ""
