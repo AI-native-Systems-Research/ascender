@@ -13,6 +13,8 @@
                             [--digest CODE --who NAME --quote "..."]
     ascender bootstrap fast draft --workspace W --by WHO [tweaks ...]
     ascender bootstrap fast approve --workspace W --digest CODE --who NAME --quote "..."
+    ascender bootstrap report [--workspace W] [--json] [--write]
+    ascender bootstrap note add --text "..." | note close NOTE_ID [--why "..."]
 
 `status` is read-only and offline; see ascender/bootstrap/status.py.
 `files` drafts setup step D's three small files and writes them on the
@@ -23,7 +25,9 @@ file ("none yet") on the owner's yes; see ascender/bootstrap/baselines.py.
 `cost` puts a pool's drafted cost model in use, with the owner's values, on
 their yes; see ascender/bootstrap/cost.py. `fast` is the draft-and-approve
 fast path: two yeses (the reads, then every file at once); see
-ascender/bootstrap/fast.py. The skills step (phase A) has
+ascender/bootstrap/fast.py. `report` says what setup did, from the
+workspace's records, and `note` is the agent's record of a step done
+outside Ascender's commands; see ascender/bootstrap/setup_report.py. The skills step (phase A) has
 no `bootstrap` command of its own: it is `ascender skills link`
 (ascender/skill_links.py), and `status` checks it.
 """
@@ -59,5 +63,6 @@ def add_parser(top: Any) -> None:
     guard.add_parser(sub)
     baselines.add_parser(sub)
     cost.add_parser(sub)
-    from ascender.bootstrap import fast
+    from ascender.bootstrap import fast, setup_report
     fast.add_parser(sub)
+    setup_report.add_parser(sub)
