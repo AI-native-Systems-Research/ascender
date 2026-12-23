@@ -182,6 +182,26 @@ def test_a_rollout_makes_no_flag_and_is_marked(ws):
         assert ev["kind"] == "restart" and "rollout" in ev["why_no_flag"]
 
 
+def test_a_rollout_of_pods_with_several_engines_makes_no_flag(ws):
+    # As above, but each pod runs 4 engines: the most servers at once is
+    # counted in pods, the same as the pods that started or ended (#299).
+    old, new = [], []
+    drain = lambda t: t >= sf.hms("09:50")  # noqa: E731
+    for i in range(1, 4):
+        last = 2.0 if i == 1 else 0.0
+        for e in range(4):
+            old.append(sf.Server(f"oak-decode-{i}", end=sf.hms("10:00"), engine=str(e),
+                                 running=lambda t, last=last: last if drain(t) else 4.0,
+                                 gen=lambda t, last=last: 50.0 * last if drain(t) else 100.0))
+            new.append(sf.Server(f"oak-decode-{i + 3}", start=sf.hms("10:05"), engine=str(e)))
+    sf.write_day(ws, old + new)
+    doc, p = check(ws)
+    assert sm.fires(doc) == []
+    assert p["events"], "the pod stopped with requests in flight is seen"
+    for ev in p["events"]:
+        assert ev["context"]["rollout"] is True and ev["flag"] is False
+
+
 def test_a_crash_with_no_warning_is_one_restart(ws):
     sf.write_day(ws, [sf.Server("oak-decode-1", gone=sf.between("05:00:00", "05:00:30"),
                                 resets=[sf.hms("05:00:30")])] + peers())
