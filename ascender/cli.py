@@ -5,7 +5,22 @@ import argparse
 import sys
 
 
+def _lines_out_at_once() -> None:
+    """Send each printed line out as soon as it ends (#424).
+
+    Into a pipe or a file, Python holds printed lines back until its buffer
+    fills or the command ends. An agent watching a long snapshot or tick
+    then sees nothing and can't tell a working run from a stuck one. A
+    stream that can't be set this way (a test's StringIO) is left as it is.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(line_buffering=True)
+
+
 def main(argv: list[str] | None = None) -> int:
+    _lines_out_at_once()
     # groundwork's old unattended flag name stops every command, before
     # anything else, whether or not the command reads the flag.
     from ascender import unattended
