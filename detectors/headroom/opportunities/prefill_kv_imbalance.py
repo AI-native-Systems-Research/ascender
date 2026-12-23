@@ -29,7 +29,7 @@ from detectors.headroom.opportunities.base import (
     ArithmeticStep, Assumption, DarkEntry, GuardResult, Opportunity,
     given_assumptions,
 )
-from detectors.headroom.promql import epp_query, render
+from detectors.headroom.promql import ReplyNotRecordedError, epp_query, render
 from detectors.headroom.units import (
     effective_pods_to_gpu_seconds, gpu_seconds_to_gpu_hours,
     gpu_seconds_to_usd_per_day, safe_divide, worst_tier,
@@ -79,6 +79,25 @@ def _per_pod(lookback: str) -> str:
     return render(
         f"avg by (pod) (avg_over_time({KV}{{{NS}, {PREFILL}}}[{lookback}]))"
     )
+
+
+def _pods_at_once(lookback: str) -> str:
+    """The most prefill pods serving at one time (1m steps), counted in pods:
+    several engines in one pod are one pod. A pod replaced in the window has
+    a new name, so _per_pod gives it a second row; this does not."""
+    return render(
+        f"max_over_time(count(count by (pod) ({KV}{{{NS}, {PREFILL}}}))"
+        f"[{lookback}:1m])"
+    )
+
+
+def _read_pods_at_once(ctx: RunContext, lookback: str):
+    """_pods_at_once's value, or None. A day recorded before the question
+    existed has no reply to it; that day still models, on the row count."""
+    try:
+        return ctx.query("Q1_pods_at_once", _pods_at_once(lookback)).value
+    except ReplyNotRecordedError:
+        return None
 
 
 def _spread(lookback: str, role: str) -> str:
@@ -259,7 +278,14 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
             "per-pod KV usage returned no series; refusing to model a fleet "
             "of unknown size"
         )
-    n_pods = len(pod_values)
+    # N is the most prefill pods serving at one time. The row count is
+    # every pod name with KV usage in the window, so a pod replaced in it
+    # (a rollout, a move to another node) counts twice; it is kept only
+    # when the count at one time cannot be read.
+    n_names = len(pod_values)
+    at_once = _read_pods_at_once(ctx, lookback)
+    n_counted = at_once is not None and 1 <= at_once <= n_names
+    n_pods = int(round(at_once)) if n_counted else n_names
     pod_min = min(pod_values)
     pod_max = max(pod_values)
 
@@ -486,6 +512,13 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         tier_map = {u: worst_tier(t, ctx.tier_cap) for u, t in tier_map.items()}
 
     caveats = list(CAVEATS)
+    if not n_counted:
+        caveats.append(
+            f"N is {n_names}, the prefill pod names with KV usage in the "
+            f"window. The most pods serving at one time was not read, so a "
+            f"pod replaced in the window counts twice and N, the idle and "
+            f"the scale-down figures may be too high."
+        )
     if not known_gpus:
         caveats.append(NO_GPUS_PER_POD)
     if tokens_per_pod:
@@ -534,8 +567,13 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
              Assumption("prefill_pods_homogeneous", "unknown", "boolean",
                         "Not checked: GPUs per pod not given in the cost model",
                         "speculative")),
-            Assumption("prefill_pod_count", n_pods, "pods",
-                       "Verified cluster fact", "measured"),
+            (Assumption("prefill_pod_count", n_pods, "pods",
+                        "Measured: the most prefill pods serving at one time",
+                        "measured")
+             if n_counted else
+             Assumption("prefill_pod_count", n_pods, "pods",
+                        "Pod names with KV usage in the window; a replaced "
+                        "pod counts twice", "modeled")),
             Assumption("window_average_representative", "yes", "boolean",
                        "Spread stable across 7d", "modeled"),
             Assumption("imbalance_is_routing_caused", "partly", "boolean",
@@ -561,6 +599,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         ),
         context_metrics={
             "prefill_pods": n_pods,
+            "prefill_pod_names": n_names,
             "kv_min": pod_min,
             "kv_max": pod_max,
             "kv_mean": mean_util,
