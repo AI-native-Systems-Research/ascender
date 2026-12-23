@@ -1111,6 +1111,24 @@ def test_yes2_resumes_after_a_part_fails_without_rewriting(owner):
             if e["kind"] == "fast-approved"]
 
 
+def test_a_written_codex_guard_part_is_done_on_resume(tmp_path, monkeypatch):
+    """Codex can't hold some rules, so once Ascender's are written the guard
+    check says "owner", not "done". A resume must take the part as written,
+    not as changed since the owner's yes."""
+    from ascender.bootstrap import guard
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    plan = guard.plan(ws, "codex")
+    part = {"name": "guard", "kind": "guard", "host": "codex", "sha256": plan["sha256"]}
+    bundle = {"code": plan["sha256"][:12], "parts": [part]}
+    assert fast._part_state(ws, bundle, part, {}) == "todo"
+    guard.write(ws, "codex", bundle=bundle, who="Avery", quote="fast path x", environ={})
+    assert guard.check(ws, "codex")["state"] == "owner"
+    assert fast._part_state(ws, bundle, part, {}) == "done"
+
+
 def test_yes2_resumes_when_a_part_stops_mid_way(owner):
     """The baselines write makes one file per pool; a failure on the second
     file leaves the first written. The same code must resume and finish,

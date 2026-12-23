@@ -142,10 +142,11 @@ def test_a_changed_draft_or_file_needs_a_new_code(ws, capsys):
     code2 = _code(out)
     assert code2 != code
     _fitted(ws).parent.mkdir(exist_ok=True)
-    _fitted(ws).write_text(OTHER)                       # the file changed since
+    own = OTHER + "  pine:\n    rules: {}\n"
+    _fitted(ws).write_text(own)                         # the pool's own block is new
     rc, out = _yes(capsys, ws, code2)
     assert rc == 1 and "STOPPED:" in out
-    assert _fitted(ws).read_text() == OTHER and not _events(ws)
+    assert _fitted(ws).read_text() == own and not _events(ws)
 
 
 def test_words_without_the_code_are_refused(ws, capsys):
@@ -185,6 +186,31 @@ def test_running_it_twice_changes_nothing_the_second_time(ws, capsys):
     assert rc == 0 and "nothing to change" in out and "short code" not in out
     assert _fitted(ws).read_text() == text
     assert len(_events(ws)) == 1
+
+
+def test_a_bare_on_or_off_typed_by_hand_is_the_same_state(ws, capsys):
+    # YAML reads a bare on / off as true / false; the fit is the same as the
+    # draft's, so nothing changes and the owner's own why stays.
+    _fitted(ws).parent.mkdir(exist_ok=True)
+    _fitted(ws).write_text(f"""\
+schema: fitted/1
+pools:
+  pine:
+    fitted_by: {WHO}
+    fitted_on: '{DAY}'
+    rules:
+      made-up-off:
+        state: off
+        why: 'Avery: off until the exporter is fixed.'
+      made-up-rule:
+        state: on
+        why: 'Onboarding: every metric it needs is live.'
+        levels: {{warn_above: 5}}
+""")
+    text = _fitted(ws).read_text()
+    rc, out = _cli(capsys, ws)
+    assert rc == 0 and "nothing to change" in out and "short code" not in out, out
+    assert _fitted(ws).read_text() == text and not _events(ws)
 
 
 def test_a_pool_not_in_cluster_yaml_or_a_draft_outside_the_workspace_stops(ws, capsys,
@@ -348,3 +374,133 @@ def test_a_new_pool_takes_the_indent_of_the_pools_already_there(ws, capsys):
     text = _fitted(ws).read_text()
     assert text.startswith(four) and "\n    pine:\n        " in text
     assert facts.load_fitting(ws, "pine").rules["made-up-rule"].levels == {"warn_above": 5}
+
+
+# --------------------------------------------------------------------------- #
+# Issue #422: a short code covers its own pool only
+# --------------------------------------------------------------------------- #
+
+
+def _cli_for(capsys, ws, pool, *more):
+    rc = cli.main(["rules", "adopt", "--workspace", str(ws), "--pool", pool,
+                   "--draft", f"rules/drafts/onboard-{pool}-{DAY}", *more])
+    return rc, capsys.readouterr().out
+
+
+def _three_drafts(ws):
+    for pool in ("oak", "elm", "pine"):
+        _draft(ws, folder=f"rules/drafts/onboard-{pool}-{DAY}")
+        d = ws / f"rules/drafts/onboard-{pool}-{DAY}" / "fitted.yaml"
+        doc = yaml.safe_load(d.read_text())
+        doc["pools"] = {pool: doc["pools"]["pine"]}
+        d.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+@pytest.mark.parametrize("order", [("oak", "elm", "pine"), ("pine", "oak", "elm"),
+                                   ("elm", "pine", "oak")])
+@pytest.mark.parametrize("start", [None, "schema: fitted/1\npools:\n  other:\n    rules: {}\n"])
+def test_three_yeses_previewed_before_any_write_all_succeed(ws, capsys, order, start):
+    if start is not None:
+        _fitted(ws).parent.mkdir(exist_ok=True)
+        _fitted(ws).write_text(start)
+    _three_drafts(ws)
+    codes = {}
+    for pool in ("oak", "elm", "pine"):
+        rc, out = _cli_for(capsys, ws, pool)
+        assert rc == 0, out
+        codes[pool] = _code(out)
+    for pool in order:
+        code = codes[pool]
+        rc, out = _cli_for(capsys, ws, pool, "--digest", code, "--who", WHO,
+                           "--quote", f"yes to all three, {code}")
+        assert rc == 0, out
+        assert f"rules/fitted.yaml written for pool {pool}" in out
+    for pool in ("oak", "elm", "pine"):
+        assert facts.load_fitting(ws, pool).rules["made-up-rule"].levels == {"warn_above": 5}
+    evs = _events(ws)
+    assert [e["pool_id"] for e in evs] == list(order)
+    assert [e["detail"]["short_code"] for e in evs] == [codes[p] for p in order]
+    backups = [e["detail"]["backup"] for e in evs]
+    assert len(set(b for b in backups if b)) == len([b for b in backups if b])
+    assert backups[1:] and all(backups[1:])            # each write after the first backs up
+
+
+@pytest.mark.parametrize("edit", ["comment", "level", "event"])
+def test_a_change_to_the_pools_own_block_or_kept_choice_needs_a_new_code(ws, capsys, edit):
+    mine = ("schema: fitted/1\npools:\n  pine:\n    fitted_on: '2026-01-01'\n    rules:\n"
+            "      made-up-rule:\n        state: 'on'\n"
+            "        why: 'Onboarding: every metric it needs is live.'\n"
+            "        levels: {warn_above: 3}\n  oak:\n    rules: {}\n")
+    _fitted(ws).parent.mkdir(exist_ok=True)
+    _fitted(ws).write_text(mine)
+    _, out = _cli(capsys, ws)
+    code = _code(out)
+    if edit == "comment":
+        changed = mine.replace("    rules:\n      made-up-rule",
+                               "    rules:   # Avery: looked at this\n      made-up-rule")
+        _fitted(ws).write_text(changed)
+    elif edit == "level":
+        changed = mine.replace("{warn_above: 3}", "{warn_above: 4}")
+        _fitted(ws).write_text(changed)
+    else:
+        changed = mine
+        ledger.append(ledger.workspace_events(ws), [ledger.make(
+            "rule-fit-changed", who="Avery", source="chat", cluster_id="madeup",
+            pool_id="pine", detail={"rule": "made-up-rule"})])
+    rc, out = _yes(capsys, ws, code)
+    assert rc == 1 and "STOPPED:" in out and "short code" in out, out
+    assert _fitted(ws).read_text() == changed and not _events(ws)
+
+
+def test_a_hand_edit_to_another_pool_keeps_the_code_and_stays(ws, capsys):
+    _fitted(ws).parent.mkdir(exist_ok=True)
+    _fitted(ws).write_text(OTHER)
+    _, out = _cli(capsys, ws)
+    code = _code(out)
+    edited = OTHER.replace("{warn_above: 7}   # the owner's level",
+                           "{warn_above: 8}   # Avery raised it")
+    _fitted(ws).write_text(edited)
+    rc, out = _yes(capsys, ws, code)
+    assert rc == 0, out
+    text = _fitted(ws).read_text()
+    assert text.startswith(edited)
+    assert facts.load_fitting(ws, "oak").rules["made-up-rule"].levels == {"warn_above": 8}
+    assert facts.load_fitting(ws, "pine").rules["made-up-rule"].levels == {"warn_above": 5}
+    [ev] = _events(ws)
+    assert (ws / ev["detail"]["backup"]).read_text() == edited
+
+
+def test_two_adopts_at_the_same_time_both_end_up_in_the_file(ws, capsys, monkeypatch):
+    import threading
+    import time
+
+    from ascender.rules import adopt
+    _fitted(ws).parent.mkdir(exist_ok=True)
+    _fitted(ws).write_text("schema: fitted/1\npools:\n  other:\n    rules: {}\n")
+    _three_drafts(ws)
+    pv = {p: adopt.preview(ws, pool=p, folder=f"rules/drafts/onboard-{p}-{DAY}")
+          for p in ("oak", "pine")}
+    real = adopt.new_text
+
+    def slow(text, pool, p):                  # each reads the file, then waits
+        out = real(text, pool, p)
+        time.sleep(0.3)
+        return out
+    monkeypatch.setattr(adopt, "new_text", slow)
+    errors = []
+
+    def yes(pool):
+        try:
+            adopt.approve(ws, pool=pool, folder=pv[pool]["folder"], digest=pv[pool]["code"],
+                          who=WHO, quote=f"yes {pv[pool]['code']}")
+        except Exception as exc:              # noqa: BLE001 - reported below
+            errors.append(exc)
+    threads = [threading.Thread(target=yes, args=(p,)) for p in ("oak", "pine")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    doc = yaml.safe_load(_fitted(ws).read_text())
+    assert {"oak", "pine", "other"} <= set(doc["pools"])
+    assert sorted(e["pool_id"] for e in _events(ws)) == ["oak", "pine"]

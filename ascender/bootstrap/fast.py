@@ -624,7 +624,9 @@ def _capture_view(pool: Any, cluster: Any, series: Any) -> Any:
                    if lab.get("namespace") in (None, pool.namespace)
                    and lab.get(goals.EPP_LABEL)})
     label = None
-    if cluster.shares_namespace(pool.id) and pool.server_label is not None:
+    # Used whenever declared: the namespace may hold an InferencePool the
+    # owner did not pick, even with no other pool in cluster.yaml (#400).
+    if pool.server_label is not None:
         label = {"name": pool.server_label.name, "value": pool.server_label.value}
     return goals.PoolView(pool=pool, shared_namespace=cluster.shares_namespace(pool.id),
                           server_label=label,
@@ -1127,7 +1129,9 @@ def _part_state(ws: Path, bundle: Mapping[str, Any], part: Mapping[str, Any],
         return "todo"            # the discover part writes it just before
     if kind == "guard":
         from ascender.bootstrap import guard
-        if guard.check(ws, str(part["host"]))["state"] == "done":
+        # "owner": Ascender's own rules are all written; only the rules
+        # the host can't hold are left, and those are the owner's (Codex).
+        if guard.check(ws, str(part["host"]))["state"] in ("done", "owner"):
             return "done"
         if str(guard.plan(ws, str(part["host"]))["sha256"]) != sha:
             raise FastError(f"the guard part changed since the owner's yes")

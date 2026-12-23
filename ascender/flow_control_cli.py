@@ -45,9 +45,11 @@ def _cmd_show(args: argparse.Namespace) -> int:
                 continue
             bands = ", ".join(str(b["priority"]) for b in r["bands"]) or "none"
             sd = r.get("saturation_detector") or {}
+            ttl = (f"{r['ttl_s']:g} s" if r.get("ttl_s") is not None
+                   else f"not known ({r.get('ttl_from')} is not a duration)")
             print(f"  {e}: on; bands {bands}"
                   + ("; others get a default band" if r.get("default_band") else "")
-                  + f"; TTL {r['ttl_s']:g} s; detector {sd.get('plugin')} ({sd.get('type')})")
+                  + f"; TTL {ttl}; detector {sd.get('plugin')} ({sd.get('type')})")
             hb = r.get("holdback")
             if hb:
                 c = hb.get("ceilings") or {}

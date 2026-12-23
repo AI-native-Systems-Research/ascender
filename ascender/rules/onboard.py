@@ -400,6 +400,11 @@ def _norm_levels(levels: Mapping[str, Any]) -> dict[str, Any]:
     return {k: (v if isinstance(v, bool) else float(v)) for k, v in (levels or {}).items()}
 
 
+def _state(value: Any) -> Any:
+    # YAML 1.1 reads a bare on / off as true / false (facts._state does too).
+    return "on" if value is True else "off" if value is False else value
+
+
 def diff_fit(current: Optional[Mapping[str, Any]], draft: Mapping[str, Mapping[str, Any]]
              ) -> dict[str, Any]:
     """rule ID -> {field: [current, draft]} for state, levels and
@@ -412,7 +417,7 @@ def diff_fit(current: Optional[Mapping[str, Any]], draft: Mapping[str, Mapping[s
             out[rid] = {"only_in": "draft" if a is None else "current fit"}
             continue
         d = {}
-        if a.get("state") != b.get("state"):
+        if _state(a.get("state")) != _state(b.get("state")):
             d["state"] = [a.get("state"), b.get("state")]
         if _norm_levels(a.get("levels") or {}) != _norm_levels(b.get("levels") or {}):
             d["levels"] = [a.get("levels"), b.get("levels")]

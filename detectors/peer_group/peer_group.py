@@ -4516,27 +4516,41 @@ def main(argv: Optional[list[str]] = None,
                              dry_run=True, dry_traffic=dry_traffic)
             # Walk the real collection phases in run() order. Each is wrapped
             # because an empty dry-run result set legitimately fails scoring --
-            # we want the queries, not a verdict.
+            # we want the queries, not a verdict. The errors are kept: when
+            # every phase fails, or one fails and nothing was asked, the dry
+            # run is broken, not a list with nothing in it (issue 415).
             census: dict[str, dict[str, Any]] = {}
-            for phase in (
-                lambda: probe.resolve_servers(),
-                lambda: probe.discover_census(),
-                lambda: probe.scrape_coverage(census),
-                lambda: probe.check_traffic(),
-                lambda: probe.liveness(),
-                lambda: probe.classifier_inputs(),
-            ):
+            errors: list[str] = []
+            phases = (
+                ("resolve_servers", lambda: probe.resolve_servers()),
+                ("discover_census", lambda: probe.discover_census()),
+                ("scrape_coverage", lambda: probe.scrape_coverage(census)),
+                ("check_traffic", lambda: probe.check_traffic()),
+                ("liveness", lambda: probe.liveness()),
+                ("classifier_inputs", lambda: probe.classifier_inputs()),
+            )
+            for name, phase in phases:
                 try:
                     result = phase()
-                except Exception:
+                except Exception as exc:
+                    errors.append(f"{name}: {type(exc).__name__}: {exc}")
                     continue
                 if isinstance(result, tuple) and result and isinstance(result[0], dict):
                     census = result[0]
+            phases_failed = len(errors) == len(phases)
             for metric in metrics_doc.get("metrics", []):
                 try:
                     probe.score_metric(metric, census, {}, set())
-                except Exception:
+                except Exception as exc:
+                    errors.append(f"score_metric {metric.get('name', '?')}: "
+                                  f"{type(exc).__name__}: {exc}")
                     continue
+            if phases_failed or (errors and not dry.calls):
+                print("dry run failed: " + ("every phase raised" if phases_failed
+                                            else "nothing was asked"), file=sys.stderr)
+                for line in errors:
+                    print(f"  {line}", file=sys.stderr)
+                return EXIT_CONFIG
             for i, call in enumerate(dry.calls, 1):
                 print(f"[{i:3d}] {call['query']}")
             print(f"\n# {len(dry.calls)} queries. No socket was opened and no "

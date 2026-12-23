@@ -21,7 +21,9 @@ finding before its plan is written (`ascender move-on` names the step
              off (pods.json)
     change   Restarts, pod starts, node moves, warning events, image and
              setting changes near the start (pods.json, events.json,
-             changes/<day>.json), and what the change record could not see
+             changes/<day>.json), Deployment rollouts (the revision on
+             each saved deployments.json), and what the change record
+             could not see
 
 It writes `cases/ID/floor.json` and the same file as `floor.json` in each
 of the finding's studies.
@@ -1290,8 +1292,9 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
                          at, events_file, f"items[{pick}].{ts}")
         _change_record(ctx, sec, day)
     _series_changes(ctx, sec, look, prior[-1:] + days, set(days))
+    _rollouts(ctx, sec, prior[-1:] + days, set(days))
     d["seen"] = sum(len(d[k]) for k in ("restarts", "pod_starts", "node_moves", "events",
-                                        "images", "settings", "series_changes"))
+                                        "images", "settings", "series_changes", "rollouts"))
     # What was not read is counted next to what was seen: "no change seen"
     # covers only the parts read.
     d["parts_not_read"] = len(sec.not_known)
@@ -1301,7 +1304,8 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
     if d["parts_not_read"]:
         d["words"] += f" ({d['parts_not_read']} not read: see not_known)"
     sec.fact(f"changes seen from {lo} to {hi}{part} (restarts, pod starts, node moves, events, "
-             "images, settings, series that ended or began)", d["seen"], at="seen")
+             "images, settings, series that ended or began, Deployment rollouts)", d["seen"],
+             at="seen")
     sec.fact("parts of the change check not read (each is in not_known)", d["parts_not_read"],
              at="parts_not_read")
     sec.fact("what the change check saw near the start", d["words"], at="words")
@@ -1397,6 +1401,100 @@ def _series_changes(ctx: Context, sec: Section, look: Optional[Look], days: list
                 sec.fact(f"{who} replaced on {day}: some series ended while others began "
                          "(a rollout or a replacement)", True,
                          at=f"series_changes[id={key}].replaced")
+
+
+#: The annotation Kubernetes steps on a Deployment at each rollout.
+REVISION = "deployment.kubernetes.io/revision"
+
+
+def _revisions(ctx: Context, day: str
+               ) -> tuple[Optional[dict[str, Any]], Optional[str], list[str]]:
+    """(name -> revision, why not known, Deployments not told): the
+    revision of each of the pool's Deployments in the day's saved
+    deployments.json. One that may be the pool's but can't be told
+    (several pools in the namespace, no label to tell) is listed apart;
+    one with no revision annotation maps to None."""
+    from ascender import stalls
+    from ascender.changes import diff
+    from ascender.collect import infer
+    snap = ctx.ws / "snapshots" / day
+    p = snap / "cluster-config" / ctx.namespace / "deployments.json"
+    if not p.is_file():
+        return None, (stalls._not_collected(snap, (f"cluster-config:{ctx.namespace}/deployments",
+                                                   "cluster-config")) or "not found in the snapshot"), []
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"deployments.json can't be read: {exc}", []
+    out: dict[str, Any] = {}
+    untold: list[str] = []
+    for obj in infer.items(doc):
+        meta = obj.get("metadata") or {}
+        pools, told = diff.workload_pools(obj, "deployments", ctx.namespace, ctx.cluster)
+        if ctx.pool_id not in pools:
+            continue
+        if told:
+            out[str(meta.get("name"))] = (meta.get("annotations") or {}).get(REVISION)
+        else:
+            untold.append(str(meta.get("name")))
+    return out, None, sorted(untold)
+
+
+def _rollouts(ctx: Context, sec: Section, days: list[str], window: set[str]) -> None:
+    """The pool's Deployments whose revision stepped between one saved day
+    and the next (issue 245). Kubernetes steps the revision at each
+    rollout, so this names a rollout even when pods.json, the events and
+    the series were saved after it, and counts several rollouts in one
+    evening as more than one step. `days` is the saved day before the
+    window (when there is one), then the window days read. Only
+    deployments.json is read: the ReplicaSets behind each revision are
+    not collected."""
+    d = sec.data
+    d["rollouts"] = []
+    read = [_revisions(ctx, day) for day in days]
+    for i, day in enumerate(days):
+        if day not in window:
+            continue
+        cur, why, untold = read[i]
+        if untold:
+            sec.unknown(f"rollouts of {', '.join(untold)} on {day}", "several pools share the "
+                        "namespace and these Deployments' labels don't tell which is this pool's")
+        if cur is None:
+            sec.unknown(f"Deployment rollouts on {day}", why)
+            continue
+        if i == 0:
+            sec.unknown(f"Deployment rollouts on {day}", "no saved day before it to compare "
+                        "the revisions with")
+            continue
+        prev, pwhy, _untold = read[i - 1]
+        if prev is None:
+            sec.unknown(f"Deployment rollouts on {day}", f"the revisions on {days[i - 1]} are "
+                        f"not known ({pwhy})")
+            continue
+        file = ctx.abs(f"snapshots/{day}/cluster-config/{ctx.namespace}/deployments.json")
+        for name in sorted(set(cur) & set(prev)):
+            a, b = prev[name], cur[name]
+            if a is None or b is None:
+                if a != b:
+                    sec.unknown(f"Deployment {name} rollouts on {day}", "no revision "
+                                f"annotation on {days[i - 1] if a is None else day}")
+                continue
+            if str(a) == str(b):
+                continue
+            try:
+                steps: Optional[int] = int(b) - int(a)
+            except (TypeError, ValueError):
+                steps = None
+            key = f"{day}/{name}"
+            d["rollouts"].append({"id": key, "day": day, "deployment": name,
+                                  "since": days[i - 1], "from": str(a), "to": str(b),
+                                  "steps": steps})
+            sec.fact(f"Deployment {name} rolled out by {day} (revision {a} on "
+                     f"{days[i - 1]})", b, file,
+                     f"items[metadata.name={name}].metadata.annotations.{REVISION}")
+            if steps is not None and steps > 1:
+                sec.fact(f"Deployment {name}: revision steps from {days[i - 1]} to {day} "
+                         "(more than one rollout)", steps, at=f"rollouts[id={key}].steps")
 
 
 def _has_router(ctx: Context, day: str) -> bool:

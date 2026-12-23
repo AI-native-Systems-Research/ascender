@@ -1924,6 +1924,19 @@ def ops_for_pool_change(ws: Path, item: Mapping[str, Any], choice: str,
                 ops.append({"op": "set_epp", "name": e, "pool": pid, "role": "active",
                             "since": day or None})
         return ops, why
+    if kind == "servers-undeclared-ns" and choice == "declare":
+        ns = str(sig.get("namespace") or key[1])
+        here = cluster.pools_in_namespace(ns)
+        if here:
+            return [], f"namespace {ns} holds pool {here[0].id} now"
+        pid = _safe_id(value or ns)
+        if pid in cluster.pool_ids():
+            raise ClusterChangeError(f"pool {pid} is already declared in namespace "
+                                     f"{cluster.pool(pid).namespace}; name the new pool in "
+                                     "value:")
+        return [{"op": "add_pool", "pool": pid, "namespace": ns}], \
+            (f"watch the vLLM servers in namespace {ns} as pool {pid}, as the owner answered "
+             f"on {item['item_id']}")
     if kind == "epps-together" and choice == "active-active":
         pid = str(sig.get("pool_id") or key[1])
         epps = [str(e) for e in sig.get("epps") or []] or str(key[2]).split("+")

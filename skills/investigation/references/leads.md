@@ -19,7 +19,7 @@ checks, each a list of facts with the file that holds them:
 |---|---|
 | onset | when it started, which hours, which of the goal's windows missed |
 | spread | every server or some, which roles, which nodes |
-| change | restarts, pod starts, node moves, warning events, image and setting changes near the start, servers and router pods whose saved series ended or began (a rollout or a replacement, even when pods and events were saved late), and what the change record could not see |
+| change | restarts, pod starts, node moves, warning events, image and setting changes near the start, servers and router pods whose saved series ended or began (a rollout or a replacement, even when pods and events were saved late), the pool's Deployments whose revision stepped (one step per rollout), and what the change record could not see |
 
 These are facts, not causes. "Some servers, on one node, no change" is a
 fact; what it means is your call.
@@ -123,7 +123,7 @@ points there.
 
 **Servers sit idle, or traffic grew** (capacity)
 
-- A headroom or peer-group flag that servers sit idle: would the pool
+- A headroom flag that servers sit idle: would the pool
   still meet its goals with one server fewer? A simulator lead, `kind:
   hardware`, `setting: one server fewer` (`one prefill server fewer` or
   `one decode server fewer` in a pool with both). It runs on the day's
@@ -133,6 +133,11 @@ points there.
   load` (k = 1.2, 1.5 and 2 unless you name one).
 - The finding's question names these when its flags point there. They are
   leads, not runs: a run needs the plan and its go, like any other.
+- A peer-group flag (one server against its peers) is not "one server
+  fewer", above or below its peers: load is uneven, or that server has a
+  problem; the others may be carrying its share. Look with `router` (not
+  for a pool with no router) and `compare` first. The finding's question
+  names them, as suggestions only.
 
 **The numbers moved, but maybe not the service**
 

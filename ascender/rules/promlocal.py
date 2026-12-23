@@ -432,7 +432,7 @@ def question_class(query: str) -> str:
 
 
 def window_s(query: str) -> int:
-    return max([int(n) * _UNIT_S[u] for n, u in _RANGE.findall(query)] or [0])
+    return max(_reaches(query) or [0])
 
 
 def check_day(url: str, workspace: Path, day: str, pool_id: str, loaded: set[str],
@@ -486,16 +486,23 @@ def check_day(url: str, workspace: Path, day: str, pool_id: str, loaded: set[str
 # The new rule's replay
 # --------------------------------------------------------------------------- #
 
-_RANGE = re.compile(r"\[(\d+)([smhdw])\]")
+#: A range, `[7d]` or `[1h30m]`, or a subquery's, `[7d:1m]`: the part before
+#: the colon is how far back it reaches.
+_RANGE = re.compile(r"\[((?:\d+[smhdw])+)(?::[^\]]*)?\]")
+_PART = re.compile(r"(\d+)([smhdw])")
 _UNIT_S = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+
+
+def _reaches(query: str) -> list[int]:
+    """How far back each range in the question reaches, in seconds."""
+    return [sum(int(n) * _UNIT_S[u] for n, u in _PART.findall(r)) for r in _RANGE.findall(query)]
 
 
 def days_back(queries: Iterable[str], lookback: str = "1d") -> int:
     """How many whole days before the moment the questions reach."""
     most = 0
     for q in queries:
-        for n, u in _RANGE.findall(q.replace("$LOOKBACK", lookback)):
-            most = max(most, int(n) * _UNIT_S[u])
+        most = max([most, *_reaches(q.replace("$LOOKBACK", lookback))])
     return max(1, math.ceil(most / 86400))
 
 
@@ -526,7 +533,9 @@ def replay_local(workspace: Path, pool_id: str, *, scratch: Path, rules: Optiona
     queries = [q for rid in run
                for q in templates[rid].all_queries_including_guards_and_corroborate()]
     need = sorted(set().union(*[metric_names(q) for q in queries]) | set(TRAFFIC_METRICS))
-    back = days_back(queries, max((templates[r].lookback for r in watch), default="1d"))
+    # Each rule's questions with its own lookback, as the rule pack fills it.
+    back = max(days_back(templates[rid].all_queries_including_guards_and_corroborate(),
+                         templates[rid].lookback) for rid in run)
     # the days whose raw data covers the pool's namespace (a pool declared
     # later has none before; decision Q25)
     stored = discover.pool_days(ws, cluster.pool(pool_id).namespace)

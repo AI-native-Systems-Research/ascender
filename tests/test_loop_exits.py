@@ -38,7 +38,7 @@ import pytest
 import yaml
 
 from ascender import inbox, moving_on as M, preflight, standing_rule as SR, study_tools
-from ascender.cases import apply as apply_mod, exits, leads, stages, store
+from ascender.cases import apply as apply_mod, exits, leads, rung3, stages, store
 from phase4_fakes import world  # noqa: F401  (fixture)
 from scheduled_fakes import run_case_command
 
@@ -707,6 +707,25 @@ def test_untested_is_refused_when_the_hand_off_check_passes(world, monkeypatch):
     (w.ws / "objective.yaml").write_text(yaml.safe_dump({"goals": []}))
     with pytest.raises(store.CaseError) as exc:
         exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools(), rung3_case=_r3())
+    assert "the exit is a rung 3 hand-off" in str(exc.value)
+    assert not _case(w).get("untested")
+
+
+def test_untested_is_refused_when_the_study_s_case_file_passes_the_hand_off_check(
+        world, monkeypatch):
+    """With no --rung3-case, the study's sim2real/rung3-case.json is checked:
+    it is in groundwork's shape (rung3.case_json), with no measure or
+    algorithm, and those two are not asked of it."""
+    w = world
+    fakes(monkeypatch, answer="no", enough=True)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    (w.ws / "objective.yaml").write_text(yaml.safe_dump({"goals": []}))
+    p = w.study() / rung3.CASE_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(rung3.case_json(_r3()), indent=2, sort_keys=True) + "\n")
+    with pytest.raises(store.CaseError) as exc:
+        exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
     assert "the exit is a rung 3 hand-off" in str(exc.value)
     assert not _case(w).get("untested")
 

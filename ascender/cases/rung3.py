@@ -93,9 +93,11 @@ def _text(x: Any) -> bool:
     return isinstance(x, str) and bool(x.strip())
 
 
-def check_case_fields(r3: Any) -> list[str]:
+def check_case_fields(r3: Any, *, as_saved: bool = False) -> list[str]:
     """Errors in a plan's `rung3_case` (rung 3 only). groundwork's own check
-    (G6) runs again at the hand-off, against the study and objective.yaml."""
+    (G6) runs again at the hand-off, against the study and objective.yaml.
+    `as_saved`: r3 is the study's CASE_FILE (case_json), which keeps no
+    measure or algorithm, so those two are not asked for."""
     if not isinstance(r3, Mapping):
         return ["rung 3: the plan needs rung3_case, the reasons for rung 3 (G6): kind, "
                 "problem, setting, goal, side_effects, cost, measure, algorithm"]
@@ -129,6 +131,8 @@ def check_case_fields(r3: Any) -> list[str]:
             and amount > 0):
         errs.append("rung 3: rung3_case.cost needs estimate, amount (a number above 0) and "
                     "unit: the owner must see the cost")
+    if as_saved:
+        return errs
     m = r3.get("measure")
     if not (isinstance(m, Mapping) and m.get("metric") in METRICS and m.get("stat") in STATS):
         errs.append(f"rung 3: rung3_case.measure needs metric ({', '.join(METRICS)}) and stat "
@@ -208,12 +212,12 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
-def case_problems(case: Mapping[str, Any], r3: Any) -> list[str]:
+def case_problems(case: Mapping[str, Any], r3: Any, *, as_saved: bool = False) -> list[str]:
     """What is wrong with the rung 3 case `r3` (the plan's rung3_case) for
     this finding: its fields (check_case_fields), then its goal's pool.
     Empty: none. Used by prepare and by the rung 3 exit
     (ascender.cases.exits)."""
-    errs = check_case_fields(r3)
+    errs = check_case_fields(r3, as_saved=as_saved)
     if errs:
         return errs
     if r3["goal"].get("pool") not in (None, case["pool_id"]):

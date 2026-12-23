@@ -447,3 +447,25 @@ def test_lint_refuses_an_old_id_that_is_a_rule_in_the_pack(tmp_path):
                     encoding="utf-8")
     errors, _checks = run_rules.lint_rules(run_rules.load_rules(rules))
     assert any("old_ids names 'prom-reachable'" in e for e in errors), errors
+
+
+def test_a_pool_with_every_rule_off_says_it_has_nothing_to_ask(tmp_path, capsys):
+    """Issue 415: no question at all, so the dry run says why. The recorder
+    takes an empty list only with that line."""
+    cluster = write_cluster(tmp_path / "cluster.yaml", ONE)
+    fitted = yaml.safe_load((tmp_path / "rules" / "fitted.yaml").read_text())
+    rules = fitted["pools"]["zz-pool"]["rules"]
+    for rid in rules:
+        rules[rid] = {"state": "off", "why": "made up"}
+    (tmp_path / "rules" / "fitted.yaml").write_text(yaml.safe_dump(fitted), encoding="utf-8")
+    code, out, _err = _dry_run(cluster, capsys)
+    assert code == run_rules.EXIT_OK
+    assert "value[" not in out and "guard[" not in out
+    assert "\n# nothing to ask: no rule runs for this pool (" in out
+
+
+def test_a_pool_with_a_rule_on_prints_no_nothing_to_ask_line(tmp_path, capsys):
+    cluster = write_cluster(tmp_path / "cluster.yaml", ONE)
+    code, out, _err = _dry_run(cluster, capsys)
+    assert code == run_rules.EXIT_OK
+    assert "value[" in out and "# nothing to ask" not in out

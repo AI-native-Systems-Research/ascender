@@ -1485,16 +1485,37 @@ def local_scope_problems(
     return problems
 
 
+#: The words a server's role label holds. Written as the value of a
+#: $ROLE_LABEL matcher, such a word names a role, not a workload, even when
+#: a pool's server_label value is the same word (issue #413).
+ROLE_WORDS = frozenset(("prefill", "decode", "both", *core_scope.ROLE_TOKENS))
+
+_ROLE_MATCHER = re.compile(
+    r"\$ROLE_LABEL(?![A-Za-z0-9_])\s*(?:=~|!~|!=|=)\s*"
+    r"(\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`[^`]*`)"
+)
+
+
+def _role_value_starts(promql: str) -> set[int]:
+    """Where each quoted value of a $ROLE_LABEL matcher starts."""
+    return {m.start(1) for m in _ROLE_MATCHER.finditer(promql)}
+
+
 def cluster_names_in_question(promql: str, named: Iterable[str]) -> list[str]:
     """Cluster names written in a question: a quoted string, or one of the
     `|` choices in it, that equals a declared name. Names are compared whole,
-    so a short value never matches part of a metric or label name."""
+    so a short value never matches part of a metric or label name. A role
+    word (ROLE_WORDS) is not a name where it is the value of a $ROLE_LABEL
+    matcher: there it picks a role, as the built-in rules do."""
     names = set(named)
+    role_values = _role_value_starts(promql)
     found: list[str] = []
     for m in _QUOTED.finditer(promql):
         text = next(g for g in m.groups() if g is not None)
         pieces = [text] + [p.strip("^$()") for p in text.split("|")]
         for piece in pieces:
+            if m.start() in role_values and piece in ROLE_WORDS:
+                continue
             if piece in names and piece not in found:
                 found.append(piece)
     return found
@@ -1525,7 +1546,8 @@ def workload_name_problems(
     - any written-out matcher on a WORKLOAD_LABELS label;
     - any written-out value that mentions "epp", on any label;
     - with the cluster's names (`named`): a regex matcher that matches one of
-      them, or a pod of one of them (`<name>-...`), on any label.
+      them, or a pod of one of them (`<name>-...`), on any label. A role
+      word (ROLE_WORDS) matched by a $ROLE_LABEL matcher is not a name.
     """
     problems: list[tuple[str, str]] = []
 
@@ -1535,10 +1557,12 @@ def workload_name_problems(
 
     for sel in core_scope.iter_selectors(promql):
         where = sel.name or "{...}"
-        for match in _LABEL_MATCHER.finditer(sel.matchers or ""):
+        block = sel.matchers or ""
+        for match in _LABEL_MATCHER.finditer(block):
             label, op, value = match.groups()
             if label == "__name__":
                 continue
+            role_matcher = label == "ROLE_LABEL" and block[: match.start()].endswith("$")
             if label in WORKLOAD_LABELS:
                 add(f"{where}: {label}{op}\"{value}\" picks a workload by name; "
                     "the pool's servers and EPPs come only from the scope variables")
@@ -1554,6 +1578,8 @@ def workload_name_problems(
             except re.error:
                 continue
             for name in named:
+                if role_matcher and name in ROLE_WORDS:
+                    continue
                 if pattern.fullmatch(name) or pattern.fullmatch(f"{name}-0"):
                     add(f"{where}: {label}{op}\"{value}\" matches the cluster name {name!r}, "
                         "so it picks a workload by name; use the scope variables")
@@ -5740,12 +5766,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         for key, promql in core_traffic.tool_questions(dry_form):
             print(f"  traffic[{core_traffic.question_label(key, dry_form)}]: {promql}")
         servers_question = None
+        # Whether any question was printed below (the traffic check is not
+        # counted: the recorder asks it itself). None at all: say why, so
+        # the recorder can tell "nothing to ask" from a broken dry run.
+        asked = False
         if needs_server_names(scope):
             # A shared namespace: GPU questions name the pool's servers, so
             # this question is asked first, every run (decision C2).
             servers_question = render_names(SERVER_PODS_TEMPLATE, scope)
             print("# the pool's server names (asked once per run, before any rule; not a rule)")
             print(f"  servers[{SERVER_PODS_LABEL}]: {_normalize_query(servers_question)}")
+            asked = True
         for rule in selected:
             lookback = global_lookback or rule.lookback
             print(f"# {rule.id} ({rule.family}, lookback {lookback})")
@@ -5765,11 +5796,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                 print(f"  not run for this pool: {rule.unbound_reason}")
                 continue
             for i, guard in enumerate(rule.guards):
+                asked = True
                 print(
                     f"  guard[{i}] {guard.kind}/{guard.trips_when}: "
                     f"{_normalize_query(substitute_lookback(guard.query, lookback))}"
                 )
             for name, promql in rule.value_queries().items():
+                asked = True
                 print(
                     f"  value[{name}]: "
                     f"{_normalize_query(substitute_lookback(promql, lookback))}"
@@ -5778,10 +5811,14 @@ def cmd_run(args: argparse.Namespace) -> int:
                 if name in rule.corroborate_unavailable:
                     print(f"  corroborate[{name}] not asked: {rule.corroborate_unavailable[name]}")
                     continue
+                asked = True
                 print(
                     f"  corroborate[{name}]: "
                     f"{_normalize_query(substitute_lookback(promql, lookback))}"
                 )
+        if not asked:
+            print(f"# nothing to ask: no rule runs for this pool ({len(selected)} rules, "
+                  "each says why above)")
         print(f"dry run: {len(selected)} rules validated, 0 queries sent")
         return EXIT_OK
 
