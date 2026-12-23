@@ -446,6 +446,17 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["opened"] = len(applied["opened"])
         items += applied["merge_offers"] + applied["unsure"]
         timer.lap("grouping")
+    from ascender.cases import main_goal
+    try:
+        changed = main_goal.refresh_open(ws, at=at)
+    except (OSError, ValueError) as exc:
+        changed = []
+        res["problems"].append(f"main goals: {exc}")
+        out(f"  main goals: STOPPED: {exc}")
+    for line in changed:
+        out(f"  goal changed: {line}")
+    if changed:
+        res["goals_changed"] = len(changed)
     res["inbox"] = len(items)
     view.write(ws, snap_id, view.build(ws, snap_id, cluster=cluster))
     timer.lap("daily view")

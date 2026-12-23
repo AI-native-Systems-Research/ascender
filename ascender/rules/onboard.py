@@ -287,19 +287,12 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
 # The objective
 # --------------------------------------------------------------------------- #
 
-_KIND_WORDS = (("reliability", ("error", "fail", "reject")),
-               ("latency", ("latency", "ttft", "tpot", "time_to_first", "per_output_token",
-                            "e2e")),
-               ("cost", ("headroom", "waste", "idle", "cost")),
-               ("throughput", ("throughput", "tokens_total", "tok/s")))
-
-
 def goal_kind(goal: Mapping[str, Any]) -> Optional[str]:
-    text = f"{goal.get('metric', '')} {goal.get('id', '')}".lower()
-    for kind, words in _KIND_WORDS:
-        if any(w in text for w in words):
-            return kind
-    return None
+    """A goal's kind, from its metric (ascender.cases.main_goal.goal_kind):
+    latency, reliability, a waste limit, or None. A waste limit is served by
+    no rule: a rule's `cost` means the waste goal, never one waste limit."""
+    from ascender.cases import main_goal
+    return main_goal.goal_kind(goal)
 
 
 def _base(name: str) -> str:

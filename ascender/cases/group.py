@@ -41,7 +41,7 @@ from typing import Any, Iterable, Mapping, Optional
 import yaml
 
 from ascender import inbox, ledger, signals as sigmod
-from ascender.cases import store
+from ascender.cases import main_goal, store
 from detectors.core import files
 
 PENDING = "pending.json"
@@ -325,9 +325,14 @@ def _grouping_md(case: Mapping[str, Any], g: Mapping[str, Any], sigs: list[Mappi
              "### Why these flags are one cause", "", str(g["reason"]).strip(), "",
              "### Goal", ""]
     if g.get("goal"):
-        lines.append(f"`{g['goal']}` (objective.yaml, pool {case['pool_id']}).")
+        lines.append(f"`{g['goal']}` (objective.yaml, pool {case['pool_id']}), named by the "
+                     "agent and kept on these flags.")
     else:
         lines.append(f"None named: {g.get('goal_why')}")
+    main = case.get("goal") or {}
+    if main.get("goal_id"):
+        lines.append(f"The finding's main goal: `{main['goal_id']}` "
+                     f"({main_goal.words(main)}).")
     lines += ["", "### Flags", ""]
     for s in sigs:
         ev = "; ".join(f"`{e['file']}` at `{e['at']}`" for e in (s.get("evidence") or [])[:3])
@@ -350,7 +355,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
     at = at or ledger.now_text()
     q = queue or work_queue.local(ws)
     pending = read_pending(ws)
-    goals = store.goal_priorities(ws)
+    ctx = main_goal.Context(ws)
     who = str(doc["grouped_by"]).strip()
     out: dict[str, Any] = {"opened": [], "attached": [], "repeats": [], "unsure": [],
                            "merge_offers": []}
@@ -404,10 +409,13 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             for r in rows:
                 for d in r["days"]:
                     store.add_signal(target, _pending_sighting(ws, r, d, day_files))
+            _link_agent_goal(target, fps, g, who=who, at=at, ctx=ctx)
             if who not in target["grouping"]["by"]:
                 target["grouping"]["by"].append(who)
+            goal_ev = main_goal.refresh(target, ctx, what=f"group apply ({who})",
+                                        source="grouping", at=at)
             q.save(target)
-            q.add_events(target["case_id"], [_event(
+            q.add_events(target["case_id"], ([goal_ev] if goal_ev else []) + [_event(
                 "attached", target, source="grouping", who=who, key=[sorted(fps), "grouping"],
                 snapshot_id=snap, at=at, detail={"fingerprints": sorted(fps), "how": how,
                                                  "cause_label": label})])
@@ -420,18 +428,19 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             raise GroupingError(f"group {g['title']!r}: its flags are in several findings "
                                 "in progress "
                                 f"({sorted(hits)}); merge them first")
-        pr = (goals.get(pool) or {}).get(str(g.get("goal"))) if g.get("goal") else None
         case = store.new_case(
             case_id=q.new_id(pool, snap, label), cluster_id=cluster.cluster_id, pool_id=pool,
             namespace=cluster.pool(pool).namespace if pool in cluster.pool_ids() else None,
             title=str(g["title"]), cause_label=label,
             baseline=store.snapshot_baseline(ws, snap),
-            goal={"goal_id": g.get("goal"), "priority": pr,
+            goal={"goal_id": None, "priority": None, "step": None,
                   "why": None if g.get("goal") else g.get("goal_why")},
             opened_by=who, opened_from="signals", at=at)
         for r in rows:
             for d in r["days"]:
                 store.add_signal(case, _pending_sighting(ws, r, d, day_files))
+        _link_agent_goal(case, fps, g, who=who, at=at, ctx=ctx)
+        main_goal.refresh(case, ctx, what=f"group apply ({who})", event=False)
         case["grouping"]["by"].append(who)
         other = [c for c in q.with_label(label, pool_id=None, status="open")
                  if c["pool_id"] != pool]
@@ -440,7 +449,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             "opened", case, source="grouping", who=who, key=[sorted(fps), "opened"],
             snapshot_id=snap, at=at,
             detail={"fingerprints": sorted(fps), "cause_label": label,
-                    "goal": g.get("goal"), "baseline": snap})])
+                    "goal": case["goal"]["goal_id"], "baseline": snap})])
         q.append_grouping(case["case_id"], _grouping_md(case, g, sigs, who, "a new finding",
                                                         at))
         for o in other:
@@ -464,6 +473,27 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
     write_pending(ws, pending)
     out["closed"] = close_settled_questions(ws, by=f"ascender group ({who})")
     return out
+
+
+def _link_agent_goal(case: dict[str, Any], fps: Iterable[str], g: Mapping[str, Any], *,
+                     who: str, at: str, ctx: main_goal.Context) -> None:
+    """The goal the agent named for a group, kept as the agent's link on
+    each of the group's flags (ascender.cases.main_goal): goals live on
+    flags, and the main goal is worked out from them. A flag whose key or
+    rule links that goal already needs no link of the agent's."""
+    if not g.get("goal"):
+        return
+    link = main_goal.agent_link(str(g["goal"]), who=who, at=at,
+                                why=" ".join(str(g.get("reason") or "named when grouping")
+                                             .split())[:200])
+    want = set(fps)
+    for s in case["signals"]:
+        if s["fingerprint"] not in want:
+            continue
+        pool = str(s.get("pool_id") or case["pool_id"])
+        own = main_goal.worked_out_links(s, ctx.goals.get(pool) or {}, ctx.serves)
+        if link["goal_id"] not in {x["goal_id"] for x in own}:
+            main_goal.add_agent_link(s, link)
 
 
 #: A flag line in a grouping question's words, as `apply` writes it.
