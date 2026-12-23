@@ -247,6 +247,14 @@ svg.strip .run { fill: none; stroke: var(--cds-interactive); stroke-width: 1.2; 
   width: 32px; height: 32px; }
 .bot-panel .thread { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .bot-panel .msgs { flex: 1; min-height: 120px; }
+/* Expanded (the toolbar's Expand button): wider, and as tall as the room
+   between the page header and the bot button. The thread fills it. Narrow
+   screens keep the normal size, and the button hides there. */
+@media (min-width: 672px) {
+  .bot-panel.big { width: 640px; max-height: none;
+    height: calc(100vh - var(--hdr) - 13 * var(--u)); }
+  .bot-panel.big .msgs { max-height: none; }
+}
 /* The helper's toolbar: a row of icon buttons, first "New chat". */
 .thread-tools { display: flex; justify-content: flex-end; gap: 4px; margin-bottom: var(--u); }
 .tool { width: 32px; height: 32px; border: 0; border-radius: 6px; background: transparent;
@@ -358,6 +366,7 @@ svg.strip .run { fill: none; stroke: var(--cds-interactive); stroke-width: 1.2; 
   .folder .name { display: none; }
   .bot { right: calc(2 * var(--u)); bottom: calc(2 * var(--u)); }
   .bot-panel { right: var(--u); bottom: calc(9 * var(--u)); }
+  .tool.expand { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 

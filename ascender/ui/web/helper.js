@@ -14,6 +14,7 @@ let current = null;              // the card open in the pane: {type, id} | null
 const labels = new Map();        // "type:id" -> its short ID and title, once the pane has it
 const talks = new Map();         // key -> {turns: [{who, text}], live, views: Set, loaded}
 const GENERAL = "general";
+let big = false;                 // the floating panel is expanded (for this page load)
 
 function settings() { return (app.session && app.session.helper) || {}; }
 
@@ -117,18 +118,19 @@ function drawPanel() {
   if (old && old.dataset.key === key) return;
   const typed = old && old.querySelector("textarea") ? old.querySelector("textarea").value : "";
   const el = thread(key, key === GENERAL ? ["What is the standing rule?", "What waits on me first?",
-    "What does a go cost?"] : ["What is this card asking me?", "What happens if I say no?"]);
+    "What does a go cost?"] : ["What is this card asking me?", "What happens if I say no?"], true);
   if (old) old.replaceWith(el); else panel.appendChild(el);
   const ta = el.querySelector("textarea");
   if (ta && typed) { ta.value = typed; ta.dispatchEvent(new Event("input")); }
 }
 
 // One thread's element, for the pane or the panel. `key`: a case ID, or
-// "general".
-export function thread(key, prompts = []) {
+// "general". `inPanel`: the floating panel's, with the Expand button.
+export function thread(key, prompts = [], inPanel = false) {
   const t = talk(key);
   const el = h("div", { class: "thread", dataset: { key } });
   el._prompts = prompts;
+  el._inPanel = inPanel;
   t.views.add(el);
   draw(key, el);
   if (!t.loaded) {
@@ -171,7 +173,9 @@ function draw(key, el) {
   el.appendChild(h("div", { class: "thread-tools", role: "toolbar", "aria-label": "Helper tools" },
     tool("chat--launch", busy ? "New chat (wait for the reply, or stop it)"
       : nothing ? "New chat (nothing to clear yet)" : "New chat",
-    () => newChat(key), busy || nothing)));
+    () => newChat(key), busy || nothing),
+    el._inPanel ? tool(big ? "minimize" : "maximize", big ? "Collapse" : "Expand", expand,
+      false, "expand") : null));
   // The welcome comes first, always: what the helper is for and what it can do.
   const msgs = h("div", { class: "msgs", role: "log", "aria-live": "polite" },
     bubble("helper", s.welcome || s.only_buttons || ""));
@@ -208,9 +212,22 @@ function draw(key, el) {
   msgs.scrollTop = msgs.scrollHeight;
 }
 
-function tool(name, label, onclick, off) {
-  return h("button", { type: "button", class: "tool", title: label, "aria-label": label,
+function tool(name, label, onclick, off, cls = "") {
+  return h("button", { type: "button", class: `tool ${cls}`.trim(), title: label, "aria-label": label,
     disabled: off || null, onclick }, icon(name, 16));
+}
+
+// Expand / Collapse: the floating panel switches between its own size and
+// a big one (app.css .bot-panel.big). The button keeps the focus.
+function expand() {
+  big = !big;
+  const panel = document.getElementById("bot-panel");
+  panel.classList.toggle("big", big);
+  const el = panel.querySelector(".thread");
+  if (!el) return;
+  draw(el.dataset.key, el);
+  const b = el.querySelector(".tool.expand");
+  if (b) b.focus();
 }
 
 // One turn. The owner's words are plain text, in a bubble at the right; the

@@ -288,7 +288,9 @@ with a short welcome that says what the helper is for and what it can't
 do. Type in the box and press Enter, or the arrow inside the box (it
 turns into a stop button while the helper answers). The toolbar at the
 top of the thread holds the New chat button, which forgets the thread
-and starts again. Replies are drawn from Markdown (lists,
+and starts again. In the button's panel it also holds Expand, which
+makes the panel wider and as tall as the window allows (Collapse puts it
+back; narrow screens keep the normal size). Replies are drawn from Markdown (lists,
 bold, `code`, tables), never as HTML; a code block has a copy button at
 its top right.
 

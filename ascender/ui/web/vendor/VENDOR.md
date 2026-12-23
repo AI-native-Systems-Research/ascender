@@ -104,4 +104,4 @@ License 1.1 (`LICENSE-plex.txt`).
 | `fonts/IBMPlexMono-Regular.woff2` | `e8993d946649b9d01abb1ed06d574b19d8ea3e66b5c3948602db335c44c18e56` |
 | `fonts/IBMPlexSans-Regular.woff2` | `bdb53f2af84b15e0a742428f5e199dacc3e6fd60776f0aebd9f700e2c97c960f` |
 | `fonts/IBMPlexSans-SemiBold.woff2` | `8251b7fc61b580c2f52550fa69b3c49fb94fc333815ad301ca6b1f6d15420f85` |
-| `icons.js` | `9812d17edebf1b2ffe36b32d682cdac828e90d8fb759a003dc1d2ccec1f790ab` |
+| `icons.js` | `971a4803a38663464f5f9e8c5b9d58009b97bc3bc8bc432a8dd51060e8eb481a` |
