@@ -85,3 +85,36 @@ def test_a_failed_cleanup_does_not_hide_the_first_error(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "unlink", refuse_unlink)
     with pytest.raises(OSError, match="disk full"):
         files.atomic_write_text(tmp_path / "x.txt", "x")
+
+
+def test_folder_locked_makes_the_folder_and_lets_the_same_thread_in_again(tmp_path):
+    folder = tmp_path / "made-up" / "rules"
+    with files.folder_locked(folder):
+        assert folder.is_dir()
+        with files.folder_locked(folder):  # would wait for ever if not re-entrant
+            pass
+    # Let go after the nested exit: a fresh take does not wait either.
+    with files.folder_locked(folder):
+        pass
+
+
+def test_folder_locked_makes_another_thread_wait(tmp_path):
+    import threading
+    folder = tmp_path / "cases"
+    order = []
+    inside = threading.Event()
+
+    def other():
+        inside.wait()
+        with files.folder_locked(folder):
+            order.append("other")
+
+    t = threading.Thread(target=other)
+    t.start()
+    with files.folder_locked(folder):
+        inside.set()
+        t.join(timeout=0.3)
+        assert t.is_alive()  # still waiting on the lock
+        order.append("first")
+    t.join(timeout=5)
+    assert not t.is_alive() and order == ["first", "other"]
