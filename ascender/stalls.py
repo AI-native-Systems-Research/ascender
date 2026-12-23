@@ -624,9 +624,10 @@ def _router_detail(pd: PoolDay, s: int, e: int, kinds: set[str], level: Mapping[
 def rollout_steps(pd: PoolDay, role: str) -> list[bool]:
     """Steps inside an hour where many of the role's pods were replaced: at
     least half of the most servers it had at once, and at least 2, started
-    (or ended) in that hour. One pod replaced is not a rollout."""
+    (or ended) in that hour. One pod replaced is not a rollout. A pod with
+    several engines counts once, as in the churn."""
     mine = [x for x in pd.servers if x.role == role]
-    most = max((sum(1 for x in mine if x.present[i]) for i in range(STEPS)), default=0)
+    most = max((len({x.pod for x in mine if x.present[i]}) for i in range(STEPS)), default=0)
     need = max(2, math.ceil(most / 2))
     churn: list[tuple[int, str, str]] = []
     for x in mine:

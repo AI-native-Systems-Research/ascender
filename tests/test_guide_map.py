@@ -924,6 +924,29 @@ def test_the_top_part_with_new_flags_and_no_tick(ws):
     assert t[-1] == "  Latest flags: 2 new, waiting to be grouped, 1 new finding opened."
 
 
+def test_the_top_part_names_a_pool_a_tool_asked_nothing_for_on_the_latest_day(ws):
+    """Issue #415: not a quiet day for that tool, and the reason is given."""
+    from ascender.recorder import lists
+    ws.tick("2026-11-25", signals=0)
+    snap = ws.root / "snapshots" / "2026-11-25"
+    snap.mkdir(parents=True)
+    lists._set_asked_nothing(snap, {"oak": {"rule_pack": "every rule is off for this pool"}})
+    doc = guide.build_map(ws.root)
+    assert doc["top"]["asked_nothing"] == {"oak": {"rule_pack": "every rule is off for this pool"}}
+    assert ("  Pool oak: rule_pack asked nothing on 2026-11-25 (every rule is off for this "
+            "pool), so that day is not a quiet one for it.") in guide.top_lines(doc)
+
+
+def test_a_broken_asked_nothing_file_is_a_map_problem_not_a_quiet_day(ws):
+    ws.tick("2026-11-25", signals=0)
+    snap = ws.root / "snapshots" / "2026-11-25"
+    snap.mkdir(parents=True)
+    (snap / "asked_nothing.json").write_text("[]")
+    doc = guide.build_map(ws.root)
+    assert doc["top"]["asked_nothing"] == {}
+    assert any("which tool asked nothing" in p for p in doc["problems"])
+
+
 # --------------------------------------------------------------------------- #
 # Every item waiting on you, exactly once
 # --------------------------------------------------------------------------- #

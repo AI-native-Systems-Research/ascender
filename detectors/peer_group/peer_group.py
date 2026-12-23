@@ -65,6 +65,7 @@ from detectors.core import safety as core_safety
 from detectors.core import scope as core_scope
 from detectors.core import timing as core_timing
 from detectors.core import traffic as core_traffic
+from detectors.core import cli_args
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PACKAGE_VERSION = "1.0.0"
@@ -4312,9 +4313,9 @@ def build_parser() -> argparse.ArgumentParser:
                            "recorder's, from the day's own replies). The pool's router "
                            "questions follow its block, as the snapshot run's do. A pool "
                            "left out of it asks cluster.yaml's active routers."))
-    run.add_argument("--window-seconds", type=int, default=None)
+    run.add_argument("--window-seconds", type=cli_args.at_least(1), default=None)
     run.add_argument("--force", action="store_true")
-    run.add_argument("--backfill-windows", type=int, default=0)
+    run.add_argument("--backfill-windows", type=cli_args.at_least(0), default=0)
     run.add_argument("--invoked-by", default=None)
     run.add_argument("--json-only", action="store_true")
     run.add_argument("--dry-run", action="store_true",

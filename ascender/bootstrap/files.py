@@ -88,6 +88,7 @@ import yaml
 from ascender import ledger, unattended
 from detectors.core import files as fileio
 from detectors.core import scope
+from detectors.core import cli_args
 
 ROOT = "bootstrap"
 DRAFT = "files-draft"
@@ -861,7 +862,7 @@ def add_parser(sub: Any) -> None:
                    help="the components a repo holds, for a name Ascender does not know")
     c.add_argument("--env", action="append", metavar="NAME",
                    help="an env name whose value may be stored; repeat (default: none)")
-    c.add_argument("--days", type=int, default=None,
+    c.add_argument("--days", type=cli_args.at_least(1), default=None,
                    help=f"how many finished days back the recording starts (default "
                         f"{DEFAULT_DAYS}; never before the oldest day Prometheus holds)")
     c.add_argument("--start", default=None, metavar="DAY|first",

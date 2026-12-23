@@ -165,8 +165,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
         try:
             slow_fraction = ctx.query(
                 "F1_slow_request_fraction", _fallback_f1(ctx.lookback)).value
-            total_requests = ctx.query(
-                "Q2_total_requests", _q2_total_requests(ctx.lookback)).value
+            total_requests = ctx.per_day(ctx.query(
+                "Q2_total_requests", _q2_total_requests(ctx.lookback)).value)
             context = {
                 "fallback_f1_slow_request_fraction": {
                     "value": slow_fraction,
@@ -254,10 +254,17 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
     request into GPU-seconds needs an assumption about how far it got.
     """
     lookback = ctx.lookback
-    wasted_requests = ctx.query(
+    # Q1 and Q2 are totals over the lookback; per_day() makes them counts
+    # per day (issue #370).
+    wasted_total = ctx.query(
         "Q1_waste_outcomes", _q1_waste_outcomes(lookback)).require_value()
-    total_requests = ctx.query(
+    total_requests_total = ctx.query(
         "Q2_total_requests", _q2_total_requests(lookback)).require_value()
+    per_day_steps = ctx.per_day_steps(
+        "requests/day", wasted_requests=wasted_total,
+        total_requests=total_requests_total)
+    wasted_requests = ctx.per_day(wasted_total)
+    total_requests = ctx.per_day(total_requests_total)
     avg_tokens = ctx.query(
         "Q5_avg_prompt_tokens", _avg_prompt_tokens(lookback)).require_value()
 
@@ -276,7 +283,7 @@ def _live_path(ctx: RunContext, guards: list[GuardResult]) -> Opportunity:
     gpu_seconds = (tokens_to_gpu_seconds(wasted_tokens, "prefill", ctx.const)
                    if rate is not None else None)
 
-    arithmetic = [
+    arithmetic = per_day_steps + [
         ArithmeticStep(
             "waste_rate = wasted_requests / total_requests",
             f"{wasted_requests:.0f} / {total_requests:.0f}",

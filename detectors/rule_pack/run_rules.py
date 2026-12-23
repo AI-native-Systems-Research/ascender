@@ -62,6 +62,7 @@ from detectors.core import safety as core_safety
 from detectors.core import scope as core_scope
 from detectors.core import timing as core_timing
 from detectors.core import traffic as core_traffic
+from detectors.core import cli_args
 
 SCHEMA_VERSION = "1.0"
 SCRIPT_VERSION = "1.0.0"
@@ -181,10 +182,18 @@ STOP_NOT_FITTED = "not_fitted"
 #: entry stops only that rule and the pool's other rules still run. Errors
 #: in the pack's own rule files still fail the whole lint.
 STOP_BAD_FIT_ENTRY = "bad_fit_entry"
+#: skipped_reason of a `stopped` verdict whose rule file fails a check of
+#: the lint at run time (issue #414). In `run` and `run --dry-run` only: the
+#: rule asks nothing, and the pool's other rules still run. `lint` (and CI)
+#: stay strict and exit 8. A skipped rule asks nothing, so it cannot read
+#: outside the pool's scope, which is what L1 and L2 guard. Errors that are
+#: not about one rule (a file that does not parse, a duplicate rule ID, a
+#: cycle in `requires`) still stop the run.
+STOP_RULE_LINT = "rule_lint"
 #: The fit codes that stop a rule (verdict `stopped`): nothing says how to
 #: judge it here, so no question is asked. `fitted_off` and `fitted_blind`
 #: skip instead (verdict `skipped`), with the fitting's why.
-STOPPING_FIT_CODES = frozenset({STOP_NOT_FITTED, STOP_BAD_FIT_ENTRY})
+STOPPING_FIT_CODES = frozenset({STOP_NOT_FITTED, STOP_BAD_FIT_ENTRY, STOP_RULE_LINT})
 #: skipped_reason of a `skipped` verdict: the pool's fitting says off (the
 #: metric is missing) or blind (it is there but cannot be trusted).
 FITTED_SKIP = {"off": "fitted_off", "blind": "fitted_blind"}
@@ -1741,14 +1750,32 @@ def lint_rules(
     `rules` are templates (load_rules without a scope). With `cluster`, no
     rule may write out any of its names, in a question or in its words.
     """
-    errors: list[str] = []
+    pack_errors, per_rule, cycles = lint_rules_split(rules, cluster=cluster)
+    errors = list(pack_errors)
     checks_failed: set[str] = set()
+    for _rule, rule_errors, rule_checks in per_rule:
+        errors.extend(rule_errors)
+        checks_failed |= rule_checks
+    errors.extend(cycles)
+    checks = {name: ("fail" if name in checks_failed else "pass") for name in ("L1", "L2", "L3", "L4")}
+    return errors, checks
+
+
+def lint_rules_split(
+    rules: Sequence[Rule], *, cluster: core_scope.Cluster | None = None
+) -> tuple[list[str], list[tuple[Rule, list[str], set[str]]], list[str]]:
+    """lint_rules, with each error kept by where it comes from (issue #414):
+    (errors about the pack, one (rule, its errors, its failed L checks) per
+    rule, errors in the `requires` graph). A duplicate rule ID and a cycle in
+    `requires` are not about one rule, so they never come back per rule."""
+    pack_errors: list[str] = []
+    per_rule: list[tuple[Rule, list[str], set[str]]] = []
     named = cluster_values(cluster)
 
     seen: dict[str, str] = {}
     for rule in rules:
         if rule.id in seen:
-            errors.append(
+            pack_errors.append(
                 f"duplicate rule id {rule.id!r} in {rule.source_file} "
                 f"(already defined in {seen[rule.id]})"
             )
@@ -1759,6 +1786,9 @@ def lint_rules(
 
     for rule in rules:
         where = f"rule {rule.id!r}"
+        errors: list[str] = []
+        checks_failed: set[str] = set()
+        per_rule.append((rule, errors, checks_failed))
 
         # Exactly one of query / queries.
         if rule.query is not None and rule.queries:
@@ -1840,10 +1870,7 @@ def lint_rules(
 
         errors.extend(threshold_provenance_errors(rule, where))
 
-    errors.extend(_lint_requires_cycles(rules))
-
-    checks = {name: ("fail" if name in checks_failed else "pass") for name in ("L1", "L2", "L3", "L4")}
-    return errors, checks
+    return pack_errors, per_rule, _lint_requires_cycles(rules)
 
 
 def _lint_templates(rule: Rule, errors: list[str]) -> None:
@@ -5312,8 +5339,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--dry-run", action="store_true")
     run_p.add_argument("--fixtures", type=Path, default=None)
     run_p.add_argument("--timeout", type=float, default=None)
-    run_p.add_argument("--retries", type=int, default=None)
-    run_p.add_argument("--max-concurrency", type=int, default=None)
+    run_p.add_argument("--retries", type=cli_args.at_least(0), default=None)
+    run_p.add_argument("--max-concurrency", type=cli_args.at_least(1), default=None)
     run_p.add_argument(
         "--record-replies",
         type=Path,
@@ -5367,7 +5394,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="per-rule review report from local history. no network, no token.",
     )
     shared(hist_p)
-    hist_p.add_argument("--days", type=int, default=DEFAULT_HISTORY_DAYS)
+    hist_p.add_argument("--days", type=cli_args.at_least(1), default=DEFAULT_HISTORY_DAYS)
     hist_p.add_argument("--today", default=None, help="last day of the report, YYYY-MM-DD (default: today, UTC)")
     hist_p.add_argument("--include-fixtures", action="store_true")
     hist_p.add_argument("--out", type=Path, default=None, help="also write the JSON report here")
@@ -5486,12 +5513,18 @@ def _lint_pass(
     fitting: core_facts.PoolFitting | None = None,
     baselines: core_facts.PoolBaselines | None = None,
     extra_dir: Path | None = None,
+    per_rule: bool = False,
 ) -> dict[str, Any]:
     """Lint the rule templates (the pack's, then the extra folder's); an
     error there fails the pass. With the pool's fitting and baselines, also
     lint each fitted.yaml entry, per rule (fit_rule): one bad entry stops
     only its rule (issue #13), never the pass. With a scope, `rules` are
-    then those rules with the pool's names filled in, ready to run."""
+    then those rules with the pool's names filled in, ready to run.
+
+    `per_rule` (the run, never `lint`; issue #414): an error that belongs to
+    one rule file stops only that rule (STOP_RULE_LINT), and the pass stays
+    ok. `lint_skipped` then lists {"rule", "checks", "errors"} per stopped
+    rule. Errors that are not about one rule still fail the pass."""
     failed = {name: "fail" for name in ("L1", "L2", "L3", "L4")}
     try:
         rules = load_rules(rules_dir, extra_dir=extra_dir)
@@ -5504,6 +5537,7 @@ def _lint_pass(
             "rules": [],
             "templates": [],
             "fitted": [],
+            "lint_skipped": [],
         }
     templates = rules
     fitted = templates
@@ -5517,7 +5551,7 @@ def _lint_pass(
         except LintError as exc:
             return {"ok": False, "rules_loaded": len(templates),
                     "errors": str(exc).splitlines(), "checks": failed, "rules": [],
-                    "templates": templates, "fitted": []}
+                    "templates": templates, "fitted": [], "lint_skipped": []}
         rules = fitted
     # The pack's own rule files are linted as templates: a broken template is
     # a code bug, so an error here fails the whole pass and nothing runs.
@@ -5527,6 +5561,21 @@ def _lint_pass(
     # source or note (WORKSPACE_FIELDS), so linting the templates rather
     # than the fitted rules loses no template check.
     errors, checks = lint_rules(templates, cluster=cluster)
+    lint_skipped: list[dict[str, Any]] = []
+    if per_rule and errors:
+        # Issue #414: at run time, a rule whose own file fails the lint is
+        # left out (it asks nothing); the pool's other rules still run.
+        pack_errors, split, cycles = lint_rules_split(templates, cluster=cluster)
+        errors = pack_errors + cycles
+        broken = {}
+        for rule, rule_errors, rule_checks in split:
+            if rule_errors:
+                broken[rule.id] = (sorted(rule_checks), rule_errors)
+                lint_skipped.append({"rule": rule.id, "checks": sorted(rule_checks),
+                                     "errors": list(rule_errors),
+                                     "source_file": rule.source_file})
+        fitted = [_lint_stop(r, *broken[r.id]) if r.id in broken else r for r in fitted]
+        rules = fitted
     # A fitting for a rule the pack no longer has (or a typo) is reported,
     # never fatal: the pack and the workspace may change on different days.
     # A typo still shows, as the real rule is "not fitted".
@@ -5558,7 +5607,10 @@ def _lint_pass(
             if fitting is not None:
                 scope = fitting.scope_with_producers(scope)
             others = other_epps(cluster, scope) if cluster is not None else None
-            rules = [bind_rule(r, scope, other_epps=others) for r in fitted]
+            # A rule the lint stopped (issue #414) is never filled in: its
+            # questions may name what the pool's scope cannot hold.
+            rules = [r if r.fit_code == STOP_RULE_LINT else
+                     bind_rule(r, scope, other_epps=others) for r in fitted]
         except LintError as exc:
             errors = str(exc).splitlines()
             checks = {**checks, "L2": "fail"}
@@ -5571,7 +5623,20 @@ def _lint_pass(
         "rules": rules,
         "templates": templates,
         "fitted": fitted,
+        "lint_skipped": lint_skipped,
     }
+
+
+def _lint_stop(rule: Rule, checks: Sequence[str], errors: Sequence[str]) -> Rule:
+    """The rule, stopped because its own file fails the lint (issue #414).
+    The reason names the check (L1 to L4, or "rule check" for one that is
+    not an L check) and every error, and says where to fix it."""
+    which = ", ".join(checks) if checks else "rule check"
+    return replace(rule, fit_code=STOP_RULE_LINT, fit_reason=(
+        f"its rule file fails the lint ({which}): "
+        f"{'; '.join(e.rstrip('.') for e in errors)}. Fix the rule "
+        f"in {rule.source_file}; `run_rules.py lint` shows the same error. The "
+        "pool's other rules still ran"))
 
 
 def cmd_lint(args: argparse.Namespace) -> int:
@@ -5736,7 +5801,18 @@ def cmd_run(args: argparse.Namespace) -> int:
     LOG.addFilter(ScrubFilter(token))
 
     lint_result = _lint_pass(args.rules_dir, extra_dir=_extra(args), cluster=cluster,
-                             scope=scope, fitting=fitting, baselines=baselines)
+                             scope=scope, fitting=fitting, baselines=baselines,
+                             per_rule=True)
+    if lint_result["ok"] and lint_result["rules"] and all(
+            r.fit_code == STOP_RULE_LINT for r in lint_result["rules"]):
+        # Every rule failed the lint: the pool asks nothing, so it is left
+        # out with this reason, never listed as a pool that asked nothing.
+        for skipped in lint_result["lint_skipped"]:
+            for error in skipped["errors"]:
+                print(f"lint error: {error}", file=sys.stderr)
+        print(f"lint FAILED: every rule of pool {scope.pool_id} fails the lint; "
+              "nothing ran", file=sys.stderr)
+        return EXIT_LINT
     if not lint_result["ok"]:
         for error in lint_result["errors"]:
             print(f"lint error: {error}", file=sys.stderr)
@@ -5748,6 +5824,12 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     for warning in lint_result.get("warnings") or ():
         LOG.warning("%s", warning)
+    # Issue #414: a rule whose file fails the lint was left out; say which,
+    # with its check and error, on stderr.
+    for skipped in lint_result.get("lint_skipped") or ():
+        which = ", ".join(skipped["checks"]) or "rule check"
+        print(f"lint skip: rule {skipped['rule']} ({which}) asks nothing for pool "
+              f"{scope.pool_id}: {'; '.join(skipped['errors'])}", file=sys.stderr)
     rules: list[Rule] = lint_result["rules"]
     try:
         selected = _select_rules(rules, args)

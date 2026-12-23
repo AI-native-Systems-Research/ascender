@@ -505,7 +505,7 @@ def test_record_daily_lists_each_pool_only_with_more_than_one(ws, monkeypatch, c
     assert "This would send 9 GET requests" in two
 
 
-def test_record_daily_confirm_runs_the_recording(ws, monkeypatch):
+def test_record_daily_confirm_runs_the_recording(no_pause_floor, ws, monkeypatch):
     from ascender.cli import main
     seen = []
     monkeypatch.setattr(daily, "run_daily", lambda w, pause_s: seen.append((w, pause_s)) or 0)

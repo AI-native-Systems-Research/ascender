@@ -81,7 +81,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from ascender import ledger, unattended
-from ascender.recorder import lists, rawdata, record
+from ascender.recorder import lists, pace, rawdata, record
 from ascender.recorder.model import Question
 from ascender.recorder.prom import SafetyError
 from detectors.core import files, scope
@@ -703,8 +703,8 @@ def _cmd(args: argparse.Namespace) -> int:
             print(f"would read today's data so far from {p['host']}: the last 24 hours up to "
                   f"now ({p['from']} to {p['moment'][:16]}Z), for pool(s) "
                   f"{', '.join(p['pools'])}.")
-            print("It is kept apart from the days of record (so-far/ws/), and only the newest "
-                  "capture is kept.")
+            print(f"Requests go {pace.words()}. It is kept apart from the days of record "
+                  "(so-far/ws/), and only the newest capture is kept.")
             stops = blockers(ws)
             if stops:
                 print("A capture now would stop before it changes anything, until these are "

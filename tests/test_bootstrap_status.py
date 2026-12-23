@@ -1782,3 +1782,138 @@ def test_machine_config_that_is_not_utf8_is_shown_not_raised(setup):
     b = setup.status()["blis"]
     assert b["state"] == status.BLIS_INSTALL and b["who"] == "you"
     assert "machine config can't be read" in b["why"] and str(cfg) in b["how"]
+
+
+# --------------------------------------------------------------------------- #
+# A pool that joins after setup (issue #423)
+# --------------------------------------------------------------------------- #
+
+
+def _edit(setup, op: str, pool: str, *, n: int = 1, change=None) -> None:
+    """cluster.yaml as an applied edit left it, and its event."""
+    from ascender import cluster_change, ledger
+    doc = yaml.safe_load((setup.ws / "cluster.yaml").read_text())
+    if change:
+        change(doc)
+    (setup.ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    ev = ledger.make(cluster_change.CHANGED, who="Avery", source="chat", cluster_id="madeup",
+                     pool_id=pool, key=["approve", f"change-{n}"],
+                     detail={"name": f"change-{n}", "ops": [{"op": op, "pool": pool}]})
+    ledger.append(ledger.workspace_events(setup.ws), [ev])
+
+
+def _add_birch(doc) -> None:
+    doc["pools"].append({"id": "birch", "namespace": "birch-serving", "model": "birch-model",
+                         "inference_pool": "birch-pool", "expected_servers": 2,
+                         "gpu_type": "MADE-UP GPU"})
+
+
+def _done_setup(setup):
+    setup.upto("cost")
+    setup.goals("confirmed")
+    assert setup.status()["done"] is True
+
+
+def test_a_pool_added_after_setup_is_onboarding_and_setup_stays_done(setup, capsys,
+                                                                       monkeypatch):
+    _done_setup(setup)
+    _edit(setup, "add_pool", "birch", change=_add_birch)
+    doc = setup.status()
+    _no_broken_check(doc)
+    assert doc["done"] is True and doc["next"] is None
+    rows = {r["pool"]: r for r in doc["pools"]}
+    assert rows["birch"] == {"pool": "birch", "state": "onboarding",
+                             "missing": ["rule fitting", "baselines", "cost model", "goals"],
+                             "joined_later": True, "held_out": True}
+    assert all(rows[p]["state"] == "watched" and not rows[p]["held_out"]
+               for p in ("maple", "oak", "elm"))
+    text = "\n".join(status.words(doc))
+    assert "the workspace is set up" in text
+    assert ("Pool birch joined after setup and is onboarding: it still needs rule fitting, "
+            "baselines, cost model and goals") in text
+    _cli_env(monkeypatch, setup)
+    assert cli.main(["bootstrap", "status", "--workspace", str(setup.ws), "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert [r["pool"] for r in got["pools"] if r["held_out"]] == ["birch"]
+
+
+def test_the_same_pool_in_the_first_cluster_yaml_still_holds_setup_up(setup):
+    """No add_pool edit: a pool of the first cluster.yaml is setup's own."""
+    _done_setup(setup)
+    doc = yaml.safe_load((setup.ws / "cluster.yaml").read_text())
+    _add_birch(doc)
+    (setup.ws / "cluster.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+    doc = setup.status()
+    assert doc["done"] is False
+    assert "birch" in _row(doc, "fit")["why"]
+    assert not any(r["held_out"] for r in doc["pools"])
+
+
+def test_a_setup_pool_that_loses_its_fit_still_undoes_done(setup):
+    _done_setup(setup)
+    _edit(setup, "add_pool", "birch", change=_add_birch)
+    setup.fit(pools=("oak", "elm"))
+    doc = setup.status()
+    assert doc["done"] is False
+    assert "maple" in _row(doc, "fit")["why"] and "birch" not in _row(doc, "fit")["why"]
+
+
+def test_a_later_pool_with_everything_is_checked_as_the_others(setup):
+    _done_setup(setup)
+    _edit(setup, "add_pool", "birch", change=_add_birch)
+    pools = ("maple", "oak", "elm", "birch")
+    setup.baselines(pools)
+    setup.cost(pools)
+    setup.fit(pools)
+    goals = yaml.safe_load((setup.ws / "objective.yaml").read_text())
+    goals["pools"]["birch"] = json.loads(json.dumps(goals["pools"]["maple"]))
+    goals["pools"]["birch"]["goals"][0]["id"] = "birch-e2e"
+    (setup.ws / "objective.yaml").write_text(yaml.safe_dump(goals))
+    doc = setup.status()
+    rows = {r["pool"]: r for r in doc["pools"]}
+    assert rows["birch"]["state"] == "watched" and not rows["birch"]["held_out"]
+    assert rows["birch"]["joined_later"] is True
+    assert "birch" in _row(doc, "fit")["why"]
+    # Now it counts: its fit gone undoes done.
+    setup.fit(pools=("maple", "oak", "elm"))
+    # It is onboarding again, so it is left out once more.
+    assert setup.status()["done"] is True
+
+
+def test_bad_goals_for_a_later_pool_are_still_a_problem(setup):
+    _done_setup(setup)
+    _edit(setup, "add_pool", "birch", change=_add_birch)
+    goals = yaml.safe_load((setup.ws / "objective.yaml").read_text())
+    goals["pools"]["birch"] = {"priorities": ["latency"], "goals": []}
+    (setup.ws / "objective.yaml").write_text(yaml.safe_dump(goals))
+    doc = setup.status()
+    assert doc["done"] is False and "pools.birch" in _row(doc, "goals")["why"]
+
+
+def test_goals_left_for_a_retired_pool_are_a_note(setup):
+    _done_setup(setup)
+    _edit(setup, "retire_pool", "elm",
+          change=lambda d: (d.__setitem__("pools", [p for p in d["pools"] if p["id"] != "elm"]),
+                            d.__setitem__("epps", [e for e in d["epps"] if e["pool"] != "elm"])))
+    doc = setup.status()
+    assert doc["done"] is True, _row(doc, "goals")
+    assert any("still gives goals for elm" in n for n in _row(doc, "goals")["notes"])
+
+
+def test_goals_for_a_pool_never_declared_stay_a_problem(setup):
+    _done_setup(setup)
+    goals = yaml.safe_load((setup.ws / "objective.yaml").read_text())
+    goals["pools"]["fir"] = goals["pools"]["maple"]
+    (setup.ws / "objective.yaml").write_text(yaml.safe_dump(goals))
+    doc = setup.status()
+    assert doc["done"] is False and "'fir' is not declared" in _row(doc, "goals")["why"]
+
+
+def test_an_unreadable_event_log_leaves_no_pool_out(setup):
+    from ascender import ledger
+    _done_setup(setup)
+    _edit(setup, "add_pool", "birch", change=_add_birch)
+    with ledger.workspace_events(setup.ws).open("a") as fh:
+        fh.write("not json\nnot json either\n")
+    doc = setup.status()
+    assert doc["done"] is False and "birch" in _row(doc, "fit")["why"]

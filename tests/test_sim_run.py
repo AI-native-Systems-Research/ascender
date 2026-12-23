@@ -603,6 +603,8 @@ def test_prepare_writes_both_twins_and_computes_the_cost(w):
     assert prep.argv[1:] == ["-m", "ascender.sim.run", str(ctx.prep_dir)]
     assert {lim["name"] for lim in prep.limits} == {"seeds", "seed_timeout_s",
                                                    "blis_processes_at_once"}
+    (seed_timeout,) = [lim for lim in prep.limits if lim["name"] == "seed_timeout_s"]
+    assert seed_timeout["per"] == "seed"
     assert prep.non_material["workspace"] == str(w.ws)
 
 

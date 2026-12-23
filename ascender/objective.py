@@ -35,15 +35,29 @@ The file (one goal set per declared pool, C1 and C3):
         changes_allowed: [config, code]  # any of: config, code; [] means none
         notes: "..."
         slo: {window: 1h, budget_days: 7}   # optional: the pool's SLO defaults
+        waste:                           # optional: is waste a goal here (#491)
+          state: "on"                    # "on" or "off"; no key: nobody decided yet
+          by: Avery                      # who decided; needed for "off"
+          at: "2026-12-22"               # the day; needed for "off"
+          servers: may-change            # the default; or: fixed
+          keep_spare: 0                  # the default; or per role: {prefill: 1}
 
 Each goal may also set its own `window`, `budget_days`, `min_requests` and,
 for a goal on EPP metrics, `tiers` (priority value -> target), and for a goal
 on an EPP histogram, `side: prefill` (read the prefill-side EPPs). See
 `ascender/slo.py`.
+
+`waste` is not a goal in `goals:`: it has no metric and no target. YAML
+reads a bare `on` as true, so `on`, `"on"` and `true` all mean on, and
+`off`, `"off"` and `false` all mean off; Ascender writes the state in
+quotes (`waste_key`). A key that leaves out `servers` or `keep_spare`
+means its default, and Ascender writes both whenever it writes the key.
+The goal ID `waste` is kept for it: no goal in `goals:` may take it.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -70,6 +84,15 @@ DEFAULT_CHANGES = ("config", "code")
 TARGET = re.compile(r"^\s*(<=|>=|<|>|==)\s*-?\d+(\.\d+)?\s*(s|ms|%)?\s*$")
 GOAL_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _DAY = re.compile(r"^\d{4}-\d\d-\d\d$")
+#: The waste goal's ID (#491): kept for it, so no goal in `goals:` takes it.
+WASTE = "waste"
+WASTE_ON, WASTE_OFF = "on", "off"
+#: How each state may be written. YAML reads a bare on/off as true/false.
+_WASTE_STATES = {WASTE_ON: (WASTE_ON, True), WASTE_OFF: (WASTE_OFF, False)}
+#: `servers`: may the number of servers change. The first is the default.
+WASTE_SERVERS = ("may-change", "fixed")
+WASTE_DEFAULTS = {"servers": WASTE_SERVERS[0], "keep_spare": 0}
+_WASTE_KEYS = ("state", "by", "at", "servers", "keep_spare")
 
 
 class ObjectiveError(ValueError):
@@ -251,6 +274,102 @@ def questions_text(workspace: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def waste_state(value: Any) -> Optional[str]:
+    """"on" or "off" for a `state` written any way it may be (a bare on is
+    true in YAML), else None. Text is read without case or spaces."""
+    if isinstance(value, str):
+        value = value.strip().lower()
+    for state, forms in _WASTE_STATES.items():
+        if any(type(value) is type(f) and value == f for f in forms):
+            return state
+    return None
+
+
+def _spare_ok(v: Any) -> bool:
+    def whole(n: Any) -> bool:
+        return isinstance(n, int) and not isinstance(n, bool) and n >= 0
+    if isinstance(v, Mapping):
+        return all(isinstance(k, str) and k.strip() and whole(n) for k, n in v.items())
+    return whole(v)
+
+
+def _waste_day_as_text(w: Mapping[str, Any]) -> dict[str, Any]:
+    """`w` with a bare `at: 2026-12-22` (a date to YAML) as its text."""
+    w = dict(w)
+    if isinstance(w.get("at"), dt.date):
+        w["at"] = w["at"].isoformat()
+    return w
+
+
+def waste_problems(w: Any, where: str) -> list[str]:
+    """Problems with one pool's `waste` key. Empty: fine."""
+    if not isinstance(w, Mapping):
+        return [f"{where} must be a mapping with a state (\"on\" or \"off\")"]
+    errs = []
+    w = _waste_day_as_text(w)
+    state = waste_state(w.get("state"))
+    if state is None:
+        errs.append(f"{where}.state {w.get('state')!r}: \"on\" or \"off\"")
+    for k in ("by", "at"):
+        if k in w and (not isinstance(w[k], str) or not w[k].strip()):
+            errs.append(f"{where}.{k} must be text")
+    if isinstance(w.get("at"), str) and w["at"].strip() and not _DAY.match(w["at"]):
+        errs.append(f"{where}.at {w['at']!r}: a day like '2026-12-22'")
+    if state == WASTE_OFF:
+        for k, word in (("by", "who"), ("at", "on which day")):
+            if not w.get(k):
+                errs.append(f"{where}.{k}: say {word} waste was turned off")
+    if "servers" in w and w["servers"] not in WASTE_SERVERS:
+        errs.append(f"{where}.servers {w['servers']!r}: one of {', '.join(WASTE_SERVERS)}")
+    if "keep_spare" in w and not _spare_ok(w["keep_spare"]):
+        errs.append(f"{where}.keep_spare must be a whole number of servers, 0 or more, or "
+                    "one per role (like {prefill: 1})")
+    for k in sorted(set(w) - set(_WASTE_KEYS), key=str):
+        errs.append(f"{where}.{k}: not a waste setting (use {', '.join(_WASTE_KEYS)})")
+    return errs
+
+
+def waste(pool: Any) -> Optional[dict[str, Any]]:
+    """One pool's waste key as Ascender reads it: `state` "on" or "off",
+    `by` and `at` when given, and `servers` and `keep_spare` with their
+    defaults filled in. None when the pool has no waste key (nobody
+    decided yet) or the key cannot be read (`objective check` names it)."""
+    w = pool.get(WASTE) if isinstance(pool, Mapping) else None
+    if not isinstance(w, Mapping) or waste_problems(w, WASTE):
+        return None
+    w = _waste_day_as_text(w)
+    out: dict[str, Any] = {"state": waste_state(w["state"])}
+    for k in ("by", "at"):
+        if w.get(k):
+            out[k] = w[k]
+    for k, default in WASTE_DEFAULTS.items():
+        v = w.get(k, default)
+        out[k] = dict(v) if isinstance(v, Mapping) else v
+    return out
+
+
+def waste_key(state: str, *, by: str = "", at: str = "",
+              servers: Optional[str] = None, keep_spare: Any = None) -> dict[str, Any]:
+    """The waste key as Ascender writes it: the state as text (so YAML
+    writes it in quotes, not as true or false), and `servers` and
+    `keep_spare` always, with their defaults when not given."""
+    s = waste_state(state)
+    if s is None:
+        raise ObjectiveError(f"waste state {state!r}: \"on\" or \"off\"")
+    out: dict[str, Any] = {"state": s}
+    if by:
+        out["by"] = by
+    if at:
+        out["at"] = at
+    out["servers"] = WASTE_DEFAULTS["servers"] if servers is None else servers
+    spare = WASTE_DEFAULTS["keep_spare"] if keep_spare is None else keep_spare
+    out["keep_spare"] = dict(spare) if isinstance(spare, Mapping) else spare
+    errs = waste_problems(out, WASTE)
+    if errs:
+        raise ObjectiveError("; ".join(errs))
+    return out
+
+
 def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
     """Problems with an objective document. Empty: fine."""
     errs: list[str] = []
@@ -292,6 +411,9 @@ def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
                 errs.append(f"{w}.id {gid!r}: use lowercase letters, digits and -")
             if gid in ids:
                 errs.append(f"{w}.id {gid!r} is used twice")
+            if gid == WASTE:
+                errs.append(f"{w}.id 'waste' is kept for the pool's waste goal: give this "
+                            "goal another id, or say waste: {state: \"on\"} for the pool")
             ids.add(gid)
             if not goal.get("what"):
                 errs.append(f"{w}.what: say what the goal is, in words")
@@ -309,6 +431,8 @@ def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
                         "(empty: none)")
         if not isinstance(g.get("constraints", []), list):
             errs.append(f"{where}.constraints must be a list")
+        if WASTE in g:
+            errs += waste_problems(g[WASTE], f"{where}.{WASTE}")
     return errs
 
 
@@ -356,6 +480,16 @@ def fill(pools: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
             g["priorities"] = list(named) + rest
             filled.append(f"priorities: the owner named {', '.join(named) or 'none'}; "
                           f"{', '.join(rest)} put after, in the stated order")
+        w = g.get(WASTE)
+        if isinstance(w, Mapping) and not waste_problems(w, WASTE):
+            w = _waste_day_as_text(w)
+            full = waste_key(w["state"], by=w.get("by") or "", at=w.get("at") or "",
+                             servers=w.get("servers"), keep_spare=w.get("keep_spare"))
+            left = [k for k in WASTE_DEFAULTS if k not in w]
+            g[WASTE] = full
+            if left:
+                filled.append("waste: " + ", ".join(f"{k} {_value(full[k])}" for k in left)
+                              + " (the default)")
         if "changes_allowed" not in g or g["changes_allowed"] is None:
             g["changes_allowed"] = list(DEFAULT_CHANGES)
             filled.append(f"changes_allowed: {', '.join(DEFAULT_CHANGES)} (not asked)")
@@ -454,7 +588,8 @@ def confirmed_text(text: str, doc: Mapping[str, Any]) -> str:
 #: What goal_lines says in words. Any other key is shown as it is, so the
 #: read-back holds everything the short code covers.
 _TOP_SHOWN = ("status", "drafted_at", "source", "pools")
-_POOL_SHOWN = ("priorities", "goals", "constraints", "changes_allowed", "notes", "slo")
+_POOL_SHOWN = ("priorities", "goals", "constraints", "changes_allowed", "notes", "slo",
+               WASTE)
 _GOAL_SHOWN = ("id", "priority", "what", "metric", "target", "window", "budget_days",
                "min_requests", "side", "tiers")
 
@@ -479,6 +614,26 @@ def _settings_words(s: Mapping[str, Any]) -> list[str]:
 
 def _others(m: Mapping[str, Any], shown: tuple[str, ...]) -> list[str]:
     return [f"{k}: {_value(m[k])}" for k in sorted(m, key=str) if k not in shown]
+
+
+def waste_words(w: Any) -> str:
+    """A pool's waste key in one line, every value in it."""
+    if not isinstance(w, Mapping):
+        return f"waste: {_value(w)}"
+    state = waste_state(w.get("state"))
+    head = {WASTE_ON: "waste is a goal (lowest priority, no number)",
+            WASTE_OFF: "waste is not a goal"}.get(state, f"waste: state {_value(w.get('state'))}")
+    if w.get("by"):
+        head += f", decided by {_value(w['by'])}"
+    if w.get("at"):
+        head += f" on {_value(w['at'])}"
+    servers = w.get("servers", WASTE_DEFAULTS["servers"])
+    spare = w.get("keep_spare", WASTE_DEFAULTS["keep_spare"])
+    tail = [{"may-change": "the number of servers may change",
+             "fixed": "the number of servers is fixed"}.get(servers, f"servers: {_value(servers)}"),
+            f"spare servers kept: {_value(spare)}"]
+    tail += _others(w, _WASTE_KEYS)
+    return f"{head}; {'; '.join(tail)}"
 
 
 def goal_lines(doc: Mapping[str, Any]) -> list[str]:
@@ -507,6 +662,8 @@ def goal_lines(doc: Mapping[str, Any]) -> list[str]:
             out.append(f"  goal {goal.get('id')} ({goal.get('priority')}): {goal.get('what')} "
                        f"({goal.get('metric')} {goal.get('target')})"
                        + (f"; {'; '.join(words)}" if words else ""))
+        if WASTE in g:
+            out.append("  " + waste_words(g[WASTE]))
         for c in g.get("constraints") or []:
             out.append(f"  must not change: {c}")
         if g.get("notes"):
@@ -633,6 +790,22 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def no_kind_notes(doc: Any) -> list[str]:
+    """A note for each goal whose metric gives it no kind
+    (ascender.cases.main_goal.goal_kind): no flag's key or rule links it, so
+    only the agent links it to a finding, when grouping."""
+    from ascender.cases import main_goal
+    out = []
+    pools = (doc.get("pools") or {}) if isinstance(doc, Mapping) else {}
+    for pid, pool in sorted(pools.items(), key=lambda kv: str(kv[0])):
+        for g in (pool or {}).get("goals") or [] if isinstance(pool, Mapping) else []:
+            if isinstance(g, Mapping) and main_goal.goal_kind(g) is None:
+                out.append(f"goal {g.get('id')} of pool {pid} has no kind: its metric is not "
+                           "a time histogram, an EPP error ratio or a headroom figure, so "
+                           "only the agent links it to a finding's flags")
+    return out
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     ws = _ws(args)
     if ws is None:
@@ -648,6 +821,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         return 1
     for e in errs:
         print(f"- {e}")
+    for n in no_kind_notes(doc):
+        print(f"- note: {n}")
     if not errs:
         print(f"{FILE} is fine ({doc['status']}).")
         if doc["status"] != "confirmed":

@@ -80,6 +80,7 @@ either way: follow `references/standing-rule.md`.
    you can do. Then tell the owner what is done, what waits on them, and
    what waits on time and until when (status's `waits`, with its
    `until_words`). Running this skill again picks up from there.
+   A `pools` row with `held_out` joined later: say what it needs (`missing`).
 
 When a step waits only on the owner's yes to a draft (status says a draft
 waits, with its short code), that is not a stop: show the draft again, and

@@ -675,53 +675,58 @@ def _approve(ws: Path, dr: Mapping[str, Any], *, who: str, source: str, head: st
     fit entries into rules/fitted.yaml (as text; refused unless it reads back
     as exactly the old fit plus the new entries), then the `rule-approved`
     event. Its detail names fitted.yaml's sha256 before and after, so the
-    sweep's check can tell that the file changed by these inserts only."""
-    name, d, now = dr["name"], dr["folder"], dr["sha256"]
-    # The rule file.
-    target = approved_path(ws, name)
-    write_rules = not target.exists()
-    if not write_rules:
-        doc = yaml.safe_load(target.read_text(encoding="utf-8")) or []
-        if doc != dr["rules"]:
-            raise DraftError(f"{_rel(ws, target)} is there and differs from the draft")
-    # The fit.
-    fpath = facts.fitted_path(ws)
-    text = fpath.read_text(encoding="utf-8")
-    cur = yaml.safe_load(text)
-    add: dict[str, dict[str, Any]] = {}
-    for pid in dr["pools"]:
-        have = ((cur.get("pools") or {}).get(pid) or {}).get("rules") or {}
-        for rid, fit in dr["fit"]["pools"][pid]["rules"].items():
-            if rid in have:
-                if json.loads(json.dumps(have[rid], default=str)) != \
-                        json.loads(json.dumps(fit, default=str)):
-                    raise DraftError(f"rules/fitted.yaml already fits {rid} for {pid}, "
-                                     "differently from the draft")
-                continue
-            add.setdefault(pid, {})[rid] = fit
-    new = None
-    if add:
-        new = merge_fit_text(text, add)
+    sweep's check can tell that the file changed by these inserts only.
+    All of it runs under rules.change.fitted_locked, as an adopted fit and
+    an approved change do, so a write between the read and the write is
+    never lost (issue #475)."""
+    from ascender.rules import change as rc   # change imports drafts at module level
+    with rc.fitted_locked(ws):                # read, check and write as one (issue #475)
+        name, d, now = dr["name"], dr["folder"], dr["sha256"]
+        # The rule file.
+        target = approved_path(ws, name)
+        write_rules = not target.exists()
+        if not write_rules:
+            doc = yaml.safe_load(target.read_text(encoding="utf-8")) or []
+            if doc != dr["rules"]:
+                raise DraftError(f"{_rel(ws, target)} is there and differs from the draft")
+        # The fit.
+        fpath = facts.fitted_path(ws)
+        text = fpath.read_text(encoding="utf-8")
+        cur = yaml.safe_load(text)
+        add: dict[str, dict[str, Any]] = {}
         for pid in dr["pools"]:
-            facts.fitting_from_dict(yaml.safe_load(new), pid, "rules/fitted.yaml")
-    before = hashlib.sha256(fpath.read_bytes()).hexdigest()
-    if write_rules:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        files.atomic_write_text(target, head + yaml.safe_dump(dr["rules"], sort_keys=False))
-    if new is not None:
-        files.atomic_write_text(fpath, new)
-    ev = ledger.make(
-        "rule-approved", who=who, source=source, cluster_id=dr["cluster_id"],
-        pool_id=dr["pools"][0] if len(dr["pools"]) == 1 else ledger.CLUSTER,
-        key=list(key),
-        detail={"name": name, "draft": _rel(ws, d), "sha256": now, "rules": dr["ids"],
-                "pools": dr["pools"], "approved_file": _rel(ws, target),
-                "approved_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
-                "fitted_before_sha256": before,
-                "fitted_sha256": hashlib.sha256(fpath.read_bytes()).hexdigest(),
-                "item": item, "note": note, **dict(extra or {})})
-    ledger.append(ledger.workspace_events(ws), [ev])
-    return ev
+            have = ((cur.get("pools") or {}).get(pid) or {}).get("rules") or {}
+            for rid, fit in dr["fit"]["pools"][pid]["rules"].items():
+                if rid in have:
+                    if json.loads(json.dumps(have[rid], default=str)) != \
+                            json.loads(json.dumps(fit, default=str)):
+                        raise DraftError(f"rules/fitted.yaml already fits {rid} for {pid}, "
+                                         "differently from the draft")
+                    continue
+                add.setdefault(pid, {})[rid] = fit
+        new = None
+        if add:
+            new = merge_fit_text(text, add)
+            for pid in dr["pools"]:
+                facts.fitting_from_dict(yaml.safe_load(new), pid, "rules/fitted.yaml")
+        before = hashlib.sha256(fpath.read_bytes()).hexdigest()
+        if write_rules:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            files.atomic_write_text(target, head + yaml.safe_dump(dr["rules"], sort_keys=False))
+        if new is not None:
+            files.atomic_write_text(fpath, new)
+        ev = ledger.make(
+            "rule-approved", who=who, source=source, cluster_id=dr["cluster_id"],
+            pool_id=dr["pools"][0] if len(dr["pools"]) == 1 else ledger.CLUSTER,
+            key=list(key),
+            detail={"name": name, "draft": _rel(ws, d), "sha256": now, "rules": dr["ids"],
+                    "pools": dr["pools"], "approved_file": _rel(ws, target),
+                    "approved_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+                    "fitted_before_sha256": before,
+                    "fitted_sha256": hashlib.sha256(fpath.read_bytes()).hexdigest(),
+                    "item": item, "note": note, **dict(extra or {})})
+        ledger.append(ledger.workspace_events(ws), [ev])
+        return ev
 
 
 def answer(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any],

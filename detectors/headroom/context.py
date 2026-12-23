@@ -18,8 +18,9 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 from detectors.headroom.errors import MissingConstant, ValueNotGiven
-from detectors.headroom.opportunities.base import GuardResult
+from detectors.headroom.opportunities.base import ArithmeticStep, GuardResult
 from detectors.headroom.promql import QueryResult
+from detectors.headroom.units import per_day_factor
 
 
 @dataclass
@@ -68,6 +69,26 @@ class RunContext:
             {"name": name, "promql": promql, "window": window}
         )
         return result
+
+    def per_day(self, total: Optional[float]) -> Optional[float]:
+        """A total read with `increase(...[lookback])`, as a count per day.
+        The same number at the standard 24h lookback; None stays None."""
+        if total is None:
+            return None
+        return total * per_day_factor(self.lookback)
+
+    def per_day_steps(self, unit: str, **totals: Optional[float]
+                      ) -> list[ArithmeticStep]:
+        """The shown work for per_day(), one step per named lookback total.
+        None at the standard 24h lookback, where the factor is 1."""
+        factor = per_day_factor(self.lookback)
+        if factor == 1:
+            return []
+        hours = 24.0 / factor
+        return [ArithmeticStep(
+            f"{name}_per_day = {name}_over_{self.lookback} * 24 / {hours:g}",
+            f"{total!r} * 24 / {hours!r}", total * factor, unit)
+            for name, total in totals.items() if total is not None]
 
     def guard(self, metric: str) -> GuardResult:
         return self.guard_fn(metric)

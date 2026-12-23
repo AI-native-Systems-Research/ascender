@@ -41,7 +41,7 @@ from typing import Any, Iterable, Mapping, Optional
 import yaml
 
 from ascender import inbox, ledger, signals as sigmod
-from ascender.cases import store
+from ascender.cases import main_goal, store
 from detectors.core import files
 
 PENDING = "pending.json"
@@ -325,9 +325,14 @@ def _grouping_md(case: Mapping[str, Any], g: Mapping[str, Any], sigs: list[Mappi
              "### Why these flags are one cause", "", str(g["reason"]).strip(), "",
              "### Goal", ""]
     if g.get("goal"):
-        lines.append(f"`{g['goal']}` (objective.yaml, pool {case['pool_id']}).")
+        lines.append(f"`{g['goal']}` (objective.yaml, pool {case['pool_id']}), named by the "
+                     "agent and kept on these flags.")
     else:
         lines.append(f"None named: {g.get('goal_why')}")
+    main = case.get("goal") or {}
+    if main.get("goal_id"):
+        lines.append(f"The finding's main goal: `{main['goal_id']}` "
+                     f"({main_goal.words(main)}).")
     lines += ["", "### Flags", ""]
     for s in sigs:
         ev = "; ".join(f"`{e['file']}` at `{e['at']}`" for e in (s.get("evidence") or [])[:3])
@@ -350,7 +355,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
     at = at or ledger.now_text()
     q = queue or work_queue.local(ws)
     pending = read_pending(ws)
-    goals = store.goal_priorities(ws)
+    ctx = main_goal.Context(ws)
     who = str(doc["grouped_by"]).strip()
     out: dict[str, Any] = {"opened": [], "attached": [], "repeats": [], "unsure": [],
                            "merge_offers": []}
@@ -372,11 +377,10 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
                       f"`{pool}`:\n\n" + "\n".join(f"- `{s['fingerprint']}` {s.get('key_text')}"
                                                    for s in sigs)
                       + f"\n\nIts question: {g['unsure']}\n\nThey wait in "
-                      "signals/pending.json until the next grouping."),
-                choices=[{"choice": "one-case", "means": "they are one cause; group them"},
-                         {"choice": "separate", "means": "each is its own finding"},
-                         {"choice": "say", "means": "something else; write it in note"}],
-                cluster_id=cluster.cluster_id, pool_id=pool, at=at)
+                      "signals/pending.json until you answer here (`ascender inbox "
+                      "answer`, the page, or the answer file), or until a later grouping "
+                      "places them."),
+                choices=UNSURE_CHOICES, cluster_id=cluster.cluster_id, pool_id=pool, at=at)
             out["unsure"].append(str(path))
             continue
         target = None
@@ -404,10 +408,13 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             for r in rows:
                 for d in r["days"]:
                     store.add_signal(target, _pending_sighting(ws, r, d, day_files))
+            _link_agent_goal(target, fps, g, who=who, at=at, ctx=ctx)
             if who not in target["grouping"]["by"]:
                 target["grouping"]["by"].append(who)
+            goal_ev = main_goal.refresh(target, ctx, what=f"group apply ({who})",
+                                        source="grouping", at=at)
             q.save(target)
-            q.add_events(target["case_id"], [_event(
+            q.add_events(target["case_id"], ([goal_ev] if goal_ev else []) + [_event(
                 "attached", target, source="grouping", who=who, key=[sorted(fps), "grouping"],
                 snapshot_id=snap, at=at, detail={"fingerprints": sorted(fps), "how": how,
                                                  "cause_label": label})])
@@ -420,18 +427,19 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             raise GroupingError(f"group {g['title']!r}: its flags are in several findings "
                                 "in progress "
                                 f"({sorted(hits)}); merge them first")
-        pr = (goals.get(pool) or {}).get(str(g.get("goal"))) if g.get("goal") else None
         case = store.new_case(
             case_id=q.new_id(pool, snap, label), cluster_id=cluster.cluster_id, pool_id=pool,
             namespace=cluster.pool(pool).namespace if pool in cluster.pool_ids() else None,
             title=str(g["title"]), cause_label=label,
             baseline=store.snapshot_baseline(ws, snap),
-            goal={"goal_id": g.get("goal"), "priority": pr,
+            goal={"goal_id": None, "priority": None, "step": None,
                   "why": None if g.get("goal") else g.get("goal_why")},
             opened_by=who, opened_from="signals", at=at)
         for r in rows:
             for d in r["days"]:
                 store.add_signal(case, _pending_sighting(ws, r, d, day_files))
+        _link_agent_goal(case, fps, g, who=who, at=at, ctx=ctx)
+        main_goal.refresh(case, ctx, what=f"group apply ({who})", event=False)
         case["grouping"]["by"].append(who)
         other = [c for c in q.with_label(label, pool_id=None, status="open")
                  if c["pool_id"] != pool]
@@ -440,7 +448,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             "opened", case, source="grouping", who=who, key=[sorted(fps), "opened"],
             snapshot_id=snap, at=at,
             detail={"fingerprints": sorted(fps), "cause_label": label,
-                    "goal": g.get("goal"), "baseline": snap})])
+                    "goal": case["goal"]["goal_id"], "baseline": snap})])
         q.append_grouping(case["case_id"], _grouping_md(case, g, sigs, who, "a new finding",
                                                         at))
         for o in other:
@@ -466,8 +474,115 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
     return out
 
 
+def _link_agent_goal(case: dict[str, Any], fps: Iterable[str], g: Mapping[str, Any], *,
+                     who: str, at: str, ctx: main_goal.Context) -> None:
+    """The goal the agent named for a group, kept as the agent's link on
+    each of the group's flags (ascender.cases.main_goal): goals live on
+    flags, and the main goal is worked out from them. A flag whose key or
+    rule links that goal already needs no link of the agent's."""
+    if not g.get("goal"):
+        return
+    link = main_goal.agent_link(str(g["goal"]), who=who, at=at,
+                                why=" ".join(str(g.get("reason") or "named when grouping")
+                                             .split())[:200])
+    want = set(fps)
+    for s in case["signals"]:
+        if s["fingerprint"] not in want:
+            continue
+        pool = str(s.get("pool_id") or case["pool_id"])
+        own = main_goal.worked_out_links(s, ctx.goals.get(pool) or {}, ctx.serves)
+        if link["goal_id"] not in {x["goal_id"] for x in own}:
+            main_goal.add_agent_link(s, link)
+
+
 #: A flag line in a grouping question's words, as `apply` writes it.
 _FLAG_LINE = re.compile(r"^- `(sig-[0-9a-f]{16})`", re.M)
+#: The choices of a grouping question (issue #501). A card written before
+#: `watch-only` was added is offered it too (`unsure_choices`).
+UNSURE_CHOICES = (
+    {"choice": "one-case", "means": "they are one cause; group them"},
+    {"choice": "separate", "means": "each is its own finding"},
+    {"choice": "watch-only", "means": "neither: open no finding; the flags stop waiting "
+     "in signals/pending.json"},
+    {"choice": "say", "means": "something else; write it in note"})
+
+
+def unsure_choices(item: Mapping[str, Any]) -> list[str]:
+    """The choices an answer to a grouping question may make: the card's
+    own, and any of UNSURE_CHOICES it was written without."""
+    own = [str(c) for c in item.get("choices") or []]
+    return own + [c["choice"] for c in UNSURE_CHOICES if c["choice"] not in own]
+
+
+def unsure_flags(item: Mapping[str, Any]) -> list[str]:
+    """The flag fingerprints a grouping question names, from its words."""
+    flags = inbox.item_text(item).split("\nIts question:", 1)[0]
+    return sorted(set(_FLAG_LINE.findall(flags)))
+
+
+def answer_unsure(workspace: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
+                  at: Optional[str] = None) -> str:
+    """Act on the owner's answer to a grouping question (issue #501).
+
+    one-case    the flags still waiting become one group (`apply`)
+    separate    each flag still waiting is its own group (`apply`)
+    watch-only  the flags still waiting are dropped from signals/pending.json;
+                no finding opens. A later sighting waits again
+    say         recorded; the flags keep waiting for the next grouping
+
+    Only the flags that still wait are acted on. Returns what happened;
+    raises GroupingError when nothing may be done."""
+    ws = Path(workspace)
+    iid = str(item["item_id"])
+    choice = str(ans.get("choice") or "").strip()
+    allowed = unsure_choices(item)
+    if choice not in allowed:
+        raise GroupingError(f"choice {choice!r} is not one of {allowed}")
+    note = str(ans.get("note") or "").strip()
+    who = str(ans.get("who") or "").strip()
+    if choice == "say":
+        if not note:
+            raise GroupingError("choice 'say': write `note:` with what")
+        return "recorded; the flags wait for the next grouping"
+    fps = unsure_flags(item)
+    if not fps:
+        raise GroupingError(f"item {iid} names no flags")
+    pending = read_pending(ws)
+    waiting = [fp for fp in fps if fp in pending]
+    gone = [fp for fp in fps if fp not in pending]
+    left = (f"; {', '.join(gone)} no longer waited" if gone else "")
+    if not waiting:
+        return "nothing to do: none of its flags waits for grouping now"
+    if choice == "watch-only":
+        for fp in waiting:
+            pending.pop(fp)
+        write_pending(ws, pending)
+        return (f"watching only: {', '.join(waiting)} no longer wait for grouping; no finding "
+                "opened" + left)
+    said = (f"{who} said they are {'one problem' if choice == 'one-case' else 'different problems'}"
+            f", answering grouping question {iid}" + (f": {note}" if note else "."))
+    groups = [g for g in draft(ws)["groups"] if g["signals"][0] in waiting]
+    if choice == "one-case":
+        heading = next((l[2:].strip() for l in inbox.item_text(item).splitlines()
+                        if l.startswith("# ")), "")
+        title = heading.split("Grouping question:", 1)[-1].strip() or groups[0]["title"]
+        goals = {g["goal"] for g in groups}
+        goal = goals.pop() if len(goals) == 1 else None
+        groups = [dict(groups[0], title=title, goal=goal,
+                       goal_why=None if goal else "not linked to a goal yet",
+                       signals=list(waiting), reason=said)]
+    else:
+        seen: dict[str, int] = {}
+        for g in groups:
+            # Two flags with the same label would join one finding.
+            n = seen[g["cause_label"]] = seen.get(g["cause_label"], 0) + 1
+            if n > 1:
+                g["cause_label"] = store.normalize_label(f"{g['cause_label'][:60]}-{n}")
+            g["reason"] = said
+    res = apply(ws, {"schema": GROUPING_SCHEMA, "grouped_by": who, "groups": groups}, at=at)
+    done = [f"opened {c}" for c in res["opened"]] + [f"added to {c}" for c in res["attached"]]
+    done += [f"a repeat of {c}" for c in res["repeats"]]
+    return "grouped: " + "; ".join(done) + left
 
 
 def close_settled_questions(workspace: Path, *, by: str) -> list[str]:
@@ -478,7 +593,7 @@ def close_settled_questions(workspace: Path, *, by: str) -> list[str]:
 
     Also each open merge card one of whose findings is done
     (merge_offers.end_settled), whichever way it was closed."""
-    from ascender.cases import merge_offers
+    from ascender.cases import ended_cards, merge_offers
     ws = Path(workspace)
     ids = merge_offers.end_settled(ws, by=by)
     hd = inbox.handled(ws) if ids else {}
@@ -494,8 +609,9 @@ def close_settled_questions(workspace: Path, *, by: str) -> list[str]:
             placed.setdefault((str(c["pool_id"]), fp), []).append(c["case_id"])
     out = []
     for it in asked:
-        flags = inbox.item_text(it).split("\nIts question:", 1)[0]
-        fps = sorted(set(_FLAG_LINE.findall(flags)))
+        if str(it["item_id"]) == ended_cards.being_answered():
+            continue                # its caller marks it handled with the answer's result
+        fps = unsure_flags(it)
         where = [placed.get((str(it.get("pool_id")), fp)) for fp in fps]
         if not fps or any(fp in pending for fp in fps) or not all(where):
             continue

@@ -50,6 +50,7 @@ from detectors.core import replies as core_replies
 from detectors.core import safety as core_safety
 from detectors.core import timing as core_timing
 from detectors.core import traffic as core_traffic
+from detectors.core import cli_args
 from detectors.headroom import promql
 from detectors.headroom import state_names
 from detectors.headroom.config import (
@@ -2808,7 +2809,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--state", help="state directory (default $HEADROOM_STATE)")
-    p.add_argument("--window-hours", type=int,
+    p.add_argument("--window-hours", type=cli_args.at_least(1),
                    help="override the observation window length")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -2878,7 +2879,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("export-schema", help="print the §10 JSON Schema")
 
     pr = sub.add_parser("prune", help="apply retention; explicit, never auto")
-    pr.add_argument("--keep-windows", type=int, default=400)
+    pr.add_argument("--keep-windows", type=cli_args.at_least(0), default=400)
     pr.add_argument("--apply", action="store_true",
                     help="actually delete; default is a dry run")
     return p

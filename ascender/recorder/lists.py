@@ -1440,6 +1440,36 @@ def _set_pool_notes(snap: Path, broken: Mapping[str, str]) -> None:
         p.unlink()
 
 
+#: The day's {pool: {tool: why}} for each listed pool a tool asked nothing
+#: for (`Built.asked_nothing`), kept beside the list so the verdict and the
+#: map can say so: that pool's day is not a quiet one for that tool.
+ASKED_NOTHING = "asked_nothing.json"
+
+
+def pools_asked_nothing(snap: Path) -> dict[str, dict[str, str]]:
+    """{pool: {tool: why}} the day's list saved (`write_snapshot`); {} when
+    no tool asked nothing. A file that is not that shape is an error naming
+    it, never read as "every tool asked something"."""
+    p = Path(snap) / ASKED_NOTHING
+    if not p.is_file():
+        return {}
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    if not (isinstance(doc, Mapping) and all(
+            isinstance(t, Mapping) and all(isinstance(w, str) for w in t.values())
+            for t in doc.values())):
+        raise ValueError(f"{p} is not a {{pool: {{tool: why}}}} map; fix it by hand")
+    return {str(pid): {str(t): w for t, w in tools.items()} for pid, tools in doc.items()}
+
+
+def _set_asked_nothing(snap: Path, asked: Mapping[str, Mapping[str, str]]) -> None:
+    p = Path(snap) / ASKED_NOTHING
+    if asked:
+        _atomic_write(p, json.dumps({pid: dict(t) for pid, t in asked.items()},
+                                    indent=1, sort_keys=True) + "\n")
+    elif p.is_file():
+        p.unlink()
+
+
 def list_was_reused(snap: Path) -> bool:
     """True when the day's questions.jsonl is another day's list, reused
     because this day's could not be built (see write_fallback_snapshot)."""
@@ -1518,6 +1548,7 @@ def write_fallback_snapshot(day: date, workspace: Path, why: str) -> Optional[st
     _atomic_write(snap / "variables.json", json.dumps(v, indent=1, sort_keys=True) + "\n")
     if (src / "config-used").is_dir() and not (snap / "config-used").exists():
         shutil.copytree(src / "config-used", snap / "config-used")
+    _set_asked_nothing(snap, {})        # another day's list: nothing known of this day's
     _set_list_note(snap, {"what": LIST_NOT_BUILT,
                           "why": f"not built ({why}); {src_day.isoformat()}'s list was "
                                  f"reused, re-timed to {moment}"})
@@ -1575,6 +1606,7 @@ def write_snapshot(day: date, workspace: Path, detectors_dir: Path,
     _set_list_note(snap, None)          # the day's own list is built now
     if built is not None:
         _set_pool_notes(snap, built.broken)
+        _set_asked_nothing(snap, built.asked_nothing)
     return snap
 
 
