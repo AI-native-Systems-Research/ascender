@@ -149,8 +149,9 @@ _held = threading.local()
 @contextlib.contextmanager
 def fitted_locked(ws: Path) -> Iterator[None]:
     """An exclusive lock on rules/fitted.yaml (issue #422): held while an
-    approved change or an adopted fit reads the file, checks it and writes
-    it back, so two writes at once never lose one. It is a flock on the
+    approved change, an adopted fit or an approved rule (rules/drafts.py,
+    issue #475) reads the file, checks it and writes it back, so two writes
+    at once never lose one. It is a flock on the
     rules/ folder (as cases/store.locked), because each write swaps the file
     itself. The same thread may take it again inside; other threads and
     processes wait."""
