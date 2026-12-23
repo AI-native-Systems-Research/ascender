@@ -511,3 +511,110 @@ def test_record_daily_confirm_runs_the_recording(ws, monkeypatch):
     monkeypatch.setattr(daily, "run_daily", lambda w, pause_s: seen.append((w, pause_s)) or 0)
     assert main(["record", "daily", "--workspace", str(ws), "--confirm", "--pause", "0"]) == 0
     assert seen == [(ws, 0.0)]
+
+
+# --------------------------------------------------------------------------- #
+# A day recorded with another day's list (#417)
+# --------------------------------------------------------------------------- #
+
+_NEW_Q = 'max(vllm:num_requests_waiting{namespace="ns1"})'
+
+
+def _reused_day(ws, day="2026-11-18", why="ValueError: made-up build failure"):
+    """`day` recorded with 2026-11-17's list, every question answered."""
+    from ascender.recorder import lists
+    _complete_day(ws, "2026-11-17")
+    assert lists.write_fallback_snapshot(date.fromisoformat(day), ws, why) == "2026-11-17"
+    folder = ws / "snapshots" / day
+    (folder / "replies").mkdir(parents=True, exist_ok=True)
+    lines = [to_json(Reply(question=x, captured_at="t", ok=True, http_status=200, body={}))
+             for x in record.day_questions(day, ws)]
+    (folder / "replies" / "replies.jsonl").write_text("\n".join(lines) + "\n")
+    return folder
+
+
+def _builds(monkeypatch, *, fail=None):
+    """lists._build gives one question the reused list does not have, or
+    raises `fail`."""
+    from ascender.recorder import lists
+
+    def build(day, *a, **k):
+        if fail is not None:
+            raise fail
+        return lists.Built(questions=[Question(
+            tool="rule_pack", label="y", kind="instant", time=f"{day.isoformat()}T23:59:59Z",
+            query=_NEW_Q, pool="p")])
+    monkeypatch.setattr(lists, "_build", build)
+
+
+def test_the_preview_of_a_reused_day_says_the_list_builds_now_and_counts_its_questions(
+        ws, monkeypatch):
+    _reused_day(ws)
+    _builds(monkeypatch)
+    monkeypatch.setattr(rawdata, "requests_left", lambda w, d: (0, 0.0, []))
+    said = []
+    plan = daily.preview_plan(ws, [date(2026, 11, 18)], say=said.append)
+    assert said == ["The question list for 2026-11-18 builds now: 1 questions still to ask. "
+                    "The run replaces the reused list with it."]
+    # Every question of the reused list is answered: only the new one is left.
+    assert plan["days"]["2026-11-18"]["pools"] == {"p": {"questions": 1, "export": 0}}
+    assert plan["days"]["2026-11-18"]["_cluster"] == 0
+    assert plan["total"] == 1 + plan["probe"]
+
+
+def test_the_preview_of_a_reused_day_says_when_the_list_still_cannot_be_built(ws, monkeypatch):
+    _reused_day(ws)
+    _builds(monkeypatch, fail=ValueError("still broken"))
+    monkeypatch.setattr(rawdata, "requests_left", lambda w, d: (0, 0.0, []))
+    said = []
+    plan = daily.preview_plan(ws, [date(2026, 11, 18)], say=said.append)
+    assert said == ["The question list for 2026-11-18 still cannot be built: ValueError: "
+                    "still broken. The day was recorded with another day's list; the run "
+                    "would reuse one again, and the day stays due."]
+    assert plan["total"] == plan["probe"]       # the reused list is all answered
+
+
+def _run_ready(ws, monkeypatch):
+    _fixed_today(monkeypatch)
+    client = _OkClient()
+    monkeypatch.setattr(record, "client_from_workspace", lambda w: client)
+    monkeypatch.setattr(rawdata, "export_days", lambda *a, **k: 0)
+    monkeypatch.setattr(rawdata, "preview_export", lambda *a, **k: 0)
+    monkeypatch.setattr(rawdata, "requests_left", lambda w, d: (0, 0.0, []))
+    monkeypatch.setattr(record, "probe_retention", lambda w, **k: None)
+    return client
+
+
+def test_a_reused_day_is_completed_by_the_next_run_with_no_hand_step(ws, monkeypatch):
+    from ascender.recorder import lists
+    folder = _reused_day(ws)
+    client = _run_ready(ws, monkeypatch)
+    _builds(monkeypatch)
+    d = date(2026, 11, 18)
+    plan = daily.preview_plan(ws, [d], say=lambda s: None)
+    assert daily.run_daily(ws, pause_s=0, out=lambda s: None, only=[d]) == 0
+    asked = [q for q in client.asked if q.time and q.time.startswith("2026-11-18")]
+    # The preview's count is the count the run sent.
+    assert len(asked) == plan["total"] - plan["probe"] == 1
+    assert asked[0].query == _NEW_Q
+    assert not lists.list_was_reused(folder)
+    assert daily.day_complete(ws, d)
+
+
+def test_a_second_failure_puts_its_new_error_in_place_of_the_old(ws, monkeypatch):
+    from ascender.recorder import lists
+    folder = _reused_day(ws, why="ValueError: the first failure")
+    _run_ready(ws, monkeypatch)
+    _builds(monkeypatch, fail=ValueError("the second failure"))
+    said = []
+    daily.run_daily(ws, pause_s=0, out=said.append, only=[date(2026, 11, 18)])
+    assert "ValueError: the second failure" in lists.list_not_built(folder)
+    assert "first failure" not in (folder / "not_collected.json").read_text()
+    assert not daily.day_complete(ws, date(2026, 11, 18))
+
+
+def test_only_records_just_the_days_named(ws, monkeypatch):
+    client = _run_ready(ws, monkeypatch)
+    _builds(monkeypatch)
+    daily.run_daily(ws, pause_s=0, out=lambda s: None, only=[date(2026, 11, 18)])
+    assert {q.time[:10] for q in client.asked if q.time} == {"2026-11-18"}

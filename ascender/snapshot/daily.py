@@ -120,9 +120,154 @@ def verdict_plan(ws: Path, will_be_complete: Callable[[str], bool], now: datetim
             mine = None if watched is None else set(watched)
             why = "".join(f"; pool {p} is left out of its list: {w}" for p, w in left.items()
                           if mine is None or p in mine)
+            not_built = rlists.list_not_built(ws / "snapshots" / s)
+            if not_built is not None:
+                why += "; " + reused_text(s, not_built)
             return days, f"{s} is not complete yet; later verdicts wait for it{why}"
         days.append(s)
     return days, None
+
+
+def reused_text(day: str, why: str) -> str:
+    """What to say about a day recorded with another day's list (#417)."""
+    return (f"its own question list could not be built ({why}), so it was recorded with "
+            "another day's list. The next run builds it again; once the cause is fixed, "
+            f"`ascender snapshot --redo {day}` records the day afresh instead")
+
+
+def reused_waits(ws: Path) -> list[dict[str, str]]:
+    """[{"day", "why"}] for each stored day after the newest verdict that was
+    recorded with another day's list, oldest first: the verdicts wait on the
+    first of them. Reads files only."""
+    from ascender.recorder import lists as rlists
+    lines = vd.ledger(ws)
+    after = lines[-1]["day"] if lines else ""
+    snaps = ws / "snapshots"
+    out = []
+    for folder in (wrap.day_folders(snaps) if snaps.is_dir() else []):
+        if folder.name <= after:
+            continue
+        try:
+            why = rlists.list_not_built(folder)
+        except (OSError, ValueError):
+            continue
+        if why is not None:
+            out.append({"day": folder.name, "why": why})
+    return out
+
+
+def reused_wait_line(ws: Path) -> Optional[str]:
+    """One plain line naming the oldest reused day the verdicts wait on, its
+    current error, and the way out; None when there is none."""
+    waits = reused_waits(ws)
+    if not waits:
+        return None
+    w = waits[0]
+    more = f" ({len(waits) - 1} later day(s) too)" if len(waits) > 1 else ""
+    return (f"{w['day']} holds back every later verdict{more}: "
+            f"{reused_text(w['day'], w['why'])}.")
+
+
+# --------------------------------------------------------------------------- #
+# Record one day afresh (`ascender snapshot --redo DAY`, #417)
+# --------------------------------------------------------------------------- #
+
+#: Where a redone day's old folder is kept, under snapshots/.
+SET_ASIDE = "_set-aside"
+REDONE = "snapshot-day-redone"
+
+
+class RedoRefused(Exception):
+    pass
+
+
+def redo_check(ws: Path, day: str, now: datetime) -> date:
+    """The day to record afresh, or RedoRefused saying why not."""
+    from ascender.bootstrap import files as bfiles
+    from ascender.recorder import daily as rdaily
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        raise RedoRefused(f"{day!r} is not a day like YYYY-MM-DD") from None
+    if not (ws / "snapshots" / day).is_dir():
+        raise RedoRefused(f"no snapshot folder for {day}, so there is nothing to redo. "
+                          "`ascender snapshot` records a due day by itself")
+    if day > newest_finished_day(now):
+        raise RedoRefused(f"{day} is not a finished day yet")
+    if d < rdaily.recording_start(ws):
+        raise RedoRefused(f"{day} is before the recording start in recording.yaml, so the "
+                          "daily run does not record it")
+    if vd.verdict_for(ws, day) is not None:
+        raise RedoRefused(f"the verdict ledger already holds {day}: its verdict was judged "
+                          "from this snapshot, and every later verdict builds on it. "
+                          "Recording the day again would leave that verdict without its "
+                          f"data, so the folder stays. `ascender snapshot check --day {day}` "
+                          "checks it; to judge it again, the verdict chain must be started "
+                          "again from that day (ask the owner)")
+    try:
+        oldest, _notes = bfiles.oldest_held(ws, now.date())
+    except bfiles.FilesError as exc:
+        raise RedoRefused(f"cannot tell whether Prometheus still holds the whole of {day}: "
+                          f"{exc}") from None
+    if d < oldest:
+        raise RedoRefused(f"Prometheus no longer holds the whole of {day}: the oldest day it "
+                          f"fully holds is {oldest.isoformat()}. Recording it again would "
+                          "lose data, so the folder stays as it is")
+    return d
+
+
+def redo(ws: Path, day: str, *, confirm: bool, pause_s: float = 0.5,
+         now: Optional[datetime] = None,
+         record_fn: Optional[Callable[[Path, date], int]] = None,
+         out: Callable[[str], None] = print) -> int:
+    """Move a day's snapshot folder aside (never deleted) and record the day
+    afresh. Preview by default: it sends and changes nothing."""
+    from ascender import ledger
+    from ascender.recorder import daily as rdaily, lists as rlists, record
+    ws = Path(ws).expanduser().resolve()
+    now = now or _now()
+    try:
+        d = redo_check(ws, day, now)
+    except RedoRefused as exc:
+        out(f"REFUSED: {exc}.")
+        return 1
+    folder = ws / "snapshots" / day
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    aside = ws / "snapshots" / SET_ASIDE / f"{day}.{stamp}"
+    why = rlists.list_not_built(folder)
+    if not confirm:
+        out(f"Redo plan for {day}. Nothing is sent or changed by this preview.")
+        if why is not None:
+            out(f"  {day} was recorded with another day's list: {why}.")
+        out(f"1. Move {folder} aside to {aside} (kept, never deleted).")
+        if coll.read_outcome(folder) is not None:
+            out(f"   Its kubectl capture stays there too: kubectl shows only the present, so "
+                f"{day}'s cluster config is captured again only while the day is less than "
+                "a day old.")
+        out(f"2. Record {day} afresh, as the daily run records a new day: its own question "
+            f"list, every question, the raw data. About as many GET requests to "
+            f"{record._prom_host(ws)} as a new day takes.")
+        out("3. The next `ascender snapshot` runs the verdicts that waited on it.")
+        out("Re-run with --confirm to do it.")
+        return 2
+    aside.parent.mkdir(parents=True, exist_ok=True)
+    folder.rename(aside)
+    ledger.append(ledger.workspace_events(ws), [ledger.make(
+        REDONE, who="agent", source="agent", cluster_id=_cluster_id(ws),
+        pool_id=ledger.CLUSTER, snapshot_id=day, key=[REDONE, day, stamp],
+        detail={"day": day, "set_aside": str(aside.relative_to(ws)),
+                "list_not_built": why})])
+    out(f"Moved {day}'s folder aside to {aside}. Recording {day} afresh.")
+    rc = (record_fn or (lambda w, x: rdaily.run_daily(w, pause_s=pause_s, out=out,
+                                                       only=[x])))(ws, d)
+    return 1 if rc else 0
+
+
+def _cluster_id(ws: Path) -> str:
+    try:
+        return str(cluster_doc(ws).get("cluster_id") or "")
+    except (OSError, yaml.YAMLError):
+        return ""
 
 
 # --------------------------------------------------------------------------- #
@@ -343,6 +488,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     ws = _ws(args)
     if ws is None:
         return 2
+    if getattr(args, "redo", None):
+        return redo(ws, args.redo, confirm=args.confirm, pause_s=args.pause)
     return run(ws, confirm=args.confirm, no_kube=args.no_kube, pause_s=args.pause)
 
 
@@ -417,6 +564,9 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     p.add_argument("--no-kube", action="store_true", help="do not run kubectl this time")
     p.add_argument("--pause", type=float, default=0.5,
                    help="seconds between Prometheus requests (default %(default)s)")
+    p.add_argument("--redo", default=None, metavar="DAY",
+                   help="record one day afresh: move its folder aside (kept) and record it "
+                        "again (preview unless --confirm)")
     p.set_defaults(func=_cmd_run)
     sub = p.add_subparsers(dest="snapshot_command")
     w = sub.add_parser("wrap", help="wrap the Phase 0 day folders as snapshots (offline)")

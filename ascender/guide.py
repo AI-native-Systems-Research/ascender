@@ -1877,6 +1877,17 @@ def _top(doc: Mapping[str, Any], tick_line: Optional[Mapping[str, Any]], pending
             "latest_flags": flags}
 
 
+def _verdicts_wait(ws: Path, problems: list[str]) -> Optional[str]:
+    """The day recorded with another day's list that every later verdict
+    waits on, with its current error (#417); None when there is none."""
+    from ascender.snapshot import daily as sdaily
+    try:
+        return sdaily.reused_wait_line(ws)
+    except (OSError, ValueError) as exc:
+        problems.append(f"could not read the snapshot days: {exc}")
+        return None
+
+
 def _open_notes(ws: Path, problems: list[str]) -> int:
     """How many rule notes are open (rules/notes/): the sweep reads them."""
     from ascender.rules import notes
@@ -2342,6 +2353,7 @@ def build_map(workspace: Path, *, case_id: Optional[str] = None) -> dict[str, An
                            "problems": problems}
     doc["top"] = _top(doc, tick_line, _pending_count(ws, problems))
     doc["top"]["rule_notes"] = _open_notes(ws, problems)
+    doc["top"]["verdicts_wait"] = _verdicts_wait(ws, problems)
     if case_id is not None:
         doc["findings"] = [f for f in inprog if f["case_id"] == case_id]
         doc["done"] = [f for f in done if f["case_id"] == case_id]
@@ -2454,6 +2466,8 @@ def top_lines(doc: Mapping[str, Any]) -> list[str]:
                    f"answer: {', '.join(parts)}.")
     fl = t.get("latest_flags")
     out.append(f"  Latest flags: {fl['text']}" if fl else "  Latest flags: no tick yet.")
+    if t.get("verdicts_wait"):
+        out.append(f"  Verdicts wait: {t['verdicts_wait']}")
     rn = t.get("rule_notes") or 0
     if rn:
         out.append(f"  {_n(rn, 'rule note')} open: a session said a rule looks wrong; the "
