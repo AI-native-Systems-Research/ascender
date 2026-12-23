@@ -228,6 +228,10 @@ OTHER_EVENTS = (
     ("bootstrap-baselines-written", "the owner's yes wrote each new pool's first baselines "
      "file, which says it has none yet: who, their words and the pools",
      "`ascender bootstrap baselines --write` (chat)"),
+    ("bootstrap-note-added", "the agent wrote down a setup step it did outside "
+     "Ascender's commands; detail: the note's ID and text", "`ascender bootstrap note add`"),
+    ("bootstrap-note-closed", "the agent closed a setup note: it is no longer in force; "
+     "detail: the note's ID and why", "`ascender bootstrap note close`"),
     ("bootstrap-cost-written", "the owner's yes put a pool's drafted cost model in use as "
      "cost-models/<pool>.yaml, with the values they gave: who, their words, the draft, the "
      "values given and the ones still empty", "`ascender bootstrap cost --write` (chat)"),
