@@ -1249,9 +1249,25 @@ progress, most important goal first (`--all` adds the done ones);
 Your choices on a finding are `ascender case merge|split|close|reopen` and
 `ascender ask`. Each names who, is an event in every finding it touches,
 and refuses when `ASCENDER_UNATTENDED` is set, as it is in a scheduled
-session. A finding that names no goal can be linked to one of its pool's
-goals with `ascender case goal ID --goal G --who NAME --reason WHY`, so a
-traffic replay can use the windows that goal missed. A merge keeps the
+session.
+
+Goals live on a finding's flags. A goal or SLO flag links the goal in its
+key; a rule's flag links each goal of the pool whose kind the rule serves
+(`serves` in `rules/generic/library.yaml`); the agent may link others when
+grouping. A goal's kind comes from its metric: a time histogram is
+latency, an EPP error ratio is reliability, a headroom figure is a waste
+limit. `ascender objective check` names each goal with no kind: only the
+agent links it. The finding's main goal is worked out from its flags'
+goals, in this order: the goal you chose, the goal of an approved plan
+(locked until the round ends or the plan is sent back), a linked goal
+missed on the finding's days, a linked waste limit, then any other linked
+goal, each by priority. The tick, `group apply`, `case goal`, a merge and
+a split work it out again; a change is a `goal-changed` event. A plan
+drafted for another main goal is not approved: the finding goes back to
+Plan. Choose the main goal with `ascender case goal ID --goal G --who
+NAME --reason WHY` (also in place of one already named), or hand it back
+with `--auto`; a traffic replay can then use the windows that goal
+missed. A goal named before goals lived on flags counts as chosen. A merge keeps the
 merged finding's answers to the pool twin's questions (model, chip) when
 both findings are of one pool. The host's own guards are in `references/host-setup.md`.
 

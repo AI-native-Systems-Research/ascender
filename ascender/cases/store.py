@@ -159,7 +159,9 @@ def new_case(*, case_id: str, cluster_id: str, pool_id: str, namespace: Optional
         "opened_at": at or ledger.now_text(), "opened_by": opened_by,
         "opened_from": opened_from,           # signals | question | split | follow-up | stale
         "baseline": dict(baseline),           # the snapshot frozen at Open
-        "goal": dict(goal),                   # {goal_id, priority, why}
+        # The main goal (ascender.cases.main_goal): {goal_id, priority, why,
+        # step, result, chosen, linked}.
+        "goal": dict(goal),
         "signals": [],                        # see add_signal
         "repeats": [],                        # sightings after a nothing-to-do close
         "grouping": {"file": GROUPING_FILE, "by": []},
@@ -201,13 +203,26 @@ def new_case(*, case_id: str, cluster_id: str, pool_id: str, namespace: Optional
     }
 
 
+def _agent_links(sig: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The goal links an agent made on a flag (ascender.cases.main_goal):
+    the only ones a flag keeps; the rest are worked out again."""
+    return [dict(x) for x in sig.get("goals") or []
+            if isinstance(x, Mapping) and x.get("from") == "agent"]
+
+
 def add_signal(case: dict[str, Any], sig: Mapping[str, Any]) -> bool:
-    """Record a sighting of a signal in the case. True when something changed."""
+    """Record a sighting of a signal in the case. True when something changed.
+    The goal links an agent made on the flag (`goals`) come with it."""
     day = str(sig["snapshot_id"])
+    links = _agent_links(sig)
     for s in case["signals"]:
         if s["fingerprint"] == sig["fingerprint"]:
+            have = {x.get("goal_id") for x in _agent_links(s)}
+            more = [x for x in links if x.get("goal_id") not in have]
+            if more:
+                s["goals"] = list(s.get("goals") or []) + more
             if day in s["days"]:
-                return False
+                return bool(more)
             s["days"] = sorted(set(s["days"]) | {day})
             s["levels"][day] = sig.get("level")
             s["first_seen"], s["last_seen"] = s["days"][0], s["days"][-1]
@@ -216,7 +231,8 @@ def add_signal(case: dict[str, Any], sig: Mapping[str, Any]) -> bool:
         "fingerprint": sig["fingerprint"], "key": dict(sig["key"]),
         "key_text": sig.get("key_text"), "source": sig.get("source"), "what": sig.get("what"),
         "pool_id": sig.get("pool_id"), "title": sig.get("title"),
-        "first_seen": day, "last_seen": day, "days": [day], "levels": {day: sig.get("level")}})
+        "first_seen": day, "last_seen": day, "days": [day], "levels": {day: sig.get("level")},
+        **({"goals": links} if links else {})})
     return True
 
 

@@ -905,6 +905,24 @@ def _goal_rows(doc: Any, pool_id: Any) -> Optional[list[Any]]:
     return list(pool.get("goals") or [])
 
 
+def _goal_links_words(case: Mapping[str, Any]) -> list[str]:
+    """Why the main goal is the one it is, and why each goal the flags link
+    is there ("from the rule prefill-kv-imbalance"; ascender.cases.main_goal).
+    A finding not worked out since goals lived on flags says nothing more."""
+    from ascender.cases import main_goal
+    main = case.get("goal") or {}
+    out = []
+    why = main_goal.words(main) if main.get("goal_id") else ""
+    if why:
+        out.append(f"Main goal: {why}.")
+    linked = main.get("linked") or {}
+    if isinstance(linked, Mapping) and linked:
+        out.append("Goals its flags link: " + "; ".join(
+            f"{gid} ({', '.join(str(w) for w in whys) or 'no reason given'})"
+            for gid, whys in sorted(linked.items())) + ".")
+    return out
+
+
 def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mapping[str, int]],
            latest_day: Optional[str], problems: list[str]
            ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -959,6 +977,7 @@ def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mappin
     elif case.get("opened_from") != "question":
         why = (case.get("goal") or {}).get("why")
         parts.append("Linked to no goal" + (f" ({why})." if why else "."))
+    parts += _goal_links_words(case)
     if days:
         parts.append(f"Seen {_days_text(days)}.")
     if len(sigs) > 1:

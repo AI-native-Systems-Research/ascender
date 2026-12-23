@@ -633,6 +633,22 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def no_kind_notes(doc: Any) -> list[str]:
+    """A note for each goal whose metric gives it no kind
+    (ascender.cases.main_goal.goal_kind): no flag's key or rule links it, so
+    only the agent links it to a finding, when grouping."""
+    from ascender.cases import main_goal
+    out = []
+    pools = (doc.get("pools") or {}) if isinstance(doc, Mapping) else {}
+    for pid, pool in sorted(pools.items(), key=lambda kv: str(kv[0])):
+        for g in (pool or {}).get("goals") or [] if isinstance(pool, Mapping) else []:
+            if isinstance(g, Mapping) and main_goal.goal_kind(g) is None:
+                out.append(f"goal {g.get('id')} of pool {pid} has no kind: its metric is not "
+                           "a time histogram, an EPP error ratio or a headroom figure, so "
+                           "only the agent links it to a finding's flags")
+    return out
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     ws = _ws(args)
     if ws is None:
@@ -648,6 +664,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         return 1
     for e in errs:
         print(f"- {e}")
+    for n in no_kind_notes(doc):
+        print(f"- note: {n}")
     if not errs:
         print(f"{FILE} is fine ({doc['status']}).")
         if doc["status"] != "confirmed":
