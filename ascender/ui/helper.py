@@ -187,6 +187,23 @@ def _folder_problem(folder: Any) -> Optional[str]:
     return None
 
 
+def _guard_problem(folder: Any, host: str) -> Optional[str]:
+    """Why the default cannot run in a folder named alone, or None. The
+    agent loads its deny rules from the folder it runs in, so that folder
+    needs the same guard file as the workspace."""
+    if not isinstance(folder, str):
+        return None
+    try:
+        there = guard.guard_host(Path(folder).expanduser())
+    except (OSError, ValueError):
+        there = None
+    if there == host:
+        return None
+    return (f"{SECTION}.{FOLDER_KEY} has no {host} guard file, so the agent would run there "
+            f"without its deny rules. Put the guard file in {folder} too, or take "
+            f"{FOLDER_KEY} out")
+
+
 def settings(ws: Path) -> dict[str, Any]:
     """The helper in use: {"command": [...] | None, "folder": str | None,
     "source": "cluster.yaml" | "setup" (the default) | "off" | None,
@@ -204,10 +221,12 @@ def settings(ws: Path) -> dict[str, Any]:
     if COMMAND_KEY not in g:
         d = default(ws)
         if d is not None:
-            # A folder named alone keeps the default command, run there.
+            # A folder named alone keeps the default command, run there,
+            # with the same agent's guard file there.
             return dict(base, command=d["command"],
                         folder=folder if isinstance(folder, str) else d["folder"],
-                        source="setup", host=d["host"], problem=_folder_problem(folder),
+                        source="setup", host=d["host"],
+                        problem=_folder_problem(folder) or _guard_problem(folder, d["host"]),
                         not_set=NOT_SET)
     problem = check_argv(argv) if argv is not None else None
     problem = problem or _folder_problem(folder)

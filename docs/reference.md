@@ -310,9 +310,11 @@ its top right.
   own files as it is. A command you name in `cluster.yaml` runs as you
   wrote it. If you name only a folder, it
   asks that agent in that folder. Nothing is written for that, so there
-  is nothing to approve. The guard file must be in the workspace: without
-  it the agent would run without its deny rules, so there is no helper
-  until you put the guard back or name a command. For another agent,
+  is nothing to approve. The guard file must be in the workspace, and in
+  the folder you name too: the agent loads its deny rules from the folder
+  it runs in. Without the workspace's file there is no helper until you
+  put it back or name a command. Without the folder's, the helper is
+  refused and says why. For another agent,
   name yours as below. Configuration, Helper bot, says which one is in
   use and where it comes from.
 - **If you turned the helper off before `helper_command: false`

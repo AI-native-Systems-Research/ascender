@@ -159,12 +159,35 @@ def test_a_folder_named_alone_keeps_the_setup_agent_there(gws, tmp_path):
     _guard(gws)
     folder = tmp_path / "agent-folder"
     folder.mkdir()
+    _guard(folder)
     _set_folder(gws, folder)
     s = helper.settings(gws)
     assert s["command"] == helper.host_command("claude-code")
     assert s["source"] == "setup" and s["folder"] == str(folder) and s["problem"] is None
     _set_folder(gws, tmp_path / "not-there")
     assert "is not a folder" in helper.settings(gws)["problem"]
+
+
+def test_a_folder_named_alone_needs_its_own_guard_file(gws, tmp_path):
+    # The agent loads its deny rules from the folder it runs in, not from
+    # the workspace: without the file there, the default is refused.
+    _guard(gws)
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    _set_folder(gws, folder)
+    s = helper.settings(gws)
+    assert s["source"] == "setup" and s["folder"] == str(folder)
+    assert "has no claude-code guard file" in s["problem"] and str(folder) in s["problem"]
+    def never(*a, **k):
+        raise AssertionError("the agent must not start")
+    with pytest.raises(helper.HelperError, match="guard file"):
+        helper.Helper(gws, environ={}, popen=never).ask("What waits on me?")
+    # A Codex rules file there is not the Claude Code one.
+    (folder / guard.CODEX_RULES).mkdir(parents=True)
+    (folder / guard.FILES["codex"]).write_text("# made-up rules\n")
+    assert "has no claude-code guard file" in helper.settings(gws)["problem"]
+    _guard(folder)
+    assert helper.settings(gws)["problem"] is None
 
 
 def test_with_no_guard_file_there_is_no_default(gws):
