@@ -11,7 +11,7 @@
     ascender case split ID --signals FP,FP --cause-label L --title T --who W --reason R
     ascender case close ID --as nothing-to-do|cant-tell --who W --reason R [--end-items]
     ascender case reopen ID --who W --reason R
-    ascender case goal ID --goal G --who W --reason R
+    ascender case goal ID --goal G | --auto --who W --reason R
     ascender ask "question" [--pool P] [--goal G] [--cause-label L] --who W
 
 Wherever a command takes a finding's ID, its short ID works too: F-33 or
@@ -140,7 +140,14 @@ def _reopen(ws: Path, args) -> int:
 
 def _goal(ws: Path, args) -> int:
     c = edit.name_goal(ws, args.case_id, args.goal, who=args.who, source=args.source,
-                       reason=args.reason)
+                       reason=args.reason, auto=args.auto)
+    if args.auto:
+        from ascender.cases import main_goal
+        gid = c["goal"].get("goal_id")
+        print(f"Finding {c['case_id']}'s main goal is worked out again: "
+              + (f"{gid} ({main_goal.words(c['goal'])})." if gid else
+                 f"none ({c['goal'].get('why')})."))
+        return 0
     print(f"Finding {c['case_id']} is linked to goal {args.goal} of pool {c['pool_id']}.")
     return 0
 
@@ -214,10 +221,13 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     r.add_argument("--reason", required=True)
     _human(r)
     r.set_defaults(func=lambda a: _run(_reopen, a))
-    go = sub.add_parser("goal", help="link a finding that names no goal to one of its "
-                        "pool's goals")
+    go = sub.add_parser("goal", help="choose a finding's main goal from its pool's goals, "
+                        "or hand it back to the order of goals (--auto)")
     go.add_argument("case_id")
-    go.add_argument("--goal", required=True, help="a goal id of the pool in objective.yaml")
+    which = go.add_mutually_exclusive_group(required=True)
+    which.add_argument("--goal", help="a goal id of the pool in objective.yaml")
+    which.add_argument("--auto", action="store_true",
+                       help="drop the owner's choice: the main goal is worked out again")
     go.add_argument("--reason", required=True)
     _human(go)
     go.set_defaults(func=lambda a: _run(_goal, a))

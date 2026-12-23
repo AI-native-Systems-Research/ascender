@@ -266,7 +266,8 @@ def _pct(x: Any) -> str:
     return f"{x * 100:.3g}%" if isinstance(x, (int, float)) else "not known"
 
 
-def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]],
+          left_out: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """The first k where a goal the pool meets today is missed, or the twin
     overloads (more than half the seeds OVERLOADED).
 
@@ -283,8 +284,19 @@ def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dic
     time goals count only the requests that finished). Such a k is listed in
     `unsure`, and `sure` is False when one comes before the limit (or there
     is no limit): the limit is then "at k or lower", and "no limit" is
-    never said. Never raises."""
+    never said.
+
+    `left_out` lists the k that did not run ({"value": k, "why": ...}, as
+    run.py's load["left_out"]). The twin can't tell at such a k either, so
+    one below the limit (or with no limit) is listed in `unsure` too; "tried
+    k" names only the k that ran. Never raises."""
     pts = sorted(points, key=lambda p: float(p["value"]))
+    skipped = []
+    for x in left_out or ():
+        try:
+            skipped.append((float(x["value"]), x.get("why")))
+        except (KeyError, TypeError, ValueError):
+            continue
     today = {}
     for p in pts:
         for g in p.get("goals") or []:
@@ -333,6 +345,10 @@ def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dic
                      "overloaded": over_counts and over == "yes"}
         if first is None and why:
             unsure.append({"k": k, "why": why})
+    for k, why in skipped:
+        if first is None or k < float(first["k"]):
+            unsure.append({"k": k, "why": [f"left out: {why or 'not run'}"]})
+    unsure.sort(key=lambda u: float(u["k"]))
     sure = not unsure
     out: dict[str, Any] = {
         "k": first["k"] if first else None, "first": first, "by_k": rows,

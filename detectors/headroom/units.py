@@ -78,6 +78,25 @@ def effective_pods_to_gpu_seconds(pods: float, const: Callable) -> float:
     return pods * const("fleet.gpus_per_pod") * 86400.0
 
 
+def per_day_factor(lookback: str) -> float:
+    """How many lookbacks make one day: 24 hours over the lookback.
+
+    A count read with `increase(...[lookback])` is the total over the
+    lookback, not a count per day. Times this factor it is one (issue #370).
+    At the standard 24h lookback the factor is 1. A lookback that is not a
+    duration above 0 is a ValidationError, never a factor of 1.
+    """
+    from detectors.core.timing import TimingError, parse_duration
+
+    try:
+        seconds = parse_duration(lookback)
+    except TimingError as exc:
+        raise ValidationError(f"lookback {lookback!r} is not a duration") from exc
+    if not seconds > 0:
+        raise ValidationError(f"lookback {lookback!r} is not above 0")
+    return 86400.0 / seconds
+
+
 def gpu_seconds_to_gpu_hours(gpu_seconds: float) -> float:
     return gpu_seconds / 3600.0
 

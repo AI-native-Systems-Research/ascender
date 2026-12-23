@@ -234,7 +234,7 @@ def test_the_client_it_opens_is_closed_even_when_the_run_stops(ws, monkeypatch):
     ("ns-b", 500, 1, "Sent 2 GET requests (cap 2)."),              # two chunks failed
 ])
 def test_confirm_sends_up_to_the_preview_and_the_exit_code_says_how_it_went(
-        ws, capsys, monkeypatch, ns, status, code, said):
+        no_pause_floor, ws, capsys, monkeypatch, ns, status, code, said):
     rawdata.backfill(ws, ["beta"], [DAY], client=Client(), pause_s=0, out=quiet, max_requests=1)
     assert rawdata.backfill_plan(ws, ["beta"], [DAY])[0]["requests"] == 2   # the count is saved
     c = Refusing(ns, _chunk, status)
@@ -246,7 +246,7 @@ def test_confirm_sends_up_to_the_preview_and_the_exit_code_says_how_it_went(
     assert len(c.asked) == (1 if status == 401 and ns == "ns-b" else 2)
 
 
-def test_confirm_exits_1_when_the_series_count_fails(ws, capsys, monkeypatch):
+def test_confirm_exits_1_when_the_series_count_fails(no_pause_floor, ws, capsys, monkeypatch):
     c = Refusing("ns-b", _count, 500)
     monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
     assert cli.main(["record", "backfill", "--pool", "beta", "--from", str(DAY),

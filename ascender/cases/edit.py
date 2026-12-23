@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
 from ascender import inbox, ledger, unattended
-from ascender.cases import ended_cards, merge_offers, store
+from ascender.cases import ended_cards, main_goal, merge_offers, store
 
 OWNER_CLOSE = ("nothing-to-do", "cant-tell")
 #: A launch in these states may still be running (stages.IN_FLIGHT; kept
@@ -80,7 +80,8 @@ def merge(workspace: Path, keep_id: str, other_id: str, *, who: str, source: str
                                     "key_text": s.get("key_text"), "source": s.get("source"),
                                     "what": s.get("what"), "pool_id": s.get("pool_id"),
                                     "title": s.get("title"), "snapshot_id": d,
-                                    "level": (s.get("levels") or {}).get(d)})
+                                    "level": (s.get("levels") or {}).get(d),
+                                    "goals": s.get("goals") or []})
     keep["questions"] += [x for x in other.get("questions") or [] if x not in keep["questions"]]
     kept = _keep_twin_answers(keep, other)
     if other["pool_id"] != keep["pool_id"]:
@@ -91,13 +92,15 @@ def merge(workspace: Path, keep_id: str, other_id: str, *, who: str, source: str
     store.mark_closed(other, {"as": kind, "reason": reason, "who": who, "source": source,
                               "at": at, "into": keep_id})
     other["links"]["merged_into"] = keep_id
+    goal_ev = main_goal.refresh(keep, main_goal.Context(workspace), what=f"merged {other_id} in",
+                                who=who, source=source, at=at)
     q.save(keep)
     q.save(other)
     ending = merge_offers.end_settled(workspace, by=f"ascender case merge ({source})",
                                       answering=answering, at=at)
     # The merged finding's own cards that can never work now (issue #37).
     dead = ended_cards.end(workspace, other, by=f"ascender case merge ({source})", at=at)
-    q.add_events(keep_id, [_ev(kind, keep, who, source, at,
+    q.add_events(keep_id, ([goal_ev] if goal_ev else []) + [_ev(kind, keep, who, source, at,
                                {"from": other_id, "reason": reason,
                                 "fingerprints": sorted(store.fingerprints(other)),
                                 "ended_items": ending,
@@ -158,14 +161,18 @@ def split(workspace: Path, case_id: str, fingerprints: Sequence[str], *, cause_l
     new["links"]["split_from"] = case_id
     case["signals"] = [s for s in case["signals"] if s["fingerprint"] not in move]
     case["links"]["split_into"].append(new["case_id"])
+    ctx = main_goal.Context(workspace)
+    main_goal.refresh(new, ctx, what=f"split from {case_id}", event=False)
+    goal_ev = main_goal.refresh(case, ctx, what=f"split into {new['case_id']}", who=who,
+                                source=source, at=at)
     q.save(new)
     q.save(case)
-    q.add_events(case_id, [_ev("split", case, who, source, at,
-                               {"into": new["case_id"], "fingerprints": move,
-                                "reason": reason})])
+    q.add_events(case_id, ([goal_ev] if goal_ev else []) + [_ev(
+        "split", case, who, source, at, {"into": new["case_id"], "fingerprints": move,
+                                         "reason": reason})])
     q.add_events(new["case_id"], [_ev("split", new, who, source, at,
                                       {"from": case_id, "fingerprints": move,
-                                       "reason": reason})])
+                                       "reason": reason, "goal": new["goal"]["goal_id"]})])
     q.append_grouping(new["case_id"],
                       f"## {title}\n\nSplit from `{case_id}` by {who} ({source}) on {at[:10]}: "
                       f"{reason}\n")
@@ -274,39 +281,60 @@ def reopen(workspace: Path, case_id: str, *, reason: str, who: str, source: str,
     return case
 
 
-def name_goal(workspace: Path, case_id: str, goal: str, *, who: str, source: str,
+def name_goal(workspace: Path, case_id: str, goal: Optional[str], *, who: str, source: str,
               reason: str, at: Optional[str] = None,
-              environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
-    """Link a finding in progress that names no goal to one of its pool's
-    goals in objective.yaml (#252, item 8). Before, only a merge into a
-    finding with a goal could do it. A finding that already names a goal
-    keeps it: this does not change one goal for another."""
-    _check(who, source, "naming a finding's goal", environ)
+              environ: Optional[Mapping[str, str]] = None, auto: bool = False
+              ) -> dict[str, Any]:
+    """The owner chooses a finding's main goal: one of its pool's goals in
+    objective.yaml (#252, item 8; #489). It may change a goal already
+    named. `auto` (no `goal`) hands the main goal back to the order
+    ascender.cases.main_goal gives. Refused while the plan is approved:
+    the main goal is locked to the goal the plan was made for, so the plan
+    must go back first."""
+    what = "choosing a finding's goal" if not auto else "handing a finding's goal back"
+    _check(who, source, what, environ)
     if not str(reason or "").strip():
-        raise EditError("naming a finding's goal: say why (--reason)")
+        raise EditError(f"{what}: say why (--reason)")
+    if auto == (goal is not None):
+        raise EditError(f"{what}: name a goal (--goal), or --auto, not both")
     ws = Path(workspace)
     q = store.LocalWorkQueue(ws)
     case = q.get(case_id)
     if case["status"] != "open":
         raise EditError(f"finding {case['case_id']} is done; reopen it first")
-    named = (case.get("goal") or {}).get("goal_id")
-    if named:
-        raise EditError(f"finding {case['case_id']} already names goal {named!r}")
+    locked, held = main_goal.locked_goal(case)
+    if locked:
+        raise EditError(f"finding {case['case_id']}'s plan is approved, so its main goal is "
+                        f"locked to {held or 'none'}; send the plan back first")
     pool = str(case["pool_id"])
     goals = store.goal_priorities(ws).get(pool) or {}
-    if goal not in goals:
+    if not auto and goal not in goals:
         raise EditError(f"{goal!r} is not a goal of pool {pool} in objective.yaml"
                         + (f" (its goals: {', '.join(sorted(goals))})" if goals else ""))
     at = at or ledger.now_text()
-    was = (case.get("goal") or {}).get("why")
-    case["goal"] = {"goal_id": goal, "priority": goals[goal], "why": None}
+    old = dict(case.get("goal") or {})
+    ctx = main_goal.Context(ws)
+    if auto:
+        case["goal"] = dict(old, chosen=None, step=None)
+    else:
+        case["goal"] = {"goal_id": goal, "priority": goals[goal], "why": None, "step": "owner",
+                        "chosen": {"who": who, "source": source, "at": at, "reason": reason}}
+    main_goal.refresh(case, ctx, what="the owner's choice", event=False)
+    new = case["goal"]
     q.save(case)
     q.add_events(case["case_id"], [_ev("goal-named", case, who, source, at,
-                                       {"goal": goal, "priority": goals[goal],
-                                        "reason": reason, "was_why": was})])
-    q.append_grouping(case["case_id"],
-                      f"## Goal named\n\n`{goal}` (objective.yaml, pool {pool}), named by "
-                      f"{who} ({source}) on {at[:10]}: {reason}\n")
+                                       {"goal": new.get("goal_id"),
+                                        "priority": new.get("priority"),
+                                        "reason": reason, "was": old.get("goal_id"),
+                                        "was_why": old.get("why"),
+                                        **({"auto": True, "step": new.get("step")}
+                                           if auto else {})})])
+    text = (f"handed back to the order of goals by {who} ({source}) on {at[:10]}; it is now "
+            f"`{new.get('goal_id') or 'none'}`" if auto else
+            f"`{goal}` (objective.yaml, pool {pool}), chosen by {who} ({source}) on {at[:10]}"
+            + (f" in place of `{old['goal_id']}`" if old.get("goal_id")
+               and old.get("goal_id") != goal else ""))
+    q.append_grouping(case["case_id"], f"## Goal named\n\n{text}: {reason}\n")
     return case
 
 
@@ -352,8 +380,11 @@ def ask(workspace: Path, question: str, *, pool_id: Optional[str], who: str, sou
         pool_id=pool_id, namespace=pool.namespace, title=text[:120], cause_label=label,
         baseline=(store.snapshot_baseline(ws, snap) if snap else
                   {"snapshot_id": None, "note": "no snapshot yet"}),
-        goal={"goal_id": goal, "priority": goals.get(goal) if goal else None,
-              "why": None if goal else "not named when the question was asked"},
+        goal=({"goal_id": goal, "priority": goals.get(goal), "why": None, "step": "owner",
+               "chosen": {"who": who, "source": source, "at": at,
+                          "reason": "named with the question"}} if goal else
+              {"goal_id": None, "priority": None,
+               "why": "not named when the question was asked"}),
         opened_by=who, opened_from="question", at=at)
     case["questions"].append(entry)
     q.save(case)

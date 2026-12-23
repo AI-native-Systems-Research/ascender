@@ -23,9 +23,15 @@ no longer exists is not a question.
       server-in-two-pools shows it. A day that cannot place the server
                           (an EPP in its namespace gave no usable endpoint
                           list, or the pods' names are not known) says
-                          nothing. A server in two pools' endpoint lists is
+                          nothing. Servers in two pools' endpoint lists are
                           looked at again only on a day whose lists were
-                          read and usable for both pools
+                          read and usable for each of the card's pools. The
+                          card for a set of pools (issue #420) stays open
+                          while any server is in all of their lists; when
+                          its servers are in another set's lists instead,
+                          it says so and names that card. An older card for
+                          one pod is marked "replaced by" the card for the
+                          set of pools the pod is in now
       pool-no-servers     the day's servers check counted servers for the
                           pool again (or it is not in cluster.yaml any more)
 
@@ -150,30 +156,65 @@ def _lists_usable(summary: Mapping[str, Any], facts: Mapping[str, Any], pools: S
     InferencePools with a usable list)."""
     if not facts.get("lists_day") or not pools:
         return False
-    sv = _servers(summary)
-    cc = summary.get("cluster_checks") or {}
-    tr = cc.get("traffic") or {}
-    lists = (((tr.get("cluster") or {}).get("endpoint_lists") or {}).get("inference_pools")
-             or {})
-    prov = set((sv.get("provisional_pools") or {})) | set(tr.get("provisional_pools") or {})
-    for pid in pools:
-        pid = str(pid)
-        p = (sv.get("pools") or {}).get(pid) or {}
-        if p.get("servers_from") == "endpoint_lists" or pid in prov:
-            continue
-        pns = str(p.get("namespace") or ns)
-        ips = [str(x.get("name")) for x in ((tr.get("pools") or {}).get(pid) or {})
-               .get("inference_pools") or [] if isinstance(x, Mapping)]
-        if not ips or any((lists.get(f"{pns}/{ip}") or {}).get("state") != "usable"
-                          for ip in ips):
-            return False
-    return True
+    return poolmod.lists_usable(summary, pools, ns)
+
+
+def _overlap_card(cards: Optional[list[tuple[dict[str, Any], dict[str, Any]]]],
+                  t: Mapping[str, Any]) -> str:
+    """`card <ID>` for the card about servers set `t`, or words for one not
+    written yet."""
+    it = placed.card_of(cards or [], str(t.get("kind")), t.get("key") or [])
+    return (f"card {it['item_id']}" if it is not None else
+            "the change check's card for that day")
+
+
+def _overlap_cleared(facts: Mapping[str, Any], t: Mapping[str, Any], snap_id: str,
+                     cards: Optional[list[tuple[dict[str, Any], dict[str, Any]]]],
+                     pods: Sequence[str]) -> str:
+    """Why a card about servers a set of pools' endpoint lists share is
+    over: none of them is shared by those pools any more, or they are now
+    shared by another set of pools (named, never "in one pool")."""
+    ns, pools = str(t.get("namespace") or ""), list(t.get("pools") or [])
+    mine = set(pods)
+    other = [x for x in (facts.get("things") or {}).values()
+             if poolmod.by_lists(x) and str(x.get("namespace") or "") == ns
+             and mine & set(x.get("pods") or [])]
+    if other:
+        return (f"not needed: on {snap_id} the servers in {ns} that pools "
+                f"{poolmod._and(pools)} shared are now in the endpoint lists of another set "
+                "of pools: "
+                + "; ".join(f"pools {poolmod._and(x.get('pools') or [])} "
+                            f"({_overlap_card(cards, x)})" for x in other)
+                + ". That card asks about them")
+    return (f"not needed: on {snap_id} no server in {ns} is in the endpoint lists of pools "
+            f"{poolmod._and(pools)} together any more (the lists were usable for each of them "
+            "that day)")
+
+
+def _replaced(facts: Mapping[str, Any], t: Mapping[str, Any], snap_id: str,
+              cards: Optional[list[tuple[dict[str, Any], dict[str, Any]]]]) -> Optional[str]:
+    """For an older card about one pod in two pools' endpoint lists: the
+    card for the set of pools it is in now, which replaces it; None when the
+    pod is in no such set that day."""
+    ns, pod = str(t.get("namespace") or ""), str(t.get("pod") or "")
+    for x in (facts.get("things") or {}).values():
+        if poolmod.by_lists(x) and str(x.get("namespace") or "") == ns and \
+                pod in (x.get("pods") or []):
+            return (f"replaced by {_overlap_card(cards, x)}: on {snap_id} server {pod} in {ns} "
+                    f"is one of {x.get('servers')} servers in the endpoint lists of pools "
+                    f"{poolmod._and(x.get('pools') or [])}, and that one card asks about them "
+                    "all")
+    return None
 
 
 def _cleared(summary: Mapping[str, Any], facts: Mapping[str, Any], t: Mapping[str, Any],
-             snap_id: str, declared: Optional[Sequence[str]]) -> Optional[str]:
+             snap_id: str, declared: Optional[Sequence[str]],
+             cards: Optional[list[tuple[dict[str, Any], dict[str, Any]]]] = None,
+             item: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """Why a server or pool card's question is gone on `snap_id`, or None
-    when the day still shows it or could not tell."""
+    when the day still shows it or could not tell. `cards`: the pool cards
+    (placed.pool_cards), to name a card that replaces this one. `item`: the
+    card, for the servers it last counted."""
     if not facts.get("servers_ok") or _key(t) in (facts.get("things") or {}):
         return None
     kind, ns = t.get("kind"), str(t.get("namespace") or "")
@@ -218,6 +259,14 @@ def _cleared(summary: Mapping[str, Any], facts: Mapping[str, Any], t: Mapping[st
         if t.get("from") == "endpoint_lists" and not _lists_usable(
                 summary, facts, list(t.get("pools") or []), ns):
             return None
+        if poolmod.by_lists(t):
+            last = ((item or {}).get("overlap") or {}).get("pods")
+            pods = [str(p) for p in (last if isinstance(last, list) else t.get("pods") or [])]
+            return _overlap_cleared(facts, t, snap_id, cards, pods)
+        if t.get("pod") and t.get("from") == "endpoint_lists":
+            why = _replaced(facts, t, snap_id, cards)
+            if why:
+                return why
         if t.get("pod"):
             where = ("is in one pool's endpoint list only" if t.get("from") == "endpoint_lists"
                      else "is claimed by one pool only, or gone")
@@ -259,6 +308,7 @@ def end_cleared(ws: Path, snap_id: str, cluster: Any = None, at: Optional[str] =
 
     declared = list(cluster.pool_ids()) if cluster is not None else None
     close: list[tuple[str, str, str]] = []
+    cards: Optional[list[tuple[dict[str, Any], dict[str, Any]]]] = None
     for it in inbox.walk(ws):
         if it["state"] != "open" or not str(it.get("day") or "") < snap_id:
             continue
@@ -284,7 +334,9 @@ def end_cleared(ws: Path, snap_id: str, cluster: Any = None, at: Optional[str] =
                 if why:
                     close.append(("cleared", iid, why))
         elif kind in SERVER_KINDS and "cleared" in want:
-            why = _cleared(summary, facts_of(snap_id), t, snap_id, declared)
+            if cards is None and kind == "server-in-two-pools":
+                cards = placed.pool_cards(ws)
+            why = _cleared(summary, facts_of(snap_id), t, snap_id, declared, cards, it)
             if why and not shown_later(_key(t)):
                 close.append(("cleared", iid, why))
     for part, iid, why in close:

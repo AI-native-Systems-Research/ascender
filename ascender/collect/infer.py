@@ -4,6 +4,8 @@
   labels. With one pool in a namespace, the namespace is enough (C2). With
   several, the pool's server label decides. Prometheus spells a label
   `llm-d.ai/guide` as `llm_d_ai_guide`; both spellings are matched.
+- The pods a pool's own InferencePool selects, for a pool that shares its
+  namespace and declares no server label.
 - The pool name each EPP serves, from its `--pool-name` argument.
 - Each pod's component: the role label (prefill, decode, ...), or "epp" for
   an EPP's pods.
@@ -125,6 +127,52 @@ def membership(pods: Optional[Mapping[str, Any]], cluster: scope.Cluster,
         out.append({"what": "pool_pods", "pool": p.id, "namespace": namespace,
                     "value": got.get(p.id, []), "from": by})
     return out
+
+
+def pool_selector(obj: Mapping[str, Any]) -> dict[str, str]:
+    """The labels an InferencePool selects its pods by (v1 and v1alpha2)."""
+    sel = (obj.get("spec") or {}).get("selector") or {}
+    if isinstance(sel, Mapping) and isinstance(sel.get("matchLabels"), Mapping):
+        sel = sel["matchLabels"]
+    return {str(k): str(v) for k, v in (sel or {}).items()
+            if not isinstance(v, (dict, list))} if isinstance(sel, Mapping) else {}
+
+
+def selected_pods(pods: Optional[Mapping[str, Any]], cluster: scope.Cluster, pool: scope.Pool,
+                  inference_pools: Optional[Mapping[str, Any]]
+                  ) -> tuple[list[str], Optional[str]]:
+    """The pods the pool's own InferencePool selects, and the selector in
+    words, for a pool that shares its namespace and declares no
+    server_label (issue #252). Without the label, the pool's pods can't be
+    told apart by it, but the saved InferencePool says which pods it
+    serves. A pod another InferencePool of the namespace also selects is
+    left out: it can't be told which pool it is. ([], None) when the pool
+    has a server_label, is alone in its namespace, declares no
+    InferencePool, or none of its InferencePools was saved with a
+    selector."""
+    if (pool.server_label is not None or not cluster.shares_namespace(pool.id)
+            or not pool.inference_pools or not inference_pools):
+        return [], None
+    entries = [{"name": str(_meta(o).get("name") or ""), "selector": pool_selector(o)}
+               for o in items(inference_pools)]
+    mine = [e for e in entries if e["name"] in pool.inference_pools and e["selector"]]
+    theirs = [e["selector"] for e in entries
+              if e["name"] not in pool.inference_pools and e["selector"]]
+    if not mine:
+        return [], None
+
+    def picks(labels: Mapping[str, Any], sel: Mapping[str, str]) -> bool:
+        return all(str(labels.get(k)) == v for k, v in sel.items())
+    names = []
+    for p in items(pods):
+        labels = _meta(p).get("labels") or {}
+        if (any(picks(labels, e["selector"]) for e in mine)
+                and not any(picks(labels, s) for s in theirs)):
+            names.append(str(_meta(p).get("name")))
+    words = "; ".join(f"InferencePool {e['name']}: "
+                      + ", ".join(f"{k}={v}" for k, v in sorted(e["selector"].items()))
+                      for e in mine)
+    return sorted(names), words
 
 
 def component_of(pod: Mapping[str, Any], pool: scope.Pool, epp_names: Iterable[str]) -> str:

@@ -225,11 +225,6 @@ def _read(argv: Sequence[str], settings: kube.KubeSettings, runner: kube.Runner,
 def pool_entry(obj: Mapping[str, Any]) -> dict[str, Any]:
     """What discovery keeps of one InferencePool."""
     spec = obj.get("spec") or {}
-    sel = spec.get("selector") or {}
-    if isinstance(sel, Mapping) and isinstance(sel.get("matchLabels"), Mapping):
-        sel = sel["matchLabels"]
-    selector = {str(k): str(v) for k, v in (sel or {}).items()
-                if not isinstance(v, (dict, list))} if isinstance(sel, Mapping) else {}
     ref = spec.get("endpointPickerRef") or spec.get("extensionRef") or {}
     epp = str(ref.get("name")) if isinstance(ref, Mapping) and ref.get("name") else None
     ports = spec.get("targetPorts")
@@ -241,7 +236,7 @@ def pool_entry(obj: Mapping[str, Any]) -> dict[str, Any]:
     return {"namespace": str(_meta(obj).get("namespace") or ""),
             "name": str(_meta(obj).get("name") or ""),
             "api_version": str(obj.get("apiVersion") or ""),
-            "selector": selector, "epp_service": epp, "port": port}
+            "selector": infer.pool_selector(obj), "epp_service": epp, "port": port}
 
 
 def thanos_url(routes: Optional[Mapping[str, Any]]) -> Optional[str]:

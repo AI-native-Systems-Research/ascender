@@ -48,6 +48,8 @@ import json
 import os
 from pathlib import Path
 
+from detectors.core import cli_args
+
 
 def _ws(args: argparse.Namespace) -> Path:
     from ascender.recorder import cli as rcli
@@ -515,7 +517,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     q = ws(sub.add_parser("onboard", help="fit every rule for one pool; writes a draft"))
     q.add_argument("--pool", required=True)
     q.add_argument("--day", default=None, help="the newest stored day to read (default: newest)")
-    q.add_argument("--window", type=int, default=7, help="how many stored days to read")
+    q.add_argument("--window", type=cli_args.at_least(1), default=7, help="how many stored days to read")
     q.add_argument("--so-far", action="store_true",
                    help="fit from today's data so far (`ascender record so-far`), not a "
                         "stored day")
@@ -534,7 +536,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     q = ws(sub.add_parser("baselines", help="learn baselines from stored days; writes a draft"))
     q.add_argument("--pool", required=True)
     q.add_argument("--upto", default=None)
-    q.add_argument("--days", type=int, default=None, help="only the newest N stored days")
+    q.add_argument("--days", type=cli_args.at_least(1), default=None, help="only the newest N stored days")
     q.add_argument("--from-replay", default=None, help="also read a replay.json's values")
     q.add_argument("--so-far", action="store_true",
                    help="from the rules' verdict on today's data so far (`ascender record "
@@ -585,7 +587,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                                          "nothing to do"))
     q.add_argument("--pool", required=True)
     q.add_argument("--upto", default=None)
-    q.add_argument("--days", type=int, default=None)
+    q.add_argument("--days", type=cli_args.at_least(1), default=None)
     q.set_defaults(func=_health)
     q = sub.add_parser("tools", help="the pinned prometheus and promtool")
     q.add_argument("action", choices=["install", "show"])
@@ -630,7 +632,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     q.add_argument("run", nargs="?", default=None, help="finish: the prepared run folder")
     q.add_argument("--pool", default=None)
     q.add_argument("--by", required=True, help="who runs the sweep (the agent)")
-    q.add_argument("--days", type=int, default=7, help="prepare: the newest N stored days")
+    q.add_argument("--days", type=cli_args.at_least(1), default=7, help="prepare: the newest N stored days")
     q.set_defaults(func=_sweep)
     q = sub.add_parser("change", help="the owner changes one rule's fit for one pool: on, "
                                       "off, or its alert levels")

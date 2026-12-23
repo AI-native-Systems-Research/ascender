@@ -127,6 +127,12 @@ findings as the item's words say, and needs the owner's reason as
 owner runs `ascender case merge` on the same two findings instead, the
 card closes by itself.
 
+A grouping question (`grouping-unsure`) is answered here too.
+`one-case` puts the waiting flags in one finding, and `separate` gives
+each its own. `watch-only` opens no finding and stops the flags waiting.
+`say` needs the owner's words as `--note`; the flags wait for the next
+grouping.
+
 A traffic stop (`traffic-stop`) is answered here too. `confirm-epp` runs
 `ascender pool confirm-epp` for the pool and the item's day, with the
 router the owner names as `--value`. `wait` records the choice; `say`
@@ -157,10 +163,12 @@ other choices are recorded and change nothing.
 
 A server card (`server-in-no-pool`, `server-in-two-pools`,
 `pool-no-servers`) offers only choices that can be acted on. Servers in
-two pools' endpoint lists offer only `wait`. When both pools are
-declared, nothing in `cluster.yaml` can settle that. When one is a
-provisional pool, the card says how to add its InferencePool to the
-other pool. These cards, and a `possible-new-pool` card whose
+two pools' endpoint lists are one card per set of pools, with the pods
+as evidence, and it offers only `wait` and `say`; neither edits
+anything. `wait` means Ascender stops asking while the overlap lasts.
+The card says how to merge the pools, which helps only when they are
+one pool behind two routers. When one is a provisional pool, the card
+says how to add its InferencePool to the other pool. These cards, and a `possible-new-pool` card whose
 InferencePool is now watched as a provisional pool, close by themselves
 on a later day once what they asked about is gone; the handled note says
 why. A closed card needs no answer. Servers in no endpoint list are not

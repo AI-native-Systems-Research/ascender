@@ -593,3 +593,21 @@ def test_every_edit_a_pool_card_offers_can_be_made(ws):
             assert ops, (table, choice)
             seen.add(kind)
     assert "servers-undeclared-ns" in seen and set(things) <= seen
+
+
+@pytest.mark.parametrize("rule_on", [False, True], ids=["rule-off", "rule-on"])
+def test_servers_a_set_of_pools_lists_share_ask_as_one_card(ws, rule_on):
+    """The one card per set of pools (issue #420) still asks, with the
+    standing rule on or off, and cluster.yaml is not changed."""
+    if rule_on:
+        _rule_on(ws)
+    iid = _item(ws, {"kind": "server-in-two-pools", "key": ["main-serving", "main+other"],
+                     "pool_id": "_cluster", "namespace": "main-serving",
+                     "pools": ["main", "other"], "pods": ["p-0", "p-1"], "servers": 2,
+                     "from": "endpoint_lists"},
+                choices=("wait", "say"))
+    doc = _pick(ws)
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    if rule_on:
+        assert [a["item"] for a in doc["asked"]] == [iid]
+    assert _state(ws, iid) == "open"
