@@ -786,7 +786,7 @@ def _cmd(args: argparse.Namespace) -> int:
     if not args.confirm:
         print("These are new reads on past days: the owner's go (A6). Re-run with --confirm "
               "--who <the owner's name>.")
-        return record._refuse(total, ws)
+        return record._refuse(total, ws, args.pause)
     if total == 0:
         print("Nothing to send.")
         return 0

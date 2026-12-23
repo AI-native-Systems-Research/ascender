@@ -163,7 +163,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         environ: Optional[dict[str, str]] = None,
         run_detect: Optional[Callable[..., Any]] = None,
         out: Callable[[str], None] = print) -> int:
-    from ascender.recorder import daily as rdaily, record
+    from ascender.recorder import daily as rdaily, pace, record
     ws = Path(ws).expanduser().resolve()
     now = now or _now()
     cluster = scope.load_cluster(ws / "cluster.yaml")
@@ -183,7 +183,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
             due_days = [date.fromisoformat(d) for d in due]
             plan = rdaily.preview_plan(ws, due_days) if len(cluster.pools) > 1 else None
             n = plan["total"] if plan else rdaily.preview_requests(ws, due_days)
-            out(f"1. Record {', '.join(due)}: {n} GET requests, one at a time, to "
+            out(f"1. Record {', '.join(due)}: {n} GET requests, {pace.words(pause_s)}, to "
                 f"{record._prom_host(ws)} (the same count as `ascender record daily`).")
             for line in rdaily.plan_lines(plan) if plan else []:
                 out(line)
@@ -416,7 +416,8 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                    help="actually do it (without it, only print the plan)")
     p.add_argument("--no-kube", action="store_true", help="do not run kubectl this time")
     p.add_argument("--pause", type=float, default=0.5,
-                   help="seconds between Prometheus requests (default %(default)s)")
+                   help="seconds between Prometheus requests (default %(default)s; shorter "
+                        "only when cluster.yaml's prometheus.min_pause_s allows it)")
     p.set_defaults(func=_cmd_run)
     sub = p.add_subparsers(dest="snapshot_command")
     w = sub.add_parser("wrap", help="wrap the Phase 0 day folders as snapshots (offline)")

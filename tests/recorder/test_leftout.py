@@ -486,7 +486,7 @@ def test_a_failed_series_count_is_counted_as_a_failed_request(ws):
 
 
 @pytest.mark.parametrize("client", [lambda: Answering(ok=False, status=500), CountRefused])
-def test_confirm_exits_1_when_a_stop_ends_the_pool(ws, capsys, monkeypatch, client):
+def test_confirm_exits_1_when_a_stop_ends_the_pool(no_pause_floor, ws, capsys, monkeypatch, client):
     c = client()
     monkeypatch.setattr(record, "client_from_workspace", lambda _ws: c)
     rc = cli.main(["record", "left-out", "--pool", "alpha", "--from", str(DAY), "--confirm",
