@@ -1335,10 +1335,12 @@ def _series_changes(ctx: Context, sec: Section, look: Optional[Look], days: list
 
     A pod began on a day when the day before holds no series of it (with
     no day before, when its first reading is after 00:00). It ended when
-    its last reading is before 23:00 and the next day read holds none of
-    it, or when the day before held it and this day holds none. "The day
-    before" is the calendar day before, saved and read: an older saved
-    day can't tell on which day in between a pod began or ended."""
+    its last reading is before 23:00 and the next day holds none of it
+    (with no next day, on its last reading alone), or when the day before
+    held it and this day holds none. "The day before" and "the next day"
+    are the calendar day before and after, saved and read: an older or a
+    later saved day can't tell on which day in between a pod began or
+    ended."""
     d = sec.data
     d["series_changes"] = []
     d["series_read"] = {}
@@ -1370,7 +1372,8 @@ def _series_changes(ctx: Context, sec: Section, look: Optional[Look], days: list
                 continue
             prev = spans[i - 1] if i > 0 and days[i - 1] == _day_before(day) else None
             prev_day = days[i - 1] if prev is not None else None
-            last = i == len(days) - 1
+            # With the calendar day after not saved, judge as on the last day.
+            last = i == len(days) - 1 or days[i + 1] != _day_before(day, -1)
             nxt = None if last else spans[i + 1]
             began = [{"pod": p, "first_hour": _hhmm(a)} for p, (a, _b) in sorted(cur.items())
                      if (p not in prev if prev is not None else a > 0)]
