@@ -105,10 +105,11 @@ function drawPanel() {
   const about = aboutWords();
   let head = panel.querySelector(".bp-head");
   if (!head) {
+    // One row: the title, what it is about, the thread's tools (New chat),
+    // then the window's own: Expand and Close.
     head = h("div", { class: "bp-head" }, h("strong", {}, "Helper"),
-      h("span", { class: "bp-about muted small" }),
-      h("button", { type: "button", class: "bp-close", "aria-label": "Close the helper",
-        onclick: () => toggle(false) }, icon("close", 16)));
+      h("span", { class: "bp-about muted small" }), h("span", { class: "thread-tools" }),
+      expandTool(), tool("close", "Close the helper", () => toggle(false)));
     panel.appendChild(head);
   }
   const words = head.querySelector(".bp-about");
@@ -118,19 +119,21 @@ function drawPanel() {
   if (old && old.dataset.key === key) return;
   const typed = old && old.querySelector("textarea") ? old.querySelector("textarea").value : "";
   const el = thread(key, key === GENERAL ? ["What is the standing rule?", "What waits on me first?",
-    "What does a go cost?"] : ["What is this card asking me?", "What happens if I say no?"], true);
+    "What does a go cost?"] : ["What is this card asking me?", "What happens if I say no?"]);
   if (old) old.replaceWith(el); else panel.appendChild(el);
+  head.querySelector(".thread-tools").replaceWith(tools(el));
   const ta = el.querySelector("textarea");
   if (ta && typed) { ta.value = typed; ta.dispatchEvent(new Event("input")); }
 }
 
 // One thread's element, for the pane or the panel. `key`: a case ID, or
-// "general". `inPanel`: the floating panel's, with the Expand button.
-export function thread(key, prompts = [], inPanel = false) {
+// "general". Its tools (New chat) are a separate element, tools(el), for
+// the caller to put in its heading.
+export function thread(key, prompts = []) {
   const t = talk(key);
   const el = h("div", { class: "thread", dataset: { key } });
   el._prompts = prompts;
-  el._inPanel = inPanel;
+  el._tools = h("span", { class: "thread-tools", role: "toolbar", "aria-label": "Helper tools" });
   t.views.add(el);
   draw(key, el);
   if (!t.loaded) {
@@ -141,6 +144,8 @@ export function thread(key, prompts = [], inPanel = false) {
   }
   return el;
 }
+
+export function tools(el) { return el._tools; }
 
 function redraw(key) {
   const t = talk(key);
@@ -156,7 +161,10 @@ function draw(key, el) {
   const old = el.querySelector("textarea");
   const typed = old ? old.value : "";
   const focused = old && document.activeElement === old;
+  const bar = el._tools;
+  const barFocused = bar.contains(document.activeElement);
   clear(el);
+  clear(bar);
   if (!s.command || s.problem) {
     el.appendChild(h("cds-inline-notification", { kind: "info", "low-contrast": true,
       "hide-close-button": true,
@@ -168,14 +176,13 @@ function draw(key, el) {
     return;
   }
   const busy = !!(t.live && t.live.state === "running");
-  // The toolbar: icon buttons, each with its name as its tooltip and label.
+  // The tools: icon buttons, each with its name as its tooltip and label.
   const nothing = !t.turns.length;
-  el.appendChild(h("div", { class: "thread-tools", role: "toolbar", "aria-label": "Helper tools" },
-    tool("chat--launch", busy ? "New chat (wait for the reply, or stop it)"
-      : nothing ? "New chat (nothing to clear yet)" : "New chat",
-    () => newChat(key), busy || nothing),
-    el._inPanel ? tool(big ? "minimize" : "maximize", big ? "Collapse" : "Expand", expand,
-      false, "expand") : null));
+  const fresh = tool("chat--launch", busy ? "New chat (wait for the reply, or stop it)"
+    : nothing ? "New chat (nothing to clear yet)" : "New chat",
+  () => newChat(key), busy || nothing);
+  bar.appendChild(fresh);
+  if (barFocused && !fresh.disabled) fresh.focus();
   // The welcome comes first, always: what the helper is for and what it can do.
   const msgs = h("div", { class: "msgs", role: "log", "aria-live": "polite" },
     bubble("helper", s.welcome || s.only_buttons || ""));
@@ -219,15 +226,17 @@ function tool(name, label, onclick, off, cls = "") {
 
 // Expand / Collapse: the floating panel switches between its own size and
 // a big one (app.css .bot-panel.big). The button keeps the focus.
+function expandTool() {
+  return tool(big ? "minimize" : "maximize", big ? "Collapse" : "Expand", expand, false, "expand");
+}
+
 function expand() {
   big = !big;
   const panel = document.getElementById("bot-panel");
   panel.classList.toggle("big", big);
-  const el = panel.querySelector(".thread");
-  if (!el) return;
-  draw(el.dataset.key, el);
-  const b = el.querySelector(".tool.expand");
-  if (b) b.focus();
+  const b = expandTool();
+  panel.querySelector(".bp-head .expand").replaceWith(b);
+  b.focus();
 }
 
 // One turn. The owner's words are plain text, in a bubble at the right; the

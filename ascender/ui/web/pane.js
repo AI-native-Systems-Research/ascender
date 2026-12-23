@@ -439,8 +439,16 @@ function findingPane(d) {
     resolution(d),
     nextStep(d),
     acc,
-    section("Ask about this finding", helper.thread(d.case_id, quickPrompts(d))),
+    ask(d),
   ];
+}
+
+// The helper's thread for this finding, with its tools (New chat) at the
+// right of the heading.
+function ask(d) {
+  const el = helper.thread(d.case_id, quickPrompts(d));
+  return h("section", { class: "sec" }, h("div", { class: "sec-bar" },
+    h("h3", { class: "sec-head" }, "Ask about this finding"), helper.tools(el)), el);
 }
 
 // The study's answer (the final one, a draft, or a set-aside round's).

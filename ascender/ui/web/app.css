@@ -243,8 +243,9 @@ svg.strip .run { fill: none; stroke: var(--cds-interactive); stroke-width: 1.2; 
 .bot-panel[hidden] { display: none; }
 .bp-head { display: flex; align-items: center; gap: var(--u); margin-bottom: var(--u); min-width: 0; }
 .bp-about { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bp-close { flex: none; margin-left: auto; border: 0; background: transparent; color: var(--cds-text-primary); cursor: pointer;
-  width: 32px; height: 32px; }
+.bp-head .tool, .bp-head .thread-tools { flex: none; }
+/* A gap between the thread's tools and the window's (Expand, Close). */
+.bp-head .thread-tools { margin-right: var(--u); }
 .bot-panel .thread { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .bot-panel .msgs { flex: 1; min-height: 120px; }
 /* Expanded (the toolbar's Expand button): wider, and as tall as the room
@@ -255,8 +256,11 @@ svg.strip .run { fill: none; stroke: var(--cds-interactive); stroke-width: 1.2; 
     height: calc(100vh - var(--hdr) - 13 * var(--u)); }
   .bot-panel.big .msgs { max-height: none; }
 }
-/* The helper's toolbar: a row of icon buttons, first "New chat". */
-.thread-tools { display: flex; justify-content: flex-end; gap: 4px; margin-bottom: var(--u); }
+/* A thread's tools (first "New chat"), in the heading of what shows it. */
+.thread-tools { display: flex; gap: 4px; }
+.sec-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--u);
+  margin-bottom: var(--u); }
+.sec-bar .sec-head { margin-bottom: 0; }
 .tool { width: 32px; height: 32px; border: 0; border-radius: 6px; background: transparent;
   color: var(--cds-icon-primary, var(--cds-text-primary)); display: inline-flex; align-items: center;
   justify-content: center; cursor: pointer; }

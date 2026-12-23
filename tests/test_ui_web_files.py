@@ -99,14 +99,17 @@ def test_the_helpers_markdown_classes_are_its_own():
 
 
 def test_only_the_floating_panel_can_expand():
-    """Expand is in the floating panel's toolbar, not the pane's thread.
-    Its icons are vendored, and the big size is kept to wide screens."""
+    """Expand is in the floating panel's top row, next to Close, not in
+    the pane. New chat goes where each one puts the thread's tools. The
+    icons are vendored, and the big size is kept to wide screens."""
     js = (WEB / "helper.js").read_text(encoding="utf-8")
     css = (WEB / "app.css").read_text(encoding="utf-8")
     icons = (WEB / "vendor" / "icons.js").read_text(encoding="utf-8")
     pane = (WEB / "pane.js").read_text(encoding="utf-8")
-    assert "el._inPanel ? tool(" in js and '"Expand"' in js and '"Collapse"' in js
-    assert re.search(r"helper\.thread\([^()]*\([^()]*\)\)", pane)   # no third argument
+    head = js.split('head = h("div", { class: "bp-head" }', 1)[1].split(";", 1)[0]
+    assert head.index('"thread-tools"') < head.index("expandTool()") < head.index('tool("close"')
+    assert '"Expand"' in js and '"Collapse"' in js
+    assert "expand" not in pane and "helper.tools(el)" in pane
     assert '"maximize":' in icons and '"minimize":' in icons
     wide = css.split("@media (min-width: 672px) {", 1)[1].split("\n}\n", 1)[0]
     assert ".bot-panel.big {" in wide and ".bot-panel.big .msgs { max-height: none; }" in wide
