@@ -2185,7 +2185,11 @@ No real value goes into the repo either: not the cluster's shape, its
 measurements or the dates of its checks, and not a digest of any of them.
 So that check is local. `scripts/check_no_real_values.py` reads the real
 values from the workspace and searches the files given, or every tracked
-file; it prints only the file, the line and the kind of value. Install it
-once per clone as git's pre-push hook:
+file; it prints only the file, the line and the kind of value. Common data
+center GPU names (such as an H100 or an A100, with or without the vendor,
+size or form) are allowed: many clusters use the same few, and the code and
+docs name them as examples. The script keeps that list itself, the same for
+everyone. A GPU that is not on it is still found. Install it once per clone
+as git's pre-push hook:
 
     .venv/bin/python scripts/check_no_real_values.py --install-hook
