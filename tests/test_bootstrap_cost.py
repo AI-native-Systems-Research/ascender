@@ -373,6 +373,20 @@ def test_an_owners_value_headroom_can_use_is_taken(item):
     assert cost._set(doc, item) == item.split("=")[0]
 
 
+@pytest.mark.parametrize("item", ["cost.tier=Measured", "cost.tier=guess", "cost.tier=1",
+                                  "throughput.decode_tier=fast"])
+def test_a_tier_that_is_not_one_is_refused(item):
+    """A tier headroom would read as speculative is never written."""
+    doc = {"cost": {"tier": "speculative"},
+           "throughput": {"tier": "speculative", "decode_tier": "modeled"}}
+    with pytest.raises(cost.CostError, match="a tier is measured, modeled or speculative"):
+        cost._set(doc, item)
+    assert doc["cost"]["tier"] == "speculative"
+    assert doc["throughput"]["decode_tier"] == "modeled"
+    assert cost._set(doc, "cost.tier=measured") == "cost.tier"
+    assert doc["cost"]["tier"] == "measured"
+
+
 @pytest.mark.parametrize("raw", ["0", "-5", "fast", "true"])
 def test_a_throughput_headroom_cannot_use_is_refused(raw):
     doc = {"throughput": {"prefill_tokens_per_gpu_second": None}}

@@ -597,3 +597,36 @@ def test_the_report_says_there_is_no_dollar_total_not_nothing():
     assert "Sum of ACTIONABLE $/day: none" in lines and "not $0" in lines
     lines = "\n".join(_lines_totals({"totals": totals, "run": {"mode": "tokens_only"}}))
     assert "ACTIONABLE" not in lines
+
+
+# ── a section's tier, left empty or not a tier ───────────────────────────
+
+@pytest.mark.parametrize("tier", [None, "", "Measured", "guess", 1, True])
+def test_a_tier_that_is_not_one_is_read_as_speculative(tier):
+    """An empty or misspelled `tier` (or `decode_tier`) is an unknown tier:
+    speculative, the same as one left out, never a crash."""
+    from detectors.headroom.config import CostModel
+
+    cm = CostModel({"cost": {"tier": tier},
+                    "throughput": {"tier": "modeled", "decode_tier": tier}})
+    assert cm.tier_of(PRICE) == "speculative"
+    assert cm.tier_of("throughput.decode_tokens_per_gpu_second") == "speculative"
+    assert cm.tier_of(RATE) == "modeled"
+    for good in ("measured", "modeled", "speculative"):
+        assert CostModel({"cost": {"tier": good}}).tier_of(PRICE) == good
+
+
+@pytest.mark.parametrize("tier", [None, "Measured"])
+@pytest.mark.parametrize("section", ["cost", "throughput"])
+def test_a_real_run_with_a_tier_that_is_not_one(wired, tmp_path, capsys, section, tier):
+    """The price's or the throughput's section with an empty or misspelled
+    tier: the run goes on, and every dollar figure is speculative."""
+    def change(doc):
+        doc[section]["tier"] = tier
+
+    _fixture, state_dir = wired
+    code, doc = _run(state_dir, _workspace(tmp_path, change), "--mode", "tokens_and_dollars")
+    assert code == 0, capsys.readouterr().err
+    dollars = [e["recoverable"]["usd/day"] for e in doc["entries"]
+               if "usd/day" in e["recoverable"]]
+    assert dollars and {d["tier"] for d in dollars} == {"speculative"}
