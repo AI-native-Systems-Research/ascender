@@ -585,7 +585,8 @@ def _user_side(snap: Path, snap_id: str, pool: scope.Pool, epps: list[str],
     from ascender import epp_twins
     label = str(match["label"]) if match else EPP_LABEL
     names = list(match.get("values") or []) if match else list(epps)
-    used, notes = epp_twins.user_side(Series(snap), snap_id, pool.namespace, label, names)
+    used, notes = epp_twins.user_side(Series(snap).scoped(pool.namespace), snap_id,
+                                      pool.namespace, label, names)
     if used == names:
         return epps, match, notes
     if match:
@@ -850,12 +851,13 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
             continue
         rows = []
         pool_doc = ((objective or {}).get("pools") or {}).get(pool.id) or {}
+        here = series.scoped(pool.namespace)
         for g in goals:
-            row = _day_row(g, views[pool.id], series, snap_id)
-            row["slo"] = slo.judge(ws, snap_id, g, pool_doc, views[pool.id], series,
+            row = _day_row(g, views[pool.id], here, snap_id)
+            row["slo"] = slo.judge(ws, snap_id, g, pool_doc, views[pool.id], here,
                                    cluster=cluster, cache=cache)
             if bdoc is not None:
-                row["sets"] = busy_sets(g, views[pool.id], series, snap_id,
+                row["sets"] = busy_sets(g, views[pool.id], here, snap_id,
                                         (bdoc.get("pools") or {}).get(pool.id), pool_doc,
                                         cache=cache)
             rows.append(row)

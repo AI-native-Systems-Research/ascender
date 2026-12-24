@@ -493,7 +493,8 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
                            "config": {"file": CONFIG, "sha256": digest}, "pools": {}}
     for pool in cluster.pools:
         s = _settings(config, pool.id)
-        vals = values(views[pool.id], series, snap_id, min_requests=s["min_requests"])
+        vals = values(views[pool.id], series.scoped(pool.namespace), snap_id,
+                      min_requests=s["min_requests"])
         days.remember(snap_id, pool.id, vals)
         doc["pools"][pool.id] = {"settings": s, "min_requests": s["min_requests"],
                                  "values": vals, "compare": compare(snap_id, pool.id, days, s),

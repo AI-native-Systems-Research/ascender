@@ -728,7 +728,7 @@ def find_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] 
             continue
         try:
             p = find_pool(ws, cluster, pool.id, snap_id, settings=pool_settings(config, pool.id),
-                          views=views, series=series)
+                          views=views, series=series.scoped(pool.namespace))
             ch = _edge_change(ws, snap_id, pool.id, p["edge"])
             if ch:
                 p["edge"]["changed"] = ch
