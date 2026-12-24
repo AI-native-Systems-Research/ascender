@@ -560,8 +560,12 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
                        "boolean",
                        f"Supported: max {pod_max:.4f}, far from saturation",
                        "modeled"),
+            # The GPUs per pod come from the cost model, and this entry does
+            # not compare them with the pods: assumed, never measured.
             (Assumption("prefill_pods_homogeneous", "yes", "boolean",
-                        f"Verified: {gpus_per_pod} GPU/pod, uniform", "measured")
+                        f"Assumed: {gpus_per_pod:g} GPU/pod on every prefill "
+                        f"pod, from fleet.gpus_per_pod in the cost model; not "
+                        f"checked here", "speculative")
              if known_gpus else
              # Nothing was checked: not known, never claimed as measured.
              Assumption("prefill_pods_homogeneous", "unknown", "boolean",
@@ -575,7 +579,8 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
                         "Pod names with KV usage in the window; a replaced "
                         "pod counts twice", "modeled")),
             Assumption("window_average_representative", "yes", "boolean",
-                       "Spread stable across 7d", "modeled"),
+                       f"Not checked: only the {lookback} window is read",
+                       "speculative"),
             Assumption("imbalance_is_routing_caused", "partly", "boolean",
                        "Unproven. See caveat 5.", "speculative"),
             Assumption("usd_per_gpu_hour", price, "usd/gpu_hour",
