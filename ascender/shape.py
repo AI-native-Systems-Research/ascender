@@ -403,12 +403,17 @@ def _judge(day: str, pool_id: str, days: Days, settings: Mapping[str, Any]
         share_dim = src in SHARE
         history: dict[str, list[float]] = {}
         known_days = 0
+        # a mix part seen on any known day, or today, is 0 on a known day that
+        # does not list it
+        every = set(today)
+        for _d, v in known_before:
+            every |= set(_parts_on(v, src) or {})
         for _d, v in known_before:
             parts = _parts_on(v, src)
             if parts is None:
                 continue
             known_days += 1
-            names = set(parts) | (set(today) if src in MIX_LABELS else set())
+            names = set(parts) | (every if src in MIX_LABELS else set())
             for part in names:
                 if part in parts:
                     history.setdefault(part, []).append(parts[part])
