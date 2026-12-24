@@ -53,6 +53,20 @@ def test_absent_metric_demotes_to_dark_not_zero(fixture):
     assert entry.blocked_entry_id == "HL-003-request-waste"
 
 
+def test_the_fallback_asks_for_a_bucket_vllm_writes():
+    """vLLM writes each bucket bound as a float, `le="30.0"`.
+
+    A whole number such as `le="30"` matches no series, so the fallback's
+    slow share would be empty on every day.
+    """
+    from detectors.headroom.opportunities import request_waste
+
+    query = request_waste._fallback_f1("24h")
+    bounds = re.findall(r'le="([^"]+)"', query)
+    assert bounds == ["30.0"]
+    assert all(b == str(float(b)) for b in bounds)
+
+
 def test_the_coercion_this_prevents_is_real(fixture):
     """The worked demonstration, not a claim about one.
 

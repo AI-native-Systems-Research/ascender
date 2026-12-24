@@ -64,8 +64,10 @@ def _absent_check(window: str) -> str:
 
 # The latency bucket used by the documented fallback. Declared here as a
 # query literal, not as a model constant: it is part of a PromQL string, not
-# an input to any arithmetic.
-SLOW_REQUEST_BUCKET = "30"
+# an input to any arithmetic. vLLM writes each bound as a float, and Prometheus
+# keeps that form, so the bucket is "30.0": "30" names no series and the
+# fallback is always empty.
+SLOW_REQUEST_BUCKET = "30.0"
 
 
 def _q1_waste_outcomes(lookback: str) -> str:
