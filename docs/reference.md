@@ -335,8 +335,13 @@ you. The agent passes your exact words with `--quote` and your name with
 `--who`. It never makes up either:
 
 ```
-ascender inbox answer ITEM --choice go --who NAME --quote "go 0123456789ab"
+ascender inbox answer ITEM --choice go --who NAME --seen DIGEST --quote "go 0123456789ab"
 ```
+
+`--seen` ties the answer to the version of the card you saw.
+`ascender inbox show ITEM --json` gives the card's `digest`, and the agent
+passes it back. If the card changed since then, the answer is refused and
+nothing is done: the agent shows the card again and asks again.
 
 The `ascender-inbox` and `ascender-case` skills are the steps the guide
 follows. You can still use them by themselves.
