@@ -177,6 +177,9 @@ def _set(doc: dict, item: str) -> str:
         if why:
             raise CostError(f"--set {key}={raw}: headroom cannot use {why} (the standard "
                             f"is {hconfig.ENTRY_SETTINGS[key]['standard']:g})")
+    if last in hconfig.TIER_LEAVES and hconfig.tier_problem(val):
+        raise CostError(f"--set {key}={raw}: a tier is {', '.join(hconfig.TIERS[:-1])} or "
+                        f"{hconfig.TIERS[-1]}; headroom would read {raw!r} as speculative")
     why = hconfig.owner_value_problem(key, val)
     if why:
         raise CostError(f"--set {key}={raw}: headroom cannot use {why}; it would read it "

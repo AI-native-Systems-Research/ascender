@@ -22,6 +22,7 @@ import yaml
 
 from detectors.core import timing as core_timing
 from detectors.headroom.errors import ConfigError, MissingConstant
+from detectors.headroom.units import TIER_ORDER
 
 PKG_DIR = Path(__file__).resolve().parent
 MANIFEST_PATH = PKG_DIR / "metrics_manifest.yaml"
@@ -154,6 +155,22 @@ def entry_setting_problems(data: Any) -> dict[str, str]:
         if why and why != "empty":
             out[key] = why
     return out
+
+
+#: The tiers a cost model section may declare (`tier`, `decode_tier`),
+#: best first: units.TIER_ORDER, the list worst_tier() checks.
+TIERS = tuple(TIER_ORDER)
+#: The keys in a cost model section that declare a tier.
+TIER_LEAVES = ("tier", "decode_tier")
+
+
+def tier_problem(value: Any) -> Optional[str]:
+    """What is wrong with `value` as a section's declared tier, or None
+    when it is one of TIERS. Headroom reads any other value as
+    `speculative` (CostModel.tier_of)."""
+    if isinstance(value, str) and value in TIERS:
+        return None
+    return f"{value!r}, not {', '.join(TIERS[:-1])} or {TIERS[-1]}"
 
 
 #: The two run modes. `output.default_mode` in a cost model is one of them.
@@ -391,7 +408,9 @@ class CostModel:
 
         Defaults to `speculative` on purpose: an undeclared tier is an unknown
         tier, and treating an unknown as trustworthy is how a speculative
-        number gets laundered into a confident one.
+        number gets laundered into a confident one. A tier left empty or
+        given as something that is not a tier (`tier: Measured`, typed by
+        hand) is unknown too: `speculative`, never a crash of the run.
         """
         section = key.split(".")[0]
         leaf = key.split(".")[-1]
@@ -400,8 +419,10 @@ class CostModel:
             return "speculative"
         # decode_tokens_per_gpu_second carries its own decode_tier.
         if leaf.startswith("decode_") and "decode_tier" in sec:
-            return sec["decode_tier"]
-        return sec.get("tier", "speculative")
+            tier = sec["decode_tier"]
+        else:
+            tier = sec.get("tier", "speculative")
+        return "speculative" if tier_problem(tier) else tier
 
     def setting(self, key: str) -> int:
         """One of headroom's whole-number settings (TOOL_SETTINGS), such as
