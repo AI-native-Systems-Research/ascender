@@ -697,6 +697,17 @@ def test_the_floor_is_due_again_for_new_flag_days_or_a_missing_copy(ws):
     assert survey.floor_due(ws, dict(case, studies=[])) is None
 
 
+def test_a_floor_made_in_a_workspace_path_with_a_nul_is_due_again(ws):
+    """A damaged floor.json whose workspace holds a NUL character: the path
+    can't be resolved, so the floor runs again instead of crashing (#516)."""
+    case = store.LocalWorkQueue(ws).get(CASE)
+    survey.floor(ws, CASE)
+    path = survey.floor_path(ws, CASE)
+    doc = json.loads(path.read_text())
+    doc["workspace"] = "\x00x"
+    path.write_text(json.dumps(doc))
+    assert "has moved" in survey.floor_due(ws, case)
+
 def test_the_floor_needs_a_study(ws, capsys):
     q = store.LocalWorkQueue(ws)
     c = q.get(CASE)

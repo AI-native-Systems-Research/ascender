@@ -206,12 +206,14 @@ def floor_due(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
 
 
 def _same_place(cited: Any, ws: Path) -> bool:
-    """Is `cited` (the workspace a floor.json was made in) this workspace?"""
+    """Is `cited` (the workspace a floor.json was made in) this workspace?
+    A path the system can't use (one with a NUL character, from a damaged or
+    hand-edited file) is not this workspace either."""
     if not cited:
         return False
     try:
         return Path(str(cited)).resolve() == Path(ws).resolve()
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
