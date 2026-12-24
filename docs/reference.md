@@ -1248,7 +1248,19 @@ offline:
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping
-   (`signals/pending.json`).
+   (`signals/pending.json`), apart from a traffic shape change. A traffic
+   change is a cause, not a problem: alone it is a notice. It opens no
+   finding, and the pool's page says "Traffic changed on these days". A
+   finding with a problem (a flag linked to a goal, a main goal, or idle
+   servers) gets each shape change of its pool on its days, or the day
+   after, as a traffic lead in its question: settings tuned for the old
+   traffic may no longer fit, and the agent names the setting to sweep.
+   The change is looked up by date in `signals/<day>.json`, so one change
+   is a lead for every finding of its days. Growth (a request rate above
+   its normal) still waits for grouping and opens a finding with the
+   "load xk" lead; on a problem finding of the same days it is a "load xk"
+   lead too. A shape flag already on a finding stays there. Watch-only
+   shape flags are none of these.
 4. **The inbox** (`inbox/<item>.md`): a traffic stop, a merge offer, a
    question the loop is not sure of. An item about a finding names it in
    its first line. You answer on the page (`ascender ui`), in chat (the

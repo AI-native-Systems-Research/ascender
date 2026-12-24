@@ -463,6 +463,8 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     out(f"  {_n(res['signals'], 'flag')}; {res['attached']} joined findings in progress, "
         f"{res['repeats']} repeated findings already done, {res['waiting']} waiting for "
         f"grouping, {res['watch_only']} only for watching"
+        + (f", {_n(res['notices'], 'traffic change')} as notices (no finding alone)"
+           if res.get("notices") else "")
         + (f", {_n(res['opened'], 'finding')} started" if "opened" in res else "")
         + f"; {_n(len(items), 'inbox item')} for this day.")
     res["timings"] = timer.doc()

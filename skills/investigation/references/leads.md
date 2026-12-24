@@ -133,6 +133,10 @@ points there.
   load` (k = 1.2, 1.5 and 2 unless you name one).
 - The finding's question names these when its flags point there. They are
   leads, not runs: a run needs the plan and its go, like any other.
+- A traffic change of the pool on the finding's days (a workload shape
+  flag; alone it opens no finding): settings tuned for the old traffic may
+  no longer fit. The finding's question names it as a traffic lead. If it
+  fits, put it on the list, `kind: traffic`, and name the setting to sweep.
 - A peer-group flag (one server against its peers) is not "one server
   fewer", above or below its peers: load is uneven, or that server has a
   problem; the others may be carrying its share. Look with `router` (not

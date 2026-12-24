@@ -11,7 +11,12 @@ fingerprint:
    closed case reopens only by a change signal (Phase 5) or the owner.
 4. Otherwise it waits for grouping in `signals/pending.json`. A watch-only
    signal never waits: it is recorded in the day's signals file and opens
-   nothing.
+   nothing. Nor does a traffic shape change (#493): a traffic change is a
+   cause, not a problem, so alone it is a notice, recorded in the day's
+   signals file and shown on the pool's page. A finding of its days gets it
+   as a traffic lead, by date (sim/capacity.py `traffic_changes`). Growth
+   (a request rate above its normal, `capacity.is_growth`) still waits, and
+   opens a finding with the "load xk" lead.
 
 **The grouping** (`apply`): the agent reads the waiting signals, follows
 the grouping playbook (references/grouping.md), and writes a grouping file
@@ -137,8 +142,9 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
     ws = Path(workspace)
     q = queue or work_queue.local(ws)
     pending = read_pending(ws)
+    from ascender.sim import capacity
     out: dict[str, Any] = {"attached": [], "repeats": [], "waiting": [], "watch_only": [],
-                           "unsure": [], "inbox": []}
+                           "notices": [], "unsure": [], "inbox": []}
     snap = str(day_doc["snapshot_id"])
     for sig in day_doc.get("signals") or []:
         fp = sig["fingerprint"]
@@ -190,6 +196,9 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
             continue
         if not sigmod.opens_case(sig):
             out["watch_only"].append(fp)
+            continue
+        if sig.get("source") == "shape" and not capacity.is_growth(sig):
+            out["notices"].append(fp)
             continue
         _add_pending(pending, sig)
         out["waiting"].append(fp)

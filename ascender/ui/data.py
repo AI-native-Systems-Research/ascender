@@ -1110,7 +1110,8 @@ def _shape_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[st
     import json
     from ascender import shape as shape_mod
     out: dict[str, Any] = {"day": None, "on": on, "changes": [], "findings": [],
-                           "missing_days": 0, "bands": 0, "why": None}
+                           "missing_days": 0, "bands": 0, "why": None,
+                           "changed_days": _traffic_changed_days(ws, pid, days, problems)}
     for day in days:
         p = shape_mod.path_for(ws, day)
         if not p.is_file():
@@ -1139,6 +1140,24 @@ def _shape_status(ws: Path, pid: str, days: list[str], q: Any, problems: list[st
         out["evidence"] = _shape_evidence(ws, pid, day, doc, out["changes"], problems)
         break
     return out
+
+
+#: How many of the newest stored days the pool page looks at for traffic
+#: changes.
+CHANGED_DAYS_LOOKED = 30
+
+
+def _traffic_changed_days(ws: Path, pid: str, days: list[str], problems: list[str]
+                          ) -> list[str]:
+    """The days, of the newest CHANGED_DAYS_LOOKED stored, with a traffic
+    shape flag of the pool that is not watch-only, oldest first (#493: a
+    traffic change alone is a notice, shown here, and opens no finding)."""
+    out = []
+    for day in days[:CHANGED_DAYS_LOOKED]:
+        if any(f.get("source") == "shape" and f.get("pool_id") == pid
+               and not f.get("watch_only") for f in _day_flags(ws, day, problems)):
+            out.append(day)
+    return sorted(out)
 
 
 def _shape_evidence(ws: Path, pid: str, day: str, doc: Mapping[str, Any],

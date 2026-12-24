@@ -585,13 +585,17 @@ def _shape_wcard(s: Mapping[str, Any]) -> dict[str, Any]:
     foot = f"Checked {s['day']} · against the 7 days before" + (
         "" if s.get("bands") else
         " · no bands set yet (shape.yaml): only a new tier or model can raise a flag")
+    lines = ([{"text": "Traffic changed on these days: " + ", ".join(s["changed_days"])
+               + ". Alone this opens no finding; a finding of the same days gets it as a "
+                 "traffic lead.", "kind": "warn"}] if s.get("changed_days") else [])
     return _wcard("shape", title, s, "warn" if n else "ok", f"{n} changed" if n else "No change",
                   figures=[{"n": n, "words": "numbers changed", "kind": "warn" if n else ""},
                            {"n": f"{compared} of 7", "words": "days compared",
                             "kind": "" if compared == 7 else "warn"},
                            {"n": s.get("bands") or 0, "words": "bands set",
                             "kind": "" if s.get("bands") else "none"}],
-                  chips=chips, charts=charts_, findings=s.get("findings"), foot=foot)
+                  chips=chips, lines=lines, charts=charts_, findings=s.get("findings"),
+                  foot=foot)
 
 
 def _tier_wcard(s: Mapping[str, Any]) -> dict[str, Any]:
