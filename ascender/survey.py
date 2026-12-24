@@ -934,18 +934,21 @@ def _way(look: Look, r: Optional[float]) -> tuple[str, str]:
 
 def goal_row(ctx: Context, day: str, gid: str
              ) -> tuple[Optional[Mapping[str, Any]], Path, Optional[str]]:
-    """(the goal's row in the day's verdict/goals.json, that file, why not)."""
-    from ascender import goals
+    """(the goal's row in the day's verdict/goals.json, that file, why not).
+    The goal `waste` is in verdict/waste.json (ascender/waste.py)."""
+    from ascender import goals, waste
     p = goals.path_for(ctx.ws, day)
     try:
         doc = goals.read(ctx.ws, day)
     except (OSError, ValueError) as exc:
         return None, p, f"goals.json can't be read: {exc}"
-    if doc is None:
-        return None, p, "the day has no goals.json"
-    for g in (((doc.get("pools") or {}).get(ctx.pool_id) or {}).get("goals") or []):
+    for g in ((((doc or {}).get("pools") or {}).get(ctx.pool_id) or {}).get("goals") or []):
         if isinstance(g, Mapping) and str(g.get("id")) == str(gid):
             return g, p, None
+    if str(gid) == waste.GOAL_ID:
+        return waste.row(ctx.ws, day, ctx.pool_id)
+    if doc is None:
+        return None, p, "the day has no goals.json"
     return None, p, f"goals.json has no row for goal {gid}"
 
 
@@ -961,7 +964,9 @@ def _slo_windows(ctx: Context, sec: Section) -> None:
         tiers = ((row.get("slo") or {}).get("tiers") or {}) if row else {}
         if not tiers:
             sec.unknown(f"the goal's windows on {day}",
-                        why or f"goals.json has no SLO windows for goal {gid}")
+                        why or (f"goal {gid} has no SLO windows: it has no target"
+                                if row and row.get("result") == "measured"
+                                else f"goals.json has no SLO windows for goal {gid}"))
             continue
         out = {}
         for tier, t in sorted(tiers.items()):

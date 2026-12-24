@@ -104,6 +104,8 @@ def label(f: Mapping[str, Any]) -> tuple[str, bool]:
         return "Goal met", False
     if result == "not known":
         return "Goal not known", False
+    if result == "measured":        # waste: no target, so never met or missed
+        return "Waste measured", False
     return "Goal not checked", False
 
 

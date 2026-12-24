@@ -941,6 +941,14 @@ def _cmd(args: argparse.Namespace) -> int:
           + ":")
     for line in lines(doc):
         print(f"  {line}")
+    from ascender import waste
+    try:
+        wdoc, _ran = waste.run(ws, args.day, redo=args.redo)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        print(f"  waste check: STOPPED: {exc}")
+        return 1
+    for line in waste.lines(wdoc):
+        print(f"  {line}")
     return 0
 
 
