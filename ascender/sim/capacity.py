@@ -70,6 +70,7 @@ from typing import Any, Mapping, Optional, Sequence
 import yaml
 
 from ascender.sim import traffic as TR
+from ascender.sim.growth import RATE_DIMENSIONS, is_growth
 
 #: The settle detector's states (inference-sim v0.26.0 sim/saturation).
 SETTLED, OVERLOADED, INCOMPLETE = "SETTLED", "OVERLOADED", "INCOMPLETE"
@@ -83,8 +84,6 @@ IDLE_HEADROOM = {"HL-002-prefill-kv-imbalance": "prefill"}
 #: A peer-group metric whose low side means idle (detectors/peer_group/
 #: config/metrics.yaml `direction`).
 IDLE_DIRECTION = "lower_is_idle"
-#: The shape alert's request rate numbers (ascender/shape.py DIMENSIONS).
-RATE_DIMENSIONS = ("request_rate_mean", "request_rate_peak")
 _ROLE = re.compile(r"\b(prefill|decode)\b")
 
 
@@ -431,18 +430,6 @@ def _grew(ws: Path, sig: Mapping[str, Any]) -> bool:
             v, n = s.get("value"), s.get("normal")
             return isinstance(v, (int, float)) and isinstance(n, (int, float)) and v > n
     return False
-
-
-def is_growth(sig: Mapping[str, Any]) -> bool:
-    """Whether a day's shape flag is traffic growth: a request rate number
-    (RATE_DIMENSIONS) above its normal. Growth opens a finding; any other
-    shape change alone is a notice (group.triage)."""
-    key = sig.get("key") or {}
-    if (sig.get("source") or key.get("source")) != "shape" or \
-            (sig.get("dimension") or key.get("dimension")) not in RATE_DIMENSIONS:
-        return False
-    v, n = sig.get("value"), sig.get("normal")
-    return isinstance(v, (int, float)) and isinstance(n, (int, float)) and v > n
 
 
 def has_problem(case: Mapping[str, Any]) -> bool:

@@ -15,7 +15,7 @@ fingerprint:
    cause, not a problem, so alone it is a notice, recorded in the day's
    signals file and shown on the pool's page. A finding of its days gets it
    as a traffic lead, by date (sim/capacity.py `traffic_changes`). Growth
-   (a request rate above its normal, `capacity.is_growth`) still waits, and
+   (a request rate above its normal, `sim/growth.py is_growth`) still waits, and
    opens a finding with the "load xk" lead.
 
 **The grouping** (`apply`): the agent reads the waiting signals, follows
@@ -142,7 +142,7 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
     ws = Path(workspace)
     q = queue or work_queue.local(ws)
     pending = read_pending(ws)
-    from ascender.sim import capacity
+    from ascender.sim import growth
     out: dict[str, Any] = {"attached": [], "repeats": [], "waiting": [], "watch_only": [],
                            "notices": [], "unsure": [], "inbox": []}
     snap = str(day_doc["snapshot_id"])
@@ -197,7 +197,7 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
         if not sigmod.opens_case(sig):
             out["watch_only"].append(fp)
             continue
-        if sig.get("source") == "shape" and not capacity.is_growth(sig):
+        if sig.get("source") == "shape" and not growth.is_growth(sig):
             out["notices"].append(fp)
             continue
         _add_pending(pending, sig)
