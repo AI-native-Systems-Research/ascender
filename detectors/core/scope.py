@@ -226,6 +226,14 @@ class Cluster:
         """True when the pool's namespace holds more than one declared pool."""
         return len(self.pools_in_namespace(self.pool(pool_id).namespace)) > 1
 
+    def narrows_by_label(self, pool_id: str) -> bool:
+        """True when rows in the pool's namespace must be narrowed to the
+        pool's own: several declared pools share it, or the pool declares a
+        server_label (its namespace may hold an InferencePool the owner did
+        not pick, issues #252 and #351). The rule `collect.infer.pod_pools`
+        uses. `shares_namespace` stays "more than one declared pool"."""
+        return self.shares_namespace(pool_id) or self.pool(pool_id).server_label is not None
+
     def namespaces(self) -> list[str]:
         return sorted({p.namespace for p in self.pools})
 
