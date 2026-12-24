@@ -155,10 +155,11 @@ def notes(events: list[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
 
 def _guarded(name: str, unread: list[str], fn: Callable[[], Any], default: Any) -> Any:
     """`fn()`, or `default` with `name` in `unread` when it fails: one part
-    that can't be read never stops the rest."""
+    that can't be read never stops the rest. SystemExit counts too: the day
+    check ends in one when cluster.yaml is missing."""
     try:
         return fn()
-    except Exception as exc:  # noqa: BLE001 - every part is read on its own
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 - every part is read on its own
         from ascender import unattended
         if isinstance(exc, unattended.OldFlagName):
             raise
