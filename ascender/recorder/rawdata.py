@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
-from ascender.recorder import record, summed
+from ascender.recorder import pace, record, summed
 from ascender.recorder.model import Question, Reply, to_json
 from detectors.core import files
 from detectors.core import cli_args
@@ -793,9 +793,13 @@ AUTH_FAILED = (401, 403)
 
 def export_day(workspace: Path, day: date, *, client=None, pause_s: float = 0.5,
                out=print, sleep=time.sleep,
-               budget: Union[list[int], dict[str, list[int]], None] = None) -> dict[str, Any]:
+               budget: Union[list[int], dict[str, list[int]], None] = None,
+               parallel: Optional[int] = None) -> dict[str, Any]:
     """Export one data day, every namespace it is recorded for. Safe to run
     twice. Raises StopExport on a slow-down rule.
+
+    `parallel`: the most chunk requests open at once; None reads cluster.yaml's
+    prometheus.max_parallel_requests (missing: 1).
 
     `budget`: errors left, per namespace ({namespace: [n]}, filled in as
     needed), or a one-item list shared by every namespace (older callers).
@@ -808,6 +812,8 @@ def export_day(workspace: Path, day: date, *, client=None, pause_s: float = 0.5,
     units = export_units(workspace, day)
     for unit in units:
         _metrics(unit)             # no recorded question list: stop before asking anything
+    if parallel is None:
+        parallel = pace.workspace_parallel(workspace)
     folder = workspace / "snapshots" / day.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
     save_flow_records(workspace, day, units)
@@ -831,7 +837,7 @@ def export_day(workspace: Path, day: date, *, client=None, pause_s: float = 0.5,
             try:
                 _export_unit(unit, day, folder, log_path, client, stats, left(unit.namespace),
                              pause_s=pause_s, out=out, sleep=sleep, gzip=gzip,
-                             several=len(units) > 1)
+                             several=len(units) > 1, parallel=parallel)
             except StopUnit as exc:
                 if len(units) == 1:
                     raise StopExport(str(exc)) from exc
@@ -876,12 +882,14 @@ def _count_failed(exc: StopExport, stats: dict[str, Any]) -> None:
 def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, stats, budget,
                  *, pause_s, out, sleep, gzip, several: bool, raw: bool = True,
                  count_file: Optional[Path] = None, count_label: str = "series_count",
-                 groups: tuple = GROUPS) -> None:
+                 groups: tuple = GROUPS, parallel: int = 1) -> None:
     """Export one namespace's part of the day. `raw=False`: its added
     groups only (`groups`: the summed back-fill gives one). `count_file`,
     `count_label`: the series count is saved there instead, and asked again
     when it asked about another list of names (the left-out back-fill,
-    ascender.recorder.leftout)."""
+    ascender.recorder.leftout). `parallel`: the most chunk requests open at
+    once (cut to the hard limit, ascender.recorder.pace); the series counts
+    are always asked first, one at a time, before any chunk."""
     bpr = bytes_per_reading(folder.parent.parent)
     plan: list[Question] = []
     try:
@@ -929,11 +937,9 @@ def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, st
     out(f"Exporting {day}{where}: {len(plan)} chunks, {len(todo)} to fetch, "
         f"{skipped} already saved.")
     with log_path.open("a", encoding="utf-8") as log:
-        while todo:
-            q = todo.pop(0)
-            if stats["asked"]:
-                sleep(pause_s)
-            r = client.ask(q)
+        def take(q: Question, r: Any) -> Optional[Exception]:
+            """Save one reply and log it. Returns the stop a slow-down rule
+            calls for (it is raised once nothing is open), or None."""
             stats["asked"] += 1
             line: dict[str, Any] = {"key": q.key(), "label": q.label, "start": q.start,
                                     "end": q.end, "step": q.step, "pool": q.pool,
@@ -941,15 +947,15 @@ def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, st
                                     "http_status": r.http_status, "elapsed_s": r.elapsed_s,
                                     "error": r.error}
             if r.ok:
-                raw = json.dumps(r.body, sort_keys=True, separators=(",", ":")).encode()
-                gz = gzip.compress(raw, mtime=0)
+                body = json.dumps(r.body, sort_keys=True, separators=(",", ":")).encode()
+                gz = gzip.compress(body, mtime=0)
                 _write_bytes_atomic(_chunk_path(folder, q), gz)
                 result = (r.body.get("data") or {}).get("result") or []
-                line.update(bytes=len(raw), stored_bytes=len(gz), sha256=_sha256_bytes(gz),
+                line.update(bytes=len(body), stored_bytes=len(gz), sha256=_sha256_bytes(gz),
                             series=len(result),
                             readings=sum(len(s.get("values") or []) for s in result))
                 stats["ok"] += 1
-                stats["bytes"] += len(raw)
+                stats["bytes"] += len(body)
             pieces = [] if r.ok or not too_large(r.http_status, r.error) else chunk_pieces(q)
             if not r.ok and pieces:
                 # Not an error to count: the pieces are asked next instead.
@@ -963,12 +969,80 @@ def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, st
             log.write(json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n")
             log.flush()
             if not r.ok and several and r.http_status in AUTH_FAILED:
-                raise StopExport(f"the server turned the token down (HTTP {r.http_status}); "
-                                 "every pool would get the same")
+                return StopExport(f"the server turned the token down (HTTP {r.http_status}); "
+                                  "every pool would get the same")
             if not r.ok and budget[0] <= 0:
-                raise StopUnit(f"{MAX_ERRORS} failed requests; last: {r.error}")
+                return StopUnit(f"{MAX_ERRORS} failed requests; last: {r.error}")
             if (r.elapsed_s or 0) > SLOW_REQUEST_S:
-                raise StopExport(f"a request took {r.elapsed_s}s (limit {SLOW_REQUEST_S}s)")
+                return StopExport(f"a request took {r.elapsed_s}s (limit {SLOW_REQUEST_S}s)")
+            return None
+
+        limit = pace.open_limit(parallel)
+        if limit == 1:
+            while todo:
+                q = todo.pop(0)
+                if stats["asked"]:
+                    sleep(pause_s)
+                stop = take(q, client.ask(q))
+                if stop is not None:
+                    raise stop
+            return
+        _fetch_parallel(todo, client, take, stats, limit=limit, pause_s=pause_s, sleep=sleep)
+
+
+def _fetch_parallel(todo: list[Question], client, take: Callable[[Question, Any],
+                                                                 Optional[Exception]],
+                    stats: dict[str, Any], *, limit: int, pause_s: float,
+                    sleep: Callable[[float], None]) -> None:
+    """Ask `todo` with up to `limit` requests open at once (issue #425).
+
+    The rules are the ones of the loop above, one at a time:
+    - the pause holds between one request's start and the next;
+    - every reply is saved and logged here, in this thread, as it comes;
+    - a slow-down rule (a slow reply, a token turned down, the error budget
+      spent) or a request cap reached stops the start of any new request.
+      Before each start, every reply already in is taken first, so no
+      request starts once a rule has said stop. The requests still open
+      are waited for and saved, and then the first stop is raised.
+    Only `client.ask` runs in the worker threads."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    limit = pace.open_limit(limit)
+    open_: dict[Any, Question] = {}
+    stop: Optional[BaseException] = None
+
+    def settle(done) -> None:
+        nonlocal stop
+        for fut in sorted(done, key=lambda f: order[f]):
+            q = open_.pop(fut)
+            try:
+                r = fut.result()
+            except BaseException as exc:     # a request cap reached, a refused token file
+                stop = stop or exc
+                continue
+            got = take(q, r)
+            if stop is None and got is not None:
+                stop = got
+
+    order: dict[Any, int] = {}
+    started = 0
+    with ThreadPoolExecutor(max_workers=limit, thread_name_prefix="prom") as pool:
+        while open_ or (todo and stop is None):
+            if todo and stop is None and len(open_) < limit:
+                if stats["asked"] or started:
+                    sleep(pause_s)
+                settle([f for f in open_ if f.done()])
+                if stop is not None:
+                    continue
+                q = todo.pop(0)
+                fut = pool.submit(client.ask, q)
+                order[fut] = started
+                open_[fut] = q
+                started += 1
+                continue
+            done, _ = wait(list(open_), return_when=FIRST_COMPLETED)
+            settle(done)
+    if stop is not None:
+        raise stop
 
 
 def _write_day_manifest(workspace: Path, day: date) -> None:
@@ -1183,12 +1257,14 @@ def estimate_export(workspace: Path, day: date) -> tuple[int, float]:
     return chunks, nbytes
 
 
-def export_days(workspace: Path, days: list[date], *, pause_s: float = 0.5, out=print) -> int:
+def export_days(workspace: Path, days: list[date], *, pause_s: float = 0.5, out=print,
+                parallel: Optional[int] = None) -> int:
     budget: dict[str, list[int]] = {}        # errors left, per namespace, for the whole run
     client = record.client_from_workspace(workspace)
     try:
         for d in days:  # oldest first
-            export_day(workspace, d, client=client, pause_s=pause_s, out=out, budget=budget)
+            export_day(workspace, d, client=client, pause_s=pause_s, out=out, budget=budget,
+                       parallel=parallel)
     except StopExport as exc:
         out(f"STOPPED: {exc}. What was saved stays saved; rerun to continue.")
         return 1
@@ -1214,9 +1290,11 @@ def export_days(workspace: Path, days: list[date], *, pause_s: float = 0.5, out=
 # Refused for a pool the day was already recorded for (its days are the daily
 # run's), for a day not over yet, and without --confirm. A day Prometheus no
 # longer holds (the newest retention probe) is "not held", never zero. Safe to
-# run twice: what is saved is skipped. One request at a time, through the
-# recorder's GET-only client, with the usual pause and slow-down rules, and it
-# never sends more than --max-requests (default: the preview's count).
+# run twice: what is saved is skipped. Through the recorder's GET-only
+# client, with the usual pause and slow-down rules, one request at a time
+# (the chunks up to prometheus.max_parallel_requests at once,
+# ascender.recorder.pace), and it never sends more than --max-requests
+# (default: the preview's count).
 
 BACKFILL_LOG = "_backfill"
 
@@ -1323,15 +1401,20 @@ def backfill_plan(workspace: Path, pool_ids: list[str], days: list[date]) -> lis
 
 
 class _Capped:
-    """The recorder's client, counting every request and refusing past the cap."""
+    """The recorder's client, counting every request and refusing past the
+    cap. The count is taken under a lock, so requests sent in parallel never
+    go past it either."""
 
     def __init__(self, client, cap: Optional[int]) -> None:
+        import threading
         self.client, self.cap, self.sent = client, cap, 0
+        self._lock = threading.Lock()
 
     def ask(self, q: Question) -> Any:
-        if self.cap is not None and self.sent >= self.cap:
-            raise StopExport(f"the request cap ({self.cap}) is reached")
-        self.sent += 1
+        with self._lock:
+            if self.cap is not None and self.sent >= self.cap:
+                raise StopExport(f"the request cap ({self.cap}) is reached")
+            self.sent += 1
         return self.client.ask(q)
 
 
@@ -1352,10 +1435,14 @@ def _refresh_day_files(workspace: Path, day: date) -> None:
 
 def backfill(workspace: Path, pool_ids: list[str], days: list[date], *, client=None,
              pause_s: float = 0.5, out=print, sleep=time.sleep,
-             max_requests: Optional[int] = None) -> dict[str, Any]:
+             max_requests: Optional[int] = None,
+             parallel: Optional[int] = None) -> dict[str, Any]:
     """Back-fill the raw data. Returns {"sent", "rows": [...]}, each row the
-    plan's with "result". Writes snapshots/_backfill/<first>..<last>.json."""
+    plan's with "result". Writes snapshots/_backfill/<first>..<last>.json.
+    `parallel`: as for `export_day`."""
     import gzip
+    if parallel is None:
+        parallel = pace.workspace_parallel(workspace)
     try:
         questions: Optional[list[Question]] = _source_questions(workspace)
     except SystemExit:
@@ -1388,7 +1475,7 @@ def backfill(workspace: Path, pool_ids: list[str], days: list[date], *, client=N
                         _export_unit(unit, day, folder, folder / "export.jsonl", capped, stats,
                                      budget.setdefault(unit.namespace, [MAX_ERRORS]),
                                      pause_s=pause_s, out=out, sleep=sleep, gzip=gzip,
-                                     several=True)
+                                     several=True, parallel=parallel)
                         row["result"] = (f"fetched {stats['ok']} chunk(s), {stats['failed']} "
                                          f"failed, {stats['skipped']} already saved")
                     except StopUnit as exc:
@@ -1447,7 +1534,7 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
           + ("" if exact else " (the series counts are exact; the chunks are an upper guess "
                               "until each count is saved)") + ".")
     if not args.confirm:
-        return record._refuse(total, ws, args.pause)
+        return record._refuse(total, ws, args.pause, pace.workspace_parallel(ws))
     cap = args.max_requests if args.max_requests is not None else total
     res = backfill(ws, list(args.pool), days, pause_s=args.pause, max_requests=cap)
     print(f"Sent {res['sent']} GET requests (cap {cap}).")
@@ -1472,9 +1559,10 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
 #
 # Refused for a day on or after `summed_from` (the daily run's), for a day
 # not over yet, and without --confirm. A day Prometheus no longer holds is
-# "not held", never zero. Safe to run twice. One request at a time, through
-# the recorder's GET-only client, with the usual pause and slow-down rules,
-# and never more than --max-requests (default: the preview's count).
+# "not held", never zero. Safe to run twice. Through the recorder's GET-only
+# client, with the usual pause and slow-down rules, one request at a time
+# (the chunks up to prometheus.max_parallel_requests at once), and never more
+# than --max-requests (default: the preview's count).
 
 
 def summed_backfill_units(workspace: Path, day: date, group: str = "epp-histograms"
@@ -1553,12 +1641,15 @@ def summed_backfill_plan(workspace: Path, days: list[date], group: str = "epp-hi
 
 def backfill_summed(workspace: Path, days: list[date], *, client=None, pause_s: float = 0.5,
                     out=print, sleep=time.sleep, max_requests: Optional[int] = None,
-                    counts_only: bool = False, group: str = "epp-histograms") -> dict[str, Any]:
+                    counts_only: bool = False, group: str = "epp-histograms",
+                    parallel: Optional[int] = None) -> dict[str, Any]:
     """Run the summed back-fill for one group. Returns {"sent", "stopped",
     "rows"}. Writes snapshots/_backfill/<summed|flow-control>-<first>..<last>.json.
     `counts_only`: ask and save each day's count and nothing else, so the
-    next preview is exact."""
+    next preview is exact. `parallel`: as for `export_day`."""
     import gzip
+    if parallel is None:
+        parallel = pace.workspace_parallel(workspace)
     g = GROUP_BY_NAME[group]
     plan = {(r["day"], r["namespace"]): r for r in summed_backfill_plan(workspace, days, group)}
     own = client is None
@@ -1606,7 +1697,8 @@ def backfill_summed(workspace: Path, days: list[date], *, client=None, pause_s: 
                             _export_unit(unit, day, folder, folder / "export.jsonl", capped,
                                          stats, budget.setdefault(unit.namespace, [MAX_ERRORS]),
                                          pause_s=pause_s, out=out, sleep=sleep, gzip=gzip,
-                                         several=True, raw=False, groups=(g,))
+                                         several=True, raw=False, groups=(g,),
+                                         parallel=parallel)
                             row["result"] = (f"fetched {stats['ok']} chunk(s), "
                                              f"{stats['failed']} failed, {stats['skipped']} "
                                              "already saved")
@@ -1695,7 +1787,8 @@ def _cmd_backfill_summed(args: argparse.Namespace) -> int:
     print(f"Total: {'' if exact else 'about '}{total} GET requests"
           + ("" if exact else " (a guess until each day's summed count is saved)") + ".")
     if not args.confirm:
-        return record._refuse(total, ws, args.pause)
+        return record._refuse(total, ws, args.pause,
+                              1 if args.counts_only else pace.workspace_parallel(ws))
     if args.counts_only:
         n = sum(1 for r in rows if r["status"] == "to_count")
         cap = args.max_requests if args.max_requests is not None else n
@@ -1760,7 +1853,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             nbytes += b
         print(f"Export {first}..{last} ({len(days)} days) at {STEP_S}s steps: about {total} "
               f"requests, about {nbytes / 1e6:,.0f} MB to download.")
-        return record._refuse(total, ws, args.pause)
+        return record._refuse(total, ws, args.pause, pace.workspace_parallel(ws))
     return export_days(ws, days, pause_s=args.pause)
 
 

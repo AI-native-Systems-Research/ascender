@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from ascender.recorder import lists, rawdata, record, traffic_carry
+from ascender.recorder import lists, pace, rawdata, record, traffic_carry
 from ascender.recorder.model import CLUSTER, Question
 from ascender.recorder.prom import SafetyError, buildinfo_question
 
@@ -320,7 +320,7 @@ def _cmd_daily(args: argparse.Namespace) -> int:
         plan = preview_plan(ws, due)
         if len(record.load_cluster(ws).get("pools") or []) > 1:
             print("\n".join(plan_lines(plan)))
-        return record._refuse(plan["total"], ws, args.pause)
+        return record._refuse(plan["total"], ws, args.pause, pace.workspace_parallel(ws))
     return run_daily(ws, pause_s=args.pause)
 
 

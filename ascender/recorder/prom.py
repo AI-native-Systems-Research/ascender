@@ -27,6 +27,7 @@ its own copy of the few guards it needs:
 from __future__ import annotations
 
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -170,6 +171,9 @@ class PromClient:
             session = requests.Session()
         self._session = session
         self.request_count = 0
+        # The raw data export may send from several threads (at most
+        # ascender.recorder.pace.HARD_MAX_PARALLEL); the count stays exact.
+        self._count_lock = threading.Lock()
 
     @property
     def host(self) -> str:
@@ -214,7 +218,8 @@ class PromClient:
         url = self._base + path
         self.check_url(url)
         token = self._token()
-        self.request_count += 1
+        with self._count_lock:
+            self.request_count += 1
         headers = {"Accept": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"

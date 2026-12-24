@@ -608,13 +608,25 @@ Whatever the standing rule says, these still wait for you:
   `--set-kube-server URL` (the `kubernetes:` block needs both), and
   `--set-notify-command` / `--clear-notify-command`, and the helper bot's
   `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`,
-  and `--set-min-pause S`. These widen what
+  and `--set-min-pause S` and `--set-max-parallel N`. These widen what
   Ascender reads or runs, so only your go puts them in, never the standing
   rule. `--set-min-pause S` writes `prometheus.min_pause_s`: the shortest
   pause between Prometheus requests you allow, from 0 up to the default of
-  0.5 s. Every command that reads Prometheus sends one request at a time,
-  with that pause between them, and its preview says so. A `--pause` below
-  0.5 s is refused unless this setting allows it. With no `--name`, a second change of the same kind on the same day
+  0.5 s. Every command that reads Prometheus sends its requests with that
+  pause between them, and its preview says so. A `--pause` below
+  0.5 s is refused unless this setting allows it. `--set-max-parallel N`
+  writes `prometheus.max_parallel_requests`: the most requests open at
+  once, from 1 to 4. Missing means 1, one at a time. 4 is a hard limit in
+  the code (`HARD_MAX_PARALLEL` in `ascender/recorder/pace.py`); no setting,
+  flag or environment variable goes above it, and any other value stops a
+  command before it sends anything. Only the raw data export's chunks are
+  sent in parallel (`record export`, `record daily`, `snapshot`, the
+  back-fills, the left-out fetch and `so-far`); the question lists, the
+  series counts and every other read still go one at a time, and each
+  series count is in before its chunks start. The pause still holds between
+  one start and the next. After a slow reply, a token turned down or too
+  many errors, no new request starts; the ones still open are waited for
+  and saved. The previews say how many go at once. With no `--name`, a second change of the same kind on the same day
   gets the next free name (`<name>-2`). A go is refused once
   `cluster.yaml` changed since the draft (another go, or a hand edit):
   the card then says it is out of date, names the change that moved the

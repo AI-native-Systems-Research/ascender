@@ -1,8 +1,9 @@
-"""How hard Ascender may press on Prometheus: the pause between requests.
+"""How hard Ascender may press on Prometheus: the pause between requests,
+and how many may be open at once.
 
-Every command that reads Prometheus sends one request at a time, with a
-pause between them (`--pause`, in seconds). The owner approves previews that
-say so, so the pause is the owner's to lower, never a command line's:
+Every command that reads Prometheus sends its requests with a pause between
+them (`--pause`, in seconds). The owner approves previews that say so, so
+the pause is the owner's to lower, never a command line's:
 
 - `--pause` below DEFAULT_PAUSE_S is refused, unless cluster.yaml's
   `prometheus.min_pause_s` allows it. That setting is the shortest pause the
@@ -12,6 +13,20 @@ say so, so the pause is the owner's to lower, never a command line's:
 - Only the owner's go changes `prometheus.min_pause_s`
   (`ascender cluster change draft --set-min-pause S`); the standing rule and
   the automatic pick-up never do.
+
+How many requests may be open at once is the owner's too:
+
+- `prometheus.max_parallel_requests` in cluster.yaml takes 1 to
+  HARD_MAX_PARALLEL. Missing means 1: one request at a time, as before.
+  Anything else is refused.
+- HARD_MAX_PARALLEL is the one hard limit. No setting, flag or environment
+  variable goes above it: `open_limit` cuts any number down to it, and the
+  request loop that sends in parallel (the raw data export's chunks,
+  ascender.recorder.rawdata) asks `open_limit` for its number. Every other
+  read still goes one at a time.
+- The pause holds between one request's start and the next.
+- Only the owner's go changes the setting
+  (`ascender cluster change draft --set-max-parallel N`).
 
 `words` is the pace in plain words, for every preview of a read.
 """
@@ -25,6 +40,11 @@ from typing import Any, Mapping, Optional
 DEFAULT_PAUSE_S = 0.5
 #: cluster.yaml key, under `prometheus:`: the shortest pause the owner allows.
 MIN_PAUSE_KEY = "min_pause_s"
+#: The most Prometheus requests open at once. The one hard limit: nothing
+#: goes above it.
+HARD_MAX_PARALLEL = 4
+#: cluster.yaml key, under `prometheus:`: the most requests open at once.
+MAX_PARALLEL_KEY = "max_parallel_requests"
 
 
 class PaceError(ValueError):
@@ -106,6 +126,63 @@ def workspace_prom(workspace: Optional[Path]) -> Optional[Mapping[str, Any]]:
     return prom if isinstance(prom, Mapping) else None
 
 
-def words(pause_s: float = DEFAULT_PAUSE_S) -> str:
-    """The pace in plain words, for a preview."""
-    return f"one at a time, with a pause of {pause_s:g} s between them"
+def _requests(value: Any) -> Optional[int]:
+    """A whole number from 1 to HARD_MAX_PARALLEL, or None."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 1 <= value <= HARD_MAX_PARALLEL else None
+
+
+def max_parallel(prom: Optional[Mapping[str, Any]]) -> int:
+    """The most requests open at once: cluster.yaml's
+    `prometheus.max_parallel_requests`, or 1 when it is missing. Raises
+    PaceError when it is set to anything else than 1 to HARD_MAX_PARALLEL."""
+    if not isinstance(prom, Mapping) or prom.get(MAX_PARALLEL_KEY) is None:
+        return 1
+    raw = prom.get(MAX_PARALLEL_KEY)
+    v = _requests(raw)
+    if v is None:
+        raise PaceError(f"cluster.yaml's prometheus.{MAX_PARALLEL_KEY} is {raw!r}: it takes a "
+                        f"whole number from 1 to {HARD_MAX_PARALLEL} (the most Prometheus "
+                        "requests open at once)")
+    return v
+
+
+def max_parallel_value(text: Any, flag: str = "--set-max-parallel") -> int:
+    """The command line's value for `prometheus.max_parallel_requests`,
+    checked the way `max_parallel` reads it."""
+    try:
+        v: Optional[int] = int(str(text).strip())
+    except ValueError:
+        v = None
+    v = _requests(v)
+    if v is None:
+        raise PaceError(f"{flag} {text!r}: give a whole number from 1 to {HARD_MAX_PARALLEL}")
+    return v
+
+
+def open_limit(n: Any) -> int:
+    """`n` requests open at once, cut to 1 to HARD_MAX_PARALLEL. Whatever a
+    caller passes, a request loop never has more open than this."""
+    try:
+        v = int(n)
+    except (TypeError, ValueError, OverflowError):
+        return 1
+    return max(1, min(v, HARD_MAX_PARALLEL))
+
+
+def workspace_parallel(workspace: Optional[Path]) -> int:
+    """The workspace's most requests open at once: 1 with no cluster.yaml,
+    or one that cannot be read. Raises PaceError for a value out of range
+    (`ascender.cli.pause_refusal` stops the command before that)."""
+    return max_parallel(workspace_prom(workspace))
+
+
+def words(pause_s: float = DEFAULT_PAUSE_S, parallel: int = 1) -> str:
+    """The pace in plain words, for a preview. `parallel`: the most
+    requests open at once (1: one at a time)."""
+    n = open_limit(parallel)
+    if n == 1:
+        return f"one at a time, with a pause of {pause_s:g} s between them"
+    return (f"up to {n} open at once, with a pause of {pause_s:g} s between one start and "
+            "the next")

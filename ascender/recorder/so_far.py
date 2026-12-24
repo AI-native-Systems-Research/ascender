@@ -553,13 +553,17 @@ def data_hours(snapshot: Path, moment: str, namespaces: Iterable[str]) -> Option
 
 
 class _Counting:
-    """The Prometheus client, counting the requests it sends."""
+    """The Prometheus client, counting the requests it sends (under a lock:
+    the raw data export may send several at once)."""
 
     def __init__(self, inner: Any) -> None:
+        import threading
         self.inner, self.asked = inner, 0
+        self._lock = threading.Lock()
 
     def ask(self, q: Question) -> Any:
-        self.asked += 1
+        with self._lock:
+            self.asked += 1
         return self.inner.ask(q)
 
     def __getattr__(self, name: str) -> Any:
@@ -615,7 +619,8 @@ def capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
                 qs = build(d, sw) if build is not None else None
                 lists.write_snapshot(d, sw, DETECTORS, questions=qs)
                 m = record.record_day(day, sw, client=client, pause_s=pause_s, out=out)
-                rawdata.export_day(sw, d, client=client, pause_s=pause_s, out=out)
+                rawdata.export_day(sw, d, client=client, pause_s=pause_s, out=out,
+                                   parallel=pace.workspace_parallel(ws))
         finally:
             if own:
                 client.close()
@@ -703,7 +708,8 @@ def _cmd(args: argparse.Namespace) -> int:
             print(f"would read today's data so far from {p['host']}: the last 24 hours up to "
                   f"now ({p['from']} to {p['moment'][:16]}Z), for pool(s) "
                   f"{', '.join(p['pools'])}.")
-            print(f"Requests go {pace.words()}. It is kept apart from the days of record "
+            print(f"Requests go {pace.words(parallel=pace.workspace_parallel(ws))}. "
+                  "It is kept apart from the days of record "
                   "(so-far/ws/), and only the newest capture is kept.")
             stops = blockers(ws)
             if stops:

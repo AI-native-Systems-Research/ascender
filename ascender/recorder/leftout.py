@@ -109,7 +109,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from ascender.recorder import lists, rawdata, record
+from ascender.recorder import lists, pace, rawdata, record
 from ascender.recorder.model import Question, Reply
 from detectors.core import cli_args
 
@@ -610,6 +610,7 @@ def fetch(ws: Path, rows: list[dict[str, Any]], *, who: str, client=None,
         rawdata._POOL_IDS.setdefault(str(p["namespace"]), str(p["id"]))
     cluster_sha = _cluster_sha(ws)
     cluster_id = str(record.load_cluster(ws).get("cluster_id") or "")
+    parallel = pace.workspace_parallel(ws)      # the raw chunks only; the questions one at a time
     own = client is None
     base = client or record.client_from_workspace(ws)
     capped = rawdata._Capped(base, max_requests)
@@ -656,7 +657,7 @@ def fetch(ws: Path, rows: list[dict[str, Any]], *, who: str, client=None,
                                          pause_s=pause_s, out=out, sleep=sleep, gzip=gzip,
                                          several=True,
                                          count_file=_count_path(folder, unit),
-                                         count_label=COUNT_LABEL)
+                                         count_label=COUNT_LABEL, parallel=parallel)
             except rawdata.StopUnit as exc:
                 stopped_here = f"stopped for this pool: {exc}"
             except rawdata.StopExport as exc:
@@ -816,7 +817,7 @@ def _cmd(args: argparse.Namespace) -> int:
     if not args.confirm:
         print("These are new reads on past days: the owner's go (A6). Re-run with --confirm "
               "--who <the owner's name>.")
-        return record._refuse(total, ws, args.pause)
+        return record._refuse(total, ws, args.pause, pace.workspace_parallel(ws))
     if total == 0:
         print("Nothing to send.")
         return 0
