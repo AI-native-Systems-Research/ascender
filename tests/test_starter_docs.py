@@ -76,6 +76,7 @@ SKIP = {
     "ascender knowledge approve": "names a command only the owner runs",
     "ascender knowledge draft": "names the command; it takes many fields (its --help lists them)",
     "ascender objective questions|draft|check": "lists the goal interview's steps",
+    "ascender objective change draft|approve|reject|list|show": "lists the goal change commands",
     "ascender record": "names the recorder command family (`ascender record daily` is whole)",
     "ascender cluster change": "names the cluster.yaml change family (the owner's go)",
     "ascender cluster change draft": "names the command; its edits are many (its --help lists them)",
