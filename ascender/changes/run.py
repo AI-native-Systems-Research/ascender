@@ -416,11 +416,11 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
 def new_namespace_words(ns: str) -> str:
     """What a yes to a pool in a namespace no pool is in widens, for its
     card (issue #423): the new daily reads, and the days it misses."""
-    from ascender import cluster_change
+    from ascender import namespace_reads
     from ascender.collect import kube
     return (f"Watching namespace {ns} widens the daily reads (A6, A7). From the next run: "
-            f"{cluster_change.PROM_READS}; and, when kubectl is set up, "
-            + cluster_change.KUBE_READS.format(types=", ".join(kube.RESOURCE_TYPES))
+            f"{namespace_reads.PROM_READS}; and, when kubectl is set up, "
+            + namespace_reads.KUBE_READS.format(types=", ".join(kube.RESOURCE_TYPES))
             + ". Days before your yes are not recorded for the pool.")
 
 

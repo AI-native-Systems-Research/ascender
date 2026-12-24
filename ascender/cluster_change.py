@@ -136,6 +136,7 @@ from typing import Any, Mapping, Optional, Sequence
 import yaml
 
 from ascender import inbox, ledger, unattended
+from ascender.namespace_reads import KUBE_READS, PROM_READS  # what a new namespace adds (A6, A7)
 from ascender.recorder import pace
 from detectors.core import files, scope
 
@@ -184,10 +185,6 @@ LOOP_PARTS = ("steps", "captures")
 #: a whole file (`--file`, no ops) cannot carry one past it.
 OWNER_ONLY_KEYS = (("prometheus", "url"), (KUBE,), (GUIDE, NOTIFY_KEY), (GUIDE, HELPER_KEY),
                    (GUIDE, HELPER_FOLDER_KEY), ("prometheus", pace.MIN_PAUSE_KEY))
-#: What a new namespace adds to the daily run (A6, A7).
-PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
-              "list) and its EPP build info")
-KUBE_READS = ("kubectl (A7): read-only get of {types} in the namespace, and a few log tails")
 FILE_WORDS = "The proposed cluster.yaml is the whole file given with --file."
 
 
