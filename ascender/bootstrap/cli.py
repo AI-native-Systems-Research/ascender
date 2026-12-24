@@ -13,6 +13,7 @@
                             [--digest CODE --who NAME --quote "..."]
     ascender bootstrap fast draft --workspace W --by WHO [tweaks ...]
     ascender bootstrap fast approve --workspace W --digest CODE --who NAME --quote "..."
+    ascender bootstrap fast capture --workspace W
     ascender bootstrap report [--workspace W] [--json] [--write]
     ascender bootstrap note add --text "..." | note close NOTE_ID [--why "..."]
 
