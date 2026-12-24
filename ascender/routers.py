@@ -1779,7 +1779,7 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
         try:
             doc["pools"][pool.id] = check_pool(ws, cluster, pool.id, snap_id, config=config,
                                                objective=objective, summary=summary,
-                                               series=series)
+                                               series=series.scoped(pool.namespace))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             doc["pools"][pool.id] = {"result": NOT_KNOWN,
                                      "why": f"could not be read: {type(exc).__name__}: {exc}"}
