@@ -253,6 +253,14 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"refit": "Yes, re-tune the checks: Ascender writes them into "
                              "rules/fitted.yaml, keeping the ones you changed",
                     "keep": "No, keep the checks as they are"}},
+    "pool-onboarding": {
+        "ask": "A pool joined after setup. Ascender drafted its daily checks and cost "
+               "model from its stored days. The item says what is left for you.",
+        "affects": "The pool runs no daily check until it is set up. Other pools are "
+                   "not affected.",
+        "choices": {"adopt": "Yes, put the drafted checks in use: Ascender writes them "
+                             "into rules/fitted.yaml",
+                    "later": "Not now: leave the pool's checks off"}},
     "checks-review": {
         "ask": "Six checks start only watching. Which of them should open findings? The item "
                "shows what each one found in the last week.",
@@ -355,7 +363,7 @@ NEED_TAG = {
                              "try-again")},
     **{k: "Check" for k in ("change-recheck", "metric-change", "pool-change", "epp-rollout",
                             "follow-up", "code-review", "objective-change", "due",
-                            "early-refit")},
+                            "early-refit", "pool-onboarding")},
     "checks-review": "Choose",
     **{k: "Tell" for k in ("blind-spot", "traffic-stop", "goal-not-known", "rung3-results",
                            "hand-score")},

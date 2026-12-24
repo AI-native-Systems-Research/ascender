@@ -52,6 +52,9 @@ handled once this returns.
                     days) goes into rules/fitted.yaml, as for metric-change
                     (ascender.rules.early_refit; owner, 2026-12-09). keep:
                     recorded. Refused unattended.
+    pool-onboarding adopt: the fit drafted for a pool that joined after setup
+                    goes into rules/fitted.yaml, as for early-refit (issue
+                    #423). later: recorded. Refused unattended.
     checks-review   all-on, pick: rules/watch-only.yaml's turned_on becomes
                     all six, or the checks `value:` lists, keeping its
                     other entries (ascender.checks_answer; issue #192).
@@ -77,7 +80,8 @@ from typing import Any, Mapping, Optional
 from ascender import ledger
 
 KINDS = ("epp-rollout", "change-recheck", "metric-change", "pool-change", "objective-change",
-         "traffic-stop", "merge-offer", "baselines-update", "early-refit", "checks-review")
+         "traffic-stop", "merge-offer", "baselines-update", "early-refit", "checks-review",
+         "pool-onboarding")
 #: Choices that only make sense with a note saying what.
 NEEDS_NOTE = ("say",)
 
@@ -414,6 +418,22 @@ def _early_refit(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
     return _adopt(ws, str(item.get("pool_id")), folder, ans, src, environ)
 
 
+def _pool_onboarding(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
+                     environ: Optional[Mapping[str, str]]) -> str:
+    """adopt: the fit drafted for a pool that joined after setup goes into
+    rules/fitted.yaml (ascender.rules.adopt)."""
+    if ans["choice"] != "adopt":
+        return "recorded: the pool's checks stay off for now"
+    from ascender import unattended
+    from ascender.rules import early_refit
+    unattended.refuse_if_set("changing rules/fitted.yaml", environ)
+    folder = early_refit.draft_of(ws, item)
+    if not folder:
+        raise AnswerError(f"item {item.get('item_id')} names no draft (rules/drafts/"
+                          f"early-refit-{item.get('pool_id')}.json)")
+    return _adopt(ws, str(item.get("pool_id")), folder, ans, src, environ)
+
+
 #: The pool-change choices that edit cluster.yaml (active-active on an
 #: epps-together item, add on router-joined, retire on router-left too).
 DRAFTS_EDIT = ("declare", "retire", "fix", "active-active", "add")
@@ -489,6 +509,8 @@ def act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
         result = _merge_offer(ws, item, ans, src, environ)
     elif kind == "early-refit":
         result = _early_refit(ws, item, ans, src, environ)
+    elif kind == "pool-onboarding":
+        result = _pool_onboarding(ws, item, ans, src, environ)
     elif kind == "checks-review":
         from ascender import checks_answer
         try:

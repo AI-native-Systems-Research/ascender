@@ -398,6 +398,7 @@ INPUT_WHAT = {
     "goal-not-known": "say how to check a goal", "objective-change": "check a goal change",
     "baselines-update": "approve better early baselines",
     "early-refit": "re-tune checks set up from little data",
+    "pool-onboarding": "set up a pool that joined after setup",
     "setup": "fix something on this machine or in its access",
     "checks-review": "choose which checks open findings",
 }
@@ -422,6 +423,7 @@ AFFECTS = {
     "objective-change": "goals and the order may change",
     "baselines-update": "how far from typical a day must be before Ascender warns",
     "early-refit": "what the pool's daily checks warn about",
+    "pool-onboarding": "the pool runs no daily check until it is set up",
     "setup": "the findings it lists wait until it is fixed",
     "checks-review": "which checks open findings, on every pool",
 }
@@ -2002,7 +2004,7 @@ KIND_LIST = {
     **{k: "daily-checks" for k in ("metric-change", "rule-change", "rule-promotion",
                                    "early-refit", "objective-change", "pool-change",
                                    "rule-approval", "baselines-update", "fact-approval",
-                                   "checks-review")},
+                                   "checks-review", "pool-onboarding")},
     "handoff": "handoffs",
 }
 #: The list of the findings whose next step needs a session with you (state

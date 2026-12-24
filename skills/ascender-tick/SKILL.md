@@ -83,7 +83,7 @@ what to do. The commands keep the gates.
   day: put in use under the standing rule's `baselines-refresh` step, else
   one inbox item asks),
   `ascender rules early-refit` (offer a refit in the inbox for a pool fitted
-  from little data, once full days are stored),
+  from little data, or draft a pool that joined after setup, once days are in),
   `ascender preflight` (only while a finding waits for a setup fix or a
   setup item is open: it checks again what this machine can do, and once
   the fix is made the finding goes on by itself in this run),
