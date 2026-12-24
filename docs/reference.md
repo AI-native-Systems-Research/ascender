@@ -1255,6 +1255,19 @@ offline:
    `ascender-guide` skill, which follows the `ascender-inbox` skill and runs
    `ascender inbox answer`), or in `inbox/answers/<item>.yaml` from your
    own editor. No code and no agent writes in that folder.
+
+   **When chat asks.** If you started the tick or a finding's work in
+   chat, or wrote in that session, the agent asks about the new items at
+   the end, after the report. `ascender inbox new --since TIME` (TIME:
+   when the run started) lists the items made since then that wait on
+   you, in groups of the same kind and choices, and writes nothing. A group is `ask-now`
+   (the agent asks up to 3 of these one at a time, then asks whether to go
+   on), `can-wait` (a go, a costly step or a long form: one line, it waits
+   in the inbox) or `tell-only` (one line, nothing to choose; an item whose
+   only choices are `wait` and `say` is always this). The card stays the
+   record, and your answer goes through `ascender inbox answer` as always.
+   Chat never asks while an Ascender command still runs, a helper never
+   asks, and an unattended session never asks (`may_ask: false`).
 5. **The daily view** (`views/<day>.md`): what waits on you at the top,
    then each pool side by side, grouped by namespace, with the traffic
    split between pools as context only. A day checked since issue 177

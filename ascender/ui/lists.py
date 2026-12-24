@@ -26,6 +26,39 @@ TODO_GROUPS = (
     ("Quick ones", ("routine", "handoffs", "needs-chat")),
 )
 TODO_KEYS = tuple(k for _, keys in TODO_GROUPS for k in keys)
+#: How chat asks about a card that is new since a run started (issue #427,
+#: part 2; `ascender inbox new`). `ask-now`: asked one at a time at the end
+#: of an attended run. `can-wait`: one line; it waits in the inbox or on the
+#: page (a go, a costly step, a long form or a check of a draft).
+#: `tell-only`: one line; nothing to choose in chat. Every kind in
+#: inbox.KINDS has one (a test checks it).
+NEW_CLASSES = ("ask-now", "can-wait", "tell-only")
+NEW_CLASS = {
+    **{k: "ask-now" for k in ("traffic-stop", "merge-offer", "which-case", "grouping-unsure",
+                              "goal-not-known", "change-recheck", "metric-change",
+                              "pool-change", "epp-rollout", "staleness", "blind-spot",
+                              "try-again", "checks-review")},
+    **{k: "can-wait" for k in ("due", "launch-approval", "plan-approval", "draft-approval",
+                               "issue-approval", "rung3-approval", "cluster-change",
+                               "hand-score", "code-review", "objective-change", "handoff",
+                               "follow-up", "rung3-results", "fact-approval",
+                               "rule-approval", "rule-promotion", "rule-change",
+                               "baselines-update", "early-refit")},
+    "setup": "tell-only",
+}
+#: A card whose only choices are these asks nothing: it is `tell-only`,
+#: whatever its kind.
+TELL_ONLY_CHOICES = frozenset({"wait", "say"})
+
+
+def new_class(kind: Any, choices: Iterable[Any]) -> str:
+    """The class of a new card (NEW_CLASSES). A kind with none is
+    `can-wait`: it waits in the inbox, and chat never asks it."""
+    if set(str(c) for c in choices) <= TELL_ONLY_CHOICES:
+        return "tell-only"
+    return NEW_CLASS.get(str(kind), "can-wait")
+
+
 #: The list of handled items, under Findings: the history /inbox showed
 #: before (answered and handled items; nothing is lost).
 HANDLED = "handled"

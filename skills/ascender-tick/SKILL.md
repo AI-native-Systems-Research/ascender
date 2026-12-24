@@ -34,8 +34,9 @@ files and keys keep their names (`ascender case ...`, `cases/`, `case_id`).
 ## Steps
 
 1. `ascender tick`: the preview. It sends nothing and exits with code 2.
-2. `ascender tick --confirm`: the snapshot, then each new day through the
-   loop: goal check, flags, triage, then the change check
+2. `ascender tick --confirm`: first note the time in UTC
+   (`date -u +%Y-%m-%dT%H:%M:%SZ`), for step 6. The snapshot, then each
+   new day through the loop: goal check, flags, triage, then the change check
    (`changes/<day>.json`). It can take several minutes per day due. Don't
    stop it part way; the next run picks up where it left off.
 
@@ -60,6 +61,9 @@ files and keys keep their names (`ascender case ...`, `cases/`, `case_id`).
    item asks the owner. Don't guess.
 4. Move each finding on: the next section.
 5. Report: see "The report" below.
+6. Only when the owner started this session or wrote in it, and the
+   session is not unattended: follow the `ascender-inbox` skill's "Ask
+   what is new", with the time from step 2.
 
 To go through a day that is already recorded, with no reads at all:
 `ascender tick --snapshot YYYY-MM-DD`.
