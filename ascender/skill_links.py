@@ -56,9 +56,9 @@ each folder holds now (not the time). The owner says yes with that code:
 - at their own terminal, it asks "Type the code to go on", only when its
   input is a terminal and there is something to do. The typed text is the
   owner's words; their name is `--who`, or else their login name;
-- in an agent session, on the owner's reply holding the code, the agent
-  runs the `--write --digest CODE --who NAME --quote "..."` form, as with
-  `ascender bootstrap guard`.
+- in an agent session, on the owner's yes, the agent runs the `--write
+  --digest CODE --who NAME --quote "..."` form, as with `ascender bootstrap
+  guard`. The owner's words need not hold the code (issue #418).
 
 If anything changed since the code was shown, the code no longer fits and
 nothing is written. With `--workspace W`, a `skills-linked` (or
@@ -711,6 +711,7 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *,
     p = plan(repo, home, dirs=dirs, workspace=workspace, environ=environ, mode=mode)
     if not p["todo"]:
         return {"state": "already", **p}
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         try:
@@ -727,7 +728,7 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *,
     else:
         again = f"Show the owner the plan as it is now (`ascender skills {mode}`)"
         try:
-            code = guard._code_ok(p["sha256"], digest, quote, again)
+            code, has_code = guard._code_ok(p["sha256"], digest, quote, again)
         except guard.GuardError as exc:
             raise SkillLinkError(str(exc)) from None
     stamp = _stamp(at)
@@ -789,6 +790,8 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *,
                   "folders": [fp["folder"] for fp in p["folders"]]}
         if bundle is not None:
             detail["source"] = f"fast path {str(bundle.get('code'))[:guard.CODE_LEN]}"
+        else:
+            detail["reply_has_code"] = has_code
         ev = ledger.make(LINKED if mode == "link" else UNLINKED, who=who, source="chat",
                          cluster_id=guard._cluster_id(ws), pool_id=ledger.CLUSTER,
                          at=at or ledger.now_text(), detail=detail)
@@ -864,8 +867,8 @@ def _yes_lines(p: Mapping[str, Any], dirs: Sequence[str], ws: Optional[Path]) ->
     extra = "".join(f" --dir {shlex.quote(d)}" for d in dirs)
     if ws is not None:
         extra += f" --workspace {shlex.quote(str(ws))}"
-    return ["In an agent session, show the owner this plan. On their reply holding the code, "
-            "run:",
+    return ["In an agent session, show the owner this plan. On their yes (their reply need "
+            "not hold the code), run:",
             f"  ascender skills {p['mode']}{extra} --write --digest {p['code']} "
             "--who <owner-name> --quote \"<the owner's reply, word for word>\""]
 
@@ -921,7 +924,7 @@ def run_with(args: Any, *, repo: Optional[Path] = None, home: Optional[Path] = N
     if args.write:
         if any(x is None for x in (args.digest, args.who, args.quote)):
             print("STOPPED: the owner's yes needs --digest (the short code), --who (their "
-                  "name) and --quote (their words, with the code)")
+                  "name) and --quote (their words; they need not hold the code)")
             return 2
     elif args.digest is not None or args.quote is not None:
         print("STOPPED: --digest and --quote go with --write (the owner's yes)")
@@ -936,6 +939,9 @@ def run_with(args: Any, *, repo: Optional[Path] = None, home: Optional[Path] = N
             else:
                 for line in _done_lines(res):
                     print(line)
+                if res["state"] == "written":
+                    from ascender import owner_words
+                    print(owner_words.WARNING)
             return 0
         p = preview(repo, home, dirs=dirs, workspace=event_ws, environ=env, mode=mode)
         if args.json:
@@ -992,5 +998,5 @@ def add_parser(top: Any) -> None:
         c.add_argument("--digest", default=None, help="the short code (12 characters)")
         c.add_argument("--who", default=None, help="the owner's name")
         c.add_argument("--quote", default=None,
-                       help="the owner's reply, word for word, with the short code")
+                       help="the owner's reply, word for word (it need not hold the short code)")
         c.set_defaults(func=run)

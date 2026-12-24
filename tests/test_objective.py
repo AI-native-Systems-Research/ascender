@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 import detect_fakes as fk
-from ascender import cli, ledger, objective, report, unattended
+from ascender import cli, ledger, objective, owner_words, report, unattended
 from detectors.core import scope
 
 
@@ -185,7 +185,16 @@ def test_confirm_is_refused_unattended(drafted, capsys, monkeypatch):
     assert (drafted / objective.FILE).read_bytes() == before and _events(drafted) == []
 
 
-@pytest.mark.parametrize("change", ["wrong-code", "short-code", "words-lack-code", "agent",
+def test_a_plain_yes_confirms_and_the_event_says_so(drafted, capsys):
+    """Issue #418: --digest names the goals; the owner's words need not hold it."""
+    code = _code(_cli(capsys, drafted)[1])
+    rc, out = _yes(capsys, drafted, code, quote="yes, these are my goals")
+    assert rc == 0 and "is confirmed" in out and owner_words.WARNING in out
+    [ev] = _events(drafted)
+    assert ev["detail"]["reply_has_code"] is False
+
+
+@pytest.mark.parametrize("change", ["wrong-code", "short-code", "no-words", "agent",
                                     "no-who"])
 def test_a_yes_without_the_right_code_or_a_person_is_refused(drafted, capsys, change):
     code = _code(_cli(capsys, drafted)[1])
@@ -196,9 +205,9 @@ def test_a_yes_without_the_right_code_or_a_person_is_refused(drafted, capsys, ch
     elif change == "short-code":
         rc, out = _yes(capsys, drafted, code[:6], quote=f"yes {code[:6]}")
         assert rc == 1 and f"short code is {code}" in out
-    elif change == "words-lack-code":
-        rc, out = _yes(capsys, drafted, code, quote="yes, go ahead")
-        assert rc == 1 and "do not hold the short code" in out
+    elif change == "no-words":
+        rc, out = _yes(capsys, drafted, code, quote=" ")
+        assert rc == 1 and "the owner's own words" in out
     elif change == "agent":
         rc, out = _yes(capsys, drafted, code, who="agent")
         assert rc == 1 and "not a person" in out

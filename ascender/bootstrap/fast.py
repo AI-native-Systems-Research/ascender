@@ -255,9 +255,8 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
     if len(want) < CODE_LEN or not p["sha256"].startswith(want):
         raise FastError(f"the short code for these reads is {p['code']}, the answer names "
                         f"{want or 'none'}; nothing was read")
-    if p["code"] not in str(quote or ""):
-        raise FastError(f"the owner's words do not hold the short code ({p['code']}); a yes "
-                        "names it")
+    from ascender import owner_words
+    has_code = owner_words.check(p["code"], quote, FastError)
     if (real / "cluster.yaml").exists():
         raise FastError(f"{real} already has a cluster.yaml, so the fast path refuses: use "
                         "today's flow (skills/ascender-bootstrap/SKILL.md), or `ascender "
@@ -282,6 +281,7 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                                  "fallback": p["fallback"],
                                  "short_code": p["code"], "sha256": p["sha256"],
                                  "quote": str(quote),
+                                 "reply_has_code": has_code,
                                  "expires_at": (_parse_at(at or ledger.now_text())
                                                 + timedelta(hours=HOURS)).strftime(
                                      "%Y-%m-%dT%H:%M:%SZ")})
@@ -1239,9 +1239,8 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
     if len(want) < CODE_LEN or not code.startswith(want):
         raise FastError(f"the bundle's short code is {code}, the answer names {want or 'none'}; "
                         "show the owner the draft again (`ascender bootstrap fast draft`)")
-    if code not in str(quote or ""):
-        raise FastError(f"the owner's words do not hold the bundle's short code ({code}); a "
-                        "yes names it")
+    from ascender import owner_words
+    has_code = owner_words.check(code, quote, FastError)
     if (ws / "cluster.yaml").exists() and "cluster.yaml" not in part_names(bundle):
         raise FastError("the bundle has no cluster.yaml part, but the workspace has one; "
                         "nothing was written")
@@ -1327,6 +1326,7 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
                      cluster_id=bundle.get("cluster_id"),
                      pool_id=ledger.CLUSTER, at=at or ledger.now_text(),
                      detail={"code": code, "quote": str(quote), "who": who,
+                             "reply_has_code": has_code,
                              "parts": [{"name": p["name"], "sha256": p["sha256"]}
                                        for p in bundle["parts"]],
                              "left": list(bundle.get("left") or []),
@@ -1455,8 +1455,8 @@ def _run_start(args: Any) -> int:
             print(f"The yes lasts until yes 2 is done, or {HOURS} hours, whichever comes "
                   "first. Every later read in the fast path checks it.")
             print(f"short code: {res['code']}")
-            print(f"nothing is read until the owner says yes with the code {res['code']}; "
-                  "then:")
+            print("nothing is read until the owner says yes; then the agent passes the code "
+                  "itself:")
             # The same find flags, or the code would not match.
             find = ("--from-deployments " if res.get("pools_from") == "deployments" else "") \
                 + "".join(f"--namespace {shlex.quote(n)} " for n in res.get("namespaces") or [])
@@ -1466,6 +1466,8 @@ def _run_start(args: Any) -> int:
             return 0
         print(f"the read yes is recorded (event {res['event']}); the workspace folder is "
               f"{res['workspace']}")
+        from ascender import owner_words
+        print(owner_words.WARNING)
         for line in res["words"]:
             print(line)
         if res["token"]:
@@ -1500,8 +1502,8 @@ def _run_draft(args: Any) -> int:
             print(line if line.startswith(("Pool ", "The ", "Left ", "InferencePools"))
                   else f"  {line}")
         print()
-        print(f"nothing is written until the owner says yes with the code {res['code']}; "
-              "then:")
+        print(f"nothing is written until the owner says yes (the agent "
+              f"passes {res['code']} with --digest; their reply need not hold it). Then:")
         print(f"  ascender bootstrap fast approve --workspace {shlex.quote(str(ws))} "
               f"--digest {res['code']} --who <name> --quote \"<their words>\"")
         print("to change anything, say it in plain words; the agent redrafts with the "
@@ -1546,6 +1548,8 @@ def _run_approve(args: Any) -> int:
                       pause_s=args.pause)
         print(f"written, through today's writers: {', '.join(res['parts'])} (event "
               f"{res['event']})")
+        from ascender import owner_words
+        print(owner_words.WARNING)
         for line in res["capture_words"]:
             print(line)
         for line in res["waits"]:

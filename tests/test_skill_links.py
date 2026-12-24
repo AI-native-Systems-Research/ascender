@@ -166,14 +166,26 @@ def test_a_wrong_or_old_code_writes_nothing(repo, home, tmp_path):
     assert snapshot(tmp_path) == before
 
 
-def test_the_quote_must_hold_the_code_and_the_name_a_person(repo, home, tmp_path):
+def test_the_quote_must_be_given_and_the_name_a_person(repo, home, tmp_path):
     p = sl.preview(repo, home, environ=ENV)
     before = snapshot(tmp_path)
-    with pytest.raises(sl.SkillLinkError, match="do not hold the short code"):
-        sl.write(repo, home, digest=p["code"], who="Avery", quote="yes", environ=ENV)
+    with pytest.raises(sl.SkillLinkError, match="the owner's own words"):
+        sl.write(repo, home, digest=p["code"], who="Avery", quote=" ", environ=ENV)
     with pytest.raises(sl.SkillLinkError, match="not a person"):
         sl.write(repo, home, digest=p["code"], who="agent", quote=p["code"], environ=ENV)
     assert snapshot(tmp_path) == before
+
+
+def test_a_plain_yes_links_and_the_event_says_so(repo, home, tmp_path, capsys):
+    """Issue #418: --digest names the plan; the owner's words need not hold it."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    p = sl.preview(repo, home, environ=ENV)
+    res = sl.write(repo, home, digest=p["code"], who="Avery", quote="yes, link them",
+                   environ=ENV, event_workspace=ws)
+    assert res["state"] == "written"
+    [ev] = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == sl.LINKED]
+    assert ev["detail"]["reply_has_code"] is False
 
 
 def test_the_code_does_not_hold_the_time(repo, home, monkeypatch):

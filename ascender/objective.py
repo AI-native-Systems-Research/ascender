@@ -16,7 +16,7 @@ the ones they did, in `PRIORITIES` order, and `changes_allowed` is
 written as `status: draft`. Only the owner's yes makes it `confirmed`: `confirm`
 without --digest reads the goals back and gives a short code (the first 12
 characters of the file's sha256); with the code, the owner's name and their
-words (holding the code), it sets `status: confirmed` and writes an
+words (they need not hold the code, issue #418), it sets `status: confirmed` and writes an
 `objective-confirmed` event. It runs only when `check` passes, is refused
 unattended, changes only the status line (comments stay), and does nothing
 the second time. `draft` refuses to overwrite a confirmed file.
@@ -705,7 +705,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
             at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None,
             draft_text: Optional[str] = None) -> dict[str, Any]:
     """The owner's yes in chat: set objective.yaml's status to confirmed,
-    when `digest` is the file's short code and the owner's words hold it.
+    when `digest` is the file's short code and the owner's words are given
+    (they need not hold the code, issue #418).
     Refused unattended and for anyone but a person. A second time does
     nothing. The fast path passes `bundle` (its own yes covers the confirm,
     and the drafted text's sha256 is checked against it) and `draft_text`
@@ -725,6 +726,7 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
     if r["status"] == "confirmed":
         return {"state": "already", "sha256": r["sha256"], "lines": r["lines"]}
     sha, code = r["sha256"], r["code"]
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, "goals", sha)
@@ -734,9 +736,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
             raise ObjectiveError(f"{FILE}'s short code is {code}, the answer names {want or 'none'}; "
                                  "nothing was written. Show the owner the goals as they are now "
                                  "(`ascender objective confirm` without --digest)")
-        if code not in str(quote or ""):
-            raise ObjectiveError(f"the owner's words do not hold the short code ({code}); a yes "
-                                 "names it. Nothing was written")
+        from ascender import owner_words
+        has_code = owner_words.check(code, quote, ObjectiveError)
     new = confirmed_text(r["text"], r["doc"])
     files.atomic_write_text(workspace / FILE, new)
     after = _sha(new.encode("utf-8"))
@@ -746,6 +747,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
               "lines": r["lines"]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(CONFIRMED, who=who, source="chat", cluster_id=r["cluster"].cluster_id,
                      pool_id=ledger.CLUSTER, at=at, detail=detail)
     ledger.append(ledger.workspace_events(workspace), [ev])
@@ -849,19 +852,22 @@ def _cmd_confirm(args: argparse.Namespace) -> int:
             for line in res["lines"]:
                 print(f"  {line}")
             print(f"short code: {res['code']}")
-            print(f"nothing changes until the owner says yes with the code {res['code']}; then:")
+            print(f"nothing changes until the owner says yes (the agent "
+                  f"passes {res['code']} with --digest; their reply need not hold it). Then:")
             print(f"  ascender objective confirm --digest {res['code']} --who <name> "
                   "--quote \"<their words>\"")
             return 0
         if args.who is None or args.quote is None:
             print("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                  "with the code)")
+                  "they need not hold the code)")
             return 2
         res = confirm(ws, digest=args.digest, who=args.who, quote=args.quote)
         if res["state"] == "already":
             print(f"{FILE} is already confirmed; nothing to do.")
         else:
             print(f"{FILE} is confirmed (event {res['event']}).")
+            from ascender import owner_words
+            print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")
@@ -887,6 +893,6 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
         if name == "confirm":
             s.add_argument("--digest", default=None, help="the short code (12 characters)")
             s.add_argument("--who", default=None, help="the owner's name")
-            s.add_argument("--quote", default=None, help="the owner's reply, word for word, "
-                                                         "with the short code")
+            s.add_argument("--quote", default=None, help="the owner's reply, word for word "
+                                                         "(it need not hold the short code)")
         s.set_defaults(func=func)

@@ -168,13 +168,14 @@ def _adopt(args: argparse.Namespace) -> int:
             if res["report"]:
                 print(f"why each rule is on, off or blind: {res['report']}")
             print(f"short code: {res['code']}")
-            print(f"nothing changes until the owner says yes with the code {res['code']}; then:")
+            print(f"nothing changes until the owner says yes (the agent "
+                  f"passes {res['code']} with --digest; their reply need not hold it). Then:")
             print(f"  ascender rules adopt --pool {args.pool} --draft {res['folder']} --digest "
                   f"{res['code']} --who <name> --quote \"<their words>\"")
             return 0
         if args.who is None or args.quote is None:
             print("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                  "with the code)")
+                  "they need not hold the code)")
             return 2
         res = adopt.approve(ws, pool=args.pool, folder=args.draft, digest=args.digest,
                             who=args.who, quote=args.quote)
@@ -189,6 +190,8 @@ def _adopt(args: argparse.Namespace) -> int:
             print(f"  {line}")
         if res["backup"]:
             print(f"the old file is kept as {res['backup']}")
+        from ascender import owner_words
+        print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")

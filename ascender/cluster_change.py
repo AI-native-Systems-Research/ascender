@@ -57,8 +57,9 @@ code (the draft sha256's first 12 characters). The owner answers it like a
 launch: `ascender inbox answer ITEM --choice go --who W --quote "<the
 owner's reply, with the code>"` in chat, one click on the page, or an
 answer file with `choice: go` and `code:`. Or in chat: `ascender cluster
-change approve NAME --digest D --who W --quote "..."`. What the owner wrote
-is recorded word for word in the event. A go on a card is never given by
+change approve NAME --digest D --who W --quote "..."`, where the agent
+passes the code with `--digest` and the owner's words need not hold it
+(issue #418). What the owner wrote is recorded word for word in the event. A go on a card is never given by
 the agent, the tick or Ascender, and is always refused in an unattended
 session (ASCENDER_UNATTENDED), even from an answer file: the item stays
 answered for an attended session. (A change the daily check detected is
@@ -1537,11 +1538,15 @@ def _person(who: Optional[str], what: str) -> str:
 def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: str,
            quote: Optional[str] = None, note: Optional[str] = None,
            item: Optional[str] = None,
-           environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+           environ: Optional[Mapping[str, str]] = None,
+           code_in_words: bool = True) -> dict[str, Any]:
     """The owner's go (`approve`) or no (`reject`) on a draft, named by its
     sha256 (12+ characters). Every check runs before the first write. A go
     needs the owner's words (`quote`, word for word: what they typed in chat
-    or on the page, or their answer file), holding the short code. Refused
+    or on the page, or their answer file), holding the short code. With
+    `code_in_words` false (`ascender cluster change approve`, where the
+    agent passes the code with `--digest`), the words need not hold it
+    (issue #418); an inbox card's go still needs it. Refused
     unattended whatever the source, and for any source but chat, inbox and
     ui (the standing rule never gives it). Safe to run twice."""
     what = "changing cluster.yaml" if choice == "approve" else "rejecting a cluster change"
@@ -1585,13 +1590,15 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
         return {"state": "rejected", "name": name, "event": ev["event_id"]}
     quote = str(quote or "")
     if not quote.strip():
-        raise ClusterChangeError("a go needs the owner's own words (--quote), with the short "
-                                 "code")
-    if now[:CODE_LEN] not in quote:
+        raise ClusterChangeError("a go needs the owner's own words (--quote)"
+                                 + ("" if not code_in_words else ", with the short code"))
+    has_code = now[:CODE_LEN] in quote
+    if code_in_words and not has_code:
         raise ClusterChangeError(f"the owner's words do not hold this draft's short code "
                                  f"({now[:CODE_LEN]}); a go names it")
     res = _write(ws, dr, who=who, source=source, key=["approve", name, now],
-                 detail=dict(base, quote=quote, short_code=now[:CODE_LEN]))
+                 detail=dict(base, quote=quote, short_code=now[:CODE_LEN],
+                             reply_has_code=has_code))
     _close_item(ws, ref, now, item, f"approved ({res['event']})")
     return {"state": "approved", "name": name, "event": res["event"],
             "backup": res["backup"]}
@@ -2119,9 +2126,13 @@ def _run(args: Any) -> int:
             print("cluster.yaml is not changed until the owner gives their go.")
             return 0
         res = decide(ws, args.name, args.action, digest=args.digest, who=args.who,
-                     source="chat", quote=getattr(args, "quote", None), note=args.note)
+                     source="chat", quote=getattr(args, "quote", None), note=args.note,
+                     code_in_words=False)
         print(f"cluster change {res['name']}: {res['state']} (event {res['event']})"
               + (f"; the old file is kept as {res['backup']}" if res.get("backup") else ""))
+        if res["state"] == "approved":
+            from ascender import owner_words
+            print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")
@@ -2209,8 +2220,8 @@ def add_parser(top: Any) -> None:
     c.add_argument("name")
     c.add_argument("--digest", required=True, help="the draft's sha256 (12+ characters)")
     c.add_argument("--who", required=True)
-    c.add_argument("--quote", required=True, help="the owner's reply, word for word, with the "
-                                                  "short code")
+    c.add_argument("--quote", required=True, help="the owner's reply, word for word (it need "
+                                                  "not hold the short code: --digest names it)")
     c.add_argument("--note", default=None)
     c = ws(csub.add_parser("reject", help="the owner's no on a draft (chat)"))
     c.add_argument("name")

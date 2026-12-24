@@ -219,8 +219,8 @@ def approve(ws: Path, *, pool: str, digest: str, who: str, quote: str,
         raise BaselinesUpdateError("a yes names the short code (--digest CODE); nothing was "
                                    "written")
     if not str(quote or "").strip():
-        raise BaselinesUpdateError("a yes needs the owner's words (--quote), with the short "
-                                   "code; nothing was written")
+        raise BaselinesUpdateError("a yes needs the owner's words (--quote); nothing was "
+                                   "written")
     return adopt(ws, pool=pool, draft=draft, who=who, source="chat", digest=digest,
                  quote=quote, environ=environ, at=at)
 
@@ -255,6 +255,7 @@ def adopt(ws: Path, *, pool: str, who: str, source: str, draft: Optional[str] = 
     if not p["take"]:
         return {"changed": False, "plan": p, "lines": lines, "backup": None, "event": None}
     sha = code_sha(pool, _rel(ws, dp), ddata, had, data, p)
+    has_code = None
     if digest is not None:
         want = str(digest or "").strip().lower()
         if len(want) < CODE_LEN or not sha.startswith(want):
@@ -262,9 +263,8 @@ def adopt(ws: Path, *, pool: str, who: str, source: str, draft: Optional[str] = 
                 f"the short code of what would be written is {sha[:CODE_LEN]}, the answer "
                 f"names {want or 'none'}; nothing was written. Show the owner what would "
                 "change now (`ascender rules baselines-adopt` without --digest)")
-        if sha[:CODE_LEN] not in str(quote or ""):
-            raise BaselinesUpdateError(f"the owner's words do not hold the short code "
-                                       f"({sha[:CODE_LEN]}); a yes names it")
+        from ascender import owner_words
+        has_code = owner_words.check(sha[:CODE_LEN], quote, BaselinesUpdateError)
     rules = dict(current)
     rules.update(p["take"])
     out = _text(pool, rules, _rel(ws, dp), day)
@@ -282,7 +282,8 @@ def adopt(ws: Path, *, pool: str, who: str, source: str, draft: Optional[str] = 
         "baselines_sha256": _sha(out.encode("utf-8")),
         "backup": _rel(ws, backup) if had else None}
     if digest is not None:
-        detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote))
+        detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote),
+                      reply_has_code=has_code)
     if grant is not None:
         detail["standing_rule"] = grant.record()
     ev = ledger.make(ADOPTED, who=who, source=source, cluster_id=cluster.cluster_id,
@@ -428,13 +429,14 @@ def adopt_cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> i
             for line in res["lines"]:
                 out(f"  {line}")
             out(f"short code: {res['code']}")
-            out(f"nothing changes until the owner says yes with the code {res['code']}; then:")
+            out(f"nothing changes until the owner says yes (the agent "
+                f"passes {res['code']} with --digest; their reply need not hold it). Then:")
             out(f"  ascender rules baselines-adopt --pool {args.pool} --digest {res['code']} "
                 "--who <name> --quote \"<their words>\"")
             return 0
         if args.who is None or args.quote is None:
             out("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                "with the code)")
+                "they need not hold the code)")
             return 2
         res = approve(ws, pool=args.pool, draft=args.draft, digest=args.digest, who=args.who,
                       quote=args.quote)
@@ -448,6 +450,8 @@ def adopt_cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> i
     out(f"pool {args.pool}'s baselines written: " + "; ".join(res["lines"]))
     if res["backup"]:
         out(f"the old file is kept as {res['backup']}")
+    from ascender import owner_words
+    out(owner_words.WARNING)
     return 0
 
 

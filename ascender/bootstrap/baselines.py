@@ -111,6 +111,7 @@ def write(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str =
     p = plan(ws)
     if not p["todo"]:
         return {"state": "already", "written": [], "plan": p}
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         part = fastscope.part_of(bundle, "baselines")
@@ -129,9 +130,8 @@ def write(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str =
             raise BaselinesError(f"the short code of what would be written is {p['code']}, the "
                                  f"answer names {want or 'none'}; nothing was written. Show the "
                                  "owner the files now (`ascender bootstrap baselines`)")
-        if p["code"] not in str(quote or ""):
-            raise BaselinesError(f"the owner's words do not hold the short code ({p['code']}); "
-                                 "a yes names it")
+        from ascender import owner_words
+        has_code = owner_words.check(p["code"], quote, BaselinesError)
     written, left = [], []
     for pid, text in p["todo"].items():
         (written if bfiles._create(facts.baselines_path(ws, pid), text.encode("utf-8"))
@@ -148,6 +148,8 @@ def write(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str =
         detail["bundle_sha256"] = next(
             (x.get("sha256") for x in bundle.get("parts") or []
              if x.get("name") == "baselines"), None)
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=p["cluster_id"],
                      pool_id=ledger.CLUSTER, at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -175,7 +177,7 @@ def run(args: Any) -> int:
         return 2
     if args.write and any(x is None for x in yes):
         print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
-              "and --quote (their words, with the code)")
+              "and --quote (their words; they need not hold the code)")
         return 2
     try:
         if args.write:
@@ -186,6 +188,8 @@ def run(args: Any) -> int:
             else:
                 print(f"written: the baselines file (none yet) for {', '.join(res['written'])} "
                       f"(event {res['event']})")
+                from ascender import owner_words
+                print(owner_words.WARNING)
             if res["plan"]["broken"]:
                 print("not written, since a file is there that does not load:")
                 for line in _broken_lines(res["plan"]["broken"]):
@@ -211,7 +215,8 @@ def run(args: Any) -> int:
             print(text, end="")
         print()
         print(f"short code: {p['code']}")
-        print(f"nothing is written until the owner says yes with the code {p['code']}; then:")
+        print(f"nothing is written until the owner says yes (the agent "
+              f"passes {p['code']} with --digest; their reply need not hold it). Then:")
         print(f"  ascender bootstrap baselines {bfiles.ws_arg(ws)} --write --digest {p['code']} "
               "--who <name> "
               "--quote \"<their words>\"")
