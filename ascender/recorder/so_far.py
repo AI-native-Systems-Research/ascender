@@ -254,18 +254,43 @@ def _stranded(dst: Path, sw: Path, ws: Path) -> str:
 
 
 _W_X = os.W_OK | os.X_OK
+#: The seeds folder in tool-state (ascender/snapshot/seeds.py SEEDS).
+SEEDS = "_seeds"
+
+
+def _frozen_seed(top: Path, p: Path) -> bool:
+    """A seed folder in `top` that a capture made and froze: in a `_seeds`
+    folder (snapshot/seeds.py makes each seed read-only), readable, and ours,
+    so clearing makes it writable first (`_rmtree`)."""
+    try:
+        return SEEDS in p.relative_to(top).parts and p.stat().st_uid == os.getuid() \
+            and os.access(p, os.R_OK | os.X_OK)
+    except (OSError, ValueError):
+        return False
+
+
+def _rmtree(top: Path) -> None:
+    """Remove `top`, after making its frozen seed folders writable."""
+    for root, dirs, _ in os.walk(top):
+        for d in dirs:
+            q = Path(root, d)
+            if not q.is_symlink() and not os.access(q, _W_X) and _frozen_seed(top, q):
+                q.chmod(0o700)
+    shutil.rmtree(top)
 
 
 def _uncleared(top: Path) -> list[Path]:
     """The folders in `top` (itself too) that clearing it could not empty:
-    each must be readable, writable and searchable. Links are not followed."""
+    each must be readable, writable and searchable, or be a frozen seed
+    (`_frozen_seed`). Links are not followed."""
     need = os.R_OK | _W_X
     if not os.access(top, need):
         return [top]
     out: list[Path] = []
     for root, dirs, _ in os.walk(top, onerror=lambda e: out.append(Path(e.filename))):
         bad = [d for d in dirs if not Path(root, d).is_symlink()
-               and not os.access(Path(root, d), need)]
+               and not os.access(Path(root, d), need)
+               and not _frozen_seed(top, Path(root, d))]
         out += [Path(root, d) for d in bad]
         dirs[:] = [d for d in dirs if d not in bad]
     return out
@@ -488,7 +513,7 @@ def _put_back_now(sw: Path) -> None:
     if (sw / LAST).is_dir():
         for name in OWN:
             if (sw / name).is_dir():
-                shutil.rmtree(sw / name)
+                _rmtree(sw / name)
         os.replace(sw / LAST, sw / LAST_BACK)
     _move_back(sw, sw / LAST_BACK)
 
@@ -509,7 +534,7 @@ def _drop_last(sw: Path, out: Callable[[str], None]) -> None:
     not undo the new capture; the next capture tries again."""
     try:
         if (sw / LAST).is_dir():
-            shutil.rmtree(sw / LAST)
+            _rmtree(sw / LAST)
     except OSError as exc:
         out(f"  the last capture could not be removed from {sw / LAST} ({exc.strerror}); "
             "the next capture removes it")
@@ -526,7 +551,7 @@ def _recover(sw: Path) -> None:
     if not (sw / LAST).is_dir():
         return
     if _complete(sw):
-        shutil.rmtree(sw / LAST)
+        _rmtree(sw / LAST)
     else:
         _put_back_now(sw)
 

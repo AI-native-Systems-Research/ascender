@@ -127,9 +127,15 @@ role, or any split of servers, that came from a name.
    --who <owner-name> --quote "<their words>"`. It writes each part
    through today's writers (the guard, the skill links, cluster.yaml, the
    three files, each pool's fit, the baselines files, objective.yaml
-   confirmed, the cost models), captures today's data again so the rules
-   run, and prints what they found. A part that fails stops the write;
-   what was written stays, and the same code resumes.
+   confirmed, the cost models), records the yes, and returns. A part that
+   fails stops the write; what was written stays, and the same code
+   resumes.
+   Then run the second capture it names:
+   `ascender bootstrap fast capture --workspace <folder>`. It captures
+   today's data again so the rules run, and prints what they found. It is
+   a command of its own, so a long capture never hides that yes 2 went
+   through. Yes 1 covers it (no new code); it can take a while, and if it
+   stops, run it again.
 8. **The standing rule, a third yes.** If the owner wanted it on, turn
    it on now, as `references/standing-rule.md` says: the preview
    `ascender standing-rule set on --workspace <folder>`, then `--write`
@@ -158,9 +164,9 @@ step: the interview path then asks about it as usual.
   fitted: it leaves the bundle and stays onboarding. Say so.
 - A workspace that already has a cluster.yaml: the fast path refuses. Use
   the interview path, or `ascender cluster change`.
-- Yes 1 ran out before yes 2: the drafts stay, yes 2 still writes the
-  files, but the second capture needs a new yes (`ascender record
-  so-far`).
+- Yes 1 ran out (before yes 2, or before the second capture): the drafts
+  stay, yes 2 still writes the files, but the second capture needs a new
+  yes (`ascender record so-far`).
 - The owner says no at yes 2: nothing is written. The stage folder stays
   for tweaks, or the owner picks the interview.
 - On host `other`, the guard stays a step for the owner: after yes 2 they

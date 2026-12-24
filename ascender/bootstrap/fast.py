@@ -12,6 +12,7 @@ draft-and-approve (owner, 2026-12-15).
                                   [--clone NAME=PATH ...] [--leave goals|cost]
                                   [--recapture]
     ascender bootstrap fast approve --workspace W --digest CODE --who NAME --quote "..."
+    ascender bootstrap fast capture --workspace W [--pause S]
 
 The interview path (skills/ascender-bootstrap/SKILL.md) asks about ten
 yeses and six goal questions per pool. The fast path sits beside it: the
@@ -39,6 +40,13 @@ things later. Two yeses only:
   (issue #137). `bundle.json` holds each
   part's own sha256 and the bundle code: the first 12 characters of one
   sha256 over it all, so any change to any part changes the code.
+  It returns once the files and the `fast-approved` event are written.
+- **The second capture (`capture`)** captures today's data again on the
+  real workspace, so the rules run on it, and says what they found. It is
+  a command of its own (issue #424), so a long capture that is cut off
+  never hides that yes 2 went through. It runs only after yes 2, under the
+  read yes (its scope, and its 24 hours), and is refused unattended.
+  Running it again after a stop is safe.
 
 What gets drafted, and the defaults: every picked pool (prefill/decode
 pairs in one namespace that serve the same model as one pool behind two
@@ -1221,12 +1229,12 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
             environ: Optional[Mapping[str, str]] = None, at: Optional[str] = None,
             now: Optional[datetime] = None, pause_s: float = 0.5,
             build: Any = None, out: Any = print) -> dict[str, Any]:
-    """Yes 2: write every part through today's writers, capture today's data
-    again on the real workspace (so the rules run), and say what they
-    found. A part that fails stops the write; what was written stays, and
-    the same code resumes."""
+    """Yes 2: write every part through today's writers, record the
+    `fast-approved` event, and name the command for the second capture
+    (`capture`). A part that fails stops the write; what was written stays,
+    and the same code resumes. `pause_s`, `build` and `out` are kept for old
+    callers; the capture takes its own."""
     from ascender import cluster_change
-    from ascender.recorder import so_far
     unattended.refuse_if_set("the fast path's write yes", environ)
     try:
         who = cluster_change._person(who, "the fast path's write yes")
@@ -1333,52 +1341,81 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
                              "files": {p["name"]: p["sha256"] for p in bundle["parts"]}})
     ledger.append(ledger.workspace_events(ws), [ev])
 
-    # The second capture, inside yes 1: now the pools are watched, so the
-    # rules run on it. It runs after everything is written and recorded, so
-    # a failure here is said, not raised: the writes stand, and the capture
-    # can be redone with `ascender record so-far`.
-    reads = reads_event(ws)
-    capture: Optional[dict[str, Any]] = None
-    capture_words: list[str] = []
-    if reads is None or _ran_out(reads, now):
-        capture_words.append(
-            "the second capture needs a new read yes: run `ascender record so-far` (it "
-            "shows what it reads and a short code), and the owner says yes to it")
-    else:
-        kw: dict[str, Any] = {}
-        if build is not None:
-            kw["build"] = build
-        try:
-            capture = so_far.capture(ws, who=str(reads.get("who") or who), covered_by=reads,
-                                     now=now, pause_s=pause_s, out=out, **kw)
-        except Exception as exc:  # noqa: BLE001 - the writes stand; say it, don't raise it
-            capture_words.append(
-                f"the second capture failed: {' '.join(str(exc).split())}. Everything the "
-                "owner approved is written; run `ascender record so-far` (it shows what it "
-                "reads and a short code) once Prometheus answers again, and the rules will "
-                "run on it")
-        else:
-            capture_words.append(f"today's data so far was captured again "
-                                 f"({capture['moment']}), and the rules ran on it:")
-            pool_ids = [p["id"] for p in (yaml.safe_load(
-                (ws / "cluster.yaml").read_text(encoding="utf-8")) or {}).get("pools") or []]
-            for pid in pool_ids:
-                verdicts = so_far.verdicts(ws, pid)
-                flags = [v for v in verdicts if v.get("verdict") in ("warn", "crit")]
-                if not verdicts:
-                    capture_words.append(f"  pool {pid}: the rule pack gave no verdict on it")
-                elif not flags:
-                    capture_words.append(f"  pool {pid}: every rule is ok "
-                                         f"({len(verdicts)} rule(s) judged)")
-                else:
-                    capture_words.append(f"  pool {pid}: " + "; ".join(
-                        f"{v.get('verdict')}: {v.get('title') or v.get('id')} "
-                        f"({v.get('value_fmt') or v.get('value')})"
-                        + (f" {_why_short(v)}" if _why_short(v) else "") for v in flags))
+    # The second capture is a command of its own (`fast capture`, issue
+    # #424): this one returns once the files and the event are written, so
+    # an agent cut off during a long capture still sees the yes went through.
     return {"state": "written", "code": code, "parts": written, "event": ev["event_id"],
-            "capture": capture, "capture_words": capture_words,
+            "capture": None, "capture_words": _capture_next(ws, now),
             "left": list(bundle.get("left") or []),
             "waits": _after_words(ws, now)}
+
+
+def _capture_cmd(ws: Path) -> str:
+    return f"ascender bootstrap fast capture --workspace {shlex.quote(str(ws))}"
+
+
+def _capture_next(ws: Path, now: Optional[datetime]) -> list[str]:
+    """What yes 2 says about the second capture: the command to run, or,
+    once the read yes ran out, the new yes it needs."""
+    reads = reads_event(ws)
+    if reads is None or _ran_out(reads, now):
+        return ["the second capture needs a new read yes: run `ascender record so-far` (it "
+                "shows what it reads and a short code), and the owner says yes to it"]
+    until = _parse_at(reads.get("at")) + timedelta(hours=HOURS)
+    return [f"next, the second capture (today's data again, so the rules run on it): "
+            f"`{_capture_cmd(ws)}`. The read yes covers it until "
+            f"{until.strftime('%Y-%m-%dT%H:%M UTC')}; it can take a while, and running it "
+            "again after a stop is safe"]
+
+
+def capture(ws: Path, *, now: Optional[datetime] = None,
+            environ: Optional[Mapping[str, str]] = None, pause_s: float = 0.5,
+            build: Any = None, out: Any = print) -> dict[str, Any]:
+    """The second capture, after yes 2: today's data again on the real
+    workspace, now that the pools are watched, so the rules run on it. It
+    runs under the owner's read yes (yes 1), with its scope and its expiry,
+    and only once yes 2 is recorded. A stop part way leaves the last
+    capture in place (`so_far.capture`), so running it again is safe."""
+    from ascender.recorder import so_far
+    unattended.refuse_if_set("the fast path's second capture", environ)
+    ws = Path(ws).expanduser().resolve()
+    if approved_event(ws) is None:
+        raise FastError("the bundle is not approved yet (yes 2): the second capture comes "
+                        "after `ascender bootstrap fast approve`; nothing was read")
+    reads = reads_event(ws)
+    if reads is None or _ran_out(reads, now):
+        raise FastError("the fast path's read yes ran out, so it does not cover the second "
+                        "capture; nothing was read. Run `ascender record so-far` (it shows "
+                        "what it reads and a short code), and the owner says yes to it")
+    kw: dict[str, Any] = {}
+    if build is not None:
+        kw["build"] = build
+    try:
+        got = so_far.capture(ws, who=str(reads.get("who") or ""), covered_by=reads, now=now,
+                             environ=environ, pause_s=pause_s, out=out, **kw)
+    except unattended.Refused:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a failed capture is a stop, said in words
+        raise FastError(f"the second capture failed: {' '.join(str(exc).split())}. "
+                        "Everything the owner approved is written; run "
+                        f"`{_capture_cmd(ws)}` again once Prometheus answers") from exc
+    words = [f"today's data so far was captured again ({got['moment']}), and the rules ran "
+             "on it:"]
+    pool_ids = [p["id"] for p in (yaml.safe_load(
+        (ws / "cluster.yaml").read_text(encoding="utf-8")) or {}).get("pools") or []]
+    for pid in pool_ids:
+        verdicts = so_far.verdicts(ws, pid)
+        flags = [v for v in verdicts if v.get("verdict") in ("warn", "crit")]
+        if not verdicts:
+            words.append(f"  pool {pid}: the rule pack gave no verdict on it")
+        elif not flags:
+            words.append(f"  pool {pid}: every rule is ok ({len(verdicts)} rule(s) judged)")
+        else:
+            words.append(f"  pool {pid}: " + "; ".join(
+                f"{v.get('verdict')}: {v.get('title') or v.get('id')} "
+                f"({v.get('value_fmt') or v.get('value')})"
+                + (f" {_why_short(v)}" if _why_short(v) else "") for v in flags))
+    return {"state": "captured", "capture": got, "words": words}
 
 
 def _why_short(v: Mapping[str, Any]) -> str:
@@ -1566,11 +1603,30 @@ def _run_approve(args: Any) -> int:
         return 1
 
 
+def _run_capture(args: Any) -> int:
+    ws = _workspace(args)
+    if ws is None:
+        return 2
+    try:
+        res = capture(ws, pause_s=args.pause)
+    except unattended.Refused as exc:
+        print(f"REFUSED: {exc}")
+        return 2
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"STOPPED: {exc}")
+        return 1
+    for line in res["words"]:
+        print(line)
+    return 0
+
+
 def run(args: Any) -> int:
     if args.fast_command == "start":
         return _run_start(args)
     if args.fast_command == "draft":
         return _run_draft(args)
+    if args.fast_command == "capture":
+        return _run_capture(args)
     return _run_approve(args)
 
 
@@ -1633,15 +1689,23 @@ def add_parser(sub: Any) -> None:
                    help="seconds between Prometheus questions (default 0.5; shorter only "
                         "when cluster.yaml's prometheus.min_pause_s allows it)")
     c.set_defaults(func=run)
-    c = fsub.add_parser("approve", help="yes 2: write every part through today's writers, "
-                                        "capture today's data again so the rules run, and "
-                                        "say what they found")
+    c = fsub.add_parser("approve", help="yes 2: write every part through today's writers "
+                                        "and name the command for the second capture")
     c.add_argument("--workspace", default=None,
                    help="the workspace folder (default: $ASCENDER_WORKSPACE)")
     c.add_argument("--digest", required=True, help="the bundle's short code (12+ characters)")
     c.add_argument("--who", required=True, help="the owner's name")
     c.add_argument("--quote", required=True, help="the owner's reply, word for word, with the "
                                                   "short code")
+    c.add_argument("--pause", type=float, default=0.5,
+                   help="kept for old commands; approve sends no Prometheus question now "
+                        "(the second capture takes its own --pause)")
+    c.set_defaults(func=run)
+    c = fsub.add_parser("capture", help="after yes 2: capture today's data again on the "
+                                        "workspace so the rules run, under the read yes, and "
+                                        "say what they found")
+    c.add_argument("--workspace", default=None,
+                   help="the workspace folder (default: $ASCENDER_WORKSPACE)")
     c.add_argument("--pause", type=float, default=0.5,
                    help="seconds between Prometheus questions (default 0.5; shorter only "
                         "when cluster.yaml's prometheus.min_pause_s allows it)")

@@ -1002,8 +1002,9 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     for kind in ("fast-reads", "bootstrap-guard-written", "skills-linked",
                  "cluster-yaml-created", "bootstrap-files-written", "fitted-adopted",
                  "bootstrap-baselines-written", "objective-confirmed",
-                 "bootstrap-cost-written", "so-far-captured", "fast-approved"):
+                 "bootstrap-cost-written", "fast-approved"):
         assert kind in kinds, (kind, kinds)
+    assert "so-far-captured" not in kinds         # the capture is its own command (#424)
     for e in evs:
         if e["kind"] in ("bootstrap-guard-written", "skills-linked", "cluster-yaml-created",
                          "bootstrap-files-written", "fitted-adopted",
@@ -1020,8 +1021,12 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     assert "--without cluster-change" in out
     assert "phase F of docs/starter/setup.html (the schedule) is yours" in out
 
-    # The second capture ran on the real workspace, and the rules ran on it.
+    # The second capture runs on the real workspace, and the rules run on it.
+    assert "`ascender bootstrap fast capture --workspace" in out, out
+    rc, out = o.run("bootstrap", "fast", "capture", "--pause", "0")
+    assert rc == 0, out
     assert "the rules ran on it" in out or "rules could not be run" in out, out
+    assert "so-far-captured" in [e["kind"] for e in ledger.read(ledger.workspace_events(o.ws))]
     assert (o.ws / "so-far" / "ws" / "snapshots").is_dir()
     for pid in ("app", "solo"):
         assert (o.ws / "so-far" / "ws" / "snapshots" / datetime.now(timezone.utc).date()
