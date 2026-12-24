@@ -136,6 +136,12 @@ a question, a running test, or the end (findings guide design, owner
 Attended, the owner may ask you to stop after any step, or to do one step
 only. The table is the reference for each step.
 
+Note the time in UTC (`date -u +%Y-%m-%dT%H:%M:%SZ`) before step 1. When
+the findings you worked have stopped and you have reported, follow the
+`ascender-inbox` skill's "Ask what is new" with that time. Do this only
+when the owner started this session or wrote in it, and the session is
+not unattended.
+
 | Stage | What to do |
 | --- | --- |
 | open | `ascender case open ID`. It makes a checkout at the commit the pool runs and a study in the finding's folder. If the local clone lacks the commit, Open fetches it from the clone's `origin` itself (objects only; no branch or setting changes). If repos.yaml gives a repo's `url:` and no clone, Open makes its own clone under the workspace's `clones/`. When repos.yaml lists more than one source for the component (a fork, then its upstream, say; an entry with `pools:` counts for those pools only), Open tries each in file order and makes the checkout from the first that has the commit. It writes a blind-spot item and waits only when the commit is not known, or the fetch or clone failed: pass that question on. Never guess a commit, and never fetch or clone by hand. |
