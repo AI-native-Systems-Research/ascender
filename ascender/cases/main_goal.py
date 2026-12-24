@@ -75,7 +75,7 @@ def goal_kind(goal: Mapping[str, Any]) -> Optional[str]:
         return None
     if m.kind == "headroom":
         return WASTE_LIMIT
-    if m.kind in ("histogram", "epp_histogram") and m.a.endswith("_seconds"):
+    if m.kind in ("histogram", "epp_histogram") and m.seconds:
         return LATENCY
     if m.kind == "epp_ratio" and "error" in m.a:
         return RELIABILITY

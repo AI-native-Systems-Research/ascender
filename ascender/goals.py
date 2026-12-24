@@ -115,8 +115,10 @@ class Measure:
 
     @property
     def seconds(self) -> bool:
-        """A time histogram (its values are in seconds), not a token count."""
-        return self.kind == "histogram" or self.a.endswith("_seconds")
+        """A time histogram (its values are in seconds), not a token count.
+        The name says which: every time histogram vLLM and the EPP write ends
+        in `_seconds`, and a size one (`request_prompt_tokens`) does not."""
+        return self.a.endswith("_seconds")
 
 
 def parse_target(text: Any) -> tuple[str, float, Optional[str]]:
