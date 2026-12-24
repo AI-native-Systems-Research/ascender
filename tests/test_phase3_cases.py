@@ -3,6 +3,7 @@ on a made-up workspace."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 import yaml
@@ -682,3 +683,50 @@ def test_the_tick_runs_unattended(ws, monkeypatch):
     # you"); the tick's own lines follow, the unattended note first.
     assert lines[0] == "No decision waits on you."
     assert lines[1].startswith("Unattended")
+
+
+
+def _old_card(item, kind=None):
+    """The card as written before watch-only was added (issue #517)."""
+    path = Path(item["path"])
+    text = path.read_text()
+    old = text.replace('choices: ["one-case", "separate", "watch-only", "say"]',
+                       'choices: ["one-case", "separate", "say"]', 1)
+    assert old != text
+    if kind:
+        old = old.replace('kind: "grouping-unsure"', f'kind: "{kind}"', 1)
+    path.write_text(old)
+
+
+def test_watch_only_from_an_answer_file_works_on_an_old_card(ws):
+    from ascender.cases import apply as apply_mod
+    item, pend = _two_flag_question(ws)
+    _old_card(item)
+    _answer_file(ws, item, "choice: watch-only\n")
+    assert inbox.read_answer(ws, item["item_id"])["choice"] == "watch-only"
+    out = apply_mod.apply(ws, out=lambda line: None)
+    assert out["left"] == [] and inbox.status(ws, item) == "handled"
+    assert _q(ws).all() == [] and group.read_pending(ws) == {}
+
+
+@pytest.mark.parametrize("kind,choice", [("grouping-unsure", "merge"),
+                                         ("merge-offer", "watch-only")])
+def test_an_answer_file_choice_the_card_does_not_offer_is_refused(ws, kind, choice):
+    item, _ = _two_flag_question(ws)
+    _old_card(item, kind=None if kind == "grouping-unsure" else kind)
+    _answer_file(ws, item, f"choice: {choice}\n")
+    with pytest.raises(inbox.InboxError, match=f"the answer's choice '{choice}' is not one of"):
+        inbox.read_answer(ws, item["item_id"])
+
+
+@pytest.mark.parametrize("labels,want", [
+    (["foo", "foo", "foo-2"], ["foo", "foo-2", "foo-2-2"]),
+    (["foo-2", "foo", "foo"], ["foo-2", "foo", "foo-3"]),
+    (["foo", "foo-2", "foo"], ["foo", "foo-2", "foo-3"]),
+    (["foo", "foo"], ["foo", "foo-2"]),
+    (["foo", "bar", "foo", "foo"], ["foo", "bar", "foo-2", "foo-3"]),
+])
+def test_separate_gives_every_flag_its_own_label(labels, want):
+    groups = [{"cause_label": label} for label in labels]
+    group.distinct_labels(groups)
+    assert [g["cause_label"] for g in groups] == want
