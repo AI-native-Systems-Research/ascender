@@ -620,6 +620,15 @@ in a few lines:
 Pass on, word for word, every line that starts with "To confirm",
 "Question for the owner", "TOKEN FOUND" or "problem".
 
+A new namespace: when the owner is in this session and a `pool-change`
+card asks about servers or an InferencePool in a namespace no pool is in,
+ask them about it in the chat after the report, one card at a time: say
+what the card says watching it would read, then ask `declare` or
+`not-watched`. Record their answer on the card with `ascender inbox
+answer`, as the `ascender-inbox` skill says; the card is the record. In a
+scheduled session never ask: the card is the question, and nothing is
+added until the owner answers.
+
 ## Reading the tick's result
 
 | Exit code | Meaning |
@@ -690,7 +699,9 @@ Also by itself, and also launching nothing:
   keeping the rules they changed).
 - An edit to `objective.yaml` puts a rule-fitting review in the inbox.
 - vLLM servers or traffic in a namespace no pool is declared for (such as
-  one left out because it had no server) get an inbox item.
+  one left out because it had no server) get an inbox item. Ascender never
+  adds such a pool by itself, also under the standing rule: watching it
+  widens the daily reads, so the owner is asked first (see "The report").
 - A finding whose change shipped is checked when its follow-up is due
   (about a week after the day it shipped): the goal's values before and
   after against the predicted gain, and the side effects on its pool and

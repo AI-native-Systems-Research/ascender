@@ -88,7 +88,10 @@ changes picked up automatically"), `ascender cluster pick-up`
 (ascender/cluster_pickup.py) drafts each detected change it can tell with
 no card and writes it with `apply_under_rule`: the event's source is
 `standing-rule`, its who `ascender`, and it names the rule's on-event. It
-may run unattended.
+may run unattended. A pool in a namespace no pool is in is never put in
+this way: that widens the daily reads, so the owner is asked first
+(issue #423). `apply_under_rule` refuses any draft whose proposed file adds
+such a namespace, also one made with `--file`.
 
 **7. The standing rule's limits.** `--set-cost-limit` writes
 `guide.free_run_limit` (either part, or both; the parts given replace the
@@ -1688,13 +1691,43 @@ def owner_only_changes(ws: Path, dr: Mapping[str, Any]) -> list[str]:
     return [".".join(k) for k in OWNER_ONLY_KEYS if _at(old, k) != _at(new, k)]
 
 
+def _namespaces_of(text: str) -> set[str]:
+    return set(scope.cluster_from_dict(yaml.safe_load(text) or {}).namespaces())
+
+
+def new_namespaces(ws: Path, dr: Mapping[str, Any]) -> list[str]:
+    """The namespaces a pool is in in the draft's proposed file and no pool
+    is in in cluster.yaml, by what the files say, so a `--file` draft is
+    held too (issue #423). A file that does not load is left to `_write`,
+    which refuses it."""
+    try:
+        old = _namespaces_of((Path(ws) / "cluster.yaml").read_text(encoding="utf-8"))
+        new = _namespaces_of((Path(dr["folder"]) / "cluster.yaml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, scope.ScopeError):
+        return []
+    return sorted(new - old)
+
+
+def ops_add_namespace(ws: Path, ops: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The namespaces these edits would add a pool in while no pool is in
+    them now. Reads cluster.yaml only; [] when it does not load."""
+    try:
+        have = _namespaces_of((Path(ws) / "cluster.yaml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, scope.ScopeError):
+        return []
+    return sorted({str(o.get("namespace")) for o in ops
+                   if o.get("op") == "add_pool" and o.get("namespace")} - have)
+
+
 def apply_under_rule(ws: Path, name: str, *, grant: Any, item: Optional[str] = None,
                      at: Optional[str] = None, extra: Optional[Mapping[str, Any]] = None
                      ) -> dict[str, Any]:
     """A detected change picked up by Ascender itself, under the owner's
     standing rule (its `cluster-change` step, owner 2026-12-03: "I want all
     detected cluster changes picked up automatically"). May run unattended:
-    the owner's on-event is the go. Refused unless the grant is ok."""
+    the owner's on-event is the go. Refused unless the grant is ok, and for
+    an owner-only edit or a pool in a namespace no pool is in (issue #423:
+    the owner asked to be asked first)."""
     if grant is None or not getattr(grant, "ok", False):
         raise ClusterChangeError("the standing rule does not cover cluster changes: "
                                  + str(getattr(grant, "why", "no grant")))
@@ -1710,6 +1743,11 @@ def apply_under_rule(ws: Path, name: str, *, grant: Any, item: Optional[str] = N
         raise ClusterChangeError(f"cluster change {name} changes {', '.join(touched)}: only "
                                  "the owner's go on its card puts that in, never the standing "
                                  "rule")
+    added = new_namespaces(ws, dr)
+    if added:
+        raise ClusterChangeError(f"cluster change {name} adds namespace {', '.join(added)}, "
+                                 "which no pool is in: that widens the daily reads (A6, A7), "
+                                 "so only the owner's yes puts it in, never the standing rule")
     last = _decided(ws, name)
     if last is not None and str((last.get("detail") or {}).get("sha256")) == dr["sha256"]:
         return {"state": "already", "name": name, "event": last["event_id"],

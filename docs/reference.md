@@ -595,7 +595,14 @@ Whatever the standing rule says, these still wait for you:
   (a new pool or router, a new active EPP, a pool with no servers 3 days
   in a row) are put in by `ascender cluster pick-up` while the standing
   rule's `cluster-change` step is on (owner, 2026-12-03), with a dated copy
-  of the old file; they never wait on you. A pool is not retired while its
+  of the old file; they never wait on you. A pool in a namespace no pool
+  is in always waits on you, also under the rule: watching it widens the
+  daily reads (A6, A7). Its card names the new reads and says that days
+  before your yes are not recorded for the pool. With servers and traffic
+  there, the InferencePool's card is the one that asks; the servers card
+  is closed, naming it. `ascender cluster pick-up` refuses any draft that
+  adds such a namespace, also one made with `--file`, and an answer a
+  scheduled run reads waits for a session with you. A pool is not retired while its
   namespace has servers in no endpoint list, or servers it could not
   place. One it can't tell (servers two
   pools claim, say) stays in the inbox: your `declare`, `retire` or `fix`
