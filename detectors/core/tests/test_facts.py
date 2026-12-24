@@ -172,6 +172,17 @@ def test_a_wrong_days_or_hours_value_is_refused(key, value):
         facts.baselines_from_dict(doc, "p")
 
 
+def test_a_fitting_or_baselines_file_that_is_not_utf8_is_refused_by_name(ws):
+    """A byte that is not UTF-8 is a FactsError that names the file, so a
+    pool is onboarding with that reason, never a crash (UnicodeDecodeError)."""
+    (ws / "rules" / "fitted.yaml").write_bytes(b"schema: fitted/1\n# caf\xe9\n")
+    with pytest.raises(facts.FactsError, match=r"fitted\.yaml is not UTF-8 text"):
+        facts.load_fitting(ws, "alpha")
+    (ws / "baselines" / "alpha" / "rule-pack.yaml").write_bytes(b"pool: alpha\n# \xff\n")
+    with pytest.raises(facts.FactsError, match=r"rule-pack\.yaml is not UTF-8 text"):
+        facts.load_baselines(ws, "alpha")
+
+
 def test_a_baselines_file_for_another_pool_is_refused(ws):
     _write(ws / "baselines" / "beta" / "rule-pack.yaml", BASELINES)    # says pool: alpha
     with pytest.raises(facts.FactsError, match="is for pool 'alpha', not 'beta'"):
