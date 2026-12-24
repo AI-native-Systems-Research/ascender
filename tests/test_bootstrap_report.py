@@ -223,6 +223,32 @@ def test_a_missed_days_file_that_does_not_read_is_named_and_the_rest_prints(setu
     assert any("login token expired" in t for t in texts(doc, "not_normal"))
 
 
+def test_a_day_whose_check_stops_with_a_message_is_named_and_the_rest_prints(setup):
+    """The day check can end in SystemExit (here: a stored day with every
+    reply in, and cluster.yaml moved aside). The report names that day and
+    still prints, as `bootstrap status` does."""
+    from ascender.recorder import model, record
+    day = DAYS[1]
+    setup.complete.discard(day)
+    folder = setup.ws / "snapshots" / day
+    for name, text in (("questions.jsonl", ""), ("manifest.json", "{}")):
+        if not (folder / name).is_file():
+            (folder / name).write_text(text)
+    replies = folder / "replies" / "replies.jsonl"
+    replies.parent.mkdir(parents=True, exist_ok=True)
+    replies.write_text("".join(
+        model.to_json(model.Reply(question=q, captured_at="2026-01-02T00:00:00Z", ok=True,
+                                  body={})) + "\n"
+        for q in record.day_questions(day, setup.ws)))
+    (setup.ws / "cluster.yaml").rename(setup.ws / "cluster.yaml.aside")
+    doc = build(setup)
+    assert f"snapshots/{day}: SystemExit" in doc["unread"]
+    assert f"day {day} is not complete" in texts(doc, "watch")
+    assert "Could not read (the rest is shown):" in sr.words(doc)
+    code, out = run("bootstrap", "report", "--workspace", str(setup.ws))
+    assert code == 0 and f"  - snapshots/{day}: SystemExit" in out.splitlines()
+
+
 # --------------------------------------------------------------------------- #
 # Notes
 # --------------------------------------------------------------------------- #
