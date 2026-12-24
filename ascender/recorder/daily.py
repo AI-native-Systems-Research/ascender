@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import shlex
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -34,6 +35,8 @@ from ascender.recorder.prom import SafetyError, buildinfo_question
 DETECTORS = Path(__file__).resolve().parents[2] / "detectors"
 #: The owner's script that saves a new Prometheus token (they run it, never a session).
 TOKEN_SCRIPT = DETECTORS.parent / "scripts" / "refresh-prom-token.sh"
+#: The clock the export time reads (tests swap it). Only the time between two reads is used.
+_clock = time.monotonic
 
 
 def recording_start(workspace: Path) -> date:
@@ -93,8 +96,11 @@ def _note_missed(workspace: Path, day: date, why: str) -> None:
 
 
 def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 0.5,
-              out=print, only: Optional[list[date]] = None) -> int:
-    """`only`: record just these of the due days (`ascender snapshot --redo`)."""
+              out=print, only: Optional[list[date]] = None,
+              timings: Optional[dict[str, float]] = None) -> int:
+    """`only`: record just these of the due days (`ascender snapshot --redo`).
+    `timings`: when given, the seconds spent exporting raw data are added
+    under "export" (the tick's split of the snapshot step, issue #424)."""
     due = days_due(workspace)
     if only is not None:
         due = [d for d in due if d in set(only)]
@@ -133,7 +139,12 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
             # in the manifest too; they are reasons of their own, not items.
             failed = [x for x in m.not_collected if x["what"] not in ("retention probe",)
                       and not lists.is_recorder_note(str(x["what"]))]
-            rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
+            began = _clock()
+            try:
+                rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
+            finally:
+                if timings is not None:
+                    timings["export"] = round(timings.get("export", 0.0) + _clock() - began, 3)
             if rc or failed or not day_complete(workspace, d):
                 _note_missed(workspace, d, _missed_why(workspace, d, rc, failed, left))
                 bad += 1

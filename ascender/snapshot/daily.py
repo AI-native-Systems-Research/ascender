@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -39,6 +40,13 @@ LATE_AFTER = timedelta(hours=24)
 NO_BLOCK = ("no `kubernetes:` block in cluster.yaml, so kubectl was not run "
             "(the first kubectl read needs the owner's go, A7)")
 TURNED_OFF = "kubectl turned off for this run (--no-kube)"
+
+#: The clock the step timings read (tests swap it). Only the time between two reads is used.
+_clock = time.monotonic
+
+
+def _add_time(timings: dict[str, float], part: str, began: float) -> None:
+    timings[part] = round(timings.get(part, 0.0) + _clock() - began, 3)
 
 
 def _now() -> datetime:
@@ -228,7 +236,12 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         kube_runner: kube.Runner = kube.subprocess_runner,
         environ: Optional[dict[str, str]] = None,
         run_detect: Optional[Callable[..., Any]] = None,
+        timings: Optional[dict[str, float]] = None,
         out: Callable[[str], None] = print) -> int:
+    """`timings`: when given, a confirmed run adds the seconds each part took
+    (issue #424): "recording", "export", "cluster config", "verdict runs"
+    and "the record". A part that had nothing to do is left out, except the
+    record, which always runs."""
     from ascender.recorder import daily as rdaily, pace, record
     ws = Path(ws).expanduser().resolve()
     now = now or _now()
@@ -276,8 +289,15 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         return 2
 
     bad = 0
+    parts: dict[str, float] = {} if timings is None else timings
     if due:
-        rc = (record_fn or (lambda w: rdaily.run_daily(w, pause_s=pause_s, out=out)))(ws)
+        began, exported = _clock(), parts.get("export", 0.0)
+        rc = (record_fn or (lambda w: rdaily.run_daily(w, pause_s=pause_s, out=out,
+                                                       timings=parts)))(ws)
+        # The recorder adds its export time itself; the rest of the call is
+        # the recording (the questions, the lists and the retention probe).
+        took = _clock() - began - (parts.get("export", 0.0) - exported)
+        parts["recording"] = round(parts.get("recording", 0.0) + max(0.0, took), 3)
         bad += 1 if rc else 0
     else:
         out("Record: nothing due.")
@@ -286,6 +306,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         # kubectl does not need the day's Prometheus recording: the cluster's
         # present is read now or lost, so it runs even when recording failed.
         (ws / "snapshots" / newest).mkdir(parents=True, exist_ok=True)
+        began = _clock()
         out(f"Cluster config for {newest}: collecting with kubectl (get and logs only).")
         res = coll.collect(ws / "snapshots" / newest, cluster, settings,
                            active_epps=_active_epps(ws, cluster, newest),
@@ -302,6 +323,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
             bad += 1
         for c in res.changes:
             out(f"  To confirm ({c['pool_id']}): {c['message']}")
+        _add_time(parts, "cluster config", began)
     elif kube_why:
         out(f"Cluster config for {newest}: not collected ({kube_why}).")
 
@@ -311,6 +333,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
     touched = set(due)
     if (ws / "snapshots" / newest).is_dir():
         touched.add(newest)
+    began = _clock()
     for d in days:
         try:
             line = vd.run_verdict(ws, d, run_detect=run_detect, say=out)
@@ -325,10 +348,13 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
             out(f"  {words}.")
         bad += 1 if problems else 0
         touched.add(d)
+    if days:
+        _add_time(parts, "verdict runs", began)
     if wait:
         out(f"Verdicts waiting: {wait}.")
         bad += 1
 
+    began = _clock()
     _ask_versions_once(ws, newest, out)
     for d in sorted(touched):
         if (ws / "snapshots" / d).is_dir():
@@ -338,6 +364,7 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
                 out(f"TOKEN FOUND in snapshot {d}: {[h['file'] for h in hits]}. Do not share "
                     "it; remove the token and tell the owner.")
                 bad += 1
+    _add_time(parts, "the record", began)
     return 1 if bad else 0
 
 

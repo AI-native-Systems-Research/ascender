@@ -74,7 +74,10 @@ In order:
 
 How long it took: the tick says how long the snapshot step, each day and
 the whole tick took, and each day's line in signals/ticks.jsonl keeps
-`timings` (seconds per part, and the snapshot step of the run).
+`timings` (seconds per part, and the snapshot step of the run). The
+snapshot step is split into its parts too (`run.snapshot_parts`:
+recording, export, cluster config, verdict runs, the record); a line
+written before the split has only `run.snapshot_step`.
 
 Running it twice for the same day opens nothing new. The tick never
 approves, launches, files, captures or reconciles anything; a test checks
@@ -558,9 +561,16 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
                 "day the snapshot step gives a verdict).")
             out("Re-run with --confirm to do it.")
             return 2
-        rc = snap(ws, confirm=True, no_kube=no_kube, out=out)
+        # The real snapshot run says how long each of its parts took; a
+        # snapshot run handed in (tests) is timed as one step, as before.
+        snap_parts: dict[str, float] = {}
+        rc = snap(ws, confirm=True, no_kube=no_kube, out=out,
+                  **({} if snapshot_run else {"timings": snap_parts}))
         run_timings["snapshot_step"] = round(_clock() - started, 3)
-        out(f"Snapshot step took {took_text(run_timings['snapshot_step'])}.")
+        if snap_parts:
+            run_timings["snapshot_parts"] = dict(snap_parts)
+        step = {"total": run_timings["snapshot_step"], "parts": snap_parts}
+        out(f"Snapshot step {timing_line(step)}.")
         bad += 1 if rc else 0
         days = days_to_tick(ws)
     for line in costkey.rename_in_workspace(ws):
