@@ -92,6 +92,29 @@ def test_a_second_go_with_another_code_after_a_go_is_refused(ws):
     assert (ws / "cluster.yaml").read_text() == after and len(_changed(ws)) == 1
 
 
+def _no(ws, res):
+    return cc.decide(ws, res["name"], "reject", digest=res["code"], who=WHO, source="chat")
+
+
+def test_a_go_after_a_no_on_the_same_draft_is_refused_not_already(ws):
+    res = _draft(ws)
+    assert _no(ws, res)["state"] == "rejected"
+    with pytest.raises(cc.ClusterChangeError, match="was rejected .*nothing was written"):
+        _go(ws, res)
+    assert _unchanged(ws)
+    assert _no(ws, res)["state"] == "already"        # the same no again is still safe
+
+
+def test_a_no_after_a_go_on_the_same_draft_is_refused_not_already(ws):
+    res = _draft(ws)
+    assert _go(ws, res)["state"] == "approved"
+    after = (ws / "cluster.yaml").read_text()
+    with pytest.raises(cc.ClusterChangeError, match="already approved .*was changed"):
+        _no(ws, res)
+    assert (ws / "cluster.yaml").read_text() == after and len(_changed(ws)) == 1
+    assert not [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == cc.REJECTED]
+
+
 # --------------------------------------------------------------------------- #
 # _write
 # --------------------------------------------------------------------------- #
