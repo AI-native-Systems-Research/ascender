@@ -590,10 +590,12 @@ def context(cache: Cache, day: str, view: Any, series: wr.Series, length: Any, i
         shape: Any = ("spans", tuple(spans))
     else:
         w = wr.window_seconds(length)
-        shape = None
+        # Goals of one pool may set different windows: a table of 1h windows
+        # is not one of 30m windows.
+        shape = ("length", w)
 
     def table(kind: str, metric: str, by: tuple[str, ...], keep: Any) -> wr.Table:
-        key = (day, view.pool.id, kind, metric, by) + ((shape,) if shape else ())
+        key = (day, view.pool.id, kind, metric, by, shape)
         if key not in cache._context:
             fn = wr.counter_table if kind == "counter" else wr.bucket_table
             if spans is not None:
