@@ -47,7 +47,9 @@ def main(argv: list[str] | None = None) -> int:
 def pause_refusal(args: argparse.Namespace) -> str | None:
     """Why a command's `--pause` (seconds between Prometheus requests) is
     refused, or None: below the default only when cluster.yaml's
-    prometheus.min_pause_s allows it (ascender.recorder.pace). Checked here,
+    prometheus.min_pause_s allows it (ascender.recorder.pace). A
+    prometheus.max_parallel_requests out of range is refused here too.
+    Checked here,
     once, so no command that reads Prometheus can skip it."""
     if getattr(args, "pause", None) is None:
         return None
@@ -61,8 +63,10 @@ def pause_refusal(args: argparse.Namespace) -> str | None:
             ws = facts.find_workspace()
         except facts.FactsError:
             ws = None          # no workspace yet (a first setup): the default holds
+    prom = pace.workspace_prom(Path(ws) if ws else None)
     try:
-        pace.check_pause(args.pause, pace.workspace_prom(Path(ws) if ws else None))
+        pace.check_pause(args.pause, prom)
+        pace.max_parallel(prom)       # the most requests open at once: 1 to the hard limit
     except pace.PaceError as exc:
         return str(exc)
     return None

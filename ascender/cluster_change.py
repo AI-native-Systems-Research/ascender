@@ -105,7 +105,9 @@ NAME` and `--set-kube-server URL` write `kubernetes.context` and
 `kubernetes.server` (the block needs both, so the first time give both),
 `--set-min-pause S` writes `prometheus.min_pause_s`, the shortest pause
 between Prometheus requests the owner allows a `--pause` to ask for (0 up
-to the default, ascender.recorder.pace),
+to the default, ascender.recorder.pace), `--set-max-parallel N` writes
+`prometheus.max_parallel_requests`, the most Prometheus requests open at
+once (1 up to the hard limit in ascender.recorder.pace; missing means 1),
 `--set-notify-command '["prog", "arg"]'` writes `guide.notify_command`
 (an argv list, checked the way ascender.notify reads it, so a draft never
 writes a command that is then refused), and `--clear-notify-command`
@@ -155,13 +157,14 @@ OPS = ("add_inference_pool", "set_inference_pool", "add_pool", "set_server_label
        "set_epp_mode", "set_epp", "retire_pool", "set_ca_bundle", "set_cost_limit",
        "clear_cost_limit", "set_loop_limits", "set_prometheus_url", "set_kube_context",
        "set_kube_server", "set_notify_command", "clear_notify_command",
-       "set_helper_command", "set_helper_folder", "clear_helper_command", "set_min_pause")
+       "set_helper_command", "set_helper_folder", "clear_helper_command", "set_min_pause",
+       "set_max_parallel")
 #: Edits only the owner's go applies (step 8): another server to read, or a
 #: program to run on the owner's machine. The standing rule never does.
 OWNER_ONLY_OPS = ("set_prometheus_url", "set_kube_context", "set_kube_server",
                   "set_notify_command", "clear_notify_command",
                   "set_helper_command", "set_helper_folder", "clear_helper_command",
-                  "set_min_pause")
+                  "set_min_pause", "set_max_parallel")
 KUBE = "kubernetes"
 NOTIFY_KEY = "notify_command"
 #: The local page's helper bot (ascender.ui.helper.COMMAND_KEY, FOLDER_KEY;
@@ -180,7 +183,8 @@ LOOP_PARTS = ("steps", "captures")
 #: compares these between the file and the draft too, so a draft made from
 #: a whole file (`--file`, no ops) cannot carry one past it.
 OWNER_ONLY_KEYS = (("prometheus", "url"), (KUBE,), (GUIDE, NOTIFY_KEY), (GUIDE, HELPER_KEY),
-                   (GUIDE, HELPER_FOLDER_KEY), ("prometheus", pace.MIN_PAUSE_KEY))
+                   (GUIDE, HELPER_FOLDER_KEY), ("prometheus", pace.MIN_PAUSE_KEY),
+                   ("prometheus", pace.MAX_PARALLEL_KEY))
 #: What a new namespace adds to the daily run (A6, A7).
 PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
               "list) and its EPP build info")
@@ -325,6 +329,7 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
               set_kube_context: Optional[str] = None,
               set_kube_server: Optional[str] = None,
               set_min_pause: Any = None,
+              set_max_parallel: Any = None,
               set_notify_command: Any = None,
               clear_notify_command: bool = False,
               set_helper_command: Any = None,
@@ -389,6 +394,8 @@ def parse_ops(*, add_inference_pool: Sequence[str] = (), set_inference_pool: Seq
                     "server": url_value(set_kube_server, "--set-kube-server").rstrip("/")})
     if set_min_pause is not None:
         ops.append({"op": "set_min_pause", "seconds": min_pause_value(set_min_pause)})
+    if set_max_parallel is not None:
+        ops.append({"op": "set_max_parallel", "requests": max_parallel_value(set_max_parallel)})
     if set_cost_limit is not None and clear_cost_limit:
         raise ClusterChangeError("--set-cost-limit and --clear-cost-limit: give one of the two")
     if set_cost_limit is not None:
@@ -424,6 +431,21 @@ def min_pause_value(text: Any) -> float:
         return pace.min_pause_value(text)
     except pace.PaceError as exc:
         raise ClusterChangeError(str(exc)) from None
+
+
+def max_parallel_value(text: Any) -> int:
+    """prometheus.max_parallel_requests: 1 up to the hard limit."""
+    try:
+        return pace.max_parallel_value(text)
+    except pace.PaceError as exc:
+        raise ClusterChangeError(str(exc)) from None
+
+
+def _said_parallel(v: Any) -> str:
+    """prometheus.max_parallel_requests in words, for the card."""
+    if v is None:
+        return "1 (the default)"
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) else repr(v)
 
 
 def url_value(text: Any, flag: str) -> str:
@@ -657,6 +679,11 @@ def apply_to_doc(doc: Any, ops: Sequence[Mapping[str, Any]], *, whole: bool = Tr
             if not isinstance(prom, dict):
                 raise ClusterChangeError("cluster.yaml's prometheus: is not a mapping")
             prom[pace.MIN_PAUSE_KEY] = min_pause_value(op["seconds"])
+        elif kind == "set_max_parallel":
+            prom = out.setdefault("prometheus", {})
+            if not isinstance(prom, dict):
+                raise ClusterChangeError("cluster.yaml's prometheus: is not a mapping")
+            prom[pace.MAX_PARALLEL_KEY] = max_parallel_value(op["requests"])
         elif kind in ("set_kube_context", "set_kube_server"):
             k = out.setdefault(KUBE, {})
             if not isinstance(k, dict):
@@ -979,6 +1006,8 @@ def patch_text(text: str, ops: Sequence[Mapping[str, Any]], *, note: str) -> str
             t.set_top_key("prometheus", "url", op["url"], make=True)
         elif kind == "set_min_pause":
             t.set_top_key("prometheus", pace.MIN_PAUSE_KEY, op["seconds"], make=True)
+        elif kind == "set_max_parallel":
+            t.set_top_key("prometheus", pace.MAX_PARALLEL_KEY, op["requests"], make=True)
         elif kind == "set_kube_context":
             t.set_top_key(KUBE, "context", op["context"], make=True)
         elif kind == "set_kube_server":
@@ -1160,6 +1189,21 @@ def explain(ws: Path, old_doc: Mapping[str, Any], new_doc: Mapping[str, Any],
         if floor(pause_now) < floor(pause_was):
             widens.append(f"a shorter pause between Prometheus requests: a command may send "
                           f"them {secs(pause_now)} apart, so it presses harder on Prometheus")
+    par_was = op_.pop(pace.MAX_PARALLEL_KEY, None)
+    par_now = np_.pop(pace.MAX_PARALLEL_KEY, None)
+    if par_was != par_now:
+        def most(v: Any) -> int:
+            try:
+                return pace.max_parallel({pace.MAX_PARALLEL_KEY: v})
+            except pace.PaceError:
+                return pace.HARD_MAX_PARALLEL
+        lines.append(f"Most Prometheus requests open at once (prometheus."
+                     f"{pace.MAX_PARALLEL_KEY}): {_said_parallel(par_was)} -> "
+                     f"{_said_parallel(par_now)}. The raw data export sends its chunks up to "
+                     "that many at once; every other read stays one at a time.")
+        if most(par_now) > most(par_was):
+            widens.append(f"more Prometheus requests open at once: up to {most(par_now)}, so "
+                          "a run presses harder on Prometheus")
     if op_ != np_ and op_.get("url") == np_.get("url"):
         lines.append("The prometheus settings change (same server).")
     if (old_doc.get("kubernetes") or {}) != (new_doc.get("kubernetes") or {}):
@@ -1307,6 +1351,7 @@ def default_name(day: str, ops: Sequence[Mapping[str, Any]]) -> str:
              "clear_cost_limit": "cost-limit", "set_loop_limits": "loop-limits",
              "set_prometheus_url": "prometheus", "set_kube_context": "kubernetes",
              "set_kube_server": "kubernetes", "set_min_pause": "prometheus-pause",
+             "set_max_parallel": "prometheus-parallel",
              "set_notify_command": "notify-command",
              "clear_notify_command": "notify-command", "set_helper_command": "helper",
              "set_helper_folder": "helper", "clear_helper_command": "helper"}
@@ -2105,6 +2150,7 @@ def _run(args: Any) -> int:
                             set_kube_context=args.set_kube_context,
                             set_kube_server=args.set_kube_server,
                             set_min_pause=args.set_min_pause,
+                            set_max_parallel=args.set_max_parallel,
                             set_notify_command=args.set_notify_command,
                             clear_notify_command=args.clear_notify_command,
                             set_helper_command=args.set_helper_command,
@@ -2190,6 +2236,9 @@ def add_parser(top: Any) -> None:
                    help="set prometheus.min_pause_s: the shortest pause between Prometheus "
                         f"requests a --pause may ask for (0 to {pace.DEFAULT_PAUSE_S:g}; "
                         "missing means the default)")
+    c.add_argument("--set-max-parallel", default=None, metavar="N",
+                   help="set prometheus.max_parallel_requests: the most Prometheus requests "
+                        f"open at once (1 to {pace.HARD_MAX_PARALLEL}; missing means 1)")
     note = c.add_mutually_exclusive_group()
     note.add_argument("--set-notify-command", default=None, metavar="JSON_LIST",
                       help="set guide.notify_command, the program run once per decision "

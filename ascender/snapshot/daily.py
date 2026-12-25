@@ -262,7 +262,8 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
             due_days = [date.fromisoformat(d) for d in due]
             plan = rdaily.preview_plan(ws, due_days) if len(cluster.pools) > 1 else None
             n = plan["total"] if plan else rdaily.preview_requests(ws, due_days)
-            out(f"1. Record {', '.join(due)}: {n} GET requests, {pace.words(pause_s)}, to "
+            out(f"1. Record {', '.join(due)}: {n} GET requests, "
+                f"{pace.words(pause_s, pace.workspace_parallel(ws))}, to "
                 f"{record._prom_host(ws)} (the same count as `ascender record daily`).")
             for line in rdaily.plan_lines(plan) if plan else []:
                 out(line)
