@@ -370,3 +370,32 @@ def test_list_with_no_draft_and_the_help(ws, capsys):
     with pytest.raises(SystemExit):
         cli.main(["objective", "change", "--help"])
     assert "draft" in capsys.readouterr().out
+
+
+def test_a_yes_after_a_no_on_the_same_draft_is_stopped_not_already(ws, tmp_path, capsys):
+    res = _draft(ws, tmp_path)
+    code, before = res["code"], (ws / objective.FILE).read_bytes()
+    rc, out = _cli(capsys, ws, "reject", res["name"], "--digest", code, "--who", WHO)
+    assert rc == 0 and "rejected" in out, out
+    rc, out = _cli(capsys, ws, "approve", res["name"], "--digest", code, "--who", WHO,
+                   "--quote", f"yes {code}")
+    assert rc == 1 and "STOPPED:" in out and "was rejected" in out, out
+    assert "already" not in out
+    assert (ws / objective.FILE).read_bytes() == before and not _events(ws, oc.CHANGED)
+    assert not list(ws.glob(f"{objective.FILE}.bak-*"))
+    # Drafted again, the change gets a name of its own and the yes goes through.
+    again = _draft(ws, tmp_path)
+    assert again["name"] != res["name"]
+    done = oc.decide(ws, again["name"], "approve", digest=again["code"], who=WHO,
+                     quote=f"yes {again['code']}")
+    assert done["state"] == "approved"
+
+
+def test_a_no_after_a_yes_on_the_same_draft_is_stopped_not_already(ws, tmp_path, capsys):
+    res = _draft(ws, tmp_path)
+    code = res["code"]
+    oc.decide(ws, res["name"], "approve", digest=code, who=WHO, quote=f"yes {code}")
+    after = (ws / objective.FILE).read_bytes()
+    rc, out = _cli(capsys, ws, "reject", res["name"], "--digest", code, "--who", WHO)
+    assert rc == 1 and "STOPPED:" in out and "already approved" in out, out
+    assert (ws / objective.FILE).read_bytes() == after and not _events(ws, oc.REJECTED)

@@ -1561,8 +1561,17 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
     if last is not None:
         det = last.get("detail") or {}
         if len(want) >= CODE_LEN and str(det.get("sha256", "")).startswith(want):
-            return {"state": "already", "name": name, "event": last["event_id"],
-                    "was": last["kind"]}
+            if (last["kind"] == CHANGED) == (choice == "approve"):
+                return {"state": "already", "name": name, "event": last["event_id"],
+                        "was": last["kind"]}
+            # the other answer on the same draft: never "already", which reads as done
+            if last["kind"] == CHANGED:
+                raise ClusterChangeError(f"cluster change {name} was already approved "
+                                         f"({last['event_id']}) and cluster.yaml was changed; "
+                                         "to undo it, draft a new change")
+            raise ClusterChangeError(f"cluster change {name} was rejected ({last['event_id']}); "
+                                     "nothing was written. To make this change after all, draft "
+                                     "it again (the new draft gets a name of its own)")
         if last["kind"] == CHANGED:
             raise ClusterChangeError(f"cluster change {name} is already approved; draft a new "
                                      "change")
