@@ -347,7 +347,15 @@ def draft(ws: Path, *, file: Path, why: str, by: str, name: Optional[str] = None
     new_bytes = new_text.encode("utf-8")
     if new_bytes == base:
         raise ObjectiveChangeError(f"no change: the proposed file is {objective.FILE} as it is")
-    diff_ = changes(old_doc, new_doc)
+    try:
+        diff_ = changes(old_doc, new_doc)
+    except (TypeError, AttributeError):
+        # The proposed file passed the check, so the file now is the one
+        # with a value of the wrong kind (it may be edited by hand).
+        raise ObjectiveChangeError(f"{objective.FILE} now holds a value of the wrong kind, so "
+                                   "the old and new can't be set side by side; nothing was "
+                                   "drafted. Run `ascender objective check`, then fix "
+                                   f"{objective.FILE} by hand") from None
     if not diff_:
         raise ObjectiveChangeError("no change to any goal or setting: the proposed file differs "
                                    f"from {objective.FILE} only in its layout or comments; edit "

@@ -799,7 +799,9 @@ def no_kind_notes(doc: Any) -> list[str]:
     only the agent links it to a finding, when grouping."""
     from ascender.cases import main_goal
     out = []
-    pools = (doc.get("pools") or {}) if isinstance(doc, Mapping) else {}
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    if not isinstance(pools, Mapping):     # the check names a pools of the wrong kind
+        pools = {}
     for pid, pool in sorted(pools.items(), key=lambda kv: str(kv[0])):
         for g in (pool or {}).get("goals") or [] if isinstance(pool, Mapping) else []:
             if isinstance(g, Mapping) and main_goal.goal_kind(g) is None:
