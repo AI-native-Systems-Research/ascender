@@ -70,26 +70,25 @@ either way: follow `references/standing-rule.md`.
    step that waits on time, with `until_words` (the clock time in UTC and in
    this machine's zone). `summary` says both in plain lines. Read the `next`
    part: its `step`, `why`, `who` and `how`.
-3. Do `next`, as the table below says. Then go back to 1.
+3. Do `next`, as the table below says. Then go back to 1. For a step you do
+   outside a command, add a note: follow `references/setup-notes.md`.
 4. When `next` needs the owner to do something outside this chat (make the
    token file, log in, install a tool, edit a file by hand), say what they
    need to do. Don't stop there: go on to the other steps in `ready`, in
    order, and do each one you can. Then go back to 1.
-5. Stop only when status says every step is done (`done` is true, exit code
-   0; exit 1 means not done yet), or when no step in `ready` is left that
-   you can do. Then tell the owner what is done, what waits on them, and
-   what waits on time and until when (status's `waits`, with its
-   `until_words`). Running this skill again picks up from there.
+5. Stop only when status says every step is done (`done` is true, exit code 0; exit 1
+   means not done yet), or when no step in `ready` is left that you can do. Then tell
+   the owner what is done, what waits on them, and what waits on time and until when
+   (status's `waits`, with its `until_words`), and run the setup report
+   (`references/setup-notes.md`). Running this skill again picks up from there.
    A `pools` row with `held_out` joined later: say what it needs (`missing`).
 
-When a step waits only on the owner's yes to a draft (status says a draft
-waits, with its short code), that is not a stop: show the draft again, and
-ask for their yes now.
+When a step waits only on the owner's yes to a draft (status says a draft waits, with
+its short code), that is not a stop: show the draft again, and ask for their yes now.
 
-Say it early. As soon as status shows a step that waits on time (on a new
-cluster: the probe found no finished day yet), tell the owner at once, in
-status's own words (its `summary` lines). Then do the steps that can be
-done now.
+Say it early. As soon as status shows a step that waits on time (on a new cluster: the
+probe found no finished day yet), tell the owner at once, in status's own words (its
+`summary` lines). Then do the steps that can be done now.
 
 Days are UTC. Never say "tomorrow" alone: give the clock time from
 `until_words`, as in "after 00:00 UTC (19:00 EST), plus a few minutes for
@@ -465,9 +464,10 @@ by hand. Status notes the values a cost model still leaves empty.
 When status says every step is done, tell the owner: setup is done, phases
 A to E. Ascender sets up nothing more by itself. The next step is the first
 tick: `<repo>/skills/ascender-tick/SKILL.md`. Say where the standing rule
-stands (`ascender standing-rule show --workspace <folder>`), and status's BLIS line. Phase F of
-`<repo>/docs/starter/setup.html` (the schedule) is the owner's to read. Do
-not run the tick, and do not set up a schedule.
+stands (`ascender standing-rule show --workspace <folder>`), and status's BLIS line. Run
+the setup report with `--write` (`references/setup-notes.md`). Phase F of
+`<repo>/docs/starter/setup.html` (the schedule) is the owner's to read. Do not run the
+tick, and do not set up a schedule.
 
 ## Reading the result
 

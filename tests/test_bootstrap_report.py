@@ -18,6 +18,7 @@ import yaml
 from ascender import cli, inbox, ledger, unattended
 from ascender import report as metrics
 from ascender.bootstrap import setup_report as sr
+from ascender.bootstrap import status as bstatus
 from test_bootstrap_status import DAYS, Setup
 
 FAKE_TOKEN = "sha256~SetupReportMadeUpTokenAbCdEf0123456"
@@ -330,3 +331,46 @@ def test_adding_or_closing_a_note_is_refused_unattended(setup, monkeypatch):
         code, out = run("bootstrap", "note", *argv, "--workspace", str(setup.ws))
         assert code == 1 and out.startswith("STOPPED:") and "unattended" in out
     assert files_of(setup.ws) == before
+
+
+# --------------------------------------------------------------------------- #
+# Status's one line
+# --------------------------------------------------------------------------- #
+
+
+def test_status_adds_no_line_when_nothing_is_off_the_normal_path(setup):
+    doc = setup.status(today=TODAY)
+    assert doc["off_path"] is None
+    assert not [l for l in bstatus.words(doc) if "off the normal path" in l]
+
+
+def test_status_adds_one_line_with_the_count_and_done_does_not_change(setup):
+    before = setup.status(today=TODAY)
+    (setup.ws / "snapshots" / "missed.jsonl").write_text(
+        json.dumps({"day": DAYS[0], "why": "login token expired"}) + "\n")
+    open_note, _ = sr.add_note(setup.ws, "set a workaround for the route", environ=setup.env)
+    closed, _ = sr.add_note(setup.ws, "moved snapshots/old aside", environ=setup.env)
+    sr.close_note(setup.ws, closed["id"], why="put back", environ=setup.env)
+    doc = setup.status(today=TODAY)
+    report = build(setup)
+    shown = len(texts(report, "not_normal")) + len(
+        [t for t in texts(report, "in_force") if t.startswith(sr.NOTE_PREFIX)])
+    assert doc["off_path"] == {"count": 3, "report": report["again"]} and shown == 3
+    lines = [l for l in bstatus.words(doc) if "off the normal path" in l]
+    assert lines == [f"3 things are off the normal path in the records; "
+                     f"to see them: {report['again']}"]
+    assert doc["done"] == before["done"]
+    assert [r["state"] for r in doc["steps"]] == [r["state"] for r in before["steps"]]
+
+
+def test_status_exit_code_is_the_same_with_a_note(setup, monkeypatch):
+    for k, v in setup.env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(bstatus, "REPO", setup.repo)
+    code, out = run("bootstrap", "status", "--workspace", str(setup.ws))
+    assert "off the normal path" not in out
+    sr.add_note(setup.ws, "edited recording.yaml by hand", environ=setup.env)
+    code2, out2 = run("bootstrap", "status", "--workspace", str(setup.ws))
+    assert code2 == code
+    assert "1 thing is off the normal path in the records; to see them: " \
+        "ascender bootstrap report --workspace " in out2
