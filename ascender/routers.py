@@ -287,7 +287,13 @@ def load_config(workspace: Path) -> tuple[dict[str, Any], Optional[str]]:
     p = Path(workspace) / CONFIG
     if not p.is_file():
         return settings_doc({}), None
-    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        # A typo in a hand-edited file stops this check only, not the tick
+        mark = getattr(exc, "problem_mark", None)
+        line = f" (line {mark.line + 1})" if getattr(mark, "line", None) is not None else ""
+        raise RouterError(f"{CONFIG} is not valid YAML{line}") from None
     return settings_doc(doc), hashlib.sha256(p.read_bytes()).hexdigest()
 
 
