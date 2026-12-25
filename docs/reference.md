@@ -2074,16 +2074,49 @@ the one the plan's `sim_check` row names (`load` and `load xk` are one
 setting, and a server step whose row names no side covers either side),
 and a k the plan names is the one the run sets. The same match binds a
 round an exit started to its plan. A capacity lead may be a traffic or hardware lead, not
-only a software-settings lead. Two flags point to them: a headroom flag
-that servers sit idle points to "one server fewer", and a workload shape
-flag that the request rate rose above its normal (the median of the 7 days
-before) points to "load". The finding's question names these leads; they
-are leads only, and a flag never starts a run. A peer-group flag is not a
+only a software-settings lead. A workload shape flag that the request rate
+rose above its normal (the median of the 7 days before) points to "load".
+A headroom flag that servers sit idle points to "one server fewer" only for
+a role with room at its busiest time (below). The finding's question names
+these leads; they are leads only, and a flag never starts a run: a twin run
+still needs its plan and its go. A peer-group flag is not a
 "one server fewer" lead, whether the server is above or below its peers:
 one server differing from its peers means load is uneven or that server
 has a problem, not that a server is spare. Its question points to the
 `router` check (left out for a pool with no router) and the `compare`
 check instead, as suggestions only.
+
+**Room at peak** (`ascender room --day D [--pool P] [--json]`,
+`ascender/room.py`). Could each role lose one server at its busiest time?
+For each role (prefill, decode, or all servers in a pool with no
+prefill/decode split) it answers `room`, `no room` or `can't tell`, with the
+numbers and the saved files behind it. It reads the stored day only, sends
+nothing and writes nothing. The busiest time is the role's own: the
+5 minutes with the most requests running on its servers, the length the
+twin's "one server fewer" run covers. The answer names that window. With N
+the most servers of the role at one time in it, it works out each number
+as if the role had N - 1 servers:
+
+- requests running per server, at most `load_max` (0.8) of the most one
+  server of the role ran at one time that day;
+- KV cache use per server, at most `kv_max` (0.8), since a server lost
+  takes its cache space with it;
+- requests waiting for capacity, at most `waiting_max` (0) at any step;
+- preemptions in the window, at most `preemptions_max` (0);
+- and every latency goal of the pool met, in the busiest hour where the
+  goal check judged it, else over the day.
+
+One of these over its level, or a role with one server, is `no room`.
+Otherwise a number that could not be read is `can't tell`, and so is a
+pool with no latency goal, or a window with fewer than `min_read` (0.9) of
+its steps read: a missing input is never `room`. The levels are the owner's,
+in the `room:` section of `windows.yaml` (`defaults:` and `pools:`, like
+its `busy:` section; `window: 5m` sets the length), and the settings page
+shows them. Only `room` leads to "one server fewer", for that role: the
+finding's question names the lead when the check, on the newest stored day
+of the finding's idle-server flags, says `room`, and says why not when no
+role has room. It is a filter for what is worth testing; the twin run
+still decides whether the goals hold with one server fewer.
 
 **Checking the prediction after a real change.** At the verdict, a
 finding with a finished `blis` run keeps its prediction (`prediction` in
