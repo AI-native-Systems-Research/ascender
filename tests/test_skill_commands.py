@@ -730,6 +730,10 @@ ALL_SKILLS = sorted((ROOT / "skills").glob("*/SKILL.md"))
 #: The detector skills run Python, not `ascender`: they hold the paragraph
 #: without its last sentence.
 DETECTOR_SKILLS = {"llm-d-rule-pack", "llm-d-peer-group", "llm-d-headroom"}
+#: The helper bot's skill runs only from the page, whose prompt gives the
+#: full `ascender` path (ascender.ui.helper.prompt). It must not find the
+#: clone: that takes `cd ... && pwd`, which the helper may not run.
+PAGE_SKILLS = {"ascender-helper"}
 
 FIND_THE_CLONE = (
     "`<repo>` is the Ascender clone this skill sits in. To find it, run "
@@ -753,13 +757,17 @@ def test_there_are_skills_and_detector_skills_to_check():
 @pytest.mark.parametrize("path", ALL_SKILLS, ids=lambda p: p.parent.name)
 def test_every_skill_finds_the_clone_with_the_one_paragraph(path):
     text = _flat(path)
-    if path.parent.name in DETECTOR_SKILLS:
+    if path.parent.name in PAGE_SKILLS:
+        assert FIND_THE_CLONE not in text and ASCENDER_MEANS.strip() not in text, path
+        assert "Each `ascender` command below means the full path the prompt gives." in text, path
+    elif path.parent.name in DETECTOR_SKILLS:
         assert FIND_THE_CLONE in text, path
         assert FIND_THE_CLONE + ASCENDER_MEANS not in text, path
         assert ASCENDER_MEANS.strip() not in text, path
     else:
         assert FIND_THE_CLONE + ASCENDER_MEANS in text, path
-    assert text.count(FIND_THE_CLONE) == 1, path
+    if path.parent.name not in PAGE_SKILLS:
+        assert text.count(FIND_THE_CLONE) == 1, path
     # The old way: by where the skill sits, or "the root of the checkout".
     for old in ("holds this repo's `pyproject.toml`", "holding this repo's `pyproject.toml`",
                 "root of the checkout", "root of the Ascender checkout"):

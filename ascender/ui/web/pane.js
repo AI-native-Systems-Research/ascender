@@ -1,7 +1,7 @@
 // The reading pane: one finding, or one inbox item, from top to bottom as
 // the owner reads it. Every button previews its action first (app.act):
 // nothing is done before Confirm.
-import { h, clear, icon, svgHTML, getJSON, toast, cap, field } from "/web/dom.js";
+import { h, clear, icon, svgHTML, getJSON, toast, cap, field, poolWords } from "/web/dom.js";
 import { act, form, closePane, modalOpen, open as openCard, copy } from "/web/app.js";
 import * as helper from "/web/helper.js";
 
@@ -53,6 +53,9 @@ export async function open(target) {
   shown = { ...target, data };
   dirty = false;
   draw();
+  const f = data.finding;
+  helper.about(target, target.type === "finding"
+    ? [f && f.short_id, data.title].filter(Boolean).join(": ") : cap(data.title || ""));
 }
 
 export async function reload() {
@@ -399,7 +402,7 @@ function findingPane(d) {
       p.title && p.title !== f.title ? h("p", { class: "muted small" }, f.title) : "",
       h("div", { class: "p-tags" }, sevTag(d.severity),
         h("cds-tag", { type: STATE_TAG[f.state] || "gray" }, f.state.replace("-", " ")),
-        h("span", { class: "muted small" }, [f.short_id, f.pool_id,
+        h("span", { class: "muted small" }, [f.short_id, poolWords(f.pool_id),
           days.length ? `first seen ${days[0]}` : ""].filter(Boolean).join(" · ")))),
     h("div", { class: "p-actions" }, goButtons));
   const idLine = h("div", { class: "full-id small" }, h("span", { class: "muted" }, "Full ID "),
@@ -436,8 +439,16 @@ function findingPane(d) {
     resolution(d),
     nextStep(d),
     acc,
-    section("Ask about this finding", helper.thread(d.case_id, quickPrompts(d))),
+    ask(d),
   ];
+}
+
+// The helper's thread for this finding, with its tools (New chat) at the
+// right of the heading.
+function ask(d) {
+  const el = helper.thread(d.case_id, quickPrompts(d));
+  return h("section", { class: "sec" }, h("div", { class: "sec-bar" },
+    h("h3", { class: "sec-head" }, "Ask about this finding"), helper.tools(el)), el);
 }
 
 // The study's answer (the final one, a draft, or a set-aside round's).
@@ -466,7 +477,7 @@ function itemPane(d) {
       h("div", { class: "p-tags" },
         h("cds-tag", { type: it.is_go ? "blue" : "purple" }, it.is_go ? "Go" : "Question"),
         sevTag(d.severity),
-        h("span", { class: "muted small" }, [it.kind, it.pool_id, it.day].filter(Boolean).join(" · ")))),
+        h("span", { class: "muted small" }, [it.kind, poolWords(it.pool_id), it.day].filter(Boolean).join(" · ")))),
     h("div", { class: "p-actions" }, itemButtons(it, null, back)));
   const out = [backButton(), head,
     section("What is asked", plainItem(ref.plain || it.plain), guess(ref),
@@ -482,7 +493,7 @@ function itemPane(d) {
   }
   if (f) {
     out.push(section("Its finding",
-      h("p", {}, h("strong", {}, d.finding_title), ` · ${f.short_id || f.case_id} · ${f.pool_id || ""}`),
+      h("p", {}, h("strong", {}, d.finding_title), ` · ${f.short_id || f.case_id} · ${poolWords(f.pool_id)}`),
       h("p", { class: "small" }, ((f.plain || {}).short) || (f.found || {}).text || ""),
       h("cds-button", { kind: "tertiary", size: "sm",
         onclick: () => openCard({ type: "finding", id: f.case_id }) }, "Open the finding")));

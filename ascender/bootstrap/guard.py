@@ -183,14 +183,23 @@ def _codex_files(ws: Path) -> list[Path]:
     return sorted(p for p in d.glob("*.rules") if p.is_file()) if d.is_dir() else []
 
 
-def detect_host(ws: Path) -> Optional[str]:
-    """The host whose guard file is already in the workspace, or the host
-    of the owner's latest word that they set the rules up, or None."""
+def guard_host(ws: Path) -> Optional[str]:
+    """The known host whose guard file is in the folder now, or None. Only
+    the files count, never an event that says they were once set up."""
     p = guard_file(ws, "claude-code")
     if p is not None and p.is_file():
         return "claude-code"
     if _codex_files(ws):
         return "codex"
+    return None
+
+
+def detect_host(ws: Path) -> Optional[str]:
+    """The host whose guard file is already in the workspace, or the host
+    of the owner's latest word that they set the rules up, or None."""
+    host = guard_host(ws)
+    if host is not None:
+        return host
     try:
         ev = _latest_set_up(ws, None)
     except GuardError:

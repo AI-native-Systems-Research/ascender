@@ -101,9 +101,11 @@ Ctrl-C to stop.
 ```
 
 It is laid out like a mail program: the folders on the left, the cards
-of one folder in the middle, and the reading pane on the right. On a
-narrow screen the folders go on top and the pane opens in place of the
-list. The window uses IBM's Carbon design, in a light or a dark theme
+of one folder in the middle, and the reading pane on the right. Drag
+the border on either side of the cards to make a column wider or
+narrower (double-click a border to put it back); the widths are kept in
+this browser only. On a narrow screen the folders go on top and the pane
+opens in place of the list. The window uses IBM's Carbon design, in a light or a dark theme
 (the moon button, top right).
 
 - **The folders.** Each shows how many cards it holds.
@@ -127,10 +129,15 @@ list. The window uses IBM's Carbon design, in a light or a dark theme
 - **A card** shows its kind (Go, Question, Setup, Hand-off, Config
   change, Routine, Needs a chat), how far over its goal the finding is
   (a miss of 5× or more is red), the title, what it asks, the short ID,
-  the pool and its age. A card you have not opened yet is in bold (kept
-  in this browser only). Above the list: "New question", a search box
-  (it matches a title, a short ID such as `F-33`, an ID or a pool) and
-  the pool to show. ↑ and ↓ move along the list; Enter opens the card.
+  the pool ("Whole cluster" when it is about no one pool) and how long
+  ago it was first seen. A card you have not opened yet is in bold, with
+  a blue bar at its left. Hover a card for its two buttons: mark it read
+  or unread, and pin it to the top or unpin it. Pinned cards come first,
+  in a "Pinned" group, with a pin on each. Read, unread and pins are kept
+  in this browser only. Above the list: "New question" and a search box
+  (it matches a title, a short ID such as `F-33`, an ID or a pool). On
+  the right of the folder's name: the filters, for now the pool to show
+  (or "Whole cluster"). ↑ and ↓ move along the list; Enter opens the card.
 - **Titles**: when the notes give a "Short title:", the cards and the
   pane show it in place of the full title (the full title stays under
   it in the pane). Every title ends with what was first measured ("... at
@@ -167,8 +174,9 @@ list. The window uses IBM's Carbon design, in a light or a dark theme
   has no checks of its own for a plan). A paused finding Ascender says can
   go on as it was, and a finding's own decision fact, are routine only
   when every check the standing rule would make passes. Every card is
-  ticked, with what Ascender suggests. Untick any you want to answer on
-  its own, give your name, and press "Approve all": the check step lists
+  ticked, with what Ascender suggests, but a pinned one starts unticked:
+  pinning says you will answer it yourself. Untick any you want to answer
+  on its own, give your name, and press "Approve all": the check step lists
   each item and its `ascender inbox answer` command, then one Confirm
   records each one on its own, as your own answer (`source: ui`). A
   plan's go uses that plan's own short code. If an item changed, its
@@ -191,13 +199,16 @@ list. The window uses IBM's Carbon design, in a light or a dark theme
   only). The detail stays in `ascender goals --day D`, `ascender shape
   check --day D`, `ascender tiers check --day D`, `ascender stalls show
   --day D` and `ascender routers show`.
+- **Pools: goals and rules** (the dashboard button, top right, between
+  the inbox and the gear): each pool's goals, with their target, value
+  and result on the newest day and the line of what the check judged,
+  window by window; how many of its rules are on, off or blind; and each
+  rule, with its state and what it found, pool by pool. It is read only:
+  a rule is changed in Configuration, Rule fits, and the goals in
+  `objective.yaml`, by hand.
 - **Configuration** (the gear button, top right) has one tab each:
   - **Cluster**: what Ascender reads from (`cluster.yaml`: Prometheus,
     Kubernetes, the pools, the EPPs), and any file it could not read.
-  - **Pools: goals and rules**: each pool's goals, with their target,
-    value and result on the newest day and the line of what the check
-    judged, window by window; how many of its rules are on, off or blind;
-    and each rule, with its state and what it found, pool by pool.
   - **Rule fits**: each pool's rules in `rules/fitted.yaml`: on or off,
     and their alert levels.
   - **Baselines**: each pool's baselines (how many Ascender learned, how
@@ -271,13 +282,58 @@ the round button at the bottom right (a general chat, such as "What is
 the standing rule?"), and "Ask about this finding" at the foot of the
 pane, with two or three quick questions drawn from the finding's open
 leads and its next step. Each finding has its own thread; the button's
-panel shows the same thread when that finding is open.
+panel shows the same thread when that finding is open (Esc closes the
+panel). Going back to a finding shows its thread where you left it. A new
+question glides to the top of the thread, and its reply fades in below
+it, so a long reply reads from its start (both are instant with "reduce
+motion" set). Each thread opens
+with a short welcome that says what the helper is for and what it can't
+do. Type in the box and press Enter, or the arrow inside the box (it
+turns into a stop button while the helper answers). The New chat button
+forgets the thread and starts again. It sits in the panel's top row,
+and at the right of the "Ask about this finding" heading in the pane.
+In the panel's top row, next to Close, Expand makes the panel wider and
+as tall as the window allows (Collapse puts it back; narrow screens keep
+the normal size). Replies are drawn from Markdown (lists,
+bold, `code`, tables), never as HTML; a code block has a copy button at
+its top right.
 
-- **Set it up** in Configuration, Helper bot, or with `ascender cluster
+- **It works from the start.** With no helper command named in
+  `cluster.yaml`, it asks the agent you ran setup with (the one the
+  workspace's guard file is for), in the workspace: `["claude", "-p",
+  "--permission-mode", "dontAsk"]` for Claude Code, `["codex", "exec",
+  "--sandbox", "read-only"]` for Codex. For Claude Code, the page adds
+  one `--settings` argument: it lets the agent read Ascender's `docs/`
+  folder, and run only the read commands the skill lists (`ascender map`,
+  `ascender case show ID`, `ascender inbox`, `ascender inbox show ITEM`,
+  `ascender standing-rule show`), by the full path of the `ascender` the
+  page runs from. Under `dontAsk`, anything else that needs a yes is refused, and
+  the guard file still denies what it denies. It reads the workspace's
+  own files as it is. A command you name in `cluster.yaml` runs as you
+  wrote it. If you name only a folder, it
+  asks that agent in that folder. Nothing is written for that, so there
+  is nothing to approve. The guard file must be in the workspace, and in
+  the folder you name too: the agent loads its deny rules from the folder
+  it runs in. Without the workspace's file there is no helper until you
+  put it back or name a command. Without the folder's, the helper is
+  refused and says why. For another agent,
+  name yours as below. Configuration, Helper bot, says which one is in
+  use and where it comes from.
+- **If you turned the helper off before `helper_command: false`
+  existed**, taking it out left no `helper_command` in `cluster.yaml`.
+  The helper now reads that as "use the agent setup was run with", so it
+  is on again. Turn it off once more (below) to write `false`.
+- **Change it** in Configuration, Helper bot, or with `ascender cluster
   change draft --why TEXT --by NAME --set-helper-command '["claude", "-p",
   "--permission-mode", "dontAsk"]'` (or `["codex", "exec", "--sandbox",
   "read-only"]`), with `--set-helper-folder PATH` for its folder.
-  `--clear-helper-command` takes both out.
+  `--clear-helper-command` turns the helper off: it writes
+  `helper_command: false` and takes the folder out (in the page: "Turn
+  the helper bot off"). Name a command again to turn it back on.
+  `--default-helper-command` (in the page: "Use the agent setup was run
+  with") takes `helper_command` and `helper_folder` out, so the page goes
+  back to the default above, with its read commands and docs. A command
+  you named runs exactly as you wrote it, without them.
   These write `guide.helper_command` and `guide.helper_folder` in
   `cluster.yaml`, only on your go on the `cluster-change` card. The
   standing rule never applies them. The command is a list, checked as the
@@ -285,21 +341,28 @@ panel shows the same thread when that finding is open.
   `ascender` as the program. The folder is where the agent runs, with
   that folder's own guards: the scheduled run's folder can be used again.
 - **How it runs**: once per question, with the question, the open card's
-  map entry and the conversation so far as its last argument. It follows
-  `skills/ascender-helper/SKILL.md`. It runs with `ASCENDER_UNATTENDED=1`,
+  map entry and the conversation so far as its last argument. The prompt
+  holds the text of `skills/ascender-helper/SKILL.md`, the `ascender`
+  command's full path and the docs folder, so the agent needs no read
+  outside the workspace to know its rules. It runs with `ASCENDER_UNATTENDED=1`,
   so every command that records your choice refuses: the helper can
   explain, and only the buttons in the pane act. One reply runs at a
   time; a reply is stopped after 3 minutes, or when you press Stop.
 - The conversation is kept only in the running window's memory. It is
   never written to disk, and it is gone when you stop `ascender ui`.
-- With no command set, the helper says how to set one.
+- With no command (another agent, or turned off), the helper says how
+  to set one. A change shows in the page without a reload.
 
 How it runs:
 
 - It finds the workspace the same way every other command does
   (`--workspace`, then `$ASCENDER_WORKSPACE`, then the current folder if
-  it holds a `cluster.yaml`). `--port N` picks the port; `--no-open` does
-  not open the browser.
+  it holds a `cluster.yaml`). Each workspace has its own port (from its
+  folder, 38000 to 38999), the same every time, because the browser keeps
+  what you marked (read, unread, pins, column widths) per port. If that
+  port is in use, it takes a free one and says so; what you marked starts
+  empty for that run. `--port N` picks the port; `--no-open` does not
+  open the browser.
 - Every view reads the files again. The window checks every few seconds
   whether a file changed, and redraws when one did. While you type in a
   form or a Confirm is open, it shows a line instead, so nothing you typed
@@ -607,8 +670,8 @@ Whatever the standing rule says, these still wait for you:
   `--set-prometheus-url URL`, `--set-kube-context NAME` and
   `--set-kube-server URL` (the `kubernetes:` block needs both), and
   `--set-notify-command` / `--clear-notify-command`, and the helper bot's
-  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`,
-  and `--set-min-pause S`. These widen what
+  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`
+  / `--default-helper-command`, and `--set-min-pause S`. These widen what
   Ascender reads or runs, so only your go puts them in, never the standing
   rule. `--set-min-pause S` writes `prometheus.min_pause_s`: the shortest
   pause between Prometheus requests you allow, from 0 up to the default of

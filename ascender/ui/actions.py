@@ -1365,8 +1365,8 @@ def _cluster_edits(form: Mapping[str, Sequence[str]]) -> tuple[dict[str, Any], l
     hfolder = take("helper_folder")
     clear_helper = take("clear_helper") == "1"
     if (hparts or hfolder) and clear_helper:
-        raise ActionError("give a new helper command or folder, or tick \"take it out\", "
-                          "not both")
+        raise ActionError("give a new helper command or folder, or tick \"Turn the helper "
+                          "bot off\" with both boxes empty, not both")
     if hparts:
         keep["helper_command"] = hparts
         kw["set_helper_command"] = hparts
@@ -1377,6 +1377,12 @@ def _cluster_edits(form: Mapping[str, Sequence[str]]) -> tuple[dict[str, Any], l
     if clear_helper:
         kw["clear_helper_command"] = True
         flags.append("--clear-helper-command")
+    if take("default_helper") == "1":
+        if hparts or hfolder or clear_helper:
+            raise ActionError("tick \"Use the agent setup was run with\" on its own: leave the "
+                              "boxes empty and \"Turn the helper bot off\" unticked")
+        kw["default_helper_command"] = True
+        flags.append("--default-helper-command")
     if not kw:
         raise ActionError("fill in at least one box: an empty box keeps what is there")
     return kw, flags, keep

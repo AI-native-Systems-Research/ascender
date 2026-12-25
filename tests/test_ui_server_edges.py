@@ -68,7 +68,7 @@ def test_head_is_checked_like_get(ui):
 def test_a_page_number_that_is_not_a_number_is_page_one(ui, monkeypatch):
     seen = []
 
-    def inbox_view(ws, folder, *, pool, q, page):
+    def inbox_view(ws, folder, *, pool, q, page, pinned=()):
         seen.append(page)
         return {"page": page}
     monkeypatch.setattr(api, "inbox_view", inbox_view)

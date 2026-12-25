@@ -1,6 +1,7 @@
 // The window: the header, the router, the live check, and the one way every
 // button acts (preview, then Confirm, then a toast). The inbox, the reading
-// pane, the Configuration view and the helper are their own modules.
+// pane, the Pools view, the Configuration view and the helper are their own
+// modules.
 import "/web/vendor/carbon/ui-shell.min.js";
 import "/web/vendor/carbon/button.min.js";
 import "/web/vendor/carbon/icon-button.min.js";
@@ -16,12 +17,14 @@ import "/web/vendor/carbon/notification.min.js";
 import "/web/vendor/carbon/accordion.min.js";
 import "/web/vendor/carbon/toggle.min.js";
 import "/web/vendor/carbon/inline-loading.min.js";
-import { h, clear, icon, getJSON, postJSON, toast, setToken, setWho, who, values, field }
+import { h, clear, icon, getJSON, postJSON, toast, setToken, setWho, who, values, field, poolWords }
   from "/web/dom.js";
 import * as inbox from "/web/inbox.js";
 import * as pane from "/web/pane.js";
 import * as config from "/web/config.js";
+import * as pools from "/web/pools.js";
 import * as helper from "/web/helper.js";
+import * as split from "/web/split.js";
 
 // How often the window asks whether anything changed (the old pages: 15 s).
 const POLL_MS = 5000;
@@ -37,11 +40,16 @@ export const app = {
 // #/<folder>                 a folder
 // #/<folder>/finding/<id>    a folder, with a finding open in the pane
 // #/<folder>/item/<id>       a folder, with an item open
+// #/pools                    the Pools view: each pool's goals and rules
 // #/config[/<tab>]           the Configuration view
 
 function parse() {
   const parts = (location.hash || "#/needs").replace(/^#\/?/, "").split("/")
     .map(decodeURIComponent);
+  // #/config/goals was the Pools view's tab once: old links still work.
+  if (parts[0] === "pools" || (parts[0] === "config" && parts[1] === "goals")) {
+    return { view: "pools" };
+  }
   if (parts[0] === "config") return { view: "config", tab: parts[1] || "" };
   const folder = inbox.FOLDERS.includes(parts[0]) ? parts[0] : "needs";
   const open = (parts[1] === "finding" || parts[1] === "item") && parts[2]
@@ -62,19 +70,28 @@ export function go(hash) {
 async function route() {
   const r = parse();
   const inboxView = document.getElementById("inbox-view");
+  const poolsView = document.getElementById("pools-view");
   const configView = document.getElementById("config-view");
-  document.getElementById("nav-inbox").classList.toggle("on", r.view === "inbox");
-  document.getElementById("nav-config").classList.toggle("on", r.view === "config");
+  for (const v of ["inbox", "pools", "config"]) {
+    document.getElementById(`nav-${v}`).classList.toggle("on", r.view === v);
+  }
+  inboxView.hidden = r.view !== "inbox";
+  poolsView.hidden = r.view !== "pools";
+  configView.hidden = r.view !== "config";
+  if (r.view === "pools") {
+    app.state.view = "pools";
+    helper.context(null);             // no card shows here
+    await pools.show(poolsView);
+    return;
+  }
   if (r.view === "config") {
     app.state.view = "config";
     app.state.tab = r.tab;
-    inboxView.hidden = true;
-    configView.hidden = false;
+    helper.context(null);
     await config.show(configView, r.tab);
     return;
   }
-  inboxView.hidden = false;
-  configView.hidden = true;
+  split.fit();
   const folderChanged = app.state.view !== "inbox" || app.state.folder !== r.folder;
   app.state.view = "inbox";
   if (folderChanged) app.state.page = 1;
@@ -114,18 +131,23 @@ async function poll() {
   const cases = p.fingerprint !== app.prints.fingerprint;
   const cfg = p.config !== app.prints.config;
   app.prints = p;
+  if (cfg) await helper.refresh();
   if (cases && app.state.view === "inbox") {
     await inbox.refresh({ keep: true });
     await pane.changed();
   }
+  if ((cases || cfg) && app.state.view === "pools") await pools.changed();
   if ((cases || cfg) && app.state.view === "config") await config.changed();
 }
 
 export async function refreshAll() {
   try { app.prints = await getJSON("/api/changed"); } catch (_) { /* the poll says so */ }
+  await helper.refresh();
   if (app.state.view === "inbox") {
     await inbox.refresh({ keep: true });
     await pane.reload();
+  } else if (app.state.view === "pools") {
+    await pools.changed(true);
   } else {
     await config.changed(true);
   }
@@ -141,7 +163,7 @@ function goCard(card) {
   if (!card) return null;
   const rows = [];
   const row = (k, v) => v ? rows.push(h("tr", {}, h("th", {}, k), h("td", {}, v))) : null;
-  row("Finding", `${card.finding.title}${card.finding.pool_id ? " · " + card.finding.pool_id : ""}`);
+  row("Finding", `${card.finding.title}${card.finding.pool_id ? " · " + poolWords(card.finding.pool_id) : ""}`);
   row("What was found", card.found);
   row("Worth", card.worth);
   if ((card.plan_plain || []).length) row("The plan, in plain words",
@@ -294,8 +316,10 @@ function initTheme() {
 async function boot() {
   initTheme();
   document.getElementById("nav-inbox").appendChild(icon("email", 20));
+  document.getElementById("nav-pools").appendChild(icon("dashboard", 20));
   document.getElementById("nav-config").appendChild(icon("settings", 20));
   document.getElementById("nav-inbox").addEventListener("click", () => go(link(app.state.folder)));
+  document.getElementById("nav-pools").addEventListener("click", () => go("#/pools"));
   document.getElementById("nav-config").addEventListener("click", () => go("#/config"));
   try {
     app.session = await getJSON("/api/session");
@@ -311,6 +335,7 @@ async function boot() {
   pane.init(app);
   config.init(app);
   helper.init(app);
+  split.init();
   try { app.prints = await getJSON("/api/changed"); } catch (_) { /* the poll says so */ }
   window.addEventListener("hashchange", route);
   await route();

@@ -9,6 +9,8 @@ The owner is in the local page (`ascender ui`) and asked a question in
 the helper bot. The page ran your command once, with a prompt that has:
 
 - the workspace's path;
+- the full path of the `ascender` command to run, and of Ascender's docs
+  folder;
 - the finding or card open in the page, if there is one, with its map
   entry as JSON (from `ascender map --json`);
 - the conversation so far, oldest first;
@@ -33,20 +35,19 @@ that records an owner's choice refuses here, and that is on purpose.
 - Do not run kubectl, the GitHub CLI or any command that sends a request
   to the cluster.
 
-## Find the commands
+## Read the workspace and run the read commands
 
-`<repo>` is the Ascender clone this skill sits in. To find it, run
-`cd -P <this skill's folder>/../.. && pwd`, which follows links and goes
-up two folders. It must hold a `pyproject.toml` with
-`name = "ascender"`. If you can't tell which folder this file was read
-from, try `~/git/ascender`. If neither holds that file, this skill is a
-copy, not a link into a clone: stop, and tell the owner to run
-`ascender skills link` from their clone. Each `ascender` command below
-means `<repo>/.venv/bin/ascender`, run from `<repo>`. The page sets
-`$ASCENDER_WORKSPACE` to the workspace the prompt names, so each command
-finds it.
+You run in the workspace folder. Read its files when the question needs
+them: a finding's `case.json` and notes under `cases/`, the inbox items
+under `inbox/`, the stored days under `snapshots/`, and the files the
+owner edits, such as `cluster.yaml` and `objective.yaml`.
 
-These read only, and are the ones to use:
+Each `ascender` command below means the full path the prompt gives. Run
+it on its own: no `cd` first, no `&&`, no pipe. The page sets
+`$ASCENDER_WORKSPACE`, so each command finds the workspace. If the
+prompt gives no path, answer from the files.
+
+These read only, and are the only ones to run:
 
 | Command | What it shows |
 |---|---|
@@ -54,12 +55,13 @@ These read only, and are the ones to use:
 | `ascender map --top` | what waits on the owner, worst first |
 | `ascender map --json` | the same content as data |
 | `ascender case show ID` | a finding's whole record (its `case.json`), as JSON |
-| `ascender inbox` | the items that wait |
+| `ascender inbox` (or `--all`) | the items that wait (or every item) |
 | `ascender inbox show ITEM` | one item: its words, its choices and its short code |
 | `ascender standing-rule show` | whether the standing rule is on, its list and its limits |
 
-The docs are in `<repo>/docs/`: `getting-started.md` for what the owner
-does and why, `reference.md` for the words and the files.
+The docs are in the docs folder the prompt gives: `getting-started.md`
+for what the owner does and why, `reference.md` for the words and the
+files.
 
 ## How to answer
 
@@ -73,7 +75,7 @@ does and why, `reference.md` for the words and the files.
    the owner's: do not choose for them.
 4. If you do not know, or the files do not say, say so. Do not guess a
    number.
-5. Keep it short: a few lines, or a short list. The page shows plain
-   text.
+5. Keep it short: a few lines, or a short list. The page shows
+   Markdown: lists, **bold**, `code` and code blocks.
 6. End with the button to use when the answer leads to an action, for
    example: "To approve it, use Approve the plan in the pane."

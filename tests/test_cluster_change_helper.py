@@ -59,7 +59,8 @@ def test_the_keys_match_what_the_helper_reads():
     assert cc.HELPER_KEY == helper.COMMAND_KEY
     assert cc.HELPER_FOLDER_KEY == helper.FOLDER_KEY
     assert cc.GUIDE == helper.SECTION
-    for op in ("set_helper_command", "set_helper_folder", "clear_helper_command"):
+    for op in ("set_helper_command", "set_helper_folder", "clear_helper_command",
+               "default_helper_command"):
         assert op in cc.OPS and op in cc.OWNER_ONLY_OPS
 
 
@@ -82,17 +83,41 @@ def test_set_then_clear_the_helper(ws, tmp_path):
     assert s["problem"] is None
 
     res = _draft(ws, clear_helper_command=True)
-    assert any("Takes the helper bot's command out" in x for x in res["explain"]["lines"])
+    assert any("Turns the helper bot off" in x for x in res["explain"]["lines"])
     _approve(ws, res)
     g = _guide(ws)
-    assert "helper_command" not in g and "helper_folder" not in g
+    # Off is written: left out, the page would use the setup agent again.
+    assert g["helper_command"] is False and "helper_folder" not in g
     assert g["notify_command"] == ["echo", "hi"]
-    assert helper.settings(ws)["command"] is None
+    assert "# keep me" in (ws / "cluster.yaml").read_text()
+    assert helper.settings(ws)["source"] == "off"
 
 
-def test_clearing_when_nothing_is_set_is_refused(ws):
-    with pytest.raises(cc.ClusterChangeError, match="no helper command to clear"):
+def test_turning_off_the_setup_agent_with_nothing_named(ws):
+    res = _draft(ws, clear_helper_command=True)
+    assert any("was the agent setup was run with" in x for x in res["explain"]["lines"])
+    _approve(ws, res)
+    assert _guide(ws)["helper_command"] is False
+    with pytest.raises(cc.ClusterChangeError, match="already off"):
         _draft(ws, clear_helper_command=True)
+    # Turned back on: the card says it was off, not "none".
+    res = _draft(ws, set_helper_command='["claude", "-p"]')
+    assert any("guide.helper_command): off -> [claude, -p]" in x
+               for x in res["explain"]["lines"])
+
+
+def test_taking_the_command_out_says_the_setup_agent_comes_back(ws, tmp_path):
+    # A whole-file draft that drops helper_command: false turns the setup
+    # agent back on, so the card lists it as a widening, and the go is the
+    # owner's alone.
+    _approve(ws, _draft(ws, clear_helper_command=True))
+    whole = tmp_path / "proposed.yaml"
+    whole.write_text((ws / "cluster.yaml").read_text().replace("  helper_command: false\n", ""))
+    res = cc.draft(ws, why="a made-up reason", by=WHO, file=whole, name="helper-back")
+    assert any("Takes the helper bot's command out (was off)" in x
+               for x in res["explain"]["lines"])
+    assert any("runs the agent setup was run with" in x for x in res["explain"]["widens"])
+    assert "guide.helper_command" in cc.owner_only_changes(ws, cc.load(ws, res["name"]))
 
 
 @pytest.mark.parametrize("kw, words", [
@@ -145,3 +170,54 @@ def test_the_form_fields_become_the_same_edits(tmp_path):
     assert kw == {"clear_helper_command": True} and flags == ["--clear-helper-command"]
     with pytest.raises(actions.ActionError, match="not both"):
         actions._cluster_edits({"helper_command": ["claude"], "clear_helper": ["1"]})
+
+
+def test_back_to_the_setup_agent_from_a_named_command(ws, tmp_path):
+    folder = tmp_path / "agent-folder"
+    folder.mkdir()
+    _approve(ws, _draft(ws, set_helper_command='["claude", "-p"]', set_helper_folder=str(folder)))
+    res = _draft(ws, default_helper_command=True)
+    assert "helper" in res["name"]
+    assert any("Takes the helper bot's command out (was [claude, -p])" in x
+               for x in res["explain"]["lines"])
+    assert any("runs the agent setup was run with" in x for x in res["explain"]["widens"])
+    _approve(ws, res)
+    g = _guide(ws)
+    assert "helper_command" not in g and "helper_folder" not in g
+    assert g["notify_command"] == ["echo", "hi"]
+    assert "# keep me" in (ws / "cluster.yaml").read_text()
+    # With the guard file there, the page now asks the setup agent.
+    (ws / ".claude").mkdir()
+    (ws / ".claude" / "settings.json").write_text("{}\n")
+    s = helper.settings(ws)
+    assert s["source"] == "setup" and s["command"] == helper.host_command("claude-code")
+    with pytest.raises(cc.ClusterChangeError, match="already uses the agent setup was run with"):
+        _draft(ws, default_helper_command=True)
+
+
+def test_back_to_the_setup_agent_from_off_and_an_empty_guide_goes(ws):
+    (ws / "cluster.yaml").write_text(CLUSTER.replace("  notify_command: [echo, hi]   # keep me\n",
+                                                     "  helper_command: false\n"))
+    res = _draft(ws, default_helper_command=True)
+    assert any("(was off)" in x for x in res["explain"]["lines"])
+    _approve(ws, res)
+    assert "guide" not in yaml.safe_load((ws / "cluster.yaml").read_text())
+
+
+def test_back_to_the_setup_agent_is_given_alone_and_is_the_owners():
+    with pytest.raises(cc.ClusterChangeError, match="give it alone"):
+        cc.parse_ops(default_helper_command=True, set_helper_command='["claude"]')
+    with pytest.raises(cc.ClusterChangeError, match="give it alone"):
+        cc.parse_ops(default_helper_command=True, clear_helper_command=True)
+    assert "default_helper_command" in cc.OWNER_ONLY_OPS
+    kw, flags, _ = actions._cluster_edits({"default_helper": ["1"]})
+    assert kw == {"default_helper_command": True} and flags == ["--default-helper-command"]
+    with pytest.raises(actions.ActionError, match="on its own"):
+        actions._cluster_edits({"default_helper": ["1"], "clear_helper": ["1"]})
+
+
+def test_the_command_line_drafts_the_way_back(ws, capsys):
+    _approve(ws, _draft(ws, set_helper_command='["claude", "-p"]'))
+    rc = cli.main(["cluster", "change", "draft", "--why", "w", "--by", WHO,
+                   "--default-helper-command", "--workspace", str(ws)])
+    assert rc == 0 and "cluster change" in capsys.readouterr().out
