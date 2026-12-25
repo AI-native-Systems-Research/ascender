@@ -168,6 +168,40 @@ class CrashCleanup(R2.Base):
                          [], "failed prepare must remove its prep dir")
 
 
+class RevisionRace(R2.Base):
+    def test_request_revised_during_prepare_is_not_recorded(self):
+        # A new revision that arrives while the adapter prepares must not be
+        # recorded as this preparation's revision: revalidate and approve
+        # would then take the old request for the current one.
+        self.submit()
+        real = self.adapter.prepare
+
+        def revise_then_prepare(request, ctx):
+            self.submit(self.req("req-2", revision=2, question="Revised?"))
+            return real(request, ctx)
+        with mock.patch.object(self.adapter, "prepare", side_effect=revise_then_prepare):
+            with self.assertRaisesRegex(S.StoreError,
+                                        r"newer request revision \(2\) than this "
+                                        r"preparation \(1\)"):
+                self.prepare()
+        self.assertEqual(self.store.list_preparations(), [])
+        root = P.prepared_root(self.store)
+        self.assertEqual(list(root.iterdir()) if root.exists() else [], [])
+        # Preparing again builds from revision 2.
+        res = self.prepare()
+        self.assertEqual(self.store.get_preparation(res.prep_id)["revision"], 2)
+        self.assertEqual(res.record["revision"], 2)
+
+    def test_store_refuses_a_record_of_an_older_revision(self):
+        self.submit()
+        res = self.prepare()
+        rec = dict(self.store.get_preparation(res.prep_id)["record"])
+        self.submit(self.req("req-2", revision=2, question="Revised?"))
+        with self.assertRaisesRegex(S.StoreError, "newer request revision"):
+            self.store.insert_preparation("prep-old", "w-1", rec, env=self.env)
+        self.assertIsNone(self.store.get_preparation("prep-old"))
+
+
 class RevalidateGuards(R2.Base):
     """revalidate()'s uncovered faces (spec §7 step 6)."""
 
