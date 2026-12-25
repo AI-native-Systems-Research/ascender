@@ -370,3 +370,27 @@ def test_list_with_no_draft_and_the_help(ws, capsys):
     with pytest.raises(SystemExit):
         cli.main(["objective", "change", "--help"])
     assert "draft" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #
+# A draft file that cannot be read
+# --------------------------------------------------------------------------- #
+
+BAD_CHANGE_JSON = {
+    "cut off": b'{"schema": "',
+    "not an object": b"[1, 2]",
+    "not UTF-8": b'{"schema": "\xff\xfe"}',
+}
+
+
+@pytest.mark.parametrize("text", list(BAD_CHANGE_JSON.values()), ids=list(BAD_CHANGE_JSON))
+def test_unreadable_change_json_is_refused(ws, tmp_path, capsys, text):
+    res = _draft(ws, tmp_path)
+    (ws / oc.ROOT / res["name"] / "change.json").write_bytes(text)
+    with pytest.raises(oc.ObjectiveChangeError, match="change.json.*draft the change again"):
+        oc.load(ws, res["name"])
+    with pytest.raises(oc.ObjectiveChangeError, match="draft the change again"):
+        oc.decide(ws, res["name"], "reject", digest=res["code"], who=WHO)
+    rc, out = _cli(capsys, ws, "show", res["name"])
+    assert rc == 1 and out.startswith("STOPPED:") and "change.json" in out
+    assert not _events(ws, oc.CHANGED) and not _events(ws, oc.REJECTED)

@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from ascender import cluster_change as cc, inbox, ledger, unattended
+from ascender import cli, cluster_change as cc, inbox, ledger, unattended
 from detectors.core import scope
 
 WHO = "Avery"
@@ -229,4 +229,29 @@ def test_an_answer_that_is_not_go_or_no_is_refused(ws):
     item = inbox.find_item(ws, res["item"])
     with pytest.raises(cc.ClusterChangeError, match="write go or no"):
         cc.answer(ws, item, {"choice": "later", "source": "chat", "who": WHO})
+    assert _unchanged(ws)
+
+
+# --------------------------------------------------------------------------- #
+# A draft file that cannot be read
+# --------------------------------------------------------------------------- #
+
+BAD_CHANGE_JSON = {
+    "cut off": b'{"schema": "',
+    "not an object": b"[1, 2]",
+    "not UTF-8": b'{"schema": "\xff\xfe"}',
+}
+
+
+@pytest.mark.parametrize("text", list(BAD_CHANGE_JSON.values()), ids=list(BAD_CHANGE_JSON))
+def test_unreadable_change_json_is_refused(ws, capsys, text):
+    res = _draft(ws)
+    (ws / cc.ROOT / res["name"] / "change.json").write_bytes(text)
+    with pytest.raises(cc.ClusterChangeError, match="change.json.*draft the change again"):
+        cc.load(ws, res["name"])
+    with pytest.raises(cc.ClusterChangeError, match="draft the change again"):
+        cc.decide(ws, res["name"], "reject", digest=res["code"], who=WHO, source="chat")
+    rc = cli.main(["cluster", "change", "show", res["name"], "--workspace", str(ws)])
+    out = capsys.readouterr().out
+    assert rc == 1 and out.startswith("STOPPED:") and "change.json" in out
     assert _unchanged(ws)
