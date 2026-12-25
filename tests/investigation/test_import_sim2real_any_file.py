@@ -1,9 +1,13 @@
 """import_sim2real.scan reads every file in the results for watched names and
 metric labels, whatever its suffix or size (#296). A file left unread could
-hold the watched cluster's data and still be copied into the study.
+hold the watched cluster's data and still be copied into the study. A
+file whose name ends in .gz is read unpacked, and one that can't be unpacked
+is refused.
 
 Made-up names only: the "watched" names are test strings.
 """
+import gzip
+import json
 import shutil
 import tempfile
 import unittest
@@ -59,6 +63,40 @@ class ScanEveryFile(unittest.TestCase):
         self.assertEqual(found["namespaces"], [("s2r-test", "pod_1.prom (namespace label)")])
         self.assertEqual(found["mentions"] + found["pool_mentions"] + found["clusters"], [])
 
+
+    def test_names_in_a_json_gz_file_are_read_unpacked(self):
+        with gzip.open(self.res / "series.json.gz", "wt", encoding="utf-8") as fh:
+            json.dump({"metric": {"namespace": "serving-ns", "cluster": WATCHED_CLUSTER}}, fh)
+        found = self.scan()
+        self.assertIn("series.json.gz", found["files"])
+        self.assertIn(("serving-ns", "series.json.gz"), found["namespaces"])
+        self.assertIn((WATCHED_CLUSTER, "series.json.gz"), found["clusters"])
+        self.assertEqual(found["mentions"], [(WATCHED_CLUSTER, "series.json.gz:1")])
+
+    def test_labels_and_mentions_in_a_gz_log_are_read_unpacked(self):
+        with gzip.open(self.res / "pod_1.prom.gz", "wt", encoding="utf-8") as fh:
+            fh.write(f"# pool {WATCHED_POOL}\n" + METRIC)
+        found = self.scan()
+        self.assertIn(("serving-ns", "pod_1.prom.gz (namespace label)"), found["namespaces"])
+        self.assertEqual(found["mentions"], [(WATCHED_CLUSTER, "pod_1.prom.gz:2")])
+        self.assertEqual(found["pool_mentions"], [(WATCHED_POOL, "pod_1.prom.gz:1")])
+
+    def test_a_gz_file_that_cant_be_unpacked_is_refused(self):
+        (self.res / "trace.json.gz").write_bytes(b"not gzip at all")
+        with self.assertRaisesRegex(IM.Refused, "trace.json.gz: can't be unpacked"):
+            self.scan()
+        cut = gzip.compress(f"{WATCHED_CLUSTER}\n".encode())[:-6]
+        (self.res / "trace.json.gz").write_bytes(cut)
+        with self.assertRaisesRegex(IM.Refused, "trace.json.gz: can't be unpacked"):
+            self.scan()
+
+    def test_a_gz_file_unpacked_over_the_cap_is_still_scanned_line_by_line(self):
+        with gzip.open(self.res / "big.json.gz", "wt", encoding="utf-8") as fh:
+            fh.write('{"cluster": "test-gpu-1",\n "note": "' + WATCHED_CLUSTER + '"}\n')
+        with mock.patch.object(IM, "MAX_TEXT", 30):
+            found = self.scan()
+        self.assertEqual(found["mentions"], [(WATCHED_CLUSTER, "big.json.gz:2")])
+        self.assertEqual(found["clusters"], [])     # too big unpacked to parse as JSON
 
 if __name__ == "__main__":
     unittest.main()
