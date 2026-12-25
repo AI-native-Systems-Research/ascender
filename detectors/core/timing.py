@@ -55,14 +55,20 @@ def parse_moment(value: Moment) -> datetime:
     elif isinstance(value, bool):
         raise TimingError(f"not a moment: {value!r}")
     elif isinstance(value, (int, float)):
-        dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        try:
+            dt = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (ValueError, OverflowError, OSError) as exc:
+            # NaN, infinity, or seconds past the years a datetime holds.
+            raise TimingError(f"not a moment: {value!r}") from exc
     elif isinstance(value, str):
         text = value.strip()
         if not text:
             raise TimingError("empty moment")
         try:
             dt = datetime.fromtimestamp(float(text), tz=timezone.utc)
-        except ValueError:
+        except (ValueError, OverflowError, OSError):
+            # Not a number, or one no datetime holds ("inf", "1e20"): then
+            # it must be RFC3339 text.
             try:
                 dt = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
             except ValueError as exc:
