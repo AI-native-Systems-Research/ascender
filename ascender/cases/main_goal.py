@@ -39,7 +39,8 @@ to 5 pick only from goals the finding's flags link to:
                    is not known counts as not missed, and says so
 
 Only commands that already write the finding call `refresh`: the tick,
-`group apply`, `case goal`, a merge or a split. A change of main goal other
+`group apply`, `case goal`, a merge or a split, and `objective change
+approve` (every open finding of the pools whose goals changed). A change of main goal other
 than the owner's own choice is one `goal-changed` event; no change writes
 nothing.
 """
@@ -331,17 +332,24 @@ def refresh(case: dict[str, Any], ctx: Context, *, what: str, who: str = "ascend
 
 
 def refresh_open(workspace: Path, *, at: Optional[str] = None,
-                 queue: Optional[Any] = None) -> list[str]:
-    """The tick's part: refresh every finding in progress. Saves only what
-    changed. Returns a line per change of main goal."""
+                 queue: Optional[Any] = None, pools: Optional[Any] = None,
+                 what: str = "the tick", who: str = "ascender",
+                 source: str = "tick") -> list[str]:
+    """The tick's part: refresh every finding in progress (only those of
+    `pools`, when given: `objective change approve` names the pools whose
+    goals changed). Saves only what changed. Returns a line per change of
+    main goal."""
     from ascender.cases import store
     ws = Path(workspace)
     q = queue or store.LocalWorkQueue(ws)
     ctx = Context(ws)
+    keep = None if pools is None else {str(p) for p in pools}
     out = []
     for case in q.open_cases():
+        if keep is not None and str(case.get("pool_id")) not in keep:
+            continue
         before = dict(case.get("goal") or {}), [s.get("goals") for s in case["signals"]]
-        ev = refresh(case, ctx, what="the tick", at=at)
+        ev = refresh(case, ctx, what=what, who=who, source=source, at=at)
         if (case["goal"], [s.get("goals") for s in case["signals"]]) == before:
             continue
         q.save(case)

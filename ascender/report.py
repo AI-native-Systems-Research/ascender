@@ -242,6 +242,14 @@ OTHER_EVENTS = (
     ("objective-confirmed", "the owner's yes set objective.yaml's status to confirmed, after "
      "`ascender objective check` passed: who, their words, and the file's sha256 before and "
      "after", "`ascender objective confirm --digest` (chat)"),
+    ("objective-change-drafted", "a change to confirmed goals drafted beside objective.yaml "
+     "(the proposed file, its diff, the old and new side by side, each saved day's result)",
+     "`ascender objective change draft`"),
+    ("objective-changed", "the owner's yes changed confirmed goals in objective.yaml: who, "
+     "their words, and the file's sha256 before and after (the old file kept as a dated copy)",
+     "`ascender objective change approve` (chat)"),
+    ("objective-change-rejected", "the owner said no to a change of objective.yaml; no file "
+     "changed", "`ascender objective change reject` (chat)"),
     # Setup's fast path: two yeses instead of about ten (owner, 2026-12-15).
     ("fast-reads", "the owner's yes to the fast path's read-only reads, listed in full: "
      "the cluster, the workspace folder, the token file, the reads and how long the yes "
