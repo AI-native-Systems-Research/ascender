@@ -151,7 +151,9 @@ A `say` always needs a note.
 Most `pool-change` and `epp-rollout` items never wait on the owner: while
 the standing rule covers cluster changes, `ascender cluster pick-up` puts
 the ones Ascender can tell into `cluster.yaml` and marks them handled
-(owner, 2026-12-03). One still open is one it could not tell: say why
+(owner, 2026-12-03). One still open is one it could not tell, or a pool
+in a namespace no pool is in, which always asks: watching it widens the
+daily reads, so the card names the new reads. Say why
 (`ascender cluster pick-up --dry-run` names it).
 
 On a `pool-change` item, the owner's `declare`, `retire` or `fix` is their

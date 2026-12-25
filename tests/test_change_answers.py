@@ -453,3 +453,49 @@ def test_a_server_in_no_pool_card_does_not_offer_declare(ws):
         apply_mod.answer(ws, iid, choice="declare", who=WHO, source="chat", tools=object(),
                          appr=object(), environ={})
     assert (ws / "cluster.yaml").read_text() == before
+
+
+# --------------------------------------------------------------------------- #
+# A pool in a new namespace waits for the owner's own yes (issue #423)
+# --------------------------------------------------------------------------- #
+
+
+def _new_ns_card(ws):
+    from test_phase5_changes import _server_reply
+    for d in (D1, D2):
+        f5.write_snapshot(ws, d, checks=f5.cluster_checks())
+    _server_reply(ws / "snapshots" / D1, {("idle-serving", "idle"): 0})
+    _server_reply(ws / "snapshots" / D2, {("idle-serving", "idle"): 1})
+    _run(ws)
+    doc = json.loads(run.path_for(ws, D2).read_text())
+    [iid] = [r["item_id"] for r in doc["inbox"] if r["key"][0] == "servers-undeclared-ns"]
+    return iid
+
+
+def test_a_declare_on_a_new_namespace_is_left_for_a_session_unattended(ws):
+    from ascender import standing_rule
+    standing_rule.turn_on(ws, who=WHO, environ={})
+    iid = _new_ns_card(ws)
+    before = (ws / "cluster.yaml").read_bytes()
+    _answer(ws, iid, choice="declare", who=WHO)
+    out = _apply(ws, environ={unattended.NAMES[0]: "1"})
+    [left] = [x for x in out["left"] if x.startswith(iid)]
+    assert "adding namespace idle-serving to cluster.yaml" in left and "unattended" in left
+    assert (ws / "cluster.yaml").read_bytes() == before
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "answered"
+    assert not _events(ws, "cluster-yaml-changed")
+
+
+def test_a_declare_on_a_new_namespace_in_a_session_adds_the_pool(ws):
+    iid = _new_ns_card(ws)
+    before = (ws / "cluster.yaml").read_text()
+    _answer(ws, iid, choice="declare", who=WHO)
+    out = _apply(ws)
+    [done] = [d for d in out["done"] if d.startswith(iid)]
+    assert "cluster.yaml changed" in done
+    doc = yaml.safe_load((ws / "cluster.yaml").read_text())
+    assert [p["id"] for p in doc["pools"] if p["namespace"] == "idle-serving"] == \
+        ["idle-serving"]
+    [ev] = _events(ws, "cluster-yaml-changed")
+    assert ev["who"] == WHO and (ws / ev["detail"]["backup"]).read_text() == before
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "handled"

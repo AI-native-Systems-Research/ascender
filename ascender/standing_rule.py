@@ -200,9 +200,10 @@ LIST = {
                       "depends on, and every one of its flags is still seen",
     CLUSTER_CHANGE: "putting the cluster changes the daily check detects into cluster.yaml "
                     "(a new pool or router, a new active EPP, an EPP's pool, a pool with no "
-                    "servers 3 days in a row retired), when Ascender can tell the edit; a new "
-                    "namespace widens the daily reads to it (A6, A7). A dated copy of the old "
-                    "file is kept (owner, 2026-12-03)",
+                    "servers 3 days in a row retired), when Ascender can tell the edit. Never "
+                    "a pool in a namespace no pool is in: that widens the daily reads (A6, "
+                    "A7), so Ascender asks you first. A dated copy of the old file is kept "
+                    "(owner, 2026-12-03; issue #423)",
     BASELINES_REFRESH: "putting a redrafted baseline in use while a pool's baselines are "
                        "early (learned from under 7 days, or from part of a day), keeping "
                        "every entry a person edited; a baseline with a week is left alone. "

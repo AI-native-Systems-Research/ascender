@@ -28,8 +28,8 @@ Say it in these words, or close to them:
 > its replay is clean, going on with a finding a change paused, early
 > baselines, and cluster changes it can see) and records each one; you can
 > undo any of them. It still asks you for anything costly or unclear (a run
-> over your cost limit, filing an issue, sharing a rule), and it never
-> changes your cluster.
+> over your cost limit, filing an issue, sharing a rule, or a pool in a
+> namespace Ascender does not read yet), and it never changes your cluster.
 >
 > Two catches: simulator runs keep asking you until you set a cost limit.
 > And if a pool is often scaled to 0, leave out the `cluster-change` step,
