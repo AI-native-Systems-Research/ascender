@@ -96,6 +96,16 @@ def test_a_job_without_the_namespace_and_a_name_from_the_pods():
     assert b["epp_match"]["how"] == f"its pods are the declared EPP {DEP}'s"
 
 
+def test_a_name_from_statefulset_pods():
+    doc = copy.deepcopy(CLUSTER)
+    _c, r = check(doc, fallback=birch_ready(job="some-scrape-job",
+                                            pods=(f"{DEP}-0", f"{DEP}-1")))
+    b = r["pools"]["birch"]
+    assert b["status"] == "ok" and b["epps"] == [DEP]
+    assert b["roles"] == {DEP: "active"}
+    assert b["epp_match"]["how"] == f"its pods are the declared EPP {DEP}'s"
+
+
 def test_an_undeclared_epp_is_named_after_its_job_and_asked_about():
     doc = copy.deepcopy(CLUSTER)
     doc["epps"] = doc["epps"][:2]
