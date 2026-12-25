@@ -154,6 +154,10 @@ def test_the_cli_lists_in_words_and_refuses_a_bad_time(tmp_path, capsys):
     assert "next --since: " in out
     assert cli.main(["inbox", "new", "--since", "yesterday", "--workspace", str(ws)]) == 1
     assert "STOPPED: --since 'yesterday'" in capsys.readouterr().out
+    # Seconds no datetime holds stop the same way, not with a traceback.
+    for bad in ("inf", "1e20"):
+        assert cli.main(["inbox", "new", "--since", bad, "--workspace", str(ws)]) == 1
+        assert f"STOPPED: --since '{bad}'" in capsys.readouterr().out
 
 
 def test_no_new_card(tmp_path, capsys):

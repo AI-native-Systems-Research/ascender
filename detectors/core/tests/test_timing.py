@@ -31,6 +31,17 @@ def test_parse_moment_refuses(bad):
         timing.parse_moment(bad)
 
 
+@pytest.mark.parametrize("bad", ["inf", "-inf", "nan", "1e20", "-1e20", float("inf"),
+                                 float("nan"), 1e20, 10**15, -(10**15)])
+def test_parse_moment_refuses_seconds_no_datetime_holds(bad):
+    # These used to raise OverflowError, or a bare ValueError, which the
+    # callers that catch TimingError did not catch.
+    with pytest.raises(timing.TimingError):
+        timing.parse_moment(bad)
+    with pytest.raises(timing.TimingError):
+        timing.fixed_moment(at=bad)
+
+
 def test_record_time():
     sent = datetime(2026, 11, 20, 10, 0, 0, tzinfo=timezone.utc)
     assert timing.record_time(None, sent) == "2026-11-20T10:00:00Z"
