@@ -36,6 +36,19 @@ rate above its normal, the median of the 7 days before) gets the lead
 and the agent puts them on the leads list if they fit. A flag never starts
 a run.
 
+**Traffic leads** (#406, phase 5: #493). A traffic change is a cause, not a
+problem. Alone, a shape flag opens no finding (group.triage records it as a
+notice), apart from growth (`is_growth`). For a finding with a problem (a
+flag linked to a goal, a main goal, or idle servers), `traffic_changes`
+looks in the saved signals/<day>.json files for shape changes of the same
+pool on the finding's days or the day after (a change fires on its second
+day). They are looked up by date, never by attaching the flag, so one
+change is a lead for every finding of its days, also when it was first
+seen on a closed one. Each is a traffic lead (`traffic_words`): settings
+tuned for the old traffic may no longer fit, and the agent names the
+setting to sweep. A growth among them is a "load xk" lead too. A
+watch-only flag is none of these.
+
 A peer-group flag (one server against its peers, on a metric whose low side
 reads as idle) is no "one server fewer" lead, whichever side of its peers
 the server is on: it says load is uneven or that server has a problem, not
@@ -57,6 +70,7 @@ from typing import Any, Mapping, Optional, Sequence
 import yaml
 
 from ascender.sim import traffic as TR
+from ascender.sim.growth import RATE_DIMENSIONS, is_growth
 
 #: The settle detector's states (inference-sim v0.26.0 sim/saturation).
 SETTLED, OVERLOADED, INCOMPLETE = "SETTLED", "OVERLOADED", "INCOMPLETE"
@@ -70,8 +84,6 @@ IDLE_HEADROOM = {"HL-002-prefill-kv-imbalance": "prefill"}
 #: A peer-group metric whose low side means idle (detectors/peer_group/
 #: config/metrics.yaml `direction`).
 IDLE_DIRECTION = "lower_is_idle"
-#: The shape alert's request rate numbers (ascender/shape.py DIMENSIONS).
-RATE_DIMENSIONS = ("request_rate_mean", "request_rate_peak")
 _ROLE = re.compile(r"\b(prefill|decode)\b")
 
 
@@ -420,6 +432,76 @@ def _grew(ws: Path, sig: Mapping[str, Any]) -> bool:
     return False
 
 
+def has_problem(case: Mapping[str, Any]) -> bool:
+    """Whether the finding is about a problem a traffic change can explain:
+    a main goal, a flag linked to a goal, or servers that sit idle (waste)."""
+    if (case.get("goal") or {}).get("goal_id"):
+        return True
+    for sig in case.get("signals") or []:
+        key = sig.get("key") or {}
+        src = sig.get("source") or key.get("source")
+        if any(isinstance(x, Mapping) and x.get("goal_id") for x in sig.get("goals") or []):
+            return True
+        if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
+            return True
+    return False
+
+
+def _day_after(day: str) -> Optional[str]:
+    import datetime as dt
+    try:
+        return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+    except ValueError:
+        return None
+
+
+def traffic_changes(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The shape changes of the finding's pool on its days or the day after,
+    from signals/<day>.json (module doc, "Traffic leads"): one per change,
+    {fingerprint, title, days, growth}, by fingerprint. [] for a finding
+    with no problem (has_problem), and for watch-only flags."""
+    from ascender import signals as S
+    if not has_problem(case):
+        return []
+    pool = str(case.get("pool_id") or "")
+    days: set[str] = set()
+    for sig in case.get("signals") or []:
+        for d in sig.get("days") or []:
+            days.add(str(d))
+            after = _day_after(str(d))
+            if after:
+                days.add(after)
+    out: dict[str, dict[str, Any]] = {}
+    for day in sorted(days):
+        try:
+            doc = S.read(Path(ws), day)
+        except (OSError, ValueError):
+            continue
+        for s in (doc or {}).get("signals") or []:
+            if not isinstance(s, Mapping) or s.get("source") != "shape" or \
+                    str(s.get("pool_id")) != pool or not S.opens_case(s):
+                continue
+            row = out.setdefault(str(s.get("fingerprint")), {
+                "fingerprint": str(s.get("fingerprint")),
+                "title": str(s.get("what") or s.get("title") or "a traffic number"),
+                "days": [], "growth": False})
+            row["days"].append(day)
+            row["growth"] = row["growth"] or is_growth(s)
+    return list(out.values())
+
+
+def traffic_words(ws: Path, case: Mapping[str, Any]) -> str:
+    """The traffic lead for the finding's question, or "" when no traffic
+    change of its pool falls on its days (traffic_changes)."""
+    changes = traffic_changes(ws, case)
+    if not changes:
+        return ""
+    said = "; ".join(f"{c['title']} on {', '.join(c['days'])}" for c in changes)
+    return (f"Traffic lead: the traffic changed on these days ({said}); settings tuned for "
+            "the old traffic may no longer fit. A lead only, it starts nothing: if it fits, "
+            "put it on the leads list (kind traffic) and name the setting to sweep.")
+
+
 def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The capacity leads the finding's flags point to (module doc,
     "Leads"), each in the leads list's fields, open. [] when none."""
@@ -434,6 +516,12 @@ def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
             idle.append((IDLE_HEADROOM[str(key["entry"])], f"the headroom flag {title}"))
         elif src == "shape" and key.get("dimension") in RATE_DIMENSIONS and _grew(ws, sig):
             grew.append(f"the workload shape flag {title}")
+    # A growth of the same days is a "load xk" lead on a problem finding too,
+    # found by date (traffic_changes), not only when its flag is attached.
+    have = {str(s.get("fingerprint")) for s in case.get("signals") or []}
+    for c in traffic_changes(ws, case):
+        if c["growth"] and c["fingerprint"] not in have:
+            grew.append(f"the workload shape flag {c['title']} (on {', '.join(c['days'])})")
     for role in dict.fromkeys(r for r, _saw in idle):
         saw = "; ".join(s for r, s in idle if r == role)
         setting = f"one {role + ' ' if role else ''}server fewer"
