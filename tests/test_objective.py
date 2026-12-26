@@ -64,6 +64,43 @@ def test_bad_answers_say_what_is_wrong(ws, field, value, msg):
         objective.draft(ws, {"pools": a})
 
 
+LATENCY = "vllm:e2e_request_latency_seconds (role decode) p95"
+RATIO = "llm_d_epp_request_error_total / llm_d_epp_request_total"
+TOKENS = "vllm:request_prompt_tokens (role decode) p95"
+
+
+@pytest.mark.parametrize("metric,target,ok", [
+    # The daily check drops a unit that can't be the metric's, so these
+    # were judged as `< 500 s`, `< 200` and `< 500`: met, whatever the value.
+    (LATENCY, "< 500 %", False),
+    (RATIO, "< 200 ms", False),
+    (RATIO, "< 2 s", False),
+    (TOKENS, "< 500 ms", False),
+    (TOKENS, "< 5 %", False),
+    (LATENCY, "< 2 s", True),
+    (LATENCY, "< 500 ms", True),
+    (LATENCY, "< 2", True),
+    (RATIO, "< 0.5 %", True),
+    (RATIO, "< 0.005", True),
+    (TOKENS, "< 500", True),
+])
+def test_a_target_unit_the_metric_cant_be_in_is_refused(ws, metric, target, ok):
+    a = {p: goals(p) for p in ("alpha", "beta", "gamma")}
+    a["alpha"]["goals"][0].update(metric=metric, target=target)
+    if ok:
+        objective.draft(ws, {"pools": a})
+        return
+    with pytest.raises(objective.ObjectiveError,
+                       match=re.escape(f"target {target!r}: the unit")):
+        objective.draft(ws, {"pools": a})
+
+
+def test_the_starter_goals_units_fit_their_metrics():
+    from ascender import goals as goalmod
+    for g in objective.STARTER_GOALS + (objective.VLLM_TTFT_GOAL,):
+        assert goalmod.unit_problem(g) is None, g["id"]
+
+
 def test_a_confirmed_file_is_never_overwritten(ws):
     (ws / objective.FILE).write_text("status: confirmed\npools: {}\n")
     with pytest.raises(objective.ObjectiveError, match="confirmed"):

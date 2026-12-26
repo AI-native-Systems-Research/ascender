@@ -443,6 +443,10 @@ def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
                 errs.append(f"{w}.priority must be a whole number, 1 = most important")
             from ascender import slo
             errs += [f"{w}: {e}" for e in slo.problems(goal, g)]
+            from ascender import goals as goalmod
+            unit_why = goalmod.unit_problem(goal)
+            if unit_why:
+                errs.append(f"{w}.{unit_why}")
         if not g.get("goals"):
             errs.append(f"{where}.goals: at least one goal")
         ch = g.get("changes_allowed")
