@@ -2,7 +2,7 @@
 yet", written on the owner's yes (setup step E).
 
     ascender bootstrap baselines --workspace W
-    ascender bootstrap baselines --workspace W --write --digest CODE --who NAME --quote "..."
+    ascender bootstrap baselines approve --workspace W --digest CODE --who NAME --quote "..."
 
 A pool is watched (ascender/pool_state.py) only when its fit, its
 baselines file and its cost model are all there. Until then no detector
@@ -15,9 +15,10 @@ shown as none, never 0.
 
 The first form changes nothing: it shows each pool's file and one short
 code, the first 12 characters of a sha256 over the files to write. The
-second form writes them, each only when it is not there yet. A file that
+second form, the owner's yes, writes them, each only when it is not there yet. A file that
 is there is never replaced: one that loads is left as it is, and one that
-does not load is named, for the owner to fix by hand.
+does not load is named, for the owner to fix by hand. The old yes,
+`--write` on the first form, writes nothing: it names the second form.
 
 Refused unattended and for anyone but a person. Writes one
 `bootstrap-baselines-written` event with who and their words.
@@ -171,16 +172,22 @@ def run(args: Any) -> int:
     ws = bfiles._workspace(args)
     if ws is None:
         return 2
-    yes = (args.digest, args.who, args.quote)
-    if not args.write and any(x is not None for x in yes):
-        print("STOPPED: --digest, --who and --quote go with --write (the owner's yes)")
+    from ascender import owner_words
+    approve = owner_words.is_yes(args)
+    if args.write and not approve:
+        print(owner_words.old_form("ascender bootstrap baselines"))
         return 2
-    if args.write and any(x is None for x in yes):
+    yes = (args.digest, args.who, args.quote)
+    if not approve and any(x is not None for x in yes):
+        print("STOPPED: --digest, --who and --quote go with `ascender bootstrap baselines "
+              "approve` (the owner's yes)")
+        return 2
+    if approve and any(x is None for x in yes):
         print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
               "and --quote (their words; they need not hold the code)")
         return 2
     try:
-        if args.write:
+        if approve:
             res = write(ws, digest=args.digest, who=args.who, quote=args.quote)
             if res["state"] == "already":
                 print("nothing was written" if res["plan"]["broken"] else
@@ -188,7 +195,6 @@ def run(args: Any) -> int:
             else:
                 print(f"written: the baselines file (none yet) for {', '.join(res['written'])} "
                       f"(event {res['event']})")
-                from ascender import owner_words
                 print(owner_words.WARNING)
             if res["plan"]["broken"]:
                 print("not written, since a file is there that does not load:")
@@ -217,7 +223,7 @@ def run(args: Any) -> int:
         print(f"short code: {p['code']}")
         print(f"nothing is written until the owner says yes (the agent "
               f"passes {p['code']} with --digest; their reply need not hold it). Then:")
-        print(f"  ascender bootstrap baselines {bfiles.ws_arg(ws)} --write --digest {p['code']} "
+        print(f"  ascender bootstrap baselines approve {bfiles.ws_arg(ws)} --digest {p['code']} "
               "--who <name> "
               "--quote \"<their words>\"")
         return 0
@@ -230,14 +236,17 @@ def run(args: Any) -> int:
 
 
 def add_parser(sub: Any) -> None:
+    from ascender import owner_words
     c = sub.add_parser("baselines", help="setup step E: each pool's first baselines file "
                                          "(none yet), written on the owner's yes")
     c.add_argument("--workspace", default=None,
                    help="the workspace folder (default: $ASCENDER_WORKSPACE)")
+    owner_words.add_approve(c)
     c.add_argument("--write", action="store_true",
-                   help="the owner's yes: write each pool's file that is not there yet")
+                   help="the old form of the yes: it writes nothing and names `ascender "
+                        "bootstrap baselines approve`")
     c.add_argument("--digest", default=None, help="the short code (12+ characters)")
     c.add_argument("--who", default=None, help="the owner's name")
-    c.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
-                                                 "short code")
+    c.add_argument("--quote", default=None, help="the owner's reply, word for word (it need "
+                                                 "not hold the short code)")
     c.set_defaults(func=run)

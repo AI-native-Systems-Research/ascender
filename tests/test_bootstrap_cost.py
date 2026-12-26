@@ -93,8 +93,8 @@ def test_the_preview_shows_the_file_and_writes_nothing(ws, capsys):
     assert "filled in from your answers: cost.usd_per_gpu_hour" in out
     assert "--set output.default_mode=tokens_and_dollars" in out    # price given, mode not
     # The yes command it prints runs as shown: the workspace and the values are in it.
-    assert (f"ascender bootstrap cost --workspace {ws} --pool maple --set "
-            f"cost.usd_per_gpu_hour=2.5 --write --digest {p['code']}") in out
+    assert (f"ascender bootstrap cost approve --workspace {ws} --pool maple --set "
+            f"cost.usd_per_gpu_hour=2.5 --digest {p['code']}") in out
     assert _files(ws) == before
 
 
@@ -155,7 +155,7 @@ def test_headroom_settings_left_empty_are_not_written(ws, capsys):
     assert "  fleet.gpus_per_pod: no GPU-second" in out
     assert "  windows.lookback_hours:" not in out
     # No short code: a yes for a file `write` refuses is no use.
-    assert "\nshort code:" not in out and "--write --digest" not in out
+    assert "\nshort code:" not in out and "approve" not in out
     assert "no short code: this file cannot be written" in out
     assert ("ascender bootstrap cost --workspace" in out
             and "--pool maple --set windows.lookback_hours=24 "
@@ -228,7 +228,7 @@ def test_refused_unattended(ws, monkeypatch, capsys):
     with pytest.raises(unattended.Refused):
         _yes(ws, "maple", environ={unattended.ENV: "1"})
     monkeypatch.setenv(unattended.ENV, "1")
-    rc = cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple", "--write",
+    rc = cli.main(["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple", "approve",
                    "--digest", p["code"], "--who", WHO, "--quote", f"yes {p['code']}"])
     assert rc == 2 and capsys.readouterr().out.startswith("REFUSED:")
     assert _files(ws) == before
@@ -301,11 +301,27 @@ def test_with_its_fit_and_baselines_the_pool_is_watched(ws):
 
 def test_the_command_needs_every_part_of_the_yes(ws, capsys):
     base = ["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"]
-    assert cli.main([*base, "--write", "--digest", "x"]) == 2
+    assert cli.main([*base, "approve", "--digest", "x"]) == 2
     assert "needs --digest" in capsys.readouterr().out
     assert cli.main([*base, "--who", WHO]) == 2
-    assert "go with --write" in capsys.readouterr().out
+    assert "go with `ascender bootstrap cost approve`" in capsys.readouterr().out
     assert not (ws / "cost-models").exists()
+
+
+def test_the_old_yes_form_writes_nothing_and_names_the_new_one(ws, capsys):
+    """Issue #418 part 2c: the yes has its own first words, so an ask rule
+    in the agent tool can match it and never the preview."""
+    p = cost.plan(ws, "maple")
+    base = ["bootstrap", "cost", "--workspace", str(ws), "--pool", "maple"]
+    before = _files(ws)
+    assert cli.main([*base, "--write", "--digest", p["code"], "--who", WHO,
+                     "--quote", "yes"]) == 2
+    out = capsys.readouterr().out
+    assert "nothing was written" in out and "`ascender bootstrap cost approve ...`" in out
+    assert _files(ws) == before
+    assert cli.main(["bootstrap", "cost", "approve", *base[2:], "--digest", p["code"],
+                     "--who", WHO, "--quote", "yes"]) == 0
+    assert (ws / "cost-models" / "maple.yaml").exists()
 
 
 # --------------------------------------------------------------------------- #

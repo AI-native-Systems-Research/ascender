@@ -16,11 +16,22 @@ agent tool asked the owner before the command ran.
 Launch gos, the standing rule and answer files written by hand keep the
 code. They do not call this module.
 
+**The yes has its own first words** (part 2c). A preview and its yes used
+to share them, with the yes marked by a flag (`--write` or `--digest`). A
+rule in the agent tool that asks before a yes runs matches a command's
+first words, so it would ask on the preview too. A command that calls
+`add_approve` takes its yes as `<command> approve ...`, and the old flag
+form writes nothing: it stops and names the new command (`old_form`). If
+it kept working, a yes could go round such a rule.
+
 This module is stdlib only.
 """
 from __future__ import annotations
 
 from typing import Any
+
+#: The word that turns a preview into its yes: `ascender bootstrap cost approve`.
+APPROVE = "approve"
 
 #: Printed after every yes that `check` let through, the same every time.
 WARNING = ("Ascender can't tell whether your agent tool asked you before this ran. "
@@ -37,3 +48,25 @@ def check(code: str, quote: Any, error: type[Exception] = ValueError) -> bool:
                     "nothing was written")
     return bool(code) and str(code) in text
 
+
+
+def add_approve(parser: Any) -> None:
+    """Give a preview command its yes as `<command> approve`. The word comes
+    right after the command's own words, so a rule on those words matches
+    the yes and never the preview."""
+    parser.add_argument("yes_word", nargs="?", choices=(APPROVE,), default=None,
+                        metavar=APPROVE,
+                        help="the owner's yes, with --digest, --who and --quote (without "
+                             "it: the preview, which writes nothing)")
+
+
+def is_yes(args: Any) -> bool:
+    """Whether the command was run as its yes (`<command> approve`)."""
+    return getattr(args, "yes_word", None) == APPROVE
+
+
+def old_form(command: str) -> str:
+    """The line for a yes given in the old flag form. It writes nothing."""
+    return (f"STOPPED: nothing was written. The owner's yes has its own command now, so the "
+            f"agent tool can ask before it runs: `{command} {APPROVE} ...`, with the same "
+            "options")

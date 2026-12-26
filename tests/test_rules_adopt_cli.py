@@ -69,7 +69,7 @@ def _code(out):
 
 
 def _yes(capsys, ws, code, quote=None, who=WHO):
-    return _cli(capsys, ws, "--digest", code, "--who", who,
+    return _cli(capsys, ws, "approve", "--digest", code, "--who", who,
                 "--quote", quote if quote is not None else f"yes, {code}")
 
 
@@ -238,10 +238,26 @@ def test_a_pool_not_in_cluster_yaml_or_a_draft_outside_the_workspace_stops(ws, c
 
 def test_who_and_quote_go_with_the_code(ws, capsys):
     rc, out = _cli(capsys, ws, "--who", WHO)
-    assert rc == 2 and "--digest" in out
-    rc, out = _cli(capsys, ws, "--digest", "abcdefabcdef")
+    assert rc == 2 and "`ascender rules adopt approve`" in out
+    rc, out = _cli(capsys, ws, "approve", "--digest", "abcdefabcdef")
     assert rc == 2 and "--who" in out
+    rc, out = _cli(capsys, ws, "approve", "--who", WHO, "--quote", "yes")
+    assert rc == 2 and "--digest" in out
     assert not _fitted(ws).exists()
+
+
+def test_the_old_yes_with_digest_on_the_preview_writes_nothing(ws, capsys):
+    """Issue #418 part 2c: the yes has its own first words, so an ask rule
+    in the agent tool can match it and not the preview. The old form, a
+    preview with --digest, writes nothing and names the new command."""
+    rc, out = _cli(capsys, ws)
+    code = _code(out)
+    rc, out = _cli(capsys, ws, "--digest", code, "--who", WHO, "--quote", f"yes {code}")
+    assert rc == 2
+    assert "nothing was written" in out and "`ascender rules adopt approve ...`" in out
+    assert not _fitted(ws).exists()
+    rc, out = _yes(capsys, ws, code)
+    assert rc == 0 and _fitted(ws).exists(), out
 
 
 @pytest.mark.parametrize("empty", ["pools: {}\n", "pools: null\n", "pools: ~\n",
@@ -328,7 +344,7 @@ def test_the_new_pools_other_keys_are_shown_and_the_clean_folder_printed(ws, cap
     assert rc == 0 and "prefix_producers: added too" in out and "made-up-producer" in out
     code = _code(out)
     rc = cli.main(["rules", "adopt", "--workspace", str(ws), "--pool", "pine",
-                   "--draft", str(ws / DRAFT), "--digest", code, "--who", WHO,
+                   "--draft", str(ws / DRAFT), "approve", "--digest", code, "--who", WHO,
                    "--quote", f"yes {code}"])
     out = capsys.readouterr().out
     assert rc == 0 and f"from {DRAFT} (event" in out
@@ -420,7 +436,7 @@ def test_three_yeses_previewed_before_any_write_all_succeed(ws, capsys, order, s
         codes[pool] = _code(out)
     for pool in order:
         code = codes[pool]
-        rc, out = _cli_for(capsys, ws, pool, "--digest", code, "--who", WHO,
+        rc, out = _cli_for(capsys, ws, pool, "approve", "--digest", code, "--who", WHO,
                            "--quote", f"yes to all three, {code}")
         assert rc == 0, out
         assert f"rules/fitted.yaml written for pool {pool}" in out

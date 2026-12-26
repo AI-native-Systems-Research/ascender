@@ -1,7 +1,8 @@
 """Put a pool's drafted baselines in use, and keep early ones up to date.
 
     ascender rules baselines-adopt --pool P [--draft FILE]
-    ascender rules baselines-adopt --pool P [--draft FILE] --digest CODE --who NAME --quote "..."
+    ascender rules baselines-adopt approve --pool P [--draft FILE] --digest CODE --who NAME
+                                           --quote "..."
     ascender rules baselines-refresh [--pool P] [--dry-run]
 
 Until now the owner approved a baselines draft by copying entries from
@@ -262,7 +263,7 @@ def adopt(ws: Path, *, pool: str, who: str, source: str, draft: Optional[str] = 
             raise BaselinesUpdateError(
                 f"the short code of what would be written is {sha[:CODE_LEN]}, the answer "
                 f"names {want or 'none'}; nothing was written. Show the owner what would "
-                "change now (`ascender rules baselines-adopt` without --digest)")
+                "change now (`ascender rules baselines-adopt`, without approve)")
         from ascender import owner_words
         has_code = owner_words.check(sha[:CODE_LEN], quote, BaselinesUpdateError)
     rules = dict(current)
@@ -413,11 +414,16 @@ def answer(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
 # --------------------------------------------------------------------------- #
 
 def adopt_cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> int:
+    from ascender import owner_words
     ws = Path(args.workspace).expanduser().resolve()
     try:
-        if args.digest is None:
+        if not owner_words.is_yes(args):
+            if args.digest is not None:
+                out(owner_words.old_form("ascender rules baselines-adopt"))
+                return 2
             if args.who or args.quote:
-                out("STOPPED: --who and --quote go with --digest (the owner's yes)")
+                out("STOPPED: --who and --quote go with `ascender rules baselines-adopt "
+                    "approve` (the owner's yes)")
                 return 2
             res = preview(ws, pool=args.pool, draft=args.draft)
             if not res["changed"]:
@@ -431,12 +437,13 @@ def adopt_cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> i
             out(f"short code: {res['code']}")
             out(f"nothing changes until the owner says yes (the agent "
                 f"passes {res['code']} with --digest; their reply need not hold it). Then:")
-            out(f"  ascender rules baselines-adopt --pool {args.pool} --digest {res['code']} "
+            out(f"  ascender rules baselines-adopt approve --pool {args.pool} "
+                f"--digest {res['code']} "
                 "--who <name> --quote \"<their words>\"")
             return 0
-        if args.who is None or args.quote is None:
-            out("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                "they need not hold the code)")
+        if args.digest is None or args.who is None or args.quote is None:
+            out("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
+                "and --quote (their words; they need not hold the code)")
             return 2
         res = approve(ws, pool=args.pool, draft=args.draft, digest=args.digest, who=args.who,
                       quote=args.quote)
@@ -450,7 +457,6 @@ def adopt_cmd(args: argparse.Namespace, out: Callable[[str], None] = print) -> i
     out(f"pool {args.pool}'s baselines written: " + "; ".join(res["lines"]))
     if res["backup"]:
         out(f"the old file is kept as {res['backup']}")
-    from ascender import owner_words
     out(owner_words.WARNING)
     return 0
 

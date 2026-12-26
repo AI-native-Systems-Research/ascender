@@ -713,7 +713,7 @@ Where the links go:
 `ascender skills link` writes nothing until you say yes. At your own
 terminal, it asks you to type its short code. In an agent session, the
 agent shows you the plan and, on your yes, runs
-`ascender skills link --write --digest CODE --who NAME --quote "..."` with
+`ascender skills link approve --digest CODE --who NAME --quote "..."` with
 the code and your reply, word for word. A skill folder that is already there as a real
 folder (an old copy) is moved aside to `~/.local/state/ascender/stale-skills/`,
 never deleted. If the npx installer put that copy there, it is left as it

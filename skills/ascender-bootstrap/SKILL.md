@@ -171,14 +171,14 @@ lets the owner call the skill by name: `/ascender-tick` in Claude Code,
    when `~/.claude` is there), the links, any stale copy (an old real
    folder) it would move aside, never delete, and the short code.
 2. With the owner's yes (`references/yes.md`):
-   `ascender skills link --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   `ascender skills link approve --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
    If npx keeps a copy: the owner runs `npx skills remove <name> -g`, then preview again.
 3. If you are Claude Code, Codex, Gemini CLI, GitHub Copilot or OpenCode,
    that is all. Else, if you know the folder you read the user's skills
    from, and it is not `~/.agents/skills` or `~/.claude/skills`, run
    `ascender skills link --dir <folder>`. It checks it, then shows the
    plan and a short code. On the owner's yes:
-   `ascender skills link --dir <folder> --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   `ascender skills link approve --dir <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 4. If you don't know your folder, or the command refuses it, ask the owner
    where their agent reads skills, or whether to skip this. Skipping is
    fine: "follow `<repo>/skills/<name>/SKILL.md`" still works.
@@ -375,7 +375,7 @@ For each pool in cluster.yaml, one at a time:
 3. Show what changes, and the short code:
    `ascender rules adopt --workspace <folder> --pool P --draft rules/drafts/onboard-<pool>-<day>`
 4. With the owner's yes for this pool:
-   `ascender rules adopt --workspace <folder> --pool P --draft rules/drafts/onboard-<pool>-<day> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   `ascender rules adopt approve --workspace <folder> --pool P --draft rules/drafts/onboard-<pool>-<day> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 
 ### baselines
 
@@ -390,7 +390,7 @@ do it while later steps wait.
    today's data so far); under 7 days they are early, used at once, and
    redrafted each day.
 2. With the owner's yes:
-   `ascender bootstrap baselines --workspace <folder> --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   `ascender bootstrap baselines approve --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 
 It never replaces a file that is there. If one is there and does not
 load, it names it: that file is the owner's to fix by hand.
@@ -454,7 +454,7 @@ is watched. For each pool:
    `ascender bootstrap cost --workspace <folder> --pool P --set cost.usd_per_gpu_hour=2.5`.
    Read the values back, and the short code.
 5. With the owner's yes, the same command with the same `--set` values:
-   `ascender bootstrap cost --workspace <folder> --pool P --set <NAME=VALUE> --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   `ascender bootstrap cost approve --workspace <folder> --pool P --set <NAME=VALUE> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 
 It never replaces a file that is there: that one is the owner's to edit
 by hand. Status notes the values a cost model still leaves empty.

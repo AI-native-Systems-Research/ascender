@@ -565,16 +565,23 @@ def test_the_bootstrap_skill_names_the_commands_of_each_step():
         assert cmd in spans, cmd
     # Every write is the owner's yes: the code, their name and their words.
     for start in ("ascender bootstrap guard", "ascender bootstrap files approve",
-                  "ascender bootstrap baselines", "ascender bootstrap cost",
-                  "ascender rules adopt",
+                  "ascender bootstrap baselines approve", "ascender bootstrap cost approve",
+                  "ascender rules adopt approve",
                   "ascender objective confirm",
                   "ascender cluster change approve",
-                  "ascender skills link --write",
-                  "ascender skills link --dir <folder> --write"):
+                  "ascender skills link approve",
+                  "ascender skills link approve --dir <folder>"):
         yes = [s for s in spans if s.startswith(start) and "--digest" in s]
         assert yes, start
         for s in yes:
             assert "--who <owner-name>" in s and "--quote" in s, s
+    # Issue #418 part 2c: these yeses have their own first words, `approve`
+    # right after the command, so no yes looks like its preview.
+    for cmd in ("ascender bootstrap baselines", "ascender bootstrap cost",
+                "ascender rules adopt", "ascender skills link"):
+        for s in spans:
+            if s.startswith(cmd + " ") and ("--digest" in s or "--write" in s):
+                assert s.startswith(cmd + " approve "), s
     assert any(s.startswith("ascender bootstrap files draft") for s in spans)
     # The smoke check: the command runs, and the detectors' own startup check.
     text = _flat(BOOTSTRAP)
