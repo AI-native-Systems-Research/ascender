@@ -1097,7 +1097,11 @@ open a finding, which says the baseline is early. Each moving-on run:
   baseline with 7 days is never changed by it.
 - `ascender rules early-refit` offers a refit (one `early-refit` item) for
   a fit from a capture once a full day is stored, and for a fit from under
-  7 days once 7 are. Each once. It is never approved by Ascender.
+  7 days once 7 are. Each once. It is never approved by Ascender. For a
+  pool that joined after setup and has no fit, once a full day of it is
+  stored, it drafts the pool's fit and cost model and leaves one
+  `pool-onboarding` item that says what is left for you (`adopt` puts the
+  fit in use). It writes nothing in use.
 
 ## The tick: flags, findings and the inbox
 
