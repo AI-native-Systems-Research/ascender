@@ -100,6 +100,19 @@ def test_the_size_of_the_miss_comes_before_goal_priority():
         ["big-low", "small-high", "met-high", "none"]
 
 
+def test_a_miss_whose_size_cant_be_worked_out_still_comes_before_a_met_goal():
+    """A lower limit missed with a value of zero (every request missed) has
+    no size, but it is a miss: it goes after the misses with a size and
+    before every met goal, whatever the priorities."""
+    sized = finding("sized", target="< 1", value=2.0, priority=3)
+    zero = finding("zero", target=">= 0.95", value=0.0, priority=2)
+    odd = finding("odd", target="odd", value=9.0, priority=4)
+    met_high = finding("met-high", target=">= 0.95", value=0.99, result="met", priority=1)
+    none = finding("none", goal=False)
+    assert ids(wf.order([none, met_high, odd, zero, sized])) == \
+        ["sized", "zero", "odd", "met-high", "none"]
+
+
 def test_then_priority_then_days_seen_then_newest_day_then_id():
     a = finding("a", priority=2, result="met")
     b = finding("b", priority=1, result="met", days=["2026-11-20"])
