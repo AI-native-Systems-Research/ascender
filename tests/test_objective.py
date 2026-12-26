@@ -56,6 +56,10 @@ def test_a_missing_pool_or_an_unknown_one_is_refused(ws):
     ("priorities", ["latency", "latency"], "priorities"),
     ("changes_allowed", ["anything"], "changes_allowed"),
     ("goals", [{"id": "X Y", "what": "", "target": "fast", "priority": 0}], "target"),
+    # YAML reads `priority: yes` as True, and True is an int in Python.
+    ("goals", [{"id": "e2e", "what": "end to end under 10 s", "target": "< 10 s",
+                "metric": "e2e_latency_under_10s_fraction", "priority": True}],
+     "priority must be a whole number"),
 ])
 def test_bad_answers_say_what_is_wrong(ws, field, value, msg):
     a = {p: goals(p) for p in ("alpha", "beta", "gamma")}
