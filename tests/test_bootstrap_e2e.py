@@ -340,11 +340,11 @@ def files_in(folder: Path) -> dict[str, bytes]:
 
 
 def yes(owner: Owner, argv: list[str], code: str) -> list[str]:
-    """The owner's yes, after four tries that must write nothing: no code in
-    their words, a wrong code, "agent" as the owner's name, and unattended."""
+    """The owner's yes, after four tries that must write nothing: no words
+    at all, a wrong code, "agent" as the owner's name, and unattended."""
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
     before = files_in(owner.ws)
-    for digest, quote in ((code, "yes, go ahead"), (wrong, f"yes, {wrong}")):
+    for digest, quote in ((code, ""), (wrong, f"yes, {wrong}")):
         rc, out = owner.run(*argv, "--digest", digest, "--who", OWNER, "--quote", quote)
         assert rc != 0 and "STOPPED" in out, out
         assert files_in(owner.ws) == before, argv
@@ -409,7 +409,7 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
     code = re.search(r"Short code: ([0-9a-f]{12})$", out, re.M).group(1)
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
     link = ["skills", "link", "--write"]
-    for digest, quote, who in ((code, "yes, go ahead", OWNER), (wrong, f"yes, {wrong}", OWNER),
+    for digest, quote, who in ((code, "", OWNER), (wrong, f"yes, {wrong}", OWNER),
                                (code, f"yes, {code}", "agent")):
         rc, out = o.run(*link, "--digest", digest, "--who", who, "--quote", quote, ws=False)
         assert rc != 0 and out.startswith("STOPPED"), out

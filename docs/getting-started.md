@@ -55,7 +55,8 @@ other agent, ask it to "follow
 `~/git/ascender/skills/ascender-bootstrap/SKILL.md`". It takes you through
 setup steps 1 to 5 below, one at a time. It does what an agent may do, and
 waits for you on the rest: the token, the logins, which pools, the goals,
-the cost values, and each yes. It writes your files only on your yes with a short code. You
+the cost values, and each yes. It writes your files only on your yes to
+the draft it showed you. You don't type a code: the agent passes it. You
 can stop at any step; running it again picks up where you left off. It
 stops before step 6.
 
@@ -105,8 +106,12 @@ rough baselines (counts scaled to a day). They are rough, and that's fine:
 
 The guard comes before `cluster.yaml`, so it is in place before any
 command writes into the workspace. Every step that writes one of your
-files shows it first, with a short code, and writes only on your yes with
-that code.
+files shows it first, with a short code, and writes only on your yes. In
+chat you just say yes: the agent passes the code, so the yes fits only
+that draft, and Ascender refuses it if the draft changed since. After each
+yes Ascender says it can't tell whether your agent tool asked you before
+the command ran. Today's data so far, the standing rule, inbox go cards
+and launch gos still need the code in your reply.
 
 Where does setup stand? Run
 `ascender bootstrap status --workspace ~/ascender-workspaces/my-cluster`.
@@ -705,11 +710,11 @@ Where the links go:
   `ascender skills link --dir <folder>` and say yes. Ascender remembers it
   in `~/.config/ascender/skill-links.json`.
 
-`ascender skills link` writes nothing until you say yes with its short
-code. At your own terminal, it asks you to type the code. In an agent
-session, the agent shows you the plan and runs
+`ascender skills link` writes nothing until you say yes. At your own
+terminal, it asks you to type its short code. In an agent session, the
+agent shows you the plan and, on your yes, runs
 `ascender skills link --write --digest CODE --who NAME --quote "..."` with
-your reply, word for word. A skill folder that is already there as a real
+the code and your reply, word for word. A skill folder that is already there as a real
 folder (an old copy) is moved aside to `~/.local/state/ascender/stale-skills/`,
 never deleted. If the npx installer put that copy there, it is left as it
 is, and the plan says to run `npx skills remove <name> -g` first.
@@ -767,7 +772,7 @@ waits. The rest is there when you want to do a step yourself.
 | `ascender pool routers --pool P` | A pool's routers hour by hour on the newest stored day, and whether they serve together. Changes nothing |
 | `ascender bootstrap status` | Each setup step: done, next, waiting on you, ready, or not yet (and what it waits on, until when). Each pool's state too: a pool that joined after setup is listed as onboarding and does not undo "done". Reads local files only |
 | `ascender bootstrap report` | What setup did, from the workspace's records: what needs you, what was not the normal path, what is still in force, what is set up, and what to watch. Reads local files only; `--write` saves it to `bootstrap/setup-report.md` |
-| `ascender skills link` | Shows the links from your agents' skills folders into the clone, and a short code. Writes only on your yes with that code |
+| `ascender skills link` | Shows the links from your agents' skills folders into the clone, and a short code. Writes only on your yes |
 
 Use them from `~/git/ascender/.venv/bin/`. Add `--workspace PATH`, or set
 `ASCENDER_WORKSPACE` in your own shell.

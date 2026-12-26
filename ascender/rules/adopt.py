@@ -67,7 +67,8 @@ turn. The read, the checks and the write happen under one lock on rules/
 (`rules.change.fitted_locked`, which `ascender rules change approve` takes
 too), so two writes at once never lose one. The second form
 (`approve`) writes it, source `chat`, with the owner's name and their
-words word for word, which must hold the code. Refused unattended.
+words word for word (they need not hold the code, issue #418). Refused
+unattended.
 """
 from __future__ import annotations
 
@@ -534,8 +535,7 @@ def approve(ws: Path, *, pool: str, folder: str, digest: str, who: str, quote: s
                          "Show the owner what would change first (`ascender rules adopt` "
                          "without --digest)")
     if not str(quote or "").strip():
-        raise AdoptError("a yes needs the owner's words (--quote), with the short code; "
-                         "nothing was written")
+        raise AdoptError("a yes needs the owner's words (--quote); nothing was written")
     ws = Path(ws)
     folder = folder_in(ws, folder)
     _declared(ws, pool)
@@ -570,6 +570,7 @@ def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
             return {"changed": False, "plan": p, "lines": lines, "backup": None, "event": None,
                     "folder": folder}
         sha = code_sha(pool, folder, had, data, drafted, p)
+        has_code = None
         if bundle is not None:
             from ascender.bootstrap import fastscope
             draft_file = (ws / folder_in(ws, folder) / "fitted.yaml")
@@ -581,9 +582,8 @@ def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
                                  f"the answer names {want or 'none'}; nothing was written. Show "
                                  "the owner what would change now (`ascender rules adopt` without "
                                  "--digest)")
-            if sha[:CODE_LEN] not in str(quote or ""):
-                raise AdoptError("the owner's words do not hold the short code "
-                                 f"({sha[:CODE_LEN]}); a yes names it")
+            from ascender import owner_words
+            has_code = owner_words.check(sha[:CODE_LEN], quote, AdoptError)
         out = new_text(text, pool, p)
         name = Path(folder).name
         backup = fp.with_name(f"fitted.yaml.bak-{day}-{name}")
@@ -600,7 +600,8 @@ def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
                   "fitted_sha256": _sha(out.encode("utf-8")),
                   "backup": str(backup.relative_to(ws)) if had else None}
         if digest is not None:
-            detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote))
+            detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote),
+                          reply_has_code=has_code)
         if bundle is not None:
             detail.update(source=f"fast path {str(bundle.get('code'))[:CODE_LEN]}")
         ev = ledger.make(ADOPTED, who=who, source=source, cluster_id=cid, pool_id=pool, at=at,

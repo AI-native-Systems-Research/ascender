@@ -195,7 +195,7 @@ def test_a_headroom_setting_is_a_whole_number(ws, raw):
 
 @pytest.mark.parametrize("kw,word", [
     ({"digest": "0" * 12}, "short code"),
-    ({"quote": "yes, go ahead"}, "do not hold the short code"),
+    ({"quote": ""}, "the owner's own words"),
     ({"who": "agent"}, "not a person"),
     ({"who": ""}, "say who"),
 ])
@@ -204,6 +204,13 @@ def test_no_yes_no_write(ws, kw, word):
     with pytest.raises(cost.CostError, match=word):
         _yes(ws, "maple", **kw)
     assert _files(ws) == before
+
+
+def test_a_plain_yes_writes_and_the_event_says_so(ws):
+    """Issue #418: --digest names the version; the words need not hold it."""
+    assert _yes(ws, "maple", quote="yes, go ahead")["state"] == "written"
+    ev = [json.loads(line) for line in ledger.workspace_events(ws).read_text().splitlines()]
+    assert ev[0]["detail"]["reply_has_code"] is False
 
 
 def test_a_yes_for_other_values_writes_nothing(ws):

@@ -634,16 +634,17 @@ def _yes(what: str, who: str, environ: Optional[Mapping[str, str]]) -> str:
         raise GuardError(str(exc)) from None
 
 
-def _code_ok(sha: str, digest: str, quote: str, again: str) -> str:
+def _code_ok(sha: str, digest: str, quote: str, again: str) -> tuple[str, bool]:
+    """(the short code, whether the owner's words hold it). `digest` must
+    name the version as it is now; the words must not be empty, but need
+    not hold the code (issue #418)."""
+    from ascender import owner_words
     code = sha[:CODE_LEN]
     want = str(digest or "").strip().lower()
     if len(want) < CODE_LEN or not sha.startswith(want):
         raise GuardError(f"the short code is now {code}, the answer names {want or 'none'}; "
                          f"nothing was written. {again}")
-    if code not in str(quote or ""):
-        raise GuardError(f"the owner's words do not hold the short code ({code}); a yes "
-                         "names it. Nothing was written")
-    return code
+    return code, owner_words.check(code, quote, GuardError)
 
 
 def _cluster_id(ws: Path) -> str:
@@ -672,14 +673,15 @@ def write(ws: Path, host: str, *, digest: Optional[str] = None, who: str = "", q
     res = plan(ws, host)
     if res["after"] is None:
         return {"state": "already", **res}
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, "guard", str(res["sha256"]))
         code = str(res["sha256"])[:CODE_LEN]
     else:
-        code = _code_ok(res["sha256"], digest, quote,
-                        f"Show the owner the rules as they are now (`ascender bootstrap guard "
-                        f"--host {host}`)")
+        code, has_code = _code_ok(res["sha256"], digest, quote,
+                                  f"Show the owner the rules as they are now (`ascender "
+                                  f"bootstrap guard --host {host}`)")
     path = guard_file(ws, host)
     assert path is not None
     fileio.atomic_write_bytes(path, res["after"])
@@ -696,6 +698,8 @@ def write(ws: Path, host: str, *, digest: Optional[str] = None, who: str = "", q
               "left_to_owner": res["owner"]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=_cluster_id(ws),
                      pool_id=ledger.CLUSTER, at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -718,14 +722,15 @@ def owner_set_up(ws: Path, host: str, *, digest: str, who: str, quote: str,
         raise GuardError("write Codex's rules file first (`ascender bootstrap guard --host "
                          "codex`, then --write on the owner's yes)")
     sha = set_up_code(host, part)
-    code = _code_ok(sha, digest, quote,
-                    f"Show the owner the list as it is now (`ascender bootstrap guard "
-                    f"--host {host}`)")
+    code, has_code = _code_ok(sha, digest, quote,
+                              f"Show the owner the list as it is now (`ascender bootstrap "
+                              f"guard --host {host}`)")
     at = at or ledger.now_text()
     ev = ledger.make(SET_UP, who=who, source="chat", cluster_id=_cluster_id(ws),
                      pool_id=ledger.CLUSTER, at=at,
                      detail={"host": host, "rules": list(part), "sha256": sha,
-                             "short_code": code, "quote": str(quote)})
+                             "short_code": code, "quote": str(quote),
+                             "reply_has_code": has_code})
     ledger.append(ledger.workspace_events(ws), [ev])
     return {"state": "recorded", "event": ev["event_id"], "rules": list(part)}
 
@@ -813,8 +818,8 @@ def _preview(ws: Path, host: str) -> int:
                 else "makes the file"
             print(f"--write {how}. Rules to add: {', '.join(res['add'])}.")
             print(f"short code: {res['code']}")
-            print(f"nothing is written until the owner says yes with the code {res['code']}; "
-                  "then:")
+            print(f"nothing is written until the owner says yes (the agent "
+                  f"passes {res['code']} with --digest; their reply need not hold it). Then:")
             print(f"  ascender bootstrap guard {bfiles.ws_arg(ws)} --host {host} --write "
                   f"--digest {res['code']} "
                   "--who <name> --quote \"<their words>\"")
@@ -840,7 +845,7 @@ def run(args: Any) -> int:
             return 2
     elif any(x is None for x in yes):
         print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
-              "and --quote (their words, with the code)")
+              "and --quote (their words; they need not hold the code)")
         return 2
     try:
         if args.write:
@@ -853,6 +858,8 @@ def run(args: Any) -> int:
                       f"{', '.join(res['add'])} (event {res['event']})")
                 if args.host == "codex":
                     print("Restart Codex so it reads them.")
+                from ascender import owner_words
+                print(owner_words.WARNING)
             lines = _owner_lines(ws, args.host, res["owner"])
             if lines and not _set_up_covers(ws, args.host, res["owner"]):
                 print()
@@ -864,6 +871,8 @@ def run(args: Any) -> int:
                                quote=args.quote)
             print(f"recorded: the owner set up {len(res['rules'])} rule(s) themselves (event "
                   f"{res['event']}). Ascender can't check them.")
+            from ascender import owner_words
+            print(owner_words.WARNING)
             return 0
         return _preview(ws, args.host)
     except unattended.Refused as exc:

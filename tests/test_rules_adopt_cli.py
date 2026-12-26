@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 import phase3_fakes as fk
-from ascender import cli, ledger, unattended
+from ascender import cli, ledger, owner_words, unattended
 from detectors.core import facts
 
 WHO = "Robin"
@@ -149,12 +149,21 @@ def test_a_changed_draft_or_file_needs_a_new_code(ws, capsys):
     assert _fitted(ws).read_text() == own and not _events(ws)
 
 
-def test_words_without_the_code_are_refused(ws, capsys):
+def test_no_words_are_refused(ws, capsys):
     _, out = _cli(capsys, ws)
     code = _code(out)
-    rc, out = _yes(capsys, ws, code, quote="yes, go ahead")
-    assert rc == 1 and "do not hold the short code" in out
+    rc, out = _yes(capsys, ws, code, quote=" ")
+    assert rc == 1 and "the owner's words" in out
     assert not _fitted(ws).exists() and not _events(ws)
+
+
+def test_a_plain_yes_adopts_and_the_event_says_so(ws, capsys):
+    """Issue #418: --digest names what is written; the words need not hold it."""
+    _, out = _cli(capsys, ws)
+    rc, out = _yes(capsys, ws, _code(out), quote="yes, go ahead")
+    assert rc == 0 and owner_words.WARNING in out
+    [ev] = _events(ws)
+    assert ev["detail"]["reply_has_code"] is False
 
 
 @pytest.mark.parametrize("who", ["agent", "standing-rule", "<name>", " "])

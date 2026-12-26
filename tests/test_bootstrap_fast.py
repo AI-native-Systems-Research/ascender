@@ -24,7 +24,7 @@ import pytest
 import yaml
 
 import made_up_cluster as mu
-from ascender import cli, ledger, pool_state, skill_links, unattended
+from ascender import cli, ledger, owner_words, pool_state, skill_links, unattended
 from ascender.bootstrap import fast, status as bstatus
 from ascender.bootstrap.steps import NAMES
 from ascender.collect import kube
@@ -377,7 +377,7 @@ def _yes1(o: Owner) -> str:
     before = files_in(o.ws) if o.ws.exists() else {}
     home_before = tree(o.home)
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
-    for digest, quote, who in ((code, "yes, go ahead", OWNER), (wrong, f"yes, {wrong}", OWNER),
+    for digest, quote, who in ((code, " ", OWNER), (wrong, f"yes, {wrong}", OWNER),
                                (code, f"yes, {code}", "agent")):
         rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code",
                         "--digest", digest, "--who", who, "--quote", quote)
@@ -387,14 +387,17 @@ def _yes1(o: Owner) -> str:
         m.setenv(unattended.ENV, "1")
         rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code")
         assert rc == 2 and out.startswith("REFUSED:"), out
+    # No code in the owner's words (issue #418): --digest names the reads.
     rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--digest", code,
-                    "--who", OWNER, "--quote", f"Yes, read it all: {code}")
+                    "--who", OWNER, "--quote", "Yes, read it all")
     assert rc == 0, out
+    assert owner_words.WARNING in out
     assert FAKE_KUBE_TOKEN not in out and FAKE_PROM_TOKEN not in out
     assert o.ws.is_dir() and (fast.stage(o.ws) / "cluster-discover" / "found.json").is_file()
     [ev] = [e for e in ledger.read(ledger.workspace_events(o.ws))
             if e["kind"] == fast.READS]
     assert ev["who"] == OWNER and ev["detail"]["short_code"] == code
+    assert ev["detail"]["reply_has_code"] is False
     assert ev["detail"]["cluster_id"] == CLUSTER_ID
     # The find: one InferencePool get everywhere, one routes read.
     assert len(o.kubectl.calls) == 2
@@ -942,7 +945,7 @@ def test_yes2_refusals_write_nothing(owner):
     before = files_in(o.ws)
     home_before = tree(o.home)
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
-    for digest, quote in ((code, "yes, go ahead"), (wrong, f"yes, {wrong}")):
+    for digest, quote in ((code, " "), (wrong, f"yes, {wrong}")):
         rc, out = o.run(*argv, "--digest", digest, "--who", OWNER, "--quote", quote)
         assert rc == 1 and out.startswith("STOPPED"), out
         assert files_in(o.ws) == before and tree(o.home) == home_before
@@ -970,6 +973,9 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     code = got["code"]
     rc, out = o.run(*_approve_argv(o, code), "--pause", "0")
     assert rc == 0, out
+    assert owner_words.WARNING in out
+    [ap] = [e for e in ledger.read(ledger.workspace_events(o.ws)) if e["kind"] == fast.APPROVED]
+    assert ap["detail"]["reply_has_code"] is True
     # Every file, through today's writers.
     assert (o.ws / "cluster.yaml").is_file()
     for n in ("recording.yaml", "repos.yaml", "collect.yaml"):

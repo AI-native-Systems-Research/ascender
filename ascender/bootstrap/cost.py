@@ -280,6 +280,7 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[
         return {"state": "already", "plan": p}
     if p["settings_wrong"]:
         raise CostError(required_text(p["settings_wrong"]) + "; nothing was written")
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, f"cost:{pool_id}", str(p["sha256"]))
@@ -289,9 +290,8 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[
             raise CostError(f"the short code of what would be written is {p['code']}, the answer "
                             f"names {want or 'none'}; nothing was written. Show the owner the file "
                             "now (`ascender bootstrap cost`, with the same --set values)")
-        if p["code"] not in str(quote or ""):
-            raise CostError(f"the owner's words do not hold the short code ({p['code']}); a yes "
-                            "names it")
+        from ascender import owner_words
+        has_code = owner_words.check(p["code"], quote, CostError)
     if not bfiles._create(ws / p["file"], p["text"].encode("utf-8")):
         return {"state": "already", "plan": p}
     at = at or ledger.now_text()
@@ -300,6 +300,8 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[
               "set": p["set"], "still_empty": p["empty"]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=p["cluster_id"],
                      pool_id=pool_id, at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -378,7 +380,7 @@ def run(args: Any) -> int:
         return 2
     if args.write and any(x is None for x in yes):
         print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
-              "and --quote (their words, with the code)")
+              "and --quote (their words; they need not hold the code)")
         return 2
     sets = list(args.set or [])
     try:
@@ -391,6 +393,8 @@ def run(args: Any) -> int:
                 return 0
             p = res["plan"]
             print(f"written: {p['file']}, from {p['draft']} (event {res['event']})")
+            from ascender import owner_words
+            print(owner_words.WARNING)
             if p["empty"]:
                 print(f"{len(p['empty'])} value(s) still empty. Headroom runs, and leaves "
                       "out only what needs them:")
@@ -441,7 +445,8 @@ def run(args: Any) -> int:
                       f"{shlex.quote(args.pool)}{flags}{fix}")
             return 0
         print(f"short code: {p['code']}")
-        print(f"nothing is written until the owner says yes with the code {p['code']}; then:")
+        print(f"nothing is written until the owner says yes (the agent "
+              f"passes {p['code']} with --digest; their reply need not hold it). Then:")
         print(f"  ascender bootstrap cost {bfiles.ws_arg(ws)} --pool "
               f"{shlex.quote(args.pool)}{flags} --write --digest {p['code']} "
               "--who <name> --quote \"<their words>\"")

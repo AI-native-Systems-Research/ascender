@@ -1,6 +1,6 @@
 ---
 name: ascender-bootstrap
-description: 'Take a new owner through Ascender''s first-time setup, phases A to E of docs/starter/setup.html: every step from install to each pool''s fit, baselines, goals and cost model. It runs `ascender bootstrap status`, says what is done, what can be done now and what waits, and does every step that can be done now before it stops (on a new cluster, goals and baselines on day one while the files step waits for the first finished UTC day). It explains, waits for and checks every part the owner owns (the token, logins, goals, cost values, each yes), and writes the owner''s files only through Ascender''s commands, on their yes with the short code. It stops when phase E is done or no step can be done now, and says what waits and until when; running it again picks up from there. Use when the owner sets up Ascender for the first time, or asks where setup stands. Attended only: never run it in a scheduled or unattended session. It never runs kubectl itself, never reads the token, and never runs the tick.'
+description: 'Take a new owner through Ascender''s first-time setup, phases A to E of docs/starter/setup.html: every step from install to each pool''s fit, baselines, goals and cost model. It runs `ascender bootstrap status`, says what is done, what can be done now and what waits, and does every step that can be done now before it stops (on a new cluster, goals and baselines on day one while the files step waits for the first finished UTC day). It explains, waits for and checks every part the owner owns (the token, logins, goals, cost values, each yes), and writes the owner''s files only through Ascender''s commands, on their yes to the draft shown. It stops when phase E is done or no step can be done now, and says what waits and until when; running it again picks up from there. Use when the owner sets up Ascender for the first time, or asks where setup stands. Attended only: never run it in a scheduled or unattended session. It never runs kubectl itself, never reads the token, and never runs the tick.'
 ---
 
 # Set up Ascender, phases A to E
@@ -110,13 +110,13 @@ writes into the workspace.
 | `cluster-yaml` | Follow `<repo>/skills/ascender-cluster-setup/SKILL.md`. | Pools, names, token path, the yes. |
 | `logins` | Check with status. Never touch the token. | The token file, the kubectl login, removing write credentials. |
 | `probe` | Preview, then `--confirm` on the owner's yes. Read the result back. | The yes. |
-| `files` | Say the start day. Ask where the clones are. Draft. Explain. Approve on the code. | The answers and the yes. |
+| `files` | Say the start day. Ask where the clones are. Draft. Explain. Approve on their yes. | The answers and the yes. |
 | `snapshot` | Preview, then `--confirm` on the owner's yes. Let it finish. | The yes. |
 | `pools` | Run `ascender rules pools`. Compare. On a mismatch, draft a cluster.yaml change. | The go on any change. |
-| `fit` | For each pool: onboard, explain `report.md`, adopt on the code. If it waits on a finished day (and `logins` is done), ask once: "Start from today's data so far, or wait for the first full day?" For today's data, follow `references/so-far.md`. | The yes for each pool, and that choice. |
-| `baselines` | Show each pool's first baselines file (none yet). Write them on the code. | The yes. |
-| `goals` | For each pool: ask the 6 questions. Offer the starter goals only if asked. Then draft, check, read back, confirm on the code. | Every answer, and the yes. |
-| `cost` | For each pool: run the cost draft. Explain it. Ask for each empty value, saying what headroom leaves out while it stays empty. Show the file; write it on the code. | Each value (or leaving it empty), and the yes. |
+| `fit` | For each pool: onboard, explain `report.md`, adopt on their yes. If it waits on a finished day (and `logins` is done), ask once: "Start from today's data so far, or wait for the first full day?" For today's data, follow `references/so-far.md`. | The yes for each pool, and that choice. |
+| `baselines` | Show each pool's first baselines file (none yet). Write them on their yes. | The yes. |
+| `goals` | For each pool: ask the 6 questions. Offer the starter goals only if asked. Then draft, check, read back, confirm on their yes. | Every answer, and the yes. |
+| `cost` | For each pool: run the cost draft. Explain it. Ask for each empty value, saying what headroom leaves out while it stays empty. Show the file; write it on their yes. | Each value (or leaving it empty), and the yes. |
 
 Then the end (below).
 
@@ -170,7 +170,7 @@ lets the owner call the skill by name: `/ascender-tick` in Claude Code,
    in plain words: the folders (`~/.agents/skills` always, `~/.claude/skills`
    when `~/.claude` is there), the links, any stale copy (an old real
    folder) it would move aside, never delete, and the short code.
-2. With the owner's yes (their reply holds the code):
+2. With the owner's yes (`references/yes.md`):
    `ascender skills link --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
    If npx keeps a copy: the owner runs `npx skills remove <name> -g`, then preview again.
 3. If you are Claude Code, Codex, Gemini CLI, GitHub Copilot or OpenCode,
@@ -211,7 +211,7 @@ and `off`, and the risky commands. Ascender writes them, on the owner's yes.
    short code. It writes nothing.
 2. Explain each rule in plain words, and that it only adds rules: it never
    removes one the file holds.
-3. With the owner's yes (their reply holds the code):
+3. With the owner's yes (`references/yes.md`):
    `ascender bootstrap guard --workspace <folder> --host claude-code|codex --write --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 4. Some rules a host cannot hold (Codex holds only some), and another host
    holds none that Ascender can write. Those are the owner's to set up in
@@ -325,8 +325,8 @@ probe again first (the probe step is `next` again).
    Add `--days N` or `--start YYYY-MM-DD`, and `--env NAME` for each name
    the owner gave. The owner edits a file already there by hand. To move recording.yaml's start,
    preview `ascender recording set-start DAY`; on their yes add `--confirm --by <owner-name>`.
-5. Explain each file from what it printed, and show the files. Ask for the
-   owner's yes; their reply must hold the short code.
+5. Explain each file from what it printed, and show the files. Ask the
+   owner one clear yes or no question about them (`references/yes.md`).
 6. `ascender bootstrap files approve --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 
 ### snapshot
@@ -359,7 +359,7 @@ status names.
   Then draft the change, with the edit that fits (such as `--set-epp`):
   `ascender cluster change draft --workspace <folder> --why "<the owner's reason>" --by <you> --set-epp NAME=POOL:ROLE`
   It prints the change and the go card's short code. cluster.yaml is not
-  changed until the owner's go. With their go (their reply holds the code):
+  changed until the owner's go. With their go (`references/yes.md`):
   `ascender cluster change approve NAME --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 
 ### fit
@@ -487,13 +487,13 @@ tick, and do not set up a schedule.
 - Never write the owner's files by hand: cluster.yaml, recording.yaml,
   repos.yaml, collect.yaml, `rules/fitted.yaml`, objective.yaml, the guard
   file, the baselines files, the cost models in `cost-models/`. Only
-  through the commands above, on the owner's yes with the short code.
+  through the commands above, on the owner's yes to the draft shown.
 - Never answer an interview question for the owner. Offer a default only
   where the command gives one.
 - Never run the full test suite unasked (about 28 minutes).
-- Take a yes only from the owner, in this chat, about this draft. Never
-  type the code for the owner. `--who` is always the owner's own name,
-  never yours.
+- Take a yes only from the owner, in this chat, about this draft, as
+  `references/yes.md` says. `--quote` is their reply, word for word.
+  `--who` is always the owner's own name, never yours.
 - Never run the tick. Don't commit or push anything.
 - Turn the standing rule on or off only with `ascender standing-rule set`,
   on the owner's yes with its code. Never the bare `on` or `off`.

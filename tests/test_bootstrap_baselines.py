@@ -70,7 +70,7 @@ def test_the_yes_writes_a_none_yet_file_that_loads_for_each_pool(ws):
 
 @pytest.mark.parametrize("kw,word", [
     ({"digest": "0" * 12}, "short code"),
-    ({"quote": "yes, go ahead"}, "do not hold the short code"),
+    ({"quote": "  "}, "the owner's own words"),
     ({"who": "agent"}, "not a person"),
     ({"who": ""}, "say who"),
 ])
@@ -79,6 +79,15 @@ def test_no_yes_no_write(ws, kw, word):
     with pytest.raises(baselines.BaselinesError, match=word):
         _yes(ws, baselines.plan(ws), **kw)
     assert _files(ws) == before
+
+
+@pytest.mark.parametrize("quote,has", [("yes, go ahead", False), (None, True)])
+def test_a_yes_with_or_without_the_code_writes_and_says_which(ws, quote, has):
+    """Issue #418: --digest names the version; the words need not hold it."""
+    kw = {} if quote is None else {"quote": quote}
+    assert _yes(ws, baselines.plan(ws), **kw)["state"] == "written"
+    ev = [json.loads(line) for line in ledger.workspace_events(ws).read_text().splitlines()]
+    assert ev[0]["detail"]["reply_has_code"] is has
 
 
 def test_refused_unattended(ws, monkeypatch, capsys):

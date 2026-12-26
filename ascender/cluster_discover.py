@@ -1494,7 +1494,7 @@ def ca_next_words(ws: Path, path: Path) -> list[str]:
                  f"  ascender cluster change draft --workspace {w} --set-ca-bundle {full} "
                  "--why \"the Thanos route is signed by the cluster's own CA\" --by <you>",
                  "It prints the change and its short code. cluster.yaml changes only on the "
-                 "owner's go (their reply holds the code), with the `ascender cluster change "
+                 "owner's go (the agent passes the code), with the `ascender cluster change "
                  "approve` it names."]
     else:
         first = ["Next: cluster.yaml does not exist yet, so add the CA to its draft:",
@@ -1591,17 +1591,17 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
     if _sha(data) != sha:
         raise DiscoverError(f"{ROOT}/{DRAFT}/cluster.yaml is not the file that was drafted; "
                             "nothing was written. Draft again")
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, "cluster.yaml", sha)
     else:
+        from ascender import owner_words
         want = str(digest or "").strip().lower()
         if len(want) < CODE_LEN or not sha.startswith(want):
             raise DiscoverError(f"the draft's short code is {sha[:CODE_LEN]}, the answer names "
                                 f"{want or 'none'}; show the owner the newer draft")
-        if sha[:CODE_LEN] not in str(quote or ""):
-            raise DiscoverError(f"the owner's words do not hold the draft's short code "
-                                f"({sha[:CODE_LEN]}); a yes names it")
+        has_code = owner_words.check(sha[:CODE_LEN], quote, DiscoverError)
     try:
         cid = scope.cluster_from_dict(yaml.safe_load(data.decode("utf-8")) or {},
                                       source=str(target)).cluster_id
@@ -1613,6 +1613,8 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
               "lines": meta.get("lines") or [], "notes": meta.get("notes") or []}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(CREATED, who=who, source="chat", cluster_id=cid, pool_id=ledger.CLUSTER,
                      key=["created", sha], at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -1713,7 +1715,8 @@ def _run(args: Any) -> int:
                 print("cluster.yaml already exists: to use this draft, run `ascender cluster "
                       f"change draft --file {res['folder']}/cluster.yaml --why ... --by ...`")
             else:
-                print(f"nothing is in use until the owner says yes with the code {res['code']}")
+                print(f"nothing is in use until the owner says yes (the agent "
+                      f"passes {res['code']} with --digest; their reply need not hold it)")
             return 0
         if args.action == "ca":
             if not args.confirm:
@@ -1742,6 +1745,8 @@ def _run(args: Any) -> int:
             print("cluster.yaml is already this draft; nothing to do")
         else:
             print(f"cluster.yaml written (event {res['event']})")
+            from ascender import owner_words
+            print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")

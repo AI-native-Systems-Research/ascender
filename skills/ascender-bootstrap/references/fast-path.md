@@ -7,8 +7,9 @@ interview path (the parent `SKILL.md`) is unchanged and sits beside this.
 
 Every rule of the parent skill holds here too: attended only, never run
 kubectl or oc yourself, never open or print the token, never write an
-owner file by hand, take a yes only from the owner in this chat, never
-type the code for them, never run the tick, never commit or push.
+owner file by hand, take a yes only from the owner in this chat (as
+`references/yes.md` says: you pass the code, they need not type it),
+never run the tick, never commit or push.
 
 ## What the owner gives
 
@@ -80,7 +81,7 @@ role, or any split of servers, that came from a name.
    every read it may make, and how long the yes lasts (until yes 2 is
    done, or 24 hours). The owner may name another folder, cluster ID or
    token file in their reply; show the preview again then, and a new code.
-   On their yes (their reply holds the code), run the same command with
+   On their yes (`references/yes.md`), run the same command with
    `--digest <code> --who <owner-name> --quote "<their words>"`. It makes
    the folder and lists the pools: the InferencePools, or the pools the
    EPP deployments name, with notes (with `--from-deployments`, or after
