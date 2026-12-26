@@ -417,6 +417,37 @@ def test_a_1h_goal_after_a_30m_goal_reads_its_own_windows_for_context(ws):
     assert c["requests_per_s"] == pytest.approx(6000 / 3600, rel=1e-6)
 
 
+@pytest.mark.parametrize("first", ["1h", "30m"])
+def test_each_goal_counts_an_earlier_day_in_its_own_windows(ws, first):
+    # The 13th has no point from 01:00 to 03:00, read again from its snapshot.
+    # The step from 00:59:30 is a gap: 1h windows lose 00:00-03:00 (3
+    # windows), 30m windows 00:30-03:00 (5). The goal judged second got the
+    # first goal's counts.
+    hour = dict(GOALS[0], budget_days=3)
+    half = dict(hour, id="errors-30m", window="30m", min_requests=100)
+    _objective(ws, [hour, half] if first == "1h" else [half, hour])
+    for d in ("2026-11-12", "2026-11-13", DAY):
+        write_day(ws, d)
+    d = "2026-11-13"
+    snap, t0 = ws / "snapshots" / d, wr.day_start(d)
+
+    def hole(pts):
+        return [x for x in pts if not t0 + 3600 <= x[0] < t0 + 3 * 3600]
+    _write(snap, "llm_d_epp_request_total", [
+        (dict(EPP, priority="40", fairness_id="a"), hole(_dense(d, 3000.0))),
+        (dict(EPP, priority="0", fairness_id="b"), _dense(d, 3000.0))])
+    _write(snap, "llm_d_epp_request_error_total", [
+        (dict(EPP, priority="40", error_code="X"), hole(_dense(d, 3.0)))])
+    doc = _check(ws)
+    full = 24 * 3000 - 3000 / 120          # the day's last step is in no file
+    for gid, lost_h, not_read in (("errors", 3.0, 3), ("errors-30m", 2.5, 5)):
+        p = _slo(doc, gid)["tiers"]["40"]["period"]
+        day13 = next(x for x in p["days"] if x["day"] == d)
+        assert day13["from"] == "snapshot"
+        assert day13["windows_not_read"] == not_read
+        assert day13["requests"] == pytest.approx(full - lost_h * 3000)
+
+
 # --------------------------------------------------------------------------- #
 # Flags
 # --------------------------------------------------------------------------- #
