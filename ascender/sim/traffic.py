@@ -38,7 +38,11 @@ windows are the finding's own when it has them: the windows its goal
 missed that day (`verdict/goals.json`, the SLO check). Otherwise the
 floor's onset: the hours it found off that day (`cases/ID/floor.json`,
 `onset.data.hours_off`; `ascender case floor ID` writes it). With neither,
-it stops and says so. Each problem window gets its own warm-up hour: the
+a finding whose simulator round is a capacity question (load xk, one
+server fewer or more: the setting the simulator exit named) takes the
+day's busiest window (see "The day's busiest window" below; #487): it
+checks every goal of the pool, so it needs no missed window. Any other
+finding stops and says so. Each problem window gets its own warm-up hour: the
 span is one part per problem window, and parts that overlap or touch are
 one part. The hours between parts are not replayed (a busy day takes BLIS
 many minutes); BLIS's lifecycle windows need not be continuous, so the
@@ -123,7 +127,9 @@ the problem's. day_peak reads the request count of every window of the
 saved day (the same counters and rules as above), picks the window with the
 most requests, and builds that window with its warm-up hour as above. It
 writes nothing: the `blis` run's preparation keeps the text. When the whole
-day can't be read, it says why.
+day can't be read, it says why. `ascender sim traffic` builds the same
+window for a capacity question with no problem window of its own (above),
+and traffic.json then says `day_peak: true`.
 
 Reads saved data only (the day's series, goals.json, floor.json and the
 saved pods.json). Runs nothing. Needs no go.
@@ -846,6 +852,11 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
                                f"or the traffic for {tday}")
     src = _sources(ws, case, day)
     problem = goal_windows(ws, case, day, src["pool"].id) or onset_hours(ws, case_id, day)
+    peak = None
+    if problem is None and capacity_question(case):
+        # A capacity question checks every goal of the pool, so it needs no
+        # missed window: it runs on the day's busiest one (#487).
+        problem, peak = _peak_problem(src, day)
     if problem is None:
         why = (f"no problem window on {day}: the finding's goal missed no window that day "
                "(or it names no goal), and the floor's onset found no hour off that day")
@@ -857,8 +868,23 @@ def _build(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffic"
                            "a day with a flag")
     doc, record, head = _compose(case_id, day, problem, src, by=by,
                                  trim={"busiest": busiest, "max_requests": max_requests})
+    if peak is not None:
+        record["day_peak"] = True
+        head += PEAK_HEAD
     write(target, doc, head, record)
     return {"case_id": case_id, "day": day, "traffic": str(target / TRAFFIC), "record": record}
+
+
+def capacity_question(case: Mapping[str, Any]) -> Optional[str]:
+    """The capacity question (load xk, one server fewer or more) the
+    finding's simulator round is for: the setting the simulator exit named
+    (the finding's `escalation`), or None."""
+    from ascender.investigation import sim_check as SC
+    esc = case.get("escalation")
+    if not isinstance(esc, Mapping) or esc.get("to") != "simulator" or not esc.get("setting"):
+        return None
+    setting = str(esc["setting"])
+    return setting if SC.capacity(SC._split(setting)[0]) is not None else None
 
 
 def _problem_settled(ws: Path, case: Mapping[str, Any], case_id: str, day: str,
@@ -1124,6 +1150,25 @@ def day_peak(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffi
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(day)):
         raise TrafficError(f"{day!r} is not a day (YYYY-MM-DD)")
     src = _sources(ws, _case(ws, case_id), day)
+    problem, peak = _peak_problem(src, day)
+    doc, record, head = _compose(case_id, day, problem, src, by=by)
+    record["day_peak"] = True
+    head += PEAK_HEAD
+    return {"peak": peak, "traffic": head + yaml.safe_dump(dict(doc), sort_keys=False),
+            "record": record}
+
+
+#: The traffic.yaml head line for the day's busiest window.
+PEAK_HEAD = ("# The day's busiest 5-minute window only, with its warm-up hour (#209, phase 7: "
+             "one server fewer or more).\n")
+
+
+def _peak_problem(src: Mapping[str, Any], day: str
+                  ) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The day's busiest 5-minute window as the problem's window (the most
+    requests by the pool's request counter over the whole saved day, the
+    first on a tie), and {"start", "end", "requests", "rate"}. Raises
+    TrafficError when the whole day can't be read."""
     t0 = wr.day_start(day)
     wins = [(t0 + i * WINDOW_S, t0 + (i + 1) * WINDOW_S) for i in range(wr.DAY_S // WINDOW_S)]
     try:
@@ -1136,13 +1181,8 @@ def day_peak(ws: Path, case_id: str, day: str, *, by: str = "ascender sim traffi
                        f"request counter ({rate_src['metric']})",
                "file": rate_src["file"], "field": f"the busiest window of {day}",
                "windows": [[s, e]]}
-    doc, record, head = _compose(case_id, day, problem, src, by=by)
-    record["day_peak"] = True
-    head += ("# The day's busiest 5-minute window only, with its warm-up hour (#209, phase 7: "
-             "one server fewer or more).\n")
-    return {"peak": {"start": _hhmm(s), "end": _hhmm(e), "requests": got[i][0],
-                     "rate": rate_src},
-            "traffic": head + yaml.safe_dump(dict(doc), sort_keys=False), "record": record}
+    return problem, {"start": _hhmm(s), "end": _hhmm(e), "requests": got[i][0],
+                     "rate": rate_src}
 
 
 def _rel(ws: Path, p: Path) -> str:

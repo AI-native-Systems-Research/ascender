@@ -63,7 +63,9 @@ traffic or hardware lead: #209, phase 7),
 sim_check says yes for it, the problem was measured on the
 real cluster (a cited fact: a saved snapshot file, the floor's or a
 check's file, or a capture in the study's telemetry/, holding the value,
-by the answer's own check), and the finding names a goal. Then the round is
+by the answer's own check), and the finding names a goal (a capacity
+question needs none: load xk and one server fewer or more check every goal
+of the pool; #487). Then the round is
 set aside and the new round is at rung 2, carrying the leads list (it lives
 with the finding). Its plan is approved under the standing rule's `plan`
 step when that is on, and its run under `launch` when it fits the cost
@@ -766,9 +768,14 @@ def _measured(ws: Path, sp: Path, measured: Optional[Mapping[str, Any]],
     return item
 
 
-def _goal(case: Mapping[str, Any], problems: list[str]) -> Optional[str]:
+def _goal(case: Mapping[str, Any], problems: list[str],
+          setting: Optional[str] = None) -> Optional[str]:
+    """The finding's goal, which the simulator run is measured against. A
+    capacity question (load xk, one server fewer or more) needs none: it
+    checks every goal of the pool (#487)."""
+    from ascender.investigation import sim_check as SC
     g = (case.get("goal") or {}).get("goal_id")
-    if not g:
+    if not g and not (setting and SC.capacity(SC._split(setting)[0]) is not None):
         problems.append("the finding names a goal (goals.json): the simulator run is measured "
                         "against it")
     return g
@@ -899,7 +906,7 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
                 f"name it as untested (`ascender case untested {case['case_id']} --lead "
                 f"{lead}`)")
     fact = _measured(ws, _study(ws, case), measured, problems)
-    goal = _goal(case, problems)
+    goal = _goal(case, problems, setting)
     return problems, {"setting": setting, "sim_check": _sim_text(sc), "measured": fact,
                       "goal": goal}
 
