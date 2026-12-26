@@ -108,7 +108,10 @@ def test_an_enumerated_setting_tries_only_the_values_blis_tested():
     ({"type": "numeric", "covered_classes": [0]}, "compares it with no numbers"),
     ({"type": "enumerated", "covered": []}, "no tested values"),
     ({"type": "made-up"}, "kind Ascender does not know"),
-], ids=["none", "no-covered", "no-thresholds", "empty-enum", "odd-kind"])
+    (_numeric([(0.9, "above")], [0]), "no range BLIS tested for it has a value"),
+    (_numeric([(0.5, "below")], [1]), "no range BLIS tested for it has a value"),
+], ids=["none", "no-covered", "no-thresholds", "empty-enum", "odd-kind",
+        "open-bottom-no-end", "open-top-no-end"])
 def test_with_no_tested_values_there_are_no_candidates_and_it_says_why(vc, words):
     got = CA.pick("x", vc)
     assert got["values"] == [] and words in got["why"] and "must name the value" in got["why"]
