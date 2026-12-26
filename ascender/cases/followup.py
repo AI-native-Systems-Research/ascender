@@ -179,8 +179,40 @@ def _rows(ws: Path, day: str, pool_id: str) -> Optional[list[Mapping[str, Any]]]
     return list(((doc.get("pools") or {}).get(pool_id) or {}).get("goals") or [])
 
 
-def _window(ws: Path, days: list[str], pool_id: str, goal_id: str) -> dict[str, Any]:
-    vals, results, missing = [], [], []
+#: Each unit a goal's stored value can be in (goals._in_unit): its kind, and
+#: how many of the kind's base unit (seconds, or a share) one of it is.
+_UNITS = {"s": ("time", 1.0), "ms": ("time", 0.001), "%": ("share", 0.01), "": ("share", 1.0)}
+
+
+def _unit_of(row: Mapping[str, Any]) -> Optional[str]:
+    """The unit a stored value is in: the row's own `unit`, or else (an
+    older goal check) the unit its target names."""
+    if row.get("unit") is not None:
+        return str(row["unit"])
+    try:
+        return goalmod.parse_target(row.get("target"))[2] or ""
+    except goalmod.GoalError:
+        return None
+
+
+def _in(value: float, have: Optional[str], want: Optional[str]) -> Optional[float]:
+    """The value in `want`'s unit, or None when the two can't be compared
+    (a time and a share, or a unit not known here)."""
+    if have == want:
+        return value
+    a, b = _UNITS.get(str(have)), _UNITS.get(str(want))
+    if a is None or b is None or a[0] != b[0]:
+        return None
+    return value * a[1] / b[1]
+
+
+def _window(ws: Path, days: list[str], pool_id: str, goal_id: str,
+            unit: Optional[str] = None) -> dict[str, Any]:
+    """The goal's stored values over `days`, each in one unit: `unit`, or
+    else the newest day's. The owner may write a target in s one week and in
+    ms the next (`< 2 s`, `< 2000 ms`), and each day's value is stored in its
+    target's unit, so the numbers are not compared as they are."""
+    found, missing = [], []
     target = None
     for d in days:
         rows = _rows(ws, d, pool_id)
@@ -189,12 +221,21 @@ def _window(ws: Path, days: list[str], pool_id: str, goal_id: str) -> dict[str, 
                 or not isinstance(row.get("value"), (int, float)):
             missing.append(d)
             continue
+        found.append((d, row))
+    if unit is None and found:
+        unit = _unit_of(found[-1][1])
+    vals, results = [], []
+    for d, row in found:
+        v = _in(float(row["value"]), _unit_of(row), unit)
+        if v is None:
+            missing.append(d)
+            continue
         target = row.get("target")
-        vals.append(float(row["value"]))
+        vals.append(v)
         results.append(row["result"])
-    return {"days": [d for d in days if d not in missing], "missing": missing,
+    return {"days": [d for d in days if d not in missing], "missing": sorted(missing),
             "median": statistics.median(vals) if vals else None, "target": target,
-            "met_days": results.count("met"),
+            "unit": unit, "met_days": results.count("met"),
             "missed_days": results.count("missed")}
 
 
@@ -216,9 +257,11 @@ def _meets(value: float, target: Any) -> Optional[bool]:
 
 def compare(ws: Path, pool_id: str, goal_id: str, shipped: str, due: str) -> dict[str, Any]:
     s, e = date.fromisoformat(shipped), date.fromisoformat(due)
-    before = _window(ws, _days(s - timedelta(days=BEFORE_DAYS), s - timedelta(days=1)),
-                     pool_id, goal_id)
+    # The days before are read in the unit of the days after, so the two
+    # medians and the target are in one unit.
     after = _window(ws, _days(s + timedelta(days=1), e), pool_id, goal_id)
+    before = _window(ws, _days(s - timedelta(days=BEFORE_DAYS), s - timedelta(days=1)),
+                     pool_id, goal_id, unit=after["unit"])
     out = {"pool_id": pool_id, "goal": goal_id, "before": before, "after": after,
            "target": after["target"] or before["target"]}
     if before["median"] is None or after["median"] is None:
