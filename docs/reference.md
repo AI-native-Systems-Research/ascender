@@ -1843,7 +1843,8 @@ node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
 `twin:fabric`), and never guesses. The chip question also lists what the
 saved pod specs say about the GPU (the `nvidia.com/gpu.product` node
 selector and the catalog name it matches, the nodes, the image and the
-GPUs each server asks for), so you can confirm a name. Answer with a name
+GPUs each server asks for) and the GPU model the day's saved DCGM series
+name for those servers (`modelName`), so you can confirm a name. Answer with a name
 from BLIS's catalog (`ascender case supply ID --key twin:chip --value CHIP
 --who NAME`), then run it again. It reads saved data only and needs no go. Exit 0: built,
 and BLIS accepts it; 1: BLIS refuses it, or a question waits on you; 2: it

@@ -846,3 +846,59 @@ def test_chip_clues_are_empty_when_the_specs_say_nothing(tmp_path, monkeypatch):
     roles = {"colocated": {"pods": ["p1"], "container": "vllm"}}
     assert T.chip_clues(w.binary, pods, roles, "pods.json") == ""
     assert not [c for c in w.calls() if c[:2] == ["catalog", "resolve"]]
+
+
+def _dcgm(ws, rows, day=DAY, name="0.json.gz"):
+    """Saved DCGM GPU-use results: (namespace, pod, modelName) each."""
+    import gzip
+    folder = ws / "snapshots" / day / "series" / T.DCGM_SERIES
+    folder.mkdir(parents=True, exist_ok=True)
+    result = [{"metric": {"exported_namespace": ns, "exported_pod": pod, "gpu": "0",
+                          "modelName": model}, "values": [[0, "50"]]}
+              for ns, pod, model in rows]
+    doc = {"body": {"status": "success", "data": {"resultType": "matrix", "result": result}}}
+    (folder / name).write_bytes(gzip.compress(json.dumps(doc).encode()))
+
+
+def test_the_chip_question_shows_the_gpu_model_the_saved_metrics_name(tmp_path, monkeypatch):
+    # #252 item 7: the pod specs did not name the GPU and setup left
+    # gpu_type empty, but the day's saved DCGM series did. Another pool's
+    # pod in the same namespace, and another namespace, add nothing.
+    cl = json.loads(json.dumps(CLUSTER))
+    del cl["pools"][0]["gpu_type"]
+    w = Ws(tmp_path, monkeypatch, cluster=cl)
+    _dcgm(w.ws, [(NS, "pool-a-vllm-5d9f-aaaaa", "NVIDIA chip-y packed"),
+                 (NS, "pool-a-vllm-5d9f-bbbbb", "NVIDIA chip-y packed"),
+                 (NS, "pool-b-vllm-0000-zzzzz", "Other GPU"),
+                 ("elsewhere", "pool-a-vllm-5d9f-aaaaa", "Third GPU")])
+    res = w.build()
+    assert res["state"] == "asked" and res["key"] == "twin:chip"
+    q = res["question"]
+    assert (f"The GPU metrics saved for the day (snapshots/{DAY}/series/DCGM_FI_DEV_GPU_UTIL) "
+            "name its GPU model: NVIDIA chip-y packed (BLIS's catalog knows it as "
+            "chip-y-packed). If one of these is the chip, answer with its name in BLIS's "
+            "catalog.") in q
+    assert "Other GPU" not in q and "Third GPU" not in q
+    # Still only a clue: the twin is not built from it.
+    assert not (w.study / "twin").exists()
+
+
+def test_dcgm_models_skips_a_broken_file_and_a_missing_day(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch)
+    assert T.dcgm_models(w.ws, DAY, NS, ["p1"]) == []
+    _dcgm(w.ws, [(NS, "p1", "GPU-B"), (NS, "p2", "GPU-C")])
+    _dcgm(w.ws, [(NS, "p1", "GPU-A")], name="1.json.gz")
+    (w.ws / "snapshots" / DAY / "series" / T.DCGM_SERIES / "2.json.gz").write_bytes(b"not gzip")
+    assert T.dcgm_models(w.ws, DAY, NS, ["p1"]) == ["GPU-A", "GPU-B"]
+
+
+def test_chip_clues_from_metrics_alone_and_a_few_of_them(tmp_path, monkeypatch):
+    w = Ws(tmp_path, monkeypatch)
+    pods = {"items": [{"metadata": {"name": "p1"}, "spec": {"containers": [{"name": "vllm"}]}}]}
+    roles = {"colocated": {"pods": ["p1"], "container": "vllm"}}
+    text = T.chip_clues(w.binary, pods, roles, "pods.json",
+                        metrics=["GPU-1", "GPU-2", "GPU-3", "GPU-4", "GPU-5"], metrics_src="m")
+    assert "pod specs" not in text
+    assert text == (" The GPU metrics saved for the day (m) name its GPU model: GPU-1, GPU-2, "
+                    "GPU-3 and 2 more. If one of these is the chip, answer with its name in "
+                    "BLIS's catalog.")
