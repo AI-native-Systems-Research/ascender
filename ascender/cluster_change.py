@@ -1285,7 +1285,14 @@ def load(ws: Path, name: str) -> dict[str, Any]:
     p = d / "change.json"
     if not d.is_dir() or d.is_symlink() or not p.is_file():
         raise ClusterChangeError(f"no cluster change draft {_rel(ws, d)}/change.json")
-    doc = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:    # not UTF-8 or not JSON: one line, no traceback
+        raise ClusterChangeError(f"{_rel(ws, p)} can't be read ({type(exc).__name__}); "
+                                 "draft the change again") from None
+    if not isinstance(doc, dict):
+        raise ClusterChangeError(f"{_rel(ws, p)} can't be read (not a JSON object); draft the "
+                                 "change again")
     if doc.get("schema") != SCHEMA:
         raise ClusterChangeError(f"{_rel(ws, p)}: schema must be {SCHEMA}")
     return dict(doc, folder=d, name=name,
