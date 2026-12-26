@@ -129,7 +129,7 @@ def test_the_yes_with_every_file_there_writes_nothing(ws, capsys):
     _write_all(ws)
     before, events = _files(ws), _events(ws)
     p = baselines.plan(ws)
-    assert _cli(ws, "--write", "--digest", p["code"], "--who", WHO,
+    assert _cli(ws, "approve", "--digest", p["code"], "--who", WHO,
                 "--quote", f"yes {p['code']}") == 0
     assert capsys.readouterr().out.strip() == (
         "each pool has its baselines file already; nothing was written")
@@ -141,7 +141,7 @@ def test_the_yes_with_only_a_broken_file_left_writes_nothing(ws, capsys):
     facts.baselines_path(ws, "oak").write_text("schema: baselines/1\npool: elm\nrules: {}\n")
     before, events = _files(ws), _events(ws)
     p = baselines.plan(ws)
-    assert _cli(ws, "--write", "--digest", p["code"], "--who", WHO,
+    assert _cli(ws, "approve", "--digest", p["code"], "--who", WHO,
                 "--quote", f"yes {p['code']}") == 1
     out = capsys.readouterr().out
     assert out.startswith("nothing was written\n")
@@ -186,7 +186,7 @@ def test_a_write_that_fails_stops_the_command(ws, monkeypatch, capsys):
 
     monkeypatch.setattr(bfiles, "_create", boom)
     p = baselines.plan(ws)
-    assert _cli(ws, "--write", "--digest", p["code"], "--who", WHO,
+    assert _cli(ws, "approve", "--digest", p["code"], "--who", WHO,
                 "--quote", f"yes {p['code']}") == 1
     assert capsys.readouterr().out.strip() == "STOPPED: made up: the disk is full"
     assert _events(ws) == []

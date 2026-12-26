@@ -96,7 +96,7 @@ def test_refused_unattended(ws, monkeypatch, capsys):
     with pytest.raises(unattended.Refused):
         _yes(ws, p, environ={unattended.ENV: "1"})
     monkeypatch.setenv(unattended.ENV, "1")
-    rc = cli.main(["bootstrap", "baselines", "--workspace", str(ws), "--write", "--digest",
+    rc = cli.main(["bootstrap", "baselines", "--workspace", str(ws), "approve", "--digest",
                    p["code"], "--who", WHO, "--quote", f"yes {p['code']}"])
     assert rc == 2 and capsys.readouterr().out.startswith("REFUSED:")
     assert _files(ws) == before
@@ -112,7 +112,7 @@ def test_a_file_that_is_there_is_never_replaced(ws, capsys):
     p = baselines.plan(ws)
     assert list(p["todo"]) == ["elm"] and p["there"] == ["maple"] and "oak" in p["broken"]
     kept = {mine: mine.read_bytes(), broken: broken.read_bytes()}
-    assert cli.main(["bootstrap", "baselines", "--workspace", str(ws), "--write", "--digest",
+    assert cli.main(["bootstrap", "baselines", "--workspace", str(ws), "approve", "--digest",
                      p["code"], "--who", WHO, "--quote", f"yes {p['code']}"]) == 1
     out = capsys.readouterr().out
     assert "written: the baselines file (none yet) for elm" in out
@@ -143,9 +143,25 @@ def test_with_its_fit_and_cost_model_the_pool_is_watched(ws):
 
 
 def test_the_command_needs_every_part_of_the_yes(ws, capsys):
-    assert cli.main(["bootstrap", "baselines", "--workspace", str(ws), "--write",
+    assert cli.main(["bootstrap", "baselines", "--workspace", str(ws), "approve",
                      "--digest", "x"]) == 2
     assert "needs --digest" in capsys.readouterr().out
     assert cli.main(["bootstrap", "baselines", "--workspace", str(ws), "--who", WHO]) == 2
-    assert "go with --write" in capsys.readouterr().out
+    assert "go with `ascender bootstrap baselines approve`" in capsys.readouterr().out
     assert not (ws / "baselines").exists()
+
+
+def test_the_old_yes_form_writes_nothing_and_names_the_new_one(ws, capsys):
+    """Issue #418 part 2c: the yes has its own first words, so an ask rule
+    in the agent tool can match it and never the preview."""
+    p = baselines.plan(ws)
+    before = _files(ws)
+    assert cli.main(["bootstrap", "baselines", "--workspace", str(ws), "--write", "--digest",
+                     p["code"], "--who", WHO, "--quote", "yes"]) == 2
+    out = capsys.readouterr().out
+    assert "nothing was written" in out
+    assert "`ascender bootstrap baselines approve ...`" in out
+    assert _files(ws) == before
+    assert cli.main(["bootstrap", "baselines", "approve", "--workspace", str(ws), "--digest",
+                     p["code"], "--who", WHO, "--quote", "yes"]) == 0
+    assert _files(ws) != before

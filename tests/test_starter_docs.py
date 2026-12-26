@@ -709,7 +709,7 @@ def test_the_setup_page_links_the_skills_right_after_install():
     flat = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", skills)).split())
     assert "symlink" in flat and "~/.agents/skills" in flat
     assert "~/.claude/skills when ~/.claude is there" in flat
-    assert "skills link --write --digest CODE --who you --quote" in flat
+    assert "skills link approve --digest CODE --who you --quote" in flat
     assert "skills link --dir" in flat and "npx skills remove <name> -g" in flat
     lead = text[text.index('<p class="lead">'):text.index("</section>")]
     assert "type <code>/ascender-bootstrap</code> in Claude Code" in lead

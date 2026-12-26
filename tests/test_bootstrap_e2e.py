@@ -408,7 +408,7 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
     assert "~/.agents/skills" in out and "~/.claude/skills" in out
     code = re.search(r"Short code: ([0-9a-f]{12})$", out, re.M).group(1)
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
-    link = ["skills", "link", "--write"]
+    link = ["skills", "link", "approve"]
     for digest, quote, who in ((code, "", OWNER), (wrong, f"yes, {wrong}", OWNER),
                                (code, f"yes, {code}", "agent")):
         rc, out = o.run(*link, "--digest", digest, "--who", who, "--quote", quote, ws=False)
@@ -564,8 +564,8 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
         before = files_in(ws)
         rc, out = o.run(*adopt)
         assert rc == 0 and files_in(ws) == before, out
-        ok = yes(o, adopt, code_in(out))
-        rc, out = o.run(*adopt, *ok)
+        ok = yes(o, [*adopt, "approve"], code_in(out))
+        rc, out = o.run(*adopt, "approve", *ok)
         assert rc == 0 and "rules/fitted.yaml written for pool" in out, out
     fitted = yaml.safe_load((ws / "rules" / "fitted.yaml").read_text())
     assert sorted(fitted["pools"]) == ["alpha", "beta"]
@@ -579,8 +579,8 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
     before = files_in(ws)
     rc, out = o.run("bootstrap", "baselines")
     assert rc == 0 and files_in(ws) == before, out
-    ok = yes(o, ["bootstrap", "baselines", "--write"], code_in(out))
-    rc, out = o.run("bootstrap", "baselines", "--write", *ok)
+    ok = yes(o, ["bootstrap", "baselines", "approve"], code_in(out))
+    rc, out = o.run("bootstrap", "baselines", "approve", *ok)
     assert rc == 0 and "written: the baselines file (none yet) for alpha, beta" in out, out
     for pid in ("alpha", "beta"):
         assert dict(facts.load_baselines(ws, pid).rules) == {}
@@ -628,8 +628,8 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
         rc, out = o.run(*argv)
         assert rc == 0 and files_in(ws) == before, out
         assert "value(s) still empty" in out and f"--workspace {ws}" in out, out
-        ok = yes(o, [*argv, "--write"], code_in(out))
-        rc, out = o.run(*argv, "--write", *ok)
+        ok = yes(o, [*argv, "approve"], code_in(out))
+        rc, out = o.run(*argv, "approve", *ok)
         assert rc == 0 and f"written: cost-models/{pid}.yaml" in out, out
     alpha = yaml.safe_load((ws / "cost-models" / "alpha.yaml").read_text())
     assert alpha["cost"]["usd_per_gpu_hour"] == 2.5

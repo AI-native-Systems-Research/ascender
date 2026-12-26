@@ -1023,8 +1023,9 @@ def check_fit(ctx: Context) -> Check:
     if drafted:
         pid, folder = drafted[0]
         adopt = (f"`ascender rules adopt --pool {pid} --draft {folder}` shows what it "
-                 "changes and its short code; the same with `--digest CODE --who NAME "
-                 "--quote \"...\"` writes it after your yes")
+                 "changes and its short code; `ascender rules adopt approve` with the same "
+                 "options and `--digest CODE --who NAME --quote \"...\"` writes it after "
+                 "your yes")
     if bare:
         return Check(False, f"no fit yet for: {', '.join(bare)}"
                             + (f"; a draft waits for your yes for: {waits}; {adopt}"
@@ -1035,8 +1036,9 @@ def check_fit(ctx: Context) -> Check:
     if drafted:
         return Check(False, f"a draft fit waits for your yes for: {waits}; {adopt}",
                      owner=True,
-                     how=f"`ascender rules adopt --pool {pid} --draft {folder}`, then the "
-                         "same with --digest, --who and --quote after your yes")
+                     how=f"`ascender rules adopt --pool {pid} --draft {folder}`, then "
+                         f"`ascender rules adopt approve --pool {pid} --draft {folder}` "
+                         "with --digest, --who and --quote after your yes")
     return Check(True, f"every pool has its fit: {', '.join(fitted)}")
 
 
@@ -1198,8 +1200,9 @@ def check_cost(ctx: Context) -> Check:
                             f"{waits}",
                      how=f"read {draft} with the owner and ask for each value it leaves "
                          f"empty; `ascender bootstrap cost --pool {pid} --set KEY=VALUE ...` "
-                         "shows the file and its short code; the same with --write, "
-                         "--digest, --who and --quote writes it after your yes",
+                         "shows the file and its short code; `ascender bootstrap cost "
+                         "approve` with the same options, --digest, --who and --quote "
+                         "writes it after your yes",
                      notes=notes)
     states = pool_state.pool_states(ws, ctx.cluster, _setup_ids(ctx))
     off = [f"{pid}: {s.why()}" for pid, s in states.items() if not s.watched]

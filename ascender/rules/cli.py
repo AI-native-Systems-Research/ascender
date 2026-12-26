@@ -5,9 +5,10 @@ except `tools install`, which downloads the pinned Prometheus once.
     ascender rules pools [--day D]            namespaces, the pools EPPs report, server labels
     ascender rules onboard --pool P [--day D] [--window N]
     ascender rules adopt --pool P --draft FOLDER        what the draft would change, and its code
-    ascender rules adopt --pool P --draft FOLDER --digest CODE --who W --quote "..."   (the owner)
+    ascender rules adopt approve --pool P --draft FOLDER --digest CODE --who W --quote "..."
     ascender rules baselines --pool P [--upto D] [--days N] [--from-replay FILE]
-    ascender rules baselines-adopt --pool P [--draft FILE] [--digest CODE --who W --quote Q]
+    ascender rules baselines-adopt --pool P [--draft FILE]
+    ascender rules baselines-adopt approve --pool P [--draft FILE] --digest CODE --who W --quote Q
     ascender rules baselines-refresh [--pool P] [--dry-run] [--json]
     ascender rules early-refit [--pool P] [--dry-run] [--json]
     ascender rules replay --pool P --scratch DIR [--rules DIR] [--fitted FILE]
@@ -148,11 +149,16 @@ def _adopt(args: argparse.Namespace) -> int:
     from ascender import ledger, unattended
     from ascender.rules import adopt
     from detectors.core import facts, scope
+    from ascender import owner_words
     ws = _ws(args)
     try:
-        if args.digest is None:
+        if not owner_words.is_yes(args):
+            if args.digest is not None:
+                print(owner_words.old_form("ascender rules adopt"))
+                return 2
             if args.who or args.quote:
-                print("STOPPED: --who and --quote go with --digest (the owner's yes)")
+                print("STOPPED: --who and --quote go with `ascender rules adopt approve` (the "
+                      "owner's yes)")
                 return 2
             res = adopt.preview(ws, pool=args.pool, folder=args.draft)
             if not res["changed"]:
@@ -170,12 +176,13 @@ def _adopt(args: argparse.Namespace) -> int:
             print(f"short code: {res['code']}")
             print(f"nothing changes until the owner says yes (the agent "
                   f"passes {res['code']} with --digest; their reply need not hold it). Then:")
-            print(f"  ascender rules adopt --pool {args.pool} --draft {res['folder']} --digest "
+            print(f"  ascender rules adopt approve --pool {args.pool} --draft {res['folder']} "
+                  "--digest "
                   f"{res['code']} --who <name> --quote \"<their words>\"")
             return 0
-        if args.who is None or args.quote is None:
-            print("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                  "they need not hold the code)")
+        if args.digest is None or args.who is None or args.quote is None:
+            print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
+                  "and --quote (their words; they need not hold the code)")
             return 2
         res = adopt.approve(ws, pool=args.pool, folder=args.draft, digest=args.digest,
                             who=args.who, quote=args.quote)
@@ -190,7 +197,6 @@ def _adopt(args: argparse.Namespace) -> int:
             print(f"  {line}")
         if res["backup"]:
             print(f"the old file is kept as {res['backup']}")
-        from ascender import owner_words
         print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
@@ -506,6 +512,7 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("rules", help="Phase 8: the rule library, onboarding, baselines, "
                                      "replay and rule health (offline; drafts only)")
     sub = p.add_subparsers(dest="rules_command", required=True)
+    from ascender import owner_words
 
     def ws(q: argparse.ArgumentParser) -> argparse.ArgumentParser:
         q.add_argument("--workspace", default=None)
@@ -526,15 +533,16 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                         "stored day")
     q.set_defaults(func=_onboard)
     q = ws(sub.add_parser("adopt", help="put a pool's onboarding draft into rules/fitted.yaml "
-                                        "on the owner's yes (without --digest: what would "
-                                        "change, and its short code)"))
+                                        "on the owner's yes (`adopt approve`; without "
+                                        "approve: what would change, and its short code)"))
+    owner_words.add_approve(q)
     q.add_argument("--pool", required=True)
     q.add_argument("--draft", required=True, metavar="FOLDER",
                    help="the draft folder, such as rules/drafts/onboard-<pool>-<day>")
     q.add_argument("--digest", default=None, help="the short code (12 characters)")
     q.add_argument("--who", default=None, help="the owner's name")
-    q.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
-                                                 "short code")
+    q.add_argument("--quote", default=None, help="the owner's reply, word for word (it need "
+                                                 "not hold the short code)")
     q.set_defaults(func=_adopt)
     q = ws(sub.add_parser("baselines", help="learn baselines from stored days; writes a draft"))
     q.add_argument("--pool", required=True)
@@ -546,15 +554,17 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                         "so-far`)")
     q.set_defaults(func=_baselines)
     q = ws(sub.add_parser("baselines-adopt", help="put a pool's drafted baselines in use on "
-                                                  "the owner's yes (without --digest: what "
-                                                  "would change, and its short code)"))
+                                                  "the owner's yes (`baselines-adopt "
+                                                  "approve`; without approve: what would "
+                                                  "change, and its short code)"))
+    owner_words.add_approve(q)
     q.add_argument("--pool", required=True)
     q.add_argument("--draft", default=None, metavar="FILE",
                    help="default baselines/<pool>/drafts/rule-pack.yaml")
     q.add_argument("--digest", default=None, help="the short code (12 characters)")
     q.add_argument("--who", default=None, help="the owner's name")
-    q.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
-                                                 "short code")
+    q.add_argument("--quote", default=None, help="the owner's reply, word for word (it need "
+                                                 "not hold the short code)")
     q.set_defaults(func=_baselines_adopt)
     q = ws(sub.add_parser("early-refit", help="offer a refit in the inbox for a pool fitted "
                                               "from little data, once full days are stored"))

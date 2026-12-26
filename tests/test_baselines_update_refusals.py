@@ -401,7 +401,7 @@ def test_adopt_without_a_code_shows_the_change_and_the_command(ws, capsys):
     assert "would put these baselines from baselines/maple/drafts/rule-pack.yaml" in out
     assert "add kv-utilization-cv: " in out
     assert f"short code: {code}" in out
-    assert (f"ascender rules baselines-adopt --pool maple --digest {code} --who <name> "
+    assert (f"ascender rules baselines-adopt approve --pool maple --digest {code} --who <name> "
             "--quote \"<their words>\"") in out
     assert _state(ws) == before
 
@@ -411,7 +411,8 @@ def test_adopt_refuses_who_or_quote_without_a_code(ws, capsys, extra):
     _drafted(ws)
     before = _state(ws)
     assert _adopt(ws, *extra) == 2
-    assert "STOPPED: --who and --quote go with --digest" in capsys.readouterr().out
+    assert ("STOPPED: --who and --quote go with `ascender rules baselines-adopt approve`"
+            in capsys.readouterr().out)
     assert _state(ws) == before
 
 
@@ -419,19 +420,32 @@ def test_adopt_refuses_who_or_quote_without_a_code(ws, capsys, extra):
 def test_adopt_refuses_a_code_without_who_and_quote(ws, capsys, extra):
     code = _drafted(ws)
     before = _state(ws)
-    assert _adopt(ws, "--digest", code, *extra) == 2
-    assert "STOPPED: the owner's yes needs --who" in capsys.readouterr().out
+    assert _adopt(ws, "approve", "--digest", code, *extra) == 2
+    assert "STOPPED: the owner's yes needs --digest" in capsys.readouterr().out
     assert _state(ws) == before
 
 
 def test_adopt_with_the_owners_yes_writes_and_names_the_old_file(ws, capsys):
     code = _drafted(ws)
-    assert _adopt(ws, "--digest", code, "--who", WHO, "--quote", f"yes {code}") == 0
+    assert _adopt(ws, "approve", "--digest", code, "--who", WHO, "--quote", f"yes {code}") == 0
     out = capsys.readouterr().out
     assert "pool maple's baselines written: add kv-utilization-cv" in out
     assert "the old file is kept as baselines/maple/rule-pack.yaml.bak-" in out
     [ev] = _events(ws)
     assert ev["who"] == WHO and ev["source"] == "chat"
+
+
+def test_adopt_with_the_old_yes_form_writes_nothing(ws, capsys):
+    """Issue #418 part 2c: the preview with --digest was the yes. It now
+    writes nothing and names `baselines-adopt approve`, so an ask rule on
+    the yes's first words can't be gone round."""
+    code = _drafted(ws)
+    before = _state(ws)
+    assert _adopt(ws, "--digest", code, "--who", WHO, "--quote", f"yes {code}") == 2
+    out = capsys.readouterr().out
+    assert "nothing was written" in out
+    assert "`ascender rules baselines-adopt approve ...`" in out
+    assert _state(ws) == before and _events(ws) == []
 
 
 def test_adopt_with_nothing_to_change_says_so(ws, capsys):
@@ -440,12 +454,12 @@ def test_adopt_with_nothing_to_change_says_so(ws, capsys):
     capsys.readouterr()
     assert _adopt(ws) == 0
     assert capsys.readouterr().out.startswith("nothing to change in pool maple's baselines")
-    assert _adopt(ws, "--digest", code, "--who", WHO, "--quote", code) == 0
+    assert _adopt(ws, "approve", "--digest", code, "--who", WHO, "--quote", code) == 0
     assert capsys.readouterr().out == "nothing to change in pool maple's baselines\n"
 
 
 @pytest.mark.parametrize("why, extra, said", [
-    ("wrong code", ["--digest", "000000000000", "--who", WHO, "--quote", "000000000000"],
+    ("wrong code", ["approve", "--digest", "000000000000", "--who", WHO, "--quote", "000000000000"],
      "STOPPED: the short code of what would be written is"),
     ("no draft", None, "STOPPED: there is no draft"),
 ])
@@ -462,7 +476,7 @@ def test_adopt_is_stopped_unattended(ws, capsys, monkeypatch):
     code = _drafted(ws)
     before = _state(ws)
     monkeypatch.setenv(unattended.NAMES[0], "1")
-    assert _adopt(ws, "--digest", code, "--who", WHO, "--quote", code) == 2
+    assert _adopt(ws, "approve", "--digest", code, "--who", WHO, "--quote", code) == 2
     assert capsys.readouterr().out.startswith("STOPPED: ")
     assert _state(ws) == before
 

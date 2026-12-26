@@ -39,6 +39,17 @@ These keep the code in the owner's reply, as before:
 A reply that holds the code still works. The event records which kind of
 yes it was (`reply_has_code`).
 
+## The yes has its own command
+
+For `skills link`, `skills unlink`, `rules adopt`, `rules baselines-adopt`,
+`bootstrap baselines` and `bootstrap cost`, the yes is the preview's
+command with `approve` right after it, such as
+`ascender bootstrap cost approve --pool P ...`. Put `approve` first, before
+any option, so your agent tool sees the yes in the command's first words
+and can ask the owner before it runs. The old form, `--write` (or
+`--digest` on the preview), writes nothing: it stops and names the new
+command.
+
 ## The warning
 
 After each of these yeses, the command prints:

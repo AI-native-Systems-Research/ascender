@@ -2,6 +2,8 @@
 yeses that keep the code. Made-up workspaces only."""
 from __future__ import annotations
 
+import argparse
+
 import pytest
 
 from ascender import owner_words, standing_rule as SR
@@ -26,3 +28,24 @@ def test_the_standing_rule_still_needs_the_code_with_a_right_digest(ws):  # noqa
     with pytest.raises(SR.RuleError, match="do not hold the short code"):
         _yes(ws, "on", quote="yes, turn it on")
     assert _events_bytes(ws) is None
+
+
+def test_the_yes_word_comes_right_after_the_command():
+    """Issue #418 part 2c: `<command> approve` is the yes; without the word
+    it is the preview."""
+    p = argparse.ArgumentParser()
+    owner_words.add_approve(p)
+    p.add_argument("--pool")
+    p.add_argument("--digest")
+    assert owner_words.is_yes(p.parse_args(["approve", "--pool", "x", "--digest", "d"]))
+    assert owner_words.is_yes(p.parse_args(["--pool", "x", "approve"]))
+    assert not owner_words.is_yes(p.parse_args(["--pool", "x", "--digest", "d"]))
+    assert not owner_words.is_yes(argparse.Namespace())
+    with pytest.raises(SystemExit):
+        p.parse_args(["yes"])
+
+
+def test_the_old_form_line_names_the_new_command():
+    line = owner_words.old_form("ascender bootstrap cost")
+    assert line.startswith("STOPPED: nothing was written.")
+    assert "`ascender bootstrap cost approve ...`" in line

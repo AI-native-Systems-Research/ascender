@@ -6,8 +6,8 @@
     ascender bootstrap files approve --digest CODE --who NAME --quote "..."
     ascender bootstrap guard --host claude-code|codex|other [--write | --owner-set-up
                              --digest CODE --who NAME --quote "..."]
-    ascender bootstrap baselines [--write --digest CODE --who NAME --quote "..."]
-    ascender bootstrap cost --pool P [--set KEY=VALUE ...] [--write --digest CODE
+    ascender bootstrap baselines [approve --digest CODE --who NAME --quote "..."]
+    ascender bootstrap cost [approve] --pool P [--set KEY=VALUE ...] [--digest CODE
                             --who NAME --quote "..."]
     ascender bootstrap fast start --workspace W --host claude-code|codex|other
                             [--digest CODE --who NAME --quote "..."]

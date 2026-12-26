@@ -53,7 +53,7 @@ the second time, nothing differs.
 step E) has no inbox item. `ascender rules adopt` does it:
 
     ascender rules adopt --pool P --draft rules/drafts/onboard-P-DAY
-    ascender rules adopt --pool P --draft FOLDER --digest CODE --who NAME --quote "..."
+    ascender rules adopt approve --pool P --draft FOLDER --digest CODE --who NAME --quote "..."
 
 The first form (`preview`) changes nothing: it says what would change and
 gives a short code. The code is the first 12 characters of a sha256 of
@@ -532,8 +532,8 @@ def approve(ws: Path, *, pool: str, folder: str, digest: str, who: str, quote: s
     digest = str(digest or "").strip()
     if not digest:
         raise AdoptError("a yes names the short code (--digest CODE); nothing was written. "
-                         "Show the owner what would change first (`ascender rules adopt` "
-                         "without --digest)")
+                         "Show the owner what would change first (`ascender rules adopt`, "
+                         "without approve)")
     if not str(quote or "").strip():
         raise AdoptError("a yes needs the owner's words (--quote); nothing was written")
     ws = Path(ws)
@@ -580,8 +580,8 @@ def adopt(ws: Path, *, pool: str, folder: str, who: str, source: str,
             if len(want) < CODE_LEN or not sha.startswith(want):
                 raise AdoptError(f"the short code of what would be written is {sha[:CODE_LEN]}, "
                                  f"the answer names {want or 'none'}; nothing was written. Show "
-                                 "the owner what would change now (`ascender rules adopt` without "
-                                 "--digest)")
+                                 "the owner what would change now (`ascender rules adopt`, "
+                                 "without approve)")
             from ascender import owner_words
             has_code = owner_words.check(sha[:CODE_LEN], quote, AdoptError)
         out = new_text(text, pool, p)
