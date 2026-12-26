@@ -397,14 +397,21 @@ def snapshot_baseline(workspace: Path, snapshot_id: str) -> dict[str, Any]:
 
 
 def goal_priorities(workspace: Path) -> dict[str, dict[str, int]]:
-    """pool -> goal id -> priority, from objective.yaml (empty without one)."""
+    """pool -> goal id -> priority, from objective.yaml (empty without one).
+    A pool whose waste key is "on" has the goal `waste` too, always last:
+    one more than the pool's lowest priority (ascender/waste.py)."""
     import yaml
+    from ascender import waste_key
     p = Path(workspace) / "objective.yaml"
     if not p.is_file():
         return {}
     doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
     out: dict[str, dict[str, int]] = {}
     for pid, g in (doc.get("pools") or {}).items():
-        out[str(pid)] = {str(x.get("id")): int(x.get("priority") or 0)
-                         for x in (g or {}).get("goals") or [] if isinstance(x, Mapping)}
+        prios = {str(x.get("id")): int(x.get("priority") or 0)
+                 for x in (g or {}).get("goals") or [] if isinstance(x, Mapping)}
+        w = waste_key.waste(g)
+        if w and w["state"] == waste_key.WASTE_ON and waste_key.WASTE not in prios:
+            prios[waste_key.WASTE] = max(prios.values(), default=0) + 1
+        out[str(pid)] = prios
     return out

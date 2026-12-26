@@ -1,0 +1,186 @@
+"""The waste check: each pool's waste, as one day's headroom tool found it
+(#406, phase 3: #491).
+
+Waste is its own class of goal, beside the service goals in `goals:`. A
+pool takes part when its `waste` key in objective.yaml is "on"
+(`waste_key.waste`). Its goal ID is `waste`. It has no target:
+the result is `measured`, never met or missed, and it never goes into
+`verdict/goals.json`, so no reader of the `goals:` list sees it.
+
+For each pool the day's `verdict/waste.json` holds one of:
+
+    measured    the waste key is on and the headroom tool wrote its output
+                that day. Each entry that counts waste is listed with its
+                figures, each in its own unit. They are never added into
+                one number
+    not known   the waste key is on, but the headroom tool has no output
+                for the pool that day. The reason is given
+    (no row)    the waste key is off, or nobody decided yet. `why` says which
+
+An entry the tool held back is listed with its reason, and a blind spot
+(an entry the tool cannot see) by name, so a reader never takes either for
+"no waste".
+
+Like the goal check, it reads only the snapshot and objective.yaml, and a
+day that has a result keeps it unless asked (`ascender goals --redo`).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Mapping, Optional
+
+from ascender import waste_key
+from detectors.core import files, scope
+
+SCHEMA = "waste/1"
+FILE = "waste.json"
+#: The goal ID of a pool's waste, as a finding names it.
+GOAL_ID = waste_key.WASTE
+MEASURED, NOT_KNOWN = "measured", "not known"
+WHAT = "Waste: capacity the pool spends on nothing (the headroom tool's figures)"
+
+
+def _entries(doc: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
+                                              list[str]]:
+    """(entries with their figures, entries held back, blind spots) of one
+    headroom output."""
+    found, held, blind = [], [], []
+    for e in doc.get("entries") or []:
+        if not isinstance(e, Mapping) or not e.get("entry_id"):
+            continue
+        figures = {}
+        for unit, rec in sorted((e.get("recoverable") or {}).items()):
+            if isinstance(rec, Mapping) and isinstance(rec.get("value"), (int, float)) \
+                    and not isinstance(rec.get("value"), bool):
+                figures[str(unit)] = {"value": float(rec["value"]), "tier": rec.get("tier")}
+        found.append({"entry_id": str(e["entry_id"]), "title": e.get("title"),
+                      "figures": figures})
+    for e in doc.get("suppressed") or []:
+        if isinstance(e, Mapping) and e.get("entry_id"):
+            held.append({"entry_id": str(e["entry_id"]),
+                         "why": e.get("suppressed_reason") or "no reason given"})
+    for e in doc.get("dark") or []:
+        if isinstance(e, Mapping) and e.get("entry_id"):
+            blind.append(str(e["entry_id"]))
+    return found, held, blind
+
+
+def value_text(entries: list[Mapping[str, Any]]) -> str:
+    """Each entry's figures in their own units, never added up."""
+    from ascender import goals
+    parts = []
+    for e in entries:
+        figs = e.get("figures") or {}
+        if figs:
+            parts.append(f"{e['entry_id']} " + ", ".join(
+                goals._fmt(f["value"], unit) for unit, f in figs.items()))
+        else:
+            parts.append(f"{e['entry_id']} (no figure)")
+    return "; ".join(parts) if parts else "no waste found"
+
+
+def _pool_row(state: Optional[str], view: Any) -> dict[str, Any]:
+    if state != waste_key.WASTE_ON:
+        return {"waste": state, "why": "waste is off for this pool" if state else
+                "objective.yaml has no waste key for this pool (nobody decided yet)"}
+    row: dict[str, Any] = {"waste": state, "id": GOAL_ID, "what": WHAT,
+                           "file": view.headroom_file if view is not None else None}
+    doc = view.headroom if view is not None else None
+    if not isinstance(doc, Mapping):
+        return dict(row, result=NOT_KNOWN,
+                    why="the headroom tool has no output for this pool that day")
+    found, held, blind = _entries(doc)
+    return dict(row, result=MEASURED, entries=found, held_back=held, not_seen=blind,
+                value_text=value_text(found))
+
+
+def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = None
+              ) -> dict[str, Any]:
+    """One day's waste, for every pool of the cluster."""
+    from ascender import goals
+    ws = Path(workspace).resolve()
+    cluster = cluster or scope.load_cluster(ws / "cluster.yaml")
+    doc_obj, digest = goals.objective_doc(ws)
+    pools_obj = (doc_obj or {}).get("pools") if isinstance(doc_obj, Mapping) else None
+    views = goals.pool_views(ws, snap_id, cluster)
+    out: dict[str, Any] = {"schema": SCHEMA, "snapshot_id": snap_id,
+                           "cluster_id": cluster.cluster_id,
+                           "objective": {"file": "objective.yaml", "sha256": digest},
+                           "pools": {}}
+    for pool in cluster.pools:
+        pdoc = (pools_obj or {}).get(pool.id) if isinstance(pools_obj, Mapping) else None
+        w = waste_key.waste(pdoc)
+        out["pools"][pool.id] = _pool_row((w or {}).get("state"), views.get(pool.id))
+    return out
+
+
+def path_for(workspace: Path, snap_id: str) -> Path:
+    return Path(workspace) / "snapshots" / snap_id / "verdict" / FILE
+
+
+def read(workspace: Path, snap_id: str) -> Optional[dict[str, Any]]:
+    p = path_for(workspace, snap_id)
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+
+def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
+    """verdict/waste.json, then the snapshot's file list. Unchanged content
+    leaves both as they are."""
+    from ascender.snapshot import manifest
+    path = path_for(workspace, str(doc["snapshot_id"]))
+    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
+    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
+        files.atomic_write_text(path, text)
+    manifest.refresh_files(path.parents[1])
+    return path
+
+
+def run(workspace: Path, snap_id: str, *, redo: bool = False,
+        cluster: Optional[scope.Cluster] = None) -> tuple[dict[str, Any], bool]:
+    """(the day's waste, whether it was checked now). A day with a result
+    keeps it unless `redo`."""
+    old = read(workspace, snap_id)
+    if old is not None and not redo:
+        return old, False
+    doc = check_day(workspace, snap_id, cluster=cluster)
+    write(workspace, doc)
+    return doc, True
+
+
+def row(workspace: Path, snap_id: str, pool_id: Any
+        ) -> tuple[Optional[dict[str, Any]], Path, Optional[str]]:
+    """(the pool's waste as a goal row, the file, why not). The row has the
+    shape of a goals.json row (id, what, target, result, value_text, why),
+    so a reader of a finding's goal can show it the same way: `target` is
+    None and `result` is "measured" or "not known"."""
+    p = path_for(workspace, snap_id)
+    try:
+        doc = read(workspace, snap_id)
+    except (OSError, ValueError) as exc:
+        return None, p, f"{FILE} can't be read: {exc}"
+    if doc is None:
+        return None, p, f"the day has no {FILE}"
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    r = pools.get(str(pool_id)) if isinstance(pools, Mapping) else None
+    if not isinstance(r, Mapping):
+        return None, p, f"{FILE} has no row for pool {pool_id}"
+    if r.get("result") not in (MEASURED, NOT_KNOWN):
+        return None, p, str(r.get("why") or f"waste is not on for pool {pool_id}")
+    return ({"id": GOAL_ID, "what": r.get("what"), "metric": None, "target": None,
+             "priority": None, "result": r["result"], "value": None,
+             "value_text": r.get("value_text"), "why": r.get("why")}, p, None)
+
+
+def lines(doc: Mapping[str, Any]) -> list[str]:
+    out = []
+    for pid, p in (doc.get("pools") or {}).items():
+        if p.get("result") == MEASURED:
+            out.append(f"{pid} waste: measured ({p.get('value_text')})")
+            out += [f"{pid} waste   held back: {h['entry_id']} ({h['why']})"
+                    for h in p.get("held_back") or []]
+            if p.get("not_seen"):
+                out.append(f"{pid} waste   can't be seen: {', '.join(p['not_seen'])}")
+        elif p.get("result") == NOT_KNOWN:
+            out.append(f"{pid} waste: not known ({p.get('why')})")
+    return out
