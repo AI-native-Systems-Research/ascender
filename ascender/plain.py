@@ -260,6 +260,13 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"keep": "Leave each check as it is now",
                     "all-on": "Turn all six on",
                     "pick": "Turn on only the ones I list"}},
+    "rule-lint": {
+        "ask": "One of the daily checks (a rule) was left out, because its rule file fails "
+               "the lint. The item names the rule, the error and the pools. There is "
+               "nothing to decide.",
+        "affects": "That rule asks nothing on those pools. Their other rules still run. The "
+                   "item closes by itself once the rule lints clean.",
+        "choices": {"wait": "Nothing to choose: the item closes by itself"}},
     "baselines-update": {
         "ask": "A pool's baselines (what a typical day looks like) are still early. A new "
                "day of data gives a better guess. Use it?",
@@ -357,6 +364,7 @@ NEED_TAG = {
                             "follow-up", "code-review", "objective-change", "due",
                             "early-refit")},
     "checks-review": "Choose",
+    "rule-lint": "Check",
     **{k: "Tell" for k in ("blind-spot", "traffic-stop", "goal-not-known", "rung3-results",
                            "hand-score")},
     "handoff": "Pass on",
