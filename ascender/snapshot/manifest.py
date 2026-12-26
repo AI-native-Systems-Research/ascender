@@ -275,6 +275,18 @@ def refresh_files(folder: Path) -> Optional[Path]:
     return files.atomic_write_json(folder / FILE, doc, sort_keys=True)
 
 
+def write_verdict(path: Path, doc: Mapping[str, Any]) -> Path:
+    """One day check's file under verdict/ (goals.json, shape.json, ...),
+    then snapshot.json's file list. The JSON refuses NaN. Unchanged content
+    leaves the file as it is, so its time and fingerprint do not move."""
+    path = Path(path)
+    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
+    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
+        files.atomic_write_text(path, text)
+    refresh_files(path.parents[1])
+    return path
+
+
 def _same(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     """Equal apart from when they were built."""
     strip = lambda d: {k: v for k, v in d.items() if k != "built_at"}  # noqa: E731

@@ -128,7 +128,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import yaml
 
 from ascender import steps, windows as wr
-from detectors.core import files, scope
+from detectors.core import scope
 from detectors.core import cli_args
 
 SCHEMA = "routers/1"
@@ -1883,12 +1883,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/routers.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,
