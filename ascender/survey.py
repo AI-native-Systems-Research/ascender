@@ -1138,10 +1138,11 @@ def check_spread(ctx: Context, look: Optional[Look]) -> Section:
 def _pool_pods(ctx: Context, look: Optional[Look], day: str, k: Any
                ) -> tuple[set[str], Optional[str]]:
     """(the pool's pods that day, why they are not known). With its
-    namespace alone: every pod in pods.json, and the servers in its own
-    series. Sharing it: only the servers in its own series (every role,
-    not only the look's), so when that series can't be read the pods are
-    not known, never "none"."""
+    namespace alone and no server_label: every pod in pods.json, and the
+    servers in its own series. Sharing it, or with a server_label (the
+    namespace may hold an InferencePool the owner did not pick): only the
+    servers in its own series (every role, not only the look's), so when
+    that series can't be read the pods are not known, never "none"."""
     pods: set[str] = set()
     why: Optional[str] = None
     if look is not None:
@@ -1151,7 +1152,7 @@ def _pool_pods(ctx: Context, look: Optional[Look], day: str, k: Any
             why = f"no server in the saved {look.metric} series"
     else:
         why = "no per-server series to tell the pool's servers apart"
-    if not ctx.cluster.shares_namespace(ctx.pool_id):
+    if not ctx.cluster.narrows_by_label(ctx.pool_id):
         return pods | set((k.pods or {}).keys()), None
     return pods, why
 
@@ -1266,7 +1267,7 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
             if pwhy:
                 sec.unknown(f"pod events on {day}", f"the pool's servers that day are not "
                             f"known ({pwhy}), so only node events were read")
-            elif k.pods is None and not ctx.cluster.shares_namespace(ctx.pool_id):
+            elif k.pods is None and not ctx.cluster.narrows_by_label(ctx.pool_id):
                 sec.unknown(f"pod events on {day}", "no pods.json, so only the events of the "
                             "servers in the saved series were read")
             for ev in k.events:
