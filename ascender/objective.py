@@ -439,7 +439,9 @@ def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
                 errs.append(f"{w}.what: say what the goal is, in words")
             if not TARGET.match(str(goal.get("target", ""))):
                 errs.append(f"{w}.target {goal.get('target')!r}: like '>= 0.95' or '< 2 s'")
-            if not isinstance(goal.get("priority"), int) or goal["priority"] < 1:
+            # `priority: yes` is read as True, and a bool is an int in Python.
+            pr = goal.get("priority")
+            if isinstance(pr, bool) or not isinstance(pr, int) or pr < 1:
                 errs.append(f"{w}.priority must be a whole number, 1 = most important")
             from ascender import slo
             errs += [f"{w}: {e}" for e in slo.problems(goal, g)]
