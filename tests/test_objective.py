@@ -341,6 +341,35 @@ def test_the_interview_does_not_ask_which_changes_and_says_the_default(ws):
         in text
 
 
+def test_the_interview_offers_waste_only_when_cost_matters_and_no_unmeasurable_example(ws):
+    """Issue #491: the cost question names no goal Ascender can't measure,
+    and the interview says when to suggest waste and how to write the key."""
+    text = objective.questions_text(ws)
+    assert "GPU use above 60%" not in text and "cost per million" not in text
+    assert len(objective.QUESTIONS) == 6
+    assert text.count("Waste: suggest it for a pool when the owner ranks cost first or "
+                      "second, or names GPU spend.") == 1
+    for words in ('waste: {state: "on"}', "servers: may-change", "keep_spare: 0",
+                  'waste: {state: "off", by: <their name>, at: <the day>}'):
+        assert words in text
+
+
+def test_a_waste_answer_from_the_interview_is_drafted_with_its_defaults(ws):
+    """The key the interview tells the agent to write drafts as on, in
+    quotes, with both defaults written and said."""
+    answers = {"pools": {p: goals(p) for p in ("alpha", "beta", "gamma")}}
+    answers["pools"]["alpha"]["waste"] = {"state": "on"}
+    said: list = []
+    objective.draft(ws, answers, said=said)
+    text = (ws / objective.FILE).read_text()
+    doc = yaml.safe_load(text)
+    assert doc["pools"]["alpha"]["waste"] == {"state": "on", "servers": "may-change",
+                                              "keep_spare": 0}
+    assert "state: 'on'" in text or 'state: "on"' in text
+    assert "beta" in doc["pools"] and "waste" not in doc["pools"]["beta"]
+    assert any("pool alpha" in x and "servers may-change" in x for x in said)
+
+
 @pytest.mark.parametrize("named,full", [
     (["cost"], ["cost", "latency", "throughput", "reliability"]),
     (["reliability", "latency"], ["reliability", "latency", "throughput", "cost"]),
