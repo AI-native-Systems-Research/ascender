@@ -112,13 +112,29 @@ QUESTIONS = (
               "end to end in under 10 s; time to first token p95 under 2 s; time per output "
               "token p95 under 50 ms. Give a number for each one that matters."),
     ("goals", "What error goal? For example: under 0.5% of requests fail."),
-    ("goals", "Any throughput or cost goal? For example: GPU use above 60% at busy hours, or "
-              "a cost per million tokens."),
+    ("goals", "Any throughput or cost goal? Ascender can't check a GPU use figure or a "
+              "cost in money. For cost, it can list the waste it finds on this pool, with "
+              "no target number."),
     ("constraints", "What must not change? For example: the model, the GPU count, the "
                     "number of servers, a freeze window."),
     ("notes", "Interactive and batch traffic share this pool and get one goal set for now "
               "(C3). Anything to add?"),
 )
+
+
+#: How the interview offers the waste goal (#491). Not a question of its
+#: own: it is asked only when cost matters to the owner.
+WASTE_INTERVIEW = [
+    "Waste: suggest it for a pool when the owner ranks cost first or second, or names GPU "
+    "spend. Waste is a goal with no number, always the lowest: Ascender lists the waste it "
+    "finds, and the owner may set a limit later. With their yes, write "
+    'waste: {state: "on"} for the pool, and ask two things: may the number of servers '
+    "change (servers: may-change, the default, or fixed), and do they keep spare servers "
+    "for a role (keep_spare: 0, the default, or per role, such as {prefill: 1})? "
+    'If they say no, write waste: {state: "off", by: <their name>, at: <the day>}. '
+    "Not suggested: leave the key out.",
+    "",
+]
 
 
 #: A starter goal set, built from the questions' own examples, for an owner
@@ -267,6 +283,7 @@ def questions_text(workspace: Path) -> str:
             lines.append(f"    - {json.dumps(g)}")
         lines += [f"  {x}" for x in said]
         lines.append("")
+    lines += WASTE_INTERVIEW
     lines.append("Not asked: which changes a finding may propose. It is "
                  f"{', '.join(DEFAULT_CHANGES)} (changes_allowed: [{', '.join(DEFAULT_CHANGES)}]) "
                  "unless the owner says otherwise.")
