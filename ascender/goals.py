@@ -515,6 +515,35 @@ def _in_unit(value: float, m: Measure, unit: Optional[str]) -> tuple[float, str]
     return value, m.b or ""
 
 
+def unit_problem(goal: Mapping[str, Any]) -> Optional[str]:
+    """Why the target's unit can't be the metric's, or None. `_in_unit`
+    reads a unit only where it fits (`%` on a ratio, `s` or `ms` on a time
+    histogram) and drops it elsewhere, so `< 500 %` on a latency would be
+    judged as `< 500 s`, and `< 200 ms` on a ratio as `< 200`. A goal
+    whose target or metric can't be read, or a headroom goal, is left to
+    the checks that already cover it."""
+    try:
+        _op, _t, unit = parse_target(goal.get("target"))
+    except GoalError:
+        return None
+    m, _why = parse_measure(goal)
+    if unit is None or m is None or m.kind == "headroom":
+        return None
+    if m.kind == "epp_ratio":
+        fits: tuple[str, ...] = ("%",)
+        what = "a ratio (give a share like 0.005, or a percent like 0.5 %)"
+    elif m.seconds:
+        fits = ("s", "ms")
+        what = "a time (give s or ms)"
+    else:
+        fits = ()
+        what = "a count, with no unit (give a plain number)"
+    if unit in fits:
+        return None
+    return (f"target {goal.get('target')!r}: the unit {unit!r} can't be used here, "
+            f"since metric {goal.get('metric')!r} is {what}")
+
+
 def _meets(value: float, op: str, target: float) -> bool:
     return {"<": value < target, "<=": value <= target, ">": value > target,
             ">=": value >= target, "==": value == target}[op]
