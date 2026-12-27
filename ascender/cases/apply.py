@@ -145,6 +145,12 @@ def apply_one(ws: Path, item: Mapping[str, Any], *, tools: tools_mod.StudyTools,
         raise stages.StageError(CLUSTER_NEVER_UNATTENDED)
     if kind in inbox.GO_KINDS:
         fields = _raw_answer(ws, iid)
+        # The checks inbox.read_answer makes on every other answer: a no,
+        # rework or deny is acted on here, and nothing else checks who
+        # wrote it or which card it answers.
+        if fields.get("item") and fields["item"] != iid:
+            raise inbox.InboxError(f"the answer is for item {fields['item']!r}, not {iid!r}")
+        inbox.check_who(fields.get("who"))
         ans = {"item_id": iid, "kind": kind, "source": "inbox",
                "choice": (fields.get("choice") or "").strip().lower(),
                "who": (fields.get("who") or "").strip(), "note": fields.get("note"),

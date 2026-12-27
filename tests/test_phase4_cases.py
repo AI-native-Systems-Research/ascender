@@ -642,6 +642,23 @@ def test_rework_edit_and_deny_are_each_an_event(world):
                        "plan-denied": 1}
 
 
+@pytest.mark.parametrize("who,item,why", [
+    ("<your name>", None, "no `who:`"),           # the card's template, left as it is
+    ("agent", None, "not a person"),
+    ("Avery", "2026-12-01-plan-approval-00000000", "is for item"),
+])
+def test_a_no_to_a_go_card_needs_a_person_and_this_card(world, who, item, why):
+    w = world
+    res = planned(w)
+    w.answer(res["item_id"], item=item or res["item_id"], choice="deny", code="x", who=who)
+    out = apply_mod.apply(w.ws, tools=w.tools(), out=lambda s: None)
+    assert out["done"] == [] and why in out["left"][0]
+    c = _case(w)
+    assert (c["status"], c["stage"]) == ("open", "plan-review")
+    assert "plan-denied" not in _kinds(w)
+    assert json.loads((w.study() / "status.json").read_text())["state"] != "denied"
+
+
 def test_a_chat_plan_review_needs_who(world):
     w = world
     planned(w)
