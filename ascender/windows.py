@@ -248,17 +248,21 @@ DROPS = {"restart": _step, "deleted": _step_deleted}
 
 
 def quantile(buckets: Mapping[float, float], q: float) -> Optional[float]:
-    """Read a quantile from cumulative buckets (le -> count), by straight lines."""
+    """Read a quantile from cumulative buckets (le -> count), by straight lines.
+    None when there are no requests, or when the quantile falls in the
+    `+Inf` bucket and no finite edge is below it (a histogram with only a
+    `+Inf` bucket, as when added series share no finite edge): there is
+    no edge to read it from, and 0 would be a made-up value."""
     bs = sorted(buckets.items())
     total = bs[-1][1] if bs else 0.0
     if total <= 0:
         return None
     want = q * total
     prev_le, prev_c = 0.0, 0.0
-    for le, c in bs:
+    for i, (le, c) in enumerate(bs):
         if c >= want:
             if math.isinf(le):
-                return prev_le
+                return prev_le if i else None
             frac = (want - prev_c) / (c - prev_c) if c > prev_c else 0.0
             return prev_le + (le - prev_le) * frac
         prev_le, prev_c = le, c

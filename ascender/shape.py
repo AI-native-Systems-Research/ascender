@@ -305,10 +305,12 @@ def values(view: Any, series: wr.Series, day: str, *, min_requests: int) -> dict
                     nk[tier] = f"{n or 0:g} requests, fewer than min_requests ({min_requests})"
                 else:
                     v = wr.quantile(r.value, q)
-                    top = max(le for le in r.value if not math.isinf(le))
                     if v is None:
-                        nk[tier] = "no requests that day"
-                    elif v >= top and r.value.get(top, 0.0) < q * n:
+                        nk[tier] = ("the histogram has only a +Inf bucket" if n
+                                    else "no requests that day")
+                        continue
+                    top = max(le for le in r.value if not math.isinf(le))
+                    if v >= top and r.value.get(top, 0.0) < q * n:
                         nk[tier] = f"above the highest bucket edge ({top:g}): at least {top:g}"
                     else:
                         parts[tier] = _r(v)
