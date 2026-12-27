@@ -290,6 +290,10 @@ def _load_bundle(ws: Path) -> dict[str, Any]:
                           for p in doc["parts"]],
                 "left": doc.get("left") or [], "cluster_id": doc.get("cluster_id"),
                 "workspace": doc.get("workspace")}
+    if doc.get("overlaps_kept"):
+        # The sets the owner said to keep as separate pools (issue #421).
+        code_doc["kept"] = [{k: x.get(k) for k in ("set", "who", "quote")}
+                            for x in doc["overlaps_kept"] if isinstance(x, dict)]
     want = _sha_text(json.dumps(code_doc, sort_keys=True))[:CODE_LEN]
     if want != doc["code"]:
         raise FastError(f"{ROOT}/{BUNDLE} does not match its own code; draft again")

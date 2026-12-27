@@ -104,6 +104,14 @@ role, or any split of servers, that came from a name.
    so far into the stage, drafts every part (the stage folder
    `bootstrap/fast/stage/` — a small workspace of its own: nothing is in
    use yet), and prints a summary with one short code: the bundle code.
+   If two or more InferencePools in one namespace select the same
+   servers, the draft shows no code yet. It names each set once: how
+   many servers they share, all or part of each, and which was not
+   picked. Ask the owner once per set: merge them into one pool, drop
+   one, or keep both. None is the default; do not answer for them.
+   Keeping both means the same servers are checked twice, and one
+   problem may show up as two findings; say so. Draft again with their
+   answer (step 6's table). A keep needs their name and words.
    Read the summary to the owner: the pools (any prefill/decode pair
    joined as one pool), the fit (which rules are on, off or blind, and any
    metric stuck at zero), the goals (and any goal the pool already misses
@@ -120,6 +128,9 @@ role, or any split of servers, that came from a name.
    | "Turn off rule X for pool P" | `--rule-off P:X` (level changes wait for the ascender-rule-change skill) |
    | "Don't watch pool P" | `--drop P` |
    | "Split that prefill/decode pair" | `--split P` |
+   | "Those two are one pool" (InferencePools that select the same servers) | `--overlap SET=merge` |
+   | "Drop that one" (of such a set) | `--overlap SET=drop:NAME`, or `--drop P` |
+   | "Keep both" (of such a set) | `--overlap SET=keep --who <owner-name> --quote "<their words>"` |
    | "My vLLM clone is at …" | `--clone vllm=<path>` |
    | "Ask me about goals instead" | `--leave goals` (cost works the same way) |
 

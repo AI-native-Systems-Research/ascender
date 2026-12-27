@@ -951,6 +951,19 @@ longer asks about it:
   keeps the pools, the count and the pod names the card showed. Cards
   written one per pod before this are marked "replaced by" the card for
   their set of pools.
+- Setup asks about such a set before `cluster.yaml` is written (issue
+  #421). The cluster draft names each set of InferencePools in one read
+  namespace that match the same workloads, picked or not: how many
+  servers they share, all or part of each, and which was not picked. The
+  fast path shows no bundle code until the owner answers each set once
+  with `bootstrap fast draft --overlap SET=ANSWER`: `merge` (one pool
+  with both InferencePools and their routers; never the default),
+  `drop:NAME` (as `--drop` does; the dropped InferencePool may be asked
+  about later if it carries traffic) or `keep` (with the owner's own
+  `--who` and `--quote`). Yes 2 records a keep as a `pool-overlap-kept`
+  event for that exact set; the daily check then writes no card for it,
+  and the daily view still shows its one line. A different set of pools
+  still asks. Nothing extra is read for any of it.
 
 On a day scoped by label, the cards stay, but each offers only choices
 that can be acted on. A `fix` shows the form its value needs in the
