@@ -193,6 +193,13 @@ def test_a_replay_that_stopped_half_way_is_run_again(ws, monkeypatch):
     assert res["complete"] and res["replays"][POOL]["days"] == [DAY1]
 
 
+def test_no_stored_day_is_a_gap_with_the_real_replay(ws):
+    _draft(ws)
+    res = drafts.propose(ws, NAME, by="agent-x")
+    assert not res["complete"]
+    assert res["replays"][POOL]["gaps"] == ["no stored day has saved replies"]
+
+
 def test_no_stored_day_and_a_day_the_pack_did_not_run_are_gaps(ws, monkeypatch):
     _fake_replay(monkeypatch)
     _draft(ws)
