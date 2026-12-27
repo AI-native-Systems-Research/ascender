@@ -132,6 +132,8 @@ def _env(env: Iterable[Any], reviewed: frozenset[str]) -> list[Any]:
 
 #: A flag in a script, for a script that can't be split into words.
 _SCRIPT_FLAG = re.compile(r"""(?<![^\s'"])(-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*)""")
+#: A bare word that is the next flag, not a value.
+_FLAG_WORD = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*(?:=.*)?", re.DOTALL)
 #: Characters that end a word outside quotes (besides white space).
 _OPERATORS = set(";&|()<>")
 
@@ -211,6 +213,13 @@ def _words(text: str) -> list[tuple[bool, str, str]]:
                             val.append(text[i + 1])
                         i += 2
                         continue
+                    if d == "$" and i + 1 < n and text[i + 1] in "({":
+                        # It may hold double quotes of its own.
+                        j = _closing(text, i + 1, text[i + 1],
+                                     ")" if text[i + 1] == "(" else "}")
+                        val.append(text[i:j])
+                        i = j
+                        continue
                     val.append(d)
                     i += 1
             elif c == "$" and i + 1 < n and text[i + 1] in "({":
@@ -229,6 +238,14 @@ def _quote(value: str) -> str:
     return shlex.quote(value)
 
 
+def _next_flag(raw: str, value: str) -> bool:
+    """Whether the word after a secret flag is the next flag, not that
+    flag's value. A quoted word is a value even when it starts with a dash,
+    except one this module wrote (`'--api-key=set, value withheld'`)."""
+    return bool(_FLAG_WORD.fullmatch(raw)) or (
+        value.endswith(f"={WITHHELD}") and bool(_FLAG_WORD.fullmatch(value)))
+
+
 def _script(text: str) -> str:
     """A string with spaces in it (a shell wrapper's script): the value
     after each flag whose name says secret is withheld, as one quoted
@@ -237,10 +254,14 @@ def _script(text: str) -> str:
     script itself, so it is read the same way and quoted again when it
     changed. A word may be several quoted parts joined, as a single quote
     inside single quotes is written (`'"'"'` or `'\''`). A script that
-    can't be split into words is withheld whole when a flag in it says
+    can't be split into words, or that is one word however often it is
+    read (`$(cat /etc/ip)`), is withheld whole when a flag in it says
     secret: more is withheld rather than less."""
     try:
         parts = _words(text)
+        if len(parts) == 1 and parts[0][0] and parts[0][2] == text \
+                and any(ch.isspace() for ch in text):
+            raise _Unsplit("one word that reads as itself")
     except _Unsplit:
         if any(is_secret_name(m.group(1)) for m in _SCRIPT_FLAG.finditer(text)):
             return WITHHELD
@@ -253,14 +274,15 @@ def _script(text: str) -> str:
             if raw in _OPERATORS:
                 hide_next = False           # the flag's command ended
             continue
-        if hide_next and not value.startswith("-"):
+        if hide_next and not _next_flag(raw, value):
             out.append(_quote(WITHHELD))
             hide_next = False
             continue
         hide_next = False
         if value.startswith("-"):
             flag, eq, _val = value.partition("=")
-            if is_secret_name(flag):
+            # With a space in it, it is not one flag but a script.
+            if is_secret_name(flag) and not any(ch.isspace() for ch in flag):
                 if eq:
                     out.append(_quote(f"{flag}={WITHHELD}"))
                 else:

@@ -518,6 +518,58 @@ def test_a_secret_value_quoted_inside_single_quotes_is_withheld(script):
     assert redact.redact_object(once) == once
 
 
+def _redacted(script: str) -> str:
+    obj = {"kind": "Pod", "spec": {"initContainers": [
+        {"name": "init", "command": ["/bin/sh", "-c"], "args": [script]}], "containers": []}}
+    once = redact.redact_object(obj)
+    assert redact.redact_object(once) == once
+    return once["spec"]["initContainers"][0]["args"][0]
+
+
+@pytest.mark.parametrize("script", [
+    "vllm serve m --hf-token '-x9-avery-made-up-1' --port 1",
+    'vllm serve m --hf-token "-x9-avery-made-up-1" --port 1',
+    "vllm serve m --hf-token '--avery-made-up-1' --port 1",
+    "vllm serve m --hf-token -/avery-made-up-1 --port 1",
+])
+def test_a_secret_value_that_starts_with_a_dash_is_withheld(script):
+    assert shlex.split(_redacted(script)) == [
+        "vllm", "serve", "m", "--hf-token", redact.WITHHELD, "--port", "1"]
+
+
+def test_a_quoted_script_that_starts_with_a_secret_flag_is_read_as_a_script():
+    out = _redacted("run sh -c '--hf-token avery-made-up-1 --hf-token'")
+    assert _inner_script(shlex.split(out)) == ["--hf-token", redact.WITHHELD, "--hf-token"]
+
+
+def test_a_flag_after_a_secret_flag_with_no_value_is_still_a_flag():
+    assert _redacted("vllm serve m --hf-token --port 1") == "vllm serve m --hf-token --port 1"
+    assert shlex.split(_redacted("vllm serve --hf-token --api-key=avery-made-up-1")) == [
+        "vllm", "serve", "--hf-token", f"--api-key={redact.WITHHELD}"]
+
+
+@pytest.mark.parametrize("script", [
+    "cd $(dirname $0) && exec vllm serve m --port 1",
+    "PORT=$(kubectl get svc x -o jsonpath={..port}) serve",
+    "until curl -sf http://$(cat /etc/podinfo/ip); do sleep 1; done",
+    'exec "$(which vllm)" serve "${NAME:-a b}" --port 1',
+])
+def test_a_command_substitution_with_a_space_is_kept_as_it_is(script):
+    """It reads as itself however often it is split, so reading it again
+    must stop."""
+    assert _redacted(script) == script
+
+
+@pytest.mark.parametrize("script", [
+    "PORT=$(ask --api-key avery-made-up-1) serve m",
+    'PORT="$(ask --api-key "avery-made-up-1 avery-made-up-2")" serve m',
+])
+def test_a_secret_flag_in_a_command_substitution_is_withheld(script):
+    out = _redacted(script)
+    assert "avery-made-up" not in out
+    assert shlex.split(out)[-2:] == ["serve", "m"]
+
+
 def test_a_quoted_word_beside_a_secret_keeps_the_script_s_words():
     """`'"'"'m'"'"'` is one word of the inner script: the redacted script
     splits into the same words, the value only withheld (issue 399)."""
