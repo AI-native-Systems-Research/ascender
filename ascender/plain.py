@@ -253,6 +253,20 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"refit": "Yes, re-tune the checks: Ascender writes them into "
                              "rules/fitted.yaml, keeping the ones you changed",
                     "keep": "No, keep the checks as they are"}},
+    "no-effect": {
+        "ask": "A finding on pool {pool} links to none of your goals, so nothing you care "
+               "about seems touched. What is it about?",
+        "affects": "Only {finding}. Ascender does not test it until it has a goal.",
+        "choices": {"goal": "One of the pool's goals: name it",
+                    "add-goal": "A goal the pool does not have yet: add it first",
+                    "close": "Nothing: close the finding"}},
+    "waste-goal": {
+        "ask": "Some warning signs on pool {pool} are about waste (servers or work that are "
+               "not needed). Is waste a goal for this pool?",
+        "affects": "The pool's waste warning signs wait until you answer. Your answer is "
+                   "drafted as a goal change, which you approve with its short code.",
+        "choices": {"yes": "Yes: list the waste Ascender finds on this pool",
+                    "no": "No: waste warning signs on this pool open no finding"}},
     "checks-review": {
         "ask": "Six checks start only watching. Which of them should open findings? The item "
                "shows what each one found in the last week.",
@@ -357,6 +371,7 @@ NEED_TAG = {
                             "follow-up", "code-review", "objective-change", "due",
                             "early-refit")},
     "checks-review": "Choose",
+    "no-effect": "Choose", "waste-goal": "Choose",
     **{k: "Tell" for k in ("blind-spot", "traffic-stop", "goal-not-known", "rung3-results",
                            "hand-score")},
     "handoff": "Pass on",

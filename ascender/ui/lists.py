@@ -37,7 +37,7 @@ NEW_CLASS = {
     **{k: "ask-now" for k in ("traffic-stop", "merge-offer", "which-case", "grouping-unsure",
                               "goal-not-known", "change-recheck", "metric-change",
                               "pool-change", "epp-rollout", "staleness", "blind-spot",
-                              "try-again", "checks-review")},
+                              "try-again", "checks-review", "no-effect", "waste-goal")},
     **{k: "can-wait" for k in ("due", "launch-approval", "plan-approval", "draft-approval",
                                "issue-approval", "rung3-approval", "cluster-change",
                                "hand-score", "code-review", "objective-change", "handoff",

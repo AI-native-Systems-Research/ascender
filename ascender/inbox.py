@@ -93,7 +93,10 @@ SCHEMA = "inbox-item/1"
 #: choice is `fixed`, and answering it runs the preflight again
 #: (ascender.preflight). It names no finding; its text lists those that wait.
 #: `checks-review` (issue #192) asks once which of the six new checks open
-#: findings (ascender.checks_review).
+#: findings (ascender.checks_review). `no-effect` and `waste-goal` (#494)
+#: are the questions for a finding with no goal and for a pool's waste
+#: flags while nobody has said whether waste is a goal there
+#: (ascender.cases.no_goal).
 KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "goal-not-known",
          "change-recheck", "metric-change", "pool-change", "epp-rollout", "staleness",
@@ -101,7 +104,7 @@ KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "rung3-approval", "blind-spot", "hand-score", "code-review", "objective-change",
          "handoff", "follow-up", "rung3-results", "fact-approval", "rule-approval",
          "rule-promotion", "rule-change", "try-again", "cluster-change", "baselines-update",
-         "early-refit", "setup", "checks-review")
+         "early-refit", "setup", "checks-review", "no-effect", "waste-goal")
 #: Go kinds: a card with a short code; the answer is `go` with that code.
 #: All but `cluster-change` are checked by groundwork's runtime, not read
 #: here; `cluster-change` by ascender.cluster_change.

@@ -1315,6 +1315,22 @@ flags stop waiting in `signals/pending.json`, and a later sighting waits
 again. `say` needs a note; the flags keep waiting for the next grouping.
 A later grouping that places all the flags also closes the card.
 
+A group whose flags link no goal must say why, with one of two reasons
+in `no_goal`; "not linked to a goal yet" is refused. `monitoring-gap`
+(something can't be seen) ends as "fix the monitoring", naming the goals
+it hides (`hides`), and the simulator exit refuses it. `no-effect`
+(nothing you care about is touched) asks you one question (`no-effect`):
+`goal` names one of the pool's goals (`value:`), `add-goal` says to add one
+first, as an objective change, `close` closes the finding as
+nothing to do. A growth finding needs neither. A flag about waste only
+(an open headroom entry, or a rule that serves only cost) opens nothing in
+a pool whose waste is `off`. In a pool with no `waste` key it waits, and
+one question per pool (`waste-goal`) asks whether waste is a goal there.
+`yes` or `no` drafts an objective change that sets the key (`ascender
+objective change list` shows it), so it changes `objective.yaml` only
+after your yes with its short code. The question closes itself once the
+pool has a key.
+
 Your choices on a finding are `ascender case merge|split|close|reopen` and
 `ascender ask`. Each names who, is an event in every finding it touches,
 and refuses when `ASCENDER_UNATTENDED` is set, as it is in a scheduled

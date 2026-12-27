@@ -459,7 +459,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     if group_mode == "auto" and group.read_pending(ws):
         applied = group.apply(ws, group.draft(ws), at=at)
         res["opened"] = len(applied["opened"])
-        items += applied["merge_offers"] + applied["unsure"]
+        items += applied["merge_offers"] + applied["unsure"] + applied["no_effect"]
         timer.lap("grouping")
     from ascender.cases import main_goal
     try:

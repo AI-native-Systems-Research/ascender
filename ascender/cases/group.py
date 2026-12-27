@@ -16,7 +16,10 @@ fingerprint:
    signals file and shown on the pool's page. A finding of its days gets it
    as a traffic lead, by date (sim/capacity.py `traffic_changes`). Growth
    (a request rate above its normal, `sim/growth.py is_growth`) still waits, and
-   opens a finding with the "load xk" lead.
+   opens a finding with the "load xk" lead. A flag that links only to waste
+   (ascender.cases.no_goal, #494) is recorded like a watch-only one in a
+   pool whose waste is `off`; in a pool with no waste key it waits, and one
+   inbox question per pool asks whether waste is a goal there.
 
 **The grouping** (`apply`): the agent reads the waiting signals, follows
 the grouping playbook (references/grouping.md), and writes a grouping file
@@ -32,7 +35,9 @@ and, for each group:
 - otherwise a new case opens, frozen on the group's newest snapshot.
 
 Each group is one pool: numbers are never put together across pools. A
-group the agent is not sure of (`unsure:`) waits, and an inbox item asks.
+group whose flags link no goal says why in `no_goal` (monitoring-gap or
+no-effect; ascender.cases.no_goal): a no-effect finding opens with one
+inbox question. A group the agent is not sure of (`unsure:`) waits, and an inbox item asks.
 Every attach, repeat and open is an event. Running either step twice does
 nothing new.
 """
@@ -46,7 +51,7 @@ from typing import Any, Iterable, Mapping, Optional
 import yaml
 
 from ascender import inbox, ledger, signals as sigmod
-from ascender.cases import main_goal, store
+from ascender.cases import main_goal, no_goal, store
 from detectors.core import files
 
 PENDING = "pending.json"
@@ -146,6 +151,14 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
     out: dict[str, Any] = {"attached": [], "repeats": [], "waiting": [], "watch_only": [],
                            "notices": [], "unsure": [], "inbox": []}
     snap = str(day_doc["snapshot_id"])
+    ctx = main_goal.Context(ws)
+    waste = no_goal.pool_waste(ws)
+    for fp, row in list(pending.items()):
+        if waste.get(str(row["signal"].get("pool_id"))) == "off" \
+                and no_goal.waste_only(row["signal"], ctx):
+            pending.pop(fp)             # waste was turned off: it opens nothing
+            out["watch_only"].append(fp)
+    asks: dict[str, list[Mapping[str, Any]]] = {}
     for sig in day_doc.get("signals") or []:
         fp = sig["fingerprint"]
         open_ = q.with_fingerprint(fp, status="open")
@@ -200,9 +213,21 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
         if sig.get("source") == "shape" and not growth.is_growth(sig):
             out["notices"].append(fp)
             continue
+        pool = str(sig.get("pool_id"))
+        if pool in waste and waste[pool] != "on" and no_goal.waste_only(sig, ctx):
+            if waste[pool] == "off":
+                out["watch_only"].append(fp)
+                continue
+            asks.setdefault(pool, []).append(sig)
         _add_pending(pending, sig)
         out["waiting"].append(fp)
     write_pending(ws, pending)
+    no_goal.settle_waste_questions(ws, by="ascender tick", waste=waste)
+    for pool, sigs in sorted(asks.items()):
+        path = no_goal.ask_waste(ws, pool=pool, cluster_id=str(sigs[0]["cluster_id"]),
+                                 day=snap, sigs=sigs, at=at)
+        if path is not None:
+            out["inbox"].append(str(path))
     return out
 
 
@@ -242,21 +267,37 @@ def _auto_label(sig: Mapping[str, Any]) -> str:
 def draft(workspace: Path, *, grouped_by: str = "automatic (one group per flag)"
           ) -> dict[str, Any]:
     """A grouping to start from: one group per waiting signal. Nothing is
-    judged; the agent edits it (merge groups, name the goal, say why)."""
+    judged; the agent edits it (merge groups, name the goal, say why). A
+    flag that names no goal gets the reason its links give
+    (no_goal.draft_reason). A flag that waits for its pool's waste question
+    is left out."""
     pending = read_pending(workspace)
+    ctx = main_goal.Context(workspace)
+    waste = no_goal.pool_waste(workspace)
     groups = []
     for fp, p in sorted(pending.items(), key=lambda x: (x[1]["signal"]["pool_id"], x[0])):
         sig = p["signal"]
+        if _waits_for_waste(sig, ctx, waste):
+            continue
         goal = sig["key"].get("goal") if sig["source"] in ("goal", "slo") else None
         groups.append({
             "pool": sig["pool_id"], "title": sig.get("title") or sig.get("what"),
             "cause_label": _auto_label(sig), "goal": goal,
-            "goal_why": None if goal else "not linked to a goal yet",
+            **({"goal_why": None, "no_goal": None, "hides": []} if goal
+               else no_goal.draft_reason(sig, ctx, waste)),
             "signals": [fp],
             "reason": (f"One group per flag, made automatically; nothing was judged. Seen on "
                        f"{', '.join(p['days'])}."),
             "unsure": None})
     return {"schema": GROUPING_SCHEMA, "grouped_by": grouped_by, "groups": groups}
+
+
+def _waits_for_waste(sig: Mapping[str, Any], ctx: main_goal.Context,
+                     waste: Mapping[str, Optional[str]]) -> bool:
+    """A flag that links only to waste, in a pool with no waste key: it
+    waits for the pool's waste question (no_goal.ask_waste)."""
+    pool = str(sig.get("pool_id"))
+    return pool in waste and waste[pool] is None and no_goal.waste_only(sig, ctx)
 
 
 def write_draft(workspace: Path, doc: Mapping[str, Any], path: Optional[Path] = None) -> Path:
@@ -277,6 +318,8 @@ def validate(workspace: Path, doc: Any) -> list[str]:
         errs.append("grouped_by: say who grouped (the agent's name)")
     pending = read_pending(workspace)
     goals = store.goal_priorities(workspace)
+    ctx = main_goal.Context(workspace)
+    waste = no_goal.pool_waste(workspace)
     seen: dict[str, int] = {}
     for i, g in enumerate(doc.get("groups") or []):
         w = f"groups[{i}]"
@@ -311,10 +354,17 @@ def validate(workspace: Path, doc: Any) -> list[str]:
             errs.append(f"{w}.title: a short title")
         if not str(g.get("reason") or "").strip():
             errs.append(f"{w}.reason: say why these flags are one cause")
+        sigs = [pending[fp]["signal"] for fp in fps if fp in pending]
+        for s in sigs:
+            if _waits_for_waste(s, ctx, waste):
+                q = no_goal.open_waste_question(workspace, str(s.get("pool_id")))
+                errs.append(f"{w}: {s['fingerprint']} is about waste, and pool "
+                            f"{s.get('pool_id')} has no waste key: it waits for the pool's "
+                            "waste question" + (f" ({q['item_id']})" if q else ""))
         goal = g.get("goal")
         if goal is None:
-            if not str(g.get("goal_why") or "").strip():
-                errs.append(f"{w}: name the goal it affects (goal), or say why none (goal_why)")
+            if no_goal.needs_reason(sigs, str(g.get("pool")), ctx, waste):
+                errs += no_goal.problems(g, w, goals.get(str(g.get("pool"))) or {})
         elif goal not in (goals.get(str(g.get("pool"))) or {}):
             errs.append(f"{w}.goal {goal!r} is not a goal of pool {g.get('pool')!r} in "
                         "objective.yaml")
@@ -342,6 +392,8 @@ def _grouping_md(case: Mapping[str, Any], g: Mapping[str, Any], sigs: list[Mappi
     if main.get("goal_id"):
         lines.append(f"The finding's main goal: `{main['goal_id']}` "
                      f"({main_goal.words(main)}).")
+    elif no_goal.ending_words(main):
+        lines.append(f"Ending: {no_goal.ending_words(main)}")
     lines += ["", "### Flags", ""]
     for s in sigs:
         ev = "; ".join(f"`{e['file']}` at `{e['at']}`" for e in (s.get("evidence") or [])[:3])
@@ -367,7 +419,7 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
     ctx = main_goal.Context(ws)
     who = str(doc["grouped_by"]).strip()
     out: dict[str, Any] = {"opened": [], "attached": [], "repeats": [], "unsure": [],
-                           "merge_offers": []}
+                           "merge_offers": [], "no_effect": []}
     from detectors.core import scope
     cluster = scope.load_cluster(ws / "cluster.yaml")
     day_files: dict[str, Optional[dict[str, Any]]] = {}
@@ -442,7 +494,9 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
             title=str(g["title"]), cause_label=label,
             baseline=store.snapshot_baseline(ws, snap),
             goal={"goal_id": None, "priority": None, "step": None,
-                  "why": None if g.get("goal") else g.get("goal_why")},
+                  "why": None if g.get("goal") else g.get("goal_why"),
+                  **({} if g.get("goal") or not g.get("no_goal") else
+                     {"no_goal": g["no_goal"], "hides": [str(h) for h in g.get("hides") or []]})},
             opened_by=who, opened_from="signals", at=at)
         for r in rows:
             for d in r["days"]:
@@ -475,6 +529,10 @@ def apply(workspace: Path, doc: Mapping[str, Any], *, at: Optional[str] = None,
                 cluster_id=cluster.cluster_id, pool_id=pool, case_id=case["case_id"], at=at,
                 refs=[f"cases/{case['case_id']}/case.json", f"cases/{o['case_id']}/case.json"])
             out["merge_offers"].append(str(path))
+        asked = no_goal.ask_no_effect(ws, case, day=snap, at=at,
+                                      goals=ctx.goals.get(pool) or {})
+        if asked is not None:
+            out["no_effect"].append(str(asked))
         for fp in fps:
             pending.pop(fp, None)
         out["opened"].append(case["case_id"])
@@ -587,14 +645,25 @@ def answer_unsure(workspace: Path, item: Mapping[str, Any], ans: Mapping[str, An
     said = (f"{who} said they are {'one problem' if choice == 'one-case' else 'different problems'}"
             f", answering grouping question {iid}" + (f": {note}" if note else "."))
     groups = [g for g in draft(ws)["groups"] if g["signals"][0] in waiting]
+    if not groups:
+        return ("nothing to do: its flags wait for their pool's waste question "
+                f"({no_goal.WASTE_KIND})" + left)
+    waiting = [g["signals"][0] for g in groups]
     if choice == "one-case":
         heading = next((l[2:].strip() for l in inbox.item_text(item).splitlines()
                         if l.startswith("# ")), "")
         title = heading.split("Grouping question:", 1)[-1].strip() or groups[0]["title"]
         goals = {g["goal"] for g in groups}
         goal = goals.pop() if len(goals) == 1 else None
-        groups = [dict(groups[0], title=title, goal=goal,
-                       goal_why=None if goal else "not linked to a goal yet",
+        ctx = main_goal.Context(ws)
+        sigs = [pending[fp]["signal"] for fp in waiting]
+        why = ({"goal_why": None, "no_goal": None, "hides": []} if goal or
+               not no_goal.needs_reason(sigs, str(groups[0]["pool"]), ctx,
+                                        no_goal.pool_waste(ws))
+               else {"goal_why": f"{who} grouped them, and no flag links to a goal of pool "
+                                 f"{groups[0]['pool']}", "no_goal": no_goal.NO_EFFECT,
+                     "hides": []})
+        groups = [dict(groups[0], title=title, goal=goal, **why,
                        signals=list(waiting), reason=said)]
     else:
         distinct_labels(groups)

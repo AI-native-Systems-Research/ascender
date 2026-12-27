@@ -400,6 +400,8 @@ INPUT_WHAT = {
     "early-refit": "re-tune checks set up from little data",
     "setup": "fix something on this machine or in its access",
     "checks-review": "choose which checks open findings",
+    "no-effect": "say which goal a finding is about",
+    "waste-goal": "say whether waste is a goal for a pool",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -424,6 +426,7 @@ AFFECTS = {
     "early-refit": "what the pool's daily checks warn about",
     "setup": "the findings it lists wait until it is fixed",
     "checks-review": "which checks open findings, on every pool",
+    "waste-goal": "the pool's waste warning signs wait for it",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.
@@ -2016,11 +2019,11 @@ KIND_LIST = {
                                "goal-not-known", "hand-score", "code-review")},
     **{k: "either-way" for k in ("staleness", "try-again", "change-recheck", "follow-up",
                                  "draft-approval", "grouping-unsure", "which-case",
-                                 "merge-offer", "due", "plan-approval")},
+                                 "merge-offer", "due", "plan-approval", "no-effect")},
     **{k: "daily-checks" for k in ("metric-change", "rule-change", "rule-promotion",
                                    "early-refit", "objective-change", "pool-change",
                                    "rule-approval", "baselines-update", "fact-approval",
-                                   "checks-review")},
+                                   "checks-review", "waste-goal")},
     "handoff": "handoffs",
 }
 #: The list of the findings whose next step needs a session with you (state
