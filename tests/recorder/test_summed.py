@@ -207,7 +207,7 @@ def test_the_back_fill_preview_sends_nothing_and_says_what_it_skips(recorded, ca
     assert not (recorded / "snapshots" / DAY.isoformat() / "series-count-summed.json").exists()
 
 
-def test_a_guessed_total_is_refused_until_the_counts_are_saved(recorded, capsys, monkeypatch):
+def test_a_guessed_total_is_refused_until_the_counts_are_saved(no_pause_floor, recorded, capsys, monkeypatch):
     sent = []
     monkeypatch.setattr(record, "client_from_workspace", lambda _w: _Recording(sent))
     args = ["record", "backfill-summed", "--from", str(DAY), "--workspace", str(recorded),

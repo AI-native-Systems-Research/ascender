@@ -3,7 +3,10 @@
 Worked out from saved data only (the map's goal row, the days a finding was
 seen, its ID), never by an agent. Inside a pool, the order is:
 
-  1. goals missed, by how far over the goal they are (the most first);
+  1. goals missed, by how far over the goal they are (the most first),
+     then a goal missed by an amount that can't be worked out (a value of
+     zero, or a target that can't be read): it is still a miss, so it
+     comes before every goal that was met or not checked;
   2. then goal priority (1 first; no priority last);
   3. then the number of days seen (the most first);
   4. then the newest day seen (the newest first), then the finding ID, so
@@ -138,9 +141,11 @@ def _newest(days: Iterable[str]) -> Optional[int]:
 def key(f: Mapping[str, Any]) -> tuple:
     """The sort key: sort ascending and the worst comes first."""
     x = miss(f)
+    missed = (f.get("goal") or {}).get("result") == "missed"
     days = _days(f)
     newest = _newest(days)
-    return ((x is None, -(x or 0.0)), _priority(f), -len(set(days)),
+    tier = 0 if x is not None else 1 if missed else 2
+    return ((tier, -(x or 0.0)), _priority(f), -len(set(days)),
             (newest is None, -(newest or 0)), str(f.get("case_id") or ""))
 
 

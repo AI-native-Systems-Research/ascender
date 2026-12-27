@@ -370,9 +370,19 @@ def test_draft_fills_the_file_and_it_loads(ws, tmp_path):
 
 
 def test_one_pool_alone_in_its_namespace_needs_no_server_label(ws, tmp_path):
+    res, _ = _draft(ws, tmp_path, ["3"])
+    cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
+    assert cl.pool("gamma").server_label is None
+
+
+def test_a_pool_picked_alone_beside_an_unpicked_one_still_gets_a_server_label(ws, tmp_path):
+    # beta-pool shares shared-serving but is not picked (#252): its servers
+    # are in the namespace too, so alpha must still be told apart.
     res, _ = _draft(ws, tmp_path, ["shared-serving/alpha-pool"])
     cl = scope.cluster_from_dict(yaml.safe_load(res["text"]))
-    assert cl.pool("alpha").server_label is None
+    assert [p.id for p in cl.pools] == ["alpha"]
+    assert cl.pool("alpha").server_label == scope.ServerLabel("llm_d_ai_model", "alpha")
+    assert any("server_label llm_d_ai_model=alpha" in n for n in res["notes"])
 
 
 def test_a_pool_with_no_servers_still_drafts_and_says_why(ws, tmp_path):
@@ -424,6 +434,14 @@ def test_model_from_an_env_reference(ref):
     assert cd.model_of(tpl) == "made-up/m-2"
 
 
+@pytest.mark.parametrize("args", [
+    ["vllm", "serve", "/models/m-3", "--served_model_name", "made-up/m-3"],
+    ["--model", "/models/m-3", "--served_model_name=made-up/m-3"]])
+def test_served_model_name_written_with_underscores(args):
+    tpl = {"spec": {"containers": [{"args": args}]}}
+    assert cd.model_of(tpl) == "made-up/m-3"
+
+
 def test_model_left_out_when_the_env_reference_cannot_be_filled_in():
     tpl = {"spec": {"containers": [{
         "args": ["--model", "$(MODEL_NAME)"],
@@ -453,14 +471,23 @@ def test_approve_writes_cluster_yaml_with_the_owners_words(ws, tmp_path):
 @pytest.mark.parametrize("who,quote,why", [
     ("agent", "{code}", "not a person"),
     ("ascender", "{code}", "not a person"),
-    ("Pat", "yes", "short code"),
+    ("Pat", " ", "own words"),
 ])
-def test_approve_refuses_without_a_person_and_the_code(ws, tmp_path, who, quote, why):
+def test_approve_refuses_without_a_person_and_their_words(ws, tmp_path, who, quote, why):
     res, _ = _draft(ws, tmp_path, ["1"])
     with pytest.raises(cd.DiscoverError, match=why):
         cd.approve(ws, digest=res["code"], who=who, environ={},
                    quote=quote.format(code=res["code"]))
     assert not (ws / "cluster.yaml").exists()
+
+
+def test_a_plain_yes_writes_cluster_yaml_and_the_event_says_so(ws, tmp_path):
+    """Issue #418: --digest names the draft; the owner's words need not hold it."""
+    res, _ = _draft(ws, tmp_path, ["1"])
+    assert cd.approve(ws, digest=res["code"], who="Pat", environ={},
+                      quote="yes, write it")["state"] == "written"
+    [ev] = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == cd.CREATED]
+    assert ev["detail"]["reply_has_code"] is False
 
 
 def test_approve_is_refused_unattended(ws, tmp_path):
@@ -765,7 +792,7 @@ def test_ca_next_step_drafts_then_waits_for_one_go(ws, tmp_path):
     _cluster_yaml_with_context(ws)
     text = "\n".join(cd.ca_next_words(ws, tmp_path / "ca.pem"))
     assert text.startswith("Next, draft a cluster change")
-    assert "on the owner's go (their reply holds the code)" in text
+    assert "on the owner's go (the agent passes the code)" in text
     assert "ascender cluster change approve" in text
 
 

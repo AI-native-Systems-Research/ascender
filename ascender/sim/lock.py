@@ -25,6 +25,13 @@ full disk) counts as held for GRACE_S seconds after it was last written (a
 run starting now), and after that as stale: the next run clears it. Its
 process can't be named, so nothing could ever clear it otherwise.
 
+Only a run that could not make the lock reads it and, when it is stale,
+removes it, and it does both while it holds a flock on the lock's folder.
+So two runs that find the same stale lock clear it one after the other:
+the second reads the lock the first just took (or none yet) and stops.
+Without it, the second could remove the lock the first had just made,
+and both would run.
+
 `holder(ws)` reads who holds it now (ascender move-on says "busy" then).
 `hold` says when it cleared a stale lock: the record it yields has
 `took_over`, the words for the run that left it (or None), so the run's
@@ -158,6 +165,20 @@ def _create(p: Path, text: str) -> None:
 
 
 @contextlib.contextmanager
+def _clearing(folder: Path) -> Iterator[None]:
+    """An exclusive flock on the lock's folder, held while a run reads a
+    lock it could not make and, when stale, removes it (the module doc).
+    Other runs wait; closing the folder lets go of the flock."""
+    import fcntl  # stdlib, POSIX only
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
 def hold(ws: Path, what: str) -> Iterator[dict[str, Any]]:
     """Hold the workspace's BLIS lock while the block runs. Raises Busy when
     a live process holds it. A lock left by a process that is gone is
@@ -173,13 +194,14 @@ def hold(ws: Path, what: str) -> Iterator[dict[str, Any]]:
         try:
             _create(p, json.dumps(rec, sort_keys=True) + "\n")
         except FileExistsError:
-            doc = _read(p)
-            if (doc is None and not _unreadable_stale(p)) or (doc is not None and alive(doc)):
-                raise Busy("another BLIS run holds this workspace's lock, so this one does "
-                           "not start (one BLIS run at a time): "
-                           + words(doc or {"what": STARTING})) from None
-            with contextlib.suppress(FileNotFoundError):
-                p.unlink()          # stale: its process is gone, or it was never written
+            with _clearing(p.parent):
+                doc = _read(p)
+                if (doc is None and not _unreadable_stale(p)) or (doc is not None and alive(doc)):
+                    raise Busy("another BLIS run holds this workspace's lock, so this one does "
+                               "not start (one BLIS run at a time): "
+                               + words(doc or {"what": STARTING})) from None
+                with contextlib.suppress(FileNotFoundError):
+                    p.unlink()      # stale: its process is gone, or it was never written
             took_over = stale_words(doc)
             continue
         break

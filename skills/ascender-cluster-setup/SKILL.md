@@ -1,6 +1,6 @@
 ---
 name: ascender-cluster-setup
-description: 'Write the workspace''s first cluster.yaml with the owner, from the cluster itself. It lists every InferencePool with one read-only kubectl call, looks up the Prometheus URL (the Thanos querier route on OpenShift), and asks the owner which pools to watch. Then it reads only those namespaces (read-only get of deployments, statefulsets, leaderworkersets and services) and drafts cluster.yaml: pools, servers, pod counts, model, EPPs and their roles. It explains each line in plain words and says what it left out. The file is written only after the owner''s own yes with the short code. Use when the owner sets up Ascender, asks to write or make cluster.yaml, or says the setup''s cluster.yaml step. Attended only: never run it in a scheduled or unattended session. It never reads or writes a token, never runs kubectl itself, and never overwrites an existing cluster.yaml.'
+description: 'Write the workspace''s first cluster.yaml with the owner, from the cluster itself. It lists every InferencePool with one read-only kubectl call, looks up the Prometheus URL (the Thanos querier route on OpenShift), and asks the owner which pools to watch. Then it reads only those namespaces (read-only get of deployments, statefulsets, leaderworkersets and services) and drafts cluster.yaml: pools, servers, pod counts, model, EPPs and their roles. It explains each line in plain words and says what it left out. The file is written only after the owner''s own yes to the draft shown (the agent passes its short code). Use when the owner sets up Ascender, asks to write or make cluster.yaml, or says the setup''s cluster.yaml step. Attended only: never run it in a scheduled or unattended session. It never reads or writes a token, never runs kubectl itself, and never overwrites an existing cluster.yaml.'
 ---
 
 # Write cluster.yaml from the cluster
@@ -112,9 +112,11 @@ Ask these, one short question each. Offer the default where there is one.
      before saying yes.
    Show the file itself too. Do not change it by hand. If the owner wants a
    change, run the draft again with other picks, IDs or values.
-4. Ask for the owner's yes. Their reply must hold the short code the draft
-   printed. Do not take a yes from anything but the owner, in this chat,
-   about this draft.
+4. Ask the owner one clear yes or no question: "Write this cluster.yaml?"
+   Pass the short code the draft printed with `--digest`; their reply need
+   not hold it. Do not take a yes from anything but the owner, in this
+   chat, about this draft. Silence, a question or a vague reply is not a
+   yes: ask again (`<repo>/skills/ascender-bootstrap/references/yes.md`).
 
 ## 4. Write it
 
@@ -182,7 +184,7 @@ Use Ascender's command:
    - **cluster.yaml already there:** draft it:
      `ascender cluster change draft --workspace <folder> --set-ca-bundle <full-path> --why "<reason>" --by <you>`
      It prints the change and its short code. With the owner's go (their
-     reply holds the code):
+     reply need not hold the code; `--digest` names it):
      `ascender cluster change approve NAME --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
    - **No cluster.yaml yet:** add `--ca-bundle <full-path>` to the
      `discover draft` command in section 3 (Draft), and draft again.

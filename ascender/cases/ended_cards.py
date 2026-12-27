@@ -56,6 +56,11 @@ def answering(iid: Optional[str]) -> Iterator[None]:
         _ANSWERING.reset(token)
 
 
+def being_answered() -> Optional[str]:
+    """The item whose answer is being acted on now (`answering`), or None."""
+    return _ANSWERING.get()
+
+
 def _into(case: Mapping[str, Any]) -> Optional[str]:
     into = (case.get("closed") or {}).get("into") or (case.get("links") or {}).get(
         "merged_into")

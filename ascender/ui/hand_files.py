@@ -289,18 +289,27 @@ def _shape(ws: Path, pools: Sequence[str]) -> dict[str, Any]:
     except _READ_ERRORS as exc:
         sec["problem"] = str(exc)
         return sec
+    raw_def = raw.get("defaults") or {}
     raw_pools = {str(k): v or {} for k, v in (raw.get("pools") or {}).items()}
-    for pid in sorted(set(pools) | set(cfg)):
-        s = cfg.get(pid) or {"bands": {}, "new_share": shape.DEFAULT_NEW_SHARE,
-                             "min_requests": shape.DEFAULT_MIN_REQUESTS}
-        own = raw_pools.get(pid) or {}
-        rows = [{"key": f"bands.{d}", "value": _text(s["bands"][d]), "set": "this pool",
-                 "note": None} if d in s["bands"] else
-                {"key": f"bands.{d}", "value": "no band", "set": "default",
-                 "note": "measured and written; fires nothing"} for d in shape.DIMENSIONS]
-        rows += [{"key": k, "value": _text(s[k]), "set": "this pool" if k in own else "default",
-                  "note": None} for k in ("new_share", "min_requests")]
-        sec["groups"].append({"name": _pool_name(pid, pools), "problem": None, "rows": rows})
+
+    def rows(s: Mapping[str, Any], own: Mapping[str, Any]) -> list[dict[str, Any]]:
+        # A pool's own bands: replace the defaults' bands: whole, as shape._check does.
+        def src(k: str) -> str:
+            return "this pool" if k in own else "file defaults" if k in raw_def else "default"
+        out = [{"key": f"bands.{d}", "value": _text(s["bands"][d]), "set": src("bands"),
+                "note": None} if d in s["bands"] else
+               {"key": f"bands.{d}", "value": "no band", "set": src("bands"),
+                "note": "measured and written; fires nothing"} for d in shape.DIMENSIONS]
+        out += [{"key": k, "value": _text(s[k]), "set": src(k), "note": None}
+                for k in ("new_share", "min_requests")]
+        return out
+
+    # The pools shape.yaml does not list take its defaults: (shape._settings).
+    sec["groups"].append({"name": "every pool, unless it says its own", "problem": None,
+                          "rows": rows(shape._settings(cfg, shape.DEFAULTS_KEY), {})})
+    for pid in sorted((set(pools) | set(cfg)) - {shape.DEFAULTS_KEY}):
+        sec["groups"].append({"name": _pool_name(pid, pools), "problem": None,
+                              "rows": rows(shape._settings(cfg, pid), raw_pools.get(pid) or {})})
     return sec
 
 

@@ -88,6 +88,7 @@ import yaml
 from ascender import ledger, unattended
 from detectors.core import files as fileio
 from detectors.core import scope
+from detectors.core import cli_args
 
 ROOT = "bootstrap"
 DRAFT = "files-draft"
@@ -531,7 +532,7 @@ def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence
                          "collect.yaml by hand to change it")
     if "recording.yaml" not in todo and (days is not None or start is not None):
         raise FilesError("recording.yaml is there already, so --days and --start are not "
-                         "used; edit recording.yaml by hand to change it")
+                         "used; to change its start, run `ascender recording set-start DAY`")
     if "recording.yaml" in todo:
         s = start_day(ws, today=today, days=days, start=start)
         texts["recording.yaml"] = render_recording(s["start"], day)
@@ -701,16 +702,16 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
     meta, datas = _read_draft(Path(draft_ws) if draft_ws else ws)
     sha = str(meta["sha256"])
     code = sha[:CODE_LEN]
+    has_code = None
     if bundle is not None:
         _bundle_ok(bundle, "files", sha)
     else:
+        from ascender import owner_words
         want = str(digest or "").strip().lower()
         if len(want) < CODE_LEN or not sha.startswith(want):
             raise FilesError(f"the draft's short code is {code}, the answer names "
                              f"{want or 'none'}; show the owner the newer draft")
-        if code not in str(quote or ""):
-            raise FilesError(f"the owner's words do not hold the draft's short code ({code}); "
-                             "a yes names it")
+        has_code = owner_words.check(code, quote, FilesError)
     try:
         cid = scope.load_cluster(ws / "cluster.yaml").cluster_id
     except scope.ScopeError as exc:
@@ -757,6 +758,8 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
               "notes": meta.get("notes") or []}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=cid, pool_id=ledger.CLUSTER,
                      key=["written", sha, written, at], at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -815,8 +818,8 @@ def run(args: Any) -> int:
                 print(f"--- {name}")
                 print(text, end="")
             print()
-            print(f"nothing is written until the owner says yes with the code {res['code']}; "
-                  "then:")
+            print(f"nothing is written until the owner says yes (the agent "
+                  f"passes {res['code']} with --digest; their reply need not hold it). Then:")
             print(f"  ascender bootstrap files approve {ws_arg(ws)} --digest {res['code']} "
                   "--who <name> "
                   "--quote \"<their words>\"")
@@ -831,6 +834,8 @@ def run(args: Any) -> int:
         print(f"written: {', '.join(res['written'])} (event {res['event']})")
         if res["left"]:
             print(_left_words(res["left"]))
+        from ascender import owner_words
+        print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")
@@ -861,7 +866,7 @@ def add_parser(sub: Any) -> None:
                    help="the components a repo holds, for a name Ascender does not know")
     c.add_argument("--env", action="append", metavar="NAME",
                    help="an env name whose value may be stored; repeat (default: none)")
-    c.add_argument("--days", type=int, default=None,
+    c.add_argument("--days", type=cli_args.at_least(1), default=None,
                    help=f"how many finished days back the recording starts (default "
                         f"{DEFAULT_DAYS}; never before the oldest day Prometheus holds)")
     c.add_argument("--start", default=None, metavar="DAY|first",

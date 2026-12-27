@@ -20,9 +20,12 @@ The watched names are inputs, never built in. The import is refused when:
   - the results name a watched cluster, namespace or pool: in JSON or YAML
     under a key like cluster, cluster_id, context, namespace, namespaces,
     pool or inference_pool (or as the name of an InferencePool object), or
-    in a Prometheus label such as namespace="..." or pool="..." in the raw
-    metrics logs;
-  - a watched cluster's or pool's name appears anywhere in a text file;
+    in a Prometheus label such as namespace="..." or pool="..." in any
+    file;
+  - a watched cluster's or pool's name appears anywhere in any file,
+    whatever its suffix or size (a file whose name ends in `.gz` is read
+    unpacked, as `<name>.json.gz` is read as JSON);
+  - a `.gz` file can't be unpacked (it could hold either);
   - the results name no cluster or namespace at all (it can't be told where
     they ran: missing is never "somewhere else");
   - the folder holds a symlink, or the study has no parent with an approved
@@ -40,11 +43,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gzip
 import json
 import os
 import re
 import shutil
 import sys
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -69,6 +74,13 @@ ID_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 class Refused(Exception):
     pass
+
+
+def _open_text(p: Path):
+    """The file's text, unpacked when its name ends in `.gz`."""
+    if p.name.lower().endswith(".gz"):
+        return gzip.open(p, "rt", encoding="utf-8", errors="replace", newline="")
+    return open(p, encoding="utf-8", errors="replace", newline="")
 
 
 def _token(name: str) -> re.Pattern:
@@ -117,38 +129,63 @@ def scan(results: Path, watched_clusters: list[str],
                 raise Refused(f"{p}: symlinks are not imported")
             rel = p.relative_to(results).as_posix()
             files[rel] = R.sha256_file(p)
-            if p.suffix.lower() not in TEXT_SUFFIXES or p.stat().st_size > MAX_TEXT:
-                continue
-            text = p.read_bytes().decode("utf-8", errors="replace")
-            if p.suffix.lower() == ".json":
-                try:
-                    _walk_values(json.loads(text), rel, named)
-                except ValueError:
-                    pass
-            elif p.suffix.lower() in (".yaml", ".yml"):
-                try:
-                    import yaml
-                    for doc in yaml.safe_load_all(text):
-                        _walk_values(doc, rel, named)
-                except Exception:  # unparseable YAML: the text scans below still run
-                    pass
-            elif p.suffix.lower() == ".jsonl":
-                for line in text.splitlines():
-                    try:
-                        _walk_values(json.loads(line), rel, named)
-                    except ValueError:
-                        pass
-            for m in LABEL.finditer(text):
+            packed = p.name.lower().endswith(".gz")
+            suffix = (Path(p.stem) if packed else p).suffix.lower()
+            try:
+                if suffix in TEXT_SUFFIXES and p.stat().st_size <= MAX_TEXT:
+                    _parse(p, suffix, rel, named)
+                _scan_lines(p, rel, tokens, named)
+            except (EOFError, gzip.BadGzipFile, zlib.error) as e:
+                if not packed:
+                    raise
+                raise Refused(f"{rel}: can't be unpacked ({e}), so it can't be checked for "
+                              "the watched names; it is not imported") from None
+    return {**named, "files": files}
+
+
+def _parse(p: Path, suffix: str, rel: str, named: dict) -> None:
+    """Names under known keys in a JSON, YAML or JSONL file."""
+    with _open_text(p) as fh:
+        text = fh.read(MAX_TEXT + 1)
+    if len(text) > MAX_TEXT:      # a .gz file unpacked to more than the cap
+        return
+    if suffix == ".json":
+        try:
+            _walk_values(json.loads(text), rel, named)
+        except ValueError:
+            pass
+    elif suffix in (".yaml", ".yml"):
+        try:
+            import yaml
+            for doc in yaml.safe_load_all(text):
+                _walk_values(doc, rel, named)
+        except Exception:  # unparseable YAML: the line scan still runs
+            pass
+    elif suffix == ".jsonl":
+        for line in text.splitlines():
+            try:
+                _walk_values(json.loads(line), rel, named)
+            except ValueError:
+                pass
+
+
+def _scan_lines(p: Path, rel: str, tokens: list, named: dict) -> None:
+    """Metric labels and watched-name mentions, line by line. Every file is
+    read this way, whatever its suffix or size: a file left unread could hold
+    the watched cluster's data and still be copied into the study."""
+    left = list(tokens)
+    with _open_text(p) as fh:
+        for i, line in enumerate(fh, 1):
+            for m in LABEL.finditer(line):
                 lab = m.group(1).lower()
                 kind = ("namespaces" if "namespace" in lab else
                         "clusters" if "cluster" in lab else "pools")
                 named[kind].append((m.group(2), f"{rel} ({m.group(1)} label)"))
-            for kind, name, rx in tokens:
-                for i, line in enumerate(text.splitlines(), 1):
-                    if rx.search(line):
-                        named[kind].append((name, f"{rel}:{i}"))
-                        break
-    return {**named, "files": files}
+            for t in list(left):
+                kind, name, rx = t
+                if rx.search(line):
+                    named[kind].append((name, f"{rel}:{i}"))
+                    left.remove(t)
 
 
 def _parent(study: Path) -> tuple[Path, dict]:

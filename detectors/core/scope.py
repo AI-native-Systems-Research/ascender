@@ -226,6 +226,14 @@ class Cluster:
         """True when the pool's namespace holds more than one declared pool."""
         return len(self.pools_in_namespace(self.pool(pool_id).namespace)) > 1
 
+    def narrows_by_label(self, pool_id: str) -> bool:
+        """True when rows in the pool's namespace must be narrowed to the
+        pool's own: several declared pools share it, or the pool declares a
+        server_label (its namespace may hold an InferencePool the owner did
+        not pick, issues #252 and #351). The rule `collect.infer.pod_pools`
+        uses. `shares_namespace` stays "more than one declared pool"."""
+        return self.shares_namespace(pool_id) or self.pool(pool_id).server_label is not None
+
     def namespaces(self) -> list[str]:
         return sorted({p.namespace for p in self.pools})
 
@@ -982,6 +990,15 @@ def _blank(m: "re.Match[str]") -> str:
     return " " * len(m.group(0))
 
 
+#: A quoted string in any of PromQL's three quote styles.
+_QUOTED_TEXT = r"""(?:"([^"]*)"|'([^']*)'|`([^`]*)`)"""
+#: `__name__="..."` or `__name__=~"..."` in a `{...}` block.
+_NAME_IN_BLOCK = re.compile(r"__name__\s*=~?\s*" + _QUOTED_TEXT)
+#: Prometheus 3's quoted metric name: a string with no label before it,
+#: `{"vllm:x", ...}`.
+_QUOTED_NAME = re.compile(r"(?:\{|,)\s*" + _QUOTED_TEXT + r"\s*(?=,|\})")
+
+
 def iter_selectors(promql: str) -> Iterator[Selector]:
     """Every series selector in a PromQL text, in order.
 
@@ -1004,9 +1021,9 @@ def iter_selectors(promql: str) -> Iterator[Selector]:
             name, start = before.group(1), before.start(1)
         block = promql[m.start(): m.end()]
         if name is None:
-            nm = re.search(r'__name__\s*=~?\s*"([^"]*)"', block)
+            nm = _NAME_IN_BLOCK.search(block) or _QUOTED_NAME.search(block)
             if nm:
-                name = nm.group(1)
+                name = next(g for g in nm.groups() if g is not None)
         found.append(Selector(name, block, start))
         for i in range(start, m.end()):
             taken[i] = " "
@@ -1145,5 +1162,7 @@ def _strip_vars(block: str) -> str:
 
 
 def _alternatives(name: str) -> list[str]:
-    """`a|b` from a __name__ regex, or the plain name."""
-    return [part.strip("()^$") for part in name.split("|")] if "|" in name else [name]
+    """`a|b` from a __name__ regex, or the plain name. Anchors and brackets
+    go with or without a `|`: "^vllm:x$" is a vllm: name, as "^(vllm:x|vllm:y)$"
+    is two."""
+    return [part.strip("()^$") for part in name.split("|")]

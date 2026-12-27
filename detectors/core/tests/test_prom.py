@@ -224,6 +224,19 @@ def test_token_echoed_by_server_is_scrubbed_from_body_and_error():
     assert TOKEN not in blob and "***" in blob
 
 
+@pytest.mark.parametrize("cut", [prom.MAX_ERROR_DETAIL, prom.MAX_RAW_TEXT])
+def test_token_split_by_the_cut_is_scrubbed_first(cut, tmp_path):
+    w = replies.ReplyWriter(tmp_path / "replies.jsonl")
+    text = "x" * (cut - 20) + f"{TOKEN} end"      # the cut splits the token
+    c, _ = client(FakeResp(502, None, text), retry=prom.NO_RETRY, recorder=w)
+    r = c.query("up")
+    c.close()
+    start = TOKEN[:20]
+    assert start not in (r.failure.text or "")
+    assert start not in json.dumps(r.to_record())
+    assert start not in (tmp_path / "replies.jsonl").read_text()
+
+
 def test_placeholder_can_be_redacted_form():
     c, _ = client(ConnectionError(f"x {TOKEN}"), retry=prom.NO_RETRY,
                   placeholder=safety.PLACEHOLDER_REDACTED)

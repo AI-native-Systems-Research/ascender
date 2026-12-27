@@ -268,3 +268,43 @@ def test_compute_takes_spans_and_none_is_the_whole_day(tmp_path):
     assert v == pytest.approx(0.5) and facts["requests"] == 60 * 20
     day, _ = goals._compute(m, views[tf.POOL], series, tf.DAY)
     assert day == pytest.approx(60 * 10 / (2880 * 20), rel=1e-3)
+
+
+def _alone(tmp_path, *, label: bool):
+    """cluster.yaml with one pool, `alpha`, alone in its namespace (made up)."""
+    pool = {"id": "alpha", "namespace": "alpha-ns", "inference_pool": "alpha-pool"}
+    if label:
+        pool["server_label"] = {"name": "app", "value": "alpha"}
+    doc = {"cluster_id": "madeup",
+           "prometheus": {"url": "http://127.0.0.1:9", "token_file": "/nonexistent/token"},
+           "pools": [pool], "epps": [{"name": "alpha-epp", "pool": "alpha", "role": "active"}]}
+    p = tmp_path / "cluster.yaml"
+    p.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    return scope.load_cluster(p)
+
+
+def _views(tmp_path, cluster):
+    """The daily check's view and the fast path's so-far view of `alpha`."""
+    from ascender.bootstrap import fast
+    (tmp_path / "snapshots" / tf.DAY).mkdir(parents=True)
+    pool = cluster.pool("alpha")
+    return [goals.pool_views(tmp_path, tf.DAY, cluster)["alpha"],
+            fast._capture_view(pool, cluster, {})]
+
+
+ALPHA = {"namespace": "alpha-ns", "pod": "alpha-0", "app": "alpha"}
+BETA = {"namespace": "alpha-ns", "pod": "beta-0", "app": "beta"}
+
+
+def test_a_labelled_pool_alone_in_cluster_yaml_leaves_out_another_pools_servers(tmp_path):
+    """The namespace may hold an InferencePool the owner did not pick: its
+    servers are not the pool's, even with no other pool declared (#400)."""
+    for view in _views(tmp_path, _alone(tmp_path, label=True)):
+        assert view.server_label == {"name": "app", "value": "alpha"}
+        assert goals._in_pool(ALPHA, view) and not goals._in_pool(BETA, view)
+
+
+def test_a_pool_with_no_label_alone_in_its_namespace_counts_every_server(tmp_path):
+    for view in _views(tmp_path, _alone(tmp_path, label=False)):
+        assert view.server_label is None
+        assert goals._in_pool(ALPHA, view) and goals._in_pool(BETA, view)

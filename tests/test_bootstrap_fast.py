@@ -24,7 +24,7 @@ import pytest
 import yaml
 
 import made_up_cluster as mu
-from ascender import cli, ledger, pool_state, skill_links, unattended
+from ascender import cli, ledger, owner_words, pool_state, skill_links, unattended
 from ascender.bootstrap import fast, status as bstatus
 from ascender.bootstrap.steps import NAMES
 from ascender.collect import kube
@@ -33,6 +33,9 @@ from detectors.core import safety, timing
 
 from test_bootstrap_status import SKILL_NAMES, fake_repo, not_the_real_home, tree
 from test_cluster_discover import FakeKubectl as DiscoverKubectl
+
+#: Commands here run with `--pause 0` (tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("no_pause_floor")
 
 CTX = "made-up/api-fast:6443/me"
 SERVER = "https://api.fast.example.test:6443"
@@ -374,7 +377,7 @@ def _yes1(o: Owner) -> str:
     before = files_in(o.ws) if o.ws.exists() else {}
     home_before = tree(o.home)
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
-    for digest, quote, who in ((code, "yes, go ahead", OWNER), (wrong, f"yes, {wrong}", OWNER),
+    for digest, quote, who in ((code, " ", OWNER), (wrong, f"yes, {wrong}", OWNER),
                                (code, f"yes, {code}", "agent")):
         rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code",
                         "--digest", digest, "--who", who, "--quote", quote)
@@ -384,14 +387,17 @@ def _yes1(o: Owner) -> str:
         m.setenv(unattended.ENV, "1")
         rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code")
         assert rc == 2 and out.startswith("REFUSED:"), out
+    # No code in the owner's words (issue #418): --digest names the reads.
     rc, out = o.run("bootstrap", "fast", "start", "--host", "claude-code", "--digest", code,
-                    "--who", OWNER, "--quote", f"Yes, read it all: {code}")
+                    "--who", OWNER, "--quote", "Yes, read it all")
     assert rc == 0, out
+    assert owner_words.WARNING in out
     assert FAKE_KUBE_TOKEN not in out and FAKE_PROM_TOKEN not in out
     assert o.ws.is_dir() and (fast.stage(o.ws) / "cluster-discover" / "found.json").is_file()
     [ev] = [e for e in ledger.read(ledger.workspace_events(o.ws))
             if e["kind"] == fast.READS]
     assert ev["who"] == OWNER and ev["detail"]["short_code"] == code
+    assert ev["detail"]["reply_has_code"] is False
     assert ev["detail"]["cluster_id"] == CLUSTER_ID
     # The find: one InferencePool get everywhere, one routes read.
     assert len(o.kubectl.calls) == 2
@@ -901,6 +907,48 @@ def test_tweaks_redraft_and_change_the_code(owner):
     assert sorted(goals["pools"]) == ["app-decode", "app-prefill"]
 
 
+def _cluster_pools(o: Owner) -> dict[str, dict[str, Any]]:
+    cluster = yaml.safe_load((fast.stage(o.ws) / "cluster.yaml").read_text())
+    return {p["id"]: p for p in cluster["pools"]}
+
+
+def test_a_pool_picked_alone_beside_an_unpicked_one_gets_a_server_label(owner):
+    # app-prefill shares the namespace but is not picked (#352): its servers
+    # are there too, so app-decode must still be told apart.
+    o = owner
+    _yes1(o)
+    o.make_token()
+    _draft(o, "--pick", f"{NS1}/app-decode")
+    pools = _cluster_pools(o)
+    assert list(pools) == ["app-decode"]
+    assert pools["app-decode"]["server_label"] == {"name": "llm_d_ai_guide",
+                                                   "value": "app-decode-guide"}
+
+
+def test_a_pool_beside_a_dropped_one_gets_a_server_label(owner):
+    o = owner
+    _yes1(o)
+    o.make_token()
+    _draft(o, "--split", "app", "--drop", "app-prefill")
+    pools = _cluster_pools(o)
+    assert sorted(pools) == ["app-decode", "solo"]
+    assert pools["app-decode"]["server_label"] == {"name": "llm_d_ai_guide",
+                                                   "value": "app-decode-guide"}
+    # solo is alone in its namespace.
+    assert "server_label" not in pools["solo"]
+
+
+def test_a_joined_pair_alone_in_its_namespace_gets_no_server_label(owner):
+    o = owner
+    _yes1(o)
+    o.make_token()
+    _draft(o, "--pick", f"{NS1}/app-decode", "--pick", f"{NS1}/app-prefill")
+    pools = _cluster_pools(o)
+    assert list(pools) == ["app"]
+    assert pools["app"]["inference_pool"] == ["app-decode", "app-prefill"]
+    assert "server_label" not in pools["app"]
+
+
 def test_the_answers_file_holds_goal_overrides(owner):
     o = owner
     _yes1(o)
@@ -939,7 +987,7 @@ def test_yes2_refusals_write_nothing(owner):
     before = files_in(o.ws)
     home_before = tree(o.home)
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
-    for digest, quote in ((code, "yes, go ahead"), (wrong, f"yes, {wrong}")):
+    for digest, quote in ((code, " "), (wrong, f"yes, {wrong}")):
         rc, out = o.run(*argv, "--digest", digest, "--who", OWNER, "--quote", quote)
         assert rc == 1 and out.startswith("STOPPED"), out
         assert files_in(o.ws) == before and tree(o.home) == home_before
@@ -967,6 +1015,9 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     code = got["code"]
     rc, out = o.run(*_approve_argv(o, code), "--pause", "0")
     assert rc == 0, out
+    assert owner_words.WARNING in out
+    [ap] = [e for e in ledger.read(ledger.workspace_events(o.ws)) if e["kind"] == fast.APPROVED]
+    assert ap["detail"]["reply_has_code"] is True
     # Every file, through today's writers.
     assert (o.ws / "cluster.yaml").is_file()
     for n in ("recording.yaml", "repos.yaml", "collect.yaml"):
@@ -999,8 +1050,9 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     for kind in ("fast-reads", "bootstrap-guard-written", "skills-linked",
                  "cluster-yaml-created", "bootstrap-files-written", "fitted-adopted",
                  "bootstrap-baselines-written", "objective-confirmed",
-                 "bootstrap-cost-written", "so-far-captured", "fast-approved"):
+                 "bootstrap-cost-written", "fast-approved"):
         assert kind in kinds, (kind, kinds)
+    assert "so-far-captured" not in kinds         # the capture is its own command (#424)
     for e in evs:
         if e["kind"] in ("bootstrap-guard-written", "skills-linked", "cluster-yaml-created",
                          "bootstrap-files-written", "fitted-adopted",
@@ -1017,8 +1069,12 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     assert "--without cluster-change" in out
     assert "phase F of docs/starter/setup.html (the schedule) is yours" in out
 
-    # The second capture ran on the real workspace, and the rules ran on it.
+    # The second capture runs on the real workspace, and the rules run on it.
+    assert "`ascender bootstrap fast capture --workspace" in out, out
+    rc, out = o.run("bootstrap", "fast", "capture", "--pause", "0")
+    assert rc == 0, out
     assert "the rules ran on it" in out or "rules could not be run" in out, out
+    assert "so-far-captured" in [e["kind"] for e in ledger.read(ledger.workspace_events(o.ws))]
     assert (o.ws / "so-far" / "ws" / "snapshots").is_dir()
     for pid in ("app", "solo"):
         assert (o.ws / "so-far" / "ws" / "snapshots" / datetime.now(timezone.utc).date()
@@ -1103,6 +1159,24 @@ def test_yes2_resumes_after_a_part_fails_without_rewriting(owner):
     assert len(created) == 1
     [ap] = [e for e in ledger.read(ledger.workspace_events(o.ws))
             if e["kind"] == "fast-approved"]
+
+
+def test_a_written_codex_guard_part_is_done_on_resume(tmp_path, monkeypatch):
+    """Codex can't hold some rules, so once Ascender's are written the guard
+    check says "owner", not "done". A resume must take the part as written,
+    not as changed since the owner's yes."""
+    from ascender.bootstrap import guard
+    for name in unattended.NAMES:
+        monkeypatch.delenv(name, raising=False)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    plan = guard.plan(ws, "codex")
+    part = {"name": "guard", "kind": "guard", "host": "codex", "sha256": plan["sha256"]}
+    bundle = {"code": plan["sha256"][:12], "parts": [part]}
+    assert fast._part_state(ws, bundle, part, {}) == "todo"
+    guard.write(ws, "codex", bundle=bundle, who="Avery", quote="fast path x", environ={})
+    assert guard.check(ws, "codex")["state"] == "owner"
+    assert fast._part_state(ws, bundle, part, {}) == "done"
 
 
 def test_yes2_resumes_when_a_part_stops_mid_way(owner):

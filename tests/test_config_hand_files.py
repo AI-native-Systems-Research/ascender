@@ -87,6 +87,40 @@ def test_each_value_says_whether_the_file_or_the_default_set_it(ws):
     assert shape["bands.tier_mix"]["set"] == "this pool"
 
 
+def test_shape_shows_the_defaults_block_each_unlisted_pool_takes(ws):
+    # bootstrap files and `checks answer` write shape.yaml with a defaults: block
+    # only; every pool then takes those bands (shape._settings).
+    from ascender import shape as shape_mod
+    from ascender.bootstrap import files as bfiles
+    _write(ws, "shape.yaml", bfiles.render_shape("2026-01-31"))
+    sec = _sec(ws, "shape.yaml")
+    assert sec["problem"] is None
+    assert not any("*" in g["name"] for g in sec["groups"])
+    every = _rows(sec, "every pool")
+    mine = _rows(sec, f"pool {POOL}")
+    for dim, band in shape_mod.DEFAULT_BANDS.items():
+        for rows in (every, mine):
+            assert rows[f"bands.{dim}"]["value"] == hand_files._text(float(band))
+            assert rows[f"bands.{dim}"]["set"] == "file defaults"
+    assert mine["bands.request_rate_mean"]["value"] == "no band"
+    assert mine["new_share"]["set"] == "default"
+    # A pool's own bands: replace the defaults' bands whole; its other settings
+    # still come from defaults: when the pool does not give them.
+    _write(ws, "shape.yaml", {"defaults": {"bands": {"tier_mix": 0.1}, "min_requests": 50},
+                              "pools": {POOL: {"bands": {"model_mix": 0.2}},
+                                        "ash": {"new_share": 0.3}}})
+    sec = _sec(ws, "shape.yaml")
+    mine = _rows(sec, f"pool {POOL}")
+    assert mine["bands.model_mix"] == {"key": "bands.model_mix", "value": "0.2",
+                                       "set": "this pool", "note": None}
+    assert mine["bands.tier_mix"]["value"] == "no band"
+    assert mine["min_requests"]["value"] == "50" and mine["min_requests"]["set"] == "file defaults"
+    ash = _rows(sec, "pool ash (not in cluster.yaml)")
+    assert ash["bands.tier_mix"]["value"] == "0.1"
+    assert ash["bands.tier_mix"]["set"] == "file defaults"
+    assert ash["new_share"]["value"] == "0.3" and ash["new_share"]["set"] == "this pool"
+
+
 def test_a_file_that_cant_be_read_is_named_with_its_reason_and_the_rest_shows(ws):
     _write(ws, "tiers.yaml", {"defaults": {"calmness": 1}})
     _write(ws, "stalls.yaml", "defaults: [unclosed\n")

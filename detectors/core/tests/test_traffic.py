@@ -422,6 +422,28 @@ def test_servers_label_cannot_be_inferred_without_traffic_result():
     assert s["unassigned"][0]["label_value"] == "beta-prod"
 
 
+def test_a_pool_whose_label_matches_no_count_has_no_count():
+    # beta's label cannot be inferred: its 2 servers are unassigned, so its
+    # count is not known, not 0 (0 reads as "Declared pool empty").
+    s = traffic.infer_servers(helpers.multi(), by_label=counts([(SHARED, "alpha-prod", 4),
+                                                                (SHARED, "beta-prod", 2)]))
+    beta = s["pools"]["beta"]
+    assert beta["server_label_source"] == "unknown" and beta["servers_counted"] is None
+    assert not any("servers counted" in n or "not available" in n for n in beta["notes"])
+    assert s["pools"]["alpha"]["servers_counted"] == 4
+    # a cluster.yaml label other than the counted one cannot be matched either
+    raw = copy.deepcopy(helpers.MULTI)
+    for p in raw["pools"]:
+        if p["id"] == "alpha":
+            p["server_label"] = {"name": "app", "value": "alpha-prod"}
+    s = traffic.infer_servers(scope.cluster_from_dict(raw),
+                              by_label=counts([(SHARED, "alpha-prod", 4)]))
+    alpha = s["pools"]["alpha"]
+    assert alpha["servers_counted"] is None
+    assert any("counts cannot be matched" in n for n in alpha["notes"])
+    assert not any("servers counted" in n for n in alpha["notes"])
+
+
 def test_servers_counts_unavailable_is_said():
     s = traffic.infer_servers(helpers.multi(), by_label=traffic.Unavailable("forbidden"))
     assert s["pools"]["alpha"]["servers_counted"] is None

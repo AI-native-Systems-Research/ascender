@@ -557,6 +557,35 @@ def test_a_pod_two_inference_pools_select_is_left_out(tmp_path):
     assert roles["colocated"]["pods"] == ["pool-a-vllm-5d9f-aaaaa"]
 
 
+def _lone_cluster(tmp_path, server_label=None):
+    """pool-a alone in cluster.yaml for its namespace, which also holds
+    pool-b's pods: an InferencePool the owner did not pick (issue #351)."""
+    from detectors.core import scope
+    doc = {"cluster_id": "c1", "pools": [dict(SHARED["pools"][0])], "epps": SHARED["epps"]}
+    if server_label:
+        doc["pools"][0]["server_label"] = server_label
+    f = tmp_path / "cluster.yaml"
+    f.write_text(yaml.safe_dump(doc))
+    c = scope.load_cluster(f)
+    return c, c.pool("pool-a")
+
+
+def test_a_pool_alone_in_cluster_yaml_counts_only_the_pods_its_server_label_picks(tmp_path):
+    cluster, pool = _lone_cluster(tmp_path, {"name": "app", "value": "pool-a"})
+    roles, _notes = T.servers({"items": _shared_pods()}, cluster, pool, "pods.json",
+                              inference_pools=_ips())
+    assert roles["colocated"]["pods"] == ["pool-a-vllm-5d9f-aaaaa", "pool-a-vllm-5d9f-bbbbb"]
+
+
+def test_a_pool_alone_in_its_namespace_without_a_label_still_counts_every_server(tmp_path):
+    cluster, pool = _lone_cluster(tmp_path)
+    pods = _shared_pods()
+    pods[2]["metadata"]["labels"] = {"app": "other-name"}
+    roles, _notes = T.servers({"items": pods}, cluster, pool, "pods.json")
+    assert roles["colocated"]["pods"] == ["pool-a-vllm-5d9f-aaaaa", "pool-a-vllm-5d9f-bbbbb",
+                                          "pool-b-vllm-1a2b-eeeee"]
+
+
 def test_a_shared_pool_s_twin_is_built_from_its_saved_inference_pool(tmp_path, monkeypatch):
     w = Ws(tmp_path, monkeypatch, cluster=SHARED, pods=_shared_pods())
     (w.ws / "snapshots" / DAY / "cluster-config" / NS / "inferencepools.json").write_text(

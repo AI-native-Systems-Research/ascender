@@ -53,6 +53,13 @@ def test_each_file_has_its_own_floor_under_the_total():
     assert 50 <= rc["file_floor"].getfloat("fail_under") <= rc["report"].getfloat("fail_under")
 
 
+def test_the_file_floor_keeps_up_with_the_total():
+    # A file floor left far under the total lets one file slide a long way
+    # before CI notices. Raise both together.
+    rc = _rc()
+    assert rc["report"].getfloat("fail_under") - rc["file_floor"].getfloat("fail_under") <= 10
+
+
 def test_coverage_itself_does_not_object_to_the_per_file_section():
     env = {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE_")}
     env["COVERAGE_RCFILE"] = str(RC)

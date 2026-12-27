@@ -174,6 +174,7 @@ function plainItem(p) {
   if (!p) return "";
   return h("div", { class: "plain" },
     p.ask ? h("p", { class: "ask" }, p.ask) : "",
+    p.out_of_date ? h("p", { class: "stop" }, p.out_of_date) : "",
     changesOfItem(p),
     p.affects ? h("p", { class: "small muted" }, `What it affects: ${p.affects}`) : "",
     (p.choices || []).length ? h("ul", { class: "small choices" }, p.choices.map((c) =>

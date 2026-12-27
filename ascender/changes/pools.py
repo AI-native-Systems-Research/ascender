@@ -14,7 +14,14 @@ What counts, each keyed so the same thing on two days is the same thing:
                           is a footnote (the servers check's `unrouted`), not
                           a thing; its namespace is listed in `strays_in`
     server-in-two-pools   vLLM servers two pools both claim (by label, or in
-                          two pools' endpoint lists: `from`)
+                          two pools' endpoint lists: `from`). Servers in the
+                          endpoint lists of the same pools are one thing per
+                          namespace and exact set of pools (keyed namespace,
+                          "a+b"), with the pods as evidence: one card per
+                          decision, not one per pod (issue #420). It is
+                          known only on a day whose lists were usable for
+                          each of its pools (`known`); on any other day it
+                          is "not known", never gone
     pool-no-servers       a declared pool with no vLLM server counted
     servers-undeclared-ns vLLM servers in a namespace no declared pool is in
                           (the day's cluster-wide server count reply). A
@@ -59,7 +66,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 KINDS = ("possible-new-pool", "unmapped-epp", "epp-reports-other", "server-in-no-pool",
          "server-in-two-pools", "pool-no-servers", "servers-undeclared-ns",
@@ -71,6 +78,85 @@ COLLECTED, NOT_COLLECTED = "collected", "not collected"
 _FINDING_KIND = {"possible_new_pool": "possible-new-pool",
                  "unmapped_epp_with_traffic": "unmapped-epp",
                  "declared_epp_reports_other_pool": "epp-reports-other"}
+
+
+#: How many pod names a card about servers two pools share lists; the rest
+#: are counted.
+SHOWN_PODS = 5
+
+
+def _and(names: Any) -> str:
+    names = [str(x) for x in names]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def pods_text(pods: Any, shown: int = SHOWN_PODS) -> str:
+    """A few pod names and a count of the rest."""
+    pods = [str(x) for x in pods]
+    more = len(pods) - shown
+    return ", ".join(pods[:shown]) + (f" and {more} more" if more > 0 else "")
+
+
+def overlap_groups(rows: Any) -> list[dict[str, Any]]:
+    """The servers check's `in_two_pools` rows from the endpoint lists, as
+    one group per namespace and exact set of pools: {namespace, pools,
+    pods, servers}. A pod in the lists of three pools is in the group of
+    the three, not in that of two of them. Other rows are left out."""
+    groups: dict[tuple[str, tuple[str, ...]], set[str]] = {}
+    for u in rows or []:
+        if not isinstance(u, Mapping) or u.get("from") != "endpoint_lists" or not u.get("pod"):
+            continue
+        k = (str(u.get("namespace") or ""), tuple(sorted(str(p) for p in u.get("pools") or [])))
+        groups.setdefault(k, set()).add(str(u["pod"]))
+    return [{"namespace": ns, "pools": list(pools), "pods": sorted(pods), "servers": len(pods)}
+            for (ns, pools), pods in sorted(groups.items())]
+
+
+def overlap_message(ns: str, pools: Any, pods: Any) -> str:
+    n = len(list(pods))
+    return (f"{n} server{'s' if n != 1 else ''} in {ns} {'are' if n != 1 else 'is'} in the "
+            f"endpoint lists of pools {_and(pools)}: {pods_text(pods)}")
+
+
+def by_lists(t: Mapping[str, Any]) -> bool:
+    """A thing about servers two or more pools' endpoint lists name, one per
+    set of pools (not an older per-pod one)."""
+    return (t.get("kind") == "server-in-two-pools" and t.get("from") == "endpoint_lists"
+            and t.get("pods") is not None)
+
+
+def _pool_lists_usable(summary: Mapping[str, Any], pid: str, ns: str) -> bool:
+    """The day's endpoint lists were usable for pool `pid`: it is placed by
+    the lists, is a provisional pool, or each of its InferencePools has a
+    usable list."""
+    cc = summary.get("cluster_checks") or {}
+    sv = cc.get("servers") or {}
+    tr = cc.get("traffic") or {}
+    lists = (((tr.get("cluster") or {}).get("endpoint_lists") or {}).get("inference_pools")
+             or {})
+    prov = set((sv.get("provisional_pools") or {})) | set(tr.get("provisional_pools") or {})
+    p = (sv.get("pools") or {}).get(pid) or {}
+    if p.get("servers_from") == "endpoint_lists" or pid in prov:
+        return True
+    pns = str(p.get("namespace") or ns)
+    ips = [str(x.get("name")) for x in ((tr.get("pools") or {}).get(pid) or {})
+           .get("inference_pools") or [] if isinstance(x, Mapping)]
+    return bool(ips) and all((lists.get(f"{pns}/{ip}") or {}).get("state") == "usable"
+                             for ip in ips)
+
+
+def _lists_day(summary: Mapping[str, Any]) -> bool:
+    cl = ((((summary.get("cluster_checks") or {}).get("traffic") or {}).get("cluster"))
+          or {})
+    el = cl.get("endpoint_lists")
+    return el.get("status") == "ok" if isinstance(el, Mapping) else False
+
+
+def lists_usable(summary: Mapping[str, Any], pools: Any, ns: str) -> bool:
+    """The day's endpoint lists were read and usable for each of `pools`."""
+    pools = [str(p) for p in pools or []]
+    return bool(pools) and _lists_day(summary) and all(
+        _pool_lists_usable(summary, p, ns) for p in pools)
 
 
 def _pct(x: Any) -> str:
@@ -126,8 +212,7 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
         k = kind + ":" + "/".join(str(x) for x in key)
         things[k] = dict(extra, kind=kind, key=key, pool_id=pool, message=message)
 
-    lists_day = ((cl.get("endpoint_lists") or {}).get("status") == "ok"
-                 if isinstance(cl.get("endpoint_lists"), Mapping) else False)
+    lists_day = _lists_day(s)
     # Provisional pools whose list names a server another pool's list names
     # too: adding the InferencePool to that pool settles it, so its
     # possible-new-pool asks (not quiet), and the in-two-pools card says so.
@@ -203,7 +288,18 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
                 "_cluster", u.get("message"), namespace=u.get("namespace"),
                 servers=u.get("servers"), pod=u.get("pod"), label_name=label_name,
                 label_value=u.get("label_value"))
+        for g in overlap_groups(sv.get("in_two_pools")):
+            ns, pools = g["namespace"], g["pools"]
+            add("server-in-two-pools", [ns, "+".join(pools)], "_cluster",
+                overlap_message(ns, pools, g["pods"]), namespace=ns, pools=pools,
+                servers=g["servers"], pods=g["pods"], label_name=label_name,
+                inference_pools={p: _ips(tr, p) for p in pools}, **{"from": "endpoint_lists"},
+                **({"provisional": [{"pool": p, "inference_pool": prov_ips[p]}
+                                    for p in pools if p in prov_ips]}
+                   if any(p in prov_ips for p in pools) else {}))
         for u in sv.get("in_two_pools") or []:
+            if u.get("from") == "endpoint_lists" and u.get("pod"):
+                continue   # one thing per set of pools, above
             add("server-in-two-pools", [u.get("namespace"), u.get("pod") or u.get("label_value")],
                 "_cluster", u.get("message"), namespace=u.get("namespace"),
                 pools=u.get("pools"), servers=u.get("servers"), pod=u.get("pod"),
@@ -242,10 +338,23 @@ def pool_facts(folder: Path, cluster: Any = None) -> dict[str, Any]:
     # Undeclared EPPs whose traffic reply is missing: never counted as none.
     unsure = [f"{e.get('display')} reports {e.get('inference_pools')}; its traffic is not known"
               for e in cl.get("epps") or [] if e.get("pool") is None and e.get("traffic") is None]
+    # The pools whose endpoint lists were usable that day: a thing about
+    # servers two pools' lists name is known only for these (`known`).
+    lists_ok = sorted(
+        pid for pid in {str(x) for x in (sv.get("pools") or {})}
+        | {str(x) for x in (sv.get("provisional_pools") or {})}
+        | {str(x) for x in (tr.get("pools") or {})}
+        if _pool_lists_usable(s, pid, "")) if lists_day else []
     return {"status": COLLECTED if traffic_ok or servers_ok else NOT_COLLECTED,
             "why": "; ".join(why) or None, "traffic_ok": traffic_ok, "servers_ok": servers_ok,
             "undeclared_ok": undeclared_ok, "things": things, "traffic_not_known": unsure,
-            "lists_day": lists_day, "strays_in": strays_in}
+            "lists_day": lists_day, "strays_in": strays_in, "lists_ok": lists_ok}
+
+
+def _ips(tr: Mapping[str, Any], pid: str) -> list[str]:
+    """The InferencePools the day's traffic check names for a pool."""
+    return [str(x.get("name")) for x in ((tr.get("pools") or {}).get(pid) or {})
+            .get("inference_pools") or [] if isinstance(x, Mapping) and x.get("name")]
 
 
 def with_routers(facts: Mapping[str, Any], routers_today: Mapping[str, Mapping[str, Any]],
@@ -293,12 +402,39 @@ def _needs(kind: str) -> str:
     return "servers_ok" if kind.startswith(("server-", "pool-no-")) else "traffic_ok"
 
 
-def new_things(was: Optional[Mapping[str, Any]], now: Mapping[str, Any]
+def known(facts: Mapping[str, Any], t: Mapping[str, Any]) -> bool:
+    """Whether a day's facts could show thing `t`: its inputs were read, and
+    for servers two pools' endpoint lists name, those pools' lists were
+    usable that day."""
+    if not facts.get(_needs(str(t.get("kind")))):
+        return False
+    if by_lists(t):
+        ok = set(facts.get("lists_ok") or [])
+        pools = [str(p) for p in t.get("pools") or []]
+        return bool(facts.get("lists_day")) and bool(pools) and all(p in ok for p in pools)
+    return True
+
+
+def new_things(was: Optional[Mapping[str, Any]], now: Mapping[str, Any], *,
+               look_back: Optional[Callable[[Mapping[str, Any]],
+                                            Optional[Mapping[str, Any]]]] = None
                ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]]]:
     """(seen now and not on the last day with the inputs, seen then and not
-    now, not known). `was` None: no earlier day had the inputs."""
+    now, not known). `was` None: no earlier day had the inputs.
+
+    `look_back(thing)`: the facts of the newest earlier day that could show
+    the thing (`known`), or None. With it, servers two pools' endpoint lists
+    name are compared with that day, not with `was`: a day whose lists
+    could not be read says nothing, so the day after it asks nothing new."""
     new, gone, unknown = [], [], []
     for k, t in sorted((now.get("things") or {}).items()):
+        if look_back is not None and by_lists(t):
+            ref = look_back(t)
+            if ref is None:
+                new.append(dict(t, first_seen=True))
+            elif k not in (ref.get("things") or {}):
+                new.append(t)
+            continue
         need = _needs(t["kind"])
         before = (was or {}).get("things") or {}
         if was is None or not was.get(need):
@@ -309,11 +445,14 @@ def new_things(was: Optional[Mapping[str, Any]], now: Mapping[str, Any]
             new.append(t)
     if was is not None:
         for k, t in sorted((was.get("things") or {}).items()):
-            need = _needs(t["kind"])
             if k in (now.get("things") or {}):
                 continue
-            if now.get(need):
+            if known(now, t):
                 gone.append(t)
+            elif by_lists(t) and now.get("servers_ok"):
+                unknown.append({"what": k, "why": "not known today (the endpoint lists were "
+                                                  "not usable for pools "
+                                                  f"{_and(t.get('pools') or ['?'])})"})
             else:
                 unknown.append({"what": k, "why": f"not known today ({now.get('why')})"})
     return new, gone, unknown

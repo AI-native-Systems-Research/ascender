@@ -258,9 +258,18 @@ holds cluster.yaml, read through `detectors/core/facts.py`:
   write. One bad entry stops only that rule; the pool's other rules still
   run, and `run` and `lint --cluster` say so. Fit entries are written by
   people and by tools, so they are judged per rule. Errors in the pack's own
-  rule files still fail the whole lint (exit 8), and a fitted.yaml the
+  rule files still fail `lint` (exit 8), and a fitted.yaml the
   reader cannot parse at all is still a config error. Only `on` entries are
   checked: an `off` or `blind` rule is never judged.
+- A rule whose own file fails the lint, in `run` and `run --dry-run` only:
+  verdict `stopped`, `skipped_reason: rule_lint`, with the check (L1 to L4)
+  and the error. Nothing is asked, and the pool's other rules still run;
+  stderr names the rule (`lint skip:`). L2 errors depend on the names in
+  cluster.yaml, so CI cannot catch them all, and the workspace's owner cannot
+  fix a pack rule. `lint` stays strict (exit 8). Errors that are not about
+  one rule (a file that does not parse, a duplicate rule ID, a cycle in
+  `requires`) still stop the run, and so does a pool whose every rule fails
+  the lint: it is left out of the day's list with that reason.
 - State `off` or `blind`: verdict `skipped`, `skipped_reason: fitted_off` or
   `fitted_blind`, with the fitting's `why`. Nothing is asked.
 - A rule with no baseline entry has no baseline for the pool (shown as `—`).

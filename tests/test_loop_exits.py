@@ -38,7 +38,7 @@ import pytest
 import yaml
 
 from ascender import inbox, moving_on as M, preflight, standing_rule as SR, study_tools
-from ascender.cases import apply as apply_mod, exits, leads, stages, store
+from ascender.cases import apply as apply_mod, exits, leads, rung3, stages, store
 from phase4_fakes import world  # noqa: F401  (fixture)
 from scheduled_fakes import run_case_command
 
@@ -135,8 +135,12 @@ def closed(w, *, person=True, keep_open=()):
     send(w, cur, after="the router check: work spreads evenly")
 
 
-def fakes(monkeypatch, *, answer="yes", spotlights=True, enough=True):
-    """The study tools' simulator check, doctor and hand-off check, faked."""
+def fakes(monkeypatch, *, answer="yes", spotlights=True, enough=True, twin_gap=None):
+    """The study tools' simulator check, doctor and hand-off check, faked;
+    and what the saved files say about the pool twin's inputs (exits.
+    twin_gap, tested on real files in test_sim_twin_gap.py): nothing missing
+    unless `twin_gap` is given."""
+    monkeypatch.setattr(exits, "twin_gap", lambda ws, case: twin_gap)
     monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s, value=None: {
         "setting": s, "answer": answer, "why": f"made-up map says {answer}", "entry": "x",
         **({"value": value} if value is not None else {})})
@@ -588,6 +592,58 @@ def test_rung3_is_refused_when_the_simulator_can_model_it(world, monkeypatch):
     refused(lambda: _rung3(w), "sim_check says yes", "--to simulator")
 
 
+#: What the saved files say about the pool twin of the problem's day (#252).
+MISSING = {"day": "2026-11-21", "unfit": False,
+           "why": "no running vLLM server of pool p1 is in made/up/pods.json: set server_label"}
+UNFIT = {"day": "2026-11-21", "unfit": True,
+         "why": "the decode servers do not all run the same vLLM command line"}
+
+
+def test_the_simulator_is_refused_when_its_round_would_stop_at_the_twin(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, twin_gap=MISSING)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _sim(w), "a rung 2 round would stop at the pool twin of the problem's "
+            "day (2026-11-21)", "set server_label", "Fix that first", "Nothing was written")
+    assert _case(w)["rung"] == 1 and not _case(w).get("escalation")
+    # A missing input can be fixed: the idea is not untested yet.
+    with pytest.raises(store.CaseError) as exc:
+        exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
+    assert "sim_check says yes" in str(exc.value)
+
+
+def test_a_twin_that_can_t_represent_the_pool_makes_the_idea_untested(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, twin_gap=UNFIT)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _sim(w), "can't represent the pool", "same vLLM command line",
+            f"ascender case untested {w.case_id} --lead 4", "--to rung3")
+    res = exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
+    assert res["state"] == "recorded"
+    assert "the simulator could not answer" in res["idea"]["why"]
+    assert "same vLLM command line" in res["idea"]["why"]
+    assert "no rung 3 case was written" in res["idea"]["rung3"]
+
+
+def test_a_twin_that_can_t_represent_the_pool_lets_rung3_go_ahead(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, twin_gap=UNFIT)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    res = _rung3(w)
+    assert (res["rung"], _case(w)["stage"]) == (3, "plan")
+
+
+def test_a_missing_twin_input_still_refuses_rung3(world, monkeypatch):
+    w = world
+    fakes(monkeypatch, twin_gap=MISSING)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    refused(lambda: _rung3(w), "sim_check says yes", "--to simulator")
+
+
 def test_rung3_is_refused_when_the_hand_off_check_fails(world, monkeypatch):
     w = world
     fakes(monkeypatch, answer="no", enough=False)
@@ -651,6 +707,25 @@ def test_untested_is_refused_when_the_hand_off_check_passes(world, monkeypatch):
     (w.ws / "objective.yaml").write_text(yaml.safe_dump({"goals": []}))
     with pytest.raises(store.CaseError) as exc:
         exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools(), rung3_case=_r3())
+    assert "the exit is a rung 3 hand-off" in str(exc.value)
+    assert not _case(w).get("untested")
+
+
+def test_untested_is_refused_when_the_study_s_case_file_passes_the_hand_off_check(
+        world, monkeypatch):
+    """With no --rung3-case, the study's sim2real/rung3-case.json is checked:
+    it is in groundwork's shape (rung3.case_json), with no measure or
+    algorithm, and those two are not asked of it."""
+    w = world
+    fakes(monkeypatch, answer="no", enough=True)
+    _running(w)
+    send(w, copy.deepcopy(LEADS), after="the first list")
+    (w.ws / "objective.yaml").write_text(yaml.safe_dump({"goals": []}))
+    p = w.study() / rung3.CASE_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(rung3.case_json(_r3()), indent=2, sort_keys=True) + "\n")
+    with pytest.raises(store.CaseError) as exc:
+        exits.untested(w.ws, w.case_id, lead=4, by="t", tools=w.tools())
     assert "the exit is a rung 3 hand-off" in str(exc.value)
     assert not _case(w).get("untested")
 
@@ -792,11 +867,13 @@ def test_a_setup_gap_is_no_answer_so_every_exit_that_reads_it_is_refused(world, 
         exits.sim_check_file(w.ws, w.case_id, lead=4, tools=tools)
 
 
-def test_the_lead_s_value_goes_to_sim_check_and_its_warning_into_the_draft(world):
+def test_the_lead_s_value_goes_to_sim_check_and_its_warning_into_the_draft(world,
+                                                                             monkeypatch):
     """End to end with the real sim_check: the lead names the value it would
     set, BLIS was not tested on it, so the exit keeps the warning, and the
     round's draft answer is refused until it carries it."""
     w = world
+    monkeypatch.setattr(exits, "twin_gap", lambda ws, case: None)
     _running(w)
     cur = copy.deepcopy(LEADS)
     cur[3]["value"] = "8192"
@@ -837,6 +914,7 @@ def test_a_warning_from_sim_check_goes_with_the_exit(world, monkeypatch):
     monkeypatch.setattr(study_tools.StudyTools, "sim_check", lambda self, s, value=None: {
         "setting": s, "answer": "yes", "why": "made-up yes", "field": "max_num_seqs",
         "warnings": ["4 is outside the values BLIS was tested on"]})
+    monkeypatch.setattr(exits, "twin_gap", lambda ws, case: None)
     _running(w)
     send(w, copy.deepcopy(LEADS), after="the first list")
     _sim(w)

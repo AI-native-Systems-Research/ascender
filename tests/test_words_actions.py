@@ -126,7 +126,7 @@ def test_an_unsure_group_waits_and_asks_in_the_new_words(ws):
                 at=AT)
     it = _item(ws, "grouping-unsure")
     assert old_words(_item_text(it["path"])) == []
-    assert it["choices"] == ["one-case", "separate", "say"]   # the values keep their names
+    assert it["choices"] == ["one-case", "separate", "watch-only", "say"]   # the values keep their names
 
 
 def test_the_grouping_draft_and_its_errors_say_flag(ws):

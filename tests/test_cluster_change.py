@@ -183,6 +183,33 @@ def test_applying_is_refused_without_a_go(ws):
     assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
 
 
+def test_the_chat_command_takes_a_plain_yes_and_warns(ws, capsys):
+    """Issue #418: `cluster change approve` gets the code from --digest; the
+    owner's words need not hold it. The event says which kind of yes it was."""
+    from ascender import cli, owner_words
+    res = _decode_draft(ws)
+    argv = ["cluster", "change", "approve", "main-decode", "--workspace", str(ws),
+            "--digest", res["code"], "--who", WHO]
+    assert cli.main(argv + ["--quote", " "]) == 1
+    assert "own words" in capsys.readouterr().out
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    assert cli.main(argv + ["--quote", "yes, do it"]) == 0
+    out = capsys.readouterr().out
+    assert "approved" in out and owner_words.WARNING in out
+    [ev] = _events(ws, cc.CHANGED)
+    assert ev["detail"]["reply_has_code"] is False and ev["detail"]["quote"] == "yes, do it"
+
+
+def test_an_inbox_card_go_still_needs_the_code(ws):
+    """Issue #418 keeps the code on `inbox answer` until it takes --digest."""
+    res = _decode_draft(ws)
+    with pytest.raises((cc.ClusterChangeError, apply_mod.stages.StageError),
+                       match="short code"):
+        apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat",
+                         quote="yes, do it", tools=object(), appr=object(), environ={})
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
+
+
 def test_applying_is_refused_with_a_wrong_code(ws):
     res = _decode_draft(ws)
     with pytest.raises(apply_mod.stages.StageError, match="short code"):
@@ -251,6 +278,53 @@ def test_applying_is_refused_when_the_file_changed_since_the_draft(ws):
     with pytest.raises(cc.ClusterChangeError, match="not the file that was drafted"):
         cc.decide(ws, "main-decode", "approve", digest=res["code"], who=WHO, source="chat",
                   quote=f"go {res['code']}")
+
+
+def test_a_card_left_out_of_date_by_another_go_says_why(ws, capsys):
+    """Issue #252: two changes drafted from the same file wait together;
+    the first go changes the file, so the second go is refused. Its card
+    says so and names the change that moved the file, instead of looking
+    stuck."""
+    from ascender import guide
+    from ascender.cli import main as cli_main
+    first = _decode_draft(ws)
+    second = cc.draft(ws, why="other serves a second pool", by="agent", name="other-two",
+                      ops=cc.parse_ops(add_inference_pool=["other=other-ip-2"]))
+    one, two = (inbox.find_item(ws, r["item"]) for r in (first, second))
+    assert cc.out_of_date(ws, one) is None and cc.out_of_date(ws, two) is None
+    assert guide.item_plain_for(ws, two)["out_of_date"] is None
+    cc.decide(ws, "main-decode", "approve", digest=first["code"], who=WHO, source="chat",
+              quote=f"go {first['code']}")
+    [ev] = _events(ws, cc.CHANGED)
+    said = cc.out_of_date(ws, two)
+    assert said.startswith("Out of date.") and "cluster change main-decode" in said
+    assert ev["event_id"] in said and "Draft the same edits again" in said
+    assert guide.item_plain_for(ws, two)["out_of_date"] == said
+    # The approved card is handled: nothing to say on it.
+    assert cc.out_of_date(ws, one) is None
+    assert "out_of_date" not in guide.item_plain_for(ws, one)
+    # The go is still refused, with the same cause, and writes nothing.
+    before = (ws / "cluster.yaml").read_text()
+    with pytest.raises(cc.ClusterChangeError, match="changed since the draft"):
+        cc.decide(ws, "other-two", "approve", digest=second["code"], who=WHO, source="chat",
+                  quote=f"go {second['code']}")
+    assert (ws / "cluster.yaml").read_text() == before
+    # `ascender inbox show` prints it under the plain words.
+    capsys.readouterr()
+    assert cli_main(["inbox", "show", second["item"], "--workspace", str(ws)]) == 0
+    assert said in capsys.readouterr().out
+
+
+def test_a_hand_edit_leaves_a_card_out_of_date_with_no_change_named(ws):
+    res = _decode_draft(ws)
+    (ws / "cluster.yaml").write_text(CLUSTER.replace("expected_servers: 4",
+                                                     "expected_servers: 5"))
+    said = cc.out_of_date(ws, inbox.find_item(ws, res["item"]))
+    assert said.startswith("Out of date. cluster.yaml changed since this change was drafted. ")
+    assert "was approved" not in said
+    # Back to the drafted file: the go would apply again.
+    (ws / "cluster.yaml").write_text(CLUSTER)
+    assert cc.out_of_date(ws, inbox.find_item(ws, res["item"])) is None
 
 
 def test_a_valid_go_writes_the_file_keeps_the_old_copy_and_logs_the_event(ws):

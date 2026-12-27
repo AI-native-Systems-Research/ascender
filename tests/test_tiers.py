@@ -142,6 +142,20 @@ def test_with_no_calm_steps_the_days_before_give_the_calm_level(ws):
     assert used["p95"] == pytest.approx(0.95)
 
 
+def test_with_no_calm_steps_the_days_before_give_the_calm_arrivals_too(ws):
+    # never calm today: the cause of the squeeze reads each tier's arrivals
+    # against the days before, as the calm p95 does
+    write_day(ws, "2026-11-13", sat_calm=0.05)
+    write_day(ws, tf.DAY, **SQUEEZED)
+    (ws / "tiers.yaml").write_text("pools:\n  oak: {calm: 0.1}\n")
+    _doc, p = check(ws)
+    assert p["calm"]["own"]["steps"] == 0
+    assert p["calm"]["used"]["arrivals"]["40"] == {"per_min": 40.0,
+                                                  "from": "median of 1 days before"}
+    found = [f for f in p["findings"] if f["tier"] == "60"]
+    assert found and all(f["cause"]["kind"] == "lower tiers" for f in found)
+
+
 def test_with_no_calm_level_anywhere_it_is_not_known(ws):
     write_day(ws)
     (ws / "tiers.yaml").write_text("pools:\n  oak: {calm: 0.1}\n")
@@ -453,14 +467,17 @@ def test_the_trace_changes_no_other_result(ws):
 # --------------------------------------------------------------------------- #
 
 
-def _lose(ws, metric, start_s, end_s, day=tf.DAY):
+def _lose(ws, metric, start_s, end_s, day=tf.DAY, tier=None):
     """The saved points of `metric` from start_s to end_s (seconds after
-    midnight) are lost, as when a chunk could not be fetched."""
+    midnight) are lost, as when a chunk could not be fetched. `tier`: only
+    that tier's series."""
     import gzip
     for f in (ws / "snapshots" / day / "series" / metric).glob("*.json.gz"):
         doc = json.loads(gzip.decompress(f.read_bytes()))
         t0 = tm.wr.day_start(day)
         for r in doc["body"]["data"]["result"]:
+            if tier is not None and r["metric"].get("priority") != tier:
+                continue
             r["values"] = [v for v in r["values"]
                            if not (t0 + start_s <= float(v[0]) < t0 + end_s)]
         f.write_bytes(gzip.compress(json.dumps(doc).encode()))
@@ -468,6 +485,19 @@ def _lose(ws, metric, start_s, end_s, day=tf.DAY):
 
 SQUEEZED = {"ttft": {"60": (CALM_TTFT, (4.0, 8.0)), "40": (CALM_TTFT, (1.0, 2.0))},
             "arrivals": {"40": (20.0, 60.0)}}
+
+
+def test_a_lower_tier_whose_histogram_was_not_read_is_not_left_out_as_few(ws):
+    # tier 40's TTFT is lost in the busy window, its counter is not: its
+    # arrivals still rose 3x, so the lower tiers are the cause
+    write_day(ws, **SQUEEZED)
+    objective(ws, target="< 4 s")
+    _lose(ws, tm.TTFT + "_bucket", *BUSY, tier="40")
+    _doc, p = check(ws)
+    assert "not known" in p["per_level"][BUSY_LEVEL]["tiers"]["40"]["ttft"]
+    un = [f for f in p["findings"] if f["kind"] == "unprotected" and f["tier"] == "60"]
+    assert un and all(f["cause"]["kind"] == "lower tiers" for f in un)
+    assert all("left_out" not in f["cause"] for f in un)
 
 
 def test_a_level_whose_steps_were_not_read_has_no_request_count_and_no_lump(ws):

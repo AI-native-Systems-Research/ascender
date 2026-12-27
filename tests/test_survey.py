@@ -112,6 +112,26 @@ def _changes(ws: Path, day: str, *, versions: Iterable[Mapping[str, Any]] = ()) 
     p.write_text(json.dumps(doc), encoding="utf-8")
 
 
+#: The pool's Deployments and their revision on every made-up day.
+REVISIONS = {"oak-decode": "4", "oak-prefill": "2"}
+
+
+def _deployments(ws: Path, day: str, revisions: Mapping[str, Optional[str]]) -> Path:
+    """cluster-config/<ns>/deployments.json: name -> revision annotation
+    (None: no annotation)."""
+    items = []
+    for name, rev in sorted(revisions.items()):
+        meta: dict[str, Any] = {"name": name, "namespace": NS}
+        if rev is not None:
+            meta["annotations"] = {"deployment.kubernetes.io/revision": rev}
+        items.append({"metadata": meta, "spec": {"template": {"spec": {"containers": [
+            {"name": "vllm", "image": "made-up/vllm:1"}]}}}})
+    path = ws / "snapshots" / day / "cluster-config" / NS / "deployments.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"items": items}), encoding="utf-8")
+    return path
+
+
 def write_day(ws: Path, day: str, servers, *, slow: set[str], router: bool,
               share_shift: bool = True) -> None:
     epps = [EPP] if router else []
@@ -140,6 +160,7 @@ def write_day(ws: Path, day: str, servers, *, slow: set[str], router: bool,
                         [tf.gauge(day, tf.epp_labels(), lambda t: float(len(servers)))])
     sf.pods_json(ws, {pod: {"node": node, "restarts": 0} for pod, _r, node in servers}, day)
     sf.events_json(ws, [], day)
+    _deployments(ws, day, REVISIONS)
     sf.not_collected(ws, [], day)
     _series_count(snap, rows)
     if day in FLAGGED:
@@ -335,7 +356,7 @@ def test_change_sees_nothing_and_says_what_the_record_hides(ws):
     assert d["seen"] == 0 and d["words"] == "no change seen near the start"
     assert d["parts_not_read"] == 0 and doc["change"]["not_known"] == []
     for k in ("restarts", "pod_starts", "node_moves", "events", "images", "settings",
-              "series_changes"):
+              "series_changes", "rollouts"):
         assert d[k] == [], k
     assert d["series_read"] == {"servers": ITL, "router": "llm_d_epp_ready_endpoints"}
     hidden = fact(doc, "change", "setting values hidden on both days")
@@ -437,6 +458,75 @@ def test_change_sees_a_server_gone_since_the_day_before(ws):
     assert_cites(doc, ["change"], study(ws))
 
 
+def test_change_does_not_date_a_change_across_a_day_not_saved(ws):
+    """The day before the window is not saved, so the first flagged day is
+    compared with an older day. A server read all day there may have
+    begun on the day not saved, and one gone since may have ended then:
+    neither is said to have changed on the flagged day. A server that
+    starts at 06:00 still began that day."""
+    first = FLAGGED[0]
+    shutil.rmtree(ws / "snapshots" / BEFORE[-1])
+    keep = [(p, r, 0.0, 86400.0) for p, r, _n in SPLIT if p != "oak-decode-3"]
+    tf.write_series(ws, first, ITL + "_bucket", _itl_rows(
+        first, keep + [("oak-decode-8", "decode", 0.0, 86400.0),
+                       ("oak-decode-9", "decode", SLOW_FROM, 86400.0)]))
+    seal(ws, first)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["window"]["days_not_saved"] == [BEFORE[-1]]
+    x = d["series_changes"][0]
+    assert x["id"] == f"{first}/servers" and x["since"] is None
+    assert x["began"] == [{"pod": "oak-decode-9", "first_hour": "06:00"}]
+    assert x["ended"] == []
+    assert fact(doc, "change", f"servers whose series began on {first}")["value"] \
+        == "oak-decode-9"
+    assert_cites(doc, ["change"], study(ws))
+
+
+def _stops_at_14_on_the_day_before(ws: Path, *, back_on: Optional[str] = None,
+                                   drop: Optional[str] = FLAGGED[0]) -> dict[str, Any]:
+    """oak-decode-3 is read until 14:00 on the day before the window.
+    `drop` is a window day not saved; `back_on` a day oak-decode-3 is read
+    all day (on every other day after, it is not read). The change data."""
+    before = BEFORE[-1]
+    keep = [(p, r, 0.0, 86400.0) for p, r, _n in SPLIT if p != "oak-decode-3"]
+    tf.write_series(ws, before, ITL + "_bucket", _itl_rows(
+        before, keep + [("oak-decode-3", "decode", 0.0, 14 * 3600.0)]))
+    seal(ws, before)
+    if drop:
+        shutil.rmtree(ws / "snapshots" / drop)
+    for day in FLAGGED:
+        if day == drop:
+            continue
+        back = [("oak-decode-3", "decode", 0.0, 86400.0)] if day == back_on else []
+        tf.write_series(ws, day, ITL + "_bucket", _itl_rows(day, keep + back))
+        seal(ws, day)
+    return survey.floor(ws, CASE)["doc"]["change"]["data"]
+
+
+def _ended(d: Mapping[str, Any], day: str) -> list:
+    return [e for x in d["series_changes"] if x["id"] == f"{day}/servers" for e in x["ended"]]
+
+
+@pytest.mark.parametrize("back_on", [None, FLAGGED[1]])
+def test_change_does_not_judge_an_end_by_a_day_after_a_day_not_saved(ws, back_on):
+    """The day after is not saved, so a later day can't tell if a server
+    that stopped at 14:00 came back the next day: it ended that day, on
+    its last reading alone, whether or not the later day reads it (issue
+    496)."""
+    d = _stops_at_14_on_the_day_before(ws, back_on=back_on)
+    assert d["window"]["days_not_saved"] == [FLAGGED[0]]
+    assert _ended(d, BEFORE[-1]) == [{"pod": "oak-decode-3", "last_hour": "13:00"}]
+
+
+def test_change_a_server_back_the_day_after_did_not_end(ws):
+    """With the day after saved and reading the server all day, its stop at
+    14:00 is not an end (unchanged by issue 496)."""
+    d = _stops_at_14_on_the_day_before(ws, back_on=FLAGGED[0], drop=None)
+    assert d["window"]["days_not_saved"] == []
+    assert _ended(d, BEFORE[-1]) == []
+
+
 def test_change_sees_a_router_pod_swapped_during_the_day(ws):
     """The router's pod is replaced at 10:00: its old series stops and a
     new pod's starts, with no event saved."""
@@ -457,6 +547,54 @@ def test_change_sees_a_router_pod_swapped_during_the_day(ws):
     assert x["ended"] == [{"pod": old_pod, "last_hour": "09:00"}]
     assert fact(doc, "change", f"router pods replaced on {first}")["value"] == "yes"
     assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_sees_a_deployment_rollout_from_its_revision(ws):
+    """The decode Deployment rolled out twice on the first flagged day (its
+    revision went from 4 to 6). Pods, events and series show nothing, as
+    when they were saved after the old pods were gone; the revision on
+    deployments.json names the rollouts (issue 245)."""
+    first, second = FLAGGED
+    for day in FLAGGED:
+        _deployments(ws, day, dict(REVISIONS, **{"oak-decode": "6"}))
+        seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["rollouts"] == [{"id": f"{first}/oak-decode", "day": first,
+                              "deployment": "oak-decode", "since": BEFORE[-1], "from": "4",
+                              "to": "6", "steps": 2}]
+    assert d["series_changes"] == [] and d["pod_starts"] == []
+    assert d["seen"] == 1 and d["words"] == "1 change seen near the start"
+    assert doc["change"]["not_known"] == []
+    rolled = fact(doc, "change", f"Deployment oak-decode rolled out by {first}")
+    assert rolled["value"] == "6"
+    assert rolled["file"].endswith(f"snapshots/{first}/cluster-config/{NS}/deployments.json")
+    assert fact(doc, "change", "Deployment oak-decode: revision steps")["value"] == 2
+    assert not [f for f in facts_of(doc, "change") if second in f["what"]
+                and "rolled out" in f["what"]]
+    assert_fields(doc, "change")
+    assert_cites(doc, ["change"], study(ws))
+
+
+def test_change_says_rollouts_are_not_known_with_no_deployments_json(ws):
+    """A window day with no deployments.json is not a day with no rollout:
+    that day, and the day after it (nothing to compare with), are not
+    known; a Deployment with no revision on one side is not known either."""
+    first, second = FLAGGED
+    (ws / "snapshots" / first / "cluster-config" / NS / "deployments.json").unlink()
+    seal(ws, first)
+    _deployments(ws, BEFORE[-1], dict(REVISIONS, **{"oak-prefill": None}))
+    seal(ws, BEFORE[-1])
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["rollouts"] == [] and d["seen"] == 0
+    whats = {n["what"]: n["why"] for n in doc["change"]["not_known"]}
+    assert whats[f"Deployment rollouts on {first}"] == "not found in the snapshot"
+    assert whats[f"Deployment rollouts on {second}"].startswith(
+        f"the revisions on {first} are not known")
+    assert whats[f"Deployment oak-prefill rollouts on {BEFORE[-1]}"].startswith(
+        "no revision annotation")
+    assert d["words"].startswith("no change seen near the start in the parts read")
 
 
 def test_change_counts_a_restart_seen_on_two_days_once(ws):
@@ -558,6 +696,17 @@ def test_the_floor_is_due_again_for_new_flag_days_or_a_missing_copy(ws):
     assert survey.floor_due(ws, dict(case, plan={"sha256": "ab"})) is None
     assert survey.floor_due(ws, dict(case, studies=[])) is None
 
+
+def test_a_floor_made_in_a_workspace_path_with_a_nul_is_due_again(ws):
+    """A damaged floor.json whose workspace holds a NUL character: the path
+    can't be resolved, so the floor runs again instead of crashing (#516)."""
+    case = store.LocalWorkQueue(ws).get(CASE)
+    survey.floor(ws, CASE)
+    path = survey.floor_path(ws, CASE)
+    doc = json.loads(path.read_text())
+    doc["workspace"] = "\x00x"
+    path.write_text(json.dumps(doc))
+    assert "has moved" in survey.floor_due(ws, case)
 
 def test_the_floor_needs_a_study(ws, capsys):
     q = store.LocalWorkQueue(ws)
@@ -1058,6 +1207,32 @@ def test_change_shared_namespace_a_day_with_no_server_series_is_not_a_day_of_no_
                  f"node moves on {FLAGGED[0]}"):
         assert what in unknown, (what, unknown)
     assert "in the parts read" in d["words"]
+
+
+def test_change_lone_labelled_pool_reads_only_its_own_servers(ws):
+    """A lone pool that declares a server_label may share its namespace with
+    an InferencePool the owner did not pick (issue 530). Its pods come from
+    its own series, as when it shares the namespace with a declared pool: a
+    restart and an event of the other server in pods.json are not its own."""
+    import yaml
+    cl = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    cl["pools"][0]["server_label"] = {"name": "model_name", "value": "m"}
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(cl), encoding="utf-8")
+    day = FLAGGED[0]
+    pods = {p: {"node": n, "restarts": 0} for p, _r, n in SPLIT}
+    pods["other-srv-0"] = {"node": "node-x", "restarts": 3, "reason": "OOMKilled",
+                           "finished": sf.stamp(day, "05:58:00"), "exit": 137}
+    sf.pods_json(ws, pods, day)
+    sf.events_json(ws, [{"metadata": {"name": "ev-3"}, "type": "Warning", "reason": "BackOff",
+                         "involvedObject": {"kind": "Pod", "name": "other-srv-0"},
+                         "lastTimestamp": sf.stamp(day, "05:59:00"), "message": "back-off"}],
+                   day)
+    seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["restarts"] == d["pod_starts"] == d["node_moves"] == d["events"] == []
+    assert d["seen"] == 0
+    assert_cites(doc, ["change"], study(ws))
 
 
 def test_change_reads_events_on_a_day_with_no_pods_json(ws):

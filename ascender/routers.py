@@ -128,7 +128,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import yaml
 
 from ascender import steps, windows as wr
-from detectors.core import files, scope
+from detectors.core import scope
+from detectors.core import cli_args
 
 SCHEMA = "routers/1"
 FILE = "routers.json"
@@ -286,7 +287,13 @@ def load_config(workspace: Path) -> tuple[dict[str, Any], Optional[str]]:
     p = Path(workspace) / CONFIG
     if not p.is_file():
         return settings_doc({}), None
-    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        # A typo in a hand-edited file stops this check only, not the tick
+        mark = getattr(exc, "problem_mark", None)
+        line = f" (line {mark.line + 1})" if getattr(mark, "line", None) is not None else ""
+        raise RouterError(f"{CONFIG} is not valid YAML{line}") from None
     return settings_doc(doc), hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -840,13 +847,17 @@ def find_takeovers(g: Group, handoff: int, before: Optional[str]
             if len(cands) > 1 else (cands[0] if cands else here[0])
         # B's first step: the start of its run of serving steps up to here
         # (it may have served beside A in a handoff), never before the last
-        # takeover
-        to_first = next((j for j in range(i, -1, -1) if new in served_at(g, j)), i)
-        while to_first - 1 > prev_to and new in served_at(g, to_first - 1):
-            to_first -= 1
+        # takeover. When B does not serve here (a third router served for a
+        # moment), its first serving step ahead.
+        if new in here:
+            to_first = i
+            while to_first - 1 > prev_to and new in served_at(g, to_first - 1):
+                to_first -= 1
+        else:
+            to_first = next((j for j in ahead if new in served_at(g, j)), i)
         out.append(_takeover(g, cur, new, cur_last if cur_last is not None and cur_last >= 0
                              else None, to_first))
-        prev_to, cur, cur_last = to_first, new, i
+        prev_to, cur, cur_last = to_first, new, max(i, to_first)
     return out, cur, cur_last
 
 
@@ -1635,7 +1646,7 @@ def check_pool(ws: Path, cluster: scope.Cluster, pool_id: str, day: str, *,
     goal_t = _goal_targets(objective, pool_id)
     handoff = s["handoff_steps"]
     server_label = None
-    if cluster.shares_namespace(pool_id) and pool.server_label:
+    if pool.server_label:          # alone in cluster.yaml, but maybe not in the namespace
         server_label = {"name": pool.server_label.name, "value": pool.server_label.value}
     builds = _builds(snap, pool.namespace)
     seen_routers: set[str] = set()
@@ -1774,7 +1785,7 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
         try:
             doc["pools"][pool.id] = check_pool(ws, cluster, pool.id, snap_id, config=config,
                                                objective=objective, summary=summary,
-                                               series=series)
+                                               series=series.scoped(pool.namespace))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             doc["pools"][pool.id] = {"result": NOT_KNOWN,
                                      "why": f"could not be read: {type(exc).__name__}: {exc}"}
@@ -1872,12 +1883,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/routers.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,
@@ -2002,5 +2008,5 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                                     "plain text (reads routers.json only)")
     s.add_argument("--workspace", default=None)
     s.add_argument("--pool", default=None)
-    s.add_argument("--days", type=int, default=7, help="how many stored days (default 7)")
+    s.add_argument("--days", type=cli_args.at_least(1), default=7, help="how many stored days (default 7)")
     s.set_defaults(func=_cmd_show)

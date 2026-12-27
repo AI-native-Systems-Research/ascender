@@ -379,3 +379,18 @@ def test_a_failed_endpoint_reply_leaves_the_day_by_label_even_after_a_retry(tmp_
     result = lists.day_traffic(date.fromisoformat(s0.D2), ws, cluster)
     assert "provisional_pools" not in result
     assert "servers_from" not in result["pools"]["pool-a"]
+
+
+def test_a_day_with_only_the_provisional_pool_to_list_builds_its_list(tmp_path):
+    """Issue 415: every declared pool is still onboarding, so the provisional
+    pool is the only one listed. headroom has no run for it; that is no run,
+    not an empty list, so the list builds with its rule-pack and peer-group
+    questions, and each onboarding pool says why."""
+    ws = make_ws(tmp_path / "ws")
+    (ws / "rules" / "fitted.yaml").unlink()
+    built = lists._build(date.fromisoformat(s0.D2), lists.DEFAULT_DETECTORS, ws)
+    tools = {q.tool for q in built.questions if q.pool == "ip-x"}
+    assert tools == {"rule_pack", "peer_group"}
+    assert set(built.unlisted) == {"pool-a", "pool-b"}
+    assert all("no rule fitting" in why for why in built.unlisted.values())
+    assert built.broken == {}

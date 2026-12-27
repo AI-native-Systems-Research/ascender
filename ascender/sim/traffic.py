@@ -106,7 +106,10 @@ its 5-minute windows (the same counts the file gets); a tie goes to the
 earlier one. traffic.json `trimmed` says what was asked, which problem
 windows were kept and which left out, and the requests before and after.
 A problem window left out that falls inside a kept one's warm-up hour is
-still marked as a problem window, so the check scores it.
+replayed as warm-up, not scored: the replay starts there with an empty
+simulator, so it has no warm-up of its own. One left out that falls after
+a kept window in the same part is still scored, as that part is warm by
+then.
 
 **With the twin:** both commands write the same `twin/` folder. This
 command refuses when the folder holds a twin built for another day (build
@@ -962,7 +965,8 @@ def _compose(case_id: str, day: str, problem: Mapping[str, Any], src: Mapping[st
     """The traffic of the problem's windows, each with its warm-up hour:
     (the workload spec, traffic.json's record, the file's head). `trim`
     ({"busiest", "max_requests"}) keeps only some problem windows (see
-    trim_windows()); a window left out is still marked as a problem window."""
+    trim_windows()); a window left out before the first kept one of its part
+    is warm-up, one after it is still a problem window."""
     from ascender.sim import facts as F
     pool, view, series, config = src["pool"], src["view"], src["series"], src["config"]
     sp = span(day, problem)
@@ -998,9 +1002,12 @@ def _compose(case_id: str, day: str, problem: Mapping[str, Any], src: Mapping[st
         rate = trace_rate(n)
         w: dict[str, Any] = {"start_us": int((s - t0) * 1_000_000),
                              "end_us": int((e - t0) * 1_000_000), "trace_rate": rate}
+        # Before its part's first problem window, a window is the part's
+        # warm-up, even when a problem window left out by trimming falls there.
+        first = next(p["problem_start"] for p in sp["parts"] if p["start"] <= s < p["end"])
         row: dict[str, Any] = {"start": _hhmm(s), "end": _hhmm(e),
-                               "warm_up": not any(ps < e and s < pe
-                                                  for ps, pe in problem["windows"]),
+                               "warm_up": e <= first or not any(
+                                   ps < e and s < pe for ps, pe in problem["windows"]),
                                "requests": n, "rate_per_s": rate}
         if how is None:
             row["rate_from"] = "read"

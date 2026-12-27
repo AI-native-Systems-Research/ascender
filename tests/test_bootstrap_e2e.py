@@ -53,6 +53,9 @@ from detectors.core import facts, safety, timing
 from test_bootstrap_status import SKILL_NAMES, fake_repo, not_the_real_home, tree
 from test_cluster_discover import FakeKubectl as DiscoverKubectl
 
+#: Commands here run with `--pause 0` (tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("no_pause_floor")
+
 CTX = "made-up/api-demo:6443/me"
 SERVER = "https://api.demo.example.test:6443"
 PROM_HOST = "thanos-querier.apps.demo.example.test"
@@ -337,11 +340,11 @@ def files_in(folder: Path) -> dict[str, bytes]:
 
 
 def yes(owner: Owner, argv: list[str], code: str) -> list[str]:
-    """The owner's yes, after four tries that must write nothing: no code in
-    their words, a wrong code, "agent" as the owner's name, and unattended."""
+    """The owner's yes, after four tries that must write nothing: no words
+    at all, a wrong code, "agent" as the owner's name, and unattended."""
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
     before = files_in(owner.ws)
-    for digest, quote in ((code, "yes, go ahead"), (wrong, f"yes, {wrong}")):
+    for digest, quote in ((code, ""), (wrong, f"yes, {wrong}")):
         rc, out = owner.run(*argv, "--digest", digest, "--who", OWNER, "--quote", quote)
         assert rc != 0 and "STOPPED" in out, out
         assert files_in(owner.ws) == before, argv
@@ -405,8 +408,8 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
     assert "~/.agents/skills" in out and "~/.claude/skills" in out
     code = re.search(r"Short code: ([0-9a-f]{12})$", out, re.M).group(1)
     wrong = "0" * 12 if code != "0" * 12 else "1" * 12
-    link = ["skills", "link", "--write"]
-    for digest, quote, who in ((code, "yes, go ahead", OWNER), (wrong, f"yes, {wrong}", OWNER),
+    link = ["skills", "link", "approve"]
+    for digest, quote, who in ((code, "", OWNER), (wrong, f"yes, {wrong}", OWNER),
                                (code, f"yes, {code}", "agent")):
         rc, out = o.run(*link, "--digest", digest, "--who", who, "--quote", quote, ws=False)
         assert rc != 0 and out.startswith("STOPPED"), out
@@ -561,8 +564,8 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
         before = files_in(ws)
         rc, out = o.run(*adopt)
         assert rc == 0 and files_in(ws) == before, out
-        ok = yes(o, adopt, code_in(out))
-        rc, out = o.run(*adopt, *ok)
+        ok = yes(o, [*adopt, "approve"], code_in(out))
+        rc, out = o.run(*adopt, "approve", *ok)
         assert rc == 0 and "rules/fitted.yaml written for pool" in out, out
     fitted = yaml.safe_load((ws / "rules" / "fitted.yaml").read_text())
     assert sorted(fitted["pools"]) == ["alpha", "beta"]
@@ -576,8 +579,8 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
     before = files_in(ws)
     rc, out = o.run("bootstrap", "baselines")
     assert rc == 0 and files_in(ws) == before, out
-    ok = yes(o, ["bootstrap", "baselines", "--write"], code_in(out))
-    rc, out = o.run("bootstrap", "baselines", "--write", *ok)
+    ok = yes(o, ["bootstrap", "baselines", "approve"], code_in(out))
+    rc, out = o.run("bootstrap", "baselines", "approve", *ok)
     assert rc == 0 and "written: the baselines file (none yet) for alpha, beta" in out, out
     for pid in ("alpha", "beta"):
         assert dict(facts.load_baselines(ws, pid).rules) == {}
@@ -625,8 +628,8 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
         rc, out = o.run(*argv)
         assert rc == 0 and files_in(ws) == before, out
         assert "value(s) still empty" in out and f"--workspace {ws}" in out, out
-        ok = yes(o, [*argv, "--write"], code_in(out))
-        rc, out = o.run(*argv, "--write", *ok)
+        ok = yes(o, [*argv, "approve"], code_in(out))
+        rc, out = o.run(*argv, "approve", *ok)
         assert rc == 0 and f"written: cost-models/{pid}.yaml" in out, out
     alpha = yaml.safe_load((ws / "cost-models" / "alpha.yaml").read_text())
     assert alpha["cost"]["usd_per_gpu_hour"] == 2.5

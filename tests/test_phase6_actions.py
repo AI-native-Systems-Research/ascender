@@ -15,9 +15,9 @@ from pathlib import Path
 import pytest
 
 from ascender import github, inbox, report, tick, unattended
-from ascender.cases import action, apply as apply_mod, followup, stages, store
+from ascender.cases import action, apply as apply_mod, edit, followup, stages, store
 from ascender.seams import actions as actions_mod, approvals as approvals_mod
-from phase4_fakes import CLUSTER, World, world  # noqa: F401  (fixture)
+from phase4_fakes import CLUSTER, World, git, world  # noqa: F401  (fixture)
 
 FAKE_GH = '''#!{python}
 """A stand-in for the GitHub CLI: logs each call and keeps issues in a file."""
@@ -397,6 +397,28 @@ def test_a_no_keeps_the_case_at_action_and_a_rejection_closes_it(world, gh):
     c = _case(w)
     assert c["status"] == "closed" and c["closed"]["as"] == "rejected"
     assert gh.calls() == []
+
+
+def test_a_reopened_case_names_the_commit_its_new_study_read(world, gh, monkeypatch):
+    # The reopen keeps round 1's checkout, marked removed, at the same path.
+    # The draft must name round 2's commit, not round 1's.
+    w = world
+    to_verdict(w, "project-bug")
+    action.draft(w.ws, w.case_id, by="test agent", tools=w.tools())
+    action.choose(w.ws, w.case_id, "rejected", who="Avery", source="chat",
+                  note="not now", tools=w.tools())
+    later = git(w.clone, "rev-parse", "HEAD")
+    assert later != w.commit
+    (w.ws / "supplied-versions.yaml").write_text(
+        f"- {{component: epp, value: {later}, date: '2026-11-21', note: test}}\n")
+    edit.reopen(w.ws, w.case_id, reason="the pool moved on", who="Avery", source="chat")
+    monkeypatch.setitem(globals(), "ANSWER", dict(ANSWER, answer=ANSWER["answer"] + " Again."))
+    to_verdict(w, "project-bug", extra="# round 2: the pool moved on")
+    assert [bool(c.get("removed")) for c in _case(w)["checkouts"]] == [True, False]
+    action.draft(w.ws, w.case_id, by="test agent", tools=w.tools(), redraft=True)
+    text = (w.ws / _case(w)["action"]["file"]).read_text()
+    [version] = [ln for ln in text.splitlines() if " at commit " in ln]
+    assert version == f"`router` at commit `{later}`.", version
 
 
 def test_a_feature_verdict_becomes_a_question_with_evidence(world, gh):

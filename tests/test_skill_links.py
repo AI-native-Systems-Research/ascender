@@ -127,7 +127,7 @@ def test_the_preview_writes_nothing(repo, home, tmp_path, capsys):
     args = cli.build_parser().parse_args(["skills", "link"])
     assert sl.run_with(args, repo=repo, home=home, environ=ENV, stdin=NotATerminal()) == 0
     out = capsys.readouterr().out
-    assert f"Short code: {p['code']}" in out and "--write --digest" in out
+    assert f"Short code: {p['code']}" in out and "skills link approve --digest" in out
     assert old_words(out) == []
     assert snapshot(tmp_path) == before
 
@@ -166,14 +166,26 @@ def test_a_wrong_or_old_code_writes_nothing(repo, home, tmp_path):
     assert snapshot(tmp_path) == before
 
 
-def test_the_quote_must_hold_the_code_and_the_name_a_person(repo, home, tmp_path):
+def test_the_quote_must_be_given_and_the_name_a_person(repo, home, tmp_path):
     p = sl.preview(repo, home, environ=ENV)
     before = snapshot(tmp_path)
-    with pytest.raises(sl.SkillLinkError, match="do not hold the short code"):
-        sl.write(repo, home, digest=p["code"], who="Avery", quote="yes", environ=ENV)
+    with pytest.raises(sl.SkillLinkError, match="the owner's own words"):
+        sl.write(repo, home, digest=p["code"], who="Avery", quote=" ", environ=ENV)
     with pytest.raises(sl.SkillLinkError, match="not a person"):
         sl.write(repo, home, digest=p["code"], who="agent", quote=p["code"], environ=ENV)
     assert snapshot(tmp_path) == before
+
+
+def test_a_plain_yes_links_and_the_event_says_so(repo, home, tmp_path, capsys):
+    """Issue #418: --digest names the plan; the owner's words need not hold it."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    p = sl.preview(repo, home, environ=ENV)
+    res = sl.write(repo, home, digest=p["code"], who="Avery", quote="yes, link them",
+                   environ=ENV, event_workspace=ws)
+    assert res["state"] == "written"
+    [ev] = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == sl.LINKED]
+    assert ev["detail"]["reply_has_code"] is False
 
 
 def test_the_code_does_not_hold_the_time(repo, home, monkeypatch):
@@ -486,7 +498,7 @@ def test_unattended_is_refused_even_for_the_preview(repo, home, tmp_path, capsys
     with pytest.raises(unattended.Refused):
         sl.write(repo, home, digest="a" * 12, who="Avery", quote="a" * 12, environ=env)
     for argv in (["skills", "link"], ["skills", "unlink"],
-                 ["skills", "link", "--write", "--digest", "a" * 12, "--who", "Avery",
+                 ["skills", "link", "approve", "--digest", "a" * 12, "--who", "Avery",
                   "--quote", "a" * 12]):
         args = cli.build_parser().parse_args(argv)
         assert sl.run_with(args, repo=repo, home=home, environ=env,
@@ -568,7 +580,7 @@ def test_the_session_form_records_an_event_in_the_workspace(repo, home, tmp_path
     ws.mkdir()
     p = sl.preview(repo, home, environ=ENV)
     args = cli.build_parser().parse_args(
-        ["skills", "link", "--workspace", str(ws), "--write", "--digest", p["code"], "--who",
+        ["skills", "link", "--workspace", str(ws), "approve", "--digest", p["code"], "--who",
          "Avery", "--quote", f"yes, go ahead {p['code']}"])
     assert sl.run_with(args, repo=repo, home=home, environ=ENV, stdin=NotATerminal()) == 0
     [ev] = ledger.read(ledger.workspace_events(ws))
@@ -585,7 +597,7 @@ def test_unlink_in_a_session_records_an_event(repo, home, tmp_path):
     ws.mkdir()
     p = sl.preview(repo, home, environ=ENV, mode="unlink")
     args = cli.build_parser().parse_args(
-        ["skills", "unlink", "--workspace", str(ws), "--write", "--digest", p["code"], "--who",
+        ["skills", "unlink", "--workspace", str(ws), "approve", "--digest", p["code"], "--who",
          "Avery", "--quote", f"yes {p['code']}"])
     assert sl.run_with(args, repo=repo, home=home, environ=ENV, stdin=NotATerminal()) == 0
     [ev] = ledger.read(ledger.workspace_events(ws))
@@ -601,8 +613,24 @@ def test_the_json_plan_for_an_agent(repo, home, capsys):
     assert doc["todo"] == 3 and len(doc["code"]) == 12 and doc["mode"] == "link"
 
 
+def test_the_old_yes_form_writes_nothing_and_names_the_new_one(repo, home, tmp_path,
+                                                             capsys):
+    """Issue #418 part 2c: the yes has its own first words, so an ask rule
+    in the agent tool can match it and never the plan."""
+    p = sl.preview(repo, home, environ=ENV)
+    before = snapshot(tmp_path)
+    for mode in ("link", "unlink"):
+        args = cli.build_parser().parse_args(["skills", mode, "--write", "--digest",
+                                              p["code"], "--who", "Avery", "--quote", "yes"])
+        assert sl.run_with(args, repo=repo, home=home, environ=ENV,
+                           stdin=NotATerminal()) == 2
+        out = capsys.readouterr().out
+        assert "nothing was written" in out and f"`ascender skills {mode} approve ...`" in out
+    assert snapshot(tmp_path) == before
+
+
 def test_write_needs_all_three_parts_of_the_yes(repo, home, capsys):
-    args = cli.build_parser().parse_args(["skills", "link", "--write", "--digest", "a" * 12])
+    args = cli.build_parser().parse_args(["skills", "link", "approve", "--digest", "a" * 12])
     assert sl.run_with(args, repo=repo, home=home, environ=ENV, stdin=NotATerminal()) == 2
     args = cli.build_parser().parse_args(["skills", "link", "--digest", "a" * 12])
     assert sl.run_with(args, repo=repo, home=home, environ=ENV, stdin=NotATerminal()) == 2
@@ -647,6 +675,6 @@ def test_the_parser_has_skills_link_and_unlink_with_their_flags():
         flags = {o for a in _sub(skills, name)._actions for o in a.option_strings}
         assert want | extra <= flags, (name, flags)
     a = cli.build_parser().parse_args(["skills", "link", "--dir", "~/a/skills", "--dir",
-                                       "~/b/skills", "--write", "--digest", "abc", "--who",
+                                       "~/b/skills", "approve", "--digest", "abc", "--who",
                                        "Avery", "--quote", "q"])
     assert a.dir == ["~/a/skills", "~/b/skills"] and a.func is sl.run

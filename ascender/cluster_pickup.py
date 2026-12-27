@@ -1,7 +1,9 @@
 """`ascender cluster pick-up`: the cluster changes the daily check detected,
 put into cluster.yaml by Ascender itself (owner, 2026-12-03: "I want all
 detected cluster changes picked up automatically -- i don't want to be
-prompted for it").
+prompted for it"). One thing it never adds: a pool in a namespace no pool
+is in. That widens the daily reads, so the card asks the owner first
+(issue #423, which narrows that decision).
 
     ascender cluster pick-up [--workspace W] [--dry-run] [--json]
 
@@ -42,6 +44,8 @@ What "can tell" means, for each kind:
                          prefill, decode, p, d dropped from the end), it is
                          another router of that pool; with no such pool, a
                          new pool named after it; with several, it asks.
+                         In a namespace no pool is in, it always asks
+                         (issue #423): that widens the daily reads.
                          Its EPPs are added as active from that day. It
                          also asks when rules b and c found several pools
                          it could replace (issue 177 Rule 3). One the newest
@@ -55,9 +59,14 @@ What "can tell" means, for each kind:
     epp-reports-other    a declared EPP reporting another declared pool: it
                          moves to that pool. Reporting InferencePools nobody
                          declares: they are added to its own pool.
-    servers-undeclared-ns  vLLM servers in a namespace no pool is in: a new
-                         pool for the namespace (this widens the daily reads,
-                         A6, A7: the standing rule's step says so).
+    servers-undeclared-ns  vLLM servers in a namespace no pool is in: always
+                         asks (issue #423; this widens the daily reads, A6,
+                         A7), and the owner's `declare` adds the pool. Run
+                         after every possible-new-pool card: while one for
+                         the namespace is open, that is the one card that
+                         asks (its declare adds the pool with its
+                         InferencePool) and this one is handled, naming it,
+                         so one pool is never added twice.
     pool-no-servers      retired after 3 days in a row (above).
     active-epp-changed   the EPP becomes the pool's active one from that day
                          (`pool confirm-epp`, with the match the traffic check
@@ -107,6 +116,11 @@ QUIET_DAYS = 3
 #: Dropped from the end of an InferencePool's name to compare two routers.
 ROLE_TOKENS = scope.ROLE_TOKENS
 EDIT, NONE, WAIT, ASK = "edit", "nothing", "watching", "ask"
+#: Why a pool in a namespace no pool is in always asks (issue #423: the
+#: owner asked to be asked first).
+NEW_NAMESPACE = ("watching it widens the daily reads to the namespace (A6, A7), so Ascender "
+                 "asks you first, also under your standing rule; nothing is added until you "
+                 "answer `declare` on this card")
 
 
 class PickupError(ValueError):
@@ -173,9 +187,11 @@ def _edit(ops: list[dict[str, Any]], why: str) -> dict[str, Any]:
 
 
 def decide(ws: Path, item: Mapping[str, Any], t: Optional[Mapping[str, Any]],
-           cluster: scope.Cluster) -> dict[str, Any]:
+           cluster: scope.Cluster, *, settled: Optional[Mapping[str, str]] = None
+           ) -> dict[str, Any]:
     """What to do with one item's change: {"do": edit | confirm | nothing |
-    watching | ask, "why", ...}. Reads only."""
+    watching | ask, "why", ...}. Reads only. `settled`: item ID -> what this
+    run already decided for it (a dry run leaves those items open)."""
     if t is None:
         return _ask(f"changes/{item.get('day')}.json does not say what change this item is about")
     kind, day = str(t.get("kind")), str(item.get("day"))
@@ -191,13 +207,11 @@ def decide(ws: Path, item: Mapping[str, Any], t: Optional[Mapping[str, Any]],
             ns = str(t.get("namespace") or key[0])
             if cluster.pools_in_namespace(ns):
                 return _none(f"namespace {ns} holds a declared pool now")
-            pid = cluster_change._safe_id(ns)
-            if pid in cluster.pool_ids():
-                return _ask(f"a pool named {pid} is already declared in another namespace")
-            return _edit([{"op": "add_pool", "pool": pid, "namespace": ns}],
-                         f"{t.get('servers')} vLLM server(s) in namespace {ns}, which no pool "
-                         f"was in: watched as pool {pid} from {day} (this widens the daily "
-                         "reads to the namespace)")
+            card = _new_pool_card(ws, ns, item, settled or {})
+            if card is not None:
+                return card
+            return _ask(f"{t.get('servers')} vLLM server(s) in namespace {ns}, which no pool "
+                        f"is in: {NEW_NAMESPACE}")
         if kind == "pool-no-servers":
             pid = str(key[0]) if key else str(t.get("pool_id"))
             if pid not in cluster.pool_ids():
@@ -222,6 +236,32 @@ def decide(ws: Path, item: Mapping[str, Any], t: Optional[Mapping[str, Any]],
         kind, f"Ascender does not pick up a {kind} change by itself"))
 
 
+def _new_pool_card(ws: Path, ns: str, item: Mapping[str, Any],
+                   settled: Mapping[str, str]) -> Optional[dict[str, Any]]:
+    """For a servers-undeclared-ns item: what an open possible-new-pool card
+    in the same namespace means for it, or None when there is none. That
+    card adds the pool with its InferencePool, so it is the one card that
+    asks: this one is handled, naming it (issue #423), and a bare pool is
+    never added beside it."""
+    for it in inbox.walk(ws):
+        iid = str(it.get("item_id"))
+        if it.get("state") != "open" or it.get("kind") != "pool-change" or \
+                iid == item.get("item_id"):
+            continue
+        t = thing_of(ws, it)
+        if not t or t.get("kind") != "possible-new-pool" or str(t.get("namespace")) != ns:
+            continue
+        ip = t.get("inference_pool")
+        if settled.get(iid) == EDIT:
+            return _none(f"{it['item_id']} adds namespace {ns}'s pool, with InferencePool {ip}")
+        if iid in settled:
+            continue
+        return _none(f"asked on {iid}: InferencePool {ip} in namespace {ns}; your declare there "
+                     "adds the namespace's pool, with its InferencePool, so this card needs "
+                     "no answer of its own")
+    return None
+
+
 def _provisional_row(ws: Path, ns: str, ip: str) -> Optional[str]:
     """The provisional pool the newest stored day watches the InferencePool
     as, or None."""
@@ -241,6 +281,9 @@ def _new_pool(ws: Path, item: Mapping[str, Any], t: Mapping[str, Any],
     if have:
         return _none(f"InferencePool {ip} is declared in cluster.yaml now (pool {have[0]})")
     here = cluster.pools_in_namespace(ns)
+    if not here:
+        return _ask(f"InferencePool {ip} is in namespace {ns}, which no pool is in: "
+                    f"{NEW_NAMESPACE}")
     same = sorted({p.id for p in here if any(stem(x) == stem(ip) for x in p.inference_pools)})
     if len(same) > 1:
         return _ask(f"InferencePool {ip} could be another router of pools {', '.join(same)}")
@@ -562,15 +605,23 @@ def pick_up(ws: Path, *, dry_run: bool = False, at: Optional[str] = None,
         doc["asked"] = [{"item": it["item_id"], "why": grant.why, "why_asks": grant.explain()}
                         for it in open_items]
         return doc
+    things = {str(it["item_id"]): thing_of(ws, it) for it in open_items}
+    # A new namespace's servers card after its possible-new-pool cards, which
+    # add the pool with its InferencePool (item IDs end in a hash, so their
+    # own order says nothing).
+    open_items.sort(key=lambda it: (things[str(it["item_id"])] or {}).get("kind")
+                    == "servers-undeclared-ns")
+    settled: dict[str, str] = {}
     for it in open_items:
         cluster = scope.load_cluster(ws / "cluster.yaml")
         iid = str(it["item_id"])
-        d = decide(ws, it, thing_of(ws, it), cluster)
+        d = decide(ws, it, things[iid], cluster, settled=settled)
         if d["do"] == ASK:
             doc["asked"].append({"item": iid, "why": d["why"]})
             out(f"waits on you: {iid}: {d['why']}")
             continue
         if dry_run:
+            settled[iid] = d["do"]
             doc["done"].append({"item": iid, "do": d["do"], "why": d["why"]})
             out(f"would pick up {iid} ({d['do']}): {d['why']}")
             continue

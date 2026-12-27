@@ -65,6 +65,7 @@ from detectors.core import safety as core_safety
 from detectors.core import scope as core_scope
 from detectors.core import timing as core_timing
 from detectors.core import traffic as core_traffic
+from detectors.core import cli_args
 
 PACKAGE_ROOT = Path(__file__).resolve().parent
 PACKAGE_VERSION = "1.0.0"
@@ -4312,9 +4313,9 @@ def build_parser() -> argparse.ArgumentParser:
                            "recorder's, from the day's own replies). The pool's router "
                            "questions follow its block, as the snapshot run's do. A pool "
                            "left out of it asks cluster.yaml's active routers."))
-    run.add_argument("--window-seconds", type=int, default=None)
+    run.add_argument("--window-seconds", type=cli_args.at_least(1), default=None)
     run.add_argument("--force", action="store_true")
-    run.add_argument("--backfill-windows", type=int, default=0)
+    run.add_argument("--backfill-windows", type=cli_args.at_least(0), default=0)
     run.add_argument("--invoked-by", default=None)
     run.add_argument("--json-only", action="store_true")
     run.add_argument("--dry-run", action="store_true",
@@ -4516,27 +4517,41 @@ def main(argv: Optional[list[str]] = None,
                              dry_run=True, dry_traffic=dry_traffic)
             # Walk the real collection phases in run() order. Each is wrapped
             # because an empty dry-run result set legitimately fails scoring --
-            # we want the queries, not a verdict.
+            # we want the queries, not a verdict. The errors are kept: when
+            # every phase fails, or one fails and nothing was asked, the dry
+            # run is broken, not a list with nothing in it (issue 415).
             census: dict[str, dict[str, Any]] = {}
-            for phase in (
-                lambda: probe.resolve_servers(),
-                lambda: probe.discover_census(),
-                lambda: probe.scrape_coverage(census),
-                lambda: probe.check_traffic(),
-                lambda: probe.liveness(),
-                lambda: probe.classifier_inputs(),
-            ):
+            errors: list[str] = []
+            phases = (
+                ("resolve_servers", lambda: probe.resolve_servers()),
+                ("discover_census", lambda: probe.discover_census()),
+                ("scrape_coverage", lambda: probe.scrape_coverage(census)),
+                ("check_traffic", lambda: probe.check_traffic()),
+                ("liveness", lambda: probe.liveness()),
+                ("classifier_inputs", lambda: probe.classifier_inputs()),
+            )
+            for name, phase in phases:
                 try:
                     result = phase()
-                except Exception:
+                except Exception as exc:
+                    errors.append(f"{name}: {type(exc).__name__}: {exc}")
                     continue
                 if isinstance(result, tuple) and result and isinstance(result[0], dict):
                     census = result[0]
+            phases_failed = len(errors) == len(phases)
             for metric in metrics_doc.get("metrics", []):
                 try:
                     probe.score_metric(metric, census, {}, set())
-                except Exception:
+                except Exception as exc:
+                    errors.append(f"score_metric {metric.get('name', '?')}: "
+                                  f"{type(exc).__name__}: {exc}")
                     continue
+            if phases_failed or (errors and not dry.calls):
+                print("dry run failed: " + ("every phase raised" if phases_failed
+                                            else "nothing was asked"), file=sys.stderr)
+                for line in errors:
+                    print(f"  {line}", file=sys.stderr)
+                return EXIT_CONFIG
             for i, call in enumerate(dry.calls, 1):
                 print(f"[{i:3d}] {call['query']}")
             print(f"\n# {len(dry.calls)} queries. No socket was opened and no "

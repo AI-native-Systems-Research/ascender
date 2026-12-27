@@ -280,6 +280,25 @@ def test_a_load_the_twin_cant_tell_is_never_called_fine(point, words):
                                    "below it the twin can't tell: at x2:")
 
 
+def test_a_load_left_out_below_the_limit_makes_it_unsure():
+    """A k that did not run (its engine refused part of the twin) is a k
+    the twin can't tell at: the next limit is "that k or lower"."""
+    skipped = [{"value": 1.5, "why": "an engine refused part of the twin in its run: x"}]
+    pts = [_point(1.2, "met", "met"), _point(2, "met", "missed")]
+    got = CAP.limit({"overloaded": "no"}, pts, left_out=skipped)
+    assert got["k"] == 2 and got["sure"] is False
+    assert got["unsure"] == [{"k": 1.5, "why": ["left out: " + skipped[0]["why"]]}]
+    assert got["words"].startswith("the limit is at load x2 or lower: goal g1 is missed; "
+                                   "below it the twin can't tell: at x1.5: left out: ")
+    # Above the limit, or with no limit, it is said too only where it matters.
+    above = CAP.limit({"overloaded": "no"}, pts, left_out=[{"value": 3, "why": "x"}])
+    assert above["k"] == 2 and above["sure"] is True
+    none = CAP.limit({"overloaded": "no"}, pts[:1], left_out=skipped)
+    assert none["k"] is None and none["sure"] is False
+    assert none["words"].startswith("no limit is shown up to load x1.2 (tried k = 1.2), "
+                                    "but the twin can't tell: at x1.5: left out: ")
+
+
 def test_a_settle_verdict_not_sure_today_is_said():
     got = CAP.limit({"overloaded": "not known", "states": {"INCOMPLETE": 5},
                      "incomplete": ["made-up reason"]}, [_point(1.2, "met", "met")])
@@ -620,9 +639,9 @@ def test_idle_servers_and_traffic_that_grew_point_to_capacity_leads(tmp_path):
     (ws / "signals" / f"{DAY}.json").write_text(json.dumps({"signals": [
         {"fingerprint": "fp-rate", "value": 3.0, "normal": 1.0}]}))
     leads = CAP.leads_for(ws, case)
-    assert [x["setting"] for x in leads] == ["one prefill server fewer",
-                                             "one decode server fewer", "load"]
-    assert [x["kind"] for x in leads] == ["hardware", "hardware", "traffic"]
+    # The peer-group flag is no "one server fewer" lead (issue 403).
+    assert [x["setting"] for x in leads] == ["one prefill server fewer", "load"]
+    assert [x["kind"] for x in leads] == ["hardware", "traffic"]
     assert all(x["cost"] == "simulator" and x["state"] == "open" for x in leads)
     from ascender.cases import leads as leads_mod
     for x in leads:
@@ -631,13 +650,61 @@ def test_idle_servers_and_traffic_that_grew_point_to_capacity_leads(tmp_path):
     # Traffic that fell is no "load xk" lead.
     (ws / "signals" / f"{DAY}.json").write_text(json.dumps({"signals": [
         {"fingerprint": "fp-rate", "value": 0.5, "normal": 1.0}]}))
-    assert [x["setting"] for x in CAP.leads_for(ws, case)][-1] == "one decode server fewer"
+    assert [x["setting"] for x in CAP.leads_for(ws, case)] == ["one prefill server fewer"]
     assert CAP.leads_for(ws, {"signals": []}) == []
     words = CAP.leads_words(leads)
     assert "\"one prefill server fewer\"" in words and "start nothing" in words
     q = stages._question({"case_id": CASE, "title": "Made-up", "pool_id": "pool-a",
                           "signals": case["signals"]}, ws)
     assert "capacity leads for the simulator" in q
+
+
+def _peer_ws(tmp_path, *, router: bool):
+    """A made-up workspace whose pool has a declared router, or none."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    doc = {"cluster_id": "madeup",
+           "prometheus": {"url": "http://127.0.0.1:9", "token_file": "/nonexistent/token"},
+           "pools": [{"id": "pool-a", "namespace": "pool-a-ns"}],
+           "epps": [{"name": "pool-a-epp", "pool": "pool-a", "role": "active"}] if router
+           else []}
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    return ws
+
+
+def _peer_case(*sides):
+    return {"case_id": CASE, "title": "Made-up", "pool_id": "pool-a", "signals": [
+        _sig("peer_group", {"finding": f"made_up_{side}", "direction": "lower_is_idle",
+                            "group": "role=decode", "metric": "vllm:kv_cache_usage_perc"},
+             f"made-up pod {side} its peers", fp=f"fp-{side}") for side in sides]}
+
+
+@pytest.mark.parametrize("side", ["above", "below"])
+def test_a_peer_group_flag_points_to_router_and_compare_not_one_server_fewer(tmp_path, side):
+    ws = _peer_ws(tmp_path, router=True)
+    case = _peer_case(side)
+    assert CAP.leads_for(ws, case) == []
+    q = stages._question(case, ws)
+    assert "server fewer" not in q and "capacity leads" not in q
+    assert f"made-up pod {side} its peers" in q
+    assert "load is uneven, or that server has a problem" in q
+    assert f"`ascender case check {CASE} --tool router`" in q
+    assert f"`ascender case check {CASE} --tool compare`" in q
+    assert "suggestions only: nothing runs by itself" in q
+
+
+def test_a_peer_group_flag_on_a_pool_with_no_router_suggests_only_compare(tmp_path):
+    ws = _peer_ws(tmp_path, router=False)
+    words = CAP.peer_group_words(ws, _peer_case("above", "below"))
+    assert "--tool compare" in words and "router" not in words
+    assert words.startswith("Its peer-group flags (") and " say one server" in words
+
+
+def test_a_peer_group_flag_on_another_metric_side_adds_no_words(tmp_path):
+    ws = _peer_ws(tmp_path, router=True)
+    case = {"case_id": CASE, "signals": [
+        _sig("peer_group", {"direction": "higher_is_waste", "group": "role=decode"}, "other")]}
+    assert CAP.peer_group_words(ws, case) == ""
 
 
 def test_a_capacity_lead_may_be_a_traffic_or_hardware_lead():

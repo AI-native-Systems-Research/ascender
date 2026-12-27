@@ -493,7 +493,10 @@ def _stored_day(ws: Path, d: str, goal_id: str, pool_id: str, tier: str,
 def _counted_day(cache: Cache, d: str, pool_id: str, tier: str, m: Any,
                  lim: Mapping[str, Any], length: Any) -> tuple[Optional[dict[str, Any]], str]:
     """The tier's day counts read again from that day's snapshot."""
-    key = (d, pool_id, json.dumps(_basis(m, lim["threshold"]), sort_keys=True))
+    # A gap makes a whole window not read, so 1h and 30m windows of one day
+    # count different requests: the window length is part of the key.
+    key = (d, pool_id, json.dumps(_basis(m, lim["threshold"]), sort_keys=True),
+           wr.window_seconds(length))
     if key not in cache._counts:
         got = cache.day(d)
         if got is None:
@@ -590,10 +593,12 @@ def context(cache: Cache, day: str, view: Any, series: wr.Series, length: Any, i
         shape: Any = ("spans", tuple(spans))
     else:
         w = wr.window_seconds(length)
-        shape = None
+        # Goals of one pool may set different windows: a table of 1h windows
+        # is not one of 30m windows.
+        shape = ("length", w)
 
     def table(kind: str, metric: str, by: tuple[str, ...], keep: Any) -> wr.Table:
-        key = (day, view.pool.id, kind, metric, by) + ((shape,) if shape else ())
+        key = (day, view.pool.id, kind, metric, by, shape)
         if key not in cache._context:
             fn = wr.counter_table if kind == "counter" else wr.bucket_table
             if spans is not None:
@@ -649,16 +654,27 @@ def context(cache: Cache, day: str, view: Any, series: wr.Series, length: Any, i
         out["queue_time_p95_s"] = {"not known": f"no {QUEUE}_bucket stored"}
     else:
         role_label = view.pool.role_label
-        t = table("bucket", QUEUE + "_bucket", (role_label,), goals.server_keep(view, None))
+        # by pod too, so a series without the role label gets its role from
+        # the pod name, as the goal check reads it (goals.server_role)
+        t = table("bucket", QUEUE + "_bucket", (role_label, "pod"),
+                  goals.server_keep(view, None))
         if not t.known:
             out["queue_time_p95_s"] = {"not known": t.why}
         else:
+            rows: dict[str, list[wr.Reading]] = {}
+            for (label, pod), row in sorted(t.groups.items()):
+                role = goals.server_role({role_label: label, "pod": pod}, role_label)[0]
+                rows.setdefault(role, []).append(row[i])
             per = {}
-            for (role,), row in t.groups.items():
-                r = row[i]
-                q = wr.quantile(r.value, 0.95) if r.known else None
-                per[role or "(no role)"] = (_r(q) if q is not None else
-                                            {"not known": r.why or "no requests in the window"})
+            for role, rs in sorted(rows.items()):
+                gap = next((r for r in rs if r.missing == wr.GAP), None)
+                known = [r.value for r in rs if r.known]
+                buckets = wr.add_buckets(known)[0] if gap is None and known else None
+                q = wr.quantile(buckets, 0.95) if buckets else None
+                why = (gap.why if gap is not None else
+                       next((r.why for r in rs if not r.known), None) if not known else None)
+                per[role] = (_r(q) if q is not None else
+                             {"not known": why or "no requests in the window"})
             out["queue_time_p95_s"] = per
     return out
 

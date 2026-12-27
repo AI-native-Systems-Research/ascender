@@ -105,6 +105,8 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender inbox [--all]                         the owner's items, answered ones first
     ascender inbox apply                           act on each answered item once
     ascender inbox show ITEM [--json]              one item: its words, choices, short code
+    ascender inbox new --since TIME [--json]       items made at or after TIME that wait on
+                     you, in groups, each ask-now, can-wait or tell-only; writes nothing
     ascender inbox answer ITEM --choice C --who W [--note N] [--value V] [--quote Q]
                      the owner's answer, given in chat; a go needs --quote: the owner's
                      reply, verbatim, with the item's short code. Writes no answer file
@@ -568,6 +570,8 @@ def _inbox_show(ws, a):
           + (f"   short code: {doc['short_code']}" if doc["short_code"] else ""))
     p = doc["plain"]
     print(f"In plain words: {p['ask']}")
+    if p.get("out_of_date"):
+        print(p["out_of_date"])
     if p.get("affects"):
         print(f"What it affects: {p['affects']}")
     for c in p["choices"]:
@@ -577,6 +581,16 @@ def _inbox_show(ws, a):
         print(p["suggest"])
     print("The full text:")
     print(doc["words"].rstrip())
+
+
+def _inbox_new(ws, a):
+    from ascender import inbox_new
+    doc = inbox_new.listing(ws, a.since)
+    if a.json:
+        print(json.dumps(doc, indent=1, sort_keys=True))
+        return
+    for line in inbox_new.lines(doc):
+        print(line)
 
 
 def _inbox_answer(ws, a):
@@ -850,6 +864,13 @@ def add_top(top: "argparse._SubParsersAction") -> None:
     sh.add_argument("--workspace", default=None)
     sh.add_argument("--json", action="store_true")
     sh.set_defaults(func=lambda a: _run(_inbox_show, a))
+    nw = isub.add_parser("new", help="items made at or after a time that wait on you, in "
+                         "groups; writes nothing")
+    nw.add_argument("--since", required=True, help="an RFC3339 time, such as when the run "
+                    "started (or the last listing's next_since)")
+    nw.add_argument("--workspace", default=None)
+    nw.add_argument("--json", action="store_true")
+    nw.set_defaults(func=lambda a: _run(_inbox_new, a))
     an = isub.add_parser("answer", help="the owner's answer to one item that waits on "
                          "them, given in chat (writes no answer file)")
     an.add_argument("item_id")

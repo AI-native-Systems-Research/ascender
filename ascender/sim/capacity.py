@@ -29,12 +29,34 @@ warm-up), with the hour before it that the traffic holds (busiest, trim),
 and the answer says the day's peak was not run.
 
 **Leads** (leads_for). A finding whose flags say servers sit idle (a
-headroom entry of idle capacity, or a peer-group finding whose metric reads
-low as idle) gets the lead "one server fewer"; a finding whose flags say
-traffic grew (the workload shape alert: the request rate above its normal,
-the median of the 7 days before) gets the lead "load xk". They are leads
-only: they are offered in the finding's question, and the agent puts them
-on the leads list if they fit. A flag never starts a run.
+headroom entry of idle capacity) gets the lead "one server fewer"; a
+finding whose flags say traffic grew (the workload shape alert: the request
+rate above its normal, the median of the 7 days before) gets the lead
+"load xk". They are leads only: they are offered in the finding's question,
+and the agent puts them on the leads list if they fit. A flag never starts
+a run.
+
+**Traffic leads** (#406, phase 5: #493). A traffic change is a cause, not a
+problem. Alone, a shape flag opens no finding (group.triage records it as a
+notice), apart from growth (`is_growth`). For a finding with a problem (a
+flag linked to a goal, a main goal, or idle servers), `traffic_changes`
+looks in the saved signals/<day>.json files for shape changes of the same
+pool on the finding's days or the day after (a change fires on its second
+day). They are looked up by date, never by attaching the flag, so one
+change is a lead for every finding of its days, also when it was first
+seen on a closed one. Each is a traffic lead (`traffic_words`): settings
+tuned for the old traffic may no longer fit, and the agent names the
+setting to sweep. A growth among them is a "load xk" lead too. A
+watch-only flag is none of these.
+
+A peer-group flag (one server against its peers, on a metric whose low side
+reads as idle) is no "one server fewer" lead, whichever side of its peers
+the server is on: it says load is uneven or that server has a problem, not
+that the pool has a server to spare (when one server is quiet, the others
+may carry its share). Its question points instead to the `router` check
+(did work spread less evenly; left out for a pool with no router) and the
+`compare` check (that server against its peers): peer_group_words. These
+are suggestions only; nothing runs by itself.
 
 Reads files only. Runs nothing.
 """
@@ -48,6 +70,7 @@ from typing import Any, Mapping, Optional, Sequence
 import yaml
 
 from ascender.sim import traffic as TR
+from ascender.sim.growth import RATE_DIMENSIONS, is_growth
 
 #: The settle detector's states (inference-sim v0.26.0 sim/saturation).
 SETTLED, OVERLOADED, INCOMPLETE = "SETTLED", "OVERLOADED", "INCOMPLETE"
@@ -61,8 +84,6 @@ IDLE_HEADROOM = {"HL-002-prefill-kv-imbalance": "prefill"}
 #: A peer-group metric whose low side means idle (detectors/peer_group/
 #: config/metrics.yaml `direction`).
 IDLE_DIRECTION = "lower_is_idle"
-#: The shape alert's request rate numbers (ascender/shape.py DIMENSIONS).
-RATE_DIMENSIONS = ("request_rate_mean", "request_rate_peak")
 _ROLE = re.compile(r"\b(prefill|decode)\b")
 
 
@@ -257,7 +278,8 @@ def _pct(x: Any) -> str:
     return f"{x * 100:.3g}%" if isinstance(x, (int, float)) else "not known"
 
 
-def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]],
+          left_out: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """The first k where a goal the pool meets today is missed, or the twin
     overloads (more than half the seeds OVERLOADED).
 
@@ -274,8 +296,19 @@ def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dic
     time goals count only the requests that finished). Such a k is listed in
     `unsure`, and `sure` is False when one comes before the limit (or there
     is no limit): the limit is then "at k or lower", and "no limit" is
-    never said. Never raises."""
+    never said.
+
+    `left_out` lists the k that did not run ({"value": k, "why": ...}, as
+    run.py's load["left_out"]). The twin can't tell at such a k either, so
+    one below the limit (or with no limit) is listed in `unsure` too; "tried
+    k" names only the k that ran. Never raises."""
     pts = sorted(points, key=lambda p: float(p["value"]))
+    skipped = []
+    for x in left_out or ():
+        try:
+            skipped.append((float(x["value"]), x.get("why")))
+        except (KeyError, TypeError, ValueError):
+            continue
     today = {}
     for p in pts:
         for g in p.get("goals") or []:
@@ -324,6 +357,10 @@ def limit(before: Mapping[str, Any], points: Sequence[Mapping[str, Any]]) -> dic
                      "overloaded": over_counts and over == "yes"}
         if first is None and why:
             unsure.append({"k": k, "why": why})
+    for k, why in skipped:
+        if first is None or k < float(first["k"]):
+            unsure.append({"k": k, "why": [f"left out: {why or 'not run'}"]})
+    unsure.sort(key=lambda u: float(u["k"]))
     sure = not unsure
     out: dict[str, Any] = {
         "k": first["k"] if first else None, "first": first, "by_k": rows,
@@ -395,6 +432,76 @@ def _grew(ws: Path, sig: Mapping[str, Any]) -> bool:
     return False
 
 
+def has_problem(case: Mapping[str, Any]) -> bool:
+    """Whether the finding is about a problem a traffic change can explain:
+    a main goal, a flag linked to a goal, or servers that sit idle (waste)."""
+    if (case.get("goal") or {}).get("goal_id"):
+        return True
+    for sig in case.get("signals") or []:
+        key = sig.get("key") or {}
+        src = sig.get("source") or key.get("source")
+        if any(isinstance(x, Mapping) and x.get("goal_id") for x in sig.get("goals") or []):
+            return True
+        if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
+            return True
+    return False
+
+
+def _day_after(day: str) -> Optional[str]:
+    import datetime as dt
+    try:
+        return (dt.date.fromisoformat(day) + dt.timedelta(days=1)).isoformat()
+    except ValueError:
+        return None
+
+
+def traffic_changes(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The shape changes of the finding's pool on its days or the day after,
+    from signals/<day>.json (module doc, "Traffic leads"): one per change,
+    {fingerprint, title, days, growth}, by fingerprint. [] for a finding
+    with no problem (has_problem), and for watch-only flags."""
+    from ascender import signals as S
+    if not has_problem(case):
+        return []
+    pool = str(case.get("pool_id") or "")
+    days: set[str] = set()
+    for sig in case.get("signals") or []:
+        for d in sig.get("days") or []:
+            days.add(str(d))
+            after = _day_after(str(d))
+            if after:
+                days.add(after)
+    out: dict[str, dict[str, Any]] = {}
+    for day in sorted(days):
+        try:
+            doc = S.read(Path(ws), day)
+        except (OSError, ValueError):
+            continue
+        for s in (doc or {}).get("signals") or []:
+            if not isinstance(s, Mapping) or s.get("source") != "shape" or \
+                    str(s.get("pool_id")) != pool or not S.opens_case(s):
+                continue
+            row = out.setdefault(str(s.get("fingerprint")), {
+                "fingerprint": str(s.get("fingerprint")),
+                "title": str(s.get("what") or s.get("title") or "a traffic number"),
+                "days": [], "growth": False})
+            row["days"].append(day)
+            row["growth"] = row["growth"] or is_growth(s)
+    return list(out.values())
+
+
+def traffic_words(ws: Path, case: Mapping[str, Any]) -> str:
+    """The traffic lead for the finding's question, or "" when no traffic
+    change of its pool falls on its days (traffic_changes)."""
+    changes = traffic_changes(ws, case)
+    if not changes:
+        return ""
+    said = "; ".join(f"{c['title']} on {', '.join(c['days'])}" for c in changes)
+    return (f"Traffic lead: the traffic changed on these days ({said}); settings tuned for "
+            "the old traffic may no longer fit. A lead only, it starts nothing: if it fits, "
+            "put it on the leads list (kind traffic) and name the setting to sweep.")
+
+
 def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The capacity leads the finding's flags point to (module doc,
     "Leads"), each in the leads list's fields, open. [] when none."""
@@ -407,10 +514,14 @@ def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
         title = str(sig.get("title") or sig.get("what") or key.get("entry") or src)
         if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
             idle.append((IDLE_HEADROOM[str(key["entry"])], f"the headroom flag {title}"))
-        elif src == "peer_group" and key.get("direction") == IDLE_DIRECTION:
-            idle.append((_role(key.get("group"), title), f"the peer-group flag {title}"))
         elif src == "shape" and key.get("dimension") in RATE_DIMENSIONS and _grew(ws, sig):
             grew.append(f"the workload shape flag {title}")
+    # A growth of the same days is a "load xk" lead on a problem finding too,
+    # found by date (traffic_changes), not only when its flag is attached.
+    have = {str(s.get("fingerprint")) for s in case.get("signals") or []}
+    for c in traffic_changes(ws, case):
+        if c["growth"] and c["fingerprint"] not in have:
+            grew.append(f"the workload shape flag {c['title']} (on {', '.join(c['days'])})")
     for role in dict.fromkeys(r for r, _saw in idle):
         saw = "; ".join(s for r, s in idle if r == role)
         setting = f"one {role + ' ' if role else ''}server fewer"
@@ -430,6 +541,52 @@ def leads_for(ws: Path, case: Mapping[str, Any]) -> list[dict[str, Any]]:
             "likely": "medium", "saw": "traffic grew: " + "; ".join(grew), "kind": "traffic",
             "state": "open", "setting": "load"})
     return out
+
+
+def _has_router(ws: Path, case: Mapping[str, Any]) -> bool:
+    """Whether the finding's pool has a router: an EPP cluster.yaml
+    declares for it, or one the verdict names in use on a flag day. False
+    when neither can be read."""
+    from ascender import goals
+    from detectors.core import scope
+    pool_id = case.get("pool_id")
+    try:
+        cluster = scope.load_cluster(Path(ws) / "cluster.yaml")
+    except (OSError, scope.ScopeError):     # no cluster.yaml, or one that doesn't load
+        return False
+    if any(e.pool == pool_id for e in cluster.epps):
+        return True
+    days = {str(d) for sig in case.get("signals") or [] for d in sig.get("days") or []}
+    for day in sorted(days):
+        try:
+            view = goals.pool_views(Path(ws), day, cluster).get(str(pool_id))
+        except (OSError, ValueError):
+            continue
+        if view is not None and (view.epps or view.epp_match):
+            return True
+    return False
+
+
+def peer_group_words(ws: Path, case: Mapping[str, Any]) -> str:
+    """For the finding's question: the checks its peer-group flags on an
+    idle-low metric point to (module doc, "Leads"), or "" when it has none."""
+    titles = [str(sig.get("title") or sig.get("what") or "")
+              for sig in case.get("signals") or []
+              if (sig.get("source") or (sig.get("key") or {}).get("source")) == "peer_group"
+              and (sig.get("key") or {}).get("direction") == IDLE_DIRECTION]
+    if not titles:
+        return ""
+    cid = case.get("case_id") or "ID"
+    checks = [("compare", "that server against its peers")]
+    if _has_router(ws, case):
+        checks.insert(0, ("router", "did work spread less evenly over the servers"))
+    named = " and ".join(f"`{t}` ({why})" for t, why in checks)
+    tools = " or ".join(f"`ascender case check {cid} --tool {t}`" for t, _ in checks)
+    many = len(titles) > 1
+    return (f"Its peer-group flag{'s' if many else ''} ({'; '.join(titles)}) "
+            f"say{'' if many else 's'} one server differs from its peers: load is uneven, or that server has a "
+            "problem. That is not a server to spare. Checks that may tell which: "
+            f"{named}, with {tools}. These are suggestions only: nothing runs by itself.")
 
 
 def leads_words(leads: Sequence[Mapping[str, Any]]) -> str:

@@ -35,8 +35,10 @@ data_file = ${COVERAGE_DATA_DIR-.}/.coverage
 ; Measured 90.5% (statements + branches) on 2026-11-24 with the investigation
 ; skill merged in (ascender/ without it 86.1%, ascender/investigation/ 97.1%,
 ; detectors/ 91.6%).
+; Raised to 91 on 2026-12-20: main measured 93% on three runs in a row
+; (f918a42 and the two before it), so 91 keeps two points of room.
 ; Raise it as coverage grows.
-fail_under = 88
+fail_under = 91
 exclude_also =
     if __name__ == .__main__.:
 
@@ -45,5 +47,7 @@ exclude_also =
 ; (statements + branches). The total above can pass while one file sits far
 ; below it, so scripts/check_file_coverage.py checks every file after the
 ; report (issue #65). Set on 2026-12-15 just under the lowest file (67%).
+; Raised to 84 on 2026-12-20: the lowest file on main is now 86%, so 84
+; keeps two points of room while stopping any one file from sliding far.
 ; Raise it as the low files gain tests.
-fail_under = 65
+fail_under = 84

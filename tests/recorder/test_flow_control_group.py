@@ -19,6 +19,9 @@ from ascender.recorder import daily, rawdata, record, summed
 from ascender.recorder.model import Question, Reply, to_json
 from detectors.core.tests import helpers
 
+#: Commands here run with `--pause 0` (tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("no_pause_floor")
+
 DAY = date(2026, 11, 19)
 MOMENT = "2026-11-19T23:59:59Z"
 ONE = ("cluster_id: c\nprometheus:\n  url: https://p.example.test\n  token_file: /nonexistent\n"

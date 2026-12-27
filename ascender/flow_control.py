@@ -76,7 +76,7 @@ REQUESTS = ("llm_d_epp_request_total", "inference_objective_request_total")
 TIER_LABEL = "priority"
 EPP_LABEL = "app_kubernetes_io_name"
 _ROUND = 6
-_DURATION = re.compile(r"(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h)")
+_DURATION = re.compile(r"(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|ms|s|m|h)")
 _UNIT_S = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}
 
 
@@ -85,10 +85,12 @@ def _r(x: Optional[float]) -> Optional[float]:
 
 
 def duration_s(text: Any) -> Optional[float]:
-    """A Go duration ("900s", "1m30s", "500ms") in seconds, or None."""
+    """A Go duration ("900s", "1m30s", "500ms", ".5s", "0") in seconds, or None."""
     if isinstance(text, (int, float)) and not isinstance(text, bool):
         return float(text)
     s = str(text or "").strip()
+    if s == "0":
+        return 0.0                  # Go takes a bare 0 with no unit
     if not s:
         return None
     pos, total = 0, 0.0
@@ -288,7 +290,8 @@ def epps_of(workspace: Path, cluster: Any, pool_id: str, day: str) -> dict[str, 
     if names:
         from ascender import epp_twins
         pool = cluster.pool(pool_id)
-        used, _notes = epp_twins.user_side(wr.Series(snap), day, pool.namespace, label, names)
+        used, _notes = epp_twins.user_side(wr.Series(snap).scoped(pool.namespace), day,
+                                           pool.namespace, label, names)
         twins = sorted(set(used) - set(names))
     return {"in_use": sorted(in_use), "label": label, "values": sorted(names),
             "twins": twins, "why": why}
@@ -389,7 +392,10 @@ def pool_day(workspace: Path, cluster: Any, pool_id: str, day: str, *,
         if by_pods is None:
             by_pods = deployments_by_pods(series, day, pool.namespace, who["label"],
                                           who["values"] + who["twins"])
-        vals = [epp] if who["label"] == EPP_LABEL else who["values"]
+        # an EPP named by a label value (a twin, or an in-use value) goes by
+        # its own pods, never by another EPP's
+        own = who["label"] == EPP_LABEL or epp in who["twins"] or epp in who["values"]
+        vals = [epp] if own else who["values"]
         found = None
         for cday in cdays:
             got = _epp_config(ws / "snapshots" / cday / "cluster-config" / pool.namespace,

@@ -121,7 +121,8 @@ KINDS: dict[str, dict[str, Any]] = {
                "are one problem or several.",
         "affects": "Only how the warning signs are sorted into findings. Nothing else.",
         "choices": {"one-case": "They are one problem: put them together",
-                    "separate": "They are different problems: keep them apart"}},
+                    "separate": "They are different problems: keep them apart",
+                    "watch-only": "Neither: open no finding, just keep watching"}},
     "which-case": {
         "ask": "Ascender saw a warning sign on pool {pool}. Which finding does it belong to?",
         "affects": "Only how the warning signs are sorted into findings.",

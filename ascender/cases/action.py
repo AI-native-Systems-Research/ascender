@@ -123,8 +123,11 @@ def code_target(ws: Path, case: Mapping[str, Any], sp: Path) -> dict[str, Any]:
     if not cos:
         raise ActionError(f"{case['case_id']} has no checkout, so no repo to file in "
                           "(give --repo OWNER/NAME)")
-    own = next((c for c in cos if row is not None and c["path"] == row.get("checkout")), None)
-    co = own or cos[-1]
+    # A reopened case keeps its earlier checkout, marked removed, at the same
+    # path; the live one names the commit the study read.
+    live = [c for c in cos if not c.get("removed")] or cos
+    own = next((c for c in live if row is not None and c["path"] == row.get("checkout")), None)
+    co = own or live[-1]
     return {"repo_name": co["repo"], "clone": co["clone"], "commit": co["commit"]}
 
 

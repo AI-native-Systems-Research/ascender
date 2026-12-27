@@ -873,6 +873,13 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
                                           f"pools {_fmt(owners)}"})
             else:
                 counted[owners[0]] = (counted[owners[0]] or 0) + n
+        # In a shared namespace a pool with no label, or a label other than
+        # the counted one, matches no count row: its servers are in
+        # `unassigned`, so its count is not known, never 0.
+        for p in cluster.pools:
+            lab = labels.get(p.id)
+            if ns_shared(p.namespace) and (lab is None or lab.name != label_name):
+                counted[p.id] = None
 
     members: dict[str, set[str]] = {p.id: set() for p in cluster.pools}
     pod_pools: dict[tuple[str, str], set[str]] = {}
@@ -975,7 +982,8 @@ def infer_servers(cluster: Cluster, *, by_label: Source = None, server_pods: Sou
             notes.append(f"cluster.yaml's label {lab.name} is not the counted label {label_name}; "
                          "counts cannot be matched")
         if counted[pool.id] is None:
-            notes.append(f"server counts are not available ({count_why})")
+            if count_rows is None:
+                notes.append(f"server counts are not available ({count_why})")
         elif pool.expected_servers is not None and counted[pool.id] != pool.expected_servers:
             notes.append(f"{counted[pool.id]} servers counted; cluster.yaml expects "
                          f"{pool.expected_servers}")

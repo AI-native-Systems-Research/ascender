@@ -9,7 +9,8 @@ tests/test_sim_run.py does not reach.
     O_EXCL instead, and a write that fails there leaves nothing behind;
   * a run that keeps finding a stale lock in its way gives up and says so;
   * a run removes the lock at the end only while it is still its own;
-  * a run that clears a stale lock says so, naming the run that left it.
+  * a run that clears a stale lock says so, naming the run that left it;
+  * two runs that find the same stale lock do not both take it.
 
 Everything is made under tmp_path; no process is started or stopped.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import threading
 import time
 
 import pytest
@@ -227,3 +229,49 @@ def test_a_run_that_clears_an_unreadable_old_lock_says_so(tmp_path):
     with LK.hold(tmp_path, "a run") as rec:
         assert rec["took_over"].startswith("cleared a stale BLIS lock: sim/blis.lock could "
                                            "not be read and was over 60 s old")
+
+
+# --------------------------------------------------------------------------- #
+# Two runs that find the same stale lock
+# --------------------------------------------------------------------------- #
+
+
+def test_two_runs_that_find_the_same_stale_lock_do_not_both_take_it(tmp_path, monkeypatch):
+    """Run B starts while run A is reading a stale lock, before A clears
+    it. B waits until A has cleared it, then finds A's lock and stops.
+    Without the wait, B clears the stale lock and takes it, A then removes
+    B's lock and takes it too, and both run BLIS at once."""
+    _lock(tmp_path, {"pid": 0, "what": "a run that is gone"})
+    real_read = LK._read
+    b_in, let_go, got = threading.Event(), threading.Event(), {}
+
+    def run_b():
+        try:
+            with LK.hold(tmp_path, "run B"):
+                got["b"] = "holds the lock"
+                b_in.set()
+                let_go.wait(10)
+        except LK.Busy as e:
+            got["b"] = str(e)
+
+    b = threading.Thread(target=run_b)
+
+    def read(path):
+        doc = real_read(path)
+        if b.ident is None:         # A's first read of the stale lock
+            b.start()
+            b_in.wait(1.0)          # as far as B can get while A reads
+        return doc
+
+    monkeypatch.setattr(LK, "_read", read)
+    try:
+        with LK.hold(tmp_path, "run A") as rec:
+            assert rec["took_over"].startswith("cleared a stale BLIS lock left by a run "
+                                               "that is gone")
+            b.join(10)
+            assert got["b"].startswith("another BLIS run holds this workspace's lock")
+            assert real_read(LK.lock_path(tmp_path))["what"] == "run A"
+    finally:
+        let_go.set()
+        b.join(10)
+    assert not LK.lock_path(tmp_path).exists()

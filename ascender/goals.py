@@ -78,7 +78,7 @@ import yaml
 
 from ascender import windows
 from ascender.windows import Series, increase, quantile  # noqa: F401  (goals.Series is used)
-from detectors.core import files, scope
+from detectors.core import scope
 from detectors.headroom import state_names
 
 SCHEMA = "goals/1"
@@ -115,8 +115,10 @@ class Measure:
 
     @property
     def seconds(self) -> bool:
-        """A time histogram (its values are in seconds), not a token count."""
-        return self.kind == "histogram" or self.a.endswith("_seconds")
+        """A time histogram (its values are in seconds), not a token count.
+        The name says which: every time histogram vLLM and the EPP write ends
+        in `_seconds`, and a size one (`request_prompt_tokens`) does not."""
+        return self.a.endswith("_seconds")
 
 
 def parse_target(text: Any) -> tuple[str, float, Optional[str]]:
@@ -513,6 +515,35 @@ def _in_unit(value: float, m: Measure, unit: Optional[str]) -> tuple[float, str]
     return value, m.b or ""
 
 
+def unit_problem(goal: Mapping[str, Any]) -> Optional[str]:
+    """Why the target's unit can't be the metric's, or None. `_in_unit`
+    reads a unit only where it fits (`%` on a ratio, `s` or `ms` on a time
+    histogram) and drops it elsewhere, so `< 500 %` on a latency would be
+    judged as `< 500 s`, and `< 200 ms` on a ratio as `< 200`. A goal
+    whose target or metric can't be read, or a headroom goal, is left to
+    the checks that already cover it."""
+    try:
+        _op, _t, unit = parse_target(goal.get("target"))
+    except GoalError:
+        return None
+    m, _why = parse_measure(goal)
+    if unit is None or m is None or m.kind == "headroom":
+        return None
+    if m.kind == "epp_ratio":
+        fits: tuple[str, ...] = ("%",)
+        what = "a ratio (give a share like 0.005, or a percent like 0.5 %)"
+    elif m.seconds:
+        fits = ("s", "ms")
+        what = "a time (give s or ms)"
+    else:
+        fits = ()
+        what = "a count, with no unit (give a plain number)"
+    if unit in fits:
+        return None
+    return (f"target {goal.get('target')!r}: the unit {unit!r} can't be used here, "
+            f"since metric {goal.get('metric')!r} is {what}")
+
+
 def _meets(value: float, op: str, target: float) -> bool:
     return {"<": value < target, "<=": value <= target, ">": value > target,
             ">=": value >= target, "==": value == target}[op]
@@ -561,9 +592,16 @@ def pool_views(workspace: Path, snap_id: str, cluster: scope.Cluster) -> dict[st
         if epps:
             epps, match, swaps = _user_side(snap, snap_id, pool, epps, match)
         hpath = state_names.output_file(snap / "verdict" / pool.id / "headroom")
+        # A declared label is used even when cluster.yaml names no other
+        # pool in the namespace: an InferencePool the owner did not pick
+        # may still serve there (#400). The day's saved label comes first;
+        # a day that did not see the namespace as shared saved none.
+        label = v.get("server_label") if cluster.shares_namespace(pool.id) else None
+        if not label and pool.server_label is not None:
+            label = {"name": pool.server_label.name, "value": pool.server_label.value}
         out[pool.id] = PoolView(
             pool=pool, shared_namespace=cluster.shares_namespace(pool.id),
-            server_label=(v.get("server_label") if cluster.shares_namespace(pool.id) else None),
+            server_label=label,
             epps=epps, epp_why=why, headroom=_load_json(hpath),
             epp_match=match, epp_swaps=tuple(swaps),
             headroom_file=(f"snapshots/{snap_id}/verdict/{pool.id}/headroom/{hpath.name}"
@@ -578,7 +616,8 @@ def _user_side(snap: Path, snap_id: str, pool: scope.Pool, epps: list[str],
     from ascender import epp_twins
     label = str(match["label"]) if match else EPP_LABEL
     names = list(match.get("values") or []) if match else list(epps)
-    used, notes = epp_twins.user_side(Series(snap), snap_id, pool.namespace, label, names)
+    used, notes = epp_twins.user_side(Series(snap).scoped(pool.namespace), snap_id,
+                                      pool.namespace, label, names)
     if used == names:
         return epps, match, notes
     if match:
@@ -843,12 +882,13 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
             continue
         rows = []
         pool_doc = ((objective or {}).get("pools") or {}).get(pool.id) or {}
+        here = series.scoped(pool.namespace)
         for g in goals:
-            row = _day_row(g, views[pool.id], series, snap_id)
-            row["slo"] = slo.judge(ws, snap_id, g, pool_doc, views[pool.id], series,
+            row = _day_row(g, views[pool.id], here, snap_id)
+            row["slo"] = slo.judge(ws, snap_id, g, pool_doc, views[pool.id], here,
                                    cluster=cluster, cache=cache)
             if bdoc is not None:
-                row["sets"] = busy_sets(g, views[pool.id], series, snap_id,
+                row["sets"] = busy_sets(g, views[pool.id], here, snap_id,
                                         (bdoc.get("pools") or {}).get(pool.id), pool_doc,
                                         cache=cache)
             rows.append(row)
@@ -870,12 +910,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/goals.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,

@@ -67,6 +67,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from ascender import github, guide, guide_requests, study_tools as tools_mod, unattended
 from ascender.cases import edit, store
 from ascender.ui import actions, api, data, helper as helper_mod
+from detectors.core import cli_args
 
 WEB = Path(__file__).resolve().parent / "web"
 #: The window's own files (the vendored ones are listed in their manifest).
@@ -467,6 +468,6 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     p = top.add_parser("ui", help="the page: your findings in the browser (owner only; this "
                                   "machine only)")
     p.add_argument("--workspace", default=None)
-    p.add_argument("--port", type=int, default=0, help="default: a free port")
+    p.add_argument("--port", type=cli_args.at_least(0), default=0, help="default: a free port")
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
     p.set_defaults(func=serve)

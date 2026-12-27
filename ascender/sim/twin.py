@@ -309,44 +309,6 @@ def profiles(text: str) -> Optional[int]:
     return len(cfg.get("schedulingProfiles") or []) if isinstance(cfg, Mapping) else None
 
 
-def selected_pods(pods: Mapping[str, Any], cluster: Any, pool: Any,
-                  inference_pools: Optional[Mapping[str, Any]]
-                  ) -> tuple[list[str], Optional[str]]:
-    """The pods the pool's own InferencePool selects, and the selector in
-    words, for a pool that shares its namespace and declares no
-    server_label (issue #252). Without the label, the pool's pods can't be
-    told apart by it, but the saved InferencePool says which pods it
-    serves. A pod another InferencePool of the namespace also selects is
-    left out: it can't be told which pool it is. ([], None) when the pool
-    has a server_label, is alone in its namespace, declares no
-    InferencePool, or none of its InferencePools was saved with a
-    selector."""
-    from ascender import cluster_discover as CD
-    from ascender.collect import infer
-    if (pool.server_label is not None or not cluster.shares_namespace(pool.id)
-            or not pool.inference_pools or not inference_pools):
-        return [], None
-    entries = [CD.pool_entry(o) for o in infer.items(inference_pools)]
-    mine = [e for e in entries if e["name"] in pool.inference_pools and e["selector"]]
-    theirs = [e["selector"] for e in entries
-              if e["name"] not in pool.inference_pools and e["selector"]]
-    if not mine:
-        return [], None
-
-    def picks(labels: Mapping[str, Any], sel: Mapping[str, str]) -> bool:
-        return all(str(labels.get(k)) == v for k, v in sel.items())
-    names = []
-    for p in infer.items(pods):
-        labels = (p.get("metadata") or {}).get("labels") or {}
-        if (any(picks(labels, e["selector"]) for e in mine)
-                and not any(picks(labels, s) for s in theirs)):
-            names.append(str((p.get("metadata") or {}).get("name")))
-    words = "; ".join(f"InferencePool {e['name']}: "
-                      + ", ".join(f"{k}={v}" for k, v in sorted(e["selector"].items()))
-                      for e in mine)
-    return sorted(names), words
-
-
 def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
             one_profile: bool = False,
             inference_pools: Optional[Mapping[str, Any]] = None
@@ -358,7 +320,7 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
     split. `inference_pools`: the day's saved InferencePools of the
     namespace; a pool that shares its namespace and declares no
     server_label takes the pods its own InferencePool selects
-    (`selected_pods`)."""
+    (`infer.selected_pods`)."""
     from ascender.collect import infer
     members = next((m["value"] for m in infer.membership(pods, cluster, pool.namespace)
                     if m["pool"] == pool.id), [])
@@ -366,7 +328,7 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
     epp_names = [e.name for e in cluster.epps]
     notes: list[str] = []
     if not members:
-        members, words = selected_pods(pods, cluster, pool, inference_pools)
+        members, words = infer.selected_pods(pods, cluster, pool, inference_pools)
         if members:
             notes.append(f"pool {pool.id} shares namespace {pool.namespace} and declares no "
                          f"server_label, so its servers are the pods its own InferencePool "
@@ -826,6 +788,38 @@ def build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str,
     return out
 
 
+def saved_inputs(ws: Path, pool_id: str, day: str) -> dict[str, Any]:
+    """What the pool twin of `day` takes from the saved files alone: the
+    pool in cluster.yaml, the config saved for the day (config_day), the
+    pool's one router config (router_config) and its running vLLM servers
+    (servers). Reads files only: BLIS is not run and nothing is written or
+    asked, so it may be read before a rung 2 round starts (cases/exits:
+    #252, a round that went up to rung 2 only to stop at its twin).
+    {"cluster", "pool", "config_day", "folder", "src", "pods", "text",
+    "where", "epps", "roles", "notes"}. Raises TwinError for a missing input
+    (no saved config, no router config, no way to tell the pool's pods
+    apart), Unfit when the pool as saved can't be a twin."""
+    from detectors.core import scope
+    ws = Path(ws)
+    try:
+        cluster = scope.load_cluster(ws / "cluster.yaml")
+        pool = cluster.pool(str(pool_id))
+    except scope.ScopeError as e:
+        raise TwinError(str(e)) from None
+    cday = config_day(ws, pool.namespace, day)
+    folder = ws / "snapshots" / cday / "cluster-config" / pool.namespace
+    src = _rel(ws, folder / "pods.json")
+    pods = json.loads((folder / "pods.json").read_text(encoding="utf-8"))
+    text, where, epps = router_config(ws, cluster, pool.id, day, folder)
+    ip_file = folder / "inferencepools.json"
+    ips = json.loads(ip_file.read_text(encoding="utf-8")) if ip_file.is_file() else None
+    roles, notes = servers(pods, cluster, pool, src, one_profile=profiles(text) == 1,
+                           inference_pools=ips)
+    return {"cluster": cluster, "pool": pool, "config_day": cday, "folder": folder, "src": src,
+            "pods": pods, "text": text, "where": where, "epps": epps, "roles": roles,
+            "notes": notes}
+
+
 def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str, Any],
            by: str = "ascender sim twin") -> dict[str, Any]:
     """Build the finding's pool twin for `day`. Returns {"state", ...}:
@@ -844,7 +838,6 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
     (servers that disagree, ...)."""
     from ascender.cases import store
     from ascender.sim import runcheck
-    from detectors.core import scope
     ws = Path(ws)
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(day)):
         raise TwinError(f"--day {day!r} is not a day (YYYY-MM-DD)")
@@ -865,20 +858,11 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
         # After the owner moved the BLIS pin, building a twin (catalog
         # resolve, `blis run --check`) waits for the recheck and their yes.
         raise TwinError(gate["why"])
-    try:
-        cluster = scope.load_cluster(ws / "cluster.yaml")
-        pool = cluster.pool(str(case["pool_id"]))
-    except scope.ScopeError as e:
-        raise TwinError(str(e)) from None
-    cday = config_day(ws, pool.namespace, day)
-    folder = ws / "snapshots" / cday / "cluster-config" / pool.namespace
-    src = _rel(ws, folder / "pods.json")
-    pods = json.loads((folder / "pods.json").read_text(encoding="utf-8"))
-    text, where, epps = router_config(ws, cluster, pool.id, day, folder)
-    ip_file = folder / "inferencepools.json"
-    ips = json.loads(ip_file.read_text(encoding="utf-8")) if ip_file.is_file() else None
-    roles, notes = servers(pods, cluster, pool, src, one_profile=profiles(text) == 1,
-                           inference_pools=ips)
+    got = saved_inputs(ws, str(case["pool_id"]), day)
+    pool, cday, folder, src, pods = got["pool"], got["config_day"], got["folder"], got["src"], \
+        got["pods"]
+    text, where, epps, roles, notes = got["text"], got["where"], got["epps"], got["roles"], \
+        got["notes"]
     if cday != day:
         notes.insert(0, f"no config was saved on {day}; the one saved on {cday} is used")
     pd = "colocated" not in roles

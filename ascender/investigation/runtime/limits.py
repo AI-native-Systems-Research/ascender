@@ -125,14 +125,16 @@ def elapsed_report(invocation: Mapping[str, Any], record: Mapping[str, Any],
     """Elapsed wall-clock time and any time budget it is compared against.
 
     Advisory only (D7): `exceeded` is information for the owner; the runtime
-    never stops a run because of it.
+    never stops a run because of it. A limit labelled `per` bounds each item
+    of the run (each seed, say), not the whole run, so the run's total time
+    is not compared against it.
     """
     start = _ts(invocation.get("created_at"))
     end = _ts(invocation.get("ended_at")) or now or dt.datetime.now(dt.timezone.utc)
     secs = (end - start).total_seconds() if start else None
     budgets = []
     for x in labelled(record):
-        if is_time(str(x.get("name", ""))):
+        if is_time(str(x.get("name", ""))) and not x.get("per"):
             b = time_seconds(str(x["name"]), x.get("value"))
             budgets.append({"name": x["name"], "value": x.get("value"),
                             "enforced_by": x.get("enforced_by"), "budget_s": b,

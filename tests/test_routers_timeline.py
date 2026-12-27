@@ -58,6 +58,19 @@ def test_a_takeover_between_pods_of_one_epp(ws):
     assert [(x["from"], x["to"], x["kind"]) for x in tk] == [(A1, A2, "other-pod")]
 
 
+def test_a_takeover_after_a_third_router_served_for_a_moment_is_at_its_first_step(ws):
+    # A1 serves, A2 takes over, B1 serves one step alone, then A1 serves
+    # again. The second takeover is at A1's first serving step after A2,
+    # never at its morning run, before the last takeover.
+    t1, t2 = rf.at("00:05"), rf.at("00:50")
+    rf.write_day(ws, rf.DAY, rf.serving([(A1, 0, t1), (A2, t1, t2), (B1, t2, t2 + 1),
+                                         (A1, t2 + 1, rf.STEPS)]))
+    tk = _pool(ws)["takeovers"]
+    assert [(x["from"], x["to"], x["at_step"]) for x in tk] == [(A1, A2, t1),
+                                                               (A2, A1, t2 + 1)]
+    assert tk[1]["at"] == "00:50:30" and tk[1]["from_last_step"] == t2 - 1
+
+
 def test_a_new_pod_takeover_after_a_restart(ws):
     t = rf.at("08:00")
     rf.write_day(ws, rf.DAY, rf.serving([(A1, 0, t), (A2, t, rf.STEPS)]),

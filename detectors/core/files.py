@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, Iterator, Optional, Union
@@ -77,3 +78,41 @@ def atomic_write_json(path: PathLike, doc: Any, *, indent: Union[int, None] = 2,
     payload = json.dumps(doc, indent=indent, sort_keys=sort_keys, ensure_ascii=ensure_ascii,
                          allow_nan=allow_nan) + "\n"
     return atomic_write_text(path, payload)
+
+
+#: How deep this thread is in `folder_locked`, per folder.
+_held = threading.local()
+
+
+@contextmanager
+def folder_locked(folder: PathLike) -> Iterator[None]:
+    """An exclusive lock on a folder, held while a writer reads a file in it,
+    checks it and writes it back. It is a flock on the folder, not the file,
+    because each write here swaps the file itself. The folder is made if it
+    is not there. The same thread may take it again inside; other threads and
+    processes wait."""
+    import fcntl  # stdlib, POSIX only
+    d = Path(folder)
+    d.mkdir(parents=True, exist_ok=True)
+    key = str(d.resolve())
+    depth = getattr(_held, "depth", None)
+    if depth is None:
+        depth = _held.depth = {}
+    if depth.get(key):
+        depth[key] += 1
+        try:
+            yield
+        finally:
+            depth[key] -= 1
+        return
+    fd = os.open(d, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        depth[key] = 1
+        try:
+            yield
+        finally:
+            depth[key] = 0
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)

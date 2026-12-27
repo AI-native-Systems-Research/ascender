@@ -280,7 +280,13 @@ def parse_epp_identities(rows: Iterable[tuple[Mapping[str, str], Optional[float]
 
 
 def _deployment_of(pod: str) -> str:
-    """A Deployment's pod name less its two random parts (<rs hash>-<pod id>)."""
+    """The workload a pod belongs to: a Deployment's pod less its two random
+    parts (<rs hash>-<pod id>), a StatefulSet's pod less its ordinal (as
+    placement.py reads them). Any other name less its last two parts."""
+    for form in (_DEPLOYMENT_POD, _STATEFULSET_POD):
+        m = form.fullmatch(pod)
+        if m:
+            return m.group(1)
     parts = pod.split("-")
     return "-".join(parts[:-2]) if len(parts) > 2 else pod
 
