@@ -89,6 +89,8 @@ def read(ws: Path, nid: str) -> dict[str, Any]:
     if not p.is_file() or p.is_symlink():
         raise NoteError(f"no note {nid} ({p.relative_to(ws).as_posix()})")
     meta, body = split(p.read_text(encoding="utf-8"))
+    if str(meta.get("id") or "") != nid:
+        raise NoteError(f"the header's id must be the file's name, {nid}")
     return dict(meta, path=p.relative_to(ws).as_posix(), body=body)
 
 

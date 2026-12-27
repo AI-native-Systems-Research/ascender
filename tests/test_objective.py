@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 import detect_fakes as fk
-from ascender import cli, ledger, objective, report, unattended
+from ascender import cli, ledger, objective, owner_words, report, unattended
 from detectors.core import scope
 
 
@@ -56,12 +56,53 @@ def test_a_missing_pool_or_an_unknown_one_is_refused(ws):
     ("priorities", ["latency", "latency"], "priorities"),
     ("changes_allowed", ["anything"], "changes_allowed"),
     ("goals", [{"id": "X Y", "what": "", "target": "fast", "priority": 0}], "target"),
+    # YAML reads `priority: yes` as True, and True is an int in Python.
+    ("goals", [{"id": "e2e", "what": "end to end under 10 s", "target": "< 10 s",
+                "metric": "e2e_latency_under_10s_fraction", "priority": True}],
+     "priority must be a whole number"),
 ])
 def test_bad_answers_say_what_is_wrong(ws, field, value, msg):
     a = {p: goals(p) for p in ("alpha", "beta", "gamma")}
     a["alpha"][field] = value
     with pytest.raises(objective.ObjectiveError, match=msg):
         objective.draft(ws, {"pools": a})
+
+
+LATENCY = "vllm:e2e_request_latency_seconds (role decode) p95"
+RATIO = "llm_d_epp_request_error_total / llm_d_epp_request_total"
+TOKENS = "vllm:request_prompt_tokens (role decode) p95"
+
+
+@pytest.mark.parametrize("metric,target,ok", [
+    # The daily check drops a unit that can't be the metric's, so these
+    # were judged as `< 500 s`, `< 200` and `< 500`: met, whatever the value.
+    (LATENCY, "< 500 %", False),
+    (RATIO, "< 200 ms", False),
+    (RATIO, "< 2 s", False),
+    (TOKENS, "< 500 ms", False),
+    (TOKENS, "< 5 %", False),
+    (LATENCY, "< 2 s", True),
+    (LATENCY, "< 500 ms", True),
+    (LATENCY, "< 2", True),
+    (RATIO, "< 0.5 %", True),
+    (RATIO, "< 0.005", True),
+    (TOKENS, "< 500", True),
+])
+def test_a_target_unit_the_metric_cant_be_in_is_refused(ws, metric, target, ok):
+    a = {p: goals(p) for p in ("alpha", "beta", "gamma")}
+    a["alpha"]["goals"][0].update(metric=metric, target=target)
+    if ok:
+        objective.draft(ws, {"pools": a})
+        return
+    with pytest.raises(objective.ObjectiveError,
+                       match=re.escape(f"target {target!r}: the unit")):
+        objective.draft(ws, {"pools": a})
+
+
+def test_the_starter_goals_units_fit_their_metrics():
+    from ascender import goals as goalmod
+    for g in objective.STARTER_GOALS + (objective.VLLM_TTFT_GOAL,):
+        assert goalmod.unit_problem(g) is None, g["id"]
 
 
 def test_a_confirmed_file_is_never_overwritten(ws):
@@ -185,7 +226,16 @@ def test_confirm_is_refused_unattended(drafted, capsys, monkeypatch):
     assert (drafted / objective.FILE).read_bytes() == before and _events(drafted) == []
 
 
-@pytest.mark.parametrize("change", ["wrong-code", "short-code", "words-lack-code", "agent",
+def test_a_plain_yes_confirms_and_the_event_says_so(drafted, capsys):
+    """Issue #418: --digest names the goals; the owner's words need not hold it."""
+    code = _code(_cli(capsys, drafted)[1])
+    rc, out = _yes(capsys, drafted, code, quote="yes, these are my goals")
+    assert rc == 0 and "is confirmed" in out and owner_words.WARNING in out
+    [ev] = _events(drafted)
+    assert ev["detail"]["reply_has_code"] is False
+
+
+@pytest.mark.parametrize("change", ["wrong-code", "short-code", "no-words", "agent",
                                     "no-who"])
 def test_a_yes_without_the_right_code_or_a_person_is_refused(drafted, capsys, change):
     code = _code(_cli(capsys, drafted)[1])
@@ -196,9 +246,9 @@ def test_a_yes_without_the_right_code_or_a_person_is_refused(drafted, capsys, ch
     elif change == "short-code":
         rc, out = _yes(capsys, drafted, code[:6], quote=f"yes {code[:6]}")
         assert rc == 1 and f"short code is {code}" in out
-    elif change == "words-lack-code":
-        rc, out = _yes(capsys, drafted, code, quote="yes, go ahead")
-        assert rc == 1 and "do not hold the short code" in out
+    elif change == "no-words":
+        rc, out = _yes(capsys, drafted, code, quote=" ")
+        assert rc == 1 and "the owner's own words" in out
     elif change == "agent":
         rc, out = _yes(capsys, drafted, code, who="agent")
         assert rc == 1 and "not a person" in out
@@ -330,6 +380,35 @@ def test_the_interview_does_not_ask_which_changes_and_says_the_default(ws):
     # Question 1 states the order the rest go in.
     assert "The rest go after them in this order: latency, throughput, cost, reliability." \
         in text
+
+
+def test_the_interview_offers_waste_only_when_cost_matters_and_no_unmeasurable_example(ws):
+    """Issue #491: the cost question names no goal Ascender can't measure,
+    and the interview says when to suggest waste and how to write the key."""
+    text = objective.questions_text(ws)
+    assert "GPU use above 60%" not in text and "cost per million" not in text
+    assert len(objective.QUESTIONS) == 6
+    assert text.count("Waste: suggest it for a pool when the owner ranks cost first or "
+                      "second, or names GPU spend.") == 1
+    for words in ('waste: {state: "on"}', "servers: may-change", "keep_spare: 0",
+                  'waste: {state: "off", by: <their name>, at: <the day>}'):
+        assert words in text
+
+
+def test_a_waste_answer_from_the_interview_is_drafted_with_its_defaults(ws):
+    """The key the interview tells the agent to write drafts as on, in
+    quotes, with both defaults written and said."""
+    answers = {"pools": {p: goals(p) for p in ("alpha", "beta", "gamma")}}
+    answers["pools"]["alpha"]["waste"] = {"state": "on"}
+    said: list = []
+    objective.draft(ws, answers, said=said)
+    text = (ws / objective.FILE).read_text()
+    doc = yaml.safe_load(text)
+    assert doc["pools"]["alpha"]["waste"] == {"state": "on", "servers": "may-change",
+                                              "keep_spare": 0}
+    assert "state: 'on'" in text or 'state: "on"' in text
+    assert "beta" in doc["pools"] and "waste" not in doc["pools"]["beta"]
+    assert any("pool alpha" in x and "servers may-change" in x for x in said)
 
 
 @pytest.mark.parametrize("named,full", [

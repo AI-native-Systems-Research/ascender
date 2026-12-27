@@ -183,6 +183,33 @@ def test_applying_is_refused_without_a_go(ws):
     assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
 
 
+def test_the_chat_command_takes_a_plain_yes_and_warns(ws, capsys):
+    """Issue #418: `cluster change approve` gets the code from --digest; the
+    owner's words need not hold it. The event says which kind of yes it was."""
+    from ascender import cli, owner_words
+    res = _decode_draft(ws)
+    argv = ["cluster", "change", "approve", "main-decode", "--workspace", str(ws),
+            "--digest", res["code"], "--who", WHO]
+    assert cli.main(argv + ["--quote", " "]) == 1
+    assert "own words" in capsys.readouterr().out
+    assert (ws / "cluster.yaml").read_text() == CLUSTER
+    assert cli.main(argv + ["--quote", "yes, do it"]) == 0
+    out = capsys.readouterr().out
+    assert "approved" in out and owner_words.WARNING in out
+    [ev] = _events(ws, cc.CHANGED)
+    assert ev["detail"]["reply_has_code"] is False and ev["detail"]["quote"] == "yes, do it"
+
+
+def test_an_inbox_card_go_still_needs_the_code(ws):
+    """Issue #418 keeps the code on `inbox answer` until it takes --digest."""
+    res = _decode_draft(ws)
+    with pytest.raises((cc.ClusterChangeError, apply_mod.stages.StageError),
+                       match="short code"):
+        apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat",
+                         quote="yes, do it", tools=object(), appr=object(), environ={})
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
+
+
 def test_applying_is_refused_with_a_wrong_code(ws):
     res = _decode_draft(ws)
     with pytest.raises(apply_mod.stages.StageError, match="short code"):

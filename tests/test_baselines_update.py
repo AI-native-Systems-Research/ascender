@@ -60,8 +60,8 @@ def test_the_owner_adopts_a_draft_with_its_short_code(ws):
     assert facts.baselines_path(ws, "maple").read_bytes() == before        # preview writes nothing
     with pytest.raises(bu.BaselinesUpdateError, match="short code"):
         bu.approve(ws, pool="maple", digest="000000000000", who=WHO, quote="yes 000000000000")
-    with pytest.raises(bu.BaselinesUpdateError, match="do not hold"):
-        bu.approve(ws, pool="maple", digest=pv["code"], who=WHO, quote="yes")
+    with pytest.raises(bu.BaselinesUpdateError, match="owner's words"):
+        bu.approve(ws, pool="maple", digest=pv["code"], who=WHO, quote=" ")
     res = bu.approve(ws, pool="maple", digest=pv["code"], who=WHO, quote=f"yes {pv['code']}")
     assert res["changed"]
     got = facts.load_baselines(ws, "maple").rule("kv-utilization-cv")
@@ -70,7 +70,18 @@ def test_the_owner_adopts_a_draft_with_its_short_code(ws):
             ).exists()
     [ev] = _events(ws)
     assert ev["who"] == WHO and ev["source"] == "chat" and ev["detail"]["short_code"] == pv["code"]
+    assert ev["detail"]["reply_has_code"] is True
     assert bu.preview(ws, pool="maple")["changed"] is False                # twice: nothing new
+
+
+def test_a_plain_yes_adopts_the_draft_and_the_event_says_so(ws):
+    """Issue #418: --digest names the draft; the owner's words need not hold it."""
+    _days(ws, 1)
+    bu.bl.learn(ws, "maple")
+    pv = bu.preview(ws, pool="maple")
+    assert bu.approve(ws, pool="maple", digest=pv["code"], who=WHO, quote="yes")["changed"]
+    [ev] = _events(ws)
+    assert ev["detail"]["reply_has_code"] is False
 
 
 def test_the_owner_adopt_is_refused_unattended(ws):

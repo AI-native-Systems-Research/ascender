@@ -222,6 +222,8 @@ def _read_yaml(path: Path) -> Any:
         return yaml.safe_load(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise FactsError(f"{path} cannot be read: {exc}") from exc
+    except UnicodeDecodeError:
+        raise FactsError(f"{path} is not UTF-8 text") from None
     except yaml.YAMLError as exc:
         raise FactsError(f"{path} is not valid YAML: {exc}") from exc
 

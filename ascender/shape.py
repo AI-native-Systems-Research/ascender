@@ -89,7 +89,7 @@ from typing import Any, Iterable, Mapping, Optional
 import yaml
 
 from ascender import windows as wr
-from detectors.core import files, scope
+from detectors.core import scope
 
 SCHEMA = "shape/1"
 FILE = "shape.json"
@@ -140,7 +140,13 @@ def load_config(workspace: Path) -> tuple[dict[str, Any], Optional[str]]:
     p = Path(workspace) / CONFIG
     if not p.is_file():
         return {}, None
-    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        # A typo in a hand-edited file stops this check only, not the tick
+        mark = getattr(exc, "problem_mark", None)
+        line = f" (line {mark.line + 1})" if getattr(mark, "line", None) is not None else ""
+        raise ShapeError(f"{CONFIG} is not valid YAML{line}") from None
     return pool_settings(doc), hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -403,12 +409,17 @@ def _judge(day: str, pool_id: str, days: Days, settings: Mapping[str, Any]
         share_dim = src in SHARE
         history: dict[str, list[float]] = {}
         known_days = 0
+        # a mix part seen on any known day, or today, is 0 on a known day that
+        # does not list it
+        every = set(today)
+        for _d, v in known_before:
+            every |= set(_parts_on(v, src) or {})
         for _d, v in known_before:
             parts = _parts_on(v, src)
             if parts is None:
                 continue
             known_days += 1
-            names = set(parts) | (set(today) if src in MIX_LABELS else set())
+            names = set(parts) | (every if src in MIX_LABELS else set())
             for part in names:
                 if part in parts:
                     history.setdefault(part, []).append(parts[part])
@@ -488,7 +499,8 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
                            "config": {"file": CONFIG, "sha256": digest}, "pools": {}}
     for pool in cluster.pools:
         s = _settings(config, pool.id)
-        vals = values(views[pool.id], series, snap_id, min_requests=s["min_requests"])
+        vals = values(views[pool.id], series.scoped(pool.namespace), snap_id,
+                      min_requests=s["min_requests"])
         days.remember(snap_id, pool.id, vals)
         doc["pools"][pool.id] = {"settings": s, "min_requests": s["min_requests"],
                                  "values": vals, "compare": compare(snap_id, pool.id, days, s),
@@ -521,12 +533,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/shape.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,

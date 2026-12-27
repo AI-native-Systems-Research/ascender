@@ -92,6 +92,29 @@ def test_a_second_go_with_another_code_after_a_go_is_refused(ws):
     assert (ws / "cluster.yaml").read_text() == after and len(_changed(ws)) == 1
 
 
+def _no(ws, res):
+    return cc.decide(ws, res["name"], "reject", digest=res["code"], who=WHO, source="chat")
+
+
+def test_a_go_after_a_no_on_the_same_draft_is_refused_not_already(ws):
+    res = _draft(ws)
+    assert _no(ws, res)["state"] == "rejected"
+    with pytest.raises(cc.ClusterChangeError, match="was rejected .*nothing was written"):
+        _go(ws, res)
+    assert _unchanged(ws)
+    assert _no(ws, res)["state"] == "already"        # the same no again is still safe
+
+
+def test_a_no_after_a_go_on_the_same_draft_is_refused_not_already(ws):
+    res = _draft(ws)
+    assert _go(ws, res)["state"] == "approved"
+    after = (ws / "cluster.yaml").read_text()
+    with pytest.raises(cc.ClusterChangeError, match="already approved .*was changed"):
+        _no(ws, res)
+    assert (ws / "cluster.yaml").read_text() == after and len(_changed(ws)) == 1
+    assert not [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == cc.REJECTED]
+
+
 # --------------------------------------------------------------------------- #
 # _write
 # --------------------------------------------------------------------------- #
@@ -230,3 +253,63 @@ def test_an_answer_that_is_not_go_or_no_is_refused(ws):
     with pytest.raises(cc.ClusterChangeError, match="write go or no"):
         cc.answer(ws, item, {"choice": "later", "source": "chat", "who": WHO})
     assert _unchanged(ws)
+
+
+# --------------------------------------------------------------------------- #
+# A new namespace asks first, also under the standing rule (issue #423)
+# --------------------------------------------------------------------------- #
+
+
+def test_the_standing_rule_refuses_a_pool_in_a_new_namespace(ws):
+    ops = cc.parse_ops(add_pool=["pool-b=ns-two"])
+    res = cc.draft(ws, why="servers in ns-two", by="agent", ops=ops, name="new-ns", ask=False)
+    assert cc.new_namespaces(ws, cc.load(ws, res["name"])) == ["ns-two"]
+    with pytest.raises(cc.ClusterChangeError, match="adds namespace ns-two, which no pool is "
+                                                    "in.*never the standing rule"):
+        cc.apply_under_rule(ws, res["name"], grant=_Grant())
+    assert _unchanged(ws)
+
+
+def test_the_standing_rule_refuses_a_whole_file_that_adds_a_namespace(ws, tmp_path):
+    """A draft made with --file names no op: the files are compared."""
+    other = tmp_path / "proposed.yaml"
+    other.write_text(CLUSTER.replace("epps:\n", "  - id: pool-b\n    namespace: ns-two\n"
+                                                "epps:\n"))
+    res = cc.draft(ws, why="a whole file", by="agent", file=other, name="whole", ask=False)
+    with pytest.raises(cc.ClusterChangeError, match="adds namespace ns-two"):
+        cc.apply_under_rule(ws, res["name"], grant=_Grant())
+    assert _unchanged(ws)
+
+
+def test_the_standing_rule_refuses_a_pool_moved_to_a_new_namespace(ws, tmp_path):
+    other = tmp_path / "proposed.yaml"
+    other.write_text(CLUSTER.replace("namespace: main-serving", "namespace: ns-two"))
+    res = cc.draft(ws, why="moved", by="agent", file=other, name="moved", ask=False)
+    with pytest.raises(cc.ClusterChangeError, match="adds namespace ns-two"):
+        cc.apply_under_rule(ws, res["name"], grant=_Grant())
+    assert _unchanged(ws)
+
+
+def test_the_standing_rule_still_adds_a_pool_in_a_namespace_already_watched(ws):
+    ops = cc.parse_ops(add_pool=["side=main-serving"])
+    res = cc.draft(ws, why="a second pool", by="agent", ops=ops, name="side", ask=False)
+    assert cc.new_namespaces(ws, cc.load(ws, res["name"])) == []
+    assert cc.apply_under_rule(ws, res["name"], grant=_Grant(), at=AT)["state"] == "approved"
+    assert scope.load_cluster(ws / "cluster.yaml").pool("side").namespace == "main-serving"
+
+
+def test_the_owners_go_adds_a_pool_in_a_new_namespace(ws):
+    ops = cc.parse_ops(add_pool=["pool-b=ns-two"])
+    res = cc.draft(ws, why="servers in ns-two", by="agent", ops=ops, name="new-ns", ask=False)
+    out = cc.apply_owner(ws, res["name"], who=WHO, source="chat", item="i1", choice="declare")
+    assert out["state"] == "approved"
+    assert scope.load_cluster(ws / "cluster.yaml").pool("pool-b").namespace == "ns-two"
+    [ev] = _changed(ws)
+    assert ev["who"] == WHO and (ws / out["backup"]).read_text() == CLUSTER
+
+
+def test_ops_add_namespace_names_only_namespaces_no_pool_is_in(ws):
+    ops = cc.parse_ops(add_pool=["pool-b=ns-two", "side=main-serving"])
+    assert cc.ops_add_namespace(ws, ops) == ["ns-two"]
+    (ws / "cluster.yaml").write_text("pools: [\n")
+    assert cc.ops_add_namespace(ws, ops) == []

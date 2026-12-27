@@ -718,8 +718,8 @@ def measure(ws: Path, pred: Mapping[str, Any], before_days: list[str],
     pid = str(pred["pool_id"])
     for pg in pred.get("goals") or []:
         gid = str(pg.get("id"))
-        b = followup._window(ws, before_days, pid, gid)
         a = followup._window(ws, after_days, pid, gid)
+        b = followup._window(ws, before_days, pid, gid, unit=a["unit"])
         bm, am = b["median"], a["median"]
         change = None if bm is None or am is None else am - bm
         rel = None if change is None or not bm else change / abs(bm)

@@ -290,7 +290,8 @@ def epps_of(workspace: Path, cluster: Any, pool_id: str, day: str) -> dict[str, 
     if names:
         from ascender import epp_twins
         pool = cluster.pool(pool_id)
-        used, _notes = epp_twins.user_side(wr.Series(snap), day, pool.namespace, label, names)
+        used, _notes = epp_twins.user_side(wr.Series(snap).scoped(pool.namespace), day,
+                                           pool.namespace, label, names)
         twins = sorted(set(used) - set(names))
     return {"in_use": sorted(in_use), "label": label, "values": sorted(names),
             "twins": twins, "why": why}

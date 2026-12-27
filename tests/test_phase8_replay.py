@@ -142,6 +142,16 @@ def test_a_bad_draft_fit_is_refused_before_anything_runs(made_up, tmp_path):
         replay.replay(made_up, POOL, scratch=tmp_path / "s", fitted=bad)
 
 
+def test_no_stored_day_with_saved_replies_is_an_empty_replay(tmp_path):
+    ws = tmp_path / "ws"
+    mu.write_workspace(ws)
+    res = replay.replay(ws, POOL, scratch=tmp_path / "scratch")
+    assert res["days"] == [] and res["by_day"] == [] and res["summary"] == {}
+    assert (tmp_path / "scratch" / "replay.json").is_file()
+    assert replay.lines(res) == [
+        f"Replayed 0 days for pool {POOL}: no stored day has saved replies"]
+
+
 @pytest.mark.parametrize("stored,want", [
     (["2026-11-0%d" % i for i in range(1, 8)], None),
     (["2026-11-01", "2026-11-03"], "partial 7d: 2 of the 7 days before it are stored"),
