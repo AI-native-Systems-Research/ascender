@@ -493,7 +493,10 @@ def _stored_day(ws: Path, d: str, goal_id: str, pool_id: str, tier: str,
 def _counted_day(cache: Cache, d: str, pool_id: str, tier: str, m: Any,
                  lim: Mapping[str, Any], length: Any) -> tuple[Optional[dict[str, Any]], str]:
     """The tier's day counts read again from that day's snapshot."""
-    key = (d, pool_id, json.dumps(_basis(m, lim["threshold"]), sort_keys=True))
+    # A gap makes a whole window not read, so 1h and 30m windows of one day
+    # count different requests: the window length is part of the key.
+    key = (d, pool_id, json.dumps(_basis(m, lim["threshold"]), sort_keys=True),
+           wr.window_seconds(length))
     if key not in cache._counts:
         got = cache.day(d)
         if got is None:
