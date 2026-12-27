@@ -1352,6 +1352,21 @@ you keep. A key that leaves them out means the defaults, and Ascender
 writes both whenever it writes the key. The goal ID `waste` is kept for
 it: `ascender objective check` refuses a goal in `goals:` with that ID.
 
+Each day, after the goal check, the tick writes `verdict/waste.json`
+(`ascender goals --day D` writes it too, and `--redo` checks it again).
+For a pool whose waste is `on` it lists each entry of the headroom tool
+that day with its figures, each in its own unit and never added into
+one number. The result is `measured`, never met or missed, since waste
+has no target. It is `not known` when the headroom tool wrote nothing
+for the pool that day. What the tool did not measure is listed too:
+entries it held back or skipped, with the reason, blind spots by name,
+and anything else with no saved reply. The page says "no waste found"
+only when there is nothing of that kind. Waste never goes into
+`goals.json`. A finding may have `waste` as its goal for such a pool: set
+it with `ascender case goal`. (A grouping's link to `waste` does not set
+the finding's goal yet.) It always comes last among the pool's goals, and
+the finding's page shows the waste measured, not "not checked".
+
 ## The scheduled run
 
 After the tick and the grouping, the same scheduled session runs the

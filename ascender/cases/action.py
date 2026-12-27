@@ -182,7 +182,7 @@ def _claims(answer: Optional[Mapping[str, Any]]) -> list[str]:
 
 
 def _baseline_goal(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
-    from ascender import goals
+    from ascender import goals, waste
     day = (case.get("baseline") or {}).get("snapshot_id")
     gid = (case.get("goal") or {}).get("goal_id")
     if not day or not gid:
@@ -192,6 +192,12 @@ def _baseline_goal(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
         if g.get("id") == gid:
             got = g.get("value_text") or g.get("why") or "not known"
             return f"goal {gid} ({g.get('target')}) on {day}: {g.get('result')}, {got}"
+    if gid == waste.GOAL_ID:
+        row, _p, why = waste.row(ws, str(day), case["pool_id"])
+        if row is not None:
+            got = row.get("value_text") or row.get("why") or "not known"
+            return f"goal {gid} on {day}: {row['result']}, {got}"
+        return f"goal {gid} on {day}: not in that day's waste check ({why})"
     return f"goal {gid} on {day}: not in that day's goal check"
 
 

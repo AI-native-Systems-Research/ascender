@@ -79,7 +79,7 @@ import statistics
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from ascender import inbox, ledger, plain
+from ascender import inbox, ledger, plain, waste as waste_mod
 from ascender.cases import leads as leads_mod, measured, numbers, store
 from detectors.core import files, timing
 
@@ -923,6 +923,19 @@ def _goal_links_words(case: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def _waste_row(ws: Path, case: Mapping[str, Any], days: Sequence[str],
+               latest_day: Optional[str]) -> tuple[Optional[str], dict[str, Any]]:
+    """(the day, the pool's waste row that day) for a finding on the goal
+    `waste`, which is in verdict/waste.json, not goals.json: the newest of
+    the finding's days with a waste check, else the newest day."""
+    day = next((d for d in reversed(days) if _SAFE_NAME.match(d)
+                and waste_mod.path_for(ws, d).is_file()), None) or latest_day
+    if not day or not _SAFE_NAME.match(day):
+        return day, {}
+    row, _p, _why = waste_mod.row(ws, day, case.get("pool_id"))
+    return day, dict(row or {})
+
+
 def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mapping[str, int]],
            latest_day: Optional[str], problems: list[str]
            ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -947,6 +960,8 @@ def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mappin
             rows = []
         row = next((g for g in rows if isinstance(g, Mapping) and str(g.get("id")) == str(gid)),
                    None) or {}
+        if not row and str(gid) == waste_mod.GOAL_ID:
+            day, row = _waste_row(ws, case, days, latest_day)
         pr = (goals_by_pool.get(case.get("pool_id")) or {}).get(str(gid))
         if pr is None:
             pr = (case.get("goal") or {}).get("priority")
@@ -968,6 +983,9 @@ def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mappin
         if goal["result"] in ("met", "missed"):
             parts.append(f"{goal['value_text']} against a target of {goal['target']}: "
                          f"{yours}, {goal['result']} on {goal['day']}.")
+        elif goal["result"] == waste_mod.MEASURED:
+            parts.append(f"{yours[0].upper()}{yours[1:]}, measured on {goal['day']}: "
+                         f"{goal['value_text']}.")
         elif goal["result"]:
             parts.append(f"{yours[0].upper()}{yours[1:]} is not known on {goal['day']}: "
                          f"{goal['why'] or 'no reason given'}.")
