@@ -697,6 +697,17 @@ def test_the_floor_is_due_again_for_new_flag_days_or_a_missing_copy(ws):
     assert survey.floor_due(ws, dict(case, studies=[])) is None
 
 
+def test_a_floor_made_in_a_workspace_path_with_a_nul_is_due_again(ws):
+    """A damaged floor.json whose workspace holds a NUL character: the path
+    can't be resolved, so the floor runs again instead of crashing (#516)."""
+    case = store.LocalWorkQueue(ws).get(CASE)
+    survey.floor(ws, CASE)
+    path = survey.floor_path(ws, CASE)
+    doc = json.loads(path.read_text())
+    doc["workspace"] = "\x00x"
+    path.write_text(json.dumps(doc))
+    assert "has moved" in survey.floor_due(ws, case)
+
 def test_the_floor_needs_a_study(ws, capsys):
     q = store.LocalWorkQueue(ws)
     c = q.get(CASE)
@@ -1196,6 +1207,32 @@ def test_change_shared_namespace_a_day_with_no_server_series_is_not_a_day_of_no_
                  f"node moves on {FLAGGED[0]}"):
         assert what in unknown, (what, unknown)
     assert "in the parts read" in d["words"]
+
+
+def test_change_lone_labelled_pool_reads_only_its_own_servers(ws):
+    """A lone pool that declares a server_label may share its namespace with
+    an InferencePool the owner did not pick (issue 530). Its pods come from
+    its own series, as when it shares the namespace with a declared pool: a
+    restart and an event of the other server in pods.json are not its own."""
+    import yaml
+    cl = yaml.safe_load((ws / "cluster.yaml").read_text(encoding="utf-8"))
+    cl["pools"][0]["server_label"] = {"name": "model_name", "value": "m"}
+    (ws / "cluster.yaml").write_text(yaml.safe_dump(cl), encoding="utf-8")
+    day = FLAGGED[0]
+    pods = {p: {"node": n, "restarts": 0} for p, _r, n in SPLIT}
+    pods["other-srv-0"] = {"node": "node-x", "restarts": 3, "reason": "OOMKilled",
+                           "finished": sf.stamp(day, "05:58:00"), "exit": 137}
+    sf.pods_json(ws, pods, day)
+    sf.events_json(ws, [{"metadata": {"name": "ev-3"}, "type": "Warning", "reason": "BackOff",
+                         "involvedObject": {"kind": "Pod", "name": "other-srv-0"},
+                         "lastTimestamp": sf.stamp(day, "05:59:00"), "message": "back-off"}],
+                   day)
+    seal(ws, day)
+    doc = survey.floor(ws, CASE)["doc"]
+    d = doc["change"]["data"]
+    assert d["restarts"] == d["pod_starts"] == d["node_moves"] == d["events"] == []
+    assert d["seen"] == 0
+    assert_cites(doc, ["change"], study(ws))
 
 
 def test_change_reads_events_on_a_day_with_no_pods_json(ws):

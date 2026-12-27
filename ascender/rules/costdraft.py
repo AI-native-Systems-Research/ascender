@@ -76,8 +76,10 @@ def _rows(reply: Any) -> Optional[list]:
     return rows
 
 
-def _gpu_facts(snap: Path, ns: str) -> dict[str, Any]:
-    """From the day's raw DCGM data, when stored: the GPU model and GPUs per pod."""
+def _gpu_facts(snap: Path, ns: str, pods: Optional[frozenset[str]] = None) -> dict[str, Any]:
+    """From the day's raw DCGM data, when stored: the GPU model and GPUs per
+    pod. `pods`: only these pods' rows (`discover.own_pods`); None: every
+    row in the namespace."""
     folder = snap / "series" / "DCGM_FI_DEV_GPU_UTIL"
     models: set[str] = set()
     per_pod: dict[str, set[str]] = defaultdict(set)
@@ -87,6 +89,8 @@ def _gpu_facts(snap: Path, ns: str) -> dict[str, Any]:
         for r in ((body or {}).get("data") or {}).get("result") or []:
             lab = r.get("metric") or {}
             if lab.get("exported_namespace") != ns:
+                continue
+            if pods is not None and lab.get("exported_pod") not in pods:
                 continue
             if lab.get("modelName"):
                 models.add(lab["modelName"])
@@ -129,9 +133,11 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     src = f"snapshots/{day}/replies/replies.jsonl"
 
     # requests per second: the shared traffic question, the pool's namespace.
-    # A namespace other pools share holds their routers too: only the rows of
-    # the pool's own EPPs (by their app label) are its requests.
-    shared = cluster.shares_namespace(pool_id)
+    # A namespace other pools share, or one that may hold an InferencePool
+    # the owner did not pick (the pool declares a server_label), holds other
+    # routers too: only the rows of the pool's own EPPs (by their app label)
+    # are its requests.
+    shared = cluster.narrows_by_label(pool_id)
     own_epps = {e.name for e in cluster.epps if e.pool == pool_id}
     req = None
     traffic_label, traffic_reply = discover.traffic_reply(snap)
@@ -156,7 +162,7 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                 and (lab.get("name") in pool.inference_pools if pool.inference_pools
                      else not shared or lab.get(traffic.EPP_LABEL) in own_epps)}
         epp_pods = len(pods) if pods else None
-    gpu = _gpu_facts(snap, ns) if day in discover.pool_days(ws, ns, upto=day) else None
+    gpu = _gpu_facts(snap, ns, discover.own_pods(snap, cluster, pool_id)) if day in discover.pool_days(ws, ns, upto=day) else None
 
     fleet: dict[str, Any] = {}
     if gpu and len(gpu["models"]) == 1:

@@ -53,6 +53,12 @@ cluster.yaml) is listed apart while it is onboarding: the per-pool steps
 leave it out, so it does not undo "done". `pools` in --json gives each
 pool's state and what it still needs (issue #423).
 
+When the records show something off the normal path (the agent's setup
+notes, a day missed and recorded later), status adds one line with the
+count and the `ascender bootstrap report` command that lists them;
+`off_path` in --json gives the same. It does not change `done` or the exit
+code (issue #426).
+
 The workspace comes from --workspace or $ASCENDER_WORKSPACE, else the
 current folder when it holds a cluster.yaml. With none, or
 with no folder there yet, status still runs and says the workspace step is
@@ -1017,8 +1023,9 @@ def check_fit(ctx: Context) -> Check:
     if drafted:
         pid, folder = drafted[0]
         adopt = (f"`ascender rules adopt --pool {pid} --draft {folder}` shows what it "
-                 "changes and its short code; the same with `--digest CODE --who NAME "
-                 "--quote \"...\"` writes it after your yes")
+                 "changes and its short code; `ascender rules adopt approve` with the same "
+                 "options and `--digest CODE --who NAME --quote \"...\"` writes it after "
+                 "your yes")
     if bare:
         return Check(False, f"no fit yet for: {', '.join(bare)}"
                             + (f"; a draft waits for your yes for: {waits}; {adopt}"
@@ -1029,8 +1036,9 @@ def check_fit(ctx: Context) -> Check:
     if drafted:
         return Check(False, f"a draft fit waits for your yes for: {waits}; {adopt}",
                      owner=True,
-                     how=f"`ascender rules adopt --pool {pid} --draft {folder}`, then the "
-                         "same with --digest, --who and --quote after your yes")
+                     how=f"`ascender rules adopt --pool {pid} --draft {folder}`, then "
+                         f"`ascender rules adopt approve --pool {pid} --draft {folder}` "
+                         "with --digest, --who and --quote after your yes")
     return Check(True, f"every pool has its fit: {', '.join(fitted)}")
 
 
@@ -1192,8 +1200,9 @@ def check_cost(ctx: Context) -> Check:
                             f"{waits}",
                      how=f"read {draft} with the owner and ask for each value it leaves "
                          f"empty; `ascender bootstrap cost --pool {pid} --set KEY=VALUE ...` "
-                         "shows the file and its short code; the same with --write, "
-                         "--digest, --who and --quote writes it after your yes",
+                         "shows the file and its short code; `ascender bootstrap cost "
+                         "approve` with the same options, --digest, --who and --quote "
+                         "writes it after your yes",
                      notes=notes)
     states = pool_state.pool_states(ws, ctx.cluster, _setup_ids(ctx))
     off = [f"{pid}: {s.why()}" for pid, s in states.items() if not s.watched]
@@ -1549,6 +1558,30 @@ def _fast_approved(ctx: Context) -> bool:
     return bool(f) and f.get("state") == "approved"
 
 
+def _off_path(ctx: Context) -> Optional[dict[str, Any]]:
+    """How many things the records show off the normal path, and the
+    command that shows them (issue #426); None when there are none or the
+    count can't be read. It never changes `done` or the exit code."""
+    ws = ctx.workspace
+    if ws is None or not ws.is_dir():
+        return None
+    from ascender.bootstrap import setup_report
+    try:
+        n = setup_report.off_path(ws, today=ctx.day)
+    except (OSError, ValueError):
+        return None
+    return {"count": n, "report": setup_report.again(ws)} if n else None
+
+
+def off_path_words(off: Optional[Mapping[str, Any]]) -> list[str]:
+    """The one line status adds when something is off the normal path."""
+    if not off:
+        return []
+    what = "thing is" if off["count"] == 1 else "things are"
+    return [f"{off['count']} {what} off the normal path in the records; "
+            f"to see them: {off['report']}"]
+
+
 def _and(items: Any) -> str:
     xs = list(items)
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
@@ -1576,7 +1609,8 @@ def status(workspace: Optional[Path], *, environ: Optional[Mapping[str, str]] = 
            "steps": rows, "next": ready[0] if ready else None,
            "ready": [r["step"] for r in ready], "waits": waits, "done": done,
            "after": steps.AFTER if done else None,
-           "fast_path": _fast(ctx), "blis": blis_readiness(ctx), "pools": pool_rows(ctx)}
+           "fast_path": _fast(ctx), "blis": blis_readiness(ctx), "pools": pool_rows(ctx),
+           "off_path": _off_path(ctx)}
     doc["summary"] = summary(doc)
     return doc
 
@@ -1634,6 +1668,7 @@ def words(doc: Mapping[str, Any]) -> list[str]:
     if doc.get("blis"):
         out += blis_words(doc["blis"])
     out += _fast_words(doc.get("fast_path"))
+    out += off_path_words(doc.get("off_path"))
     nxt = doc.get("next")
     if doc.get("done"):
         out.append("Setup is done, phases A to E: the workspace is set up. Ascender sets up "

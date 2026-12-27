@@ -456,6 +456,11 @@ def read_answer(workspace: Path, iid: str) -> Optional[dict[str, Any]]:
     who = check_who(fields.get("who"))
     choice = (fields.get("choice") or "").strip()
     allowed = [str(c) for c in item.get("choices") or []]
+    if item.get("kind") == "grouping-unsure":
+        # The same choices as chat and the page: a card written before
+        # watch-only was added still offers it (issue #517).
+        from ascender.cases import group
+        allowed = group.unsure_choices(item)
     if item.get("kind") not in GO_KINDS and choice not in allowed:
         raise InboxError(f"the answer's choice {choice!r} is not one of {allowed}")
     return {"item_id": iid, "kind": item.get("kind"), "case_id": item.get("case_id"),

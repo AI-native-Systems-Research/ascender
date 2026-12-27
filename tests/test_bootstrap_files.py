@@ -310,18 +310,35 @@ def test_every_file_there_already_drafts_nothing(ws, clones):
         _draft(ws, clones, clones=[])
 
 
-def test_a_wrong_code_or_words_without_it_are_refused(ws, clones):
+def test_a_wrong_code_or_no_words_are_refused(ws, clones):
     res = _draft(ws, clones)
     with pytest.raises(files.FilesError, match="short code is"):
         _yes(ws, res, digest="0" * 12)
     with pytest.raises(files.FilesError, match="short code is"):
         _yes(ws, res, digest=res["code"][:6])
-    with pytest.raises(files.FilesError, match="do not hold the draft's short code"):
-        _yes(ws, res, quote="yes")
+    with pytest.raises(files.FilesError, match="the owner's own words"):
+        _yes(ws, res, quote="  ")
     with pytest.raises(files.FilesError, match="not a person"):
         _yes(ws, res, who="agent")
     assert not any((ws / n).exists() for n in files.FILES)
     assert _events(ws) == []
+
+
+def test_a_plain_yes_without_the_code_writes_and_says_so(ws, clones, capsys):
+    """Issue #418: --digest names the version; the owner's words need not
+    hold the code. The event says which kind of yes it was."""
+    res = _draft(ws, clones)
+    assert _yes(ws, res, quote="yes, write them")["state"] == "written"
+    [ev] = _events(ws)
+    assert ev["detail"]["reply_has_code"] is False
+    assert ev["detail"]["quote"] == "yes, write them"
+
+
+def test_a_reply_with_the_code_still_writes(ws, clones):
+    res = _draft(ws, clones)
+    _yes(ws, res)
+    [ev] = _events(ws)
+    assert ev["detail"]["reply_has_code"] is True
 
 
 def test_unattended_is_refused(ws, clones):

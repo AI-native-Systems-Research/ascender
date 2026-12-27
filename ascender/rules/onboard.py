@@ -509,9 +509,9 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     older_there = {n: m for n, m in older_census["metrics"].items() if m["status"] in _THERE}
     gpu = census["metrics"].get("DCGM_FI_DEV_GPU_UTIL", {})
     counts, _asked = discover.counted_names(ws / "snapshots" / day, pool.namespace)
-    # The day's count is per namespace; a pool that shares its namespace uses
-    # its own series from the raw data instead.
-    gpu_series = (gpu.get("series") if cluster.shares_namespace(pool_id) else
+    # The day's count is per namespace; a pool whose rows there must be
+    # narrowed to its own uses its own series from the raw data instead.
+    gpu_series = (gpu.get("series") if cluster.narrows_by_label(pool_id) else
                   (counts or {}).get("DCGM_FI_DEV_GPU_UTIL") or gpu.get("series"))
     pf = lib_mod.pool_facts(expected_servers=pool.expected_servers,
                             expected_pods=pool.expected_pods, gpu_series=gpu_series)

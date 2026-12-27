@@ -595,7 +595,14 @@ Whatever the standing rule says, these still wait for you:
   (a new pool or router, a new active EPP, a pool with no servers 3 days
   in a row) are put in by `ascender cluster pick-up` while the standing
   rule's `cluster-change` step is on (owner, 2026-12-03), with a dated copy
-  of the old file; they never wait on you. A pool is not retired while its
+  of the old file; they never wait on you. A pool in a namespace no pool
+  is in always waits on you, also under the rule: watching it widens the
+  daily reads (A6, A7). Its card names the new reads and says that days
+  before your yes are not recorded for the pool. With servers and traffic
+  there, the InferencePool's card is the one that asks; the servers card
+  is closed, naming it. `ascender cluster pick-up` refuses any draft that
+  adds such a namespace, also one made with `--file`, and an answer a
+  scheduled run reads waits for a session with you. A pool is not retired while its
   namespace has servers in no endpoint list, or servers it could not
   place. One it can't tell (servers two
   pools claim, say) stays in the inbox: your `declare`, `retire` or `fix`
@@ -998,7 +1005,11 @@ Running it twice does nothing new. Other commands, all offline:
 seeds, below),
 `ascender snapshot check --day D` (fingerprints, and a rerun of the verdict
 on a scratch copy), `ascender snapshot labels --day D`, and
-`ascender objective questions|draft|check` (each pool's goals).
+`ascender objective questions|draft|check` (each pool's goals), and
+`ascender objective change draft|approve|reject|list|show`: a change to
+confirmed goals, drafted beside `objective.yaml` with the old and new side
+by side and each saved day's result under both, then the owner's yes with
+the short code (refused unattended; the old file is kept as a dated copy).
 
 A day whose own question list could not be built is recorded with another
 day's list. It stays due, and every later verdict waits on it. The preview,
@@ -1248,13 +1259,38 @@ offline:
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping
-   (`signals/pending.json`).
+   (`signals/pending.json`), apart from a traffic shape change. A traffic
+   change is a cause, not a problem: alone it is a notice. It opens no
+   finding, and the pool's page says "Traffic changed on these days". A
+   finding with a problem (a flag linked to a goal, a main goal, or idle
+   servers) gets each shape change of its pool on its days, or the day
+   after, as a traffic lead in its question: settings tuned for the old
+   traffic may no longer fit, and the agent names the setting to sweep.
+   The change is looked up by date in `signals/<day>.json`, so one change
+   is a lead for every finding of its days. Growth (a request rate above
+   its normal) still waits for grouping and opens a finding with the
+   "load xk" lead; on a problem finding of the same days it is a "load xk"
+   lead too. A shape flag already on a finding stays there. Watch-only
+   shape flags are none of these.
 4. **The inbox** (`inbox/<item>.md`): a traffic stop, a merge offer, a
    question the loop is not sure of. An item about a finding names it in
    its first line. You answer on the page (`ascender ui`), in chat (the
    `ascender-guide` skill, which follows the `ascender-inbox` skill and runs
    `ascender inbox answer`), or in `inbox/answers/<item>.yaml` from your
    own editor. No code and no agent writes in that folder.
+
+   **When chat asks.** If you started the tick or a finding's work in
+   chat, or wrote in that session, the agent asks about the new items at
+   the end, after the report. `ascender inbox new --since TIME` (TIME:
+   when the run started) lists the items made since then that wait on
+   you, in groups of the same kind and choices, and writes nothing. A group is `ask-now`
+   (the agent asks up to 3 of these one at a time, then asks whether to go
+   on), `can-wait` (a go, a costly step or a long form: one line, it waits
+   in the inbox) or `tell-only` (one line, nothing to choose; an item whose
+   only choices are `wait` and `say` is always this). The card stays the
+   record, and your answer goes through `ascender inbox answer` as always.
+   Chat never asks while an Ascender command still runs, a helper never
+   asks, and an unattended session never asks (`may_ask: false`).
 5. **The daily view** (`views/<day>.md`): what waits on you at the top,
    then each pool side by side, grouped by namespace, with the traffic
    split between pools as context only. A day checked since issue 177
@@ -2197,7 +2233,11 @@ No real value goes into the repo either: not the cluster's shape, its
 measurements or the dates of its checks, and not a digest of any of them.
 So that check is local. `scripts/check_no_real_values.py` reads the real
 values from the workspace and searches the files given, or every tracked
-file; it prints only the file, the line and the kind of value. Install it
-once per clone as git's pre-push hook:
+file; it prints only the file, the line and the kind of value. Common data
+center GPU names (such as an H100 or an A100, with or without the vendor,
+size or form) are allowed: many clusters use the same few, and the code and
+docs name them as examples. The script keeps that list itself, the same for
+everyone. A GPU that is not on it is still found. Install it once per clone
+as git's pre-push hook:
 
     .venv/bin/python scripts/check_no_real_values.py --install-hook

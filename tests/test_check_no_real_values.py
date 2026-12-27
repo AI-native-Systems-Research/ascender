@@ -348,3 +348,36 @@ def test_the_hook_stops_the_push_when_the_check_is_missing(repo, capsys, monkeyp
     done = subprocess.run(["sh", str(repo / ".git" / "hooks" / "pre-push"), "origin", "url"],
                           cwd=repo, input="", capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "push stopped" in done.stderr
+
+
+@pytest.mark.parametrize("gpu_type", ["NVIDIA-H100-80GB-HBM3", "H100", "nvidia h100 sxm5",
+                                      "A100-SXM4-80GB", "Tesla-T4", "NVIDIA-L40S",
+                                      "AMD Instinct MI300X", "H200-141G"])
+def test_a_common_gpu_is_not_searched(ws, gpu_type):
+    """Many clusters use the same few GPUs, and examples name them, so a
+    listed product is no real value, by its full name or its model part
+    (issue #504)."""
+    (ws / "cluster.yaml").write_text(CLUSTER.replace("FAKECO-Z900-96GB-HBM9", gpu_type))
+    values = chk.real_values(ws)
+    for text in (f"gpu {gpu_type}", "examples: H100, A100-80GB, nvidia-l40s, MI300X, t4"):
+        assert _kinds(values, text) == []
+    # Another hit on the same line is still found.
+    assert _kinds(values, f"{gpu_type} on zqpool at 10.99.88.77") == ["ip", "name"]
+
+
+@pytest.mark.parametrize("gpu_type", ["ACME-H100X-80GB", "FAKECO-Z900-H100"])
+def test_a_gpu_not_on_the_list_is_still_searched(ws, gpu_type):
+    (ws / "cluster.yaml").write_text(CLUSTER.replace("FAKECO-Z900-96GB-HBM9", gpu_type))
+    values = chk.real_values(ws)
+    assert _kinds(values, f"gpu {gpu_type}") == ["gpu"]
+    part = gpu_type.split("-")[1]
+    assert _kinds(values, f"cost.{part.lower()}_usd_per_gpu_hour") == ["gpu"]
+    # A listed product named as an example is not this GPU's part.
+    assert _kinds(values, "examples: H100, A100") == []
+
+
+def test_the_common_gpus_are_one_list_for_everyone():
+    assert chk._common_gpu("NVIDIA-A100-PCIE-40GB") and chk._common_gpu("gh200")
+    assert not chk._common_gpu("FAKECO-Z900-96GB-HBM9")
+    assert not chk._common_gpu("H100-A100")            # two models: not one product
+    assert not chk._common_gpu("nvidia")                # a vendor alone is no product

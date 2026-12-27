@@ -865,7 +865,8 @@ def model_of(tpl: Mapping[str, Any]) -> Optional[str]:
         found: dict[str, str] = {}
         for i, w in enumerate(words):
             flag, eq, val = w.partition("=")
-            name = flag.lstrip("-")
+            # vLLM reads `--served_model_name` as `--served-model-name`.
+            name = flag.lstrip("-").replace("_", "-")
             if flag.startswith("-") and name in ("served-model-name", "model"):
                 v = val if eq else (words[i + 1] if i + 1 < len(words) else "")
                 if v and not v.startswith("-"):
@@ -1030,6 +1031,23 @@ def _epp_name(d: Mapping[str, Any]) -> tuple[str, bool]:
     return (v, True) if v else (str(_meta(d).get("name")), False)
 
 
+def neighbours(found: Mapping[str, Any], drafted: Sequence[Mapping[str, Any]],
+               entry: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The other pools in `entry`'s namespace, for `build_pool`: the other
+    drafted pools, then every InferencePool of the find that no drafted pool
+    holds. A pool the owner did not pick, or dropped, still has its servers
+    in the namespace (#252), so the drafted pool needs a server_label. The
+    two halves of a joined prefill/decode pair are one drafted pool, so
+    neither counts as the other's neighbour."""
+    ns = entry["namespace"]
+    others: list[Mapping[str, Any]] = [o for o in drafted
+                                       if o is not entry and o["namespace"] == ns]
+    held = {(ip["namespace"], ip["name"]) for e in drafted for ip in e["inference_pools"]}
+    others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
+               if ip.get("namespace") == ns and (ip.get("namespace"), ip.get("name")) not in held]
+    return others
+
+
 def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
                others_in_ns: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any],
                                                                      list[dict[str, Any]],
@@ -1050,7 +1068,7 @@ def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
         notes.append(f"pool {pid}: no workload in {ns} carries the InferencePool's labels, so "
                      "no server count, model or GPU was found")
     tpls = [m[2] for m in matched]
-    # A server label, only when the namespace holds another picked pool.
+    # A server label, only when the namespace holds another pool, picked or not.
     if others_in_ns:
         keys = sorted({k for p in ips for k in p["selector"]})
         pick = None
@@ -1257,15 +1275,9 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
                    namespaces=[e["namespace"] for e in chosen])
     replies, gaps = read_namespaces(found, chosen, runner=runner, environ=environ)
     pools, epps, notes = [], [], []
-    picked = {(ip["namespace"], ip["name"]) for e in chosen for ip in e["inference_pools"]}
     for entry in chosen:
-        others = [o for o in chosen if o is not entry and o["namespace"] == entry["namespace"]]
-        # An InferencePool the owner did not pick still shares the namespace
-        # (#252): its servers are there too, so the pool needs a server_label.
-        others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
-                   if ip.get("namespace") == entry["namespace"]
-                   and (ip.get("namespace"), ip.get("name")) not in picked]
-        p, e, n = build_pool(entry, replies[entry["namespace"]], others)
+        p, e, n = build_pool(entry, replies[entry["namespace"]],
+                             neighbours(found, chosen, entry))
         pools.append(p)
         epps.extend(e)
         notes.extend(n)
@@ -1493,7 +1505,7 @@ def ca_next_words(ws: Path, path: Path) -> list[str]:
                  f"  ascender cluster change draft --workspace {w} --set-ca-bundle {full} "
                  "--why \"the Thanos route is signed by the cluster's own CA\" --by <you>",
                  "It prints the change and its short code. cluster.yaml changes only on the "
-                 "owner's go (their reply holds the code), with the `ascender cluster change "
+                 "owner's go (the agent passes the code), with the `ascender cluster change "
                  "approve` it names."]
     else:
         first = ["Next: cluster.yaml does not exist yet, so add the CA to its draft:",
@@ -1590,17 +1602,17 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
     if _sha(data) != sha:
         raise DiscoverError(f"{ROOT}/{DRAFT}/cluster.yaml is not the file that was drafted; "
                             "nothing was written. Draft again")
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, "cluster.yaml", sha)
     else:
+        from ascender import owner_words
         want = str(digest or "").strip().lower()
         if len(want) < CODE_LEN or not sha.startswith(want):
             raise DiscoverError(f"the draft's short code is {sha[:CODE_LEN]}, the answer names "
                                 f"{want or 'none'}; show the owner the newer draft")
-        if sha[:CODE_LEN] not in str(quote or ""):
-            raise DiscoverError(f"the owner's words do not hold the draft's short code "
-                                f"({sha[:CODE_LEN]}); a yes names it")
+        has_code = owner_words.check(sha[:CODE_LEN], quote, DiscoverError)
     try:
         cid = scope.cluster_from_dict(yaml.safe_load(data.decode("utf-8")) or {},
                                       source=str(target)).cluster_id
@@ -1612,6 +1624,8 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
               "lines": meta.get("lines") or [], "notes": meta.get("notes") or []}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(CREATED, who=who, source="chat", cluster_id=cid, pool_id=ledger.CLUSTER,
                      key=["created", sha], at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -1712,7 +1726,8 @@ def _run(args: Any) -> int:
                 print("cluster.yaml already exists: to use this draft, run `ascender cluster "
                       f"change draft --file {res['folder']}/cluster.yaml --why ... --by ...`")
             else:
-                print(f"nothing is in use until the owner says yes with the code {res['code']}")
+                print(f"nothing is in use until the owner says yes (the agent "
+                      f"passes {res['code']} with --digest; their reply need not hold it)")
             return 0
         if args.action == "ca":
             if not args.confirm:
@@ -1741,6 +1756,8 @@ def _run(args: Any) -> int:
             print("cluster.yaml is already this draft; nothing to do")
         else:
             print(f"cluster.yaml written (event {res['event']})")
+            from ascender import owner_words
+            print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")

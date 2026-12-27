@@ -78,7 +78,7 @@ import yaml
 
 from ascender import windows
 from ascender.windows import Series, increase, quantile  # noqa: F401  (goals.Series is used)
-from detectors.core import files, scope
+from detectors.core import scope
 from detectors.headroom import state_names
 
 SCHEMA = "goals/1"
@@ -115,8 +115,10 @@ class Measure:
 
     @property
     def seconds(self) -> bool:
-        """A time histogram (its values are in seconds), not a token count."""
-        return self.kind == "histogram" or self.a.endswith("_seconds")
+        """A time histogram (its values are in seconds), not a token count.
+        The name says which: every time histogram vLLM and the EPP write ends
+        in `_seconds`, and a size one (`request_prompt_tokens`) does not."""
+        return self.a.endswith("_seconds")
 
 
 def parse_target(text: Any) -> tuple[str, float, Optional[str]]:
@@ -585,7 +587,8 @@ def _user_side(snap: Path, snap_id: str, pool: scope.Pool, epps: list[str],
     from ascender import epp_twins
     label = str(match["label"]) if match else EPP_LABEL
     names = list(match.get("values") or []) if match else list(epps)
-    used, notes = epp_twins.user_side(Series(snap), snap_id, pool.namespace, label, names)
+    used, notes = epp_twins.user_side(Series(snap).scoped(pool.namespace), snap_id,
+                                      pool.namespace, label, names)
     if used == names:
         return epps, match, notes
     if match:
@@ -850,12 +853,13 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
             continue
         rows = []
         pool_doc = ((objective or {}).get("pools") or {}).get(pool.id) or {}
+        here = series.scoped(pool.namespace)
         for g in goals:
-            row = _day_row(g, views[pool.id], series, snap_id)
-            row["slo"] = slo.judge(ws, snap_id, g, pool_doc, views[pool.id], series,
+            row = _day_row(g, views[pool.id], here, snap_id)
+            row["slo"] = slo.judge(ws, snap_id, g, pool_doc, views[pool.id], here,
                                    cluster=cluster, cache=cache)
             if bdoc is not None:
-                row["sets"] = busy_sets(g, views[pool.id], series, snap_id,
+                row["sets"] = busy_sets(g, views[pool.id], here, snap_id,
                                         (bdoc.get("pools") or {}).get(pool.id), pool_doc,
                                         cache=cache)
             rows.append(row)
@@ -877,12 +881,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/goals.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,

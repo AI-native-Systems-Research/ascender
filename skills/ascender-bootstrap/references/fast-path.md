@@ -7,8 +7,9 @@ interview path (the parent `SKILL.md`) is unchanged and sits beside this.
 
 Every rule of the parent skill holds here too: attended only, never run
 kubectl or oc yourself, never open or print the token, never write an
-owner file by hand, take a yes only from the owner in this chat, never
-type the code for them, never run the tick, never commit or push.
+owner file by hand, take a yes only from the owner in this chat (as
+`references/yes.md` says: you pass the code, they need not type it),
+never run the tick, never commit or push.
 
 ## What the owner gives
 
@@ -80,7 +81,7 @@ role, or any split of servers, that came from a name.
    every read it may make, and how long the yes lasts (until yes 2 is
    done, or 24 hours). The owner may name another folder, cluster ID or
    token file in their reply; show the preview again then, and a new code.
-   On their yes (their reply holds the code), run the same command with
+   On their yes (`references/yes.md`), run the same command with
    `--digest <code> --who <owner-name> --quote "<their words>"`. It makes
    the folder and lists the pools: the InferencePools, or the pools the
    EPP deployments name, with notes (with `--from-deployments`, or after
@@ -127,9 +128,15 @@ role, or any split of servers, that came from a name.
    --who <owner-name> --quote "<their words>"`. It writes each part
    through today's writers (the guard, the skill links, cluster.yaml, the
    three files, each pool's fit, the baselines files, objective.yaml
-   confirmed, the cost models), captures today's data again so the rules
-   run, and prints what they found. A part that fails stops the write;
-   what was written stays, and the same code resumes.
+   confirmed, the cost models), records the yes, and returns. A part that
+   fails stops the write; what was written stays, and the same code
+   resumes.
+   Then run the second capture it names:
+   `ascender bootstrap fast capture --workspace <folder>`. It captures
+   today's data again so the rules run, and prints what they found. It is
+   a command of its own, so a long capture never hides that yes 2 went
+   through. Yes 1 covers it (no new code); it can take a while, and if it
+   stops, run it again.
 8. **The standing rule, a third yes.** If the owner wanted it on, turn
    it on now, as `references/standing-rule.md` says: the preview
    `ascender standing-rule set on --workspace <folder>`, then `--write`
@@ -158,9 +165,9 @@ step: the interview path then asks about it as usual.
   fitted: it leaves the bundle and stays onboarding. Say so.
 - A workspace that already has a cluster.yaml: the fast path refuses. Use
   the interview path, or `ascender cluster change`.
-- Yes 1 ran out before yes 2: the drafts stay, yes 2 still writes the
-  files, but the second capture needs a new yes (`ascender record
-  so-far`).
+- Yes 1 ran out (before yes 2, or before the second capture): the drafts
+  stay, yes 2 still writes the files, but the second capture needs a new
+  yes (`ascender record so-far`).
 - The owner says no at yes 2: nothing is written. The stage folder stays
   for tweaks, or the owner picks the interview.
 - On host `other`, the guard stays a step for the owner: after yes 2 they

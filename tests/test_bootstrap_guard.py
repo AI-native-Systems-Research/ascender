@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 import phase8_fakes as f8
-from ascender import cli, ledger, report, unattended
+from ascender import cli, ledger, owner_words, report, unattended
 from ascender.bootstrap import guard, status
 from test_bootstrap_status import fake_repo, link_skills
 
@@ -193,14 +193,14 @@ def test_a_workspace_from_before_the_token_rule_lacks_only_that_one(ws):
     assert _guard_row(ws)["state"] == "done"
 
 
-def test_a_wrong_code_or_words_without_it_are_refused(ws):
+def test_a_wrong_code_or_no_words_are_refused(ws):
     res = guard.plan(ws, "claude-code")
     with pytest.raises(guard.GuardError, match="the short code is now"):
         _write(ws, "claude-code", digest="0" * 12)
     with pytest.raises(guard.GuardError, match="the short code is now"):
         _write(ws, "claude-code", digest=res["code"][:6])
-    with pytest.raises(guard.GuardError, match="do not hold the short code"):
-        _write(ws, "claude-code", quote="yes")
+    with pytest.raises(guard.GuardError, match="the owner's own words"):
+        _write(ws, "claude-code", quote="")
     assert not (ws / SETTINGS).exists() and not _events(ws, guard.WRITTEN)
 
 
@@ -380,6 +380,22 @@ def test_codex_status_sees_a_rule_taken_away(ws):
     assert row["state"] == "next" and "lacks the Codex form of 1 rule(s)" in row["why"]
 
 
+def test_a_plain_yes_writes_the_rules_and_the_event_says_so(ws):
+    """Issue #418: no code in the owner's reply; --digest still names it."""
+    assert _write(ws, "claude-code", quote="yes, go ahead")["state"] == "written"
+    [ev] = _events(ws, guard.WRITTEN)
+    assert ev["detail"]["reply_has_code"] is False
+
+
+def test_the_owners_word_needs_their_words_not_the_code(ws):
+    _write(ws, "codex")
+    with pytest.raises(guard.GuardError, match="the owner's own words"):
+        _set_up(ws, "codex", quote=" ")
+    _set_up(ws, "codex", quote="done, I set them up")
+    [ev] = _events(ws, guard.SET_UP)
+    assert ev["detail"]["reply_has_code"] is False
+
+
 def test_the_owners_word_comes_after_the_codex_file_and_needs_the_code(ws):
     with pytest.raises(guard.GuardError, match="write Codex's rules file first"):
         _set_up(ws, "codex")
@@ -495,8 +511,9 @@ def test_the_command_shows_the_rules_and_writes_on_the_yes(ws, capsys):
     assert cli.main(base + ["--write", "--digest", code]) == 2      # no --who, --quote
     assert "needs --digest" in capsys.readouterr().out
     assert cli.main(base + ["--write", "--digest", code, "--who", WHO,
-                            "--quote", f"yes {code}"]) == 0
-    assert "written:" in capsys.readouterr().out
+                            "--quote", "yes"]) == 0
+    out = capsys.readouterr().out
+    assert "written:" in out and owner_words.WARNING in out
     assert _guard_row(ws)["state"] == "done"
 
 

@@ -660,6 +660,15 @@ class Store:
                              (work_id,)).fetchone()
             if work is None:
                 raise StoreError(f"no work {work_id!r} in this runtime DB")
+            # prepare() builds the record from the revision it read before the
+            # adapter ran. A newer request may have arrived since: storing the
+            # work's revision now would make revalidate and approve take the
+            # old request for the current one.
+            built = record.get("revision")
+            if built is not None and built != work["revision"]:
+                raise StoreError(f"work {work_id!r} has a newer request revision "
+                                 f"({work['revision']}) than this preparation "
+                                 f"({built}); prepare again")
             try:
                 c.execute("INSERT INTO preparations(prep_id, work_id, revision,"
                           " material_digest, record_json, created_at)"
