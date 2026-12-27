@@ -117,6 +117,14 @@ def test_a_tier_with_few_requests_has_no_size_and_a_size_past_the_last_edge_is_n
     assert "fewer than min_requests (1000)" in v["answer_tokens_p50"]["not_known"]["0"]
 
 
+def test_a_size_from_only_a_plus_inf_bucket_is_not_known(ws):
+    write_day(ws, DAYS[0], answer={"40": {INF: 1.0},
+                                   "0": {256.0: 0.5, 1024.0: 0.97, 8192.0: 1.0, INF: 1.0}})
+    v = _pine(shape.check_day(ws, DAYS[0]))["values"]
+    assert v["answer_tokens_p50"]["not_known"]["40"] == "the histogram has only a +Inf bucket"
+    assert "40" not in v["answer_tokens_p50"]["parts"] and "0" in v["answer_tokens_p50"]["parts"]
+
+
 def test_a_stopped_pool_has_no_numbers_and_says_why(ws):
     fk.write_day(ws, DAYS[0], drop=DROP, stopped=["pine"])
     v = _pine(shape.check_day(ws, DAYS[0]))["values"]
