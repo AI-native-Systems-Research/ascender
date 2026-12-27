@@ -101,7 +101,7 @@ def test_workload_value_says_when_it_cant_tell(w):
     ok, v, why = P.workload_value(w.ws, D[1], NS, "deployments", "pool-a-epp", "max_num_seqs")
     assert (ok, v) == (False, None) and "runs no vLLM server" in why
     # two vLLM containers that disagree
-    two = _server(64)
+    two = _server(256)
     c = two["spec"]["template"]["spec"]["containers"][0]
     two["spec"]["template"]["spec"]["containers"].append(
         dict(c, name="vllm-2", args=["model-x", "--max-num-seqs", "128"]))
@@ -109,7 +109,7 @@ def test_workload_value_says_when_it_cant_tell(w):
     ok, v, why = P.workload_value(w.ws, D[1], NS, "deployments", "pool-a-vllm", "max_num_seqs")
     assert (ok, v) == (False, None) and "disagree on max_num_seqs" in why
     # the value is redacted in the saved spec
-    _deployments(w, 1, [_server(64, extra=("--api-key", "made-up-secret"))])
+    _deployments(w, 1, [_server(256, extra=("--api-key", "made-up-secret"))])
     ok, v, why = P.workload_value(w.ws, D[1], NS, "deployments", "pool-a-vllm", "api_key")
     assert (ok, v) == (False, None) and "not in the saved spec" in why
 
@@ -205,10 +205,10 @@ def test_router_value_says_when_the_pools_epps_disagree(tmp_path):
     second = _epp()
     second["metadata"]["name"] = "pool-a-epp-2"
     second["spec"]["template"]["spec"]["volumes"][0]["configMap"]["name"] = "epp-config-2"
-    _write(folder / "deployments.json", {"items": [_server(64), _epp(), second]})
+    _write(folder / "deployments.json", {"items": [_server(256), _epp(), second]})
     _write(folder / "configmaps.json", {"items": [
         {"metadata": {"name": n}, "data": {"config.yaml": ROUTER.replace("{max_requests}", m)}}
-        for n, m in (("epp-config", "10"), ("epp-config-2", "20"))]})
+        for n, m in (("epp-config", "700"), ("epp-config-2", "800"))]})
     ok, v, why = P.router_value(ws, D[1], cluster, cluster.pool("pool-a"),
                                 "flowControl.priorityBands[0].maxRequests")
     assert (ok, v) == (False, None) and "EPPs disagree" in why
