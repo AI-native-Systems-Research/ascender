@@ -17,9 +17,10 @@ For each pool the day's `verdict/waste.json` holds one of:
                 for the pool that day. The reason is given
     (no row)    the waste key is off, or nobody decided yet. `why` says which
 
-An entry the tool held back is listed with its reason, and a blind spot
-(an entry the tool cannot see) by name, so a reader never takes either for
-"no waste".
+Some entries have no figure because they were not measured: the tool held
+them back, can't see them (a blind spot), or skipped them, or a question it
+asked had no saved reply. Each is listed, and `value_text` names them, so a
+reader never takes one for "no waste".
 
 Like the goal check, it reads only the snapshot and objective.yaml, and a
 day that has a result keeps it unless asked (`ascender goals --redo`).
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 
 from ascender import waste_key
-from detectors.core import files, scope
+from detectors.core import scope
 
 SCHEMA = "waste/1"
 FILE = "waste.json"
@@ -41,11 +42,11 @@ MEASURED, NOT_KNOWN = "measured", "not known"
 WHAT = "Waste: capacity the pool spends on nothing (the headroom tool's figures)"
 
 
-def _entries(doc: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
-                                              list[str]]:
-    """(entries with their figures, entries held back, blind spots) of one
-    headroom output."""
-    found, held, blind = [], [], []
+def _entries(doc: Mapping[str, Any]) -> dict[str, list[Any]]:
+    """One headroom output's entries with their figures (`entries`), and what
+    it did not measure: entries held back, blind spots, entries skipped, and
+    what else had no saved reply (a skipped entry already says so itself)."""
+    found, held, blind, skipped = [], [], [], []
     for e in doc.get("entries") or []:
         if not isinstance(e, Mapping) or not e.get("entry_id"):
             continue
@@ -63,21 +64,38 @@ def _entries(doc: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[dict[st
     for e in doc.get("dark") or []:
         if isinstance(e, Mapping) and e.get("entry_id"):
             blind.append(str(e["entry_id"]))
-    return found, held, blind
+    for e in doc.get("skipped") or []:
+        if isinstance(e, Mapping) and e.get("entry_id"):
+            skipped.append({"entry_id": str(e["entry_id"]),
+                            "why": e.get("reason") or "no reason given"})
+    ids = {s["entry_id"] for s in skipped}
+    no_reply = {str(m.get("needed_by") or m.get("label") or "a question")
+                for m in doc.get("replies_not_recorded") or [] if isinstance(m, Mapping)}
+    return {"entries": found, "held_back": held, "not_seen": blind, "skipped": skipped,
+            "no_reply": sorted(no_reply - ids)}
 
 
-def value_text(entries: list[Mapping[str, Any]]) -> str:
-    """Each entry's figures in their own units, never added up."""
+def value_text(got: Mapping[str, list[Any]]) -> str:
+    """Each entry's figures in their own units, never added up, then the
+    names of what was not measured. "no waste found" only when there is
+    nothing of either kind."""
     from ascender import goals
     parts = []
-    for e in entries:
+    for e in got["entries"]:
         figs = e.get("figures") or {}
         if figs:
             parts.append(f"{e['entry_id']} " + ", ".join(
                 goals._fmt(f["value"], unit) for unit, f in figs.items()))
         else:
             parts.append(f"{e['entry_id']} (no figure)")
-    return "; ".join(parts) if parts else "no waste found"
+    gaps = [f"{label}: {', '.join(names)}" for label, names in (
+        ("held back", [h["entry_id"] for h in got["held_back"]]),
+        ("can't be seen", got["not_seen"]),
+        ("skipped", [s["entry_id"] for s in got["skipped"]]),
+        ("no saved reply for", got["no_reply"])) if names]
+    if gaps and not parts:
+        parts = ["no figure, and not everything was measured"]
+    return "; ".join(parts + gaps) or "no waste found"
 
 
 def _pool_row(state: Optional[str], view: Any) -> dict[str, Any]:
@@ -90,9 +108,8 @@ def _pool_row(state: Optional[str], view: Any) -> dict[str, Any]:
     if not isinstance(doc, Mapping):
         return dict(row, result=NOT_KNOWN,
                     why="the headroom tool has no output for this pool that day")
-    found, held, blind = _entries(doc)
-    return dict(row, result=MEASURED, entries=found, held_back=held, not_seen=blind,
-                value_text=value_text(found))
+    got = _entries(doc)
+    return dict(row, result=MEASURED, **got, value_text=value_text(got))
 
 
 def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = None
@@ -128,12 +145,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/waste.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,
@@ -179,8 +191,8 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
             out.append(f"{pid} waste: measured ({p.get('value_text')})")
             out += [f"{pid} waste   held back: {h['entry_id']} ({h['why']})"
                     for h in p.get("held_back") or []]
-            if p.get("not_seen"):
-                out.append(f"{pid} waste   can't be seen: {', '.join(p['not_seen'])}")
+            out += [f"{pid} waste   skipped: {s['entry_id']} ({s['why']})"
+                    for s in p.get("skipped") or []]
         elif p.get("result") == NOT_KNOWN:
             out.append(f"{pid} waste: not known ({p.get('why')})")
     return out

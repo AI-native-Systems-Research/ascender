@@ -12,6 +12,10 @@ from ascender.sim import traffic
 from ascender.snapshot import manifest
 
 DAY = "2026-11-14"
+#: The value text of the day `_day` writes: one entry found, one blind spot.
+FOUND = ("HL-002-prefill-kv-imbalance 5.75 effective_pods; "
+         "can't be seen: HL-003-dark")
+NO_FIGURE = "no figure, and not everything was measured"
 
 
 @pytest.fixture
@@ -44,7 +48,7 @@ def test_a_pool_with_waste_on_has_each_entry_in_its_own_unit(ws):
                                "title": "Prefill KV imbalance",
                                "figures": {"effective_pods": {"value": 5.75,
                                                               "tier": "modeled"}}}]
-    assert oak["value_text"] == "HL-002-prefill-kv-imbalance 5.75 effective_pods"
+    assert oak["value_text"] == FOUND
     assert oak["not_seen"] == ["HL-003-dark"]
     assert "target" not in oak and "value" not in oak
 
@@ -61,7 +65,40 @@ def test_an_entry_held_back_is_listed_with_the_reason(ws):
     oak = waste.check_day(ws, DAY)["pools"]["oak"]
     assert oak["result"] == "measured" and oak["entries"] == []
     assert oak["held_back"] == [{"entry_id": "HL-002-prefill-kv-imbalance", "why": "saturated"}]
-    assert oak["value_text"] == "no waste found"
+    assert oak["value_text"] == f"{NO_FIGURE}; held back: HL-002-prefill-kv-imbalance"
+
+
+def _skipped_doc():
+    return dict(fk.headroom_doc(), skipped=[
+        {"entry_id": "HL-009-made-up", "kind": "reply_not_recorded",
+         "reason": "reply not recorded"}], replies_not_recorded=[
+        {"label": "q1", "needed_by": "HL-009-made-up"},
+        {"label": "q2", "needed_by": "run checks"}])
+
+
+def test_a_skipped_entry_and_a_missing_reply_are_listed_once_each(ws):
+    _day(ws, headroom={"oak": _skipped_doc()})
+    doc = waste.check_day(ws, DAY)
+    oak = doc["pools"]["oak"]
+    assert oak["skipped"] == [{"entry_id": "HL-009-made-up", "why": "reply not recorded"}]
+    assert oak["no_reply"] == ["run checks"]
+    assert "oak waste   skipped: HL-009-made-up (reply not recorded)" in waste.lines(doc)
+
+
+@pytest.mark.parametrize("headroom, says", [
+    (fk.headroom_doc(), "no waste found"),
+    (fk.headroom_doc(suppressed="saturated"),
+     f"{NO_FIGURE}; held back: HL-002-prefill-kv-imbalance"),
+    (fk.headroom_doc(dark=["HL-003-dark"]), f"{NO_FIGURE}; can't be seen: HL-003-dark"),
+    (_skipped_doc(), f"{NO_FIGURE}; skipped: HL-009-made-up; no saved reply for: run checks"),
+], ids=["all measured", "held back", "blind spot", "skipped"])
+def test_no_waste_found_is_said_only_when_everything_was_measured(ws, headroom, says):
+    from ascender import guide
+    _day(ws, headroom={"oak": headroom})
+    waste.run(ws, DAY)
+    found, _goal = guide._found(ws, _case(), store.goal_priorities(ws), DAY, [])
+    assert f"measured on {DAY}: {says}." in found["text"]
+    assert action._baseline_goal(ws, _case()) == f"goal waste on {DAY}: measured, {says}"
 
 
 def test_no_headroom_output_is_not_known_and_says_why(ws):
@@ -81,8 +118,7 @@ def test_the_goals_command_writes_waste_json_and_the_file_list(ws, capsys):
     _day(ws)
     assert cli.main(["goals", "--workspace", str(ws), "--day", DAY]) == 0
     out = capsys.readouterr().out
-    assert "oak waste: measured (HL-002-prefill-kv-imbalance 5.75 effective_pods)" in out
-    assert "oak waste   can't be seen: HL-003-dark" in out
+    assert f"oak waste: measured ({FOUND})" in out
     assert waste.read(ws, DAY)["pools"]["oak"]["result"] == "measured"
     assert manifest.verify(ws / "snapshots" / DAY) == []
 
@@ -125,7 +161,7 @@ def test_a_finding_on_waste_never_says_its_goal_was_not_checked(ws):
     assert problems == []
     assert "was not checked" not in found["text"]
     assert ("Your goal (waste, priority 5), measured on 2026-11-14: "
-            "HL-002-prefill-kv-imbalance 5.75 effective_pods.") in found["text"]
+            f"{FOUND}.") in found["text"]
     assert goal["result"] == "measured" and goal["day"] == DAY
     assert worst_first.label({"goal": goal}) == ("Waste measured", False)
 
@@ -134,7 +170,7 @@ def test_the_hand_off_reads_the_baseline_waste(ws):
     _day(ws)
     waste.run(ws, DAY)
     assert action._baseline_goal(ws, _case()) == (
-        "goal waste on 2026-11-14: measured, HL-002-prefill-kv-imbalance 5.75 effective_pods")
+        f"goal waste on 2026-11-14: measured, {FOUND}")
     assert "not in that day's waste check (waste is off for this pool)" in \
         action._baseline_goal(ws, _case(pool="elm"))
 
@@ -166,7 +202,7 @@ def test_the_lines_name_entries_held_back_and_a_pool_not_known(ws):
     doc["pools"]["elm"]["waste"] = objective.waste_key("on")
     (ws / "objective.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
     assert waste.lines(waste.check_day(ws, DAY)) == [
-        "oak waste: measured (no waste found)",
+        f"oak waste: measured ({NO_FIGURE}; held back: HL-002-prefill-kv-imbalance)",
         "oak waste   held back: HL-002-prefill-kv-imbalance (saturated)",
         "elm waste: not known (the headroom tool has no output for this pool that day)"]
 
@@ -183,7 +219,7 @@ def _tick(ws, monkeypatch):
 def test_the_tick_writes_each_day_s_waste(ws, monkeypatch):
     _day(ws)
     tick, out = _tick(ws, monkeypatch)
-    assert "  oak waste: measured (HL-002-prefill-kv-imbalance 5.75 effective_pods)" in out
+    assert f"  oak waste: measured ({FOUND})" in out
     assert waste.read(ws, DAY)["pools"]["oak"]["result"] == "measured"
     assert DAY in tick.ticked(ws)
 
