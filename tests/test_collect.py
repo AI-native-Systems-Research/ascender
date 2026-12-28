@@ -467,6 +467,37 @@ def test_a_secret_flag_inside_a_shell_wrapper_is_withheld(script, kept):
     assert redact.redact_object(redact.redact_object(obj)) == redact.redact_object(obj)
 
 
+@pytest.mark.parametrize("args,kept", [
+    (["sh", "-c", "VLLM_API_KEY=avery-made-up-1 exec vllm serve m --port 1"],
+     ["exec", "vllm", "serve", "m", "--port", "1"]),
+    (["sh", "-c", "export HF_TOKEN=avery-made-up-1; vllm serve m"], ["export", "vllm"]),
+    (["sh", "-c", "exec env OPENAI_API_KEY='avery-made-up-1' vllm serve m"], ["env", "vllm"]),
+    (["sh", "-c", "sh -c 'AVERY_PASSWORD=avery-made-up-1 vllm serve m'"],
+     ["vllm", "serve", "m"]),
+    (["sh", "-c", "HF_TOKEN='avery made-up-1' vllm serve m"], ["vllm", "serve", "m"]),
+    (["env", "VLLM_API_KEY=avery-made-up-1", "VLLM_PORT=8000", "vllm", "serve", "m"],
+     ["env", "VLLM_PORT=8000", "vllm"]),
+])
+def test_a_secret_variable_set_in_a_word_is_withheld(args, kept):
+    obj = {"kind": "Pod", "spec": {"containers": [{"name": "vllm", "args": args}]}}
+    once = redact.redact_object(obj)
+    out = once["spec"]["containers"][0]["args"]
+    assert "avery-made-up-1" not in repr(out)
+    words = out if len(out) > 3 else shlex.split(out[-1].replace(";", " "))
+    if words[:2] == ["sh", "-c"]:
+        words = shlex.split(words[2])
+    assert any(w.endswith("=" + redact.WITHHELD) for w in words)
+    for w in kept:
+        assert w in words
+    assert redact.redact_object(once) == once
+
+
+@pytest.mark.parametrize("word", ["VLLM_PORT=8000", "TOKENIZER=m", "a=b"])
+def test_a_variable_whose_name_says_no_secret_is_kept(word):
+    assert redact._args(["sh", "-c", f"{word} vllm serve m"])[-1] == f"{word} vllm serve m"
+    assert redact._args(["env", word]) == ["env", word]
+
+
 def _inner_script(words: list[str]) -> list[str]:
     """The words of the script after `-c` (one shell deeper)."""
     return shlex.split(words[words.index("-c") + 1])

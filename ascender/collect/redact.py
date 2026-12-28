@@ -5,12 +5,14 @@
   other value becomes "set, value withheld". A value that points at a
   Secret keeps only the Secret's name and key; it was never in the reply.
 - Container args and commands: a value after a flag whose name says token,
-  password, secret, key or credential is withheld. That holds inside a
-  shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
-  string with spaces in it, the word after such a flag is withheld. The
-  string is split into shell words as a shell does (quoted parts joined
-  into one word, as in `'"'"'`), and any word with a space in it is read
-  the same way, so a script inside a script (`sh -c 'exec vllm serve ...
+  password, secret, key or credential is withheld, and so is the value of
+  a variable with such a name set in a word (`HF_TOKEN=x`, also after
+  `export` or `env`). That holds inside a shell wrapper's script too
+  (`sh -c "vllm serve ... --api-key X"`): in a string with spaces in it,
+  the word after such a flag is withheld. The string is split into shell
+  words as a shell does (quoted parts joined into one word, as in
+  `'"'"'`), and any word with a space in it is read the same way, so a
+  script inside a script (`sh -c 'exec vllm serve ...
   --api-key X'`) is covered too. A script that can't be split is withheld
   whole when a flag in it says secret.
 - The `kubectl.kubernetes.io/last-applied-configuration` annotation repeats
@@ -134,6 +136,9 @@ def _env(env: Iterable[Any], reviewed: frozenset[str]) -> list[Any]:
 _SCRIPT_FLAG = re.compile(r"""(?<![^\s'"])(-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*)""")
 #: A bare word that is the next flag, not a value.
 _FLAG_WORD = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*(?:=.*)?", re.DOTALL)
+#: A shell variable set at the start of a word (`HF_TOKEN=x`, also after
+#: `export` or `env`). The shell reads it so only while `NAME=` is unquoted.
+_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=")
 #: Characters that end a word outside quotes (besides white space).
 _OPERATORS = set(";&|()<>")
 
@@ -279,6 +284,10 @@ def _script(text: str) -> str:
             hide_next = False
             continue
         hide_next = False
+        var = _ASSIGN.match(raw)
+        if var and is_secret_name(var.group(1)):
+            out.append(f"{var.group(1)}={_quote(WITHHELD)}")
+            continue
         if value.startswith("-"):
             flag, eq, _val = value.partition("=")
             # With a space in it, it is not one flag but a script.
@@ -309,6 +318,12 @@ def _args(args: Iterable[Any]) -> list[Any]:
         if hide_next:
             out.append(WITHHELD)
             hide_next = False
+            continue
+        var = _ASSIGN.match(a)
+        # One word with no space (`env HF_TOKEN=x`), or already withheld.
+        if var and is_secret_name(var.group(1)) and (
+                a == f"{var.group(1)}={WITHHELD}" or not any(ch.isspace() for ch in a)):
+            out.append(f"{var.group(1)}={WITHHELD}")
             continue
         if any(ch.isspace() for ch in a):
             out.append(_script(a))
