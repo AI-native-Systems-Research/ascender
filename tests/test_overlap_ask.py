@@ -148,6 +148,28 @@ def test_an_unpicked_twin_is_asked_about_and_merge_adds_it(twin):
     assert "Merged on the owner's word: one pool, solo, with both InferencePools" in out
 
 
+def test_a_merged_set_never_takes_another_pools_id():
+    """solo-pool and solo-twin merge to `solo`; a pool of that ID in another
+    namespace keeps it, and the merged one gets its namespace in front."""
+    a, b = (dict(cd.pool_entry(p), number=i)
+            for i, p in enumerate(TWIN_POOLS["items"][2:], 1))
+    other = dict(a, namespace="other-ns", name="solo", number=9)
+    found = {"pools": [a, b, other]}
+    x = {"set": SET, "namespace": NS2, "inference_pools": ["solo-pool", "solo-twin"],
+         "servers": 2, "of": {"solo-pool": 2, "solo-twin": 2}, "not_picked": []}
+
+    def merged(*picks):
+        work, notes, _kept = fast._apply_overlaps(found, cd.plan(found, picks), [x],
+                                                  {SET: {"answer": "merge"}})
+        return {e["id"]: [ip["name"] for ip in e["inference_pools"]] for e in work}, notes[SET]
+
+    refs = [f"{NS2}/solo-pool", f"{NS2}/solo-twin"]
+    assert merged(*refs)[0] == {"solo": ["solo-pool", "solo-twin"]}
+    pools, note = merged("other-ns/solo", *refs)
+    assert pools == {"solo": ["solo"], f"{NS2}-solo": ["solo-pool", "solo-twin"]}
+    assert f"one pool, {NS2}-solo," in note
+
+
 def test_drop_one_leaves_it_out_and_a_drop_of_its_pool_answers_too(twin):
     o = twin
     _asked(o, "--all")
@@ -251,13 +273,19 @@ def test_without_a_kept_set_the_card_comes_as_before(ws):
     assert [c["key"] for c in toc._cards(ws).values()] == [[toc.KIND, toc.NS, "oak+pine"]]
 
 
-def test_a_kept_set_edited_in_the_bundle_by_hand_is_refused(twin):
+@pytest.mark.parametrize("field, value", [
+    ("quote", "something else"), ("who", "Someone Else"), ("set", "ns9/a+ns9/b"),
+    ("namespace", "another-namespace"), ("inference_pools", ["app-prefill", "app-decode"]),
+    ("servers", 99)])
+def test_a_kept_set_edited_in_the_bundle_by_hand_is_refused(twin, field, value):
+    """Also the namespace and InferencePools, which the daily check reads."""
     o = twin
     code, _ = _drafted(o, "--all", "--overlap", f"{SET}=keep", "--who", OWNER,
                        "--quote", "keep both")
     p = fast.bundle_path(o.ws)
     doc = json.loads(p.read_text())
-    doc["overlaps_kept"][0]["quote"] = "something else"
+    assert doc["overlaps_kept"][0][field] != value
+    doc["overlaps_kept"][0][field] = value
     p.write_text(json.dumps(doc))
     rc, out = o.run(*_approve_argv(o, code))
     assert rc == 1 and "does not match its own code" in out, out

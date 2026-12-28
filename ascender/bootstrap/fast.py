@@ -110,8 +110,8 @@ from ascender.recorder import pace
 from ascender.bootstrap.fastscope import (ANSWERS, APPROVED, BUNDLE, CODE_LEN, \
         FastError, HOURS, READS, ROOT, SCHEMA_ANSWERS, SCHEMA_BUNDLE, STAGE, \
         _load_bundle, _parse_at, _ran_out, _sha, _sha_text, approved_event, \
-        bundle_path, check_part, gate_read, part_names, reads_event, real_workspace, \
-        stage, state, status_words)  # noqa: F401  (re-exported: the command's pieces)
+        bundle_path, check_part, gate_read, kept_for_code, part_names, reads_event, \
+        real_workspace, stage, state, status_words)  # noqa: F401  (re-exported: the command's pieces)
 LEAVEABLE = ("goals", "cost")
 #: The headroom tool's observation windows, filled with the standard values
 #: on the fast path (a tool setting, not a cost: without them the headroom
@@ -560,9 +560,12 @@ KEEP_COST = ("Keeping both costs this: the same servers are checked twice, once 
              "pool, and one problem may show up as two findings.")
 
 
-def _merge_id(names: Sequence[str]) -> str:
+def _merge_id(ns: str, names: Sequence[str], taken: Sequence[str]) -> str:
+    """One pool ID for a merged set. When another drafted pool has it
+    already, the namespace goes in front, as cluster_discover.plan does."""
     from ascender.cluster_discover import safe_id
-    return _pair_id(names) if len(names) == 2 else safe_id(sorted(names)[0])
+    pid = _pair_id(names) if len(names) == 2 else safe_id(sorted(names)[0])
+    return safe_id(f"{ns}-{pid}") if pid in taken else pid
 
 
 def _apply_overlaps(found: Mapping[str, Any], chosen: Sequence[Mapping[str, Any]],
@@ -589,7 +592,8 @@ def _apply_overlaps(found: Mapping[str, Any], chosen: Sequence[Mapping[str, Any]
                                            for ip in e["inference_pools"])]
             ips = [ip for e in held for ip in e["inference_pools"]]
             ips += [by_ref[r] for r in refs if by_ref[r] not in ips]
-            entry = {"id": _merge_id([ip["name"] for ip in ips]), "namespace": ns,
+            taken = [e["id"] for e in work if e not in held]
+            entry = {"id": _merge_id(ns, [ip["name"] for ip in ips], taken), "namespace": ns,
                      "inference_pools": ips, "overlap": x["set"]}
             at = work.index(held[0]) if held else len(work)
             work = [e for e in work if e not in held]
@@ -1113,7 +1117,7 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
                 "left": left, "cluster_id": ev["detail"]["cluster_id"],
                 "workspace": str(ws)}
     if disc["kept"]:
-        code_doc["kept"] = [{k: x[k] for k in ("set", "who", "quote")} for x in disc["kept"]]
+        code_doc["kept"] = kept_for_code(disc["kept"])
     code = _sha_text(json.dumps(code_doc, sort_keys=True))[:CODE_LEN]
     _save_answers(ws, answers)
     bundle = {"schema": SCHEMA_BUNDLE, "at": at or ledger.now_text(), "by": str(by).strip(),
