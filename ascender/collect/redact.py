@@ -134,6 +134,8 @@ def _env(env: Iterable[Any], reviewed: frozenset[str]) -> list[Any]:
 _SCRIPT_FLAG = re.compile(r"""(?<![^\s'"])(-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*)""")
 #: A bare word that is the next flag, not a value.
 _FLAG_WORD = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*(?:=.*)?", re.DOTALL)
+#: A shell variable name in an inline assignment (`NAME=value`).
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 #: Characters that end a word outside quotes (besides white space).
 _OPERATORS = set(";&|()<>")
 
@@ -289,6 +291,11 @@ def _script(text: str) -> str:
                     out.append(raw)
                     hide_next = True
                 continue
+        else:
+            name, eq, _val = value.partition("=")
+            if eq and _ENV_NAME.fullmatch(name) and is_secret_name(name):
+                out.append(f"{name}={_quote(WITHHELD)}")
+                continue
         if any(ch.isspace() for ch in value):
             inner = _script(value)
             out.append(raw if inner == value else _quote(inner))
@@ -321,6 +328,11 @@ def _args(args: Iterable[Any]) -> list[Any]:
                 else:
                     out.append(a)
                     hide_next = True
+                continue
+        else:
+            name, eq, _val = a.partition("=")
+            if eq and _ENV_NAME.fullmatch(name) and is_secret_name(name):
+                out.append(f"{name}={WITHHELD}")
                 continue
         out.append(a)
     return out

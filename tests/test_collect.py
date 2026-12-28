@@ -690,3 +690,23 @@ def test_missing_build_info_says_why_never_empty(tmp_path, ws_cluster, text, why
     v = _collect_with(tmp_path, ws_cluster, replies)
     assert isinstance(v["epp_info"], str) and v["epp_info"].startswith("not collected")
     assert why in v["epp_info"]
+
+
+@pytest.mark.parametrize("field,values,secret", [
+    ("command", ["sh", "-c", "VLLM_API_KEY=avery-made-up-1 exec vllm serve m --port 1"], "avery-made-up-1"),
+    ("command", ["sh", "-c", "export HF_TOKEN=avery-made-up-2; vllm serve m"], "avery-made-up-2"),
+    ("command", ["sh", "-c", "exec env OPENAI_API_KEY=avery-made-up-3 vllm serve m"], "avery-made-up-3"),
+    ("args", ["env", "VLLM_API_KEY=avery-made-up-4", "vllm", "serve", "m"], "avery-made-up-4"),
+])
+def test_inline_shell_secret_assignments_are_withheld(field, values, secret):
+    pod = {"spec": {"containers": [{"name": "vllm", field: values}]}}
+    out = redact.scrub_all(redact.redact_object(pod, frozenset()))
+    rendered = json.dumps(out)
+    assert secret not in rendered
+    assert redact.WITHHELD in rendered
+
+
+def test_inline_shell_non_secret_assignment_is_kept():
+    pod = {"spec": {"containers": [{"name": "vllm", "command": ["sh", "-c", "CUDA_VISIBLE_DEVICES=0 vllm serve m"]}]}}
+    out = redact.scrub_all(redact.redact_object(pod, frozenset()))
+    assert out["spec"]["containers"][0]["command"][2] == "CUDA_VISIBLE_DEVICES=0 vllm serve m"
