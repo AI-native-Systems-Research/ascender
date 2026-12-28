@@ -1338,7 +1338,8 @@ NAME --reason WHY` (also in place of one already named), or hand it back
 with `--auto`; a traffic replay can then use the windows that goal
 missed. A goal named before goals lived on flags counts as chosen. A merge keeps the
 merged finding's answers to the pool twin's questions (model, chip) when
-both findings are of one pool. The host's own guards are in `references/host-setup.md`.
+both findings are of one pool, and closes the kept finding's own open
+question on the same thing. The host's own guards are in `references/host-setup.md`.
 
 Waste can be a goal of its own, set per pool in `objective.yaml` outside
 the `goals:` list: `waste: {state: "on", by: Avery, at: "2026-12-22",
