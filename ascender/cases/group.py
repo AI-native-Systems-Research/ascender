@@ -158,7 +158,6 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
                 and no_goal.waste_only(row["signal"], ctx):
             pending.pop(fp)             # waste was turned off: it opens nothing
             out["watch_only"].append(fp)
-    asks: dict[str, list[Mapping[str, Any]]] = {}
     for sig in day_doc.get("signals") or []:
         fp = sig["fingerprint"]
         open_ = q.with_fingerprint(fp, status="open")
@@ -214,15 +213,17 @@ def triage(workspace: Path, day_doc: Mapping[str, Any], *, at: Optional[str] = N
             out["notices"].append(fp)
             continue
         pool = str(sig.get("pool_id"))
-        if pool in waste and waste[pool] != "on" and no_goal.waste_only(sig, ctx):
-            if waste[pool] == "off":
-                out["watch_only"].append(fp)
-                continue
-            asks.setdefault(pool, []).append(sig)
+        if waste.get(pool) == "off" and no_goal.waste_only(sig, ctx):
+            out["watch_only"].append(fp)
+            continue
         _add_pending(pending, sig)
         out["waiting"].append(fp)
     write_pending(ws, pending)
     no_goal.settle_waste_questions(ws, by="ascender tick", waste=waste)
+    asks: dict[str, list[Mapping[str, Any]]] = {}
+    for row in pending.values():        # also those of earlier days that still wait
+        if _waits_for_waste(row["signal"], ctx, waste):
+            asks.setdefault(str(row["signal"]["pool_id"]), []).append(row["signal"])
     for pool, sigs in sorted(asks.items()):
         path = no_goal.ask_waste(ws, pool=pool, cluster_id=str(sigs[0]["cluster_id"]),
                                  day=snap, sigs=sigs, at=at)
@@ -357,10 +358,10 @@ def validate(workspace: Path, doc: Any) -> list[str]:
         sigs = [pending[fp]["signal"] for fp in fps if fp in pending]
         for s in sigs:
             if _waits_for_waste(s, ctx, waste):
-                q = no_goal.open_waste_question(workspace, str(s.get("pool_id")))
                 errs.append(f"{w}: {s['fingerprint']} is about waste, and pool "
                             f"{s.get('pool_id')} has no waste key: it waits for the pool's "
-                            "waste question" + (f" ({q['item_id']})" if q else ""))
+                            "waste question "
+                            f"({no_goal.waste_wait_words(workspace, str(s.get('pool_id')))})")
         goal = g.get("goal")
         if goal is None:
             if no_goal.needs_reason(sigs, str(g.get("pool")), ctx, waste):
@@ -660,9 +661,7 @@ def answer_unsure(workspace: Path, item: Mapping[str, Any], ans: Mapping[str, An
         why = ({"goal_why": None, "no_goal": None, "hides": []} if goal or
                not no_goal.needs_reason(sigs, str(groups[0]["pool"]), ctx,
                                         no_goal.pool_waste(ws))
-               else {"goal_why": f"{who} grouped them, and no flag links to a goal of pool "
-                                 f"{groups[0]['pool']}", "no_goal": no_goal.NO_EFFECT,
-                     "hides": []})
+               else no_goal.joined_reason(groups, who))
         groups = [dict(groups[0], title=title, goal=goal, **why,
                        signals=list(waiting), reason=said)]
     else:

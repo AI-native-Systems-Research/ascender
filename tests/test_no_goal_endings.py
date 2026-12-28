@@ -295,6 +295,140 @@ def test_a_service_goal_from_the_same_rule_is_not_waste_only(ws):
     assert group.validate(ws, _group("oak", _waiting(ws))) == []
 
 
+def _answered_waste(ws, *pools):
+    """Each pool's waste question, asked on DAY and answered yes in chat."""
+    _objective(ws, **{p: None for p in pools})
+    fk.write_day(ws, DAY, rules={p: [(COST_RULE, "warn")] for p in pools})
+    _tick(ws, DAY)
+    for item in _items(ws, no_goal.WASTE_KIND):
+        apply_mod.answer(ws, item["item_id"], choice="yes", who="Avery", source="chat")
+    fk.write_day(ws, DAY2, rules={p: [(COST_RULE, "warn")] for p in pools})
+
+
+def _open_waste(ws):
+    return [i["pool_id"] for i in _items(ws, no_goal.WASTE_KIND) if i["state"] == "open"]
+
+
+def test_the_waste_question_is_not_asked_again_while_its_draft_waits(ws):
+    _answered_waste(ws, "oak")
+    _tick(ws, DAY2)
+    [item] = _items(ws, no_goal.WASTE_KIND)
+    assert item["state"] == "handled"
+    errs = group.validate(ws, _group("oak", _waiting(ws), goal_why="x", no_goal="no-effect"))
+    assert any(f"{item['item_id']} is answered; its objective change waits" in e for e in errs)
+
+
+def test_an_answer_file_not_applied_yet_is_not_asked_again(ws):
+    _objective(ws, oak=None)
+    fk.write_day(ws, DAY, rules={"oak": [(COST_RULE, "warn")]})
+    _tick(ws, DAY)
+    [item] = _items(ws, no_goal.WASTE_KIND)
+    p = inbox.answer_path(ws, item["item_id"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("choice: yes\nwho: Avery\n")
+    fk.write_day(ws, DAY2, rules={"oak": [(COST_RULE, "warn")]})
+    _tick(ws, DAY2)
+    assert [i["state"] for i in _items(ws, no_goal.WASTE_KIND)] == ["answered"]
+
+
+def _decide(ws, dr, choice):
+    objective_change.decide(ws, dr["name"], choice, digest=dr["sha256"][:12], who="Avery",
+                            quote=f"yes {dr['sha256'][:12]}")
+
+
+def test_a_rejected_draft_brings_the_waste_question_back(ws):
+    _answered_waste(ws, "oak")
+    [dr] = objective_change.status(ws)
+    _decide(ws, dr, "reject")
+    _tick(ws, DAY2)
+    assert _open_waste(ws) == ["oak"]
+
+
+def test_approving_one_pools_draft_asks_again_for_the_one_it_made_out_of_date(ws):
+    _answered_waste(ws, "oak", "elm")
+    drafts = objective_change.status(ws)
+    assert len(drafts) == 2             # the second answer keeps the first one's draft
+    first = yaml.safe_load((ws / drafts[0]["folder"] / "objective.yaml").read_text())
+    done = next(p for p in ("oak", "elm") if first["pools"][p].get("waste"))
+    _decide(ws, drafts[0], "approve")
+    _tick(ws, DAY2)
+    assert _open_waste(ws) == [p for p in ("oak", "elm") if p != done]
+
+
+def test_a_key_removed_later_asks_again(ws):
+    _objective(ws, oak=None)
+    fk.write_day(ws, DAY, rules={"oak": [(COST_RULE, "warn")]})
+    _tick(ws, DAY)
+    _objective(ws, oak="on")
+    no_goal.settle_waste_questions(ws, by="test")
+    assert _open_waste(ws) == []
+    _objective(ws, oak=None)
+    fk.write_day(ws, DAY2, rules={"oak": [(COST_RULE, "warn")]})
+    _tick(ws, DAY2)
+    assert _open_waste(ws) == ["oak"]
+
+
+def test_no_waste_question_before_objective_yaml_is_confirmed(ws):
+    """Its answer drafts an objective change, which a draft file refuses.
+    The flag waits, and is asked about once the file is confirmed, also when
+    it is not seen again."""
+    _objective(ws, oak=None)
+    p = ws / "objective.yaml"
+    p.write_text(p.read_text().replace("status: confirmed", "status: draft"))
+    fk.write_day(ws, DAY, rules={"oak": [(COST_RULE, "warn")]})
+    _tick(ws, DAY)
+    assert not _items(ws, no_goal.WASTE_KIND) and len(_waiting(ws)) == 1
+    errs = group.validate(ws, _group("oak", _waiting(ws), goal_why="x", no_goal="no-effect"))
+    assert any("asked once objective.yaml is confirmed" in e for e in errs)
+    _objective(ws, oak=None)
+    fk.write_day(ws, DAY2, rules={"oak": []})
+    _tick(ws, DAY2)
+    [item] = _items(ws, no_goal.WASTE_KIND)
+    assert COST_RULE in inbox.item_text(item)
+
+
+# --------------------------------------------------------------------------- #
+# One finding from several flags, and a finding that is done
+# --------------------------------------------------------------------------- #
+
+
+def _unsure(ws, rules, **day):
+    """Flags grouped with a question, and that question's card."""
+    _objective(ws, oak="on")
+    fk.write_day(ws, DAY, rules={"oak": rules}, **day)
+    _tick(ws, DAY)
+    group.apply(ws, _group("oak", _waiting(ws), goal_why="can't tell", no_goal="no-effect",
+                           unsure="Are they one problem?"), at=AT)
+    [item] = _items(ws, "grouping-unsure")
+    return item
+
+
+def test_one_case_keeps_a_monitoring_gap(ws):
+    item = _unsure(ws, [(SEEN_RULE, "warn")],
+                   headroom={"oak": fk.headroom_doc(dark=["HL-009-made-up"])})
+    apply_mod.answer(ws, item["item_id"], choice="one-case", who="Avery", source="chat")
+    [case] = store.LocalWorkQueue(ws).all()
+    assert len(case["signals"]) == 2
+    assert case["goal"]["no_goal"] == "monitoring-gap"
+    assert no_goal.simulator_problem(case) and not _items(ws, "no-effect")
+
+
+def test_a_gap_among_other_flags_makes_the_group_a_gap():
+    gap = {"pool": "oak", "no_goal": "monitoring-gap", "hides": ["errors"]}
+    none = {"pool": "oak", "no_goal": "no-effect", "hides": []}
+    joined = no_goal.joined_reason([none, gap], "Avery")
+    assert joined["no_goal"] == "monitoring-gap" and joined["hides"] == ["errors"]
+    assert no_goal.joined_reason([none, none], "Avery")["no_goal"] == "no-effect"
+
+
+def test_closing_the_finding_ends_its_no_effect_question(ws):
+    from ascender.cases import edit
+    case, item = _no_effect_case(ws)
+    edit.close(ws, case["case_id"], as_="nothing-to-do", reason="made up", who="Avery",
+               source="chat")
+    assert inbox.status(ws, item) == "handled"
+
+
 # --------------------------------------------------------------------------- #
 # no_goal_answers: what each answer refuses
 # --------------------------------------------------------------------------- #

@@ -337,6 +337,15 @@ def _part_value(m: Measure, parts: list[Mapping[str, Any]]
     return quantile(buckets, m.quantile or 0.5), buckets, dropped
 
 
+def _unread(buckets: Optional[Mapping[float, float]], no_requests: str) -> str:
+    """Why no quantile came from these buckets: no requests, or requests
+    but only a +Inf bucket (the series share no finite edge)."""
+    if (windows.requests(buckets) or 0.0) > 0:
+        return ("the histogram has only a +Inf bucket (its series share no finite bucket "
+                "edge), so no quantile can be read")
+    return no_requests
+
+
 def _compute(m: Measure, view: PoolView, series: Series, day: str,
              spans: Optional[list[tuple[float, float]]] = None
              ) -> tuple[Optional[float], dict[str, Any]]:
@@ -350,9 +359,9 @@ def _compute(m: Measure, view: PoolView, series: Series, day: str,
         known = [p for p in parts if "why" not in p]
         if not known:
             return None, {"why": next((p["why"] for p in parts), "no window could be read")}
-        v, _b, dropped = _part_value(m, known)
+        v, b, dropped = _part_value(m, known)
         if v is None:
-            return None, {"why": "no requests in the windows"}
+            return None, {"why": _unread(b, "no requests in the windows")}
         return v, {"windows": len(parts), "windows_read": len(known),
                    "requests": round(sum(p["requests"] for p in known)),
                    **({"edges_dropped": list(dropped)} if dropped else {})}
@@ -400,7 +409,8 @@ def _compute(m: Measure, view: PoolView, series: Series, day: str,
         buckets, dropped = windows.add_buckets(per[h] for h in sorted(per))
         v = quantile(buckets, m.quantile or 0.5)
         if v is None:
-            return None, {"why": f"{name} for role {m.role} counted no requests that day"}
+            return None, {"why": _unread(buckets, f"{name} for role {m.role} counted no "
+                                                  "requests that day")}
         return v, {"series": n, "observations": round(buckets.get(math.inf, 0.0)),
                    "quantile": m.quantile,
                    **({"role_from": "pod name"} if from_pod else {}),
@@ -427,7 +437,8 @@ def _compute(m: Measure, view: PoolView, series: Series, day: str,
         buckets = reading.value
         v = quantile(buckets, m.quantile or 0.5)
         if v is None:
-            return None, {"why": f"{name} counted no requests on the pool's EPPs that day"}
+            return None, {"why": _unread(buckets, f"{name} counted no requests on the pool's "
+                                                  "EPPs that day")}
         return v, {"epps": view.epps,
                    "observations": round(buckets.get(math.inf, 0.0)), "quantile": m.quantile,
                    **({"match": dict(m.match)} if m.match else {}),

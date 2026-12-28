@@ -30,7 +30,12 @@ on:
                     `group.validate` refuses them. The answer drafts an
                     `ascender objective change` that sets the key, so it
                     still needs the owner's yes with the short code. Once
-                    the pool has a key the question closes itself
+                    the pool has a key the question closes itself. It is
+                    asked only when objective.yaml is confirmed (a change
+                    can't be drafted before), and not again while an
+                    answer's draft waits. Once a later objective change is
+                    approved or rejected, that draft is out of date or
+                    turned down: with still no key, it is asked again
 
 The owner's answers to both questions are in ascender/cases/no_goal_answers.py:
 the tick imports this module, and must not reach the code those answers
@@ -43,7 +48,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 import yaml
 
-from ascender import inbox, waste_key
+from ascender import inbox, ledger, waste_key
 from ascender.cases import main_goal
 
 #: The text `group.draft` once wrote for a flag with no goal. Refused now.
@@ -70,15 +75,20 @@ WASTE_CHOICES = (
 # --------------------------------------------------------------------------- #
 
 
-def pool_waste(workspace: Path) -> dict[str, Optional[str]]:
-    """pool -> its waste state ("on", "off"), or None with no key, for each
-    pool objective.yaml names."""
+def _objective(workspace: Path) -> Mapping[str, Any]:
+    """objective.yaml, or {} when it is missing or can't be read."""
     p = Path(workspace) / "objective.yaml"
     try:
         doc = yaml.safe_load(p.read_text(encoding="utf-8")) if p.is_file() else None
     except (OSError, ValueError, yaml.YAMLError):
         doc = None
-    pools = (doc or {}).get("pools") if isinstance(doc, Mapping) else None
+    return doc if isinstance(doc, Mapping) else {}
+
+
+def pool_waste(workspace: Path) -> dict[str, Optional[str]]:
+    """pool -> its waste state ("on", "off"), or None with no key, for each
+    pool objective.yaml names."""
+    pools = _objective(workspace).get("pools")
     out: dict[str, Optional[str]] = {}
     for pid, pool in (pools or {}).items() if isinstance(pools, Mapping) else ():
         w = waste_key.waste(pool)
@@ -162,6 +172,19 @@ def draft_reason(sig: Mapping[str, Any], ctx: main_goal.Context,
                 "no_goal": MONITORING_GAP, "hides": []}
     return {"goal_why": f"no flag links to a goal of pool {pool}", "no_goal": NO_EFFECT,
             "hides": []}
+
+
+def joined_reason(groups: Iterable[Mapping[str, Any]], who: str) -> dict[str, Any]:
+    """The goal fields of one group made of these drafted ones, none of
+    which links a goal. One monitoring gap among them makes it a monitoring
+    gap: no simulation can test what Ascender can't see."""
+    groups = list(groups)
+    hides = sorted({str(h) for g in groups for h in g.get("hides") or []})
+    if any(g.get("no_goal") == MONITORING_GAP for g in groups):
+        return {"goal_why": f"{who} grouped them, and a flag is about something Ascender "
+                            "can't see", "no_goal": MONITORING_GAP, "hides": hides}
+    return {"goal_why": f"{who} grouped them, and no flag links to a goal of pool "
+                        f"{groups[0]['pool']}", "no_goal": NO_EFFECT, "hides": []}
 
 
 def problems(g: Mapping[str, Any], w: str, pool_goals: Iterable[str]) -> list[str]:
@@ -252,20 +275,57 @@ def ask_no_effect(workspace: Path, case: Mapping[str, Any], *, day: str,
 # --------------------------------------------------------------------------- #
 
 
-def open_waste_question(workspace: Path, pool: str) -> Optional[dict[str, Any]]:
-    """The pool's open waste question, if one is open."""
-    for it in inbox.walk(workspace):
-        if it["state"] == "open" and it.get("kind") == WASTE_KIND \
-                and str(it.get("pool_id")) == str(pool):
+#: The events after which an earlier drafted change no longer waits: it was
+#: approved or rejected itself, or another approved one made it out of date
+#: (ascender/objective_change.py, which the tick must not import).
+_DECIDED = ("objective-changed", "objective-change-rejected")
+#: How `settle_waste_questions` starts the result of a question it ended.
+_NOT_NEEDED = "not needed: "
+
+
+def waste_question(workspace: Path, pool: str) -> Optional[dict[str, Any]]:
+    """The pool's waste question that still stands, in any state: open,
+    answered, or acted on (its drafted objective change waits for the
+    owner's yes). Not one the tick ended because the pool had a key, nor
+    one acted on before the newest decided objective change (_DECIDED): its
+    draft no longer waits, so a pool still with no key may be asked again."""
+    ws = Path(workspace)
+    done = inbox.handled(ws)
+    decided = max((str(e.get("at") or "") for e in ledger.read(ledger.workspace_events(ws))
+                   if e.get("kind") in _DECIDED), default="")
+    for it in inbox.walk(ws):
+        if it.get("kind") != WASTE_KIND or str(it.get("pool_id")) != str(pool):
+            continue
+        row = done.get(str(it["item_id"]))
+        if row is None or not (str(row.get("result") or "").startswith(_NOT_NEEDED)
+                               or str(row.get("at") or "") <= decided):
             return it
     return None
 
 
+def _confirmed(workspace: Path) -> bool:
+    """Whether objective.yaml is confirmed, so a change to it can be drafted."""
+    return _objective(workspace).get("status") == "confirmed"
+
+
+def waste_wait_words(workspace: Path, pool: str) -> str:
+    """What the pool's waste flags wait for now, in plain words."""
+    q = waste_question(workspace, pool)
+    if q is None:
+        return ("the next tick asks it" if _confirmed(workspace) else
+                "it is asked once objective.yaml is confirmed")
+    if q["state"] == "handled":
+        return f"{q['item_id']} is answered; its objective change waits for the owner's yes"
+    return str(q["item_id"])
+
+
 def ask_waste(workspace: Path, *, pool: str, cluster_id: str, day: str,
               sigs: Iterable[Mapping[str, Any]], at: Optional[str] = None) -> Optional[Path]:
-    """One question per pool: is waste a goal here? Written once while one
-    is open; the flags it lists, and any later ones, wait for it."""
-    if open_waste_question(workspace, pool) is not None:
+    """One question per pool: is waste a goal here? Not written while one
+    still stands (waste_question), nor before objective.yaml is confirmed:
+    its answer drafts an objective change, which needs a confirmed file.
+    The flags it lists, and any later ones, wait for it."""
+    if not _confirmed(workspace) or waste_question(workspace, pool) is not None:
         return None
     lines = "\n".join(f"- `{s['fingerprint']}` {s.get('key_text') or s.get('what')}"
                       for s in sorted(sigs, key=lambda s: s["fingerprint"]))
@@ -296,7 +356,7 @@ def settle_waste_questions(workspace: Path, *, by: str,
         state = waste.get(str(it.get("pool_id")))
         if state is None:
             continue
-        result = f"not needed: pool {it.get('pool_id')}'s waste is {state} now"
+        result = f"{_NOT_NEEDED}pool {it.get('pool_id')}'s waste is {state} now"
         inbox.mark_handled(ws, str(it["item_id"]), by=by, result=result, answer_digest=None)
         out.append(f"{it['item_id']}: {result}")
     return out

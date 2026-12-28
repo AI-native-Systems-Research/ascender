@@ -94,6 +94,9 @@ def answer_waste(workspace: Path, item: Mapping[str, Any], ans: Mapping[str, Any
             yaml.safe_dump(doc, fh, sort_keys=False, allow_unicode=True)
         dr = objective_change.draft(
             ws, file=Path(tmp), by=who, at=at,
+            # Named by its question: under the day's default name, the answer
+            # for a second pool would replace the first pool's draft.
+            name=str(item["item_id"]),
             why=f"{who} said waste is {'a goal' if state == 'on' else 'not a goal'} for pool "
                 f"{pool} (inbox item {item['item_id']})")
     except objective_change.ObjectiveChangeError as exc:

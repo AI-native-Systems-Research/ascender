@@ -45,6 +45,7 @@ NEW_CLASS = {
                                "rule-approval", "rule-promotion", "rule-change",
                                "baselines-update", "early-refit")},
     "setup": "tell-only",
+    "rule-lint": "tell-only",
 }
 #: A card whose only choices are these asks nothing: it is `tell-only`,
 #: whatever its kind.

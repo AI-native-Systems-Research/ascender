@@ -1326,6 +1326,8 @@ nothing to do. A growth finding needs neither. A flag about waste only
 (an open headroom entry, or a rule that serves only cost) opens nothing in
 a pool whose waste is `off`. In a pool with no `waste` key it waits, and
 one question per pool (`waste-goal`) asks whether waste is a goal there.
+It is asked only once objective.yaml is confirmed, and not again while
+the change your answer drafted waits for your yes.
 `yes` or `no` drafts an objective change that sets the key (`ascender
 objective change list` shows it), so it changes `objective.yaml` only
 after your yes with its short code. The question closes itself once the
@@ -1354,7 +1356,8 @@ NAME --reason WHY` (also in place of one already named), or hand it back
 with `--auto`; a traffic replay can then use the windows that goal
 missed. A goal named before goals lived on flags counts as chosen. A merge keeps the
 merged finding's answers to the pool twin's questions (model, chip) when
-both findings are of one pool. The host's own guards are in `references/host-setup.md`.
+both findings are of one pool, and closes the kept finding's own open
+question on the same thing. The host's own guards are in `references/host-setup.md`.
 
 Waste can be a goal of its own, set per pool in `objective.yaml` outside
 the `goals:` list: `waste: {state: "on", by: Avery, at: "2026-12-22",
