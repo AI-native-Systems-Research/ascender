@@ -8,7 +8,7 @@ import yaml
 
 import phase3_fakes as fk
 from ascender import inbox, objective_change, tick, unattended
-from ascender.cases import apply as apply_mod, exits, group, main_goal, no_goal, store
+from ascender.cases import apply as apply_mod, exits, group, main_goal, no_goal, no_goal_answers, store
 
 DAY, DAY2 = "2026-11-14", "2026-11-15"
 AT = "2026-11-23T10:00:00Z"
@@ -293,3 +293,46 @@ def test_a_service_goal_from_the_same_rule_is_not_waste_only(ws):
     _tick(ws, DAY)
     assert not _items(ws, no_goal.WASTE_KIND)
     assert group.validate(ws, _group("oak", _waiting(ws))) == []
+
+
+# --------------------------------------------------------------------------- #
+# no_goal_answers: what each answer refuses
+# --------------------------------------------------------------------------- #
+
+
+def test_a_no_effect_answer_refuses_a_missing_or_unknown_goal_and_choice(ws):
+    case, item = _no_effect_case(ws)
+    with pytest.raises(no_goal_answers.NoGoalError, match="name the goal in `value:`"):
+        no_goal_answers.answer(ws, item, {"choice": "goal", "who": "Avery"})
+    with pytest.raises(no_goal_answers.NoGoalError, match="is not a goal of pool oak"):
+        no_goal_answers.answer(ws, item, {"choice": "goal", "value": "no-such-goal",
+                                          "who": "Avery"})
+    with pytest.raises(no_goal_answers.NoGoalError, match="is not one of"):
+        no_goal_answers.answer(ws, item, {"choice": "maybe", "who": "Avery"})
+    assert store.LocalWorkQueue(ws).get(case["case_id"])["status"] == "open"
+
+
+def test_a_waste_answer_refuses_a_bad_choice_a_bad_file_and_an_unknown_pool(ws):
+    item = {"kind": no_goal.WASTE_KIND, "pool_id": "oak", "item_id": "made-up"}
+    with pytest.raises(no_goal_answers.NoGoalError, match="yes, no"):
+        no_goal_answers.answer(ws, item, {"choice": "maybe", "who": "Avery"})
+    with pytest.raises(no_goal_answers.NoGoalError, match="is not in"):
+        no_goal_answers.answer(ws, dict(item, pool_id="no-such-pool"),
+                               {"choice": "yes", "who": "Avery"})
+    (ws / "objective.yaml").write_text("pools: [unclosed\n")
+    with pytest.raises(no_goal_answers.NoGoalError, match="can't be read"):
+        no_goal_answers.answer(ws, item, {"choice": "yes", "who": "Avery"})
+    assert not objective_change.status(ws)
+
+
+def test_a_waste_answer_drafts_nothing_when_the_pool_has_a_key(ws):
+    _objective(ws, oak="off")
+    item = {"kind": no_goal.WASTE_KIND, "pool_id": "oak", "item_id": "made-up"}
+    res = no_goal_answers.answer(ws, item, {"choice": "yes", "who": "Avery"})
+    assert res == "nothing drafted: pool oak has a waste key already"
+    assert not objective_change.status(ws)
+
+
+def test_an_answer_to_another_kind_of_question_is_refused(ws):
+    with pytest.raises(no_goal_answers.NoGoalError, match="not a question"):
+        no_goal_answers.answer(ws, {"kind": "made-up"}, {"choice": "yes"})
