@@ -93,6 +93,16 @@ def test_the_cost_draft_counts_requests_over_the_hours_held(ws):
     assert rps6 == pytest.approx(rps24 * 4, abs=0.005)        # rounded to 3 places
 
 
+def test_the_cost_draft_says_the_seconds_it_divided_by(ws):
+    _capture(ws, hours=6.0)
+    six = yaml.safe_load(Path(costdraft.draft(ws, "maple", so_far=True)["path"]).read_text())
+    assert "over 21,600 s." in six["traffic"]["provenance"]
+    assert "86,400" not in six["traffic"]["provenance"]
+    _capture(ws, hours=24.0)
+    day = yaml.safe_load(Path(costdraft.draft(ws, "maple", so_far=True)["path"]).read_text())
+    assert "over 86,400 s." in day["traffic"]["provenance"]
+
+
 def test_baselines_from_so_far_scale_counts_and_say_the_hours(ws):
     _capture(ws, hours=6.0, verdicts=[_v("nixl-kv-expired-reqs", 10.0, "count"),
                                       _v("kv-utilization-cv", 0.5, "ratio")])

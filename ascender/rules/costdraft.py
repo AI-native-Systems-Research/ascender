@@ -140,13 +140,13 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     shared = cluster.narrows_by_label(pool_id)
     own_epps = {e.name for e in cluster.epps if e.pool == pool_id}
     req = None
+    hours = ((capture.get("hours") or {}).get(pool_id) if capture else None) or 24
     traffic_label, traffic_reply = discover.traffic_reply(snap)
     rows = _rows(traffic_reply)
     if rows is not None:
         vals = [v for lab, v in rows if (lab.get("namespace") or "") == ns
                 and (not shared or lab.get(traffic.EPP_LABEL) in own_epps)]
         if vals and all(v is not None for v in vals):
-            hours = ((capture.get("hours") or {}).get(pool_id) if capture else None) or 24
             req = round(sum(vals) / (hours * 3600.0), 3)
     # servers (with the pool's server label, as onboarding counts them) and EPP pods
     servers = discover.servers_counted(snap, pool)
@@ -206,7 +206,7 @@ def draft(workspace: Path, pool_id: str, *, day: Optional[str] = None,
                                         + ((f", the pool's own EPPs ({', '.join(sorted(own_epps))})"
                                             if own_epps else ", no declared EPPs")
                                            if shared else "")
-                                        + ", over 86,400 s. The rest: from raw data "
+                                        + f", over {hours * 3600:,.0f} s. The rest: from raw data "
                                         "once stored (rate context only).",
                           "verified_on": day, "tier": "measured"}
     if req is not None:
