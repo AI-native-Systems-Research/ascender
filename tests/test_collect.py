@@ -409,7 +409,9 @@ def test_an_epp_name_used_in_two_namespaces_is_checked_against_its_own(tmp_path)
     assert changes("beta-serving", "beta-pool") == []
     assert [(x["kind"], x["pool_id"]) for x in changes("alpha-serving", "other-pool")] == [
         ("epp_pool_name_differs", "alpha")]
-    assert [x["kind"] for x in changes("gamma-serving", "alpha-pool")] == ["undeclared_epp"]
+    undeclared = changes("gamma-serving", "alpha-pool")
+    assert [x["kind"] for x in undeclared] == ["undeclared_epp"]
+    assert undeclared[0]["message"].endswith("is not in cluster.yaml for this namespace")
 
 
 def test_versions_hold_images_and_digests_and_say_what_is_missing(collected):

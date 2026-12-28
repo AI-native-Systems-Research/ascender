@@ -194,7 +194,8 @@ def changes(cluster: scope.Cluster, inferred: Sequence[Mapping[str, Any]],
             if e is None:
                 out.append({"kind": "undeclared_epp", "pool_id": "_cluster",
                             "message": f"EPP {x['epp']} in {namespace} serves pool name "
-                                       f"{x['value']!r} and is not in cluster.yaml"})
+                                       f"{x['value']!r} and is not in cluster.yaml for "
+                                       "this namespace"})
                 continue
             want = cluster.pool(e.pool).inference_pools
             if want and x["value"] not in want:
