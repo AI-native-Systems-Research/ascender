@@ -16,6 +16,8 @@ In order:
      the local Prometheus, which the tick itself never does.
    - **Goal check** (verdict/goals.json): offline, from the snapshot, also
      on the busy windows.
+   - **Waste check** (verdict/waste.json): offline, the headroom tool's
+     waste figures for each pool whose waste is on (ascender/waste.py).
    - **Shape check** (verdict/shape.json): offline, the pool's traffic shape
      against the 7 days before (ascender/shape.py).
    - **Tier check** (verdict/tiers.json): offline, each priority tier at busy
@@ -92,11 +94,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
+import yaml
+
 from ascender import busy as busymod
 from ascender import shape as shapemod
 from ascender import stalls as stallsmod
 from ascender import tiers as tiersmod
 from ascender import routers as routersmod
+from ascender import waste as wastemod
 from ascender import goals as goalmod, inbox, ledger, notices, signals as sigmod, unattended, view
 from ascender.cases import followup, group, measured, numbers
 from ascender.rules import costkey
@@ -345,6 +350,28 @@ def _checks_question(ws: Path, cluster: scope.Cluster, snap_id: str, res: dict[s
     return [iid]
 
 
+def _rule_lint_cards(ws: Path, cluster: scope.Cluster, snap_id: str, sdoc: Mapping[str, Any],
+                     res: dict[str, Any], at: Optional[str],
+                     out: Callable[[str], None]) -> list[str]:
+    """One card per rule the day's run left out because its rule file fails
+    the lint (issue #414); an earlier card closes by itself once the rule
+    runs again (ascender.rule_lint)."""
+    from ascender import rule_lint
+    try:
+        got = rule_lint.cards(ws, snap_id, cluster=cluster, pools=sdoc.get("pools") or {}, at=at)
+    except (inbox.InboxError, OSError, ValueError) as exc:
+        res["problems"].append(f"rule lint cards: {exc}")
+        out(f"  rule lint cards: STOPPED: {exc}")
+        return []
+    if got["closed"]:
+        res["rule_lint_cards_closed"] = got["closed"]
+        out(f"  rule lint: {_n(len(got['closed']), 'card')} closed by itself: the rule "
+            "lints clean now.")
+    for iid in got["written"]:
+        out(f"  rule lint: {iid} says a rule was left out because its file fails the lint.")
+    return list(got["written"])
+
+
 def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: str = "agent",
                 at: Optional[str] = None, out: Callable[[str], None] = print,
                 run_timings: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
@@ -385,7 +412,14 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except goalmod.GoalError as exc:
         res["problems"].append(f"goal check: {exc}")
         out(f"  goal check: STOPPED: {exc}")
-    timer.lap("goal check")
+    try:
+        wdoc, _ran = wastemod.run(ws, snap_id, cluster=cluster)
+        for line in wastemod.lines(wdoc):
+            out(f"  {line}")
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        res["problems"].append(f"waste check: {exc}")
+        out(f"  waste check: STOPPED: {exc}")
+    timer.lap("goal check")         # the waste check is timed with it
     try:
         hdoc, _ran = shapemod.run(ws, snap_id, cluster=cluster)
         for line in shapemod.lines(hdoc):
@@ -440,6 +474,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     _prediction_checks(ws, snap_id, res, at, out)
     items += _follow_ups(ws, snap_id, res, at, out)
     items += _checks_question(ws, cluster, snap_id, res, at, out)
+    items += _rule_lint_cards(ws, cluster, snap_id, sdoc, res, at, out)
     timer.lap("follow-ups and inbox items")
     for pid, p in sdoc["pools"].items():
         for nj in p.get("not_judged") or []:

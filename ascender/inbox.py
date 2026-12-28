@@ -94,6 +94,10 @@ SCHEMA = "inbox-item/1"
 #: (ascender.preflight). It names no finding; its text lists those that wait.
 #: `checks-review` (issue #192) asks once which of the six new checks open
 #: findings (ascender.checks_review).
+#: `rule-lint` (issue #414): a rule the daily run left out on every pool
+#: because its rule file fails the lint. One card per rule, not per pool or
+#: day; nothing to choose, and it closes by itself once the rule runs again
+#: (ascender.rule_lint).
 KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "goal-not-known",
          "change-recheck", "metric-change", "pool-change", "epp-rollout", "staleness",
@@ -101,7 +105,7 @@ KINDS = ("traffic-stop", "merge-offer", "which-case", "grouping-unsure", "due",
          "rung3-approval", "blind-spot", "hand-score", "code-review", "objective-change",
          "handoff", "follow-up", "rung3-results", "fact-approval", "rule-approval",
          "rule-promotion", "rule-change", "try-again", "cluster-change", "baselines-update",
-         "early-refit", "setup", "checks-review")
+         "early-refit", "setup", "checks-review", "rule-lint")
 #: Go kinds: a card with a short code; the answer is `go` with that code.
 #: All but `cluster-change` are checked by groundwork's runtime, not read
 #: here; `cluster-change` by ascender.cluster_change.

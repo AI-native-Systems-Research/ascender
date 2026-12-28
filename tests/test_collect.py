@@ -493,6 +493,101 @@ def test_a_secret_flag_in_a_nested_shell_wrapper_is_withheld(script, depth):
     assert redact.redact_object(once) == once
 
 
+@pytest.mark.parametrize("script", [
+    """sh -c 'exec vllm serve m --hf-token '"'"'avery-made-up-1'"'"' --port 1'""",
+    """sh -c 'exec vllm serve m --api-key '"'"'avery-made-up-1'"'"' --port 1'""",
+    """sh -c 'exec vllm serve m --hf-token '\\''avery-made-up-1'\\'' --port 1'""",
+    """sh -c 'exec vllm serve m --hf-token='"'"'avery-made-up-1'"'"' --port 1'""",
+])
+def test_a_secret_value_quoted_inside_single_quotes_is_withheld(script):
+    """A single quote inside single quotes, as `'"'"'` or `'\\''`: the
+    quoted parts joined are one word, so the value is still the flag's
+    (issue 399)."""
+    obj = {"kind": "Pod", "spec": {"containers": [
+        {"name": "vllm", "command": ["/bin/sh", "-c"], "args": [script]}]}}
+    once = redact.redact_object(obj)
+    text = once["spec"]["containers"][0]["args"][0]
+    assert "avery-made-up-1" not in text
+    words = shlex.split(text)
+    assert len(words) == len(shlex.split(script)) == 3
+    inner = _inner_script(words)
+    assert len(inner) == len(_inner_script(shlex.split(script)))
+    flag = next(w for w in inner if w.startswith(("--api-key", "--hf-token")))
+    assert flag.endswith("=" + redact.WITHHELD) or inner[inner.index(flag) + 1] == redact.WITHHELD
+    assert inner[-2:] == ["--port", "1"]
+    assert redact.redact_object(once) == once
+
+
+def _redacted(script: str) -> str:
+    obj = {"kind": "Pod", "spec": {"initContainers": [
+        {"name": "init", "command": ["/bin/sh", "-c"], "args": [script]}], "containers": []}}
+    once = redact.redact_object(obj)
+    assert redact.redact_object(once) == once
+    return once["spec"]["initContainers"][0]["args"][0]
+
+
+@pytest.mark.parametrize("script", [
+    "vllm serve m --hf-token '-x9-avery-made-up-1' --port 1",
+    'vllm serve m --hf-token "-x9-avery-made-up-1" --port 1',
+    "vllm serve m --hf-token '--avery-made-up-1' --port 1",
+    "vllm serve m --hf-token -/avery-made-up-1 --port 1",
+])
+def test_a_secret_value_that_starts_with_a_dash_is_withheld(script):
+    assert shlex.split(_redacted(script)) == [
+        "vllm", "serve", "m", "--hf-token", redact.WITHHELD, "--port", "1"]
+
+
+def test_a_quoted_script_that_starts_with_a_secret_flag_is_read_as_a_script():
+    out = _redacted("run sh -c '--hf-token avery-made-up-1 --hf-token'")
+    assert _inner_script(shlex.split(out)) == ["--hf-token", redact.WITHHELD, "--hf-token"]
+
+
+def test_a_flag_after_a_secret_flag_with_no_value_is_still_a_flag():
+    assert _redacted("vllm serve m --hf-token --port 1") == "vllm serve m --hf-token --port 1"
+    assert shlex.split(_redacted("vllm serve --hf-token --api-key=avery-made-up-1")) == [
+        "vllm", "serve", "--hf-token", f"--api-key={redact.WITHHELD}"]
+
+
+@pytest.mark.parametrize("script", [
+    "cd $(dirname $0) && exec vllm serve m --port 1",
+    "PORT=$(kubectl get svc x -o jsonpath={..port}) serve",
+    "until curl -sf http://$(cat /etc/podinfo/ip); do sleep 1; done",
+    'exec "$(which vllm)" serve "${NAME:-a b}" --port 1',
+])
+def test_a_command_substitution_with_a_space_is_kept_as_it_is(script):
+    """It reads as itself however often it is split, so reading it again
+    must stop."""
+    assert _redacted(script) == script
+
+
+@pytest.mark.parametrize("script", [
+    "PORT=$(ask --api-key avery-made-up-1) serve m",
+    'PORT="$(ask --api-key "avery-made-up-1 avery-made-up-2")" serve m',
+])
+def test_a_secret_flag_in_a_command_substitution_is_withheld(script):
+    out = _redacted(script)
+    assert "avery-made-up" not in out
+    assert shlex.split(out)[-2:] == ["serve", "m"]
+
+
+def test_a_quoted_word_beside_a_secret_keeps_the_script_s_words():
+    """`'"'"'m'"'"'` is one word of the inner script: the redacted script
+    splits into the same words, the value only withheld (issue 399)."""
+    script = """sh -c 'exec vllm serve '"'"'m'"'"' --hf-token avery-made-up-1'"""
+    text = redact._args([script])[0]
+    assert "avery-made-up-1" not in text
+    words = shlex.split(text)
+    assert len(words) == 3
+    assert _inner_script(words) == ["exec", "vllm", "serve", "m", "--hf-token", redact.WITHHELD]
+    assert redact._args([text]) == [text]
+
+
+def test_a_script_that_can_t_be_split_is_withheld_whole_when_it_names_a_secret():
+    assert redact._args(["sh -c 'vllm serve m --api-key avery-made-up-1"]) == [redact.WITHHELD]
+    kept = "echo 'not closed --port 1"
+    assert redact._args([kept]) == [kept]
+
+
 def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
     script = "sh -c 'exec vllm serve m --port 1 --tokenizer m' --name \"avery 1\""
     assert redact._args([script]) == [script]

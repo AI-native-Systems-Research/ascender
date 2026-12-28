@@ -1351,7 +1351,8 @@ NAME --reason WHY` (also in place of one already named), or hand it back
 with `--auto`; a traffic replay can then use the windows that goal
 missed. A goal named before goals lived on flags counts as chosen. A merge keeps the
 merged finding's answers to the pool twin's questions (model, chip) when
-both findings are of one pool. The host's own guards are in `references/host-setup.md`.
+both findings are of one pool, and closes the kept finding's own open
+question on the same thing. The host's own guards are in `references/host-setup.md`.
 
 Waste can be a goal of its own, set per pool in `objective.yaml` outside
 the `goals:` list: `waste: {state: "on", by: Avery, at: "2026-12-22",
@@ -1364,6 +1365,21 @@ and `true` mean the same. `servers` (`may-change`, the default, or
 you keep. A key that leaves them out means the defaults, and Ascender
 writes both whenever it writes the key. The goal ID `waste` is kept for
 it: `ascender objective check` refuses a goal in `goals:` with that ID.
+
+Each day, after the goal check, the tick writes `verdict/waste.json`
+(`ascender goals --day D` writes it too, and `--redo` checks it again).
+For a pool whose waste is `on` it lists each entry of the headroom tool
+that day with its figures, each in its own unit and never added into
+one number. The result is `measured`, never met or missed, since waste
+has no target. It is `not known` when the headroom tool wrote nothing
+for the pool that day. What the tool did not measure is listed too:
+entries it held back or skipped, with the reason, blind spots by name,
+and anything else with no saved reply. The page says "no waste found"
+only when there is nothing of that kind. Waste never goes into
+`goals.json`. A finding may have `waste` as its goal for such a pool: set
+it with `ascender case goal`. (A grouping's link to `waste` does not set
+the finding's goal yet.) It always comes last among the pool's goals, and
+the finding's page shows the waste measured, not "not checked".
 
 ## The scheduled run
 

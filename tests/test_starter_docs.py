@@ -69,6 +69,7 @@ SKIP = {
     "ascender case merge|split|close|reopen": "lists the owner's choices on a finding",
     "ascender case merge": "names the command; the page says what it does",
     "ascender case file": "names the filing step a scheduled session may never run",
+    "ascender case goal": "names the command; its whole form is given too",
     "ascender group draft|check|apply": "lists the grouping commands",
     "ascender group draft": "names the first grouping step; edit and apply follow",
     "ascender inbox answer": "names the command; its whole form is given too",
