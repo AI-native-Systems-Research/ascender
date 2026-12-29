@@ -629,6 +629,59 @@ def test_a_pool_alone_in_its_namespace_without_a_label_gets_every_pod(tmp_path):
         "namespace (one pool in it)"
 
 
+def test_a_shared_namespace_pool_without_a_label_takes_its_inference_pool_s_pods(tmp_path):
+    # Two pools in one namespace, no server_label: each one's own
+    # InferencePool says which pods are its. collect samples their logs,
+    # lists their images, and does not say "no pods found".
+    doc = {"cluster_id": "acme", "pools": [
+        {"id": "alpha", "namespace": NS, "inference_pool": "alpha-pool"},
+        {"id": "beta", "namespace": NS, "inference_pool": "beta-pool",
+         "expected_servers": 1}],
+        "epps": [{"name": "alpha-epp", "pool": "alpha", "role": "active"},
+                 {"name": "beta-epp", "pool": "beta", "role": "active"}]}
+    c = scope.load_cluster(fk.write_cluster(tmp_path / "c" / "cluster.yaml", doc))
+
+    def server(name, app):
+        p = pod(name)
+        p["metadata"]["labels"] = {"app": app}
+        return p
+    pods = {"kind": "List", "items": [
+        server("alpha-0", "alpha"), server("beta-0", "beta"),
+        pod("alpha-epp-abc", epp="alpha-epp", containers=("epp",)),
+        pod("beta-epp-abc", epp="beta-epp", containers=("epp",))]}
+    ips = {"kind": "List", "items": [
+        {"kind": "InferencePool", "metadata": {"name": f"{a}-pool"},
+         "spec": {"selector": {"matchLabels": {"app": a}}}} for a in ("alpha", "beta")]}
+    fake = FakeKubectl({**answers(), ("get", "pods"): pods, ("get", "inferencepools"): ips})
+    snap = tmp_path / "snap"
+    out = collect.collect(snap, c, SETTINGS, active_epps={}, runner=fake,
+                          environ=_kubeconfig(tmp_path), now=lambda: "2026-11-18T00:10:00Z")
+    logs = sorted((x[6], x[8]) for x in fake.calls if x[5] == "logs")
+    assert ("alpha-0", "vllm") in logs and ("beta-0", "vllm") in logs
+    got = {m["pool"]: m for m in out.inferred if m["what"] == "pool_pods"}
+    assert got["alpha"]["value"] == ["alpha-0"] and got["beta"]["value"] == ["beta-0"]
+    assert "InferencePool beta-pool: app=beta" in got["beta"]["from"]
+    assert not [x for x in out.changes if x["kind"] == "pool_has_no_pods"]
+    versions = json.loads((snap / "versions.json").read_text())
+    assert sorted(versions["pools"]["beta"]) == ["epp", "other"]
+
+
+def test_a_shared_namespace_pool_with_no_saved_inference_pool_still_has_no_pods(tmp_path):
+    # Without a saved InferencePool nothing says which pods are the
+    # pool's: none are taken, and the owner is still asked.
+    c = scope.load_cluster(fk.write_cluster(tmp_path / "c" / "cluster.yaml", {
+        "cluster_id": "acme", "pools": [
+            {"id": "alpha", "namespace": NS, "inference_pool": "alpha-pool"},
+            {"id": "beta", "namespace": NS, "inference_pool": "beta-pool",
+             "expected_servers": 1}]}))
+    out = collect.collect(tmp_path / "snap", c, SETTINGS, active_epps={},
+                          runner=FakeKubectl(answers()), environ=_kubeconfig(tmp_path),
+                          now=lambda: "2026-11-18T00:10:00Z")
+    got = {m["pool"]: m["value"] for m in out.inferred if m["what"] == "pool_pods"}
+    assert got == {"alpha": [], "beta": []}
+    assert [x["pool_id"] for x in out.changes if x["kind"] == "pool_has_no_pods"] == ["beta"]
+
+
 def test_the_kubernetes_block_never_reaches_the_snapshot_copy(tmp_path):
     from ascender.recorder import lists
     p = tmp_path / "cluster.yaml"
