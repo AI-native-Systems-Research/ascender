@@ -5,8 +5,9 @@
   other value becomes "set, value withheld". A value that points at a
   Secret keeps only the Secret's name and key; it was never in the reply.
 - Container args and commands: a value after a flag whose name says token,
-  password, secret, key or credential is withheld. That holds inside a
-  shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
+  password, secret, key or credential is withheld, as are inline shell
+  variable assignments (`NAME=value`) whose name says the same. That holds
+  inside a shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
   string with spaces in it, the word after such a flag is withheld. The
   string is split into shell words as a shell does (quoted parts joined
   into one word, as in `'"'"'`), and any word with a space in it is read
@@ -292,7 +293,9 @@ def _script(text: str) -> str:
                     hide_next = True
                 continue
         else:
-            name, eq, _val = value.partition("=")
+            # Only an unquoted `NAME=` is an assignment: a quoted word
+            # (`bash -c 'HF_TOKEN=x vllm'`) is a script, read below.
+            name, eq, _val = raw.partition("=")
             if eq and _ENV_NAME.fullmatch(name) and is_secret_name(name):
                 out.append(f"{name}={_quote(WITHHELD)}")
                 continue
@@ -316,6 +319,10 @@ def _args(args: Iterable[Any]) -> list[Any]:
         if hide_next:
             out.append(WITHHELD)
             hide_next = False
+            continue
+        name, eq, val = a.partition("=")
+        if eq and val == WITHHELD and _ENV_NAME.fullmatch(name) and is_secret_name(name):
+            out.append(a)
             continue
         if any(ch.isspace() for ch in a):
             out.append(_script(a))

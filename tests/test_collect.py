@@ -593,6 +593,22 @@ def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
     assert redact._args([script]) == [script]
 
 
+def test_inline_secret_in_nested_script_keeps_the_rest():
+    out = redact._args(["sh", "-c", "bash -c 'HF_TOKEN=avery-made-up-5 vllm serve m'"])
+    assert "avery-made-up-5" not in out[2]
+    assert "vllm serve m" in out[2]
+
+
+def test_inline_secret_redaction_is_idempotent():
+    obj = {
+        "args": ["env", "VLLM_API_KEY=avery-made-up-1", "vllm", "serve", "m"],
+        "command": ["sh", "-c", "bash -c 'HF_TOKEN=avery-made-up-2 vllm serve m'"],
+    }
+    once = redact.redact_object(obj)
+    twice = redact.redact_object(once)
+    assert twice == once
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [
