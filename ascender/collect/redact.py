@@ -4,10 +4,8 @@
   reviewed list (`collect.yaml` in the workspace: `env_values:`). Every
   other value becomes "set, value withheld". A value that points at a
   Secret keeps only the Secret's name and key; it was never in the reply.
-- Container args and commands, and the exec commands of its probes and
-  lifecycle hooks: a value after a flag whose name says token, password,
-  secret, key or credential is withheld. So is a probe's or hook's HTTP
-  header whose name says so, or is Authorization. That holds inside a
+- Container args and commands: a value after a flag whose name says token,
+  password, secret, key or credential is withheld. That holds inside a
   shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
   string with spaces in it, the word after such a flag is withheld. The
   string is split into shell words as a shell does (quoted parts joined
@@ -15,6 +13,9 @@
   the same way, so a script inside a script (`sh -c 'exec vllm serve ...
   --api-key X'`) is covered too. A script that can't be split is withheld
   whole when a flag in it says secret.
+- The exec commands of a container's probes and lifecycle hooks are read
+  the same way as its args and commands. A probe's or hook's HTTP header
+  whose name says secret, or is Authorization, is withheld.
 - The `kubectl.kubernetes.io/last-applied-configuration` annotation repeats
   the whole spec, env values too: it is withheld. `managedFields` is dropped.
 - ConfigMaps: a key whose name says token, password, secret, key or

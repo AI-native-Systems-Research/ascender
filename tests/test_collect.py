@@ -542,6 +542,54 @@ def test_a_quoted_script_that_starts_with_a_secret_flag_is_read_as_a_script():
     assert _inner_script(shlex.split(out)) == ["--hf-token", redact.WITHHELD, "--hf-token"]
 
 
+def test_a_secret_in_a_probe_or_lifecycle_hook_is_withheld():
+    secret = "avery-made-up-key"
+    flag = ["/bin/probe", "--api-key", secret]
+    script = ["sh", "-c", f"warm --port 1 --token {secret}"]
+    headers = [{"name": "X-Api-Key", "value": secret}, {"name": "Authorization", "value": secret},
+               {"name": "Accept", "value": "text/plain"}]
+    c = {"name": "v",
+         "livenessProbe": {"exec": {"command": list(flag)}},
+         "readinessProbe": {"httpGet": {"path": "/health", "httpHeaders": headers}},
+         "startupProbe": {"exec": {"command": list(script)}},
+         "lifecycle": {"postStart": {"exec": {"command": list(script)}},
+                       "preStop": {"httpGet": {"httpHeaders": [dict(h) for h in headers]}}}}
+    out = redact.redact_object({"spec": {"containers": [c]}})
+    assert secret not in json.dumps(out)
+    got = out["spec"]["containers"][0]
+    assert got["livenessProbe"]["exec"]["command"] == ["/bin/probe", "--api-key", redact.WITHHELD]
+    assert got["lifecycle"]["postStart"]["exec"]["command"][2] == \
+        f"warm --port 1 --token {shlex.quote(redact.WITHHELD)}"
+    kept = got["readinessProbe"]["httpGet"]["httpHeaders"]
+    assert [h["value"] for h in kept] == [redact.WITHHELD, redact.WITHHELD, "text/plain"]
+    assert got["readinessProbe"]["httpGet"]["path"] == "/health"
+
+
+def test_a_probe_with_no_secret_is_kept_as_it_is():
+    probe = {"exec": {"command": ["sh", "-c", "curl -sf localhost:1/health --max-time 2"]},
+             "periodSeconds": 5}
+    c = {"name": "v", "readinessProbe": probe, "lifecycle": {"preStop": {"sleep": {"seconds": 1}}}}
+    out = redact.redact_object({"spec": {"containers": [c]}})
+    assert out["spec"]["containers"][0] == c
+
+
+@pytest.mark.parametrize("line", [
+    "INFO non-default args: {'model': 'm', 'api_key': ['avery-made-up-key', 'avery-key-two']}",
+    "INFO args: Namespace(port=8000, api_key='avery-made-up-key', ssl_keyfile=None)",
+    '{"api_key": "avery-made-up-key", "port": 8000}',
+])
+def test_a_quoted_secret_in_a_log_line_is_removed(line):
+    out = redact.scrub_text(line)
+    assert "avery" not in out and redact.REMOVED in out
+    assert redact.scrub_text(out) == out
+    assert "8000" in out or "'m'" in out
+
+
+def test_a_log_line_with_no_secret_name_is_kept():
+    line = "INFO args: Namespace(tokenizer='m', max_num_batched_tokens=8192, ssl_keyfile=None)"
+    assert redact.scrub_text(line) == line
+
+
 def test_a_flag_after_a_secret_flag_with_no_value_is_still_a_flag():
     assert _redacted("vllm serve m --hf-token --port 1") == "vllm serve m --hf-token --port 1"
     assert shlex.split(_redacted("vllm serve --hf-token --api-key=avery-made-up-1")) == [
@@ -591,54 +639,6 @@ def test_a_script_that_can_t_be_split_is_withheld_whole_when_it_names_a_secret()
 def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
     script = "sh -c 'exec vllm serve m --port 1 --tokenizer m' --name \"avery 1\""
     assert redact._args([script]) == [script]
-
-
-def test_a_secret_in_a_probe_or_lifecycle_hook_is_withheld():
-    secret = "avery-made-up-key"
-    flag = ["/bin/probe", "--api-key", secret]
-    script = ["sh", "-c", f"warm --port 1 --token {secret}"]
-    headers = [{"name": "X-Api-Key", "value": secret}, {"name": "Authorization", "value": secret},
-               {"name": "Accept", "value": "text/plain"}]
-    c = {"name": "v",
-         "livenessProbe": {"exec": {"command": list(flag)}},
-         "readinessProbe": {"httpGet": {"path": "/health", "httpHeaders": headers}},
-         "startupProbe": {"exec": {"command": list(script)}},
-         "lifecycle": {"postStart": {"exec": {"command": list(script)}},
-                       "preStop": {"httpGet": {"httpHeaders": [dict(h) for h in headers]}}}}
-    out = redact.redact_object({"spec": {"containers": [c]}})
-    assert secret not in json.dumps(out)
-    got = out["spec"]["containers"][0]
-    assert got["livenessProbe"]["exec"]["command"] == ["/bin/probe", "--api-key", redact.WITHHELD]
-    assert got["lifecycle"]["postStart"]["exec"]["command"][2] == \
-        f"warm --port 1 --token {shlex.quote(redact.WITHHELD)}"
-    kept = got["readinessProbe"]["httpGet"]["httpHeaders"]
-    assert [h["value"] for h in kept] == [redact.WITHHELD, redact.WITHHELD, "text/plain"]
-    assert got["readinessProbe"]["httpGet"]["path"] == "/health"
-
-
-def test_a_probe_with_no_secret_is_kept_as_it_is():
-    probe = {"exec": {"command": ["sh", "-c", "curl -sf localhost:1/health --max-time 2"]},
-             "periodSeconds": 5}
-    c = {"name": "v", "readinessProbe": probe, "lifecycle": {"preStop": {"sleep": {"seconds": 1}}}}
-    out = redact.redact_object({"spec": {"containers": [c]}})
-    assert out["spec"]["containers"][0] == c
-
-
-@pytest.mark.parametrize("line", [
-    "INFO non-default args: {'model': 'm', 'api_key': ['avery-made-up-key', 'avery-key-two']}",
-    "INFO args: Namespace(port=8000, api_key='avery-made-up-key', ssl_keyfile=None)",
-    '{"api_key": "avery-made-up-key", "port": 8000}',
-])
-def test_a_quoted_secret_in_a_log_line_is_removed(line):
-    out = redact.scrub_text(line)
-    assert "avery" not in out and redact.REMOVED in out
-    assert redact.scrub_text(out) == out
-    assert "8000" in out or "'m'" in out
-
-
-def test_a_log_line_with_no_secret_name_is_kept():
-    line = "INFO args: Namespace(tokenizer='m', max_num_batched_tokens=8192, ssl_keyfile=None)"
-    assert redact.scrub_text(line) == line
 
 
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
