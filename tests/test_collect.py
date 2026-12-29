@@ -593,6 +593,37 @@ def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
     assert redact._args([script]) == [script]
 
 
+def test_a_secret_in_a_probe_or_lifecycle_hook_is_withheld():
+    secret = "avery-made-up-key"
+    flag = ["/bin/probe", "--api-key", secret]
+    script = ["sh", "-c", f"warm --port 1 --token {secret}"]
+    headers = [{"name": "X-Api-Key", "value": secret}, {"name": "Authorization", "value": secret},
+               {"name": "Accept", "value": "text/plain"}]
+    c = {"name": "v",
+         "livenessProbe": {"exec": {"command": list(flag)}},
+         "readinessProbe": {"httpGet": {"path": "/health", "httpHeaders": headers}},
+         "startupProbe": {"exec": {"command": list(script)}},
+         "lifecycle": {"postStart": {"exec": {"command": list(script)}},
+                       "preStop": {"httpGet": {"httpHeaders": [dict(h) for h in headers]}}}}
+    out = redact.redact_object({"spec": {"containers": [c]}})
+    assert secret not in json.dumps(out)
+    got = out["spec"]["containers"][0]
+    assert got["livenessProbe"]["exec"]["command"] == ["/bin/probe", "--api-key", redact.WITHHELD]
+    assert got["lifecycle"]["postStart"]["exec"]["command"][2] == \
+        f"warm --port 1 --token {shlex.quote(redact.WITHHELD)}"
+    kept = got["readinessProbe"]["httpGet"]["httpHeaders"]
+    assert [h["value"] for h in kept] == [redact.WITHHELD, redact.WITHHELD, "text/plain"]
+    assert got["readinessProbe"]["httpGet"]["path"] == "/health"
+
+
+def test_a_probe_with_no_secret_is_kept_as_it_is():
+    probe = {"exec": {"command": ["sh", "-c", "curl -sf localhost:1/health --max-time 2"]},
+             "periodSeconds": 5}
+    c = {"name": "v", "readinessProbe": probe, "lifecycle": {"preStop": {"sleep": {"seconds": 1}}}}
+    out = redact.redact_object({"spec": {"containers": [c]}})
+    assert out["spec"]["containers"][0] == c
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [

@@ -4,8 +4,10 @@
   reviewed list (`collect.yaml` in the workspace: `env_values:`). Every
   other value becomes "set, value withheld". A value that points at a
   Secret keeps only the Secret's name and key; it was never in the reply.
-- Container args and commands: a value after a flag whose name says token,
-  password, secret, key or credential is withheld. That holds inside a
+- Container args and commands, and the exec commands of its probes and
+  lifecycle hooks: a value after a flag whose name says token, password,
+  secret, key or credential is withheld. So is a probe's or hook's HTTP
+  header whose name says so, or is Authorization. That holds inside a
   shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
   string with spaces in it, the word after such a flag is withheld. The
   string is split into shell words as a shell does (quoted parts joined
@@ -326,6 +328,29 @@ def _args(args: Iterable[Any]) -> list[Any]:
     return out
 
 
+#: Where else a container holds a command or request headers: its probes
+#: and its lifecycle hooks.
+_PROBES = ("livenessProbe", "readinessProbe", "startupProbe")
+_HOOKS = ("postStart", "preStop")
+
+
+def _handler(h: Any) -> None:
+    """A probe or hook: its `exec.command` is read as `args` are, and an
+    `httpGet` header whose name says secret (or Authorization) is withheld."""
+    if not isinstance(h, dict):
+        return
+    ex = h.get("exec")
+    if isinstance(ex, dict) and "command" in ex:
+        ex["command"] = _args(ex["command"])
+    get = h.get("httpGet")
+    if isinstance(get, dict) and isinstance(get.get("httpHeaders"), list):
+        for hd in get["httpHeaders"]:
+            if isinstance(hd, dict) and "value" in hd:
+                name = str(hd.get("name", ""))
+                if is_secret_name(name) or name.lower() == "authorization":
+                    hd["value"] = WITHHELD
+
+
 def _containers(spec: Mapping[str, Any], reviewed: frozenset[str]) -> None:
     for key in ("containers", "initContainers", "ephemeralContainers"):
         for c in spec.get(key) or []:
@@ -336,6 +361,12 @@ def _containers(spec: Mapping[str, Any], reviewed: frozenset[str]) -> None:
             for k in ("args", "command"):
                 if k in c:
                     c[k] = _args(c[k])
+            for k in _PROBES:
+                _handler(c.get(k))
+            hooks = c.get("lifecycle")
+            if isinstance(hooks, dict):
+                for k in _HOOKS:
+                    _handler(hooks.get(k))
 
 
 def _pod_specs(obj: Any) -> Iterable[dict[str, Any]]:
