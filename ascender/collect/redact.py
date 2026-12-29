@@ -47,9 +47,13 @@ TOKEN_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
 )
 #: Also removed when cleaning text, but too loose to check for: it matches
-#: ordinary code (`token = ...`) too.
-LOOSE_PATTERN = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)"
-                           r"(?!\[removed)[^\s,;\"']{4,}")
+#: ordinary code (`token = ...`) too. The name and the value may be quoted,
+#: and the value may be a list, as in the line vLLM logs at start
+#: (`non-default args: {'api_key': ['X']}`, `Namespace(api_key='X')`): a
+#: list is removed whole.
+LOOSE_PATTERN = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key)"
+                           r"(['\"]?\s*[=:]\s*['\"]?)"
+                           r"(?!\[removed)(?:\[[^\]\n]*\]|[^\s,;\"'\]]{4,})")
 #: One pattern over bytes for the fast check of big files.
 _FAST = re.compile(rb"sha256~|eyJ|[Bb][Ee][Aa][Rr][Ee][Rr]\s|gh[pousr]_|hf_|sk-|AKIA|-----BEGIN ")
 

@@ -624,6 +624,23 @@ def test_a_probe_with_no_secret_is_kept_as_it_is():
     assert out["spec"]["containers"][0] == c
 
 
+@pytest.mark.parametrize("line", [
+    "INFO non-default args: {'model': 'm', 'api_key': ['avery-made-up-key', 'avery-key-two']}",
+    "INFO args: Namespace(port=8000, api_key='avery-made-up-key', ssl_keyfile=None)",
+    '{"api_key": "avery-made-up-key", "port": 8000}',
+])
+def test_a_quoted_secret_in_a_log_line_is_removed(line):
+    out = redact.scrub_text(line)
+    assert "avery" not in out and redact.REMOVED in out
+    assert redact.scrub_text(out) == out
+    assert "8000" in out or "'m'" in out
+
+
+def test_a_log_line_with_no_secret_name_is_kept():
+    line = "INFO args: Namespace(tokenizer='m', max_num_batched_tokens=8192, ssl_keyfile=None)"
+    assert redact.scrub_text(line) == line
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [
