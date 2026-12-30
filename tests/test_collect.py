@@ -600,12 +600,14 @@ def test_inline_secret_in_nested_script_keeps_the_rest():
 
 
 def test_inline_secret_redaction_is_idempotent():
-    obj = {
+    obj = {"kind": "Pod", "spec": {"containers": [{
         "args": ["env", "VLLM_API_KEY=avery-made-up-1", "vllm", "serve", "m"],
         "command": ["sh", "-c", "bash -c 'HF_TOKEN=avery-made-up-2 vllm serve m'"],
-    }
+    }]}}
     once = redact.redact_object(obj)
     twice = redact.redact_object(once)
+    assert "avery-made-up-1" not in str(once)
+    assert "avery-made-up-2" not in str(once)
     assert twice == once
 
 
