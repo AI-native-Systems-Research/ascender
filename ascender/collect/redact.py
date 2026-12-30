@@ -51,8 +51,9 @@ TOKEN_PATTERNS = (
 #: ordinary code (`token = ...`) too. The name and the value may be quoted,
 #: and the value may be a list, as in the line vLLM logs at start
 #: (`non-default args: {'api_key': ['X']}`, `Namespace(api_key='X')`): a
-#: list is removed whole.
-LOOSE_PATTERN = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key)"
+#: list is removed whole. The name may end a longer one (`VLLM_API_KEY=X`,
+#: `HF_TOKEN=X`), as an env file or an env dump has it.
+LOOSE_PATTERN = re.compile(r"(?i)(?<![A-Za-z0-9])(password|passwd|secret|token|api[_-]?key)"
                            r"(['\"]?\s*[=:]\s*['\"]?)"
                            r"(?!\[removed)(?:\[[^\]\n]*\]|[^\s,;\"'\]]{4,})")
 #: One pattern over bytes for the fast check of big files.

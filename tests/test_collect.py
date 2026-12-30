@@ -585,8 +585,28 @@ def test_a_quoted_secret_in_a_log_line_is_removed(line):
     assert "8000" in out or "'m'" in out
 
 
+@pytest.mark.parametrize("line", [
+    "VLLM_API_KEY=avery-made-up-key",
+    "export HF_TOKEN=avery-made-up-key",
+    "OPENAI_API_KEY: avery-made-up-key",
+    "ADMIN_PASSWORD='avery-made-up-key'",
+])
+def test_a_secret_at_the_end_of_a_longer_name_is_removed(line):
+    out = redact.scrub_text(line)
+    assert "avery" not in out and redact.REMOVED in out
+    assert redact.scrub_text(out) == out
+
+
+def test_a_secret_in_a_config_map_env_file_is_removed():
+    cm = {"kind": "ConfigMap",
+          "data": {"server.env": "VLLM_API_KEY=avery-made-up-key\nPORT=8000\n"}}
+    out = redact.redact_object(cm)["data"]["server.env"]
+    assert "avery" not in out and "PORT=8000" in out
+
+
 def test_a_log_line_with_no_secret_name_is_kept():
-    line = "INFO args: Namespace(tokenizer='m', max_num_batched_tokens=8192, ssl_keyfile=None)"
+    line = ("INFO args: Namespace(tokenizer='m', max_num_batched_tokens=8192, ssl_keyfile=None,"
+            " secret_name=None, HF_TOKEN_FILE)")
     assert redact.scrub_text(line) == line
 
 
