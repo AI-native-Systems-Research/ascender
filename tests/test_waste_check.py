@@ -235,3 +235,30 @@ def test_a_waste_check_that_stops_does_not_stop_the_day(ws, monkeypatch):
     assert "  waste check: STOPPED: made-up read error" in out
     assert DAY in tick.ticked(ws)
     assert waste.read(ws, DAY) is None
+
+
+def _untrusted(doc, trust="untrusted"):
+    return dict(doc, run={"data_trust": trust,
+                          "data_trust_reason": "made-up reason: scraping was broken"})
+
+
+@pytest.mark.parametrize("headroom, says", [
+    (_untrusted(fk.headroom_doc()),
+     f"{NO_FIGURE}; the tool's data was untrusted that day"),
+    (_untrusted(fk.headroom_doc(hl002=0.0), "degraded"),
+     "HL-002-prefill-kv-imbalance 0.00 effective_pods; the tool's data was degraded that day"),
+], ids=["untrusted, no entry", "degraded, a zero"])
+def test_a_day_the_tool_does_not_trust_never_says_no_waste_found(ws, headroom, says):
+    _day(ws, headroom={"oak": headroom})
+    doc = waste.check_day(ws, DAY)
+    oak = doc["pools"]["oak"]
+    assert oak["result"] == "measured" and oak["value_text"] == says
+    assert oak["data_trust_why"] == "made-up reason: scraping was broken"
+    assert (f"oak waste   data {oak['data_trust']}: made-up reason: scraping was broken"
+            in waste.lines(doc))
+
+
+def test_a_day_the_tool_trusts_has_no_trust_mark(ws):
+    _day(ws, headroom={"oak": _untrusted(fk.headroom_doc(), "ok")})
+    oak = waste.check_day(ws, DAY)["pools"]["oak"]
+    assert oak["value_text"] == "no waste found" and "data_trust" not in oak
