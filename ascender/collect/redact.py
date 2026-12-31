@@ -53,11 +53,13 @@ TOKEN_PATTERNS = (
 #: and the value may be a list, as in the line vLLM logs at start
 #: (`non-default args: {'api_key': ['X']}`, `Namespace(api_key='X')`): a
 #: list is removed whole. A value may hold a `]` (`password=X]Y`), so
-#: neither form stops at one. The name may end a longer one (`VLLM_API_KEY=X`,
+#: neither form stops at one. Brackets that close the line around a list
+#: (`Namespace(api_key=['X'])`) are kept. The name may end a longer one (`VLLM_API_KEY=X`,
 #: `HF_TOKEN=X`), as an env file or an env dump has it.
 LOOSE_PATTERN = re.compile(r"(?i)(?<![A-Za-z0-9])(password|passwd|secret|token|api[_-]?key)"
                            r"(['\"]?\s*[=:]\s*['\"]?)"
-                           r"(?!\[removed)(?:\[[^\]\n]*\][^\s,;\"']*|[^\s,;\"']{4,})")
+                           r"(?!\[removed)(?:\[[^\]\n]*\][^\s,;\"']*?(?=[)}\]]*(?:[\s,;\"']|$))"
+                           r"|[^\s,;\"']{4,})")
 #: One pattern over bytes for the fast check of big files.
 _FAST = re.compile(rb"sha256~|eyJ|[Bb][Ee][Aa][Rr][Ee][Rr]\s|gh[pousr]_|hf_|sk-|AKIA|-----BEGIN ")
 

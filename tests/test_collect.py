@@ -605,6 +605,18 @@ def test_a_secret_with_a_bracket_in_it_is_removed_whole(line, value):
     assert redact.scrub_text(out) == out
 
 
+@pytest.mark.parametrize("line", [
+    "{{'model': 'm', 'api_key': {}}}",
+    "Namespace(port=8000, api_key={})",
+    "{{'args': {{'api_key': {}}}}}",
+])
+@pytest.mark.parametrize("value", ["['avery-made-up-key', 'avery-key-two']", "[avery]made)up-tail"])
+def test_the_brackets_around_a_removed_list_are_kept(line, value):
+    out = redact.scrub_text(line.format(value))
+    assert out == line.format(redact.REMOVED)
+    assert redact.scrub_text(out) == out
+
+
 @pytest.mark.parametrize("name", ["Authorization", "Proxy-Authorization", "proxy-authorization",
                                   "Cookie", "Set-Cookie"])
 def test_a_header_that_carries_a_login_is_withheld(name):
