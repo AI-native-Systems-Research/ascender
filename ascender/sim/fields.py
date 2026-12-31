@@ -29,7 +29,10 @@ DEFAULT_LOADS = (1.2, 1.5, 2)
 _COUNT = re.compile(r"^(?:num |number of )?(?:(prefill|decode) )?"
                     r"(?:instances?|servers?|replicas?|pods?)(?: count)?$")
 _LOAD = re.compile(r"^(?:traffic |request )?load(?: ?[x×*] ?k)?$")
-_STEP = re.compile(r"^one (?:(more|fewer|less) (?:(prefill|decode) )?"
+#: How many servers a server step moves, in words ("one", "two") or digits.
+_NUMBERS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+_STEP = re.compile(r"^(" + "|".join(_NUMBERS) + r"|[1-9][0-9]*) "
+                   r"(?:(more|fewer|less) (?:(prefill|decode) )?"
                    r"(?:servers?|replicas?|pods?|instances?)"
                    r"|(?:(prefill|decode) )?(?:servers?|replicas?|pods?|instances?) "
                    r"(more|fewer|less))$")
@@ -179,22 +182,28 @@ def server_count(name: str) -> Optional[str]:
 
 def capacity(name: str) -> Optional[dict[str, Any]]:
     """A capacity question (#209, phase 7), or None: {"kind": "load"}, or
-    {"kind": "server-step", "step": +1 | -1, "role": None | "prefill" |
-    "decode"}."""
+    {"kind": "server-step", "step": +n | -n, "role": None | "prefill" |
+    "decode"}: "one decode server fewer" is -1, "two decode servers fewer"
+    -2 (a pool that keeps one spare, #492)."""
     words = " ".join(str(name).strip().strip("`'\"").replace("-", " ").replace("_", " ")
                      .lower().split())
     if _LOAD.match(words):
         return {"kind": "load"}
     m = _STEP.match(words)
     if m:
-        way, role = m.group(1) or m.group(4), m.group(2) or m.group(3)
-        return {"kind": "server-step", "step": 1 if way == "more" else -1, "role": role}
+        n = _NUMBERS.index(m.group(1)) + 1 if m.group(1) in _NUMBERS else int(m.group(1))
+        way, role = m.group(2) or m.group(5), m.group(3) or m.group(4)
+        return {"kind": "server-step", "step": n if way == "more" else -n, "role": role}
     return None
 
 
 def step_words(step: int, role: Optional[str]) -> str:
-    """"one decode server fewer", "one server more"."""
-    return f"one {role + ' ' if role else ''}server {'more' if step > 0 else 'fewer'}"
+    """"one decode server fewer", "one server more", "two decode servers
+    fewer"."""
+    n = abs(step)
+    count = _NUMBERS[n - 1] if n <= len(_NUMBERS) else str(n)
+    return (f"{count} {role + ' ' if role else ''}server{'' if n == 1 else 's'} "
+            f"{'more' if step > 0 else 'fewer'}")
 
 
 def load_k(value: Any) -> Optional[float]:

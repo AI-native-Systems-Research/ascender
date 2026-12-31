@@ -280,10 +280,11 @@ def _server_step(out: dict[str, str], docs: list[Any], flags: dict[str, Any], ro
                  cap: Mapping[str, Any], setting: str, role: Any, value: Any,
                  record: Mapping[str, Any], scen: str
                  ) -> tuple[dict[str, str], dict[str, Any]]:
-    """One server fewer or more: the instance flag one down or up."""
+    """One server fewer or more: the instance flag one down or up (or by
+    the step's count: two servers fewer, for a pool that keeps one spare)."""
     from ascender.sim import fields as FD
     if value is not None and not (isinstance(value, str) and not value.strip()):
-        raise ChangeError(f"{setting} takes no value: it is one server, from the twin's count")
+        raise ChangeError(f"{setting} takes no value: it is a server step, from the twin's count")
     named = cap.get("role")
     if named and role is not None and role != named:
         raise ChangeError(f"{setting} names the {named} servers, and the change's role is {role}")
@@ -303,8 +304,10 @@ def _server_step(out: dict[str, str], docs: list[Any], flags: dict[str, Any], ro
                           "more can't be counted from it")
     new = n + int(cap["step"])
     if new < 1:
-        raise ChangeError(f"the twin has only {n} {role + ' ' if pd else ''}server ({flag}), "
-                          "so one fewer leaves none")
+        many = FD.step_words(int(cap["step"]), None).split()[0]      # "one", "two"
+        raise ChangeError(f"the twin has only {n} {role + ' ' if pd else ''}server"
+                          f"{'' if n == 1 else 's'} ({flag}), so {many} fewer "
+                          f"leave{'s' if many == 'one' else ''} none")
     flags[flag] = new
     if pd:
         flags["--num-instances"] = (int(flags.get("--prefill-instances") or 0)

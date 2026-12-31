@@ -2161,8 +2161,8 @@ warnings, so the draft is refused until it carries it.
   The run's warning that the twin was checked at today's load only goes
   in the draft answer word for word (the draft is refused until it does).
 - **One server fewer, or more** (`one server fewer`, `one decode server
-  more`, ...): the instance run flag one down or up from the twin's count.
-  In a pool with prefill and decode servers, say which side (in the name,
+  more`, ...): the instance run flag one down or up from the twin's count
+  (or by more: `two decode servers fewer`). In a pool with prefill and decode servers, say which side (in the name,
   or the change's `role`). It takes no value. Before and after both run on
   the day's busiest 5-minute window only (the most requests by the pool's
   request counter over the whole saved day), with the hour before it as
@@ -2181,7 +2181,11 @@ round an exit started to its plan. A capacity lead may be a traffic or hardware 
 only a software-settings lead. A workload shape flag that the request rate
 rose above its normal (the median of the 7 days before) points to "load".
 A headroom flag that servers sit idle points to "one server fewer" only for
-a role with room at its busiest time (below). The finding's question names
+a role with room at its busiest time (below). When the pool's waste goal
+keeps servers spare (`keep_spare`), the lead keeps them: with 1 kept it is
+"two servers fewer", so a run that holds means one server can go and one
+stays spare. There is no lead when the role has no server more than it
+keeps. The finding's question names
 these leads; they are leads only, and a flag never starts a run: a twin run
 still needs its plan and its go. A peer-group flag is not a
 "one server fewer" lead, whether the server is above or below its peers:

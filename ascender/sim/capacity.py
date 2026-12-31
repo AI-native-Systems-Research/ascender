@@ -33,7 +33,12 @@ has spare room at its busiest time (ascender/room.py, #404): the room check
 on the newest day of the finding's idle flags (a headroom entry of idle
 capacity) answers `room` for it. The lead names that role ("one prefill
 server fewer", "one decode server fewer", or "one server fewer" in a pool
-with no prefill/decode split). An idle flag alone is no such lead: uneven
+with no prefill/decode split). A pool whose waste goal keeps servers
+spare (objective.yaml `keep_spare`, #492) gets a lead that keeps them: with
+1 kept, "two decode servers fewer", so a run that holds says one server can
+go and one still stays spare. No lead removes a server kept spare, and
+there is none when the role has no server more than it keeps (spare_kept).
+An idle flag alone is no such lead: uneven
 load is not spare room, and the role may need every server at its peak.
 When the check answers `no room` or `can't tell`, the finding's question
 says so, with why (room_words). A finding whose flags say traffic grew (the
@@ -76,7 +81,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import yaml
 
-from ascender.sim import traffic as TR
+from ascender.sim import fields as FD, traffic as TR
 from ascender.sim.growth import RATE_DIMENSIONS, is_growth
 
 #: The settle detector's states (inference-sim v0.26.0 sim/saturation).
@@ -576,6 +581,26 @@ def room_words(found: Optional[Mapping[str, Any]]) -> str:
 _UNSET: Any = object()
 
 
+def spare_kept(ws: Path, pool_id: str, role: str) -> int:
+    """How many servers of `role` the pool's waste goal keeps spare
+    (objective.yaml `keep_spare`): a number for every role, or one per role
+    ({decode: 1}). 0 when the pool has no waste key, or one that can't be
+    read (`objective check` names it). In a pool with no prefill/decode
+    split (room.ALL), a count per role is added up: more is kept rather
+    than less."""
+    from ascender import objective, room, waste_key
+    try:
+        doc = objective.load(Path(ws))
+    except (OSError, ValueError, yaml.YAMLError):
+        return 0
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    w = waste_key.waste(pools.get(pool_id) if isinstance(pools, Mapping) else None)
+    spare = (w or {}).get("keep_spare", 0)
+    if isinstance(spare, Mapping):
+        return sum(spare.values()) if role == room.ALL else int(spare.get(role, 0))
+    return int(spare)
+
+
 def leads_for(ws: Path, case: Mapping[str, Any], *, found: Any = _UNSET
               ) -> list[dict[str, Any]]:
     """The capacity leads the finding's flags point to (module doc,
@@ -601,15 +626,27 @@ def leads_for(ws: Path, case: Mapping[str, Any], *, found: Any = _UNSET
     for role, a in sorted(((found or {}).get("roles") or {}).items()):
         if a.get("answer") != room.ROOM:
             continue
-        setting = f"one {'' if role == room.ALL else role + ' '}server fewer"
+        spare = spare_kept(ws, str(found.get("pool") or ""), role)
+        servers = a.get("servers")
+        if spare and isinstance(servers, int) and spare + 1 >= servers:
+            continue                    # every server it could take is kept spare
+        setting = FD.step_words(-(spare + 1), None if role == room.ALL else role)
+        shows = (f"whether the pool still meets its goals in its busiest window with "
+                 f"{setting}: if it does, that server is not needed then")
+        saw = (f"servers sit idle: {'; '.join(found['titles'])}; and the room check on "
+               f"{found['day']} says {room.role_words(role, a)}")
+        if spare:
+            shows = (f"whether the pool still meets its goals in its busiest window with "
+                     f"{setting}: if it does, one server is not needed then and {spare} "
+                     f"still stay{'s' if spare == 1 else ''} spare")
+            saw += (f"; the waste goal keeps {spare} "
+                    f"{'' if role == room.ALL else role + ' '}server"
+                    f"{'' if spare == 1 else 's'} spare (keep_spare)")
         out.append({
             "look": f"{setting}, on the pool twin",
-            "shows": (f"whether the pool still meets its goals in its busiest window with "
-                      f"{setting}: if it does, that server is not needed then"),
+            "shows": shows,
             "uses": "the pool twin and its traffic (a BLIS run)", "cost": "simulator",
-            "likely": "medium",
-            "saw": (f"servers sit idle: {'; '.join(found['titles'])}; and the room check on "
-                    f"{found['day']} says {room.role_words(role, a)}"),
+            "likely": "medium", "saw": saw,
             "kind": "hardware", "state": "open", "setting": setting})
     if grew:
         out.append({
