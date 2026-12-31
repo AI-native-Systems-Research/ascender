@@ -92,7 +92,9 @@ The mode: `epp_mode` from cluster.yaml (one, failover or active-active;
 "one" when not declared), and the mode the stored days show (inferred and
 reported each day; a difference is said, never written to cluster.yaml).
 An active-active pool, declared or shown 3 days in a row, gets its timeline
-and standby report only: routers serving together is normal there.
+and standby report only: routers serving together is normal there. A day
+whose routers' traffic was not read (or not stored) is skipped, not a break
+in the row: it is no evidence either way (owner, issue #192).
 
 Flags (`ascender/signals.py`, source `routers`, watch-only until the owner
 turns it on): one per kind + pool + cluster; router and pod names are in
@@ -1526,7 +1528,9 @@ def infer_mode(ws: Path, day: str, pool_id: str, today: Mapping[str, Any]) -> di
         return {"inferred": NOT_KNOWN, "why": "no stored day shows the routers", "days": 0}
     together = 0
     for _d, r in rows:
-        if r.get("both_share") is not None and r["both_share"] >= MOST_OF_DAY:
+        if r.get("both_share") is None:
+            continue    # not read: no evidence either way, so the count goes on
+        if r["both_share"] >= MOST_OF_DAY:
             together += 1
         else:
             break
@@ -1549,7 +1553,8 @@ def _mode(pool: scope.Pool, inferred: Mapping[str, Any]) -> dict[str, Any]:
     elif inf == "active-active" and inferred.get("together_days_in_a_row", 0) >= TOGETHER_DAYS:
         out["used"] = "active-active"
         out["note"] = (f"cluster.yaml says epp_mode {declared}, but the routers served together "
-                       f"on {inferred['together_days_in_a_row']} stored days in a row: judged as "
+                       f"on {inferred['together_days_in_a_row']} stored days in a row (a day "
+                       "not read is skipped): judged as "
                        "active-active; set epp_mode: active-active in cluster.yaml if that is "
                        "on purpose")
     else:

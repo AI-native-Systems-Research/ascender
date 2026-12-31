@@ -1209,7 +1209,10 @@ offline:
    neither, same build or not). The pool's `epp_mode` in `cluster.yaml`
    (`one`, `failover` or `active-active`; `one` when not set) says how its
    routers serve; the check also reports the mode the stored days show,
-   and says so when they differ (it never edits `cluster.yaml`). Settings
+   and says so when they differ (it never edits `cluster.yaml`). Routers
+   serving together 3 stored days in a row are judged as active-active; a
+   day whose routers' traffic was not read is skipped, not a break in the
+   row. Settings
    in `routers.yaml` (every key optional, judgment calls, not targets: see
    `ascender/routers.py`). A check whose data is not stored (the per-router
    ready and error counts wait on your go for a new recording group) reads

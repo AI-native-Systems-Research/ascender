@@ -293,6 +293,32 @@ def test_routers_serving_together_three_days_are_judged_as_active_active(ws):
     assert "active-active" in p["mode"]["note"]
 
 
+def test_a_day_not_read_does_not_break_the_days_in_a_row(ws):
+    # Together on the 11th, 12th and 14th; on the 13th no step of the
+    # routers' traffic was read. That day is no evidence either way, so the
+    # count goes on over it (issue #192).
+    for day in ("2026-11-11", "2026-11-12", "2026-11-13", rf.DAY):
+        if day == "2026-11-13":
+            rf.write_day(ws, day, {A1: lambda i: None, B1: lambda i: None})
+        else:
+            rf.write_day(ws, day, {A1: lambda i: 10.0, B1: lambda i: 10.0})
+        routers.run(ws, day)
+    p = _pool(ws)
+    assert routers.read(ws, "2026-11-13")["pools"][rf.POOL]["seen"]["both_share"] is None
+    assert p["mode"]["together_days_in_a_row"] == 3
+    assert p["mode"]["used"] == "active-active" and "both_serving" not in p["checks"]
+
+
+def test_a_day_with_one_router_serving_breaks_the_days_in_a_row(ws):
+    for day in ("2026-11-11", "2026-11-12", "2026-11-13", rf.DAY):
+        rule = (rf.serving([(A1, 0, rf.STEPS)]) if day == "2026-11-13" else
+                {A1: lambda i: 10.0, B1: lambda i: 10.0})
+        rf.write_day(ws, day, rule)
+        routers.run(ws, day)
+    p = _pool(ws)
+    assert p["mode"]["together_days_in_a_row"] == 1 and p["mode"]["used"] == "failover"
+
+
 def test_a_declared_active_active_pool_is_not_judged_for_takeovers(ws):
     rf.write_cluster(ws, mode="active-active",
                      epps=[{"name": "epp-a", "pool": rf.POOL, "role": "active"},
