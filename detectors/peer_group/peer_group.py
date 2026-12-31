@@ -1383,6 +1383,12 @@ def classify(*, stale_endpoints: Optional[float], is_outlier: bool,
         elif stale_endpoints is None:
             verdict = "WATCH"
             overrides.append("headroom_blocked_stale_endpoints_missing")
+        elif pod_preemptions > 0 or pod_waiting_capacity > 5:
+            # The low-side cap turned a pod-pressure INCIDENT into HEADROOM.
+            # A pod that preempts or keeps requests waiting has no room to
+            # spare, so it is WATCH, as one with 1 to 100 preemptions is.
+            verdict = "WATCH"
+            overrides.append("headroom_blocked_pod_pressure")
 
     return verdict, overrides
 
