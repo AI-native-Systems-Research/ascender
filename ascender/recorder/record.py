@@ -1271,9 +1271,13 @@ def _preview_day(day: str, workspace: Path) -> Optional[int]:
     return n
 
 
-def _refuse(total: int, workspace: Path, pause_s: float = DEFAULT_PAUSE_S) -> int:
-    print(f"Not sending anything. This would send {total} GET requests, {pace.words(pause_s)}, "
-          f"to {_prom_host(workspace)}.")
+def _refuse(total: int, workspace: Path, pause_s: float = DEFAULT_PAUSE_S,
+            parallel: int = 1) -> int:
+    """The preview's last lines. `parallel`: the most requests the command
+    has open at once (the raw data export's chunks: the workspace's
+    prometheus.max_parallel_requests; every other read: 1)."""
+    print(f"Not sending anything. This would send {total} GET requests, "
+          f"{pace.words(pause_s, parallel)}, to {_prom_host(workspace)}.")
     print("Re-run with --confirm to send them.")
     return REFUSED
 

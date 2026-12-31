@@ -331,7 +331,7 @@ def test_cmd_export_without_confirm_previews_every_day(monkeypatch, capsys):
         return 5, 2e6, []
     monkeypatch.setattr(rawdata, "requests_left", fake_left)
     refused = []
-    monkeypatch.setattr(record, "_refuse", lambda total, ws, pause: refused.append(total) or 2)
+    monkeypatch.setattr(record, "_refuse", lambda total, ws, pause, parallel=1: refused.append(total) or 2)
     a = args(confirm=False, from_day=DAY, to_day=DAY + timedelta(days=2))
     assert rawdata._cmd_export(a) == 2
     assert asked == [DAY, DAY + timedelta(days=1), DAY + timedelta(days=2)]

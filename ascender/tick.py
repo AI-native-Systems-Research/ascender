@@ -590,7 +590,12 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
                 out(f"STOPPED: no snapshot {d}")
                 return 2
     else:
+        from ascender.recorder import pace
         from ascender.snapshot import daily
+        why = pace.parallel_refusal(ws)     # the tick has no --pause, so the CLI check skips it
+        if why:
+            out(f"STOPPED: {why}")
+            return 2
         snap = snapshot_run or daily.run
         if not confirm:
             snap(ws, confirm=False, no_kube=no_kube, out=out)
