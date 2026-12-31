@@ -8,10 +8,13 @@ draft-and-approve (owner, 2026-12-15).
                                    [--digest CODE --who NAME --quote "..."]
     ascender bootstrap fast draft --workspace W --by WHO [--pick NS/NAME ...]
                                   [--all] [--drop P ...] [--split P ...]
+                                  [--overlap SET=merge|keep|drop:NAME ...
+                                   [--who NAME --quote "..."]]
                                   [--rule-off P:X ...] [--set KEY=VALUE --pool P]
                                   [--clone NAME=PATH ...] [--leave goals|cost]
                                   [--recapture]
     ascender bootstrap fast approve --workspace W --digest CODE --who NAME --quote "..."
+    ascender bootstrap fast capture --workspace W [--pause S]
 
 The interview path (skills/ascender-bootstrap/SKILL.md) asks about ten
 yeses and six goal questions per pool. The fast path sits beside it: the
@@ -39,6 +42,13 @@ things later. Two yeses only:
   (issue #137). `bundle.json` holds each
   part's own sha256 and the bundle code: the first 12 characters of one
   sha256 over it all, so any change to any part changes the code.
+  It returns once the files and the `fast-approved` event are written.
+- **The second capture (`capture`)** captures today's data again on the
+  real workspace, so the rules run on it, and says what they found. It is
+  a command of its own (issue #424), so a long capture that is cut off
+  never hides that yes 2 went through. It runs only after yes 2, under the
+  read yes (its scope, and its 24 hours), and is refused unattended.
+  Running it again after a stop is safe.
 
 What gets drafted, and the defaults: every picked pool (prefill/decode
 pairs in one namespace that serve the same model as one pool behind two
@@ -51,6 +61,28 @@ data so far, "none yet" baselines, the starter goals with their targets
 unchanged (live data only picks the TTFT metric and flags a goal the pool
 already misses today), and each pool's cost model with every owner value
 empty (headroom in tokens only).
+
+**Pools that select the same servers** (issue #421). When two or more
+InferencePools in one read namespace match the same workloads, picked or
+not, the draft names the set once (not once per workload): how many
+servers they share, all or part of each, and which was not picked. It
+shows no bundle code until the owner answers each set, with
+`--overlap SET=ANSWER`:
+
+- `merge`: one pool with every InferencePool of the set and their routers
+  (an unpicked one is added). Never the default.
+- `drop:NAME`: that InferencePool is left out, as `--drop` leaves a pool
+  out (a `--drop` of a pool holding one of the set answers it too). It
+  may be asked about later if it carries traffic.
+- `keep`: both stay separate pools. It needs the owner's own name and
+  words (`--who`, `--quote`), kept for that exact set; yes 2 records them
+  as a `pool-overlap-kept` event, and the daily check then writes no card
+  for that set (its one line stays in the daily view). A different set
+  still asks.
+
+The answers are kept in the answers file, and a changed answer that
+changes a drafted file changes the bundle code; a kept set is in the code
+too. It makes no new kubectl or Prometheus read.
 
 `--leave goals` or `--leave cost` leaves a part out of the bundle: the
 interview path then asks about it after yes 2. The fast path refuses a
@@ -73,12 +105,13 @@ import yaml
 from ascender import ledger, unattended
 from detectors.core import files as fileio
 from detectors.core import scope
+from ascender.recorder import pace
 
 from ascender.bootstrap.fastscope import (ANSWERS, APPROVED, BUNDLE, CODE_LEN, \
         FastError, HOURS, READS, ROOT, SCHEMA_ANSWERS, SCHEMA_BUNDLE, STAGE, \
         _load_bundle, _parse_at, _ran_out, _sha, _sha_text, approved_event, \
-        bundle_path, check_part, gate_read, part_names, reads_event, real_workspace, \
-        stage, state, status_words)  # noqa: F401  (re-exported: the command's pieces)
+        bundle_path, check_part, gate_read, kept_for_code, part_names, reads_event, \
+        real_workspace, stage, state, status_words)  # noqa: F401  (re-exported: the command's pieces)
 LEAVEABLE = ("goals", "cost")
 #: The headroom tool's observation windows, filled with the standard values
 #: on the fast path (a tool setting, not a cost: without them the headroom
@@ -181,6 +214,7 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
             "one Prometheus probe (how far back it keeps data)",
             "today's data so far for the picked pools (the last 24 hours), twice: once to "
             "draft, and once right after yes 2 so the rules run",
+            f"every Prometheus request {pace.words()}",
         ]
     else:
         reads = [
@@ -200,6 +234,7 @@ def scope_of(ws: Optional[Path], *, host: str, context: Optional[str] = None,
             "one Prometheus probe (how far back it keeps data)",
             "today's data so far for the picked pools (the last 24 hours), twice: once to "
             "draft, and once right after yes 2 so the rules run",
+            f"every Prometheus request {pace.words()}",
         ]
     pools_from = "deployments" if from_deployments else "inferencepools"
     fallback = None if from_deployments else ("deployments" if nss else "list-namespaces")
@@ -252,9 +287,8 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
     if len(want) < CODE_LEN or not p["sha256"].startswith(want):
         raise FastError(f"the short code for these reads is {p['code']}, the answer names "
                         f"{want or 'none'}; nothing was read")
-    if p["code"] not in str(quote or ""):
-        raise FastError(f"the owner's words do not hold the short code ({p['code']}); a yes "
-                        "names it")
+    from ascender import owner_words
+    has_code = owner_words.check(p["code"], quote, FastError)
     if (real / "cluster.yaml").exists():
         raise FastError(f"{real} already has a cluster.yaml, so the fast path refuses: use "
                         "today's flow (skills/ascender-bootstrap/SKILL.md), or `ascender "
@@ -279,6 +313,7 @@ def start(ws: Optional[Path], *, host: str, context: Optional[str] = None,
                                  "fallback": p["fallback"],
                                  "short_code": p["code"], "sha256": p["sha256"],
                                  "quote": str(quote),
+                                 "reply_has_code": has_code,
                                  "expires_at": (_parse_at(at or ledger.now_text())
                                                 + timedelta(hours=HOURS)).strftime(
                                      "%Y-%m-%dT%H:%M:%SZ")})
@@ -350,6 +385,8 @@ def _answers(ws: Path) -> dict[str, Any]:
 
 #: The answers file's keys that hold a list of words.
 _WORD_LISTS = ("picks", "clones", "leave", "drop", "splits", "rule_offs")
+#: The answers to "these InferencePools select the same servers" (issue #421).
+OVERLAP_ANSWERS = ("merge", "keep", "drop")
 
 
 def _words(v: Any) -> bool:
@@ -371,6 +408,18 @@ def _shape_problem(doc: Mapping[str, Any]) -> str:
     bad = [x for x in doc.get("rule_offs") or [] if not _pool_rule(x)]
     if bad:
         return f"rule_offs entry {bad[0]!r} must be POOL:RULE"
+    ov = doc.get("overlaps")
+    if ov:
+        if not (isinstance(ov, Mapping) and all(isinstance(v, Mapping) for v in ov.values())):
+            return "overlaps must be a mapping of set to its answer (a mapping)"
+        for k, v in ov.items():
+            if v.get("answer") not in OVERLAP_ANSWERS:
+                return f"overlaps.{k}.answer must be one of {', '.join(OVERLAP_ANSWERS)}"
+            if v["answer"] == "drop" and not str(v.get("inference_pool") or "").strip():
+                return f"overlaps.{k}: a drop names its inference_pool"
+            if v["answer"] == "keep" and not (str(v.get("who") or "").strip()
+                                              and str(v.get("quote") or "").strip()):
+                return f"overlaps.{k}: a keep holds the owner's who and quote"
     cs = doc.get("cost_sets")
     if cs and not (isinstance(cs, Mapping)
                    and all(not v or isinstance(v, Mapping) for v in cs.values())):
@@ -400,6 +449,36 @@ def _save_answers(ws: Path, doc: Mapping[str, Any]) -> None:
                              yaml.safe_dump(dict(doc), sort_keys=False, allow_unicode=True))
 
 
+def _overlap_answers(have: dict[str, Any], given: Sequence[str], who: Optional[str],
+                     quote: Optional[str], at: Optional[str]) -> dict[str, Any]:
+    """The answers file's `overlaps` with each `--overlap SET=ANSWER` put in
+    (a new answer for a set replaces the old one). A keep needs the
+    owner's name and words, and an agent's name is refused."""
+    from ascender import cluster_change
+    for item in given:
+        key, eq, ans = str(item).partition("=")
+        key, ans = key.strip(), ans.strip()
+        kind, _, name = ans.partition(":")
+        if not eq or not key or kind not in OVERLAP_ANSWERS or (kind == "drop") != bool(name):
+            raise FastError(f"--overlap {item!r}: give SET=merge, SET=keep or "
+                            "SET=drop:INFERENCEPOOL")
+        if kind == "keep":
+            if not str(quote or "").strip():
+                raise FastError("a keep-both answer needs the owner's words: --who NAME "
+                                "--quote \"...\"")
+            try:
+                person = cluster_change._person(str(who or ""), "keeping both pools")
+            except cluster_change.ClusterChangeError as exc:
+                raise FastError(str(exc)) from None
+            have[key] = {"answer": "keep", "who": person, "quote": str(quote),
+                         "at": at or ledger.now_text()}
+        elif kind == "drop":
+            have[key] = {"answer": "drop", "inference_pool": name.strip()}
+        else:
+            have[key] = {"answer": "merge"}
+    return have
+
+
 def _add(values: list, extra: Sequence) -> list:
     return list(values) + [x for x in extra if x not in values]
 
@@ -416,8 +495,8 @@ def _require_active(ws: Path, now: Optional[datetime] = None) -> dict[str, Any]:
                         "shows the reads and a short code)")
     if approved_event(ws) is not None:
         raise FastError("the fast path is approved already; use today's commands to change "
-                        "things (`ascender cluster change`, `ascender objective`, the "
-                        "ascender-rule-change skill)")
+                        "things (`ascender cluster change`, `ascender objective change`, "
+                        "the ascender-rule-change skill)")
     if _ran_out(ev, now):
         raise FastError("the fast path's read yes ran out; nothing was drafted. Show the "
                         "owner the reads again (`ascender bootstrap fast start`) for a new "
@@ -476,11 +555,97 @@ def _pair_id(names: Sequence[str]) -> str:
     return safe_id(a)
 
 
+#: What keeping both costs, said with every overlap question.
+KEEP_COST = ("Keeping both costs this: the same servers are checked twice, once for each "
+             "pool, and one problem may show up as two findings.")
+
+
+def _merge_id(ns: str, names: Sequence[str], taken: Sequence[str]) -> str:
+    """One pool ID for a merged set. When another drafted pool has it
+    already, the namespace goes in front, as cluster_discover.plan does."""
+    from ascender.cluster_discover import safe_id
+    pid = _pair_id(names) if len(names) == 2 else safe_id(sorted(names)[0])
+    return safe_id(f"{ns}-{pid}") if pid in taken else pid
+
+
+def _apply_overlaps(found: Mapping[str, Any], chosen: Sequence[Mapping[str, Any]],
+                    sets: Sequence[Mapping[str, Any]], given: Mapping[str, Any]
+                    ) -> tuple[list[dict[str, Any]], dict[str, str], list[dict[str, Any]]]:
+    """(the picked entries with each answered set applied, set -> its note,
+    the kept sets). `merge` puts every InferencePool of the set in one
+    entry (an unpicked one added); `drop` takes its InferencePool out;
+    `keep` changes nothing and is recorded at yes 2."""
+    from ascender.cluster_discover import overlap_words
+    by_ref = {f"{p['namespace']}/{p['name']}": p for p in found.get("pools") or []}
+    work = [dict(e, inference_pools=list(e["inference_pools"])) for e in chosen]
+    notes: dict[str, str] = {}
+    kept: list[dict[str, Any]] = []
+    for x in sets:
+        a = given.get(x["set"])
+        if not isinstance(a, Mapping):
+            continue
+        ns = x["namespace"]
+        refs = [f"{ns}/{n}" for n in x["inference_pools"]]
+        words = overlap_words(x)
+        if a.get("answer") == "merge":
+            held = [e for e in work if any(f"{ip['namespace']}/{ip['name']}" in refs
+                                           for ip in e["inference_pools"])]
+            ips = [ip for e in held for ip in e["inference_pools"]]
+            ips += [by_ref[r] for r in refs if by_ref[r] not in ips]
+            taken = [e["id"] for e in work if e not in held]
+            entry = {"id": _merge_id(ns, [ip["name"] for ip in ips], taken), "namespace": ns,
+                     "inference_pools": ips, "overlap": x["set"]}
+            at = work.index(held[0]) if held else len(work)
+            work = [e for e in work if e not in held]
+            work.insert(min(at, len(work)), entry)
+            notes[x["set"]] = (f"{words} Merged on the owner's word: one pool, {entry['id']}, "
+                               "with both InferencePools and their routers.")
+        elif a.get("answer") == "drop":
+            name = str(a.get("inference_pool")).strip().rpartition("/")[2]
+            if name not in x["inference_pools"]:
+                raise FastError(f"the answer for {x['set']} drops {name}, which is not one of "
+                                f"its InferencePools ({', '.join(x['inference_pools'])})")
+            for e in work:
+                e["inference_pools"] = [ip for ip in e["inference_pools"]
+                                        if (ip["namespace"], ip["name"]) != (ns, name)]
+            work = [e for e in work if e["inference_pools"]]
+            notes[x["set"]] = (f"{words} {name} is not watched (dropped on the owner's word); "
+                               "it may be asked about later if it carries traffic.")
+        elif a.get("answer") == "keep":
+            kept.append({"set": x["set"], "namespace": ns,
+                         "inference_pools": list(x["inference_pools"]),
+                         "servers": x["servers"], "who": str(a.get("who")),
+                         "quote": str(a.get("quote")), "at": str(a.get("at") or "")})
+            notes[x["set"]] = (f"{words} Kept as separate pools on {a.get('who')}'s word: "
+                               f"\"{a.get('quote')}\". {KEEP_COST}")
+    return work, notes, kept
+
+
+def overlap_question(x: Mapping[str, Any]) -> list[str]:
+    """The one question for a set of InferencePools that select the same
+    servers, with its three answers (none is the default)."""
+    from ascender.cluster_discover import overlap_words
+    first = x["inference_pools"][0]
+    return [f"{overlap_words(x)} Which one?",
+            f"  - merge: one pool with both InferencePools and their routers: "
+            f"--overlap {x['set']}=merge",
+            f"  - drop one: --overlap {x['set']}=drop:{first} (or another of them; "
+            "`--drop POOL` works too). The dropped InferencePool may be asked about later if "
+            "it carries traffic.",
+            f"  - keep both: --overlap {x['set']}=keep --who <owner> --quote \"<their words>\". "
+            "Recorded with their name and words for this exact set of pools; the daily check "
+            "then writes no card for it.",
+            f"  {KEEP_COST}"]
+
+
 def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
                     by: str, runner: Any, environ: Optional[Mapping[str, str]],
                     at: Optional[str]) -> dict[str, Any]:
     """Draft the stage's cluster.yaml: the picked pools, prefill/decode
-    pairs joined, dropped pools left out, `--split` pairs kept apart."""
+    pairs joined, dropped pools left out, `--split` pairs kept apart, and
+    each set of InferencePools that select the same servers as the owner
+    answered (merged, one dropped, or kept). With a set not answered yet,
+    nothing is written: the result's `asks` lists the sets."""
     from ascender import cluster_discover as cd
     from ascender.collect import kube
     if runner is None:
@@ -498,6 +663,10 @@ def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
     gate_read(stage(ws), "the draft's namespace reads", server=found.get("server"),
               namespaces=[e["namespace"] for e in chosen], now=None, environ=environ)
     replies, gaps = cd.read_namespaces(found, chosen, runner=runner, environ=environ)
+    # InferencePools that select the same servers: as the owner answered.
+    sets = cd.overlaps(found, replies, picks)
+    chosen, over_notes, kept = _apply_overlaps(found, chosen, sets,
+                                               dict(answers.get("overlaps") or {}))
     # Which pairs to join: same namespace, complementary roles, same model.
     splits = set(answers.get("splits") or [])
     merged: list[dict[str, Any]] = []
@@ -507,6 +676,8 @@ def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
         e = left.pop(0)
         pair = None
         for other in left:
+            if e.get("overlap") or other.get("overlap"):
+                continue          # a merged set is its own pool
             pid = _pair_id([p["name"] for p in e["inference_pools"]] +
                            [p["name"] for p in other["inference_pools"]])
             if other["namespace"] == e["namespace"] and pid not in splits \
@@ -523,13 +694,25 @@ def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
                            "inference_pools": [p["name"] for p in ips]})
             continue
         merged.append(e)
+    dropped = {f"{ip['namespace']}/{ip['name']}" for e in merged
+               if e["id"] in set(answers.get("drop") or []) for ip in e["inference_pools"]}
     merged = [e for e in merged if e["id"] not in set(answers.get("drop") or [])]
+    answered = set(over_notes)
+    asks = [x for x in sets if x["set"] not in answered
+            and not {f"{x['namespace']}/{n}" for n in x["inference_pools"]} & dropped]
+    for x in sets:
+        if x["set"] not in answered and x not in asks:
+            over_notes[x["set"]] = (f"{cd.overlap_words(x)} Answered by the drop of its pool: "
+                                    "the dropped InferencePool may be asked about later if it "
+                                    "carries traffic.")
+    if asks:
+        return {"asks": asks, "overlaps": sets}
     if not merged:
         raise FastError("no pool is left to watch; nothing was drafted")
     pools, epps, notes = [], [], []
     for entry in merged:
-        others = [o for o in merged if o is not entry and o["namespace"] == entry["namespace"]]
-        p, e, n = cd.build_pool(entry, replies[entry["namespace"]], others)
+        p, e, n = cd.build_pool(entry, replies[entry["namespace"]],
+                                cd.neighbours(found, merged, entry))
         pools.append(p)
         epps.extend(e)
         notes.extend(n)
@@ -537,6 +720,10 @@ def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
         notes.append(f"pool {d} is not watched (dropped on the owner's word)")
     for s in answers.get("splits") or []:
         notes.append(f"pool {s} is drafted as two pools (split on the owner's word)")
+    notes.extend(over_notes[x["set"]] for x in sets)
+    notes.extend(f"overlap answer for {k} not used: the draft sees no such set now"
+                 for k in sorted(dict(answers.get("overlaps") or {}))
+                 if k not in {x["set"] for x in sets})
     notes.extend(f"not read: {g}" for g in gaps)
     # The CA, on OpenShift: the route's signer, so the probe and the capture
     # can reach Prometheus.
@@ -571,7 +758,9 @@ def _discover_draft(ws: Path, answers: Mapping[str, Any], ev: Mapping[str, Any],
             "notes": notes, "found_at": found.get("at")}
     fileio.atomic_write_text(d / "draft.json", json.dumps(meta, indent=2, sort_keys=True) + "\n")
     return {"text": text, "sha256": _sha_text(text), "pools": pools, "epps": epps,
-            "notes": notes, "lines": meta["lines"], "joined": joined,
+            "notes": notes, "draft_notes": list(notes), "lines": meta["lines"],
+            "joined": joined, "asks": [],
+            "overlaps": sets, "kept": kept,
             "cluster": scope.cluster_from_dict(yaml.safe_load(text) or {}, source="draft")}
 
 
@@ -647,6 +836,8 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
           sets: Sequence[str] = (), pool: Optional[str] = None, rule_offs: Sequence[str] = (),
           drop: Sequence[str] = (), split: Sequence[str] = (), clone: Sequence[str] = (),
           leave: Sequence[str] = (), recapture: bool = False,
+          overlap: Sequence[str] = (), who: Optional[str] = None,
+          quote: Optional[str] = None,
           now: Optional[datetime] = None, at: Optional[str] = None,
           pause_s: float = 0.5, environ: Optional[Mapping[str, str]] = None,
           runner: Any = None, build: Any = None, out: Any = print) -> dict[str, Any]:
@@ -702,6 +893,11 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
         answers["drop"] = _add(list(answers.get("drop") or []), drop)
     if split:
         answers["splits"] = _add(list(answers.get("splits") or []), split)
+    if overlap:
+        answers["overlaps"] = _overlap_answers(dict(answers.get("overlaps") or {}), overlap,
+                                               who, quote, at)
+    elif who or quote:
+        raise FastError("--who and --quote are for a keep-both answer (--overlap SET=keep)")
     if rule_offs:
         bad = [x for x in rule_offs if not _pool_rule(x)]
         if bad:
@@ -727,6 +923,21 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     if runner is not None:
         kwargs["runner"] = runner
     disc = _discover_draft(ws, answers, ev, by, runner, environ, at)
+    given = set(dict(answers.get("overlaps") or {}))
+    stray_sets = [x.partition("=")[0].strip() for x in overlap
+                  if x.partition("=")[0].strip() not in {s["set"] for s in disc["overlaps"]}]
+    if stray_sets:
+        raise FastError(f"--overlap {stray_sets[0]}: the draft sees no such set of "
+                        "InferencePools; sets: "
+                        + (", ".join(s["set"] for s in disc["overlaps"]) or "none"))
+    if disc["asks"]:
+        # No bundle code until each set is answered: an older bundle goes,
+        # so no code for it can be approved either.
+        _save_answers(ws, answers)
+        bundle_path(ws).unlink(missing_ok=True)
+        questions = [line for x in disc["asks"] for line in overlap_question(x)]
+        return {"state": "asks", "code": None, "asks": disc["asks"], "questions": questions,
+                "answered": sorted(given)}
     cluster = disc["cluster"]
     # A rule-off for a pool the draft does not have would be saved and never
     # applied: stop on it here, before the probe and the capture.
@@ -905,12 +1116,16 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     code_doc = {"parts": [{"name": p["name"], "sha256": p["sha256"]} for p in parts],
                 "left": left, "cluster_id": ev["detail"]["cluster_id"],
                 "workspace": str(ws)}
+    if disc["kept"]:
+        code_doc["kept"] = kept_for_code(disc["kept"])
     code = _sha_text(json.dumps(code_doc, sort_keys=True))[:CODE_LEN]
     _save_answers(ws, answers)
     bundle = {"schema": SCHEMA_BUNDLE, "at": at or ledger.now_text(), "by": str(by).strip(),
               "code": code, "host": host, "cluster_id": ev["detail"]["cluster_id"],
               "workspace": str(ws), "parts": parts, "left": left,
               "no_data": no_data, "joined": disc["joined"]}
+    if disc["kept"]:
+        bundle["overlaps_kept"] = disc["kept"]
     fileio.atomic_write_text(bundle_path(ws), json.dumps(bundle, indent=2, sort_keys=True)
                              + "\n")
     summary = _summary(ws, bundle, disc, fdraft, frecording, fitted, cost_plans, missed,
@@ -933,7 +1148,7 @@ def _starter_goals_for(pool: Any, seen: Optional[bool]) -> tuple[list[dict[str, 
     if seen is None:
         return goals_, ["no request went through the EPP in the capture, so it is not known "
                         f"whether the router sends {objective.EPP_TTFT}; if it does not, "
-                        "change the metric by hand later (`ascender objective`)"]
+                        "change the metric later (`ascender objective change`)"]
     return goals_, []
 
 
@@ -1027,6 +1242,10 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
             out.append(f"  InferencePools {' and '.join(joined[p.id]['inference_pools'])} are "
                        "drafted as this one pool: a prefill/decode pair behind two routers. "
                        "Say the word and it is split into two.")
+    if disc.get("draft_notes"):
+        out.append("")
+        out.append("Notes from the cluster draft (also in its draft.json):")
+        out.extend(f"  - {n}" for n in disc["draft_notes"])
     out.append("")
     out.append("The fit, on today's data so far (a few hours; the refit offers at the first "
                "full day and day 7 suggest a better one):")
@@ -1046,7 +1265,8 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
     out.append("")
     out.append("The goals: the starter goals, with their targets unchanged. They are "
                "starting points, not targets from your data; change any of them now, or "
-               "later with `ascender objective`.")
+               "later with `ascender objective change` (a draft, the old and new side by "
+               "side, then your yes).")
     for n in goal_notes:
         out.append(f"  - {n}")
     for pid, rows in missed.items():
@@ -1218,12 +1438,12 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
             environ: Optional[Mapping[str, str]] = None, at: Optional[str] = None,
             now: Optional[datetime] = None, pause_s: float = 0.5,
             build: Any = None, out: Any = print) -> dict[str, Any]:
-    """Yes 2: write every part through today's writers, capture today's data
-    again on the real workspace (so the rules run), and say what they
-    found. A part that fails stops the write; what was written stays, and
-    the same code resumes."""
+    """Yes 2: write every part through today's writers, record the
+    `fast-approved` event, and name the command for the second capture
+    (`capture`). A part that fails stops the write; what was written stays,
+    and the same code resumes. `pause_s`, `build` and `out` are kept for old
+    callers; the capture takes its own."""
     from ascender import cluster_change
-    from ascender.recorder import so_far
     unattended.refuse_if_set("the fast path's write yes", environ)
     try:
         who = cluster_change._person(who, "the fast path's write yes")
@@ -1236,9 +1456,8 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
     if len(want) < CODE_LEN or not code.startswith(want):
         raise FastError(f"the bundle's short code is {code}, the answer names {want or 'none'}; "
                         "show the owner the draft again (`ascender bootstrap fast draft`)")
-    if code not in str(quote or ""):
-        raise FastError(f"the owner's words do not hold the bundle's short code ({code}); a "
-                        "yes names it")
+    from ascender import owner_words
+    has_code = owner_words.check(code, quote, FastError)
     if (ws / "cluster.yaml").exists() and "cluster.yaml" not in part_names(bundle):
         raise FastError("the bundle has no cluster.yaml part, but the workspace has one; "
                         "nothing was written")
@@ -1319,63 +1538,107 @@ def approve(ws: Path, *, digest: str, who: str, quote: str,
                             bundle=bundle, drafts_ws=st, who=who,
                             quote=f"fast path {code}", environ=environ, at=at)
             _write(name, kind, _cost)
+    # Each set the owner said to keep as separate pools, with their name and
+    # words (issue #421): the daily check reads it and writes no card for it.
+    # (a literal for the report's event-name scan: changes.pools.KEPT)
+    kept_evs = [ledger.make("pool-overlap-kept", who=str(k["who"]), source="chat",
+                            cluster_id=bundle.get("cluster_id"), pool_id=ledger.CLUSTER,
+                            at=at or ledger.now_text(), key=[k["set"], k["who"], k["quote"]],
+                            detail={"set": k["set"], "namespace": k["namespace"],
+                                    "inference_pools": list(k["inference_pools"]),
+                                    "servers": k.get("servers"), "who": k["who"],
+                                    "quote": k["quote"], "said_at": k.get("at"),
+                                    "bundle": code, "approved_by": who})
+                for k in bundle.get("overlaps_kept") or []]
+    if kept_evs:
+        ledger.append(ledger.workspace_events(ws), kept_evs)
     # A literal for the report's event-name scan (fastscope.APPROVED).
     ev = ledger.make("fast-approved", who=who, source="chat",
                      cluster_id=bundle.get("cluster_id"),
                      pool_id=ledger.CLUSTER, at=at or ledger.now_text(),
                      detail={"code": code, "quote": str(quote), "who": who,
+                             "reply_has_code": has_code,
                              "parts": [{"name": p["name"], "sha256": p["sha256"]}
                                        for p in bundle["parts"]],
                              "left": list(bundle.get("left") or []),
                              "files": {p["name"]: p["sha256"] for p in bundle["parts"]}})
     ledger.append(ledger.workspace_events(ws), [ev])
 
-    # The second capture, inside yes 1: now the pools are watched, so the
-    # rules run on it. It runs after everything is written and recorded, so
-    # a failure here is said, not raised: the writes stand, and the capture
-    # can be redone with `ascender record so-far`.
-    reads = reads_event(ws)
-    capture: Optional[dict[str, Any]] = None
-    capture_words: list[str] = []
-    if reads is None or _ran_out(reads, now):
-        capture_words.append(
-            "the second capture needs a new read yes: run `ascender record so-far` (it "
-            "shows what it reads and a short code), and the owner says yes to it")
-    else:
-        kw: dict[str, Any] = {}
-        if build is not None:
-            kw["build"] = build
-        try:
-            capture = so_far.capture(ws, who=str(reads.get("who") or who), covered_by=reads,
-                                     now=now, pause_s=pause_s, out=out, **kw)
-        except Exception as exc:  # noqa: BLE001 - the writes stand; say it, don't raise it
-            capture_words.append(
-                f"the second capture failed: {' '.join(str(exc).split())}. Everything the "
-                "owner approved is written; run `ascender record so-far` (it shows what it "
-                "reads and a short code) once Prometheus answers again, and the rules will "
-                "run on it")
-        else:
-            capture_words.append(f"today's data so far was captured again "
-                                 f"({capture['moment']}), and the rules ran on it:")
-            pool_ids = [p["id"] for p in (yaml.safe_load(
-                (ws / "cluster.yaml").read_text(encoding="utf-8")) or {}).get("pools") or []]
-            for pid in pool_ids:
-                verdicts = so_far.verdicts(ws, pid)
-                flags = [v for v in verdicts if v.get("verdict") in ("warn", "crit")]
-                if not verdicts:
-                    capture_words.append(f"  pool {pid}: the rule pack gave no verdict on it")
-                elif not flags:
-                    capture_words.append(f"  pool {pid}: every rule is ok "
-                                         f"({len(verdicts)} rule(s) judged)")
-                else:
-                    capture_words.append(f"  pool {pid}: " + "; ".join(
-                        f"{v.get('verdict')}: {v.get('title') or v.get('id')} "
-                        f"({v.get('value_fmt') or v.get('value')})"
-                        + (f" {_why_short(v)}" if _why_short(v) else "") for v in flags))
+    # The second capture is a command of its own (`fast capture`, issue
+    # #424): this one returns once the files and the event are written, so
+    # an agent cut off during a long capture still sees the yes went through.
     return {"state": "written", "code": code, "parts": written, "event": ev["event_id"],
-            "capture": capture, "capture_words": capture_words,
+            "capture": None, "capture_words": _capture_next(ws, now),
             "left": list(bundle.get("left") or []),
             "waits": _after_words(ws, now)}
+
+
+def _capture_cmd(ws: Path) -> str:
+    return f"ascender bootstrap fast capture --workspace {shlex.quote(str(ws))}"
+
+
+def _capture_next(ws: Path, now: Optional[datetime]) -> list[str]:
+    """What yes 2 says about the second capture: the command to run, or,
+    once the read yes ran out, the new yes it needs."""
+    reads = reads_event(ws)
+    if reads is None or _ran_out(reads, now):
+        return ["the second capture needs a new read yes: run `ascender record so-far` (it "
+                "shows what it reads and a short code), and the owner says yes to it"]
+    until = _parse_at(reads.get("at")) + timedelta(hours=HOURS)
+    return [f"next, the second capture (today's data again, so the rules run on it): "
+            f"`{_capture_cmd(ws)}`. The read yes covers it until "
+            f"{until.strftime('%Y-%m-%dT%H:%M UTC')}; it can take a while, and running it "
+            "again after a stop is safe"]
+
+
+def capture(ws: Path, *, now: Optional[datetime] = None,
+            environ: Optional[Mapping[str, str]] = None, pause_s: float = 0.5,
+            build: Any = None, out: Any = print) -> dict[str, Any]:
+    """The second capture, after yes 2: today's data again on the real
+    workspace, now that the pools are watched, so the rules run on it. It
+    runs under the owner's read yes (yes 1), with its scope and its expiry,
+    and only once yes 2 is recorded. A stop part way leaves the last
+    capture in place (`so_far.capture`), so running it again is safe."""
+    from ascender.recorder import so_far
+    unattended.refuse_if_set("the fast path's second capture", environ)
+    ws = Path(ws).expanduser().resolve()
+    if approved_event(ws) is None:
+        raise FastError("the bundle is not approved yet (yes 2): the second capture comes "
+                        "after `ascender bootstrap fast approve`; nothing was read")
+    reads = reads_event(ws)
+    if reads is None or _ran_out(reads, now):
+        raise FastError("the fast path's read yes ran out, so it does not cover the second "
+                        "capture; nothing was read. Run `ascender record so-far` (it shows "
+                        "what it reads and a short code), and the owner says yes to it")
+    kw: dict[str, Any] = {}
+    if build is not None:
+        kw["build"] = build
+    try:
+        got = so_far.capture(ws, who=str(reads.get("who") or ""), covered_by=reads, now=now,
+                             environ=environ, pause_s=pause_s, out=out, **kw)
+    except unattended.Refused:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a failed capture is a stop, said in words
+        raise FastError(f"the second capture failed: {' '.join(str(exc).split())}. "
+                        "Everything the owner approved is written; run "
+                        f"`{_capture_cmd(ws)}` again once Prometheus answers") from exc
+    words = [f"today's data so far was captured again ({got['moment']}), and the rules ran "
+             "on it:"]
+    pool_ids = [p["id"] for p in (yaml.safe_load(
+        (ws / "cluster.yaml").read_text(encoding="utf-8")) or {}).get("pools") or []]
+    for pid in pool_ids:
+        verdicts = so_far.verdicts(ws, pid)
+        flags = [v for v in verdicts if v.get("verdict") in ("warn", "crit")]
+        if not verdicts:
+            words.append(f"  pool {pid}: the rule pack gave no verdict on it")
+        elif not flags:
+            words.append(f"  pool {pid}: every rule is ok ({len(verdicts)} rule(s) judged)")
+        else:
+            words.append(f"  pool {pid}: " + "; ".join(
+                f"{v.get('verdict')}: {v.get('title') or v.get('id')} "
+                f"({v.get('value_fmt') or v.get('value')})"
+                + (f" {_why_short(v)}" if _why_short(v) else "") for v in flags))
+    return {"state": "captured", "capture": got, "words": words}
 
 
 def _why_short(v: Mapping[str, Any]) -> str:
@@ -1452,8 +1715,8 @@ def _run_start(args: Any) -> int:
             print(f"The yes lasts until yes 2 is done, or {HOURS} hours, whichever comes "
                   "first. Every later read in the fast path checks it.")
             print(f"short code: {res['code']}")
-            print(f"nothing is read until the owner says yes with the code {res['code']}; "
-                  "then:")
+            print("nothing is read until the owner says yes; then the agent passes the code "
+                  "itself:")
             # The same find flags, or the code would not match.
             find = ("--from-deployments " if res.get("pools_from") == "deployments" else "") \
                 + "".join(f"--namespace {shlex.quote(n)} " for n in res.get("namespaces") or [])
@@ -1463,6 +1726,8 @@ def _run_start(args: Any) -> int:
             return 0
         print(f"the read yes is recorded (event {res['event']}); the workspace folder is "
               f"{res['workspace']}")
+        from ascender import owner_words
+        print(owner_words.WARNING)
         for line in res["words"]:
             print(line)
         if res["token"]:
@@ -1490,15 +1755,27 @@ def _run_draft(args: Any) -> int:
                     sets=args.set or [], pool=args.pool, rule_offs=args.rule_off or [],
                     drop=args.drop or [], split=args.split or [], clone=args.clone or [],
                     leave=args.leave or [], recapture=args.recapture,
+                    overlap=args.overlap or [], who=args.who, quote=args.quote,
                     pause_s=args.pause)
+        if res["state"] == "asks":
+            n = len(res["asks"])
+            print(f"fast draft {ROOT}/{STAGE}/: no bundle code yet. {n} question"
+                  f"{'s' if n != 1 else ''} for the owner first, once for each set of "
+                  "InferencePools that select the same servers (none has a default):")
+            for line in res["questions"]:
+                print(line if line.startswith("  ") else f"- {line}")
+            print("Ask the owner, then draft again with their answer. Nothing else was "
+                  "drafted, and no Prometheus question was sent.")
+            return 0
         print(f"fast draft {ROOT}/{STAGE}/ (bundle code {res['code']}): "
               f"{', '.join(res['parts'])}")
         for line in res["summary"]:
-            print(line if line.startswith(("Pool ", "The ", "Left ", "InferencePools"))
+            print(line if line.startswith(("Pool ", "The ", "Left ", "InferencePools",
+                                           "Notes "))
                   else f"  {line}")
         print()
-        print(f"nothing is written until the owner says yes with the code {res['code']}; "
-              "then:")
+        print(f"nothing is written until the owner says yes (the agent "
+              f"passes {res['code']} with --digest; their reply need not hold it). Then:")
         print(f"  ascender bootstrap fast approve --workspace {shlex.quote(str(ws))} "
               f"--digest {res['code']} --who <name> --quote \"<their words>\"")
         print("to change anything, say it in plain words; the agent redrafts with the "
@@ -1543,6 +1820,8 @@ def _run_approve(args: Any) -> int:
                       pause_s=args.pause)
         print(f"written, through today's writers: {', '.join(res['parts'])} (event "
               f"{res['event']})")
+        from ascender import owner_words
+        print(owner_words.WARNING)
         for line in res["capture_words"]:
             print(line)
         for line in res["waits"]:
@@ -1563,11 +1842,30 @@ def _run_approve(args: Any) -> int:
         return 1
 
 
+def _run_capture(args: Any) -> int:
+    ws = _workspace(args)
+    if ws is None:
+        return 2
+    try:
+        res = capture(ws, pause_s=args.pause)
+    except unattended.Refused as exc:
+        print(f"REFUSED: {exc}")
+        return 2
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(f"STOPPED: {exc}")
+        return 1
+    for line in res["words"]:
+        print(line)
+    return 0
+
+
 def run(args: Any) -> int:
     if args.fast_command == "start":
         return _run_start(args)
     if args.fast_command == "draft":
         return _run_draft(args)
+    if args.fast_command == "capture":
+        return _run_capture(args)
     return _run_approve(args)
 
 
@@ -1613,6 +1911,14 @@ def add_parser(sub: Any) -> None:
                    help="stop watching a drafted pool; repeat")
     c.add_argument("--split", action="append", metavar="POOL",
                    help="draft a joined prefill/decode pair as two pools; repeat")
+    c.add_argument("--overlap", action="append", metavar="SET=ANSWER",
+                   help="the owner's answer for InferencePools that select the same servers, "
+                        "as the draft names the set: merge, keep or drop:INFERENCEPOOL; "
+                        "repeat. None is the default")
+    c.add_argument("--who", default=None,
+                   help="the owner's name, for a keep-both answer (--overlap SET=keep)")
+    c.add_argument("--quote", default=None,
+                   help="the owner's words, word for word, for a keep-both answer")
     c.add_argument("--rule-off", action="append", metavar="POOL:RULE",
                    help="turn one rule off for a pool in the draft fit; repeat (level "
                         "changes wait for the ascender-rule-change skill)")
@@ -1627,11 +1933,11 @@ def add_parser(sub: Any) -> None:
                    help="capture today's data so far again, in place of reusing the day's "
                         "capture")
     c.add_argument("--pause", type=float, default=0.5,
-                   help="seconds between Prometheus questions (default 0.5)")
+                   help="seconds between Prometheus questions (default 0.5; shorter only "
+                        "when cluster.yaml's prometheus.min_pause_s allows it)")
     c.set_defaults(func=run)
-    c = fsub.add_parser("approve", help="yes 2: write every part through today's writers, "
-                                        "capture today's data again so the rules run, and "
-                                        "say what they found")
+    c = fsub.add_parser("approve", help="yes 2: write every part through today's writers "
+                                        "and name the command for the second capture")
     c.add_argument("--workspace", default=None,
                    help="the workspace folder (default: $ASCENDER_WORKSPACE)")
     c.add_argument("--digest", required=True, help="the bundle's short code (12+ characters)")
@@ -1639,5 +1945,15 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--quote", required=True, help="the owner's reply, word for word, with the "
                                                   "short code")
     c.add_argument("--pause", type=float, default=0.5,
-                   help="seconds between Prometheus questions (default 0.5)")
+                   help="kept for old commands; approve sends no Prometheus question now "
+                        "(the second capture takes its own --pause)")
+    c.set_defaults(func=run)
+    c = fsub.add_parser("capture", help="after yes 2: capture today's data again on the "
+                                        "workspace so the rules run, under the read yes, and "
+                                        "say what they found")
+    c.add_argument("--workspace", default=None,
+                   help="the workspace folder (default: $ASCENDER_WORKSPACE)")
+    c.add_argument("--pause", type=float, default=0.5,
+                   help="seconds between Prometheus questions (default 0.5; shorter only "
+                        "when cluster.yaml's prometheus.min_pause_s allows it)")
     c.set_defaults(func=run)

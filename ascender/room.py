@@ -47,7 +47,8 @@ that reported at one time:
 
 The answer: `no room` when one of these is over its level, or when the role
 has one server (it can never lose it). Else `can't tell` when one of them
-could not be read (a missing input is never room), or when fewer than
+could not be read, also for only some of the role's servers (a missing
+input is never room), or when fewer than
 `min_read` of the window's steps were read. Else `room`.
 
 **Settings,** the `room:` section of the workspace's `windows.yaml` (the
@@ -295,6 +296,19 @@ def _role_answer(role: str, pods: Sequence[str], day: str, s: Mapping[str, Any],
                 best = v if best is None else max(best, v)
         return best
 
+    #: The servers of the role that ran in the window. One with no reading of
+    #: an input could be the one that carries the load, so the input is not
+    #: known: the others' numbers alone read too low.
+    there = [p for p, r in zip(pods, run_rows) if any(r[i] is not None for i in idx)]
+
+    def not_read(what: str, seen: Iterable[str]) -> None:
+        got = set(seen)
+        out_of = [p for p in there if p not in got]
+        if out_of:
+            unknown.append(f"{what} not read for {len(out_of)} of the role's {len(there)} "
+                           f"servers in the window: {', '.join(out_of[:5])}"
+                           + (f" and {len(out_of) - 5} more" if len(out_of) > 5 else ""))
+
     # load per server
     now = per_server_max(run_rows)
     top = max((v for r in run_rows for v in r if v is not None), default=None)
@@ -318,6 +332,8 @@ def _role_answer(role: str, pods: Sequence[str], day: str, s: Mapping[str, Any],
         if now is None:
             unknown.append(f"no {KV} reading for the role's servers in the window")
         else:
+            not_read("KV cache use", (p for p in pods if (p,) in kv.groups
+                                      and any(kv.groups[(p,)][i] is not None for i in idx)))
             after = now * fewer if fewer else None
             nums["kv_cache_use"] = {"now": _r(now), "one_fewer": _r(after),
                                     "limit": s["kv_max"]}
@@ -335,6 +351,9 @@ def _role_answer(role: str, pods: Sequence[str], day: str, s: Mapping[str, Any],
         if not vals:
             unknown.append("no capacity waiting reading for the role's servers in the window")
         else:
+            not_read("capacity waiting", (
+                p for p in pods if (p,) in waiting.groups
+                and any(waiting.groups[(p,)][i] is not None for i in idx)))
             most = max(vals)
             nums["capacity_waiting"] = {"most": _r(most), "limit": s["waiting_max"]}
             if most > s["waiting_max"] + 1e-9:
@@ -350,6 +369,9 @@ def _role_answer(role: str, pods: Sequence[str], day: str, s: Mapping[str, Any],
         if not got:
             unknown.append("no preemption reading for the role's servers in the window")
         else:
+            not_read("preemptions", (
+                p for p in pods if (p,) in preempt.groups
+                and any(preempt.groups[(p,)].known(i) is not None for i in idx)))
             total = sum(got)
             nums["preemptions"] = {"count": _r(total), "limit": s["preemptions_max"]}
             if total > s["preemptions_max"] + 1e-9:
@@ -476,12 +498,6 @@ def find_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] 
                                                          f"{type(exc).__name__}: {exc}"}
         series._cache.clear()
     return doc
-
-
-def roles_with_room(doc: Mapping[str, Any], pool_id: str) -> list[str]:
-    """The pool's roles whose answer is `room`, sorted."""
-    roles = (((doc.get("pools") or {}).get(pool_id) or {}).get("roles")) or {}
-    return sorted(r for r, a in roles.items() if a.get("answer") == ROOM)
 
 
 def role_words(role: str, a: Mapping[str, Any]) -> str:

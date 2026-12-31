@@ -250,6 +250,8 @@ def codes(q, **kw):
     'avg by (pod) (label_replace(DCGM_FI_DEV_GPU_UTIL{$DCGM_SELECTOR}, "pod", "$1", "exported_pod", "(.+)"))',
     'histogram_quantile(0.9, sum by (le) (rate(vllm:e2e_bucket{$VLLM_SELECTOR}[5m]))) > 1e-9',
     'sum(rate(vllm:a{$VLLM_SELECTOR}[5m] offset 1d))',
+    "sum({__name__='vllm:x', $VLLM_SELECTOR})",
+    'sum({"vllm:x", $VLLM_SELECTOR, job="a"})',
 ])
 def test_good_templates_lint_clean(q):
     assert codes(q) == []
@@ -276,6 +278,15 @@ def test_good_templates_lint_clean(q):
     ('sum({__name__=~"(vllm:x)", $NAMESPACE_SELECTOR})', "vllm_scoped_by_namespace_only"),
     ('avg({__name__=~"^DCGM_X$", $NAMESPACE_SELECTOR})', "dcgm_scoped_by_namespace_only"),
     ('sum({__name__=~"^llm_d_epp_x$", $NAMESPACE_SELECTOR})', "epp_unscoped"),
+    # The name in single quotes, in backticks, or as Prometheus 3's quoted
+    # name keeps its family too.
+    ("sum({__name__='vllm:x', $NAMESPACE_SELECTOR})", "vllm_scoped_by_namespace_only"),
+    ("sum({__name__=~'vllm:x', $NAMESPACE_SELECTOR})", "vllm_scoped_by_namespace_only"),
+    ('sum({__name__=~`vllm:x`, $NAMESPACE_SELECTOR})', "vllm_scoped_by_namespace_only"),
+    ('sum({"vllm:x", $NAMESPACE_SELECTOR})', "vllm_scoped_by_namespace_only"),
+    ('sum({$NAMESPACE_SELECTOR, "vllm:x"})', "vllm_scoped_by_namespace_only"),
+    ("avg({__name__='DCGM_X', $NAMESPACE_SELECTOR})", "dcgm_scoped_by_namespace_only"),
+    ("sum({'llm_d_epp_x', $NAMESPACE_SELECTOR})", "epp_unscoped"),
 ])
 def test_bad_templates_are_refused(q, code):
     assert code in codes(q)
@@ -498,3 +509,14 @@ def test_primary_epp_is_carried_only_when_several_epps_are_in_use():
     none = scope.pool_scope(c, "pool-a", traffic={"epps": ["pool-a-epp-1", "pool-a-epp-2"],
                                                   "primary_epp": None})
     assert none.primary_epp is None
+
+
+def test_narrows_by_label_when_shared_or_labelled():
+    doc = {"cluster_id": "x", "pools": [
+        {"id": "alpha", "namespace": "a", "server_label": {"name": "app", "value": "alpha"}},
+        {"id": "solo", "namespace": "s"},
+        {"id": "p", "namespace": "n"}, {"id": "q", "namespace": "n"}]}
+    c = scope.cluster_from_dict(doc)
+    assert c.narrows_by_label("alpha") and not c.shares_namespace("alpha")
+    assert not c.narrows_by_label("solo")
+    assert c.narrows_by_label("p") and c.narrows_by_label("q")

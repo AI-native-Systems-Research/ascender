@@ -43,6 +43,9 @@ def _code_choices():
     out += [("objective-change", c["choice"]) for c in objective_watch.CHOICES]
     out += [("follow-up", c["choice"]) for c in followup.JUDGE_CHOICES]
     out += [("handoff", c["choice"]) for c in actions.HANDOFF_CHOICES]
+    from ascender.cases import no_goal
+    out += [("no-effect", c["choice"]) for c in no_goal.NO_EFFECT_CHOICES]
+    out += [("waste-goal", c["choice"]) for c in no_goal.WASTE_CHOICES]
     # Written inline where the item is made (tick, changes.run, group,
     # knowledge, rules, rung3, stages).
     out += [("epp-rollout", "confirm-epp"), ("epp-rollout", "wait"),

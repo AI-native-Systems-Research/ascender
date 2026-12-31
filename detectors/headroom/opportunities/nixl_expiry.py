@@ -224,8 +224,10 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
 
     lookback = ctx.lookback
 
-    # Step 1. Expired requests.
-    expired = ctx.query("Q1_expired", _sum(EXPIRED, lookback)).require_value()
+    # Step 1. Expired requests. Q1, Q3, Q4 and Q6 are totals over the
+    # lookback; per_day() makes them counts per day (issue #370).
+    expired_total = ctx.query("Q1_expired", _sum(EXPIRED, lookback)).require_value()
+    expired = ctx.per_day(expired_total)
     expired_by_pod = ctx.query(
         "Q2_expired_by_pod", _by_pod(EXPIRED, lookback)).labelled("pod")
     # Every pod that serves the counter has a row, at 0 when nothing expired
@@ -236,17 +238,17 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     expired_7d = ctx.query("Q7_expired_7d", _sum(EXPIRED, "7d"), "7d").value
 
     # Step 2. Rule out the transport-failure bug.
-    failed = ctx.query(
-        "Q4_failed_transfers", _sum(FAILED_TRANSFERS, lookback)).value
-    notifications = ctx.query(
-        "Q3_notifications", _sum(NOTIFICATIONS, lookback)).value
+    failed = ctx.per_day(ctx.query(
+        "Q4_failed_transfers", _sum(FAILED_TRANSFERS, lookback)).value)
+    notifications = ctx.per_day(ctx.query(
+        "Q3_notifications", _sum(NOTIFICATIONS, lookback)).value)
 
     # Step 4. Average prompt length. MEASURED.
     avg_tokens = ctx.query(
         "Q5_avg_prompt_tokens", _avg_prompt_tokens(lookback)).require_value()
 
-    total_requests = ctx.query(
-        "Q6_total_requests", _total_requests(lookback)).value
+    total_requests = ctx.per_day(ctx.query(
+        "Q6_total_requests", _total_requests(lookback)).value)
 
     # A setting of this model: skipped, saying why, when the cost model
     # leaves it empty. Read after the questions, so a dry run (and the
@@ -267,7 +269,7 @@ def run(ctx: RunContext) -> Opportunity | DarkEntry:
     gpu_hours = (gpu_seconds_to_gpu_hours(gpu_seconds)
                  if gpu_seconds is not None else None)
 
-    arithmetic = [
+    arithmetic = ctx.per_day_steps("requests/day", expired=expired_total) + [
         ArithmeticStep(
             "re_prefills = expired * reprefills_per_expiry",
             f"{expired:.0f} * {reprefills_per_expiry}",

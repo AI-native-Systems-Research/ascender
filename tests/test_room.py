@@ -42,12 +42,13 @@ def lab(pod, role, **more):
 
 
 def write_day(ws, *, roles=(("prefill", 3), ("decode", 3)), kv=0.4, waiting=None,
-              preempt=0.0, load=None, skip=(), goals="met"):
+              preempt=0.0, load=None, skip=(), no_series=(), goals="met"):
     """Stored day of a made-up pool. kv: KV cache use per server at the
     peak (0.1 elsewhere), or {pod: value}. waiting: {pod: requests waiting
     for capacity at the peak}. preempt: preemptions per step at the peak, on
     every server. load: {pod: requests running at the peak} (else 4).
-    skip: metrics not stored. goals: the latency goal's result, or None for
+    skip: metrics not stored. no_series: (metric, pod) pairs with no series,
+    while the other servers have theirs. goals: the latency goal's result, or None for
     a pool with no goal, or "no file"."""
     tf.write_cluster(ws)
     tf.write_verdict(ws, DAY, [tf.EPP])
@@ -68,7 +69,8 @@ def write_day(ws, *, roles=(("prefill", 3), ("decode", 3)), kv=0.4, waiting=None
                                                lambda t: preempt if in_peak(t) else 0.0))
     for metric, rows in series.items():
         if metric not in skip:
-            tf.write_series(ws, DAY, st.folder(metric), rows)
+            tf.write_series(ws, DAY, st.folder(metric), [
+                r for r in rows if (metric, r[0]["pod"]) not in no_series])
     if goals == "no file":
         return
     rows = [] if goals is None else [{
@@ -145,6 +147,29 @@ def test_a_missing_input_is_cant_tell_never_room(ws, metric):
     a = roles_of(ws)["prefill"]
     assert a["answer"] == room.CANT_TELL
     assert any(st.folder(metric) in w for w in a["why"])
+
+
+@pytest.mark.parametrize("metric, words", [(room.KV, "KV cache use"),
+                                           (room.WAITING, "capacity waiting"),
+                                           (room.PREEMPT, "preemptions")])
+def test_a_server_with_no_series_of_an_input_is_cant_tell_never_room(ws, metric, words):
+    # The server left out could be the busy one, so the others' numbers
+    # alone never say room.
+    quiet = pods("prefill", 3)[1]
+    write_day(ws, no_series=((metric, quiet),))
+    roles = roles_of(ws)
+    assert roles["prefill"]["answer"] == room.CANT_TELL
+    assert roles["prefill"]["why"] == [f"{words} not read for 1 of the role's 3 servers in "
+                                       f"the window: {quiet}"]
+    assert roles["decode"]["answer"] == room.ROOM
+
+
+def test_a_level_over_on_the_servers_read_is_still_no_room(ws):
+    quiet = pods("prefill", 3)[1]
+    write_day(ws, kv=0.6, no_series=((room.KV, quiet),))
+    a = roles_of(ws)["prefill"]
+    assert a["answer"] == room.NO_ROOM
+    assert any("KV cache use not read for 1" in w for w in a["also_not_read"])
 
 
 def test_a_pool_with_no_latency_goal_or_no_goal_check_is_cant_tell(ws):

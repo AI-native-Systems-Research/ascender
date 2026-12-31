@@ -176,6 +176,81 @@ def test_only_an_approved_cluster_rule_that_names_no_cluster_is_promoted(ws):
         promote.propose(ws, RULE_ID, by="agent-x", measures="x", serves=["happiness"])
 
 
+def _set_cluster(ws, *, alpha_label=None, gamma_namespace=None):
+    """Change the made-up cluster.yaml: alpha's server label value, gamma's
+    namespace."""
+    p = ws / "cluster.yaml"
+    doc = yaml.safe_load(p.read_text())
+    for pool in doc["pools"]:
+        if pool["id"] == "alpha" and alpha_label:
+            pool["server_label"]["value"] = alpha_label
+        if pool["id"] == "gamma" and gamma_namespace:
+            pool["namespace"] = gamma_namespace
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def _role_query(matcher):
+    return f"sum(increase(vllm:num_preemptions_total{{$VLLM_SELECTOR, {matcher}}}[$LOOKBACK]))"
+
+
+@pytest.mark.parametrize("label, matcher", [
+    ("decode", '$ROLE_LABEL="decode"'),
+    ("prefill", '$ROLE_LABEL="prefill"'),
+    ("prefill", '$ROLE_LABEL=~"prefill|decode"'),
+    ("decode", '$ROLE_LABEL=~"prefill|decode"'),
+])
+def test_a_role_word_server_label_is_not_a_cluster_name(ws, label, matcher):
+    # Issue #437: a pool whose server label value is a role word.
+    _set_cluster(ws, alpha_label=label)
+    assert label in promote.watched_names(ws)
+    _approve_by_hand(ws, _rule(query=_role_query(matcher),
+                               title=f"Any preemption on {label} pods",
+                               notes=f"{label} servers evict work under load"))
+    res = promote.propose(ws, RULE_ID, by="agent-x",
+                          measures=f"Preemptions on the {label} servers.",
+                          serves=["latency"])
+    text = (ws / res["draft"]).read_text()
+    assert promote.named_in_promotion(text, promote.watched_names(ws)) == []
+    out = promote.decide(ws, RULE_ID, "approve", digest=res["sha256"], who="Avery",
+                         source="chat", environ={})
+    assert out["state"] != "already"
+    assert promote.promoted_path(RULE_ID).read_text() == text
+
+
+def test_a_role_word_on_another_label_is_still_a_cluster_name(ws):
+    _set_cluster(ws, alpha_label="decode")
+    _approve_by_hand(ws, _rule(query=_role_query('phase="decode"')))
+    with pytest.raises(promote.PromoteError, match=r"names the watched cluster \(decode\)"):
+        promote.propose(ws, RULE_ID, by="agent-x", **SAY)
+    _approve_by_hand(ws, _rule(query=_role_query('phase=~"prefill|decode"')))
+    with pytest.raises(promote.PromoteError, match=r"names the watched cluster \(decode\)"):
+        promote.propose(ws, RULE_ID, by="agent-x", **SAY)
+    # The same check when the owner approves: a draft changed to name it.
+    _approve_by_hand(ws, _rule(query=_role_query('$ROLE_LABEL="decode"')))
+    res = promote.propose(ws, RULE_ID, by="agent-x", **SAY)
+    p = ws / res["draft"]
+    p.write_text(p.read_text().replace('$ROLE_LABEL="decode"', 'phase="decode"'))
+    with pytest.raises(promote.PromoteError, match=r"names the watched cluster \(decode\)"):
+        promote.decide(ws, RULE_ID, "approve", digest=promote.sha(p), who="Avery",
+                       source="chat", environ={})
+    assert not promote.promoted_path(RULE_ID).exists()
+
+
+def test_a_real_cluster_name_of_letters_only_is_still_refused(ws):
+    _set_cluster(ws, alpha_label="decode", gamma_namespace="gammaserving")
+    _approve_by_hand(ws, _rule(title="Any preemption in gammaserving"))
+    with pytest.raises(promote.PromoteError, match="names the watched cluster .*gammaserving"):
+        promote.propose(ws, RULE_ID, by="agent-x", **SAY)
+    _approve_by_hand(ws, _rule(query=_role_query('namespace="gammaserving"')))
+    with pytest.raises(promote.PromoteError, match="names the watched cluster .*gammaserving"):
+        promote.propose(ws, RULE_ID, by="agent-x", **SAY)
+    # Not a role word: still refused in plain words.
+    _set_cluster(ws, alpha_label="guide")
+    _approve_by_hand(ws, _rule(title="Any preemption on guide pods"))
+    with pytest.raises(promote.PromoteError, match=r"names the watched cluster \(guide\)"):
+        promote.propose(ws, RULE_ID, by="agent-x", **SAY)
+
+
 def test_the_owner_declines_in_chat_and_nothing_is_written(ws, capsys):
     _approve_by_hand(ws)
     res = promote.propose(ws, RULE_ID, by="agent-x", **SAY)

@@ -1005,6 +1005,21 @@ class Limits(unittest.TestCase):
         self.assertEqual((b["budget_s"], b["exceeded"]), (3600.0, True))
         self.assertEqual(L.spend_unknown("x")["reported_usd"], None)
 
+    def test_a_limit_on_each_item_is_not_a_budget_for_the_whole_run(self):
+        # BLIS stops each seed after seed_timeout_s; five seeds of 10 minutes
+        # each run for 50 minutes in all, and no seed went over its timeout.
+        rec = self.rec(labelled=[
+            {"name": "seeds", "value": 5, "enforced_by": "engine"},
+            {"name": "seed_timeout_s", "value": 1800, "enforced_by": "engine",
+             "per": "seed"},
+            {"name": "wall_clock_hours", "value": 1, "enforced_by": "advisory"}])
+        inv = {"created_at": "2026-11-09T10:00:00.000000Z",
+               "ended_at": "2026-11-09T10:50:00.000000Z"}
+        rep = L.elapsed_report(inv, rec)
+        self.assertEqual(rep["elapsed_s"], 3000.0)
+        self.assertEqual([(b["name"], b["exceeded"]) for b in rep["time_budgets"]],
+                         [("wall_clock_hours", False)])
+
     def test_time_seconds_rejects_non_numeric_values(self):
         # A labelled time budget whose value is a string or bool is not a
         # budget: no crash, no silent 0 — None, so `exceeded` stays False.

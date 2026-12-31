@@ -178,3 +178,20 @@ def test_a_removed_goal_with_another_change_is_asked(ws):
         priorities=["latency", "reliability", "cost", "throughput"])))
     _run(ws)
     assert len(list((ws / "inbox").glob("*objective-change*.md"))) == 1
+
+
+def test_a_quiet_pool_is_not_asked_when_another_pool_changed(ws):
+    _edit(ws, lambda d: d["pools"].update(oak={"priorities": ["cost", "latency"], "goals": []}))
+    _run(ws)
+    _edit(ws, lambda d: (_drop("prefill-waste")(d),
+                         d["pools"]["oak"].update(priorities=["latency", "cost"])))
+    lines = _run(ws)
+    assert any("objective.yaml: pool maple:" in l and "no question" in l for l in lines)
+    [it] = list((ws / "inbox").glob("*objective-change*.md"))
+    text = it.read_text()
+    assert "review the rule fit for oak\n" in text
+    assert 'pool_id: "oak"' in text
+    assert "Rule-fitting review for pool `oak`" in text
+    assert "Rule-fitting review for pool `maple`" not in text
+    assert "- pool `maple`: goal prefill-waste removed" in text
+    assert "maple" in ow.read_seen(ws)["quiet"]

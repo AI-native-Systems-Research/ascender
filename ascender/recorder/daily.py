@@ -23,6 +23,7 @@ import argparse
 import json
 import os
 import shlex
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -34,6 +35,8 @@ from ascender.recorder.prom import SafetyError, buildinfo_question
 DETECTORS = Path(__file__).resolve().parents[2] / "detectors"
 #: The owner's script that saves a new Prometheus token (they run it, never a session).
 TOKEN_SCRIPT = DETECTORS.parent / "scripts" / "refresh-prom-token.sh"
+#: The clock the export time reads (tests swap it). Only the time between two reads is used.
+_clock = time.monotonic
 
 
 def recording_start(workspace: Path) -> date:
@@ -93,8 +96,14 @@ def _note_missed(workspace: Path, day: date, why: str) -> None:
 
 
 def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 0.5,
-              out=print) -> int:
+              out=print, only: Optional[list[date]] = None,
+              timings: Optional[dict[str, float]] = None) -> int:
+    """`only`: record just these of the due days (`ascender snapshot --redo`).
+    `timings`: when given, the seconds spent exporting raw data are added
+    under "export" (the tick's split of the snapshot step, issue #424)."""
     due = days_due(workspace)
+    if only is not None:
+        due = [d for d in due if d in set(only)]
     if not due:
         out("Nothing due: every day up to yesterday is complete.")
         return 0
@@ -130,7 +139,12 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
             # in the manifest too; they are reasons of their own, not items.
             failed = [x for x in m.not_collected if x["what"] not in ("retention probe",)
                       and not lists.is_recorder_note(str(x["what"]))]
-            rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
+            began = _clock()
+            try:
+                rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
+            finally:
+                if timings is not None:
+                    timings["export"] = round(timings.get("export", 0.0) + _clock() - began, 3)
             if rc or failed or not day_complete(workspace, d):
                 _note_missed(workspace, d, _missed_why(workspace, d, rc, failed, left))
                 bad += 1
@@ -239,16 +253,34 @@ def preview_plan(ws: Path, due: list[date], *, say=print) -> dict[str, Any]:
         day = d.isoformat()
         built: Optional[list[Question]] = None
         unlisted: dict[str, str] = {}
-        if not (ws / "snapshots" / day / "questions.jsonl").is_file():
+        snap = ws / "snapshots" / day
+        # A day recorded with another day's list stays due so the run builds
+        # its own list again: the preview tries that build too (#417).
+        reused = (snap / "questions.jsonl").is_file() and lists.list_was_reused(snap)
+        if reused or not (snap / "questions.jsonl").is_file():
             try:
                 b = lists._build(d, DETECTORS, ws)
                 built, unlisted = b.questions, dict(b.unlisted)
             except Exception as exc:  # noqa: BLE001 - the preview says so and goes on
-                say(f"The question list for {d} cannot be built: {type(exc).__name__}: "
-                    f"{exc}. The run would reuse another day's list.")
+                if reused:
+                    say(f"The question list for {d} still cannot be built: "
+                        f"{type(exc).__name__}: {exc}. The day was recorded with another "
+                        "day's list; the run would reuse one again, and the day stays due.")
+                else:
+                    say(f"The question list for {d} cannot be built: {type(exc).__name__}: "
+                        f"{exc}. The run would reuse another day's list.")
+        replies = snap / "replies" / "replies.jsonl"
+        if reused and built is not None:
+            # As the run asks once write_snapshot has put the built list in.
+            todo = record.pending([buildinfo_question()] + list(built)
+                                  + record.extra_questions(day, ws), replies)
+            say(f"The question list for {d} builds now: {len(todo)} questions still to ask. "
+                "The run replaces the reused list with it.")
+        else:
+            todo = None
         try:
-            todo = record.pending(record.day_questions(day, ws),
-                                  ws / "snapshots" / day / "replies" / "replies.jsonl")
+            if todo is None:
+                todo = record.pending(record.day_questions(day, ws), replies)
         except FileNotFoundError:
             # buildinfo, then the list, then the recorder's extras for the day
             # (the shared traffic questions, and each namespace's EPP build info).
@@ -299,7 +331,7 @@ def _cmd_daily(args: argparse.Namespace) -> int:
         plan = preview_plan(ws, due)
         if len(record.load_cluster(ws).get("pools") or []) > 1:
             print("\n".join(plan_lines(plan)))
-        return record._refuse(plan["total"], ws)
+        return record._refuse(plan["total"], ws, args.pause)
     return run_daily(ws, pause_s=args.pause)
 
 

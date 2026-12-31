@@ -79,7 +79,7 @@ import statistics
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-from ascender import inbox, ledger, plain
+from ascender import inbox, ledger, plain, waste as waste_mod
 from ascender.cases import leads as leads_mod, measured, numbers, store
 from detectors.core import files, timing
 
@@ -400,6 +400,9 @@ INPUT_WHAT = {
     "early-refit": "re-tune checks set up from little data",
     "setup": "fix something on this machine or in its access",
     "checks-review": "choose which checks open findings",
+    "no-effect": "say which goal a finding is about",
+    "waste-goal": "say whether waste is a goal for a pool",
+    "rule-lint": "see a rule the daily run left out",
 }
 #: How an item that belongs to no finding affects findings (design,
 #: "Waiting on you, but not a finding").
@@ -424,6 +427,8 @@ AFFECTS = {
     "early-refit": "what the pool's daily checks warn about",
     "setup": "the findings it lists wait until it is fixed",
     "checks-review": "which checks open findings, on every pool",
+    "waste-goal": "the pool's waste warning signs wait for it",
+    "rule-lint": "the rule asks nothing on the pools it names until its file lints clean",
 }
 DEFAULT_AFFECTS = "affects no finding directly"
 #: How a closed finding ended (store.CLOSED_AS), in plain words.
@@ -905,6 +910,37 @@ def _goal_rows(doc: Any, pool_id: Any) -> Optional[list[Any]]:
     return list(pool.get("goals") or [])
 
 
+def _goal_links_words(case: Mapping[str, Any]) -> list[str]:
+    """Why the main goal is the one it is, and why each goal the flags link
+    is there ("from the rule prefill-kv-imbalance"; ascender.cases.main_goal).
+    A finding not worked out since goals lived on flags says nothing more."""
+    from ascender.cases import main_goal
+    main = case.get("goal") or {}
+    out = []
+    why = main_goal.words(main) if main.get("goal_id") else ""
+    if why:
+        out.append(f"Main goal: {why}.")
+    linked = main.get("linked") or {}
+    if isinstance(linked, Mapping) and linked:
+        out.append("Goals its flags link: " + "; ".join(
+            f"{gid} ({', '.join(str(w) for w in whys) or 'no reason given'})"
+            for gid, whys in sorted(linked.items())) + ".")
+    return out
+
+
+def _waste_row(ws: Path, case: Mapping[str, Any], days: Sequence[str],
+               latest_day: Optional[str]) -> tuple[Optional[str], dict[str, Any]]:
+    """(the day, the pool's waste row that day) for a finding on the goal
+    `waste`, which is in verdict/waste.json, not goals.json: the newest of
+    the finding's days with a waste check, else the newest day."""
+    day = next((d for d in reversed(days) if _SAFE_NAME.match(d)
+                and waste_mod.path_for(ws, d).is_file()), None) or latest_day
+    if not day or not _SAFE_NAME.match(day):
+        return day, {}
+    row, _p, _why = waste_mod.row(ws, day, case.get("pool_id"))
+    return day, dict(row or {})
+
+
 def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mapping[str, int]],
            latest_day: Optional[str], problems: list[str]
            ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
@@ -929,6 +965,8 @@ def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mappin
             rows = []
         row = next((g for g in rows if isinstance(g, Mapping) and str(g.get("id")) == str(gid)),
                    None) or {}
+        if not row and str(gid) == waste_mod.GOAL_ID:
+            day, row = _waste_row(ws, case, days, latest_day)
         pr = (goals_by_pool.get(case.get("pool_id")) or {}).get(str(gid))
         if pr is None:
             pr = (case.get("goal") or {}).get("priority")
@@ -950,6 +988,9 @@ def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mappin
         if goal["result"] in ("met", "missed"):
             parts.append(f"{goal['value_text']} against a target of {goal['target']}: "
                          f"{yours}, {goal['result']} on {goal['day']}.")
+        elif goal["result"] == waste_mod.MEASURED:
+            parts.append(f"{yours[0].upper()}{yours[1:]}, measured on {goal['day']}: "
+                         f"{goal['value_text']}.")
         elif goal["result"]:
             parts.append(f"{yours[0].upper()}{yours[1:]} is not known on {goal['day']}: "
                          f"{goal['why'] or 'no reason given'}.")
@@ -959,6 +1000,7 @@ def _found(ws: Path, case: Mapping[str, Any], goals_by_pool: Mapping[str, Mappin
     elif case.get("opened_from") != "question":
         why = (case.get("goal") or {}).get("why")
         parts.append("Linked to no goal" + (f" ({why})." if why else "."))
+    parts += _goal_links_words(case)
     if days:
         parts.append(f"Seen {_days_text(days)}.")
     if len(sigs) > 1:
@@ -1877,6 +1919,17 @@ def _top(doc: Mapping[str, Any], tick_line: Optional[Mapping[str, Any]], pending
             "latest_flags": flags}
 
 
+def _verdicts_wait(ws: Path, problems: list[str]) -> Optional[str]:
+    """The day recorded with another day's list that every later verdict
+    waits on, with its current error (#417); None when there is none."""
+    from ascender.snapshot import daily as sdaily
+    try:
+        return sdaily.reused_wait_line(ws)
+    except (OSError, ValueError) as exc:
+        problems.append(f"could not read the snapshot days: {exc}")
+        return None
+
+
 def _open_notes(ws: Path, problems: list[str]) -> int:
     """How many rule notes are open (rules/notes/): the sweep reads them."""
     from ascender.rules import notes
@@ -1885,6 +1938,20 @@ def _open_notes(ws: Path, problems: list[str]) -> int:
     except (OSError, ValueError) as exc:
         problems.append(f"the rule notes could not be read ({exc})")
         return 0
+
+
+def _asked_nothing(ws: Path, day: Optional[str], problems: list[str]
+                   ) -> dict[str, dict[str, str]]:
+    """{pool: {tool: why}} for each pool a tool asked nothing for on the
+    latest day (recorder.lists.pools_asked_nothing): not a quiet day."""
+    if not day:
+        return {}
+    from ascender.recorder import lists
+    try:
+        return lists.pools_asked_nothing(ws / "snapshots" / day)
+    except (OSError, ValueError) as exc:
+        problems.append(f"which tool asked nothing for which pool could not be read ({exc})")
+        return {}
 
 
 def _count(x: Any) -> int:
@@ -1954,11 +2021,11 @@ KIND_LIST = {
                                "goal-not-known", "hand-score", "code-review")},
     **{k: "either-way" for k in ("staleness", "try-again", "change-recheck", "follow-up",
                                  "draft-approval", "grouping-unsure", "which-case",
-                                 "merge-offer", "due", "plan-approval")},
+                                 "merge-offer", "due", "plan-approval", "no-effect")},
     **{k: "daily-checks" for k in ("metric-change", "rule-change", "rule-promotion",
                                    "early-refit", "objective-change", "pool-change",
                                    "rule-approval", "baselines-update", "fact-approval",
-                                   "checks-review")},
+                                   "checks-review", "rule-lint", "waste-goal")},
     "handoff": "handoffs",
 }
 #: The list of the findings whose next step needs a session with you (state
@@ -2342,6 +2409,8 @@ def build_map(workspace: Path, *, case_id: Optional[str] = None) -> dict[str, An
                            "problems": problems}
     doc["top"] = _top(doc, tick_line, _pending_count(ws, problems))
     doc["top"]["rule_notes"] = _open_notes(ws, problems)
+    doc["top"]["verdicts_wait"] = _verdicts_wait(ws, problems)
+    doc["top"]["asked_nothing"] = _asked_nothing(ws, latest_day, problems)
     if case_id is not None:
         doc["findings"] = [f for f in inprog if f["case_id"] == case_id]
         doc["done"] = [f for f in done if f["case_id"] == case_id]
@@ -2454,6 +2523,12 @@ def top_lines(doc: Mapping[str, Any]) -> list[str]:
                    f"answer: {', '.join(parts)}.")
     fl = t.get("latest_flags")
     out.append(f"  Latest flags: {fl['text']}" if fl else "  Latest flags: no tick yet.")
+    if t.get("verdicts_wait"):
+        out.append(f"  Verdicts wait: {t['verdicts_wait']}")
+    for pid, tools in sorted((t.get("asked_nothing") or {}).items()):
+        for tool, why in sorted(tools.items()):
+            out.append(f"  Pool {pid}: {tool} asked nothing on {doc.get('latest_data')} ({why}), "
+                       "so that day is not a quiet one for it.")
     rn = t.get("rule_notes") or 0
     if rn:
         out.append(f"  {_n(rn, 'rule note')} open: a session said a rule looks wrong; the "

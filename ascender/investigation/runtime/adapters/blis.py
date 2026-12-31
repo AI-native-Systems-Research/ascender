@@ -677,6 +677,7 @@ class BlisAdapter(Adapter):
             env_set={"PYTHONPATH": str(_module.ROOT)},
             limits=[{"name": "seeds", "value": len(seeds), "enforced_by": "engine"},
                     {"name": "seed_timeout_s", "value": BR.TIMEOUT_S, "enforced_by": "engine",
+                     "per": "seed",
                      "note": "each BLIS process is stopped, through its own handle, after "
                              "this many seconds"},
                     {"name": "blis_processes_at_once", "value": 1, "enforced_by": "engine",

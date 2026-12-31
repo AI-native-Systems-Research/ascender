@@ -830,6 +830,42 @@ def test_live_detectors_ask_the_same_prometheus_as_the_runner(env, monkeypatch):
                for p in summary["problems"])
 
 
+def test_live_detectors_get_no_token_meant_for_the_other_server(env, monkeypatch):
+    """cluster.yaml names one server and no token file; PROM_URL names
+    another, with its token. That token is for the other server: no
+    detector gets it, as the runner's own check does not send it."""
+    doc = dict(fk.MULTI, prometheus={"url": "https://prom-a.example:9091"})
+    cluster_path = fk.write_cluster(env.ws / "cluster.yaml", doc)
+    cluster = scope.load_cluster(cluster_path)
+    bodies = fk.multi_bodies()
+    fk.write_plan(env.plan, cluster_id="acme", calls=env.calls,
+                  traffic_blocks=fk.blocks_for(cluster, bodies))
+    queries = {traffic.TRAFFIC_QUERY: bodies["traffic"], traffic.EPP_POOL_QUERY: bodies["epp_pools"],
+               traffic.POD_TRAFFIC_QUERY: bodies["traffic"],
+               traffic.SERVERS_BY_LABEL_QUERY: bodies["servers_by_label"]}
+    monkeypatch.setenv("PROM_URL", "https://prom-b.example:9091")
+    monkeypatch.setenv("PROM_TOKEN", "made-up-env-token")
+    monkeypatch.setenv("PROM_TOKEN_FILE", "/made-up/prom-b-token")
+
+    detect.run_detect(workspace=env.ws, programs=env.programs,
+                      client_factory=lambda c, rm: FixtureClient(queries), at=fk.MOMENT)
+    calls = fk.read_calls(env.calls)
+    assert calls and {c["prom_url"] for c in calls} == {"https://prom-a.example:9091"}
+    assert {c["prom_token_file"] for c in calls} == {None}
+    assert not any(c["has_prom_token"] for c in calls)
+
+
+def test_child_env_keeps_the_token_for_the_same_server():
+    """PROM_URL names cluster.yaml's server, or is not set: the token in
+    the environment is for that server, and is passed on as before."""
+    c = scope.cluster_from_dict(dict(fk.MULTI, prometheus={"url": "https://h:1"}))
+    for environ in ({"PROM_URL": "https://h:1/", "PROM_TOKEN": "t"}, {"PROM_TOKEN": "t"}):
+        s, _notes = detect.prometheus_settings(c, environ)
+        assert detect.child_env(s, environ)["PROM_TOKEN"] == "t"
+    s, _notes = detect.prometheus_settings(c, {"PROM_TOKEN_FILE": "/made-up/f"})
+    assert detect.child_env(s, {"PROM_TOKEN_FILE": "/made-up/f"})["PROM_TOKEN_FILE"] == "/made-up/f"
+
+
 def test_prometheus_settings_fall_back_to_prom_url_only_without_a_url():
     c = scope.cluster_from_dict(fk.MULTI)
     s, notes = detect.prometheus_settings(c, {"PROM_URL": "http://127.0.0.1:9"})

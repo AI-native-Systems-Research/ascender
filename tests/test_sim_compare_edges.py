@@ -57,6 +57,7 @@ def test_a_metric_that_does_not_parse_says_why():
 @pytest.mark.parametrize("metric, word", [
     ("headroom HL-001 ms", "headroom figure"),
     ("llm_d_epp_request_input_tokens p90", "histogram of sizes, not times"),
+    ("vllm:request_prompt_tokens (role colocated) p95", "histogram of sizes, not times"),
 ])
 def test_a_goal_that_is_not_a_request_time_says_what_it_is(metric, word):
     (spec,) = CP.goal_specs(_goals({"id": "g", "target": "< 2", "metric": metric}),

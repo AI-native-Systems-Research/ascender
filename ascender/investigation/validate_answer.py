@@ -20,8 +20,9 @@ satisfies no claim of 10, 11 or 2026 — plus a recursive scan of all
 numeric scalars in JSON files comparing with math.isclose(rel_tol=1e-3,
 abs_tol=1e-9) — the tolerances of Nous v2's check_evidence_item, kept
 when Nous was removed (issue #209); an int in the file satisfies
-a float claim and vice versa. Files over 50 MB are scanned line by
-line, never loaded whole. A file whose name ends in `.gz` is read unpacked.
+a float claim and vice versa. A value of NaN or Infinity is refused.
+Files over 50 MB are scanned line by line, never loaded whole. A file
+whose name ends in `.gz` is read unpacked.
 
 An Ascender snapshot is cited directly: a claim's evidence may be a file in
 the workspace's snapshots/<day>/ folder (by its absolute path), with nothing
@@ -85,8 +86,14 @@ SNAPSHOT_SCHEMA = "snapshot/1"       # ascender/snapshot/manifest.py SCHEMA
 
 
 def is_number(v) -> bool:
-    """A number we can search for — not a bool (bool is an int subclass)."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    """A number we can search for: not a bool (bool is an int subclass), and
+    not NaN or an infinity. json.loads reads NaN and Infinity, but no file
+    holds them as a number: their spellings "nan" and "inf" sit inside
+    common words ("nanosecond", "inference"), so they would match almost
+    any log."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    return not isinstance(v, float) or math.isfinite(v)
 
 
 def fmt_value(v) -> str:
@@ -369,7 +376,10 @@ def validate_answer(data, root: Path):
         if "value" in claim:
             value = claim["value"]
             value_ok = is_number(value) or (isinstance(value, str) and value.strip())
-            if not value_ok:
+            if isinstance(value, float) and not math.isfinite(value):
+                errors.append(f"{label}: value must be a finite number, got "
+                              f"{fmt_value(value)}")
+            elif not value_ok:
                 errors.append(f"{label}: value must be a number (not bool) or a "
                               f"non-empty string, got {type(value).__name__}")
 

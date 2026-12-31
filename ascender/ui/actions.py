@@ -1483,7 +1483,7 @@ def _config_baselines(ws, form, step, environ):
                  f"{who} (short code {code}). Entries a person wrote are kept. The old file "
                  "is kept as a dated copy. What changes:"),
         details=pv["lines"],
-        argv=["ascender", "rules", "baselines-adopt", "--pool", pool, "--digest", code,
+        argv=["ascender", "rules", "baselines-adopt", "approve", "--pool", pool, "--digest", code,
               "--who", who, "--quote", f"yes {code}"] + _ws_args(ws),
         argv_words=BASELINES_ARGV_WORDS,
         action=CONFIG_PAGE + "/baselines", back=CONFIG_PAGE,

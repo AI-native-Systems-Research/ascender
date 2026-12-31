@@ -152,7 +152,10 @@ def _stamp(p: Path) -> str:
 
 def state_of(ws: Path) -> dict[str, str]:
     """relative path -> sha256 (or size and time, for a big or snapshot
-    file). Folders in SKIP are left out."""
+    file). Folders in SKIP are left out. A link, to a file or a folder, is
+    listed by where it points ("link <target>") and not followed: a link an
+    agent adds, say rules/approved/x.yaml to a file under runs/, is read
+    like the file by the rule pack, so it must show as added."""
     ws = Path(ws)
     out: dict[str, str] = {}
     for root, dirs, names in os.walk(ws):
@@ -161,10 +164,16 @@ def state_of(ws: Path) -> dict[str, str]:
             dirs[:] = sorted(d for d in dirs if d not in SKIP)
         else:
             dirs.sort()
+        for d in [d for d in dirs if (Path(root) / d).is_symlink()]:
+            dirs.remove(d)
+            out[(rel_root / d).as_posix()] = f"link {os.readlink(Path(root) / d)}"
         snap = rel_root.parts[:1] == ("snapshots",)
         for n in sorted(names):
             p = Path(root) / n
-            if not p.is_file() or p.is_symlink():
+            if p.is_symlink():
+                out[(rel_root / n).as_posix()] = f"link {os.readlink(p)}"
+                continue
+            if not p.is_file():
                 continue
             rel = (rel_root / n).as_posix()
             if snap:

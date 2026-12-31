@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional, Union
 from ascender.recorder import record, summed
 from ascender.recorder.model import Question, Reply, to_json
 from detectors.core import files
+from detectors.core import cli_args
 
 # One metric per source, picked because each has one series per server or
 # GPU (no histogram buckets), so the trial stays small.
@@ -1446,7 +1447,7 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
           + ("" if exact else " (the series counts are exact; the chunks are an upper guess "
                               "until each count is saved)") + ".")
     if not args.confirm:
-        return record._refuse(total, ws)
+        return record._refuse(total, ws, args.pause)
     cap = args.max_requests if args.max_requests is not None else total
     res = backfill(ws, list(args.pool), days, pause_s=args.pause, max_requests=cap)
     print(f"Sent {res['sent']} GET requests (cap {cap}).")
@@ -1694,7 +1695,7 @@ def _cmd_backfill_summed(args: argparse.Namespace) -> int:
     print(f"Total: {'' if exact else 'about '}{total} GET requests"
           + ("" if exact else " (a guess until each day's summed count is saved)") + ".")
     if not args.confirm:
-        return record._refuse(total, ws)
+        return record._refuse(total, ws, args.pause)
     if args.counts_only:
         n = sum(1 for r in rows if r["status"] == "to_count")
         cap = args.max_requests if args.max_requests is not None else n
@@ -1736,7 +1737,7 @@ def _cmd_measure(args: argparse.Namespace) -> int:
     if not args.confirm:
         print(f"Measure raw data cost for {day}: {1 + len(TRIAL_METRICS)} small requests "
               f"(1 series count, {len(TRIAL_METRICS)} one-hour trial chunks).")
-        return record._refuse(1 + len(TRIAL_METRICS), ws)
+        return record._refuse(1 + len(TRIAL_METRICS), ws, args.pause)
     m = run_measure(ws, day, pause_s=args.pause, pool_id=args.pool)
     print("\n".join(summary_lines(m)))
     return 1 if m["failed"] else 0
@@ -1759,7 +1760,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             nbytes += b
         print(f"Export {first}..{last} ({len(days)} days) at {STEP_S}s steps: about {total} "
               f"requests, about {nbytes / 1e6:,.0f} MB to download.")
-        return record._refuse(total, ws)
+        return record._refuse(total, ws, args.pause)
     return export_days(ws, days, pause_s=args.pause)
 
 
@@ -1778,7 +1779,7 @@ def register(sub: "argparse._SubParsersAction") -> None:
                    help="a declared pool (repeat for several)")
     p.add_argument("--from", dest="from_day", required=True, type=record._parse_day)
     p.add_argument("--to", dest="to_day", type=record._parse_day, default=None)
-    p.add_argument("--max-requests", type=int, default=None,
+    p.add_argument("--max-requests", type=cli_args.at_least(0), default=None,
                    help="never send more than this (default: the preview's count)")
     record._common(p)
     p.set_defaults(func=_cmd_backfill)
@@ -1787,7 +1788,7 @@ def register(sub: "argparse._SubParsersAction") -> None:
                                                "recorded before summed_from")
     p.add_argument("--from", dest="from_day", required=True, type=record._parse_day)
     p.add_argument("--to", dest="to_day", type=record._parse_day, default=None)
-    p.add_argument("--max-requests", type=int, default=None,
+    p.add_argument("--max-requests", type=cli_args.at_least(0), default=None,
                    help="never send more than this (default: the preview's count, which must "
                         "be exact: run --counts-only first)")
     p.add_argument("--counts-only", action="store_true",

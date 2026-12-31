@@ -313,6 +313,16 @@ def test_an_hourly_rate_with_no_hour_read_or_no_request_says_so(tmp_path):
     assert ev.shape(ws, "alpha", DAY)[0]["caption"] == "no requests that day"
 
 
+def test_an_hourly_rate_of_zero_with_an_hour_not_read_is_not_no_requests(tmp_path):
+    ws = tmp_path / "ws"
+    hours = [0.0] * 24
+    hours[14] = None
+    _write_shape(ws, DAY, "alpha", {"request_rate_mean": {"parts": {"all": 0.0},
+                                                          "hours": hours}})
+    assert ev.shape(ws, "alpha", DAY)[0]["caption"] == (
+        "no requests in the hours read; 1 of 24 hours could not be read")
+
+
 # --------------------------------------------------------------------------- #
 # Small helpers and the generic maker
 # --------------------------------------------------------------------------- #

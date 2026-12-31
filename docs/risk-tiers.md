@@ -104,13 +104,14 @@ owner's own yes. The full list is in "What only you do" in
 
 ## PRs from agents
 
-Hive runs agents on this repo at ACMM level 4. Its rules for that level:
+Hive runs agents on this repo at ACMM level 5. Its rules for that level:
 
 - Agents open PRs on a feature branch and stop there. They never merge
   a PR, never push to `main`, and never remove a hold from their own PR.
   A person reviews the PR and merges it.
-- Only some agents may open PRs (quality, security and CI upkeep). The
-  others may only file issues or give advice.
+- More agents may open PRs than at level 4: the scanner, guide,
+  architect and strategist may open them too, besides quality, security
+  and CI upkeep.
 
 Every agent, Hive or not, also follows [AGENTS.md](../AGENTS.md) and
 the past mistakes in [corrections.jsonl](../corrections.jsonl).

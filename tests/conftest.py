@@ -27,3 +27,12 @@ LOCK_PLATFORM = "darwin/arm64"
 def _one_blis_platform(monkeypatch):
     from ascender.investigation import upstreams
     monkeypatch.setattr(upstreams, "blis_platform", lambda: LOCK_PLATFORM)
+
+
+@pytest.fixture
+def no_pause_floor(monkeypatch):
+    """A test may run a command with `--pause 0`, so it does not wait between
+    its fake Prometheus requests: the default pause, below which a --pause
+    is refused (ascender.recorder.pace), is 0 for that test only."""
+    from ascender.recorder import pace
+    monkeypatch.setattr(pace, "DEFAULT_PAUSE_S", 0.0)

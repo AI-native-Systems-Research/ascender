@@ -104,7 +104,7 @@ import yaml
 from ascender import steps as st
 from ascender import windows as wr
 from ascender.goals import server_role
-from detectors.core import files, scope
+from detectors.core import scope
 
 SCHEMA = "stalls/1"
 FILE = "stalls.json"
@@ -192,7 +192,13 @@ def load_config(workspace: Path) -> tuple[dict[str, Any], Optional[str]]:
     p = Path(workspace) / CONFIG
     if not p.is_file():
         return settings_doc({}), None
-    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        # A typo in a hand-edited file stops this check only, not the tick
+        mark = getattr(exc, "problem_mark", None)
+        line = f" (line {mark.line + 1})" if getattr(mark, "line", None) is not None else ""
+        raise StallError(f"{CONFIG} is not valid YAML{line}") from None
     return settings_doc(doc), hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -624,9 +630,10 @@ def _router_detail(pd: PoolDay, s: int, e: int, kinds: set[str], level: Mapping[
 def rollout_steps(pd: PoolDay, role: str) -> list[bool]:
     """Steps inside an hour where many of the role's pods were replaced: at
     least half of the most servers it had at once, and at least 2, started
-    (or ended) in that hour. One pod replaced is not a rollout."""
+    (or ended) in that hour. One pod replaced is not a rollout. A pod with
+    several engines counts once, as in the churn."""
     mine = [x for x in pd.servers if x.role == role]
-    most = max((sum(1 for x in mine if x.present[i]) for i in range(STEPS)), default=0)
+    most = max((len({x.pod for x in mine if x.present[i]}) for i in range(STEPS)), default=0)
     need = max(2, math.ceil(most / 2))
     churn: list[tuple[int, str, str]] = []
     for x in mine:
@@ -1253,7 +1260,8 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
     for pool in cluster.pools:
         try:
             doc["pools"][pool.id] = check_pool(ws, cluster, pool.id, snap_id, config=config,
-                                               views=views, series=series)
+                                               views=views,
+                                               series=series.scoped(pool.namespace))
         except (OSError, ValueError, KeyError) as exc:
             doc["pools"][pool.id] = {"result": "not known",
                                      "why": f"could not be read: {type(exc).__name__}: {exc}"}
@@ -1372,12 +1380,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/stalls.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,

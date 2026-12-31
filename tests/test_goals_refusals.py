@@ -179,6 +179,20 @@ def test_a_token_count_histogram_has_no_unit():
     assert goals._fmt(512.0, "") == "512.00"
 
 
+def test_a_vllm_size_histogram_is_not_a_time():
+    m, why = goals.parse_measure({"metric": "vllm:request_prompt_tokens (role decode) p95"})
+    assert why is None and m.kind == "histogram"
+    assert not m.seconds
+    assert goals._in_unit(4000.0, m, None) == (4000.0, "")
+
+
+def test_a_vllm_time_histogram_is_still_in_seconds():
+    m, _why = goals.parse_measure({"metric": "vllm:time_to_first_token_seconds (role decode) p95"})
+    assert m.seconds
+    assert goals._in_unit(1.5, m, None) == (1.5, "s")
+    assert goals._in_unit(1.5, m, "ms") == (1500.0, "ms")
+
+
 def test_no_parts_have_no_value():
     m = goals.Measure("epp_ratio", "a", "b")
     assert goals._part_value(m, []) == (None, None, ())

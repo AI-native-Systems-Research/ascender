@@ -258,7 +258,10 @@ Headroom's own settings, `windows.window_hours`, `windows.lookback_hours`,
 standard values), must each be a whole number above 0: a cost model
 that leaves one missing or empty, or gives another value, is refused,
 naming each one, and none is filled in. The cost draft
-gives the standard values. An empty `fleet.gpus_per_pod` (a CPU-only
+gives the standard values. A count read over a lookback other than
+24 hours is turned into a count per day (times 24 / `lookback_hours`),
+and the shown work has that step, so every `/day` figure is per day
+whatever the lookback (issue #370). An empty `fleet.gpus_per_pod` (a CPU-only
 pool, or no DCGM) is allowed: HL-002 then stays in effective pods and
 shows no GPU-second or dollar figure.
 

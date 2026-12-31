@@ -595,7 +595,14 @@ Whatever the standing rule says, these still wait for you:
   (a new pool or router, a new active EPP, a pool with no servers 3 days
   in a row) are put in by `ascender cluster pick-up` while the standing
   rule's `cluster-change` step is on (owner, 2026-12-03), with a dated copy
-  of the old file; they never wait on you. A pool is not retired while its
+  of the old file; they never wait on you. A pool in a namespace no pool
+  is in always waits on you, also under the rule: watching it widens the
+  daily reads (A6, A7). Its card names the new reads and says that days
+  before your yes are not recorded for the pool. With servers and traffic
+  there, the InferencePool's card is the one that asks; the servers card
+  is closed, naming it. `ascender cluster pick-up` refuses any draft that
+  adds such a namespace, also one made with `--file`, and an answer a
+  scheduled run reads waits for a session with you. A pool is not retired while its
   namespace has servers in no endpoint list, or servers it could not
   place. One it can't tell (servers two
   pools claim, say) stays in the inbox: your `declare`, `retire` or `fix`
@@ -607,10 +614,14 @@ Whatever the standing rule says, these still wait for you:
   `--set-prometheus-url URL`, `--set-kube-context NAME` and
   `--set-kube-server URL` (the `kubernetes:` block needs both), and
   `--set-notify-command` / `--clear-notify-command`, and the helper bot's
-  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`.
-  These widen what
+  `--set-helper-command`, `--set-helper-folder` / `--clear-helper-command`,
+  and `--set-min-pause S`. These widen what
   Ascender reads or runs, so only your go puts them in, never the standing
-  rule. With no `--name`, a second change of the same kind on the same day
+  rule. `--set-min-pause S` writes `prometheus.min_pause_s`: the shortest
+  pause between Prometheus requests you allow, from 0 up to the default of
+  0.5 s. Every command that reads Prometheus sends one request at a time,
+  with that pause between them, and its preview says so. A `--pause` below
+  0.5 s is refused unless this setting allows it. With no `--name`, a second change of the same kind on the same day
   gets the next free name (`<name>-2`). A go is refused once
   `cluster.yaml` changed since the draft (another go, or a hand edit):
   the card then says it is out of date, names the change that moved the
@@ -733,6 +744,30 @@ what it would do. With it, in order:
    the state after it are kept in the snapshot.
 4. It writes `snapshot.json` (every part, every file's fingerprint, a token
    scan) and `not_collected.json` (every missing part, and why).
+
+**A tool that asked nothing.** When a tool has nothing to ask for a pool
+(every rule off for it, or a provisional pool headroom skips), it says why,
+and the day's list keeps that in `asked_nothing.json`. The day's verdict
+names each such pool and tool, with the reason, and so does the top of
+`ascender map` for the latest day. That pool's day is not a quiet one for
+that tool: the tool did not look.
+
+**Moving the recording start.** `ascender recording set-start DAY` moves
+`start` in `recording.yaml` and keeps the verdict chain in step. Without
+`--confirm` it only says which days become due or stop being due, and what
+happens to the chain. With `--confirm --by NAME` it keeps the old file as
+`recording.yaml.bak-<day>`, changes only `start`, and adds an event to
+`events.jsonl`. If the chain would wait on a day before the new start that
+is not complete (the daily run never records it), the chain starts again:
+its verdicts, the ledger, `seed.json` and every pool's state move to
+`set-aside/verdicts-<day>/` (never deleted; the seeds stay), and the next
+`ascender snapshot` runs verdicts from the new start. Moving the start
+later over complete days only moves the start. Moving it earlier records
+the new early days, but the chain does not judge them unless you add
+`--restart`; then the verdicts run again offline from the stored days, and
+the next tick runs those days again. A chain that waits on a day before
+the start is named by `ascender snapshot` and `ascender bootstrap status`,
+with this command. It is refused in an unattended session.
 
 **Summed exports.** The EPP's per-request histograms (time to first
 token, request time, time per output token, prompt, answer and cached
@@ -890,13 +925,45 @@ longer asks about it:
   card that names them. A provisional pool whose list names a server
   another pool's list names too gets its card, so the owner can add it
   to that pool.
-- Servers in two pools' endpoint lists are still a card ("in two pools"),
-  with only `wait`. When both are declared pools, nothing in
-  `cluster.yaml` can settle it: the InferencePools' pod selectors
-  overlap. When one is a provisional pool, adding its InferencePool to
-  the other pool settles it (its possible-new-pool card's `declare` with
-  `value:` that pool, or `ascender cluster change draft
-  --why TEXT --by NAME --add-inference-pool POOL=IP`); the card says so.
+- Servers in two pools' endpoint lists are one card ("servers in two
+  pools") per namespace and exact set of pools, not one per pod. It says
+  how many servers they share, names a few of them and counts the rest.
+  A pod also in a third pool's list is on the card for the three pools,
+  not on the first one. The daily view has one "To confirm" line for the
+  set. The card offers only `wait` and `say`, and neither edits anything.
+  `wait` means Ascender stops asking while the overlap lasts; the daily
+  view still shows it. The InferencePools' pod selectors overlap, so the
+  same servers are checked for each pool, and one problem may show up as
+  two findings. If the pools are really one pool behind two routers,
+  declaring both InferencePools under one pool settles it (`ascender
+  cluster change draft --why TEXT --by NAME --add-inference-pool POOL=IP
+  --retire-pool OTHER`); the card says how. When one is a provisional
+  pool, adding its InferencePool to the other pool settles it (its
+  possible-new-pool card's `declare` with `value:` that pool); the card
+  says so.
+- The card stays the same while the overlap lasts, also when a rollout
+  gives every pod a new name. On each later day whose endpoint lists
+  were usable for each of its pools, an open card shows the count that
+  day and the count when first seen. A day whose lists could not be read
+  changes nothing and closes nothing, and the day after it asks nothing
+  new. An overlap that ended and came back gets a new card. A card the
+  owner answered is never written again; its `change-answered` event
+  keeps the pools, the count and the pod names the card showed. Cards
+  written one per pod before this are marked "replaced by" the card for
+  their set of pools.
+- Setup asks about such a set before `cluster.yaml` is written (issue
+  #421). The cluster draft names each set of InferencePools in one read
+  namespace that match the same workloads, picked or not: how many
+  servers they share, all or part of each, and which was not picked. The
+  fast path shows no bundle code until the owner answers each set once
+  with `bootstrap fast draft --overlap SET=ANSWER`: `merge` (one pool
+  with both InferencePools and their routers; never the default),
+  `drop:NAME` (as `--drop` does; the dropped InferencePool may be asked
+  about later if it carries traffic) or `keep` (with the owner's own
+  `--who` and `--quote`). Yes 2 records a keep as a `pool-overlap-kept`
+  event for that exact set; the daily check then writes no card for it,
+  and the daily view still shows its one line. A different set of pools
+  still asks. Nothing extra is read for any of it.
 
 On a day scoped by label, the cards stay, but each offers only choices
 that can be acted on. A `fix` shows the form its value needs in the
@@ -909,8 +976,10 @@ An earlier day's server card (`server-in-no-pool`, `server-in-two-pools`,
 check was read and no longer shows it, and no later stored day shows it
 again. A day that cannot place the servers (an EPP in the namespace gave
 no usable list, or the pods' names are not known) closes nothing, and a
-card about a server in two pools' endpoint lists closes only on a day
-whose lists were read and usable for both pools. A `possible-new-pool` card closes once its InferencePool is
+card about servers in two pools' endpoint lists closes only on a day
+whose lists were read and usable for each of its pools, once no server
+is in all of their lists. When the servers are in another set of pools'
+lists instead, it says so and names that set's card. A `possible-new-pool` card closes once its InferencePool is
 watched as a provisional pool. Only open cards with no answer close, and
 a day ticked again out of order closes nothing newer than itself. The
 card is marked handled by the tick, with why; nothing in `cluster.yaml`
@@ -949,7 +1018,19 @@ Running it twice does nothing new. Other commands, all offline:
 seeds, below),
 `ascender snapshot check --day D` (fingerprints, and a rerun of the verdict
 on a scratch copy), `ascender snapshot labels --day D`, and
-`ascender objective questions|draft|check` (each pool's goals).
+`ascender objective questions|draft|check` (each pool's goals), and
+`ascender objective change draft|approve|reject|list|show`: a change to
+confirmed goals, drafted beside `objective.yaml` with the old and new side
+by side and each saved day's result under both, then the owner's yes with
+the short code (refused unattended; the old file is kept as a dated copy).
+
+A day whose own question list could not be built is recorded with another
+day's list. It stays due, and every later verdict waits on it. The preview,
+`ascender bootstrap status` and `ascender map --top` name the day and the
+error. `ascender snapshot --redo DAY` records one day afresh: a preview
+by default, `--confirm` to run. It moves the day's folder to
+`snapshots/_set-aside/` (never deleted) and logs an event. It refuses a
+day the verdict ledger holds, and a day Prometheus no longer fully holds.
 
 **Seeds: where a pool's memory starts.** The detectors remember past
 windows per pool (`tool-state/<pool>/`). A seed is that memory as of the
@@ -1191,13 +1272,38 @@ offline:
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping
-   (`signals/pending.json`).
+   (`signals/pending.json`), apart from a traffic shape change. A traffic
+   change is a cause, not a problem: alone it is a notice. It opens no
+   finding, and the pool's page says "Traffic changed on these days". A
+   finding with a problem (a flag linked to a goal, a main goal, or idle
+   servers) gets each shape change of its pool on its days, or the day
+   after, as a traffic lead in its question: settings tuned for the old
+   traffic may no longer fit, and the agent names the setting to sweep.
+   The change is looked up by date in `signals/<day>.json`, so one change
+   is a lead for every finding of its days. Growth (a request rate above
+   its normal) still waits for grouping and opens a finding with the
+   "load xk" lead; on a problem finding of the same days it is a "load xk"
+   lead too. A shape flag already on a finding stays there. Watch-only
+   shape flags are none of these.
 4. **The inbox** (`inbox/<item>.md`): a traffic stop, a merge offer, a
    question the loop is not sure of. An item about a finding names it in
    its first line. You answer on the page (`ascender ui`), in chat (the
    `ascender-guide` skill, which follows the `ascender-inbox` skill and runs
    `ascender inbox answer`), or in `inbox/answers/<item>.yaml` from your
    own editor. No code and no agent writes in that folder.
+
+   **When chat asks.** If you started the tick or a finding's work in
+   chat, or wrote in that session, the agent asks about the new items at
+   the end, after the report. `ascender inbox new --since TIME` (TIME:
+   when the run started) lists the items made since then that wait on
+   you, in groups of the same kind and choices, and writes nothing. A group is `ask-now`
+   (the agent asks up to 3 of these one at a time, then asks whether to go
+   on), `can-wait` (a go, a costly step or a long form: one line, it waits
+   in the inbox) or `tell-only` (one line, nothing to choose; an item whose
+   only choices are `wait` and `say` is always this). The card stays the
+   record, and your answer goes through `ascender inbox answer` as always.
+   Chat never asks while an Ascender command still runs, a helper never
+   asks, and an unattended session never asks (`may_ask: false`).
 5. **The daily view** (`views/<day>.md`): what waits on you at the top,
    then each pool side by side, grouped by namespace, with the traffic
    split between pools as context only. A day checked since issue 177
@@ -1214,14 +1320,84 @@ playbook says (`references/grouping.md`): `ascender group draft`, edit,
 progress, most important goal first (`--all` adds the done ones);
 `ascender ask "QUESTION" --who NAME` opens one from your own question.
 
+When the agent is not sure how to group some flags, a grouping question
+(`grouping-unsure`) asks you, and the flags wait. You answer it like any
+other card. `one-case` puts the flags that still wait in one finding.
+`separate` gives each its own finding. `watch-only` opens no finding: the
+flags stop waiting in `signals/pending.json`, and a later sighting waits
+again. `say` needs a note; the flags keep waiting for the next grouping.
+A later grouping that places all the flags also closes the card.
+
+A group whose flags link no goal must say why, with one of two reasons
+in `no_goal`; "not linked to a goal yet" is refused. `monitoring-gap`
+(something can't be seen) ends as "fix the monitoring", naming the goals
+it hides (`hides`), and the simulator exit refuses it. `no-effect`
+(nothing you care about is touched) asks you one question (`no-effect`):
+`goal` names one of the pool's goals (`value:`), `add-goal` says to add one
+first, as an objective change, `close` closes the finding as
+nothing to do. A growth finding needs neither. A flag about waste only
+(an open headroom entry, or a rule that serves only cost) opens nothing in
+a pool whose waste is `off`. In a pool with no `waste` key it waits, and
+one question per pool (`waste-goal`) asks whether waste is a goal there.
+It is asked only once objective.yaml is confirmed, and not again while
+the change your answer drafted waits for your yes.
+`yes` or `no` drafts an objective change that sets the key (`ascender
+objective change list` shows it), so it changes `objective.yaml` only
+after your yes with its short code. The question closes itself once the
+pool has a key.
+
 Your choices on a finding are `ascender case merge|split|close|reopen` and
 `ascender ask`. Each names who, is an event in every finding it touches,
 and refuses when `ASCENDER_UNATTENDED` is set, as it is in a scheduled
-session. A finding that names no goal can be linked to one of its pool's
-goals with `ascender case goal ID --goal G --who NAME --reason WHY`, so a
-traffic replay can use the windows that goal missed. A merge keeps the
+session.
+
+Goals live on a finding's flags. A goal or SLO flag links the goal in its
+key; a rule's flag links each goal of the pool whose kind the rule serves
+(`serves` in `rules/generic/library.yaml`); the agent may link others when
+grouping. A goal's kind comes from its metric: a time histogram is
+latency, an EPP error ratio is reliability, a headroom figure is a waste
+limit. `ascender objective check` names each goal with no kind: only the
+agent links it. The finding's main goal is worked out from its flags'
+goals, in this order: the goal you chose, the goal of an approved plan
+(locked until the round ends or the plan is sent back), a linked goal
+missed on the finding's days, a linked waste limit, then any other linked
+goal, each by priority. The tick, `group apply`, `case goal`, a merge and
+a split work it out again; a change is a `goal-changed` event. A plan
+drafted for another main goal is not approved: the finding goes back to
+Plan. Choose the main goal with `ascender case goal ID --goal G --who
+NAME --reason WHY` (also in place of one already named), or hand it back
+with `--auto`; a traffic replay can then use the windows that goal
+missed. A goal named before goals lived on flags counts as chosen. A merge keeps the
 merged finding's answers to the pool twin's questions (model, chip) when
-both findings are of one pool. The host's own guards are in `references/host-setup.md`.
+both findings are of one pool, and closes the kept finding's own open
+question on the same thing. The host's own guards are in `references/host-setup.md`.
+
+Waste can be a goal of its own, set per pool in `objective.yaml` outside
+the `goals:` list: `waste: {state: "on", by: Avery, at: "2026-12-22",
+servers: may-change, keep_spare: 0}`. The state is `on` or `off`, and
+`off` says who turned it off and on which day; no `waste` key means
+nobody has decided yet. YAML reads a bare `on` as true, so `on`, `"on"`
+and `true` mean the same. `servers` (`may-change`, the default, or
+`fixed`) says whether the number of servers may change, and `keep_spare`
+(0 by default, or per role like `{prefill: 1}`) how many spare servers
+you keep. A key that leaves them out means the defaults, and Ascender
+writes both whenever it writes the key. The goal ID `waste` is kept for
+it: `ascender objective check` refuses a goal in `goals:` with that ID.
+
+Each day, after the goal check, the tick writes `verdict/waste.json`
+(`ascender goals --day D` writes it too, and `--redo` checks it again).
+For a pool whose waste is `on` it lists each entry of the headroom tool
+that day with its figures, each in its own unit and never added into
+one number. The result is `measured`, never met or missed, since waste
+has no target. It is `not known` when the headroom tool wrote nothing
+for the pool that day. What the tool did not measure is listed too:
+entries it held back or skipped, with the reason, blind spots by name,
+and anything else with no saved reply. The page says "no waste found"
+only when there is nothing of that kind. Waste never goes into
+`goals.json`. A finding may have `waste` as its goal for such a pool: set
+it with `ascender case goal`. (A grouping's link to `waste` does not set
+the finding's goal yet.) It always comes last among the pool's goals, and
+the finding's page shows the waste measured, not "not checked".
 
 ## The scheduled run
 
@@ -1714,7 +1890,8 @@ node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
 `twin:fabric`), and never guesses. The chip question also lists what the
 saved pod specs say about the GPU (the `nvidia.com/gpu.product` node
 selector and the catalog name it matches, the nodes, the image and the
-GPUs each server asks for), so you can confirm a name. Answer with a name
+GPUs each server asks for) and the GPU model the day's saved DCGM series
+name for those servers (`modelName`), so you can confirm a name. Answer with a name
 from BLIS's catalog (`ascender case supply ID --key twin:chip --value CHIP
 --who NAME`), then run it again. It reads saved data only and needs no go. Exit 0: built,
 and BLIS accepts it; 1: BLIS refuses it, or a question waits on you; 2: it
@@ -2125,7 +2302,11 @@ No real value goes into the repo either: not the cluster's shape, its
 measurements or the dates of its checks, and not a digest of any of them.
 So that check is local. `scripts/check_no_real_values.py` reads the real
 values from the workspace and searches the files given, or every tracked
-file; it prints only the file, the line and the kind of value. Install it
-once per clone as git's pre-push hook:
+file; it prints only the file, the line and the kind of value. Common data
+center GPU names (such as an H100 or an A100, with or without the vendor,
+size or form) are allowed: many clusters use the same few, and the code and
+docs name them as examples. The script keeps that list itself, the same for
+everyone. A GPU that is not on it is still found. Install it once per clone
+as git's pre-push hook:
 
     .venv/bin/python scripts/check_no_real_values.py --install-hook

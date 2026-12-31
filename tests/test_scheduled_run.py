@@ -74,7 +74,12 @@ def _flag_to_finding(w) -> str:
     out = group.triage(w.ws, {"snapshot_id": DAY, "signals": [sig]})
     assert out["waiting"] == ["fp-spread-1"]
     assert M.next_steps(w.ws, environ={})["flags_waiting"] == 1
-    res = group.apply(w.ws, group.draft(w.ws, grouped_by="grouping agent (test)"))
+    doc = group.draft(w.ws, grouped_by="grouping agent (test)")
+    # The pool has no goals. A monitoring gap asks no question (a no-effect
+    # finding would wait for one: #494), and this path runs no simulator.
+    doc["groups"][0].update(no_goal="monitoring-gap", goal_why="the made-up rule's metric "
+                            "can't be seen")
+    res = group.apply(w.ws, doc)
     (cid,) = res["opened"]
     assert group.read_pending(w.ws) == {}
     return cid
