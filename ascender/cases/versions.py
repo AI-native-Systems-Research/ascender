@@ -516,6 +516,34 @@ def _pool_namespace(ws: Path, day: str, pool_id: str) -> Optional[str]:
     return None
 
 
+def _known_epps(ws: Path, day: str) -> set[str]:
+    """Every router name `day` or today's cluster.yaml knows, for any pool:
+    the EPPs the day's saved traffic names (snapshot.json), and the EPPs of
+    the cluster.yaml the day ran with and of today's."""
+    names: set[str] = set()
+    doc = _load_json(Path(ws) / "snapshots" / day / "snapshot.json")
+    for p in (doc.get("pools") or []) if isinstance(doc, Mapping) else []:
+        v = p.get("variables") if isinstance(p, Mapping) else None
+        epps = v.get("epps") if isinstance(v, Mapping) else None
+        names.update(str(e) for e in epps or [])
+    day_cluster, _ = cluster_of_day(ws, day)
+    try:
+        today: Optional[scope.Cluster] = scope.load_cluster(Path(ws) / "cluster.yaml")
+    except (OSError, ValueError, KeyError):
+        today = None
+    for c in (day_cluster, today):
+        if c is not None:
+            names.update(e.name for e in c.epps)
+    return names
+
+
+def _router_of(pod: str, names: Iterable[str]) -> Optional[str]:
+    """The router a pod belongs to: the longest name it starts with, then
+    "-". So a pod of `epp-canary` is never taken for `epp`'s."""
+    mine = [n for n in names if pod.startswith(n + "-")]
+    return max(mine, key=len) if mine else None
+
+
 def _epp_info(ws: Path, day: str, pool_id: str, epp_names: list[str]) -> Optional[dict]:
     """The commits the pool's active EPP pods reported on `day`, from the
     recorded reply; None when the day did not record it. The question is
@@ -541,13 +569,14 @@ def _epp_info(ws: Path, day: str, pool_id: str, epp_names: list[str]) -> Optiona
         if not rec.get("ok"):
             return {"error": rec.get("error") or f"HTTP {rec.get('http_status')}"}
         rows = (((rec.get("body") or {}).get("data") or {}).get("result")) or []
+        known = _known_epps(ws, day) | set(epp_names)
         commits = sorted({str((r.get("metric") or {}).get("commit")) for r in rows
-                          if any(str((r.get("metric") or {}).get("pod", "")).startswith(n + "-")
-                                 for n in epp_names) and (r.get("metric") or {}).get("commit")})
+                          if _router_of(str((r.get("metric") or {}).get("pod", "")), known)
+                          in epp_names and (r.get("metric") or {}).get("commit")})
         others = sorted({str((r.get("metric") or {}).get("pod")) for r in rows
                          if (r.get("metric") or {}).get("commit") and (r.get("metric") or {})
-                         .get("pod") and not any(str(r["metric"]["pod"]).startswith(n + "-")
-                                                 for n in epp_names)})
+                         .get("pod") and _router_of(str(r["metric"]["pod"]), known)
+                         not in epp_names})
         return {"commits": commits, "asked": q.get("time"), "other_pods": others}
     return None
 
