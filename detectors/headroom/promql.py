@@ -483,11 +483,13 @@ def _parse(name: str, promql: str, window: str, payload: dict) -> QueryResult:
 
     if rtype == "scalar":
         ts, val = data.get("result", [None, None])
-        if val is None:
+        value = core_replies.sample_value(val)
+        if value is None:
+            # A NaN (0/0) or an infinity is missing, never a number.
             return QueryResult(name, promql, window, is_empty=True, result_type=rtype)
         return QueryResult(
             name, promql, window,
-            samples=({"labels": {}, "value": float(val)},), result_type=rtype,
+            samples=({"labels": {}, "value": value},), result_type=rtype,
         )
 
     if not rows:
@@ -495,10 +497,15 @@ def _parse(name: str, promql: str, window: str, payload: dict) -> QueryResult:
         # this file: HL-003 lives or dies on it.
         return QueryResult(name, promql, window, is_empty=True, result_type=rtype)
 
+    # A series whose value is a NaN (0/0) or an infinity is left out: missing,
+    # never a number. With none left, the result is EMPTY.
     samples = tuple(
-        {"labels": dict(r.get("metric", {})), "value": float(r["value"][1])}
+        {"labels": dict(r.get("metric", {})), "value": v}
         for r in rows
+        for v in (core_replies.series_value(r),) if v is not None
     )
+    if not samples:
+        return QueryResult(name, promql, window, is_empty=True, result_type=rtype)
     return QueryResult(name, promql, window, samples=samples, result_type=rtype)
 
 

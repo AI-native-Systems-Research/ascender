@@ -1842,11 +1842,8 @@ def parse_vector(resp: dict[str, Any], label: str = "pod"
         key = series.get("metric", {}).get(label)
         if key is None:
             continue
-        try:
-            value = float(series["value"][1])
-        except (KeyError, IndexError, TypeError, ValueError):
-            continue
-        if math.isnan(value) or math.isinf(value):
+        value = core_replies.series_value(series)
+        if value is None:
             continue   # missing, never 0
         out[key] = value
     return out
@@ -1858,12 +1855,9 @@ def parse_vector_multi(resp: dict[str, Any], labels: tuple[str, ...]
     for series in ((resp or {}).get("data", {}).get("result", []) or []):
         m = series.get("metric", {})
         keyed = {lab: m.get(lab, "") for lab in labels}
-        try:
-            value = float(series["value"][1])
-        except (KeyError, IndexError, TypeError, ValueError):
-            continue
-        if math.isnan(value) or math.isinf(value):
-            continue
+        value = core_replies.series_value(series)
+        if value is None:
+            continue   # missing, never 0
         out.append((keyed, value))
     return out
 
@@ -1872,13 +1866,7 @@ def parse_scalar(resp: dict[str, Any]) -> Optional[float]:
     results = (resp or {}).get("data", {}).get("result", []) or []
     if not results:
         return None
-    try:
-        value = float(results[0]["value"][1])
-    except (KeyError, IndexError, TypeError, ValueError):
-        return None
-    if math.isnan(value) or math.isinf(value):
-        return None
-    return value
+    return core_replies.series_value(results[0])
 
 
 def is_empty_result(resp: dict[str, Any]) -> bool:
