@@ -6,7 +6,8 @@ worst, one line about that file: the tick, `bootstrap status` and
 `bootstrap report` still end without a traceback.
 
 Each case here passes. A case that does not pass yet is left out, and comes
-in with its fix. Made-up temp workspaces only.
+in with its fix. The tick can't go through a day without cluster.yaml, so for
+that file it stops with one line that names it. Made-up temp workspaces only.
 """
 from __future__ import annotations
 
@@ -35,14 +36,6 @@ OWNER_FILES = [
 ]
 KINDS = ["not-utf8", "folder"]
 
-# The tick still stops on these. Each comes in with its fix.
-TICK_NOT_YET = {
-    ("cluster.yaml", "not-utf8"),
-    ("cluster.yaml", "folder"),
-    ("objective.yaml", "not-utf8"),
-    ("rules/watch-only.yaml", "not-utf8"),
-}
-
 CASES = [(f, k) for f in OWNER_FILES for k in KINDS]
 
 
@@ -70,7 +63,7 @@ def _env(tmp_path) -> dict[str, str]:
     return {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path)}
 
 
-@pytest.mark.parametrize("rel, kind", [c for c in CASES if c not in TICK_NOT_YET])
+@pytest.mark.parametrize("rel, kind", [c for c in CASES if c[0] != "cluster.yaml"])
 def test_the_tick_goes_on(ws, rel, kind):
     _break(ws, rel, kind)
     out: list[str] = []
@@ -99,3 +92,34 @@ def test_a_cost_model_that_cant_be_read_is_named_and_left_as_it_is(ws, kind):
                                                     "left as it is, since it can't be read")]
     p = ws / "cost-models" / "oak.yaml"
     assert p.is_dir() if kind == "folder" else p.read_bytes().startswith(b"# caf\xe9")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_cluster_yaml_that_cant_be_read_stops_the_tick_in_one_line(ws, kind):
+    _break(ws, "cluster.yaml", kind)
+    out: list[str] = []
+    assert tick.run(ws, snapshots=[DAY], confirm=True, out=out.append) == 1
+    stopped = [line for line in out if line.startswith("STOPPED: cluster.yaml cannot be read: ")]
+    assert len(stopped) == 1 and str(ws / "cluster.yaml") in stopped[0]
+    assert DAY not in tick.ticked(ws)
+
+
+def test_an_objective_yaml_that_is_not_utf8_stops_only_the_goal_check(ws):
+    _break(ws, "objective.yaml", "not-utf8")
+    out: list[str] = []
+    tick.run(ws, snapshots=[DAY], confirm=True, out=out.append)
+    assert [line for line in out
+            if line.startswith("  goal check: STOPPED: objective.yaml can't be read: ")]
+    assert any(line.startswith("Tick took ") for line in out)
+
+
+def test_a_watch_only_file_that_is_not_utf8_leaves_the_day_to_tick_once_it_is_fixed(ws):
+    _break(ws, "rules/watch-only.yaml", "not-utf8")
+    out: list[str] = []
+    tick.run(ws, snapshots=[DAY], confirm=True, out=out.append)
+    assert [line for line in out if line.startswith("  flags: STOPPED: ")
+            and "watch-only.yaml can't be read" in line]
+    assert DAY not in tick.ticked(ws)
+    (ws / "rules" / "watch-only.yaml").unlink()
+    tick.run(ws, snapshots=[DAY], confirm=True, out=[].append)
+    assert DAY in tick.ticked(ws)

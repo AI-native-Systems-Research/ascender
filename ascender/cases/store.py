@@ -397,7 +397,8 @@ def snapshot_baseline(workspace: Path, snapshot_id: str) -> dict[str, Any]:
 
 
 def goal_priorities(workspace: Path) -> dict[str, dict[str, int]]:
-    """pool -> goal id -> priority, from objective.yaml (empty without one).
+    """pool -> goal id -> priority, from objective.yaml (empty without one,
+    or with one that can't be read: the goal check names that file).
     A pool whose waste key is "on" has the goal `waste` too, always last:
     one more than the pool's lowest priority (ascender/waste.py)."""
     import yaml
@@ -405,7 +406,11 @@ def goal_priorities(workspace: Path) -> dict[str, dict[str, int]]:
     p = Path(workspace) / "objective.yaml"
     if not p.is_file():
         return {}
-    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    try:
+        text = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {}
+    doc = yaml.safe_load(text) or {}
     out: dict[str, dict[str, int]] = {}
     for pid, g in (doc.get("pools") or {}).items():
         prios = {str(x.get("id")): int(x.get("priority") or 0)
