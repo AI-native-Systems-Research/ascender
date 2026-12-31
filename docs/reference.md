@@ -2086,7 +2086,9 @@ server's own queue. A goal that gets worse is named as a side effect. So
 is a rise in the share of requests that did not complete (dropped, timed
 out, or still queued or running at the end): the time goals count only
 requests that finished, so a change that sheds load would otherwise look
-like a gain. Collect copies `compare.json` and `check.json` into the
+like a gain. `compare.json` also holds the preemptions of the requests in
+the problem's windows, before and after. Collect copies
+`compare.json` and `check.json` into the
 study (`sim/<run>/`), and the draft answer cites them as "measured (sim)".
 The draft must also carry each sim_check warning of the plan word for
 word, and the warning for the value the run set, when that value is
@@ -2120,7 +2122,14 @@ own artifact lacks those it refuses and the sweep says so. `compare.json`
 then holds each value's before and after on every goal, the front, and
 the best value for the finding's goal (the best median over the seeds; a
 value after which fewer requests complete is never the best; on a tie the
-current value wins). The answer must say that `blis front`'s scores only
+current value wins). When the finding's goal is waste, the best value is
+the one that saves most preemptions among the values that keep every
+judged goal met on every seed. A judged goal is a service goal the twin
+meets on every seed before the change; the others are listed as not
+tested and refuse no value. BLIS leaves a request's preemption count out
+when it is 0, so a missing count is read as 0. With no judged goal, or
+when no seed has requests to count both before and after, no value is
+picked, and `best` says why. The answer must say that `blis front`'s scores only
 rank the values tried in this run: that sentence is one of the run's
 warnings, so the draft is refused until it carries it.
 
