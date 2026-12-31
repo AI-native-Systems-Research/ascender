@@ -1413,8 +1413,10 @@ one number. The result is `measured`, never met or missed, since waste
 has no target. It is `not known` when the headroom tool wrote nothing
 for the pool that day. What the tool did not measure is listed too:
 entries it held back or skipped, with the reason, blind spots by name,
-and anything else with no saved reply. The page says "no waste found"
-only when there is nothing of that kind. Waste never goes into
+and anything else with no saved reply. A day the headroom tool marks its
+own data degraded or untrusted (telemetry scraping was broken) says so,
+with the tool's reason. The page says "no waste found" only when there is
+nothing of that kind. Waste never goes into
 `goals.json`. A finding may have `waste` as its goal for such a pool: set
 it with `ascender case goal`. (A grouping's link to `waste` does not set
 the finding's goal yet.) It always comes last among the pool's goals, and

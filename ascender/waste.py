@@ -22,6 +22,11 @@ them back, can't see them (a blind spot), or skipped them, or a question it
 asked had no saved reply. Each is listed, and `value_text` names them, so a
 reader never takes one for "no waste".
 
+A day the tool marks its own data as not trusted (`run.data_trust` degraded
+or untrusted: telemetry scraping was broken, which gives low or zero
+figures that look like good news) keeps that mark and its reason, and
+`value_text` says so. Such a day never says "no waste found".
+
 Like the goal check, it reads only the snapshot and objective.yaml, and a
 day that has a result keeps it unless asked (`ascender goals --redo`).
 """
@@ -42,7 +47,7 @@ MEASURED, NOT_KNOWN = "measured", "not known"
 WHAT = "Waste: capacity the pool spends on nothing (the headroom tool's figures)"
 
 
-def _entries(doc: Mapping[str, Any]) -> dict[str, list[Any]]:
+def _entries(doc: Mapping[str, Any]) -> dict[str, Any]:
     """One headroom output's entries with their figures (`entries`), and what
     it did not measure: entries held back, blind spots, entries skipped, and
     what else had no saved reply (a skipped entry already says so itself)."""
@@ -71,11 +76,17 @@ def _entries(doc: Mapping[str, Any]) -> dict[str, list[Any]]:
     ids = {s["entry_id"] for s in skipped}
     no_reply = {str(m.get("needed_by") or m.get("label") or "a question")
                 for m in doc.get("replies_not_recorded") or [] if isinstance(m, Mapping)}
-    return {"entries": found, "held_back": held, "not_seen": blind, "skipped": skipped,
-            "no_reply": sorted(no_reply - ids)}
+    out: dict[str, Any] = {"entries": found, "held_back": held, "not_seen": blind,
+                           "skipped": skipped, "no_reply": sorted(no_reply - ids)}
+    run = doc.get("run") if isinstance(doc.get("run"), Mapping) else {}
+    trust = run.get("data_trust")
+    if isinstance(trust, str) and trust and trust != "ok":
+        out["data_trust"] = trust
+        out["data_trust_why"] = run.get("data_trust_reason") or "no reason given"
+    return out
 
 
-def value_text(got: Mapping[str, list[Any]]) -> str:
+def value_text(got: Mapping[str, Any]) -> str:
     """Each entry's figures in their own units, never added up, then the
     names of what was not measured. "no waste found" only when there is
     nothing of either kind."""
@@ -93,6 +104,8 @@ def value_text(got: Mapping[str, list[Any]]) -> str:
         ("can't be seen", got["not_seen"]),
         ("skipped", [s["entry_id"] for s in got["skipped"]]),
         ("no saved reply for", got["no_reply"])) if names]
+    if got.get("data_trust"):
+        gaps.append(f"the tool's data was {got['data_trust']} that day")
     if gaps and not parts:
         parts = ["no figure, and not everything was measured"]
     return "; ".join(parts + gaps) or "no waste found"
@@ -193,6 +206,8 @@ def lines(doc: Mapping[str, Any]) -> list[str]:
                     for h in p.get("held_back") or []]
             out += [f"{pid} waste   skipped: {s['entry_id']} ({s['why']})"
                     for s in p.get("skipped") or []]
+            if p.get("data_trust"):
+                out.append(f"{pid} waste   data {p['data_trust']}: {p.get('data_trust_why')}")
         elif p.get("result") == NOT_KNOWN:
             out.append(f"{pid} waste: not known ({p.get('why')})")
     return out
