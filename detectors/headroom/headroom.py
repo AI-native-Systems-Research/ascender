@@ -58,7 +58,7 @@ from detectors.headroom.config import (
     setting_problems, setting_problems_text,
 )
 from detectors.headroom.errors import (
-    ConfigError, LedgerError, PreflightError, PrometheusUnreachable,
+    ConfigError, LedgerError, NoValue, PreflightError, PrometheusUnreachable,
     QueryError, ReplayMismatch, ScopeUnavailable, StateError, StatusError,
     ValidationError, ValueNotGiven,
 )
@@ -1479,7 +1479,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             try:
                 produced.append(build(ctx))
             except (ScopeUnavailable, promql.ReplyNotRecordedError,
-                    ValueNotGiven) as exc:
+                    ValueNotGiven, NoValue) as exc:
                 # Skipped, not measured: no row is written for it, so its
                 # history neither ages nor closes. Never a zero.
                 skipped.append(_skipped_entry(entry_id, exc))
@@ -1977,6 +1977,9 @@ def _skipped_entry(entry_id: str, exc: Exception) -> dict:
     elif isinstance(exc, ValueNotGiven):
         kind = "value_not_given"
         reason = exc.reason
+    elif isinstance(exc, NoValue):
+        kind = "no_value"
+        reason = str(exc)
     else:
         kind = ("epp_rules_stopped" if isinstance(exc, EppRulesStopped)
                 else "scope_unavailable")

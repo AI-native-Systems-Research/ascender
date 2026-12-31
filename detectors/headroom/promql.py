@@ -38,8 +38,8 @@ from detectors.core import safety as core_safety
 from detectors.core import scope as core_scope
 from detectors.core import timing as core_timing
 from detectors.headroom.errors import (
-    ConfigError, EppRulesStopped, ForbiddenHostError, PreflightError,
-    PrometheusUnreachable, QueryError, ScopeUnavailable, ScopingError,
+    ConfigError, EppRulesStopped, ForbiddenHostError, NoValue,
+    PreflightError, PrometheusUnreachable, QueryError, ScopeUnavailable, ScopingError,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -310,7 +310,7 @@ class QueryResult:
         """The scalar, or an exception. Never a substituted zero."""
         v = self.value
         if v is None:
-            raise QueryError(
+            raise NoValue(
                 f"query {self.name!r} returned no data; refusing to substitute "
                 f"a value. promql={self.promql!r}"
             )

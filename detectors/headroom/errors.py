@@ -19,6 +19,13 @@ class QueryError(LedgerError):
     """A single query failed after its retries. Distinct from an EMPTY result."""
 
 
+class NoValue(QueryError):
+    """A question was answered, but with no number: an empty reply, or a NaN
+    (an average over a day that counted no prompts). The entry that needs it
+    is skipped with this reason, never built on a zero; the run's other
+    entries go on (issue #635)."""
+
+
 class ValidationError(LedgerError):
     """A harness invariant was violated. Exit 2 when it is a replay mismatch."""
 
