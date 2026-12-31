@@ -13,6 +13,10 @@
   the same way, so a script inside a script (`sh -c 'exec vllm serve ...
   --api-key X'`) is covered too. A script that can't be split is withheld
   whole when a flag in it says secret.
+- The exec commands of a container's probes and lifecycle hooks are read
+  the same way as its args and commands. A probe's or hook's HTTP header
+  whose name says secret is withheld (`Authorization`,
+  `Proxy-Authorization` and `Cookie` too).
 - The `kubectl.kubernetes.io/last-applied-configuration` annotation repeats
   the whole spec, env values too: it is withheld. `managedFields` is dropped.
 - ConfigMaps: a key whose name says token, password, secret, key or
@@ -45,9 +49,17 @@ TOKEN_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)"),
 )
 #: Also removed when cleaning text, but too loose to check for: it matches
-#: ordinary code (`token = ...`) too.
-LOOSE_PATTERN = re.compile(r"(?i)\b(password|passwd|secret|token|api[_-]?key)(\s*[=:]\s*)"
-                           r"(?!\[removed)[^\s,;\"']{4,}")
+#: ordinary code (`token = ...`) too. The name and the value may be quoted,
+#: and the value may be a list, as in the line vLLM logs at start
+#: (`non-default args: {'api_key': ['X']}`, `Namespace(api_key='X')`): a
+#: list is removed whole. A value may hold a `]` (`password=X]Y`), so
+#: neither form stops at one. Brackets that close the line around a list
+#: (`Namespace(api_key=['X'])`) are kept. The name may end a longer one (`VLLM_API_KEY=X`,
+#: `HF_TOKEN=X`), as an env file or an env dump has it.
+LOOSE_PATTERN = re.compile(r"(?i)(?<![A-Za-z0-9])(password|passwd|secret|token|api[_-]?key)"
+                           r"(['\"]?\s*[=:]\s*['\"]?)"
+                           r"(?!\[removed)(?:\[[^\]\n]*\][^\s,;\"']*?(?=[)}\]]*(?:[\s,;\"']|$))"
+                           r"|[^\s,;\"']{4,})")
 #: One pattern over bytes for the fast check of big files.
 _FAST = re.compile(rb"sha256~|eyJ|[Bb][Ee][Aa][Rr][Ee][Rr]\s|gh[pousr]_|hf_|sk-|AKIA|-----BEGIN ")
 
@@ -55,7 +67,8 @@ _FAST = re.compile(rb"sha256~|eyJ|[Bb][Ee][Aa][Rr][Ee][Rr]\s|gh[pousr]_|hf_|sk-|
 #: and "." and each part is compared whole, so `--hf-token` and `HF_TOKEN`
 #: are secrets but `--tokenizer` and `--max-num-batched-tokens` are not.
 SECRET_PARTS = frozenset({"token", "password", "passwd", "pass", "pwd", "secret", "secrets",
-                          "key", "apikey", "credential", "credentials", "auth", "bearer"})
+                          "key", "apikey", "credential", "credentials", "auth", "bearer",
+                          "authorization", "cookie"})
 
 
 def is_secret_name(name: str) -> bool:
@@ -326,6 +339,28 @@ def _args(args: Iterable[Any]) -> list[Any]:
     return out
 
 
+#: Where else a container holds a command or request headers: its probes
+#: and its lifecycle hooks.
+_PROBES = ("livenessProbe", "readinessProbe", "startupProbe")
+_HOOKS = ("postStart", "preStop")
+
+
+def _handler(h: Any) -> None:
+    """A probe or hook: its `exec.command` is read as `args` are, and an
+    `httpGet` header whose name says secret is withheld."""
+    if not isinstance(h, dict):
+        return
+    ex = h.get("exec")
+    if isinstance(ex, dict) and "command" in ex:
+        ex["command"] = _args(ex["command"])
+    get = h.get("httpGet")
+    if isinstance(get, dict) and isinstance(get.get("httpHeaders"), list):
+        for hd in get["httpHeaders"]:
+            if isinstance(hd, dict) and "value" in hd:
+                if is_secret_name(str(hd.get("name", ""))):
+                    hd["value"] = WITHHELD
+
+
 def _containers(spec: Mapping[str, Any], reviewed: frozenset[str]) -> None:
     for key in ("containers", "initContainers", "ephemeralContainers"):
         for c in spec.get(key) or []:
@@ -336,6 +371,12 @@ def _containers(spec: Mapping[str, Any], reviewed: frozenset[str]) -> None:
             for k in ("args", "command"):
                 if k in c:
                     c[k] = _args(c[k])
+            for k in _PROBES:
+                _handler(c.get(k))
+            hooks = c.get("lifecycle")
+            if isinstance(hooks, dict):
+                for k in _HOOKS:
+                    _handler(hooks.get(k))
 
 
 def _pod_specs(obj: Any) -> Iterable[dict[str, Any]]:
