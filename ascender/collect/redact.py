@@ -293,12 +293,21 @@ def _script(text: str) -> str:
                     hide_next = True
                 continue
         else:
-            # Only an unquoted `NAME=` is an assignment: a quoted word
-            # (`bash -c 'HF_TOKEN=x vllm'`) is a script, read below.
+            # Unquoted `NAME=value` or quoted single-word `'NAME=value'`
+            # (`exec env 'HF_TOKEN=x' vllm`); quoted multi-word strings
+            # (`bash -c 'HF_TOKEN=x vllm'`) are scripts, read below.
             name, eq, _val = raw.partition("=")
             if eq and _ENV_NAME.fullmatch(name) and is_secret_name(name):
                 out.append(f"{name}={_quote(WITHHELD)}")
                 continue
+            vname, veq, vval = value.partition("=")
+            if veq and vval == WITHHELD and _ENV_NAME.fullmatch(vname) and is_secret_name(vname):
+                out.append(raw)
+                continue
+            if not any(ch.isspace() for ch in value):
+                if veq and _ENV_NAME.fullmatch(vname) and is_secret_name(vname):
+                    out.append(_quote(f"{vname}={WITHHELD}"))
+                    continue
         if any(ch.isspace() for ch in value):
             inner = _script(value)
             out.append(raw if inner == value else _quote(inner))

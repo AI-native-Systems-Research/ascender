@@ -611,6 +611,20 @@ def test_inline_secret_redaction_is_idempotent():
     assert twice == once
 
 
+def test_quoted_single_word_secret_assignments_are_redacted():
+    for cmd in (
+        "exec env 'HF_TOKEN=avery-quoted-1' vllm serve m",
+        'exec env "HF_TOKEN=avery-quoted-2" vllm serve m',
+    ):
+        once = redact._args([cmd])[0]
+        assert "avery-quoted-" not in once
+        assert "vllm serve m" in once
+        assert redact._args([once]) == [once]
+
+    kept = "exec env 'CUDA_VISIBLE_DEVICES=0' vllm serve m"
+    assert redact._args([kept]) == [kept]
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [
