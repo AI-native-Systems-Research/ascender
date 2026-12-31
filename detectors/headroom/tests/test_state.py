@@ -75,6 +75,29 @@ def test_an_untrusted_run_cannot_close_an_entry(db):
     )
 
 
+def test_a_contaminated_first_day_does_not_set_the_baseline(db):
+    """A broken scrape gives low numbers. If the entry is first seen on such
+    a day, that low number must not become the baseline, or the close-out
+    threshold (a share of the baseline) is too low ever to reach.
+    """
+    apply_run(db, "W24-20261101", 4.0, entry_id=ENTRY,
+              stale_endpoints=9.0, data_trust="untrusted")
+    row = fetch(db, ENTRY)
+    assert row["baseline_value"] is None
+    assert row["peak_value"] is None
+
+    for window in ("W24-20261102", "W24-20261103", "W24-20261104",
+                   "W24-20261105"):
+        apply_run(db, window, 1000.0, entry_id=ENTRY)
+    row = fetch(db, ENTRY)
+    assert row["baseline_value"] == 1000.0
+    assert row["baseline_window"] == widx_of("W24-20261102")
+
+    for window in ("W24-20261106", "W24-20261107", "W24-20261108"):
+        apply_run(db, window, 50.0, entry_id=ENTRY)
+    assert state_of(db, ENTRY) == "closed"
+
+
 def test_close_out_is_blocked_while_stale_endpoints_are_nonzero(db):
     """§9.5. Non-zero is the threshold, not "high".
 

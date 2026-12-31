@@ -714,6 +714,10 @@ class Ledger:
         judgement = ("sufficient_coverage" if cov["sufficient"]
                      else "insufficient_coverage")
         this_window_is_data = coverage["state"] == "data"
+        # Baseline and peak come from data windows only. A contaminated
+        # window is a gap: its low numbers from a broken scrape must not
+        # become the baseline the close-out threshold is measured against.
+        counts = has_value and this_window_is_data
 
         events: list[tuple[str, str, Optional[float], Optional[float]]] = []
 
@@ -738,8 +742,8 @@ class Ledger:
                  1 if this_window_is_data else 0,
                  1 if (this_window_is_data and has_value) else 0,
                  value, unit, tier, rank, score,
-                 value, w if has_value else None,
-                 value, w if has_value else None, _now()),
+                 value if counts else None, w if counts else None,
+                 value if counts else None, w if counts else None, _now()),
             )
             self.conn.commit()
             events.append(
@@ -772,9 +776,9 @@ class Ledger:
         baseline_window = existing["baseline_window"]
         peak = existing["peak_value"]
         peak_window = existing["peak_window"]
-        if has_value and (peak is None or value > peak):
+        if counts and (peak is None or value > peak):
             peak, peak_window = value, w
-        if baseline is None and has_value:
+        if baseline is None and counts:
             baseline, baseline_window = value, w
 
         # Streaks, recomputed from the stored data windows.
