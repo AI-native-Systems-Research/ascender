@@ -25,6 +25,9 @@ a list of what it can do.
   once, and findings from them say they are early.
 - `ascender bootstrap status` says what is done, what waits and until when.
   `ascender bootstrap report` says what setup did.
+- Setup turns on the goal, traffic shape, stall and router checks. The
+  tier and busy-period checks only watch until you add them to
+  `turned_on:` in `rules/watch-only.yaml`.
 
 ### The daily run
 

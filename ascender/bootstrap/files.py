@@ -12,9 +12,13 @@ drafted with them (issue #192), and the same yes writes them:
 **shape.yaml.** Cautious default bands for every pool (shape.DEFAULT_BANDS,
 under `defaults:`), so the shape check can fire on a new workspace.
 
-**rules/watch-only.yaml.** `turned_on:` with the six checks that start
-watch-only (signals.NEW_SOURCES), so they open findings from day one.
-Taking one out of `turned_on:` turns it off again. Not drafted with
+**rules/watch-only.yaml.** `turned_on:` with four of the six checks that
+start watch-only (signals.NEW_SOURCES), so they open findings from day one:
+setup_on(). The tier and busy-period checks stay watch-only for now
+(signals.SETUP_OFF; owner, 2026-12-31): a pool with one tier can still be
+flagged `unprotected`, and a busy-time miss of an hour or more is also an
+SLO window miss. Taking one out of `turned_on:` turns it off again, and adding
+one turns it on. Not drafted with
 `--checks-off`. A watch-only.yaml that is there already is left as it is,
 with its per-pool entries; the one-time checks question (ascender
 .checks_review) asks which checks to turn on once a week of days is stored.
@@ -288,8 +292,13 @@ def render_recording(start: str, day: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# shape.yaml and rules/watch-only.yaml: the six checks on (issue #192)
+# shape.yaml and rules/watch-only.yaml: the new checks on (issue #192)
 # --------------------------------------------------------------------------- #
+
+def setup_on() -> tuple[str, ...]:
+    """The new checks setup turns on: signals.NEW_SOURCES less signals.SETUP_OFF."""
+    from ascender import signals
+    return tuple(c for c in signals.NEW_SOURCES if c not in signals.SETUP_OFF)
 
 
 def render_shape(day: str) -> str:
@@ -308,11 +317,13 @@ def render_shape(day: str) -> str:
 
 def render_watch_only(day: str) -> str:
     from ascender import signals
+    off = " and ".join(signals.SETUP_OFF)
     return "\n".join([
         f"# Drafted by `ascender bootstrap files draft` on {day}.",
         "# These checks open findings. Take one out of turned_on to turn it off: its",
         "# flags are then only for watching.",
-        f"turned_on: [{', '.join(signals.NEW_SOURCES)}]"]) + "\n"
+        f"# {off} start only watching; add one to turned_on to turn it on.",
+        f"turned_on: [{', '.join(setup_on())}]"]) + "\n"
 
 
 # --------------------------------------------------------------------------- #
@@ -507,7 +518,7 @@ def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence
     """Draft each file that is not there yet, in bootstrap/files-draft/.
     Writes nothing else. `allow_empty`: repos.yaml with no clone yet (the
     fast path's default; owner, 2026-12-15). `checks_off`: no
-    rules/watch-only.yaml, so the six new checks stay watch-only. Once the
+    rules/watch-only.yaml, so all six new checks stay watch-only. Once the
     step's own three files are all there, nothing is drafted: a workspace
     set up before is asked about the checks in the inbox instead."""
     ws = Path(ws)
@@ -571,9 +582,10 @@ def draft(ws: Path, *, by: str, clones: Sequence[str] = (), components: Sequence
     if WATCH_ONLY in todo:
         from ascender import signals
         texts[WATCH_ONLY] = render_watch_only(day)
-        lines.append(f"{WATCH_ONLY}: the checks {', '.join(signals.NEW_SOURCES)} are on, so "
+        lines.append(f"{WATCH_ONLY}: the checks {', '.join(setup_on())} are on, so "
                      "they open findings from the first day. Take one out of turned_on to "
-                     "turn it off.")
+                     f"turn it off. {' and '.join(signals.SETUP_OFF)} only watch for now; add one "
+                     "to turned_on to turn it on.")
         notes.append("Once a week of days is stored, one inbox item shows what each check "
                      "found and asks which to keep on.")
     elif checks_off and WATCH_ONLY not in have:

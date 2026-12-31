@@ -111,7 +111,9 @@ def test_a_new_workspace_gets_the_look_back(ws):
     _week(ws)
     iid = cr.ask(ws, DAYS[6])
     text = inbox.item_text(inbox.find_item(ws, iid))
-    assert "Setup turned these six checks on" in text
+    assert ("Setup turned slo, shape, stalls, routers on, so each opens findings, and "
+            "left tiers and busy only watching") in text
+    assert "**tiers** (off, only watching)" in text and "**slo** (on)" in text
 
 
 # --------------------------------------------------------------------------- #

@@ -533,22 +533,34 @@ def test_a_probe_from_an_earlier_day_with_no_finished_day_says_run_it_again_now(
 
 
 # --------------------------------------------------------------------------- #
-# shape.yaml and rules/watch-only.yaml: the six checks on (issue #192)
+# shape.yaml and rules/watch-only.yaml: the new checks on (issue #192)
 # --------------------------------------------------------------------------- #
 
 
-def test_the_six_checks_are_on_and_shape_has_default_bands_only_after_the_yes(ws, clones):
+def test_four_checks_are_on_and_shape_has_default_bands_only_after_the_yes(ws, clones):
     from ascender import shape, signals
     res = _draft(ws, clones)
     assert not (ws / files.SHAPE).exists() and not (ws / files.WATCH_ONLY).exists()
     assert signals.load_turned_on(ws) == set()
     _yes(ws, res)
-    assert signals.load_turned_on(ws) == set(signals.NEW_SOURCES)
+    # Tiers and busy only watch on a new workspace (owner, 2026-12-31).
+    assert signals.load_turned_on(ws) == {"slo", "shape", "stalls", "routers"}
+    assert any("tiers and busy only watch for now" in line for line in res["lines"])
     config, _ = shape.load_config(ws)
     assert config[shape.DEFAULTS_KEY]["bands"] == shape.DEFAULT_BANDS
     # Any pool, named in shape.yaml or not, gets the default bands.
     assert shape._settings(config, "pool-a")["bands"] == shape.DEFAULT_BANDS
     assert any("Take one out of turned_on" in line for line in res["lines"])
+
+
+def test_tiers_and_busy_turn_on_when_added_to_the_drafted_file(ws, clones):
+    from ascender import signals
+    _yes(ws, _draft(ws, clones))
+    p = ws / files.WATCH_ONLY
+    text = p.read_text()
+    assert "tiers and busy start only watching; add one to turned_on" in text
+    p.write_text(text.replace("turned_on: [", "turned_on: [tiers, busy, "))
+    assert signals.load_turned_on(ws) == set(signals.NEW_SOURCES)
 
 
 def test_checks_off_drafts_no_watch_only_file(ws, clones):

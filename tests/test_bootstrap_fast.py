@@ -768,7 +768,8 @@ def test_a_draft_with_every_part_and_the_bundle(owner):
 
     # The summary says what was left at a default.
     for words in ("no clones in repos.yaml", "cost values empty", "The guard",
-                  "The skill links", "the six new checks", "open findings from day one",
+                  "The skill links", "four new checks", "open findings from day one",
+                  "The tier and busy-period checks only watch for now",
                   "shape.yaml with the cautious default bands"):
         assert words in got["out"], words
 
@@ -1022,9 +1023,10 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     assert (o.ws / "cluster.yaml").is_file()
     for n in ("recording.yaml", "repos.yaml", "collect.yaml"):
         assert (o.ws / n).is_file()
-    # The six new checks are on and shape.yaml has the default bands (issue #192).
+    # Four new checks are on (tiers and busy only watch) and shape.yaml has the
+    # default bands (issue #192).
     from ascender import shape, signals
-    assert signals.load_turned_on(o.ws) == set(signals.NEW_SOURCES)
+    assert signals.load_turned_on(o.ws) == {"slo", "shape", "stalls", "routers"}
     assert shape.load_config(o.ws)[0][shape.DEFAULTS_KEY]["bands"] == shape.DEFAULT_BANDS
     drafted = yaml.safe_load((fast.stage(o.ws) / "bootstrap" / "files-draft" /
                               "recording.yaml").read_text())

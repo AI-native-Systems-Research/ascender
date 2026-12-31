@@ -297,7 +297,7 @@ in this skill's folder.
 Three small files: `recording.yaml` (the first day to record),
 `repos.yaml` (where the code clones are) and `collect.yaml` (which env
 values may be stored). The draft adds `shape.yaml` (default shape bands)
-and `rules/watch-only.yaml` (six new checks on, so they open findings).
+and `rules/watch-only.yaml` (four new checks on; tiers and busy only watch).
 
 This step needs a finished day: a whole UTC day that Prometheus fully
 holds. On a new cluster there is none yet, and status shows this step
