@@ -471,6 +471,9 @@ def test_prepare_scales_the_traffic_turns_on_the_detector_and_counts_each_run(lw
     assert reqs[0] < reqs[1] < reqs[2] < reqs[3]
     # A warning the draft answer must carry, not only a known gap.
     assert prep.material["warnings"][0] == blis_adapter.LOAD_GAP
+    # It ran one saved day's traffic: "safe for that day's traffic" (#487).
+    assert prep.material["warnings"][-1] == blis_adapter.day_gap(DAY)
+    assert "safe for that day's traffic" in blis_adapter.day_gap(DAY)
     assert spec["warnings"] == prep.material["warnings"]
     assert prep.material["load"]["values"] == [1.2, 1.5, 2]
     assert any(line.startswith("load xk:") for line in prep.summary)
@@ -549,6 +552,7 @@ def test_one_server_fewer_falls_back_to_the_busiest_problem_window_and_says_so(t
                                "problem's windows (10:15 to 10:20 UTC, 120 requests)")
     assert warns[1].startswith("the day's busiest window can't be read (")
     assert "at the day's peak the pool may still need that server" in warns[1]
+    assert warns[-1] == blis_adapter.day_gap(DAY)
     assert spec["warnings"] == warns
     doc = RUN.run(ctx.prep_dir)
     assert doc["windows"]["compared"] == 1 and doc["windows"]["from"] == "10:15"
@@ -603,6 +607,7 @@ def test_one_server_fewer_runs_on_the_days_busiest_window(tmp_path, monkeypatch)
                                "window (18:00 to 18:05 UTC, 600 requests), with its warm-up "
                                "from 17:00")
     assert "the twin was not checked there" in warns[1]
+    assert warns[-1] == blis_adapter.day_gap(DAY)
     assert spec["change"]["what"].endswith("on the day's busiest window (18:00 UTC) and its "
                                            "warm-up")
     doc = RUN.run(ctx.prep_dir)

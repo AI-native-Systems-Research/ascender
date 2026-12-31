@@ -549,6 +549,28 @@ def test_the_simulator_is_refused_when_the_finding_names_no_goal(world, monkeypa
     refused(lambda: _sim(w), "the finding names a goal")
 
 
+@pytest.mark.parametrize("setting", ["load xk", "one server fewer"])
+def test_a_capacity_question_needs_no_goal_for_the_simulator(world, monkeypatch, setting):
+    """Load xk and one server fewer check every goal of the pool, so the
+    exit does not ask for the finding's own goal (#487)."""
+    w = world
+    fakes(monkeypatch)
+    _running(w)
+    cur = copy.deepcopy(LEADS)
+    cur[3]["setting"] = setting
+    send(w, cur, after="the first list")
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(w.case_id)
+    c["goal"] = {"goal_id": None}
+    q.save(c)
+    res = _sim(w)
+    assert (res["rung"], _case(w)["escalation"]["setting"]) == (2, setting)
+    probs: list[str] = []
+    assert exits._goal({"goal": {"goal_id": None}}, probs, setting) is None and probs == []
+    exits._goal({"goal": {"goal_id": None}}, probs, SETTING)
+    assert probs and "the finding names a goal" in probs[0]
+
+
 # --------------------------------------------------------------------------- #
 # Can't model it: rung 3, or named as untested
 # --------------------------------------------------------------------------- #

@@ -738,6 +738,58 @@ def test_no_problem_window_stops(w):
     assert T.read_unfit(w.study) is None
 
 
+def _capacity_round(w, setting, goal=False):
+    """The finding's simulator round is for `setting` (the exit's
+    escalation), and it names no goal unless `goal`."""
+    q = store.LocalWorkQueue(w.ws)
+    c = q.get(CASE)
+    c["escalation"] = {"to": "simulator", "rung": 2, "lead": 1, "setting": setting}
+    if not goal:
+        c["goal"] = {"goal_id": None, "priority": 1, "why": None}
+    q.save(c)
+
+
+@pytest.mark.parametrize("setting", ["load xk", "one server fewer"])
+def test_a_capacity_question_with_no_problem_window_takes_the_days_busiest(w, setting):
+    """A capacity question checks every goal of the pool, so it needs no
+    missed window and no hour that looked off: its traffic is the day's
+    busiest window with its warm-up hour (#487)."""
+    _capacity_round(w, setting)
+    w.router(lambda t: 90.0 if at("18:00") <= t < at("18:30") else 60.0)
+    w.router_sizes()
+    w.build()
+    doc, rec = w.files()
+    assert TR.problems(doc) == [] and rec["day_peak"] is True
+    assert (rec["span"]["start"], rec["span"]["end"]) == ("17:00", "18:05")
+    assert [r["warm_up"] for r in rec["windows"]] == [True] * 12 + [False]
+    assert "the day's busiest 5-minute window" in rec["span"]["from"]["what"]
+    assert "busiest 5-minute window only" in (w.study / "twin" / TR.TRAFFIC).read_text()
+    peak = TR.day_peak(w.ws, CASE, DAY)
+    assert yaml.safe_load(peak["traffic"]) == doc
+
+
+def test_a_capacity_question_on_a_missed_goal_keeps_the_missed_windows(w):
+    """A finding on a missed goal builds its traffic from the missed
+    windows, as before, also when its round is a capacity question."""
+    _capacity_round(w, "one server fewer", goal=True)
+    w.usual()
+    w.build()
+    _doc, rec = w.files()
+    assert (rec["span"]["start"], rec["span"]["end"]) == ("09:00", "11:00")
+    assert "the windows goal ttft-p95 missed" in rec["span"]["from"]["what"]
+    assert "day_peak" not in rec
+
+
+def test_a_setting_that_is_no_capacity_question_still_needs_a_problem_window(w):
+    _capacity_round(w, "max_num_seqs")
+    w.router()
+    w.router_sizes()
+    with pytest.raises(TR.TrafficError, match="no problem window"):
+        w.build()
+    assert TR.capacity_question({"escalation": {"to": "rung3", "setting": "load"}}) is None
+    assert TR.capacity_question({}) is None
+
+
 def test_no_problem_window_once_the_day_is_settled_is_the_round_s_answer(w):
     """The floor ran and the day's goal verdict says the goal missed no
     window: building again finds no window again, every day. So it is
