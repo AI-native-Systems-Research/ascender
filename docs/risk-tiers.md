@@ -51,7 +51,7 @@ Changes to `ascender/`, `detectors/`, `scripts/`, `tests/` or
 - **Tests cover the change**, and a test would fail without it
   (rubric). The author runs the tests for the changed code from the
   project's `.venv` and names them in the PR (convention).
-- **Coverage floors** (enforced): `scripts/coverage.sh` fails the CI run
+- **Coverage floors** (enforced): the `suite` job fails the CI run
   if total coverage drops below `fail_under` in `[report]` of
   `.coveragerc`, or any one file drops below `fail_under` in
   `[file_floor]`.

@@ -50,7 +50,8 @@ gh issue list -R $R --state all --limit 1000 --json state \
 gh run list -R $R --workflow test.yml --branch main --status success \
   --limit 1 --json databaseId,headSha,createdAt,updatedAt
 
-# Coverage and test counts from that run (put its databaseId in ID)
+# Coverage and test counts from that run (put its databaseId in ID).
+# Each of the four shards prints its own count: add them up.
 gh run view -R $R ID --log \
   | grep -E ' TOTAL |Per-file coverage floor| passed'
 ```

@@ -3,7 +3,7 @@
 Two rules, both enforced here rather than trusted:
 
 1. NO TEST MAKES A NETWORK CALL. `requests.get` and `requests.post` are
-   replaced for the whole session with functions that raise. A test that
+   replaced during each test here with functions that raise. A test that
    somehow reaches the real transport fails loudly instead of quietly hitting
    something. This is the test-side mirror of the package's own single-host
    allowlist.
@@ -43,8 +43,12 @@ class NetworkCallAttempted(AssertionError):
     pass
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _ban_network():
+@pytest.fixture(autouse=True)
+def _ban_network(monkeypatch):
+    """Per test, not per session: a session-wide ban would stay on for the
+    tests of other folders that run later in the same process. Set through
+    monkeypatch, so a test's own patch of requests is undone before the ban
+    is: undone after it, that patch would put the ban back."""
     import requests
 
     def boom(*args, **kwargs):
@@ -54,14 +58,8 @@ def _ban_network():
             f"to need live data, add a fixture entry."
         )
 
-    original = (requests.get, requests.post, requests.request)
-    requests.get = boom
-    requests.post = boom
-    requests.request = boom
-    try:
-        yield
-    finally:
-        requests.get, requests.post, requests.request = original
+    for name in ("get", "post", "request"):
+        monkeypatch.setattr(requests, name, boom)
 
 
 @pytest.fixture(autouse=True)

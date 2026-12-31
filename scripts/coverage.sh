@@ -3,6 +3,8 @@
 # both floors in .coveragerc: the total, then each file on its own
 # (scripts/check_file_coverage.py). Uses this checkout's .venv (system
 # python3 may hold kubernetes, and the detectors refuse to run under it).
+# .github/workflows/test.yml runs the same steps split over four machines:
+# change them in both places.
 #   scripts/coverage.sh [pytest args...]
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

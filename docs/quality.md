@@ -7,8 +7,9 @@ each one. There is no dashboard page; each signal lives where it is made.
 
 The `tests` workflow (`.github/workflows/test.yml`) runs on every pull
 request and on every push to `main`. It installs Ascender in a `.venv`
-and runs the full test suite under coverage (`scripts/coverage.sh -q -n
-auto`).
+and runs the full test suite under coverage. The suite is split by test
+file into four `shard` jobs. The `suite` job then puts their coverage
+together and checks the floors.
 
 - **Where to see it:** the checks on each pull request, and the
   repo's **Actions** tab.
@@ -20,8 +21,8 @@ One coverage floor covers `ascender/`, `detectors/` and `scripts/`. It
 is `fail_under` in `.coveragerc`. If coverage drops below it, the CI run
 fails.
 
-- **Where to see it:** the coverage report at the end of the "Tests
-  under coverage" step in each CI run's log. It lists each file below 100%,
+- **Where to see it:** the coverage report in the `suite` job's
+  "Coverage floors" step in each CI run's log. It lists each file below 100%,
   lowest first.
 - **Locally:** `scripts/coverage.sh` runs the full suite under coverage and
   prints the same report. It takes a while.
