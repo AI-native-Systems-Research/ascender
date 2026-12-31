@@ -6,7 +6,9 @@
   Secret keeps only the Secret's name and key; it was never in the reply.
 - Container args and commands: a value after a flag whose name says token,
   password, secret, key or credential is withheld, as are inline shell
-  variable assignments (`NAME=value`) whose name says the same. That holds
+  variable assignments (`NAME=value`, `NAME+=value`) whose name says the
+  same. A quoted `'NAME=a b'` is one value, withheld whole, except after
+  `-c` (`bash -c 'NAME=a vllm'`), where it is a script. That holds
   inside a shell wrapper's script too (`sh -c "vllm serve ... --api-key X"`): in a
   string with spaces in it, the word after such a flag is withheld. The
   string is split into shell words as a shell does (quoted parts joined
@@ -148,8 +150,24 @@ def _env(env: Iterable[Any], reviewed: frozenset[str]) -> list[Any]:
 _SCRIPT_FLAG = re.compile(r"""(?<![^\s'"])(-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*)""")
 #: A bare word that is the next flag, not a value.
 _FLAG_WORD = re.compile(r"-{1,2}[A-Za-z0-9][A-Za-z0-9_.\-]*(?:=.*)?", re.DOTALL)
-#: A shell variable name in an inline assignment (`NAME=value`).
+#: A shell variable name in an inline assignment (`NAME=value`, or
+#: `NAME+=value`, which adds to it).
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: The option before a shell's script (`sh -c`, `bash -lc`, `su --command`).
+#: A quoted `'NAME=a b'` after one is a script; anywhere else it is one
+#: value (`env 'NAME=a b'`), withheld whole.
+_SCRIPT_OPT = re.compile(r"-[A-Za-z]*c[A-Za-z]*|--command")
+
+
+def _secret_var(name: str) -> bool:
+    """Whether `name`, the part before `=`, is a shell variable whose name
+    says secret. A `+` at its end (`NAME+=value`) is not part of the name."""
+    name = name[:-1] if name.endswith("+") else name
+    return bool(_ENV_NAME.fullmatch(name)) and is_secret_name(name)
+
+
+def _after_script_opt(prev: Optional[str]) -> bool:
+    return prev is not None and bool(_SCRIPT_OPT.fullmatch(prev))
 #: Characters that end a word outside quotes (besides white space).
 _OPERATORS = set(";&|()<>")
 
@@ -182,13 +200,26 @@ def _closing(text: str, i: int, open_: str, close: str) -> int:
     raise _Unsplit(f"an open {open_}")
 
 
+def _backtick_end(text: str, i: int) -> int:
+    """The index just past the backtick that closes the one at i."""
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+        elif text[j] == "`":
+            return j + 1
+        else:
+            j += 1
+    raise _Unsplit("an open backtick")
+
+
 def _words(text: str) -> list[tuple[bool, str, str]]:
     """The script as (is a word, its text, its value) parts, in order: the
     words, and what lies between them (spaces, line ends, `&&`, `;` ...).
     One word may be several quoted and bare parts joined
-    (`'a'"'"'b'` is a'b), as the shell reads it. `$(...)` and `${...}`
-    stay as they are, inside their word. _Unsplit when a quote or a
-    bracket is not closed."""
+    (`'a'"'"'b'` is a'b), as the shell reads it. `$(...)`, `${...}` and
+    `` `...` `` stay as they are, inside their word. _Unsplit when a quote,
+    a backtick or a bracket is not closed."""
     out: list[tuple[bool, str, str]] = []
     i, n = 0, len(text)
     while i < n:
@@ -236,10 +267,19 @@ def _words(text: str) -> list[tuple[bool, str, str]]:
                         val.append(text[i:j])
                         i = j
                         continue
+                    if d == "`":
+                        j = _backtick_end(text, i)
+                        val.append(text[i:j])
+                        i = j
+                        continue
                     val.append(d)
                     i += 1
             elif c == "$" and i + 1 < n and text[i + 1] in "({":
                 j = _closing(text, i + 1, text[i + 1], ")" if text[i + 1] == "(" else "}")
+                val.append(text[i:j])
+                i = j
+            elif c == "`":
+                j = _backtick_end(text, i)
                 val.append(text[i:j])
                 i = j
             else:
@@ -284,12 +324,15 @@ def _script(text: str) -> str:
         return text
     out: list[str] = []
     hide_next = False
+    prev: Optional[str] = None              # the word before, in this command
     for is_word, raw, value in parts:
         if not is_word:
             out.append(raw)
             if raw in _OPERATORS:
                 hide_next = False           # the flag's command ended
+                prev = None
             continue
+        script_opt, prev = _after_script_opt(prev), value
         if hide_next and not _next_flag(raw, value):
             out.append(_quote(WITHHELD))
             hide_next = False
@@ -306,21 +349,22 @@ def _script(text: str) -> str:
                     hide_next = True
                 continue
         else:
-            # Unquoted `NAME=value` or quoted single-word `'NAME=value'`
-            # (`exec env 'HF_TOKEN=x' vllm`); quoted multi-word strings
-            # (`bash -c 'HF_TOKEN=x vllm'`) are scripts, read below.
+            # Unquoted `NAME=value` or quoted `'NAME=value'`
+            # (`exec env 'HF_TOKEN=x' vllm`, `env 'HF_TOKEN=a b' vllm`); a
+            # quoted string after `-c` (`bash -c 'HF_TOKEN=x vllm'`) is a
+            # script, read below.
             name, eq, _val = raw.partition("=")
-            if eq and _ENV_NAME.fullmatch(name) and is_secret_name(name):
+            if eq and _secret_var(name):
                 out.append(f"{name}={_quote(WITHHELD)}")
                 continue
             vname, veq, vval = value.partition("=")
-            if veq and vval == WITHHELD and _ENV_NAME.fullmatch(vname) and is_secret_name(vname):
+            if veq and vval == WITHHELD and _secret_var(vname):
                 out.append(raw)
                 continue
-            if not any(ch.isspace() for ch in value):
-                if veq and _ENV_NAME.fullmatch(vname) and is_secret_name(vname):
-                    out.append(_quote(f"{vname}={WITHHELD}"))
-                    continue
+            if veq and _secret_var(vname) and (
+                    not script_opt or not any(ch.isspace() for ch in value)):
+                out.append(_quote(f"{vname}={WITHHELD}"))
+                continue
         if any(ch.isspace() for ch in value):
             inner = _script(value)
             out.append(raw if inner == value else _quote(inner))
@@ -334,18 +378,25 @@ def _args(args: Iterable[Any]) -> list[Any]:
     or `--hf-token x`, as its own words or inside a script (_script)."""
     out: list[Any] = []
     hide_next = False
+    prev: Optional[str] = None
     for a in args or []:
         if not isinstance(a, str):
             out.append(a)
+            prev = None
             continue
+        script_opt, prev = _after_script_opt(prev), a
         if hide_next:
             out.append(WITHHELD)
             hide_next = False
             continue
         name, eq, val = a.partition("=")
-        if eq and val == WITHHELD and _ENV_NAME.fullmatch(name) and is_secret_name(name):
-            out.append(a)
-            continue
+        if eq and _secret_var(name):
+            if val == WITHHELD:
+                out.append(a)
+                continue
+            if not script_opt:             # one value (`env`, `NAME=a b`), not a script
+                out.append(f"{name}={WITHHELD}")
+                continue
         if any(ch.isspace() for ch in a):
             out.append(_script(a))
             continue
@@ -358,11 +409,9 @@ def _args(args: Iterable[Any]) -> list[Any]:
                     out.append(a)
                     hide_next = True
                 continue
-        else:
-            name, eq, _val = a.partition("=")
-            if eq and _ENV_NAME.fullmatch(name) and is_secret_name(name):
-                out.append(f"{name}={WITHHELD}")
-                continue
+        elif eq and _secret_var(name):        # `bash -c HF_TOKEN=x`
+            out.append(f"{name}={WITHHELD}")
+            continue
         out.append(a)
     return out
 
