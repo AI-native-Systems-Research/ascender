@@ -8,34 +8,46 @@ listed here are the authoritative record; this file gives a quick overview.
 
 ## Near-term (in progress or on the queue)
 
-### Traffic-driven attribution — watch first, name later (issue [#177](https://github.com/AI-native-Systems-Research/ascender/issues/177))
-Ascender today asks what pools to watch at setup. This three-step change
-switches it to watching first, based on EPP endpoint lists, and asking for
-names only once traffic is seen. That removes a setup step and lets Ascender
-start watching provisional pools on day one.
-
 ### Turn the six watch-only checks on for new workspaces (issue [#192](https://github.com/AI-native-Systems-Research/ascender/issues/192))
-Six checks (SLO, shape, tiers, busy, stalls, routers) start watch-only. New
-owners who never edit `rules/watch-only.yaml` never see findings from them.
-This change turns all six on for new workspaces during bootstrap (with the
-owner's yes), adds a default `shape.yaml` with cautious bands, and sends
-existing workspaces one inbox item to ask which checks they want on.
+The code is merged: setup turns on six checks (SLO, shape, tiers, busy,
+stalls, routers), with the owner's yes, and existing workspaces are asked
+once which checks they want on. What is left is a noise check on stored
+days, to see if any default opens too many findings.
 
-### UI: show hand-edited config files in the Config tab (issue [#35](https://github.com/AI-native-Systems-Research/ascender/issues/35))
-Most settings can only be changed by hand today. The Config tab (added in
-PR [#174](https://github.com/AI-native-Systems-Research/ascender/pull/174)) shows no view of them. This change adds a read-only display of each
-config file's current values, using the same loaders the daily run uses, so
-the page and the next tick agree.
+---
+
+## First release: 0.1.0
+
+Ascender has no tagged release yet. The first one is `0.1.0`: ready to use,
+but commands and file formats may still change. It can be made when all of
+these are true:
+
+- [x] **Watch traffic first, ask for names later** is on `main` (issue
+      [#177](https://github.com/AI-native-Systems-Research/ascender/issues/177)).
+- [ ] **The six checks are settled** (issue [#192](https://github.com/AI-native-Systems-Research/ascender/issues/192)): the
+      noise check is done, and any default that is too noisy is fixed or
+      left off.
+- [ ] **One clean setup on a new workspace**, from install until
+      `ascender bootstrap status` says setup is done, with no fix by hand.
+- [ ] **A changelog is started**: a `CHANGELOG.md` that says what is in
+      `0.1.0`.
+- [ ] **No known case where Ascender saves a secret.** Open now: issues
+      [#617](https://github.com/AI-native-Systems-Research/ascender/issues/617) and [#623](https://github.com/AI-native-Systems-Research/ascender/issues/623).
+- [ ] **CI passes on the commit to be released.**
+
+Making the release is a maintainer's step: set the version in
+`pyproject.toml`, tag the commit and publish. No agent does it.
 
 ---
 
 ## Mid-term (planned)
 
-### Edit config files from the UI
-The Config tab will show config files read-only first (above). The next step
-is an owner-gated write path: draft a change, check it with the loader, show
-the diff, ask for a go, write a dated copy, record an event. Each file needs
-its own flow.
+### Edit more config files from the UI
+The Config tab can change `cluster.yaml`, rule settings and baselines (PR
+[#96](https://github.com/AI-native-Systems-Research/ascender/pull/96)). It shows the other hand-edited config files read-only.
+The next step is an owner-gated write path for those: draft a change, check
+it with the loader, show the diff, ask for a go, write a dated copy, record
+an event. Each file needs its own flow.
 
 ### Shape findings to the simulator
 The shape check flags traffic changes (rate, prompt size, answer size, model
