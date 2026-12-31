@@ -134,6 +134,15 @@ points there.
   busiest window only. The idle flag alone is no such lead: uneven load is
   not spare room. The finding's question says when no role has room, and
   why.
+- When the pool missed a service goal on the day you test, don't suggest
+  removing a server. If you have a good reason to suggest it anyway, say
+  which goal was missed and why removing a server is still worth a look.
+- A finding whose main goal is waste can sweep a vLLM setting. The run
+  picks the value that saves most preemptions among the values that keep
+  every judged goal met on every seed. A judged goal is a service goal the
+  twin meets on every seed before the change; the others are listed as not
+  tested. Say "safe for the goals tested", never "safe". When the run can't
+  count the saving, it picks nothing.
 - A workload shape flag that the request rate rose above its normal: at
   what load does a goal break? A simulator lead, `kind: traffic`, `setting:
   load` (k = 1.2, 1.5 and 2 unless you name one).

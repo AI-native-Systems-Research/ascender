@@ -38,7 +38,9 @@ max_num_seqs is the first pool's engine value in the scenario (so a sweep
 over it has a best value, N); a pool with max_num_seqs N+1000 refuses
 mid-run, as `engine-refusal` does. $FAKE_BLIS_FAIL_AT=N:S fails (as
 `fail` does) only the run of a pool with max_num_seqs N and seed S, so one
-value of a sweep can fail partway through. With `--detectors settle` the
+value of a sweep can fail partway through. $FAKE_BLIS_PREEMPT=N gives
+each row a `preemptions` field: 1 when max_num_seqs is below N, else 0
+(with no $FAKE_BLIS_PREEMPT the rows have no such field). With `--detectors settle` the
 Result has `reports.saturation` as BLIS v0.26.0 writes it (cmd/
 result_emit.go): `final.settle` and `detail` (state, reason, ...). The
 state is OVERLOADED when a window's trace_rate is above
@@ -185,6 +187,9 @@ FAKE = textwrap.dedent('''\
                              "ended_us": arrival + e2e, "completion_index": k,
                              "prompt_tokens": 100, "output_tokens": 50,
                              "instance": "instance_0"})
+                preempt = os.environ.get("FAKE_BLIS_PREEMPT")
+                if preempt and isinstance(seqs, int):
+                    rows[-1]["preemptions"] = 1 if seqs < int(preempt) else 0
         rows = [r for r in rows if r["arrival_us"] < horizon]
         refusals, dropped = [], rows[len(rows) // 2:] if mode == "engine-refusal" else []
         for r in dropped:

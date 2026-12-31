@@ -2120,7 +2120,13 @@ own artifact lacks those it refuses and the sweep says so. `compare.json`
 then holds each value's before and after on every goal, the front, and
 the best value for the finding's goal (the best median over the seeds; a
 value after which fewer requests complete is never the best; on a tie the
-current value wins). The answer must say that `blis front`'s scores only
+current value wins). When the finding's goal is waste, the best value is
+the one that saves most preemptions among the values that keep every
+judged goal met on every seed. A judged goal is a service goal the twin
+meets on every seed before the change; the others are listed as not
+tested and refuse no value. With no judged goal, or when the run's rows
+carry no preemption counts, no value is picked, and `best` says why. The
+answer must say that `blis front`'s scores only
 rank the values tried in this run: that sentence is one of the run's
 warnings, so the draft is refused until it carries it.
 
