@@ -18,6 +18,18 @@ into rules/fitted.yaml, keeping every rule the owner changed
 (ascender.rules.adopt, as for any refit); `keep` leaves the fit as it is.
 A new draft that fits the same is not asked. Never approved by Ascender:
 a refit can turn rules on or off.
+
+A pool that joined after setup (an applied `add_pool` edit of
+cluster.yaml, issue #423) has no fit yet. Once a full day of it is stored,
+the same run drafts its fit (ascender.rules.onboard) and its cost model
+(ascender.rules.costdraft), beside each other in
+rules/drafts/onboard-<pool>-<day>/, and writes one `pool-onboarding` inbox
+item that says what is left for the owner. It is asked once per pool (the
+"onboarding" key in the same state file). `adopt` puts the drafted fit in
+use as `refit` does; `later` leaves it. Nothing in use is written: not
+rules/fitted.yaml, baselines/, cost-models/ or objective.yaml. When every
+pool joined later, none is offered: that is a first setup (as
+`ascender bootstrap status` counts it).
 """
 from __future__ import annotations
 
@@ -28,8 +40,8 @@ from typing import Any, Callable, Mapping, Optional
 
 import yaml
 
-from ascender import inbox, ledger
-from ascender.rules import discover, onboard
+from ascender import inbox, ledger, pool_state
+from ascender.rules import costdraft, discover, onboard
 from detectors.core import facts, files, scope
 
 KIND = "early-refit"
@@ -38,6 +50,13 @@ WEEK = 7
 CHOICES = [
     {"choice": "refit", "means": "put the new fit in use (rules you changed are kept)"},
     {"choice": "keep", "means": "keep the current fit"},
+]
+#: A pool that joined after setup, once a full day of it is stored.
+ONBOARD_KIND = "pool-onboarding"
+ONBOARD_KEY = "onboarding"
+ONBOARD_CHOICES = [
+    {"choice": "adopt", "means": "put the drafted checks in use for the pool"},
+    {"choice": "later", "means": "leave the pool's checks off for now"},
 ]
 
 
@@ -79,6 +98,94 @@ def _current(ws: Path) -> dict[str, Any]:
     return (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("pools") or {}
 
 
+def _joined_later(ws: Path, cluster: scope.Cluster) -> set[str]:
+    """The pools an applied `add_pool` edit of cluster.yaml added; none
+    when every pool did (then it is a first setup)."""
+    from ascender.bootstrap import status
+    added = status._applied_ops(ws, "add_pool") & set(cluster.pool_ids())
+    return set() if added == set(cluster.pool_ids()) else added
+
+
+def _left_lines(ws: Path, pid: str, folder: str, cost: dict[str, Any]) -> list[str]:
+    """What the pool still needs, each with how to give it."""
+    from ascender.bootstrap import status
+    missing = pool_state.pool_state(ws, pid).missing
+    out = []
+    if "rule fitting" in missing:
+        out.append(f"- Its checks: the draft is {folder}/fitted.yaml (report.md says why each "
+                   "rule is on, off or blind). Answer `adopt` to put it in use, or run "
+                   f"`ascender rules adopt --pool {pid} --draft {folder}`.")
+    if "cost model" in missing:
+        if cost.get("path"):
+            out.append(f"- Its cost model: the draft is {cost['path']}. Give the values it "
+                       "marks for you (the GPU price and the rest) with `ascender bootstrap "
+                       f"cost --pool {pid} --set KEY=VALUE`, which shows the file before "
+                       "anything is written.")
+        else:
+            out.append(f"- Its cost model: not drafted ({cost.get('why')}). Run `ascender "
+                       f"rules cost-draft --pool {pid}` once that is fixed.")
+    if "baselines" in missing:
+        out.append("- Its baselines: `ascender bootstrap baselines` writes its first "
+                   "\"none yet\" file on your yes.")
+    goals = status._goal_pools(ws)
+    if goals is not None and pid not in goals:
+        out.append(f"- Its goals: objective.yaml gives none for pool {pid} yet.")
+    return out
+
+
+def _offer_onboarding(ws: Path, cluster: scope.Cluster, pid: str, doc: dict[str, Any], *,
+                      dry_run: bool, at: Optional[str], out: Callable[[str], None]) -> None:
+    """Draft a pool that joined later, and ask once (see the module text)."""
+    stored = discover.pool_days(ws, cluster.pool(pid).namespace)
+    if not stored:
+        doc["nothing"].append({"pool": pid, "why": "joined after setup; no full day of it "
+                                                   "is stored yet"})
+        return
+    asked = _asked(ws, pid)
+    if ONBOARD_KEY in asked:
+        doc["nothing"].append({"pool": pid, "why": "asked before"})
+        return
+    if dry_run:
+        doc["asked"].append({"pool": pid, "stage": ONBOARD_KEY, "would": True})
+        out(f"would draft pool {pid}'s checks and cost model, and ask")
+        return
+    try:
+        res = onboard.onboard(ws, pid, cluster=cluster)
+    except onboard.OnboardError as exc:
+        doc["nothing"].append({"pool": pid, "why": str(exc)})
+        return
+    folder = res.folder.relative_to(ws).as_posix()
+    cost: dict[str, Any] = {}
+    try:
+        facts.cost_model_path(ws, pid)
+    except facts.FactsError:
+        try:
+            made = costdraft.draft(ws, pid, day=res.day, cluster=cluster)
+            cost["path"] = Path(made["path"]).resolve().relative_to(ws).as_posix()
+        except (costdraft.CostDraftError, OSError, ValueError) as exc:
+            cost["why"] = str(exc)
+    day = (at or ledger.now_text())[:10]
+    key = [pid, ONBOARD_KEY]
+    iid = inbox.item_id(day, ONBOARD_KIND, key)
+    body = "\n".join([
+        f"Pool {pid} joined after setup: an applied edit of cluster.yaml added it. "
+        f"{len(stored)} full day(s) of it are stored, so Ascender drafted what it needs. "
+        "Nothing is in use yet: no daily check runs for the pool, and the other pools' "
+        "checks are the same as before.", "",
+        "What is left for you:", "",
+        *_left_lines(ws, pid, folder, cost), "",
+        "`later` leaves the pool as it is; the commands above still work then."])
+    inbox.write_item(ws, day=day, kind=ONBOARD_KIND, key=key,
+                     title=f"Set up pool {pid}, which joined after setup?", body=body,
+                     choices=ONBOARD_CHOICES, cluster_id=cluster.cluster_id, pool_id=pid,
+                     refs=[f"{folder}/report.md"], created_by=BY, at=at)
+    asked[ONBOARD_KEY] = {"item": iid, "draft": folder, **cost}
+    files.atomic_write_text(_state_path(ws, pid), json.dumps(asked, indent=1) + "\n")
+    doc["asked"].append({"pool": pid, "stage": ONBOARD_KEY, "item": iid, "draft": folder,
+                         **cost})
+    out(f"waits on you: {iid}: set up pool {pid}, which joined after setup?")
+
+
 def check(ws: Path, *, pool: Optional[str] = None, dry_run: bool = False,
           at: Optional[str] = None, out: Callable[[str], None] = print) -> dict[str, Any]:
     """{"asked": [...], "nothing": [...]}."""
@@ -86,10 +193,16 @@ def check(ws: Path, *, pool: Optional[str] = None, dry_run: bool = False,
     cluster = scope.load_cluster(ws / "cluster.yaml")
     fits = _current(ws)
     doc: dict[str, Any] = {"asked": [], "nothing": [], "dry_run": dry_run}
+    later: Optional[set[str]] = None
     for pid in ([pool] if pool else cluster.pool_ids()):
         fitted_on = str((fits.get(pid) or {}).get("fitted_on") or "")
         if not fitted_on:
-            doc["nothing"].append({"pool": pid, "why": "no fit yet"})
+            if later is None:
+                later = _joined_later(ws, cluster)
+            if pid in later:
+                _offer_onboarding(ws, cluster, pid, doc, dry_run=dry_run, at=at, out=out)
+            else:
+                doc["nothing"].append({"pool": pid, "why": "no fit yet"})
             continue
         stored = len(discover.pool_days(ws, cluster.pool(pid).namespace))
         st = stage(ws, pid, fitted_on, stored)

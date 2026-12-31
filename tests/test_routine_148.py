@@ -54,7 +54,8 @@ TABLE = {
                    "grouping-unsure", "which-case", "merge-offer", "due", "no-effect"},
     "daily-checks": {"metric-change", "rule-change", "rule-promotion", "early-refit",
                      "objective-change", "pool-change", "rule-approval", "baselines-update",
-                     "checks-review", "rule-lint", "waste-goal"},
+                     "checks-review", "rule-lint", "waste-goal",
+                     "pool-onboarding"},
     "handoffs": {"handoff"},
 }
 

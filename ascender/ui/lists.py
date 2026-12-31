@@ -43,7 +43,7 @@ NEW_CLASS = {
                                "hand-score", "code-review", "objective-change", "handoff",
                                "follow-up", "rung3-results", "fact-approval",
                                "rule-approval", "rule-promotion", "rule-change",
-                               "baselines-update", "early-refit")},
+                               "baselines-update", "early-refit", "pool-onboarding")},
     "setup": "tell-only",
     "rule-lint": "tell-only",
 }
