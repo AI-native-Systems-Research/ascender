@@ -125,6 +125,7 @@ More in [docs/architecture.md](docs/architecture.md).
 | [docs/reference.md](docs/reference.md) | How each part works, in detail |
 | `docs/starter/index.html` | An illustrated tour (open it in a browser) |
 | [references/host-setup.md](references/host-setup.md) | Guarding your agent host |
+| [CHANGELOG.md](CHANGELOG.md) | What each version holds |
 
 ## Tests
 
