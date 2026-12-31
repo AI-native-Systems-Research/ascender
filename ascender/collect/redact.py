@@ -15,7 +15,8 @@
   whole when a flag in it says secret.
 - The exec commands of a container's probes and lifecycle hooks are read
   the same way as its args and commands. A probe's or hook's HTTP header
-  whose name says secret, or is Authorization, is withheld.
+  whose name says secret is withheld (`Authorization`,
+  `Proxy-Authorization` and `Cookie` too).
 - The `kubectl.kubernetes.io/last-applied-configuration` annotation repeats
   the whole spec, env values too: it is withheld. `managedFields` is dropped.
 - ConfigMaps: a key whose name says token, password, secret, key or
@@ -51,11 +52,12 @@ TOKEN_PATTERNS = (
 #: ordinary code (`token = ...`) too. The name and the value may be quoted,
 #: and the value may be a list, as in the line vLLM logs at start
 #: (`non-default args: {'api_key': ['X']}`, `Namespace(api_key='X')`): a
-#: list is removed whole. The name may end a longer one (`VLLM_API_KEY=X`,
+#: list is removed whole. A value may hold a `]` (`password=X]Y`), so
+#: neither form stops at one. The name may end a longer one (`VLLM_API_KEY=X`,
 #: `HF_TOKEN=X`), as an env file or an env dump has it.
 LOOSE_PATTERN = re.compile(r"(?i)(?<![A-Za-z0-9])(password|passwd|secret|token|api[_-]?key)"
                            r"(['\"]?\s*[=:]\s*['\"]?)"
-                           r"(?!\[removed)(?:\[[^\]\n]*\]|[^\s,;\"'\]]{4,})")
+                           r"(?!\[removed)(?:\[[^\]\n]*\][^\s,;\"']*|[^\s,;\"']{4,})")
 #: One pattern over bytes for the fast check of big files.
 _FAST = re.compile(rb"sha256~|eyJ|[Bb][Ee][Aa][Rr][Ee][Rr]\s|gh[pousr]_|hf_|sk-|AKIA|-----BEGIN ")
 
@@ -63,7 +65,8 @@ _FAST = re.compile(rb"sha256~|eyJ|[Bb][Ee][Aa][Rr][Ee][Rr]\s|gh[pousr]_|hf_|sk-|
 #: and "." and each part is compared whole, so `--hf-token` and `HF_TOKEN`
 #: are secrets but `--tokenizer` and `--max-num-batched-tokens` are not.
 SECRET_PARTS = frozenset({"token", "password", "passwd", "pass", "pwd", "secret", "secrets",
-                          "key", "apikey", "credential", "credentials", "auth", "bearer"})
+                          "key", "apikey", "credential", "credentials", "auth", "bearer",
+                          "authorization", "cookie"})
 
 
 def is_secret_name(name: str) -> bool:
@@ -342,7 +345,7 @@ _HOOKS = ("postStart", "preStop")
 
 def _handler(h: Any) -> None:
     """A probe or hook: its `exec.command` is read as `args` are, and an
-    `httpGet` header whose name says secret (or Authorization) is withheld."""
+    `httpGet` header whose name says secret is withheld."""
     if not isinstance(h, dict):
         return
     ex = h.get("exec")
@@ -352,8 +355,7 @@ def _handler(h: Any) -> None:
     if isinstance(get, dict) and isinstance(get.get("httpHeaders"), list):
         for hd in get["httpHeaders"]:
             if isinstance(hd, dict) and "value" in hd:
-                name = str(hd.get("name", ""))
-                if is_secret_name(name) or name.lower() == "authorization":
+                if is_secret_name(str(hd.get("name", ""))):
                     hd["value"] = WITHHELD
 
 

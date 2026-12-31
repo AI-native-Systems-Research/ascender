@@ -597,6 +597,24 @@ def test_a_secret_at_the_end_of_a_longer_name_is_removed(line):
     assert redact.scrub_text(out) == out
 
 
+@pytest.mark.parametrize("value", ["avery]made-up-tail", "[avery]made-up-tail", "avery-made-up]"])
+@pytest.mark.parametrize("line", ["password={}", "ADMIN_PASSWORD='{}'", '{{"api_key": "{}"}}'])
+def test_a_secret_with_a_bracket_in_it_is_removed_whole(line, value):
+    out = redact.scrub_text(line.format(value))
+    assert out == line.format(redact.REMOVED)
+    assert redact.scrub_text(out) == out
+
+
+@pytest.mark.parametrize("name", ["Authorization", "Proxy-Authorization", "proxy-authorization",
+                                  "Cookie", "Set-Cookie"])
+def test_a_header_that_carries_a_login_is_withheld(name):
+    probe = {"httpGet": {"path": "/health", "httpHeaders": [
+        {"name": name, "value": "avery-made-up-key"}, {"name": "X-Session-Limit", "value": "5"}]}}
+    out = redact.redact_object({"spec": {"containers": [{"name": "v", "readinessProbe": probe}]}})
+    got = out["spec"]["containers"][0]["readinessProbe"]["httpGet"]["httpHeaders"]
+    assert [h["value"] for h in got] == [redact.WITHHELD, "5"]
+
+
 def test_a_secret_in_a_config_map_env_file_is_removed():
     cm = {"kind": "ConfigMap",
           "data": {"server.env": "VLLM_API_KEY=avery-made-up-key\nPORT=8000\n"}}
