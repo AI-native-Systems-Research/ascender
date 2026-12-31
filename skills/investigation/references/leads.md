@@ -124,10 +124,16 @@ points there.
 **Servers sit idle, or traffic grew** (capacity)
 
 - A headroom flag that servers sit idle: would the pool
-  still meet its goals with one server fewer? A simulator lead, `kind:
-  hardware`, `setting: one server fewer` (`one prefill server fewer` or
-  `one decode server fewer` in a pool with both). It runs on the day's
-  busiest window only.
+  still meet its goals with one server fewer? Only when a whole role has
+  spare room at its busiest time: `ascender room --day D` says `room`,
+  `no room` or `can't tell` for each role (prefill, decode, or all servers
+  in a pool with no split), from saved data, with its numbers. Only `room`
+  makes it a lead: a simulator lead, `kind: hardware`, `setting: one
+  server fewer` (`one prefill server fewer` or `one decode server fewer`
+  in a pool with both), for the role that has room. It runs on the day's
+  busiest window only. The idle flag alone is no such lead: uneven load is
+  not spare room. The finding's question says when no role has room, and
+  why.
 - A workload shape flag that the request rate rose above its normal: at
   what load does a goal break? A simulator lead, `kind: traffic`, `setting:
   load` (k = 1.2, 1.5 and 2 unless you name one).

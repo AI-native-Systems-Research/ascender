@@ -136,6 +136,34 @@ def _busy_raw_key(k: str) -> str:
     return k[:-2] if k.endswith("_s") else k
 
 
+def _room_settings(cfg: Mapping[str, Any], pid: str) -> dict[str, Any]:
+    # room.pool_settings also gives the window in seconds; the file says window.
+    from ascender import room
+    return {k: v for k, v in room.pool_settings(cfg, pid).items() if k != "window_s"}
+
+
+def _windows(ws: Path, pools: Sequence[str]) -> dict[str, Any]:
+    """windows.yaml: its busy: section, and its room: section's levels as
+    `room.<key>` rows in the same groups (one section per file)."""
+    from ascender import busy, room
+    sec = _layered(ws, pools, busy.CONFIG, "the busy-period check's settings and the "
+                   "room-at-peak check's levels (its busy: and room: sections)",
+                   busy.load_config, busy.pool_settings, section=busy.SECTION,
+                   raw_key=_busy_raw_key)
+    lev = _layered(ws, pools, room.CONFIG, "", room.load_config, _room_settings,
+                   section=room.SECTION)
+    if lev["problem"]:
+        sec["problem"] = "; ".join(p for p in (sec["problem"], lev["problem"]) if p)
+    groups = {g["name"]: g for g in sec["groups"]}
+    for g in lev["groups"]:
+        rows = [dict(r, key=f"{room.SECTION}.{r['key']}") for r in g["rows"]]
+        if g["name"] in groups:
+            groups[g["name"]]["rows"].extend(rows)
+        else:
+            sec["groups"].append(dict(g, rows=rows))
+    return sec
+
+
 # --------------------------------------------------------------------------- #
 # Each file
 # --------------------------------------------------------------------------- #
@@ -413,7 +441,7 @@ def view(workspace: Path, pools: Sequence[str]) -> list[dict[str, Any]]:
     """One section per hand-edited file, for the pools cluster.yaml
     declares (`pools`). A file that can't be read has its loader's reason
     in `problem`; the other files still show."""
-    from ascender import busy, routers, stalls, tiers
+    from ascender import routers, stalls, tiers
     ws = Path(workspace)
     pools = [str(p) for p in pools]
     return [
@@ -427,9 +455,7 @@ def view(workspace: Path, pools: Sequence[str]) -> list[dict[str, Any]]:
                  stalls.pool_settings),
         _layered(ws, pools, routers.CONFIG, "the router check's handoff, error, latency and "
                  "recovery thresholds", routers.load_config, routers.pool_settings),
-        _layered(ws, pools, busy.CONFIG, "the busy-period check's settings (its busy: "
-                 "section)", busy.load_config, busy.pool_settings, section=busy.SECTION,
-                 raw_key=_busy_raw_key),
+        _windows(ws, pools),
         _recording(ws),
         _repos(ws),
         _collect(ws),
