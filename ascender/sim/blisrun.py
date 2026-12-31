@@ -33,8 +33,10 @@ result`): `kind: Result`, `schema_version: 4`, `requests` (the count of
 each fate) and `request_rows`, one row per generated request, times in
 microseconds on the simulated clock: `arrival_us`, `fate`, and where the
 request produced them `ttft_us`, `tpot_us`, `e2e_us`, `ended_us`,
-`scheduling_delay_us`, `gateway_queue_delay_us`, `output_tokens`. At
-v0.26.0, `queue_entry_us` and `first_token_us` are in the schema but not
+`scheduling_delay_us`, `gateway_queue_delay_us`, `output_tokens`.
+`preemptions` is how many times the engine preempted the request; BLIS
+leaves it out when it is 0, so a row without it means 0. At v0.26.0,
+`queue_entry_us` and `first_token_us` are in the schema but not
 written. `engine_refusals` lists each server whose engine met a behaviour
 BLIS does not model mid-run and stopped scheduling (its `member`, `pool`,
 `at_us`, `cause`, `held_requests`, `dropped_requests`). The run still

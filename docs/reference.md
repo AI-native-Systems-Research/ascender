@@ -2086,7 +2086,9 @@ server's own queue. A goal that gets worse is named as a side effect. So
 is a rise in the share of requests that did not complete (dropped, timed
 out, or still queued or running at the end): the time goals count only
 requests that finished, so a change that sheds load would otherwise look
-like a gain. Collect copies `compare.json` and `check.json` into the
+like a gain. `compare.json` also holds the preemptions of the requests in
+the problem's windows, before and after. Collect copies
+`compare.json` and `check.json` into the
 study (`sim/<run>/`), and the draft answer cites them as "measured (sim)".
 The draft must also carry each sim_check warning of the plan word for
 word, and the warning for the value the run set, when that value is
