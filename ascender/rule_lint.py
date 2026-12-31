@@ -15,8 +15,9 @@ The tick (ascender/tick.py) calls `cards` for each day it reads:
 - an open card stays as it is while the rule is still left out, so it is
   never asked again per pool or per day;
 - an open card from an earlier day closes by itself once a pool ran the
-  rule that day (it lints clean now), or once no pool has the rule any
-  more (it was taken out of the rule pack).
+  rule that day (it lints clean now), once the rule is parked
+  (enabled: false, so it asks nothing; it may still fail the lint), or
+  once no pool has the rule any more (it was taken out of the rule pack).
 
 Nothing is asked: there is nothing to decide. The owner fixes the rule
 file (an approved rule is in the workspace's rules) or tells whoever
@@ -38,18 +39,24 @@ BY = "ascender tick"
 #: skipped_reason of a verdict stopped by the lint at run time
 #: (detectors/rule_pack/run_rules.py STOP_RULE_LINT; a test holds them equal).
 STOP = "rule_lint"
+#: skipped_reason of a parked rule (enabled: false). The rule pack checks
+#: this before the lint stop, so a parked rule that still fails the lint
+#: says "disabled": it did not run and it does not lint clean.
+PARKED = "disabled"
 #: Not a question: its one choice says nothing needs choosing.
 CHOICES = [{"choice": "wait",
             "means": "Nothing to choose: this card closes by itself once the rule lints clean"}]
 
 
 def _day_rules(ws: Path, snap_id: str, pools: Any
-               ) -> tuple[dict[str, dict[str, Any]], set[str], bool]:
-    """(left out, ran, read): per rule left out by the lint, its pools and
-    the reasons its verdicts give; the rules some pool ran; and whether any
-    pool's rule pack verdicts were read at all."""
+               ) -> tuple[dict[str, dict[str, Any]], set[str], set[str], bool]:
+    """(left out, ran, parked, read): per rule left out by the lint, its
+    pools and the reasons its verdicts give; the rules some pool ran; the
+    rules parked (enabled: false); and whether any pool's rule pack
+    verdicts were read at all."""
     left: dict[str, dict[str, Any]] = {}
     ran: set[str] = set()
+    parked: set[str] = set()
     read = False
     for pid in sorted(pools):
         path = sigmod.verdict_inputs(ws, snap_id, pid)["rule_pack"]
@@ -71,9 +78,11 @@ def _day_rules(ws: Path, snap_id: str, pools: Any
                 why = str(v.get("explain") or "").strip()
                 if why and why not in row["why"]:
                     row["why"].append(why)
+            elif v.get("skipped_reason") == PARKED:
+                parked.add(rid)
             else:
                 ran.add(rid)
-    return left, ran, read
+    return left, ran, parked, read
 
 
 def _body(rule: str, row: Mapping[str, Any], snap_id: str) -> str:
@@ -95,7 +104,7 @@ def cards(ws: Path, snap_id: str, *, cluster: scope.Cluster, pools: Any,
           at: Optional[str] = None) -> dict[str, list[str]]:
     """{"written": item IDs, "closed": item IDs} for this day (module doc)."""
     ws = Path(ws)
-    left, ran, read = _day_rules(ws, snap_id, pools)
+    left, ran, parked, read = _day_rules(ws, snap_id, pools)
     open_by_rule: dict[str, dict[str, Any]] = {}
     for it in inbox.walk(ws):
         if it.get("kind") == KIND and it["state"] != "handled" and it.get("rule"):
@@ -104,10 +113,15 @@ def cards(ws: Path, snap_id: str, *, cluster: scope.Cluster, pools: Any,
     for rule, it in sorted(open_by_rule.items()):
         if rule in left or not read or str(it.get("day") or "") >= snap_id:
             continue
-        why = (f"closed by itself: rule {rule} ran on {snap_id}, so it lints clean now"
-               if rule in ran else
-               f"closed by itself: no pool has rule {rule} on {snap_id}; it is no longer "
-               "in the rule pack")
+        if rule in ran:
+            why = f"closed by itself: rule {rule} ran on {snap_id}, so it lints clean now"
+        elif rule in parked:
+            why = (f"closed by itself: rule {rule} is parked (enabled: false) on {snap_id}, "
+                   "so it asks nothing. Its file may still fail the lint: "
+                   "`run_rules.py lint` shows it")
+        else:
+            why = (f"closed by itself: no pool has rule {rule} on {snap_id}; it is no "
+                   "longer in the rule pack")
         inbox.mark_handled(ws, str(it["item_id"]), by=BY, answer_digest=None, at=at,
                            result=why)
         out["closed"].append(str(it["item_id"]))

@@ -27,9 +27,11 @@ def ws(tmp_path, monkeypatch):
     return fk.write_workspace(tmp_path / "ws")
 
 
-def _day(ws: Path, day: str, *, broken_on: tuple[str, ...] = (), has_rule: bool = True) -> None:
+def _day(ws: Path, day: str, *, broken_on: tuple[str, ...] = (), has_rule: bool = True,
+         parked: bool = False) -> None:
     """A day where every pool ran kv-utilization-cv ok, and BROKEN was left
-    out by the lint on `broken_on` (ran ok on the other pools)."""
+    out by the lint on `broken_on` (ran ok on the other pools). `parked`:
+    BROKEN is parked (enabled: false) on every pool instead."""
     rules = {p: [("kv-utilization-cv", "ok")] + ([(BROKEN, "ok")] if has_rule else [])
              for p in fk.POOLS}
     fk.write_day(ws, day, rules=rules)
@@ -41,6 +43,15 @@ def _day(ws: Path, day: str, *, broken_on: tuple[str, ...] = (), has_rule: bool 
                 v.update(verdict="stopped", skipped_reason=run_rules.STOP_RULE_LINT,
                          explain=WHY, value_fmt="not evaluated")
         path.write_text(json.dumps(doc))
+    if parked:
+        for p in fk.POOLS:
+            path = ws / "snapshots" / day / "verdict" / p / "rule_pack" / "verdicts.json"
+            doc = json.loads(path.read_text())
+            for v in doc["verdicts"]:
+                if v["id"] == BROKEN:
+                    v.update(verdict="skipped", skipped_reason=rule_lint.PARKED,
+                             value_fmt="not evaluated")
+            path.write_text(json.dumps(doc))
 
 
 def _cards(ws: Path, day: str) -> dict:
@@ -103,6 +114,18 @@ def test_the_card_closes_once_no_pool_has_the_rule(ws):
     [iid] = _cards(ws, DAYS[0])["written"]
     assert _cards(ws, DAYS[1])["closed"] == [iid]
     assert "no longer in the rule pack" in inbox.handled(ws)[iid]["result"]
+
+
+def test_a_parked_rule_closes_the_card_without_saying_it_lints_clean(ws):
+    # The rule pack checks enabled: false before the lint stop, so a broken
+    # rule the owner parks says "disabled": it did not run, and its file may
+    # still fail the lint.
+    _day(ws, DAYS[0], broken_on=tuple(fk.POOLS))
+    _day(ws, DAYS[1], parked=True)
+    [iid] = _cards(ws, DAYS[0])["written"]
+    assert _cards(ws, DAYS[1]) == {"written": [], "closed": [iid]}
+    result = inbox.handled(ws)[iid]["result"]
+    assert "parked" in result and "lints clean" not in result
 
 
 def test_a_day_with_no_verdicts_closes_nothing(ws):
