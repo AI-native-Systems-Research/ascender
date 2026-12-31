@@ -867,7 +867,10 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
     """One day's goals. `cache`: an slo.Cache shared across days (a replay)."""
     ws = Path(workspace).resolve()
     cluster = cluster or scope.load_cluster(ws / "cluster.yaml")
-    objective, digest = objective_doc(ws)
+    try:
+        objective, digest = objective_doc(ws)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GoalError(f"objective.yaml can't be read: {exc}") from exc
     doc: dict[str, Any] = {"schema": SCHEMA, "snapshot_id": snap_id,
                            "cluster_id": cluster.cluster_id,
                            "objective": {"file": "objective.yaml", "sha256": digest,

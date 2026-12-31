@@ -434,10 +434,18 @@ def load_cluster(path: Union[str, Path]) -> Cluster:
     """Read and check cluster.yaml."""
     import yaml
     p = Path(path).expanduser()
+    if p.is_dir():
+        raise ClusterConfigError(f"cluster.yaml is a folder, not a file: {p}")
     if not p.is_file():
         raise ClusterConfigError(f"cluster.yaml not found: {p}")
     try:
-        doc = yaml.safe_load(p.read_text(encoding="utf-8"))
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ClusterConfigError(f"{p} is not UTF-8 text ({exc})") from exc
+    except OSError as exc:
+        raise ClusterConfigError(f"{p} can't be read: {exc}") from exc
+    try:
+        doc = yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ClusterConfigError(f"{p} is not valid YAML: {exc}") from exc
     return cluster_from_dict(doc or {}, source=str(p))

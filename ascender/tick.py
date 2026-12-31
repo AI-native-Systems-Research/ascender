@@ -452,7 +452,16 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["problems"].append(f"stall check: {exc}")
         out(f"  stall check: STOPPED: {exc}")
     timer.lap("stall check")
-    sdoc = signals_in.local(ws).signals_for(snap_id)
+    try:
+        sdoc = signals_in.local(ws).signals_for(snap_id)
+    except sigmod.SignalError as exc:
+        # The flags can't be built (say rules/watch-only.yaml can't be read):
+        # this day is not ticked, so it is ticked once the file is fixed.
+        why = f"flags: STOPPED: {exc}; this day is not ticked"
+        out(f"  {why}.")
+        res["problems"].append(why)
+        res["not_ticked"] = True
+        return res
     tri = group.triage(ws, sdoc, at=at)
     timer.lap("flags and triage")
     res["signals"] = len(sdoc["signals"])
@@ -577,7 +586,11 @@ def run(ws: Path, *, snapshots: Optional[list[str]] = None, confirm: bool = Fals
 def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bool,
          group_mode: str, at: Optional[str], snapshot_run: Optional[Callable[..., int]],
          out: Callable[[str], None]) -> int:
-    cluster = scope.load_cluster(ws / "cluster.yaml")
+    try:
+        cluster = scope.load_cluster(ws / "cluster.yaml")
+    except scope.ClusterConfigError as exc:
+        out(f"STOPPED: cluster.yaml cannot be read: {exc}")
+        return 1
     started = _clock()
     run_timings: dict[str, Any] = {}
     if unattended.is_set():
