@@ -56,8 +56,11 @@ reads these.
 
 **Preemptions.** Work vLLM redoes after it preempts a request is waste. Each
 seed's preemptions are the sum of the `preemptions` field of the request rows
-in the problem's windows, before and after (`preemptions`). A Result whose
-rows have no such field gives none, and `known` is False.
+in the problem's windows, before and after (`preemptions`). BLIS v0.26.0
+(cmd/result_rows.go) counts them for every request but leaves the field out
+of a row when the count is 0 (`omitempty`), so a row without it counts as 0.
+Only a seed with no rows in the windows has no count; with no seed counted
+both before and after, `known` is False.
 
 **The waste sweep rule** (#406, phase 4: #492). When the finding's goal is
 the pool's waste (`waste`), `best` picks the value that saves most among
@@ -307,16 +310,18 @@ def requests_side(b_rows: Sequence[Sequence[Mapping[str, Any]]],
 
 def seed_preemptions(rows: Sequence[Mapping[str, Any]]) -> Optional[float]:
     """One seed's preemptions: the sum of the rows' `preemptions`, or None
-    when no row has the field."""
-    got = [float(r[PREEMPTIONS]) for r in rows if _num(r.get(PREEMPTIONS))]
-    return sum(got) if got else None
+    when there are no rows. BLIS leaves the field out of a row whose count
+    is 0, so a row without it is a 0, not an unknown."""
+    if not rows:
+        return None
+    return float(sum(r[PREEMPTIONS] for r in rows if _num(r.get(PREEMPTIONS))))
 
 
 def preemptions_side(b_rows: Sequence[Sequence[Mapping[str, Any]]],
                      a_rows: Sequence[Sequence[Mapping[str, Any]]]) -> dict[str, Any]:
     """The preemptions of the requests in the problem's windows, before and
-    after, each with its range over the seeds; `known` False when no row
-    has a `preemptions` field."""
+    after, each with its range over the seeds; `known` False when no seed
+    has request rows both before and after."""
     bv = [seed_preemptions(r) for r in b_rows]
     av = [seed_preemptions(r) for r in a_rows]
     e: dict[str, Any] = {"what": "preemptions of the requests in the problem's windows (work "
@@ -325,8 +330,8 @@ def preemptions_side(b_rows: Sequence[Sequence[Mapping[str, Any]]],
     e.pop("difference_share", None)
     e["known"] = e["difference"] is not None
     if not e["known"]:
-        e["why"] = ("no request row of the run has a `preemptions` field, before and after "
-                    "on the same seed")
+        e["why"] = ("no seed of the run has requests in the problem's windows both before "
+                    "and after")
     return e
 
 

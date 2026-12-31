@@ -36,7 +36,7 @@ def _goal(gid, before, after, *, target=2.0, op="<", better="lower", known=True)
 
 def _cand(cid, value, goals, b_pre, a_pre, *, shed=False, effects=()):
     pre = {"known": True, **CP.side(b_pre, a_pre)} if b_pre is not None else \
-        {"known": False, "why": "no request row of the run has a `preemptions` field"}
+        {"known": False, "why": "no seed of the run has requests in the windows"}
     return {"id": cid, "value": value, "what": f"x set to {value}", "goals": goals,
             "requests": {"worse": "yes" if shed else None}, "preemptions": pre,
             "side_effects": list(effects)}
@@ -63,10 +63,32 @@ def test_build_says_whether_a_goal_is_met_on_every_seed_and_counts_preemptions()
     assert p["known"] is True and p["seeds"] == 2
     assert p["before"]["value"] == 3 and p["after"]["value"] == 0.5
     assert (p["difference"]["low"], p["difference"]["high"]) == (-3, -2)
-    # Rows with no preemptions field: not known, with why.
-    none = CP.build([[row]], [[row]], specs=specs, t0=0.0, wins=[{"start": 0, "end": 60}])
+    # No requests in the windows: not known, with why.
+    none = CP.build([[]], [[]], specs=specs, t0=0.0, wins=[{"start": 0, "end": 60}])
     assert none["preemptions"]["known"] is False
-    assert "`preemptions` field" in none["preemptions"]["why"]
+    assert "no seed of the run has requests" in none["preemptions"]["why"]
+
+def _blis_rows(*counts):
+    # As BLIS v0.26.0 writes them: a count of 0 is left out of the row.
+    row = {"arrival_us": 0, "fate": "completed", "ttft_us": 500_000}
+    return [dict(row, preemptions=n) if n else dict(row) for n in counts]
+
+@pytest.mark.parametrize("before, after, diff, value", [
+    ([(5, 0), (5, 0)], [(0, 0), (0, 0)], (-5, -5, -5), 64),    # all gone: the best result
+    ([(5, 0), (5, 0)], [(0, 0), (4, 0)], (-3, -5, -1), 64),    # gone on one seed only
+    ([(0, 0), (0, 0)], [(3, 0), (3, 0)], (3, 3, 3), 16),       # none before, some after
+    ([(0, 0), (0, 0)], [(0, 0), (0, 0)], (0, 0, 0), 16),       # none at all
+])
+def test_a_row_with_no_preemptions_field_counts_as_zero(before, after, diff, value):
+    specs = [{"id": "g1", "field": "ttft", "q": 0.5, "unit": "s", "op": "<",
+              "target_value": 1.0, "better": "lower"}]
+    got = CP.build([_blis_rows(*s) for s in before], [_blis_rows(*s) for s in after],
+                   specs=specs, t0=0.0, wins=[{"start": 0, "end": 60}])
+    p = got["preemptions"]
+    assert p["known"] is True and p["difference"]["seeds"] == 2
+    assert tuple(p["difference"][k] for k in ("value", "low", "high")) == diff
+    best = CP.best(CP.WASTE, CUR, [dict(got, id="v1", value=64, what="x set to 64")])
+    assert best["value"] == value and best["is_current"] is (value == 16)
 
 
 def test_a_waste_sweep_keeps_a_value_that_leaves_a_goal_a_little_worse_but_met():
@@ -109,7 +131,7 @@ def test_when_the_saving_can_t_be_counted_nothing_is_picked():
     # v1 is much faster, but the fastest value is never a stand-in for a saving.
     got = CP.best(CP.WASTE, CUR, [_cand("v1", 8, [_goal("g1", [1.0], [0.1])], None, None)])
     assert got["value"] is None and got["is_current"] is None
-    assert got["why"].startswith("the saving can't be counted: no request row")
+    assert got["why"].startswith("the saving can't be counted: no seed of the run")
     assert "the fastest value is not a stand-in" in got["why"]
 
 
@@ -167,9 +189,10 @@ def test_a_waste_finding_s_sweep_picks_the_value_that_saves_most(ww, monkeypatch
     assert "Safe for the goals tested (ttft-p90)" in col["outcome"]["reason"]
 
 
-def test_a_waste_finding_s_sweep_with_no_preemption_counts_picks_nothing(ww):
+def test_a_waste_finding_s_sweep_with_no_preemptions_keeps_the_current_value(ww):
+    # No row has the field: nothing was preempted, before or after.
     ctx, ad, _prep, record = _sweep_prep(ww, values=[8, 64])
     doc = RUN.run(ctx.prep_dir)
-    assert doc["best"]["value"] is None
+    assert doc["best"]["is_current"] is True and doc["best"]["value"] == 16
     col = ad.collect({"inv_id": "i", "exit_code": 0, "cancel_requested_at": None}, record, ctx)
-    assert "no best value: the saving can't be counted" in col["outcome"]["reason"]
+    assert "keep the current value" in col["outcome"]["reason"]
