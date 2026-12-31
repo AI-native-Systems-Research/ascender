@@ -20,7 +20,9 @@ LIMIT - 1 values from the tested ranges, picked here:
              value and half of it. These are all inside a tested range.
              A range with no lowest value of its own (its threshold takes
              the value equal to it into the range below, and the numbers are
-             not whole) gives its middle only.
+             not whole) gives its middle only. An open range with no end
+             value of its own gives none; with no value from any range,
+             there are no candidates, and why.
   boolean    true and false: a boolean has no other value, so the other one
              is the only question to ask. A value BLIS did not test is kept,
              with the out-of-range warning (sim_check.outside_tested), as the
@@ -118,6 +120,11 @@ def _numeric(vc: Mapping[str, Any]) -> tuple[list[Any], Optional[str]]:
                 continue
             out.append(v)
     vals = sorted(set(out))
+    if not vals:
+        # Numbers that are not whole, and each tested range open at one end
+        # with its one number taken by the next range: no value to name.
+        return [], ("no range BLIS tested for it has a value Ascender can name (each is "
+                    "open at one end, and its one number belongs to the next range)")
     return [_clean(v, whole) for v in vals], None
 
 

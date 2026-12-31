@@ -474,3 +474,28 @@ def _open_by_id(fixture, entry_id="HL-001-prefix-placement", **kw):
     if entry_id == "HL-001-prefix-placement":
         return prefix_placement.run(ctx)
     raise AssertionError(entry_id)
+
+
+def test_an_assumption_nothing_checked_is_not_claimed_as_seen(fixture):
+    """An assumption only says `measured`, or that something was seen, when
+    the entry read it. HL-002's GPUs per pod come from the cost model and
+    are compared with nothing, and neither HL-001 nor HL-002 reads more than
+    its one window, so none of these can be `measured` or `Verified`, and
+    no "stable across 7d" can be shown."""
+    by_entry = {e.entry_id: {a.key: a for a in e.assumptions}
+                for e in _open_entries(fixture)}
+    checked = {
+        "HL-002-prefill-kv-imbalance": (
+            "prefill_pods_homogeneous", "window_average_representative"),
+        "HL-001-prefix-placement": ("reason_mix_stable_over_window",),
+    }
+    for entry_id, keys in checked.items():
+        assert entry_id in by_entry, f"{entry_id} did not model on the fixture"
+        for key in keys:
+            a = by_entry[entry_id][key]
+            assert a.confidence == "speculative", (entry_id, key, a.confidence)
+            assert "Verified" not in a.source, (entry_id, key, a.source)
+            assert "7d" not in a.source, (entry_id, key, a.source)
+    assert "cost model" in (
+        by_entry["HL-002-prefill-kv-imbalance"]["prefill_pods_homogeneous"]
+        .source)

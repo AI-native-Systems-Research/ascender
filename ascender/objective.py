@@ -5,6 +5,8 @@
     ascender objective check            check objective.yaml against cluster.yaml
     ascender objective confirm          the goals and their short code, for the owner's yes
     ascender objective confirm --digest CODE --who NAME --quote "..."   (the owner's yes)
+    ascender objective change draft|approve|reject|list|show
+                                        change confirmed goals (ascender/objective_change.py)
 
 Any agent can run the interview: print the questions, ask the owner, write
 the answers to a file, then run `draft`. `questions` also prints a starter
@@ -16,10 +18,11 @@ the ones they did, in `PRIORITIES` order, and `changes_allowed` is
 written as `status: draft`. Only the owner's yes makes it `confirmed`: `confirm`
 without --digest reads the goals back and gives a short code (the first 12
 characters of the file's sha256); with the code, the owner's name and their
-words (holding the code), it sets `status: confirmed` and writes an
+words (they need not hold the code, issue #418), it sets `status: confirmed` and writes an
 `objective-confirmed` event. It runs only when `check` passes, is refused
 unattended, changes only the status line (comments stay), and does nothing
-the second time. `draft` refuses to overwrite a confirmed file.
+the second time. `draft` refuses to overwrite a confirmed file: a confirmed
+file is changed with `ascender objective change`, or by hand.
 
 The file (one goal set per declared pool, C1 and C3):
 
@@ -35,11 +38,24 @@ The file (one goal set per declared pool, C1 and C3):
         changes_allowed: [config, code]  # any of: config, code; [] means none
         notes: "..."
         slo: {window: 1h, budget_days: 7}   # optional: the pool's SLO defaults
+        waste:                           # optional: is waste a goal here (#491)
+          state: "on"                    # "on" or "off"; no key: nobody decided yet
+          by: Avery                      # who decided; needed for "off"
+          at: "2026-12-22"               # the day; needed for "off"
+          servers: may-change            # the default; or: fixed
+          keep_spare: 0                  # the default; or per role: {prefill: 1}
 
 Each goal may also set its own `window`, `budget_days`, `min_requests` and,
 for a goal on EPP metrics, `tiers` (priority value -> target), and for a goal
 on an EPP histogram, `side: prefill` (read the prefill-side EPPs). See
 `ascender/slo.py`.
+
+`waste` is not a goal in `goals:`: it has no metric and no target. YAML
+reads a bare `on` as true, so `on`, `"on"` and `true` all mean on, and
+`off`, `"off"` and `false` all mean off; Ascender writes the state in
+quotes (`waste_key`). A key that leaves out `servers` or `keep_spare`
+means its default, and Ascender writes both whenever it writes the key.
+The goal ID `waste` is kept for it: no goal in `goals:` may take it.
 """
 from __future__ import annotations
 
@@ -70,6 +86,11 @@ DEFAULT_CHANGES = ("config", "code")
 TARGET = re.compile(r"^\s*(<=|>=|<|>|==)\s*-?\d+(\.\d+)?\s*(s|ms|%)?\s*$")
 GOAL_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 _DAY = re.compile(r"^\d{4}-\d\d-\d\d$")
+# The waste key's readers are in ascender/waste_key.py, which loads
+# nothing heavy, so the tick can read the key (#491). Their names stay here.
+from ascender.waste_key import (  # noqa: E402,F401
+    _WASTE_KEYS, _WASTE_STATES, WASTE, WASTE_DEFAULTS, WASTE_OFF, WASTE_ON, WASTE_SERVERS,
+    _spare_ok, _waste_day_as_text, waste, waste_problems, waste_state)
 
 
 class ObjectiveError(ValueError):
@@ -86,13 +107,29 @@ QUESTIONS = (
               "end to end in under 10 s; time to first token p95 under 2 s; time per output "
               "token p95 under 50 ms. Give a number for each one that matters."),
     ("goals", "What error goal? For example: under 0.5% of requests fail."),
-    ("goals", "Any throughput or cost goal? For example: GPU use above 60% at busy hours, or "
-              "a cost per million tokens."),
+    ("goals", "Any throughput or cost goal? Ascender can't check a GPU use figure or a "
+              "cost in money. For cost, it can list the waste it finds on this pool, with "
+              "no target number."),
     ("constraints", "What must not change? For example: the model, the GPU count, the "
                     "number of servers, a freeze window."),
     ("notes", "Interactive and batch traffic share this pool and get one goal set for now "
               "(C3). Anything to add?"),
 )
+
+
+#: How the interview offers the waste goal (#491). Not a question of its
+#: own: it is asked only when cost matters to the owner.
+WASTE_INTERVIEW = [
+    "Waste: suggest it for a pool when the owner ranks cost first or second, or names GPU "
+    "spend. Waste is a goal with no number, always the lowest: Ascender lists the waste it "
+    "finds, and the owner may set a limit later. With their yes, write "
+    'waste: {state: "on"} for the pool, and ask two things: may the number of servers '
+    "change (servers: may-change, the default, or fixed), and do they keep spare servers "
+    "for a role (keep_spare: 0, the default, or per role, such as {prefill: 1})? "
+    'If they say no, write waste: {state: "off", by: <their name>, at: <the day>}. '
+    "Not suggested: leave the key out.",
+    "",
+]
 
 
 #: A starter goal set, built from the questions' own examples, for an owner
@@ -241,6 +278,7 @@ def questions_text(workspace: Path) -> str:
             lines.append(f"    - {json.dumps(g)}")
         lines += [f"  {x}" for x in said]
         lines.append("")
+    lines += WASTE_INTERVIEW
     lines.append("Not asked: which changes a finding may propose. It is "
                  f"{', '.join(DEFAULT_CHANGES)} (changes_allowed: [{', '.join(DEFAULT_CHANGES)}]) "
                  "unless the owner says otherwise.")
@@ -249,6 +287,28 @@ def questions_text(workspace: Path) -> str:
                  "the owner did not name after the ones they did, in the order question 1 "
                  "states, and sets changes_allowed when it is left out.")
     return "\n".join(lines) + "\n"
+
+
+def waste_key(state: str, *, by: str = "", at: str = "",
+              servers: Optional[str] = None, keep_spare: Any = None) -> dict[str, Any]:
+    """The waste key as Ascender writes it: the state as text (so YAML
+    writes it in quotes, not as true or false), and `servers` and
+    `keep_spare` always, with their defaults when not given."""
+    s = waste_state(state)
+    if s is None:
+        raise ObjectiveError(f"waste state {state!r}: \"on\" or \"off\"")
+    out: dict[str, Any] = {"state": s}
+    if by:
+        out["by"] = by
+    if at:
+        out["at"] = at
+    out["servers"] = WASTE_DEFAULTS["servers"] if servers is None else servers
+    spare = WASTE_DEFAULTS["keep_spare"] if keep_spare is None else keep_spare
+    out["keep_spare"] = dict(spare) if isinstance(spare, Mapping) else spare
+    errs = waste_problems(out, WASTE)
+    if errs:
+        raise ObjectiveError("; ".join(errs))
+    return out
 
 
 def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
@@ -292,15 +352,24 @@ def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
                 errs.append(f"{w}.id {gid!r}: use lowercase letters, digits and -")
             if gid in ids:
                 errs.append(f"{w}.id {gid!r} is used twice")
+            if gid == WASTE:
+                errs.append(f"{w}.id 'waste' is kept for the pool's waste goal: give this "
+                            "goal another id, or say waste: {state: \"on\"} for the pool")
             ids.add(gid)
             if not goal.get("what"):
                 errs.append(f"{w}.what: say what the goal is, in words")
             if not TARGET.match(str(goal.get("target", ""))):
                 errs.append(f"{w}.target {goal.get('target')!r}: like '>= 0.95' or '< 2 s'")
-            if not isinstance(goal.get("priority"), int) or goal["priority"] < 1:
+            # `priority: yes` is read as True, and a bool is an int in Python.
+            pr = goal.get("priority")
+            if isinstance(pr, bool) or not isinstance(pr, int) or pr < 1:
                 errs.append(f"{w}.priority must be a whole number, 1 = most important")
             from ascender import slo
             errs += [f"{w}: {e}" for e in slo.problems(goal, g)]
+            from ascender import goals as goalmod
+            unit_why = goalmod.unit_problem(goal)
+            if unit_why:
+                errs.append(f"{w}.{unit_why}")
         if not g.get("goals"):
             errs.append(f"{where}.goals: at least one goal")
         ch = g.get("changes_allowed")
@@ -309,6 +378,8 @@ def validate(doc: Any, cluster: scope.Cluster) -> list[str]:
                         "(empty: none)")
         if not isinstance(g.get("constraints", []), list):
             errs.append(f"{where}.constraints must be a list")
+        if WASTE in g:
+            errs += waste_problems(g[WASTE], f"{where}.{WASTE}")
     return errs
 
 
@@ -356,6 +427,16 @@ def fill(pools: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
             g["priorities"] = list(named) + rest
             filled.append(f"priorities: the owner named {', '.join(named) or 'none'}; "
                           f"{', '.join(rest)} put after, in the stated order")
+        w = g.get(WASTE)
+        if isinstance(w, Mapping) and not waste_problems(w, WASTE):
+            w = _waste_day_as_text(w)
+            full = waste_key(w["state"], by=w.get("by") or "", at=w.get("at") or "",
+                             servers=w.get("servers"), keep_spare=w.get("keep_spare"))
+            left = [k for k in WASTE_DEFAULTS if k not in w]
+            g[WASTE] = full
+            if left:
+                filled.append("waste: " + ", ".join(f"{k} {_value(full[k])}" for k in left)
+                              + " (the default)")
         if "changes_allowed" not in g or g["changes_allowed"] is None:
             g["changes_allowed"] = list(DEFAULT_CHANGES)
             filled.append(f"changes_allowed: {', '.join(DEFAULT_CHANGES)} (not asked)")
@@ -454,7 +535,8 @@ def confirmed_text(text: str, doc: Mapping[str, Any]) -> str:
 #: What goal_lines says in words. Any other key is shown as it is, so the
 #: read-back holds everything the short code covers.
 _TOP_SHOWN = ("status", "drafted_at", "source", "pools")
-_POOL_SHOWN = ("priorities", "goals", "constraints", "changes_allowed", "notes", "slo")
+_POOL_SHOWN = ("priorities", "goals", "constraints", "changes_allowed", "notes", "slo",
+               WASTE)
 _GOAL_SHOWN = ("id", "priority", "what", "metric", "target", "window", "budget_days",
                "min_requests", "side", "tiers")
 
@@ -479,6 +561,26 @@ def _settings_words(s: Mapping[str, Any]) -> list[str]:
 
 def _others(m: Mapping[str, Any], shown: tuple[str, ...]) -> list[str]:
     return [f"{k}: {_value(m[k])}" for k in sorted(m, key=str) if k not in shown]
+
+
+def waste_words(w: Any) -> str:
+    """A pool's waste key in one line, every value in it."""
+    if not isinstance(w, Mapping):
+        return f"waste: {_value(w)}"
+    state = waste_state(w.get("state"))
+    head = {WASTE_ON: "waste is a goal (lowest priority, no number)",
+            WASTE_OFF: "waste is not a goal"}.get(state, f"waste: state {_value(w.get('state'))}")
+    if w.get("by"):
+        head += f", decided by {_value(w['by'])}"
+    if w.get("at"):
+        head += f" on {_value(w['at'])}"
+    servers = w.get("servers", WASTE_DEFAULTS["servers"])
+    spare = w.get("keep_spare", WASTE_DEFAULTS["keep_spare"])
+    tail = [{"may-change": "the number of servers may change",
+             "fixed": "the number of servers is fixed"}.get(servers, f"servers: {_value(servers)}"),
+            f"spare servers kept: {_value(spare)}"]
+    tail += _others(w, _WASTE_KEYS)
+    return f"{head}; {'; '.join(tail)}"
 
 
 def goal_lines(doc: Mapping[str, Any]) -> list[str]:
@@ -507,6 +609,8 @@ def goal_lines(doc: Mapping[str, Any]) -> list[str]:
             out.append(f"  goal {goal.get('id')} ({goal.get('priority')}): {goal.get('what')} "
                        f"({goal.get('metric')} {goal.get('target')})"
                        + (f"; {'; '.join(words)}" if words else ""))
+        if WASTE in g:
+            out.append("  " + waste_words(g[WASTE]))
         for c in g.get("constraints") or []:
             out.append(f"  must not change: {c}")
         if g.get("notes"):
@@ -548,7 +652,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
             at: Optional[str] = None, bundle: Optional[Mapping[str, Any]] = None,
             draft_text: Optional[str] = None) -> dict[str, Any]:
     """The owner's yes in chat: set objective.yaml's status to confirmed,
-    when `digest` is the file's short code and the owner's words hold it.
+    when `digest` is the file's short code and the owner's words are given
+    (they need not hold the code, issue #418).
     Refused unattended and for anyone but a person. A second time does
     nothing. The fast path passes `bundle` (its own yes covers the confirm,
     and the drafted text's sha256 is checked against it) and `draft_text`
@@ -568,6 +673,7 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
     if r["status"] == "confirmed":
         return {"state": "already", "sha256": r["sha256"], "lines": r["lines"]}
     sha, code = r["sha256"], r["code"]
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, "goals", sha)
@@ -577,9 +683,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
             raise ObjectiveError(f"{FILE}'s short code is {code}, the answer names {want or 'none'}; "
                                  "nothing was written. Show the owner the goals as they are now "
                                  "(`ascender objective confirm` without --digest)")
-        if code not in str(quote or ""):
-            raise ObjectiveError(f"the owner's words do not hold the short code ({code}); a yes "
-                                 "names it. Nothing was written")
+        from ascender import owner_words
+        has_code = owner_words.check(code, quote, ObjectiveError)
     new = confirmed_text(r["text"], r["doc"])
     files.atomic_write_text(workspace / FILE, new)
     after = _sha(new.encode("utf-8"))
@@ -589,6 +694,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
               "lines": r["lines"]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(CONFIRMED, who=who, source="chat", cluster_id=r["cluster"].cluster_id,
                      pool_id=ledger.CLUSTER, at=at, detail=detail)
     ledger.append(ledger.workspace_events(workspace), [ev])
@@ -633,6 +740,24 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     return 0
 
 
+def no_kind_notes(doc: Any) -> list[str]:
+    """A note for each goal whose metric gives it no kind
+    (ascender.cases.main_goal.goal_kind): no flag's key or rule links it, so
+    only the agent links it to a finding, when grouping."""
+    from ascender.cases import main_goal
+    out = []
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    if not isinstance(pools, Mapping):     # the check names a pools of the wrong kind
+        pools = {}
+    for pid, pool in sorted(pools.items(), key=lambda kv: str(kv[0])):
+        for g in (pool or {}).get("goals") or [] if isinstance(pool, Mapping) else []:
+            if isinstance(g, Mapping) and main_goal.goal_kind(g) is None:
+                out.append(f"goal {g.get('id')} of pool {pid} has no kind: its metric is not "
+                           "a time histogram, an EPP error ratio or a headroom figure, so "
+                           "only the agent links it to a finding's flags")
+    return out
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     ws = _ws(args)
     if ws is None:
@@ -648,6 +773,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         return 1
     for e in errs:
         print(f"- {e}")
+    for n in no_kind_notes(doc):
+        print(f"- note: {n}")
     if not errs:
         print(f"{FILE} is fine ({doc['status']}).")
         if doc["status"] != "confirmed":
@@ -674,19 +801,22 @@ def _cmd_confirm(args: argparse.Namespace) -> int:
             for line in res["lines"]:
                 print(f"  {line}")
             print(f"short code: {res['code']}")
-            print(f"nothing changes until the owner says yes with the code {res['code']}; then:")
+            print(f"nothing changes until the owner says yes (the agent "
+                  f"passes {res['code']} with --digest; their reply need not hold it). Then:")
             print(f"  ascender objective confirm --digest {res['code']} --who <name> "
                   "--quote \"<their words>\"")
             return 0
         if args.who is None or args.quote is None:
             print("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                  "with the code)")
+                  "they need not hold the code)")
             return 2
         res = confirm(ws, digest=args.digest, who=args.who, quote=args.quote)
         if res["state"] == "already":
             print(f"{FILE} is already confirmed; nothing to do.")
         else:
             print(f"{FILE} is confirmed (event {res['event']}).")
+            from ascender import owner_words
+            print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")
@@ -712,6 +842,8 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
         if name == "confirm":
             s.add_argument("--digest", default=None, help="the short code (12 characters)")
             s.add_argument("--who", default=None, help="the owner's name")
-            s.add_argument("--quote", default=None, help="the owner's reply, word for word, "
-                                                         "with the short code")
+            s.add_argument("--quote", default=None, help="the owner's reply, word for word "
+                                                         "(it need not hold the short code)")
         s.set_defaults(func=func)
+    from ascender import objective_change
+    objective_change.add_parser(sub)

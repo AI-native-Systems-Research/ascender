@@ -2,8 +2,8 @@
 yes (setup step E).
 
     ascender bootstrap cost --workspace W --pool P [--set KEY=VALUE ...]
-    ascender bootstrap cost --workspace W --pool P [--set KEY=VALUE ...]
-                            --write --digest CODE --who NAME --quote "..."
+    ascender bootstrap cost approve --workspace W --pool P [--set KEY=VALUE ...]
+                                    --digest CODE --who NAME --quote "..."
 
 A pool is watched (ascender/pool_state.py) only when its fit, its
 baselines file and its cost model are all there. `ascender rules
@@ -41,7 +41,8 @@ The first form changes nothing: it shows the file that would be written,
 the values still empty, and a short code, the first 12 characters of a
 sha256 over the pool, the file's place and its text. The second form, with
 the same --set values, writes cost-models/<pool>.yaml. It never replaces a
-file that is there: that one is the owner's to edit by hand.
+file that is there: that one is the owner's to edit by hand. The old yes,
+`--write` on the first form, writes nothing: it names the second form.
 
 Refused unattended and for anyone but a person. Writes one
 `bootstrap-cost-written` event with who and their words.
@@ -177,6 +178,9 @@ def _set(doc: dict, item: str) -> str:
         if why:
             raise CostError(f"--set {key}={raw}: headroom cannot use {why} (the standard "
                             f"is {hconfig.ENTRY_SETTINGS[key]['standard']:g})")
+    if last in hconfig.TIER_LEAVES and hconfig.tier_problem(val):
+        raise CostError(f"--set {key}={raw}: a tier is {', '.join(hconfig.TIERS[:-1])} or "
+                        f"{hconfig.TIERS[-1]}; headroom would read {raw!r} as speculative")
     why = hconfig.owner_value_problem(key, val)
     if why:
         raise CostError(f"--set {key}={raw}: headroom cannot use {why}; it would read it "
@@ -277,6 +281,7 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[
         return {"state": "already", "plan": p}
     if p["settings_wrong"]:
         raise CostError(required_text(p["settings_wrong"]) + "; nothing was written")
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, f"cost:{pool_id}", str(p["sha256"]))
@@ -286,9 +291,8 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[
             raise CostError(f"the short code of what would be written is {p['code']}, the answer "
                             f"names {want or 'none'}; nothing was written. Show the owner the file "
                             "now (`ascender bootstrap cost`, with the same --set values)")
-        if p["code"] not in str(quote or ""):
-            raise CostError(f"the owner's words do not hold the short code ({p['code']}); a yes "
-                            "names it")
+        from ascender import owner_words
+        has_code = owner_words.check(p["code"], quote, CostError)
     if not bfiles._create(ws / p["file"], p["text"].encode("utf-8")):
         return {"state": "already", "plan": p}
     at = at or ledger.now_text()
@@ -297,6 +301,8 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[
               "set": p["set"], "still_empty": p["empty"]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(WRITTEN, who=who, source="chat", cluster_id=p["cluster_id"],
                      pool_id=pool_id, at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -369,17 +375,23 @@ def run(args: Any) -> int:
     ws = bfiles._workspace(args)
     if ws is None:
         return 2
-    yes = (args.digest, args.who, args.quote)
-    if not args.write and any(x is not None for x in yes):
-        print("STOPPED: --digest, --who and --quote go with --write (the owner's yes)")
+    from ascender import owner_words
+    approve = owner_words.is_yes(args)
+    if args.write and not approve:
+        print(owner_words.old_form("ascender bootstrap cost"))
         return 2
-    if args.write and any(x is None for x in yes):
+    yes = (args.digest, args.who, args.quote)
+    if not approve and any(x is not None for x in yes):
+        print("STOPPED: --digest, --who and --quote go with `ascender bootstrap cost approve` "
+              "(the owner's yes)")
+        return 2
+    if approve and any(x is None for x in yes):
         print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
-              "and --quote (their words, with the code)")
+              "and --quote (their words; they need not hold the code)")
         return 2
     sets = list(args.set or [])
     try:
-        if args.write:
+        if approve:
             res = write(ws, args.pool, sets, digest=args.digest, who=args.who,
                         quote=args.quote)
             if res["state"] == "already":
@@ -388,6 +400,7 @@ def run(args: Any) -> int:
                 return 0
             p = res["plan"]
             print(f"written: {p['file']}, from {p['draft']} (event {res['event']})")
+            print(owner_words.WARNING)
             if p["empty"]:
                 print(f"{len(p['empty'])} value(s) still empty. Headroom runs, and leaves "
                       "out only what needs them:")
@@ -438,9 +451,10 @@ def run(args: Any) -> int:
                       f"{shlex.quote(args.pool)}{flags}{fix}")
             return 0
         print(f"short code: {p['code']}")
-        print(f"nothing is written until the owner says yes with the code {p['code']}; then:")
-        print(f"  ascender bootstrap cost {bfiles.ws_arg(ws)} --pool "
-              f"{shlex.quote(args.pool)}{flags} --write --digest {p['code']} "
+        print(f"nothing is written until the owner says yes (the agent "
+              f"passes {p['code']} with --digest; their reply need not hold it). Then:")
+        print(f"  ascender bootstrap cost approve {bfiles.ws_arg(ws)} --pool "
+              f"{shlex.quote(args.pool)}{flags} --digest {p['code']} "
               "--who <name> --quote \"<their words>\"")
         return 0
     except unattended.Refused as exc:
@@ -452,6 +466,7 @@ def run(args: Any) -> int:
 
 
 def add_parser(sub: Any) -> None:
+    from ascender import owner_words
     c = sub.add_parser("cost", help="setup step E: a pool's cost model, from its draft, "
                                     "with your values, written on your yes")
     c.add_argument("--workspace", default=None,
@@ -459,11 +474,13 @@ def add_parser(sub: Any) -> None:
     c.add_argument("--pool", required=True)
     c.add_argument("--set", action="append", default=None, metavar="KEY=VALUE",
                    help="fill in one value of the draft, such as cost.usd_per_gpu_hour=2.5 "
-                        "(again for each value; give the same ones with --write)")
+                        "(again for each value; give the same ones with approve)")
+    owner_words.add_approve(c)
     c.add_argument("--write", action="store_true",
-                   help="the owner's yes: write cost-models/<pool>.yaml")
+                   help="the old form of the yes: it writes nothing and names `ascender "
+                        "bootstrap cost approve`")
     c.add_argument("--digest", default=None, help="the short code (12+ characters)")
     c.add_argument("--who", default=None, help="the owner's name")
-    c.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
-                                                 "short code")
+    c.add_argument("--quote", default=None, help="the owner's reply, word for word (it need "
+                                                 "not hold the short code)")
     c.set_defaults(func=run)

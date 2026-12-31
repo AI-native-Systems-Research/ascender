@@ -274,6 +274,15 @@ def part_names(bundle: Mapping[str, Any]) -> list[str]:
     return [str(p.get("name")) for p in bundle.get("parts") or []]
 
 
+def kept_for_code(kept: Any) -> list[Any]:
+    """The sets the owner said to keep as separate pools (issue #421), as the
+    bundle's code covers them: all that yes 2 records and the daily check
+    reads. Only `at` is left out, so that the same answer given again
+    drafts the same code."""
+    return [{k: v for k, v in x.items() if k != "at"} if isinstance(x, dict) else x
+            for x in (kept if isinstance(kept, list) else [kept])]
+
+
 def _load_bundle(ws: Path) -> dict[str, Any]:
     p = bundle_path(ws)
     if not p.is_file():
@@ -290,6 +299,8 @@ def _load_bundle(ws: Path) -> dict[str, Any]:
                           for p in doc["parts"]],
                 "left": doc.get("left") or [], "cluster_id": doc.get("cluster_id"),
                 "workspace": doc.get("workspace")}
+    if doc.get("overlaps_kept"):
+        code_doc["kept"] = kept_for_code(doc["overlaps_kept"])
     want = _sha_text(json.dumps(code_doc, sort_keys=True))[:CODE_LEN]
     if want != doc["code"]:
         raise FastError(f"{ROOT}/{BUNDLE} does not match its own code; draft again")

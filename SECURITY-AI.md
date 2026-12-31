@@ -75,14 +75,14 @@ agent, enforces the owner's choices:
 ## Hive's agents on this repo
 
 Hive (<https://github.com/hivecommons/hive>) runs agents on this repo at
-ACMM Level 4 (ACMM is the AI Codebase Maturity Model). Hive files issues
-with the `ai-fix-requested` label and works them. Its Level 4 rules say
+ACMM Level 5 (ACMM is the AI Codebase Maturity Model). Hive files issues
+with the `ai-fix-requested` label and works them. Its Level 5 rules say
 that no agent may:
 
 - merge a pull request;
 - push to `main` (agents use feature branches);
 - remove a hold or review label from its own PR;
-- delete a branch;
+- force-push or rewrite published history;
 - close an issue without evidence (a merged PR, or why the issue is
   invalid or a duplicate).
 
@@ -90,7 +90,7 @@ A PR a Hive agent opens waits for a person. A person reviews it and
 decides whether to merge it; a reviewer agent's comments do not. See
 Hive's
 [ACMM policy matrix](https://github.com/hivecommons/hive/blob/v6/src/docs/acmm-policy-matrix.md)
-and [Level 4 rules](https://github.com/hivecommons/hive/blob/v6/examples/acmm/l4.md).
+and [Level 5 rules](https://github.com/hivecommons/hive/blob/v6/examples/acmm/l5.md).
 
 This repo has **no in-repo AI-fix workflow, on purpose**. Hive already
 does that work. A second agent inside this repo's CI, with write rights

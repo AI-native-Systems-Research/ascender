@@ -68,8 +68,9 @@ fabric for a twin of more than one node: Ascender stops and asks the owner
 one question, as a blind spot of the finding (`twin:model`, `twin:chip`,
 `twin:fabric`; the owner answers with `ascender case supply`). It never
 guesses. The chip question lists what the saved pod specs say about the
-GPU (node selector, node, image, GPUs asked for), so the owner can confirm
-a name instead of looking it up. The owner's answer is a name from BLIS's
+GPU (node selector, node, image, GPUs asked for) and the GPU model the
+day's saved DCGM series name for its servers, so the owner can confirm a
+name instead of looking it up. The owner's answer is a name from BLIS's
 catalog, and the next run uses it.
 
 **KV offload.** No Deployment offload block is written yet: the offload
@@ -309,44 +310,6 @@ def profiles(text: str) -> Optional[int]:
     return len(cfg.get("schedulingProfiles") or []) if isinstance(cfg, Mapping) else None
 
 
-def selected_pods(pods: Mapping[str, Any], cluster: Any, pool: Any,
-                  inference_pools: Optional[Mapping[str, Any]]
-                  ) -> tuple[list[str], Optional[str]]:
-    """The pods the pool's own InferencePool selects, and the selector in
-    words, for a pool that shares its namespace and declares no
-    server_label (issue #252). Without the label, the pool's pods can't be
-    told apart by it, but the saved InferencePool says which pods it
-    serves. A pod another InferencePool of the namespace also selects is
-    left out: it can't be told which pool it is. ([], None) when the pool
-    has a server_label, is alone in its namespace, declares no
-    InferencePool, or none of its InferencePools was saved with a
-    selector."""
-    from ascender import cluster_discover as CD
-    from ascender.collect import infer
-    if (pool.server_label is not None or not cluster.shares_namespace(pool.id)
-            or not pool.inference_pools or not inference_pools):
-        return [], None
-    entries = [CD.pool_entry(o) for o in infer.items(inference_pools)]
-    mine = [e for e in entries if e["name"] in pool.inference_pools and e["selector"]]
-    theirs = [e["selector"] for e in entries
-              if e["name"] not in pool.inference_pools and e["selector"]]
-    if not mine:
-        return [], None
-
-    def picks(labels: Mapping[str, Any], sel: Mapping[str, str]) -> bool:
-        return all(str(labels.get(k)) == v for k, v in sel.items())
-    names = []
-    for p in infer.items(pods):
-        labels = (p.get("metadata") or {}).get("labels") or {}
-        if (any(picks(labels, e["selector"]) for e in mine)
-                and not any(picks(labels, s) for s in theirs)):
-            names.append(str((p.get("metadata") or {}).get("name")))
-    words = "; ".join(f"InferencePool {e['name']}: "
-                      + ", ".join(f"{k}={v}" for k, v in sorted(e["selector"].items()))
-                      for e in mine)
-    return sorted(names), words
-
-
 def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
             one_profile: bool = False,
             inference_pools: Optional[Mapping[str, Any]] = None
@@ -358,7 +321,7 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
     split. `inference_pools`: the day's saved InferencePools of the
     namespace; a pool that shares its namespace and declares no
     server_label takes the pods its own InferencePool selects
-    (`selected_pods`)."""
+    (`infer.selected_pods`)."""
     from ascender.collect import infer
     members = next((m["value"] for m in infer.membership(pods, cluster, pool.namespace)
                     if m["pool"] == pool.id), [])
@@ -366,7 +329,7 @@ def servers(pods: Mapping[str, Any], cluster: Any, pool: Any, src: str, *,
     epp_names = [e.name for e in cluster.epps]
     notes: list[str] = []
     if not members:
-        members, words = selected_pods(pods, cluster, pool, inference_pools)
+        members, words = infer.selected_pods(pods, cluster, pool, inference_pools)
         if members:
             notes.append(f"pool {pool.id} shares namespace {pool.namespace} and declares no "
                          f"server_label, so its servers are the pods its own InferencePool "
@@ -667,15 +630,46 @@ def chip_names(given: str) -> list[str]:
 MAX_CLUES = 3
 
 
+#: The DCGM series whose `modelName` label names a pod's GPU (the cost
+#: draft reads the same one, rules/costdraft.py).
+DCGM_SERIES = "DCGM_FI_DEV_GPU_UTIL"
+
+
+def dcgm_models(ws: Path, day: str, namespace: str, pod_names: Sequence[str]) -> list[str]:
+    """The GPU models (DCGM's `modelName`) the day's saved GPU series give
+    for these pods, sorted. Only rows of the namespace and of one of the
+    pods count, so another pool sharing the namespace adds nothing. [] when
+    the day saved no such series, or a file of it does not read."""
+    import gzip
+    import zlib
+    want = set(pod_names)
+    folder = Path(ws) / "snapshots" / day / "series" / DCGM_SERIES
+    models: set[str] = set()
+    for f in sorted(folder.glob("*.json.gz")) if folder.is_dir() else []:
+        try:
+            doc = json.loads(gzip.decompress(f.read_bytes()))
+        except (OSError, EOFError, ValueError, zlib.error):
+            continue
+        body = doc.get("body", doc) if isinstance(doc, dict) else None
+        for r in ((body or {}).get("data") or {}).get("result") or []:
+            lab = r.get("metric") or {}
+            if (lab.get("exported_namespace") == namespace and lab.get("exported_pod") in want
+                    and lab.get("modelName")):
+                models.add(str(lab["modelName"]))
+    return sorted(models)
+
+
 def chip_clues(binary: Path, pods: Mapping[str, Any], roles: Mapping[str, Mapping[str, Any]],
-               src: str) -> str:
+               src: str, *, metrics: Sequence[str] = (), metrics_src: str = "") -> str:
     """What the saved pod specs of the pool's servers say about their GPU,
     in words, for the question that asks the owner for the chip (#252):
     the node selector `nvidia.com/gpu.product` (with the catalog name it
     resolves to, read as chip_names reads it), the nodes they ran on, the
-    vLLM container's image and the GPUs it asks for. Each value once, at
-    most MAX_CLUES of a kind. "" when the specs say none of these. Only
-    shown to the owner: never used as the chip."""
+    vLLM container's image and the GPUs it asks for. Then `metrics`: the
+    GPU models the day's saved DCGM series name (dcgm_models, from
+    `metrics_src`), with their catalog names. Each value once, at most
+    MAX_CLUES of a kind. "" when neither says any of these. Only shown to
+    the owner: never used as the chip."""
     from ascender.cluster_discover import gpu_of
     from ascender.collect import infer
     by_name = {str((p.get("metadata") or {}).get("name")): p for p in infer.items(pods)}
@@ -698,12 +692,15 @@ def chip_clues(binary: Path, pods: Mapping[str, Any], roles: Mapping[str, Mappin
         more = len(vals) - MAX_CLUES
         return ", ".join(vals[:MAX_CLUES]) + (f" and {more} more" if more > 0 else "")
 
-    words = []
-    for product in seen["product"][:MAX_CLUES]:
+    def catalog_name(product: str) -> str:
         known = next((n for n in [product, *chip_names(product)]
                       if resolve(binary, "chip", n).get("identity")), None)
+        return f" (BLIS's catalog knows it as {known})" if known else ""
+
+    words = []
+    for product in seen["product"][:MAX_CLUES]:
         words.append(f"node selector `nvidia.com/gpu.product` {product}"
-                     + (f" (BLIS's catalog knows it as {known})" if known else ""))
+                     + catalog_name(product))
     if len(seen["product"]) > MAX_CLUES:
         words.append(f"{len(seen['product']) - MAX_CLUES} more GPU products")
     if seen["node"]:
@@ -713,10 +710,15 @@ def chip_clues(binary: Path, pods: Mapping[str, Any], roles: Mapping[str, Mappin
                      + some(seen["image"]))
     if seen["gpus"]:
         words.append(f"{some(seen['gpus'])} GPUs per server")
-    if not words:
+    ms = list(metrics)
+    named = some([m + catalog_name(m) for m in ms[:MAX_CLUES]] + ms[MAX_CLUES:]) if ms else ""
+    if not words and not named:
         return ""
-    return (f" The saved pod specs ({src}) may name it: {'; '.join(words)}. If one of these "
-            "is the chip, answer with its name in BLIS's catalog.")
+    text = f" The saved pod specs ({src}) may name it: {'; '.join(words)}." if words else ""
+    if named:
+        text += (f" The GPU metrics saved for the day ({metrics_src}) name its GPU model: "
+                 f"{named}.")
+    return text + " If one of these is the chip, answer with its name in BLIS's catalog."
 
 
 def _catalog(binary: Path, case: Mapping[str, Any], what: str, kind: str,
@@ -940,7 +942,11 @@ def _build(ws: Path, case_id: str, day: str, *, binary: Path, facts: Mapping[str
             binary, case, "chip", "chip", pool.gpu_type,
             "cluster.yaml (`gpu_type`)" if pool.gpu_type else
             "cluster.yaml gives the pool no `gpu_type`",
-            clues=lambda: chip_clues(binary, pods, roles, src))
+            clues=lambda: chip_clues(
+                binary, pods, roles, src,
+                metrics=dcgm_models(ws, day, pool.namespace,
+                                    [n for r in roles.values() for n in r["pods"]]),
+                metrics_src=f"snapshots/{day}/series/{DCGM_SERIES}"))
         pk = chip.get("packaging") or {}
         widths = {r: width(s["parallel"]) for r, s in per.items()}
         gpn = pk.get("gpus_per_node") or max(widths.values())

@@ -123,6 +123,7 @@ import sys
 from pathlib import Path
 
 from ascender.sim import facts as F
+from detectors.core import cli_args
 
 NO_ROOT = ("no blis_apparatus_root in the machine config, and no --binary; Ascender can't "
            "find the pinned BLIS binary (set the root, then run `ascender sim install`)")
@@ -614,10 +615,10 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
     tr.add_argument("--case", required=True, metavar="ID", help="the finding (its ID or short ID)")
     tr.add_argument("--day", required=True,
                     help="the problem's day (YYYY-MM-DD); its saved series are read")
-    tr.add_argument("--busiest", type=int, default=None, metavar="N",
+    tr.add_argument("--busiest", type=cli_args.at_least(1), default=None, metavar="N",
                     help="keep only the N problem windows with the most requests (each with "
                          "its warm-up hour), to make the replay smaller")
-    tr.add_argument("--max-requests", type=int, default=None, metavar="M",
+    tr.add_argument("--max-requests", type=cli_args.at_least(1), default=None, metavar="M",
                     help="keep the busiest problem windows while the traffic stays at M "
                          "requests or fewer, so BLIS fits in memory")
     tr.add_argument("--workspace", default=None)

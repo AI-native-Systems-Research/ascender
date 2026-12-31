@@ -505,6 +505,15 @@ def test_an_idle_namespace_left_out_is_asked_about_when_it_gains_servers_or_traf
     [it] = [i for i in d4["inbox"] if "servers undeclared ns" in i["title"]]
     assert it["kind"] == "pool-change" and "3 vLLM server(s) in namespace idle-serving" in it["body"]
     assert [c["choice"] for c in it["choices"]] == ["declare", "not-watched", "say"]
+    # It asks first, also under the standing rule, and names the new reads
+    # (issue #423).
+    assert "Ascender never adds this pool by itself" in it["body"]
+    assert "this item never waits on you" not in it["body"]
+    assert "Watching namespace idle-serving widens the daily reads" in it["body"]
+    assert "the daily snapshot records the namespace's metrics" in it["body"]
+    assert "Days before your yes are not recorded for the pool." in it["body"]
+    [np_] = [i for i in d4["inbox"] if "possible new pool" in i["title"]]
+    assert "holds no pool yet, Ascender never adds it by itself" in np_["body"]
     # a declared pool's servers are never counted as undeclared
     assert not any("pine-serving" in str(t["key"]) for t in d4["pools"]["new"])
 
@@ -1162,7 +1171,11 @@ def test_servers_in_two_endpoint_lists_offer_no_edit(ws):
     _run(ws)
     card = _pool_cards(ws, D2)["server-in-two-pools"]
     assert [c["choice"] for c in card["choices"]] == ["wait", "say"]
-    assert "Nothing in cluster.yaml can settle this" in card["body"]
+    # Merging the pools settles it when they are one pool behind two
+    # routers (issue #420), so the card no longer says nothing can.
+    assert "Nothing in cluster.yaml can settle this" not in card["body"]
+    assert "Merging helps only when pools oak and pine are really one pool" in card["body"]
+    assert "Ascender never edits cluster.yaml for this card" in card["body"]
     text = (inbox.inbox_dir(ws) / f"{card['item_id']}.md").read_text()
     assert "# value:" not in text
 

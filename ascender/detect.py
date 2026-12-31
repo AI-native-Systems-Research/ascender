@@ -423,8 +423,16 @@ def child_env(settings: Mapping[str, Any], environ: Optional[Mapping[str, str]] 
     """A detector's environment for a live run: the runner's own, with
     PROM_URL (and PROM_TOKEN_FILE, and REQUESTS_CA_BUNDLE for a ca_bundle)
     set from `settings`, so each detector asks the same server, with the same
-    token, as the runner's cluster checks. A token file replaces PROM_TOKEN."""
+    token, as the runner's cluster checks. A token file replaces PROM_TOKEN.
+    When PROM_URL named another server, its PROM_TOKEN and PROM_TOKEN_FILE
+    are for that server, so no detector gets them."""
+    from detectors.core import prom
     env = dict(os.environ if environ is None else environ)
+    env_url = (env.get("PROM_URL") or "").strip()
+    if env_url and settings.get("url") and prom.normalize_base_url(env_url) != \
+            prom.normalize_base_url(str(settings["url"])):
+        env.pop("PROM_TOKEN", None)
+        env.pop("PROM_TOKEN_FILE", None)
     if settings.get("url"):
         env["PROM_URL"] = str(settings["url"])
     if settings.get("token_file"):
@@ -622,8 +630,16 @@ def changes_from_checks(cluster: scope.Cluster, checks: Mapping[str, Any]) -> li
     servers = checks["servers"]
     for u in servers["unassigned"]:
         out.append(_record(cid, CLUSTER, "server_in_no_pool", u["message"]))
+    # Servers in the endpoint lists of the same pools are one line per set of
+    # pools, the pods as evidence (issue #420); other rows one each.
+    from ascender.changes import pools as poolmod
     for t in servers["in_two_pools"]:
+        if t.get("from") == "endpoint_lists" and t.get("pod"):
+            continue
         out.append(_record(cid, CLUSTER, "server_in_two_pools", t["message"]))
+    for g in poolmod.overlap_groups(servers["in_two_pools"]):
+        out.append(_record(cid, CLUSTER, "server_in_two_pools",
+                           poolmod.overlap_message(g["namespace"], g["pools"], g["pods"])))
     for pool in cluster.pools:
         for note in servers["pools"][pool.id]["notes"]:
             kind = "server_label_inferred" if "inferred, not confirmed" in note else "servers"

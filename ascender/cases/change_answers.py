@@ -31,7 +31,9 @@ handled once this returns.
                     copy of the old file (ascender.cluster_change
                     apply_pool_change; owner, 2026-12-03). Unattended, only
                     while the standing rule covers cluster changes; else it
-                    is drafted with a go card, as before. `declare` with
+                    is drafted with a go card, as before. A pool in a
+                    namespace no pool is in is refused unattended: it waits
+                    for a session (issue #423). `declare` with
                     `value:` naming a declared pool adds the InferencePool
                     to that pool (a second router of it); a `fix` names its
                     edit in `value:`. active-active (epps-together): the
@@ -108,7 +110,11 @@ def _record(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src: str,
         snapshot_id=item.get("day"),
         detail={"item_id": item["item_id"], "kind": item.get("kind"),
                 "choice": ans["choice"], "note": ans.get("note"),
-                "value": ans.get("value"), "result": result})])
+                "value": ans.get("value"), "result": result,
+                # A card about servers a set of pools share: what it showed
+                # (the pools, the count and the pod names; issue #420).
+                **({"shown": dict(item["overlap"])}
+                   if isinstance(item.get("overlap"), Mapping) else {})})])
 
 
 def _case_note(ws: Path, case: Mapping[str, Any], ans: Mapping[str, Any], src: str,
@@ -421,7 +427,9 @@ def _pool_change(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
     2026-12-03), so the edit is drafted and made at once, with a dated copy
     of the old file. In an unattended run (an answer file), the edit is made
     when the standing rule covers cluster changes; otherwise it is drafted
-    with its go card, as before. The other choices are recorded."""
+    with its go card, as before. A pool in a namespace no pool is in is
+    refused unattended: it waits for a session (issue #423). The other
+    choices are recorded."""
     choice = ans["choice"]
     if choice == "say":
         return f"recorded: {ans.get('note')}"
@@ -430,6 +438,17 @@ def _pool_change(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], src:
     from ascender import cluster_change, standing_rule, unattended
     alone = unattended.is_set(environ)
     grant = standing_rule.covers(ws, standing_rule.CLUSTER_CHANGE) if alone else None
+    if alone:
+        # A pool in a namespace no pool is in waits for the owner's own yes
+        # in a session, also under the standing rule (issue #423).
+        try:
+            ops, _why = cluster_change.ops_for_pool_change(ws, item, choice, ans.get("value"))
+        except cluster_change.ClusterChangeError:
+            ops = []
+        added = cluster_change.ops_add_namespace(ws, ops)
+        if added:
+            unattended.refuse_if_set(f"adding namespace {', '.join(added)} to cluster.yaml",
+                                     environ)
     try:
         if not alone or (grant is not None and grant.ok):
             res = cluster_change.apply_pool_change(ws, item, ans, source=src, grant=grant,

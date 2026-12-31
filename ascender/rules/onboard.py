@@ -287,19 +287,12 @@ def fit_rule(rule: lib_mod.LibRule, census: Mapping[str, Any],
 # The objective
 # --------------------------------------------------------------------------- #
 
-_KIND_WORDS = (("reliability", ("error", "fail", "reject")),
-               ("latency", ("latency", "ttft", "tpot", "time_to_first", "per_output_token",
-                            "e2e")),
-               ("cost", ("headroom", "waste", "idle", "cost")),
-               ("throughput", ("throughput", "tokens_total", "tok/s")))
-
-
 def goal_kind(goal: Mapping[str, Any]) -> Optional[str]:
-    text = f"{goal.get('metric', '')} {goal.get('id', '')}".lower()
-    for kind, words in _KIND_WORDS:
-        if any(w in text for w in words):
-            return kind
-    return None
+    """A goal's kind, from its metric (ascender.cases.main_goal.goal_kind):
+    latency, reliability, a waste limit, or None. A waste limit is served by
+    no rule: a rule's `cost` means the waste goal, never one waste limit."""
+    from ascender.cases import main_goal
+    return main_goal.goal_kind(goal)
 
 
 def _base(name: str) -> str:
@@ -516,9 +509,9 @@ def onboard(workspace: Path, pool_id: str, *, day: Optional[str] = None,
     older_there = {n: m for n, m in older_census["metrics"].items() if m["status"] in _THERE}
     gpu = census["metrics"].get("DCGM_FI_DEV_GPU_UTIL", {})
     counts, _asked = discover.counted_names(ws / "snapshots" / day, pool.namespace)
-    # The day's count is per namespace; a pool that shares its namespace uses
-    # its own series from the raw data instead.
-    gpu_series = (gpu.get("series") if cluster.shares_namespace(pool_id) else
+    # The day's count is per namespace; a pool whose rows there must be
+    # narrowed to its own uses its own series from the raw data instead.
+    gpu_series = (gpu.get("series") if cluster.narrows_by_label(pool_id) else
                   (counts or {}).get("DCGM_FI_DEV_GPU_UTIL") or gpu.get("series"))
     pf = lib_mod.pool_facts(expected_servers=pool.expected_servers,
                             expected_pods=pool.expected_pods, gpu_series=gpu_series)

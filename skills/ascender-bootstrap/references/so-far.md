@@ -40,8 +40,9 @@ If they choose today's data:
    first baselines: `ascender rules baselines --workspace <folder> --pool P --so-far`,
    explain them (each says how many hours it came from; counts are
    scaled to a day), and put them in use on the owner's yes:
-   `ascender rules baselines-adopt --workspace <folder> --pool P`, then the
-   same with `--digest <code> --who <owner-name> --quote "<…>"`.
+   `ascender rules baselines-adopt --workspace <folder> --pool P`, then
+   `ascender rules baselines-adopt approve --workspace <folder> --pool P
+   --digest <code> --who <owner-name> --quote "<…>"`.
 5. Tell the owner what happens next: the files and snapshot steps still
    wait for the first finished day. After it, the daily run redrafts the
    early baselines each day (by itself if they turn on the standing rule's

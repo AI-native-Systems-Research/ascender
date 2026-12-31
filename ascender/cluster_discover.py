@@ -76,6 +76,12 @@ leaderworkersets and services. From them:
   `spare`. The EPP name is the pod's `app.kubernetes.io/name` label (what
   the Prometheus series carry), else the deployment's name.
 
+- overlaps: each set of InferencePools in one read namespace whose
+  selectors match the same workloads, picked or not (issue #421). The
+  notes say how many servers they share, all or part of each, and which
+  was not picked, and ask the owner once per set: one pool (the same
+  `--id`), drop one, or keep both. Nothing extra is read for it.
+
 What cannot be told is left out and said. The draft is
 `cluster-discover/draft/cluster.yaml`, checked with the loader every
 command uses, and `draft.json` (its sha256 and the plain words). Nothing
@@ -225,11 +231,6 @@ def _read(argv: Sequence[str], settings: kube.KubeSettings, runner: kube.Runner,
 def pool_entry(obj: Mapping[str, Any]) -> dict[str, Any]:
     """What discovery keeps of one InferencePool."""
     spec = obj.get("spec") or {}
-    sel = spec.get("selector") or {}
-    if isinstance(sel, Mapping) and isinstance(sel.get("matchLabels"), Mapping):
-        sel = sel["matchLabels"]
-    selector = {str(k): str(v) for k, v in (sel or {}).items()
-                if not isinstance(v, (dict, list))} if isinstance(sel, Mapping) else {}
     ref = spec.get("endpointPickerRef") or spec.get("extensionRef") or {}
     epp = str(ref.get("name")) if isinstance(ref, Mapping) and ref.get("name") else None
     ports = spec.get("targetPorts")
@@ -241,7 +242,7 @@ def pool_entry(obj: Mapping[str, Any]) -> dict[str, Any]:
     return {"namespace": str(_meta(obj).get("namespace") or ""),
             "name": str(_meta(obj).get("name") or ""),
             "api_version": str(obj.get("apiVersion") or ""),
-            "selector": selector, "epp_service": epp, "port": port}
+            "selector": infer.pool_selector(obj), "epp_service": epp, "port": port}
 
 
 def thanos_url(routes: Optional[Mapping[str, Any]]) -> Optional[str]:
@@ -870,7 +871,8 @@ def model_of(tpl: Mapping[str, Any]) -> Optional[str]:
         found: dict[str, str] = {}
         for i, w in enumerate(words):
             flag, eq, val = w.partition("=")
-            name = flag.lstrip("-")
+            # vLLM reads `--served_model_name` as `--served-model-name`.
+            name = flag.lstrip("-").replace("_", "-")
             if flag.startswith("-") and name in ("served-model-name", "model"):
                 v = val if eq else (words[i + 1] if i + 1 < len(words) else "")
                 if v and not v.startswith("-"):
@@ -1035,6 +1037,73 @@ def _epp_name(d: Mapping[str, Any]) -> tuple[str, bool]:
     return (v, True) if v else (str(_meta(d).get("name")), False)
 
 
+def neighbours(found: Mapping[str, Any], drafted: Sequence[Mapping[str, Any]],
+               entry: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The other pools in `entry`'s namespace, for `build_pool`: the other
+    drafted pools, then every InferencePool of the find that no drafted pool
+    holds. A pool the owner did not pick, or dropped, still has its servers
+    in the namespace (#252), so the drafted pool needs a server_label. The
+    two halves of a joined prefill/decode pair are one drafted pool, so
+    neither counts as the other's neighbour."""
+    ns = entry["namespace"]
+    others: list[Mapping[str, Any]] = [o for o in drafted
+                                       if o is not entry and o["namespace"] == ns]
+    held = {(ip["namespace"], ip["name"]) for e in drafted for ip in e["inference_pools"]}
+    others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
+               if ip.get("namespace") == ns and (ip.get("namespace"), ip.get("name")) not in held]
+    return others
+
+
+def overlaps(found: Mapping[str, Any], replies: Mapping[str, Mapping[str, Any]],
+             picks: Sequence[str]) -> list[dict[str, Any]]:
+    """The sets of InferencePools in one read namespace whose selectors match
+    the same workloads (issue #421), one per exact set, as the daily
+    overlap card groups them: a workload three of them match is in the set
+    of the three, not in that of two. Each: {set: "NS/A+NS/B", namespace,
+    inference_pools, servers (the shared ones), of (each one's own
+    servers), not_picked}. A set none of whose InferencePools is picked is
+    left out. Uses only what was read: no new kubectl read."""
+    picked = {str(p).strip() for p in picks}
+    out: list[dict[str, Any]] = []
+    for ns in sorted(replies):
+        ips = [p for p in found.get("pools") or [] if p.get("namespace") == ns]
+        if len(ips) < 2:
+            continue
+        own: dict[str, int] = {}
+        shared: dict[tuple[str, ...], int] = {}
+        for kind, w in _workloads(replies[ns]):
+            for tpl, n in _templates(w, kind):
+                hit = tuple(sorted(str(p["name"]) for p in ips
+                                   if _matches(_labels(tpl), p.get("selector") or {})))
+                for name in hit:
+                    own[name] = own.get(name, 0) + n
+                if len(hit) > 1:
+                    shared[hit] = shared.get(hit, 0) + n
+        for names, n in sorted(shared.items()):
+            refs = [f"{ns}/{x}" for x in names]
+            left = [x for x, r in zip(names, refs) if r not in picked]
+            if len(left) == len(names):
+                continue
+            out.append({"set": "+".join(refs), "namespace": ns, "inference_pools": list(names),
+                        "servers": n, "of": {x: own[x] for x in names}, "not_picked": left})
+    return out
+
+
+def overlap_words(s: Mapping[str, Any]) -> str:
+    """One set of `overlaps` in plain words: what they share, all or part of
+    each, and which was not picked."""
+    n = int(s["servers"])
+    names = list(s["inference_pools"])
+    each = [f"all of {x}'s {s['of'][x]}" if int(s["of"][x]) == n
+            else f"{n} of {x}'s {s['of'][x]}" for x in names]
+    text = (f"InferencePools {' and '.join(names)} in {s['namespace']} select the same "
+            f"servers: {n} server{'s' if n != 1 else ''} ({'; '.join(each)})")
+    left = list(s.get("not_picked") or [])
+    if left:
+        text += f"; {' and '.join(left)} {'was' if len(left) == 1 else 'were'} not picked"
+    return text + "."
+
+
 def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
                others_in_ns: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any],
                                                                      list[dict[str, Any]],
@@ -1055,7 +1124,7 @@ def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
         notes.append(f"pool {pid}: no workload in {ns} carries the InferencePool's labels, so "
                      "no server count, model or GPU was found")
     tpls = [m[2] for m in matched]
-    # A server label, only when the namespace holds another picked pool.
+    # A server label, only when the namespace holds another pool, picked or not.
     if others_in_ns:
         keys = sorted({k for p in ips for k in p["selector"]})
         pick = None
@@ -1262,18 +1331,24 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
                    namespaces=[e["namespace"] for e in chosen])
     replies, gaps = read_namespaces(found, chosen, runner=runner, environ=environ)
     pools, epps, notes = [], [], []
-    picked = {(ip["namespace"], ip["name"]) for e in chosen for ip in e["inference_pools"]}
     for entry in chosen:
-        others = [o for o in chosen if o is not entry and o["namespace"] == entry["namespace"]]
-        # An InferencePool the owner did not pick still shares the namespace
-        # (#252): its servers are there too, so the pool needs a server_label.
-        others += [{"inference_pools": [ip]} for ip in found.get("pools") or []
-                   if ip.get("namespace") == entry["namespace"]
-                   and (ip.get("namespace"), ip.get("name")) not in picked]
-        p, e, n = build_pool(entry, replies[entry["namespace"]], others)
+        p, e, n = build_pool(entry, replies[entry["namespace"]],
+                             neighbours(found, chosen, entry))
         pools.append(p)
         epps.extend(e)
         notes.extend(n)
+    sets = overlaps(found, replies, [f"{ip['namespace']}/{ip['name']}" for e in chosen
+                                     for ip in e["inference_pools"]])
+    for s in sets:
+        refs = {f"{s['namespace']}/{x}" for x in s["inference_pools"]}
+        one = [e["id"] for e in chosen
+               if refs <= {f"{ip['namespace']}/{ip['name']}" for ip in e["inference_pools"]}]
+        s["one_pool"] = one[0] if one else None
+        notes.append(overlap_words(s) + (
+            f" They are drafted as one pool, {one[0]}." if one else
+            " Ask the owner once for this set: one pool (give them the same --id), drop one "
+            "(leave it unpicked), or keep both. Keeping both means the same servers are "
+            "checked twice, and one problem may show up as two findings."))
     notes.extend(f"not read: {g}" for g in gaps)
     day = (at or ledger.now_text())[:10]
     prom = {"url": url, "token_file": tf}
@@ -1292,11 +1367,11 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
     files.atomic_write_text(d / "cluster.yaml", text)
     meta = {"schema": SCHEMA_DRAFT, "at": at or ledger.now_text(), "by": str(by).strip(),
             "sha256": sha, "cluster_id": cid, "picks": list(picks), "lines": lines,
-            "notes": notes, "found_at": found["at"]}
+            "notes": notes, "found_at": found["at"], "overlaps": sets}
     files.atomic_write_text(d / "draft.json", json.dumps(meta, indent=2, sort_keys=True) + "\n")
     exists = (ws / "cluster.yaml").exists()
     return {"folder": f"{ROOT}/{DRAFT}", "sha256": sha, "code": sha[:CODE_LEN], "lines": lines,
-            "notes": notes, "text": text, "cluster_yaml_exists": exists}
+            "notes": notes, "text": text, "cluster_yaml_exists": exists, "overlaps": sets}
 
 
 # --------------------------------------------------------------------------- #
@@ -1498,7 +1573,7 @@ def ca_next_words(ws: Path, path: Path) -> list[str]:
                  f"  ascender cluster change draft --workspace {w} --set-ca-bundle {full} "
                  "--why \"the Thanos route is signed by the cluster's own CA\" --by <you>",
                  "It prints the change and its short code. cluster.yaml changes only on the "
-                 "owner's go (their reply holds the code), with the `ascender cluster change "
+                 "owner's go (the agent passes the code), with the `ascender cluster change "
                  "approve` it names."]
     else:
         first = ["Next: cluster.yaml does not exist yet, so add the CA to its draft:",
@@ -1595,17 +1670,17 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
     if _sha(data) != sha:
         raise DiscoverError(f"{ROOT}/{DRAFT}/cluster.yaml is not the file that was drafted; "
                             "nothing was written. Draft again")
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         fastscope.check_part(bundle, "cluster.yaml", sha)
     else:
+        from ascender import owner_words
         want = str(digest or "").strip().lower()
         if len(want) < CODE_LEN or not sha.startswith(want):
             raise DiscoverError(f"the draft's short code is {sha[:CODE_LEN]}, the answer names "
                                 f"{want or 'none'}; show the owner the newer draft")
-        if sha[:CODE_LEN] not in str(quote or ""):
-            raise DiscoverError(f"the owner's words do not hold the draft's short code "
-                                f"({sha[:CODE_LEN]}); a yes names it")
+        has_code = owner_words.check(sha[:CODE_LEN], quote, DiscoverError)
     try:
         cid = scope.cluster_from_dict(yaml.safe_load(data.decode("utf-8")) or {},
                                       source=str(target)).cluster_id
@@ -1617,6 +1692,8 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
               "lines": meta.get("lines") or [], "notes": meta.get("notes") or []}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
+    else:
+        detail["reply_has_code"] = has_code
     ev = ledger.make(CREATED, who=who, source="chat", cluster_id=cid, pool_id=ledger.CLUSTER,
                      key=["created", sha], at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])
@@ -1717,7 +1794,8 @@ def _run(args: Any) -> int:
                 print("cluster.yaml already exists: to use this draft, run `ascender cluster "
                       f"change draft --file {res['folder']}/cluster.yaml --why ... --by ...`")
             else:
-                print(f"nothing is in use until the owner says yes with the code {res['code']}")
+                print(f"nothing is in use until the owner says yes (the agent "
+                      f"passes {res['code']} with --digest; their reply need not hold it)")
             return 0
         if args.action == "ca":
             if not args.confirm:
@@ -1746,6 +1824,8 @@ def _run(args: Any) -> int:
             print("cluster.yaml is already this draft; nothing to do")
         else:
             print(f"cluster.yaml written (event {res['event']})")
+            from ascender import owner_words
+            print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")

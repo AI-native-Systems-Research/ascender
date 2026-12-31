@@ -164,6 +164,40 @@ class CliContractTests(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("bool", r.stderr)
 
+    def test_non_finite_value_rejected(self):
+        # json.loads reads NaN and Infinity. Their spellings "nan" and "inf"
+        # sat inside words of an ordinary log ("inference", "nanosecond"),
+        # so a claim of NaN or Infinity passed the iron rule against it.
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "evidence.log").write_text(
+                "vllm inference server started\n"
+                "nanosecond timer on, -info level\n")
+            answer = dict(VALID, deliverable=None, claims=[
+                {"id": "c1", "metric": "tps", "value": float("inf"),
+                 "condition": "fabricated", "evidence": "evidence.log"},
+                {"id": "c2", "metric": "ttft", "value": float("nan"),
+                 "condition": "fabricated", "evidence": "evidence.log"},
+                {"id": "c3", "metric": "delta", "value": float("-inf"),
+                 "condition": "fabricated", "evidence": "evidence.log"}])
+            p = write_answer(td, answer)
+            r = run_validator(p, "--root", td)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn("c1: value must be a finite number, got Infinity", r.stderr)
+            self.assertIn("c2: value must be a finite number, got NaN", r.stderr)
+            self.assertIn("c3: value must be a finite number, got -Infinity", r.stderr)
+            self.assertNotIn("OK", r.stdout)
+
+    def test_non_finite_value_is_never_in_a_file(self):
+        # The shared check that leads and the survey call directly.
+        with tempfile.TemporaryDirectory() as td:
+            ev = Path(td) / "evidence.json"
+            ev.write_text('{"note": "inference nanosecond", "x": NaN, "y": Infinity}')
+            for v in (float("nan"), float("inf"), float("-inf")):
+                self.assertFalse(va.is_number(v))
+                self.assertEqual(va.file_contains(ev, v), (False, None))
+            self.assertTrue(va.is_number(10 ** 400))
+            self.assertTrue(va.is_number(0.5))
+
     def test_fabricated_number_in_unrelated_log_fails(self):
         # End-to-end iron-rule attack from the hive's security finding: two
         # entirely fabricated claims ({value: 2}, {value: 11}) citing an

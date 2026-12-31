@@ -216,7 +216,8 @@ def check(ws: Path, *, day: str, cluster: scope.Cluster, at: Optional[str] = Non
         res["quiet"] = quiet
         keep["quiet"] = quiet
     if set(diffs) - set(quiet):
-        reviews = {pid: review(ws, pid) for pid in sorted(set(diffs) & declared)
+        # a quiet pool is listed with its reason, never reviewed or asked
+        reviews = {pid: review(ws, pid) for pid in sorted((set(diffs) & declared) - set(quiet))
                    if (diffs[pid].get("section") != "removed")}
         res["reviews"] = reviews
         it = item(res, day, cluster.cluster_id)
@@ -255,10 +256,13 @@ def _what(d: Mapping[str, Any]) -> list[str]:
 
 
 def item(res: Mapping[str, Any], day: str, cluster_id: str) -> dict[str, Any]:
-    pools = sorted(res["pools"])
+    quiet = res.get("quiet") or {}
+    pools = sorted(set(res["pools"]) - set(quiet))
     lines = [f"objective.yaml changed since {res.get('was_seen_on')} (seen on {day}).", ""]
     for pid in pools:
         lines.append(f"- pool `{pid}`: " + "; ".join(_what(res["pools"][pid])))
+    for pid, why in sorted(quiet.items()):
+        lines.append(f"- pool `{pid}`: {why}")
     for pid in res.get("not_declared") or []:
         lines.append(f"- pool `{pid}` is not declared in cluster.yaml: not reviewed")
     for pid, r in sorted((res.get("reviews") or {}).items()):

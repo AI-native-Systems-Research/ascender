@@ -53,7 +53,23 @@ They hold for what you read and for the reason you write.
   one finding each.
 - **The goal.** Name the goal in `objective.yaml` the finding affects
   (`goal: <id>`). A missed goal's own flag always names that goal. If no goal
-  fits, set `goal: null` and say why in `goal_why`.
+  fits, set `goal: null`, say why in `goal_why`, and give one of two
+  reasons in `no_goal` ("not linked to a goal yet" is not a reason):
+  - `monitoring-gap`: something can't be seen. The finding's ending is "fix
+    the monitoring"; list the goals it hides in `hides`. No simulation is
+    run for it.
+  - `no-effect`: nothing the owner cares about is touched. One inbox
+    question asks the owner to pick a goal, add one, or close it.
+
+  No reason is needed when a flag links a goal already (a goal or SLO
+  flag, a rule that serves the goal's kind), when the pool's waste is `on`
+  and a flag is about waste, or for traffic growth. `ascender group draft`
+  fills in the reason each flag's links give; change it when you know
+  better.
+- **Waste flags.** A flag about waste only (an open headroom entry, a rule
+  that serves only cost) opens nothing in a pool whose waste is `off`. In a
+  pool with no `waste` key it waits for the pool's waste question
+  (`waste-goal`): the draft leaves it out, and `group check` refuses it.
 - **Busy periods.** A `busy` flag on a goal (missed during busy periods,
   `verdict/goals.json` `sets`, windows in `verdict/busy.json`) and a tier
   check `unprotected` flag for the same goal name the same goal ID: put them
@@ -88,6 +104,8 @@ groups:
     cause_label: <label>
     goal: <goal id or null>
     goal_why: <why no goal, when goal is null>
+    no_goal: <monitoring-gap or no-effect, when goal is null>
+    hides: [<goal ids a monitoring gap hides>]
     signals: [sig-..., sig-...]
     reason: >
       Why these are one cause, with a citation for each claim.

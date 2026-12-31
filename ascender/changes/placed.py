@@ -58,6 +58,43 @@ def thing_of(ws: Path, item: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     return None
 
 
+def pool_cards(ws: Path) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """(item, its pool change) for each pool-change item whose change can be
+    read, the newest day first. Each day's changes file is read once."""
+    docs: dict[str, dict[str, Any]] = {}
+    out = []
+    for it in inbox.walk(ws):
+        if it.get("kind") != "pool-change":
+            continue
+        day = str(it.get("day"))
+        if day not in docs:
+            p = Path(ws) / "changes" / f"{day}.json"
+            docs[day] = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        doc = docs[day]
+        rec = next((r for r in doc.get("inbox") or []
+                    if r.get("item_id") == it.get("item_id")), None)
+        if rec is None:
+            continue
+        key = list(rec.get("key") or [])
+        t = next((dict(x) for x in (doc.get("pools") or {}).get("new") or []
+                  if [x.get("kind"), *(x.get("key") or [])] == key), None)
+        if t is not None:
+            out.append((it, t))
+    return sorted(out, key=lambda r: (str(r[0].get("day")), str(r[0]["item_id"])),
+                  reverse=True)
+
+
+def card_of(cards: list[tuple[dict[str, Any], dict[str, Any]]], kind: str, key: Any, *,
+            before: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """The newest item in `cards` (pool_cards) about the change `kind` with
+    `key`, of a day before `before` when given; None when there is none."""
+    for it, t in cards:
+        if t.get("kind") == kind and list(t.get("key") or []) == list(key) and \
+                (before is None or str(it.get("day")) < before):
+            return it
+    return None
+
+
 def _traffic(ws: Path, day: str) -> dict[str, Any]:
     """The day's traffic check, cluster part, from its verdict of record."""
     p = Path(ws) / "snapshots" / day / "verdict" / "summary.json"

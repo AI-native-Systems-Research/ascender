@@ -52,8 +52,8 @@ def gpu_hours(snapshot: Path, pods_by_ns: Mapping[str, Iterable[str]]
               ) -> tuple[Optional[dict[str, dict[str, Any]]], Optional[str]]:
     """({namespace: {"gpus", "gpu_hours"} or {"gpus": None, "gpu_hours":
     None, "gpu_why"}}, None), or (None, why) when the day stores no GPU
-    series at all. A namespace none of whose pods has a GPU series is not
-    known, never 0. Filtered by label, not by file name (a day that exports
+    series at all. A namespace where any of the pods has no GPU series is
+    not known, never a sum that counts that pod as 0. Filtered by label, not by file name (a day that exports
     several namespaces qualifies its file names)."""
     want = {str(ns): {str(p) for p in pods} for ns, pods in pods_by_ns.items()}
     series = wr.Series(snapshot)
@@ -74,6 +74,11 @@ def gpu_hours(snapshot: Path, pods_by_ns: Mapping[str, Iterable[str]]
         if not mine:
             out[ns] = {"gpus": None, "gpu_hours": None,
                        "gpu_why": "none of these pods has a stored GPU (DCGM) series"}
+            continue
+        bare = sorted(want[ns] - {k[1] for k in mine})
+        if bare:
+            out[ns] = {"gpus": None, "gpu_hours": None,
+                       "gpu_why": "no stored GPU (DCGM) series for pod " + ", ".join(bare)}
             continue
         out[ns] = {"gpus": len(mine),
                    "gpu_hours": round(sum(len(v) for v in mine.values()) * wr.STEP_S / 3600, 3)}

@@ -52,7 +52,11 @@ says which of these it is:
 A summed series has no `__name__` (see `ascender/recorder/summed.py`): the
 metric's name is always the folder's. Chunk files with the namespace in
 their names (`0000.<namespace>.json.gz`) are read like the others, so a
-filter on the `namespace` label keeps a pool's series.
+filter on the `namespace` label keeps a pool's series. A pool's checks read
+through `Series.scoped(namespace)`, which skips the files named for another
+namespace: the recorder asks each such file for that namespace alone (by
+`namespace`, or `exported_namespace` for GPU metrics), so none of its series
+is the pool's. Files with no namespace in the name are always read.
 
 Same input, same output: no clock time, and every result is sorted.
 
@@ -99,46 +103,107 @@ _UNIT_S = {"s": 1, "m": 60, "h": 3600, "d": DAY_S}
 
 
 class Series:
-    """A snapshot's raw data, read once per metric."""
+    """A snapshot's raw data, read once per metric.
+
+    `scoped(namespace)` gives a view for one pool's checks: it reads only
+    the chunk files with no namespace in the name and those named for that
+    namespace. `files` still lists every file, so "nothing stored" and
+    "nothing of the pool's" read as before. The view shares this object's
+    cache (`_cache`), so clearing it clears the views too."""
 
     def __init__(self, snapshot: Path) -> None:
         self.root = Path(snapshot) / "series"
-        self._cache: dict[str, Optional[Rows]] = {}
+        self.namespace: Optional[str] = None
+        self._cache: dict[Any, Optional[Rows]] = {}
+        self._views: dict[str, Series] = {}
+
+    def scoped(self, namespace: Optional[str]) -> "Series":
+        """This snapshot, read for one namespace (None: every namespace)."""
+        if namespace is None or namespace == self.namespace:
+            return self
+        if self.namespace is not None:
+            raise ValueError(f"a view for {self.namespace} cannot be scoped to {namespace}")
+        view = self._views.get(namespace)
+        if view is None:
+            view = Series.__new__(Series)
+            view.root, view.namespace = self.root, namespace
+            view._cache, view._views = self._cache, {}
+            self._views[namespace] = view
+        return view
 
     def files(self, metric: str) -> list[Path]:
         d = self.root / metric
         return sorted(d.glob("*.json.gz")) if d.is_dir() else []
 
+    def _read(self, fs: list[Path]) -> list[Path]:
+        """Of a metric's files, the ones this view reads (all, unscoped)."""
+        if self.namespace is None:
+            return fs
+        return [f for f in fs if file_namespace(f) in (None, self.namespace)]
+
+    def _cached(self, metric: str) -> tuple[bool, Optional[Rows]]:
+        """(found, rows): the metric read whole, or read for this view."""
+        if metric in self._cache:
+            return True, self._cache[metric]
+        key = (metric, self.namespace)
+        if self.namespace is not None and key in self._cache:
+            return True, self._cache[key]
+        return False, None
+
     def get(self, metric: str) -> Optional[Rows]:
         """[(labels, points)] with each series joined across chunk files, or
-        None when the snapshot holds no raw data for the metric."""
-        if metric in self._cache:
-            return self._cache[metric]
+        None when the snapshot holds no raw data for the metric. A scoped
+        view gives [] when every file is another namespace's."""
+        found, rows = self._cached(metric)
+        if found:
+            return rows
         fs = self.files(metric)
         if not fs:
             self._cache[metric] = None
             return None
+        read = self._read(fs)
+        # skipping no file reads the metric whole: kept for every view
+        key = metric if len(read) == len(fs) else (metric, self.namespace)
         joined: dict[tuple, dict[float, float]] = defaultdict(dict)
         labels: dict[tuple, dict[str, str]] = {}
-        for f in fs:
+        for f in read:
             for lab, pts in read_chunk(f):
                 k = tuple(sorted(lab.items()))
                 labels[k] = lab
                 joined[k].update(pts)
         out = [(labels[k], sorted(pts.items())) for k, pts in sorted(joined.items())]
-        self._cache[metric] = out
+        self._cache[key] = out
         return out
 
     def chunks(self, metric: str) -> Iterable[Rows]:
         """The metric's chunk files one at a time, oldest first (the file
         names start with HHMM), so a day is read without holding all of it.
-        A metric already read whole is given as one chunk."""
-        if metric in self._cache:
-            if self._cache[metric] is not None:
-                yield self._cache[metric]
+        A metric already read whole is given as one chunk. A scoped view
+        whose files are all another namespace's gives one empty chunk, so a
+        reader still sees that the metric is stored."""
+        found, rows = self._cached(metric)
+        if found:
+            if rows is not None:
+                yield rows
             return
-        for f in self.files(metric):
+        fs = self.files(metric)
+        read = self._read(fs)
+        if fs and not read:
+            yield []
+            return
+        for f in read:
             yield read_chunk(f)
+
+
+def file_namespace(path: Path) -> Optional[str]:
+    """The namespace a chunk file is named for (`<HHMM>.<namespace>.json.gz`),
+    or None (`<HHMM>.json.gz`). Metric names, HHMM and namespaces hold no
+    "." (ascender/recorder/rawdata.py `_chunk_path`)."""
+    name = Path(path).name
+    if not name.endswith(".json.gz"):
+        return None
+    parts = name[:-len(".json.gz")].split(".")
+    return parts[1] if len(parts) == 2 else None
 
 
 def read_chunk(path: Path) -> Rows:
@@ -183,17 +248,21 @@ DROPS = {"restart": _step, "deleted": _step_deleted}
 
 
 def quantile(buckets: Mapping[float, float], q: float) -> Optional[float]:
-    """Read a quantile from cumulative buckets (le -> count), by straight lines."""
+    """Read a quantile from cumulative buckets (le -> count), by straight lines.
+    None when there are no requests, or when the quantile falls in the
+    `+Inf` bucket and no finite edge is below it (a histogram with only a
+    `+Inf` bucket, as when added series share no finite edge): there is
+    no edge to read it from, and 0 would be a made-up value."""
     bs = sorted(buckets.items())
     total = bs[-1][1] if bs else 0.0
     if total <= 0:
         return None
     want = q * total
     prev_le, prev_c = 0.0, 0.0
-    for le, c in bs:
+    for i, (le, c) in enumerate(bs):
         if c >= want:
             if math.isinf(le):
-                return prev_le
+                return prev_le if i else None
             frac = (want - prev_c) / (c - prev_c) if c > prev_c else 0.0
             return prev_le + (le - prev_le) * frac
         prev_le, prev_c = le, c

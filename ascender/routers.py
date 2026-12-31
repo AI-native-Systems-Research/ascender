@@ -128,7 +128,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import yaml
 
 from ascender import steps, windows as wr
-from detectors.core import files, scope
+from detectors.core import scope
+from detectors.core import cli_args
 
 SCHEMA = "routers/1"
 FILE = "routers.json"
@@ -286,7 +287,13 @@ def load_config(workspace: Path) -> tuple[dict[str, Any], Optional[str]]:
     p = Path(workspace) / CONFIG
     if not p.is_file():
         return settings_doc({}), None
-    doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        # A typo in a hand-edited file stops this check only, not the tick
+        mark = getattr(exc, "problem_mark", None)
+        line = f" (line {mark.line + 1})" if getattr(mark, "line", None) is not None else ""
+        raise RouterError(f"{CONFIG} is not valid YAML{line}") from None
     return settings_doc(doc), hashlib.sha256(p.read_bytes()).hexdigest()
 
 
@@ -1778,7 +1785,7 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
         try:
             doc["pools"][pool.id] = check_pool(ws, cluster, pool.id, snap_id, config=config,
                                                objective=objective, summary=summary,
-                                               series=series)
+                                               series=series.scoped(pool.namespace))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             doc["pools"][pool.id] = {"result": NOT_KNOWN,
                                      "why": f"could not be read: {type(exc).__name__}: {exc}"}
@@ -1876,12 +1883,7 @@ def write(workspace: Path, doc: Mapping[str, Any]) -> Path:
     """verdict/routers.json, then the snapshot's file list. Unchanged content
     leaves both as they are."""
     from ascender.snapshot import manifest
-    path = path_for(workspace, str(doc["snapshot_id"]))
-    text = json.dumps(doc, indent=1, sort_keys=True, allow_nan=False) + "\n"
-    if not (path.is_file() and path.read_text(encoding="utf-8") == text):
-        files.atomic_write_text(path, text)
-    manifest.refresh_files(path.parents[1])
-    return path
+    return manifest.write_verdict(path_for(workspace, str(doc["snapshot_id"])), doc)
 
 
 def run(workspace: Path, snap_id: str, *, redo: bool = False,
@@ -2006,5 +2008,5 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                                     "plain text (reads routers.json only)")
     s.add_argument("--workspace", default=None)
     s.add_argument("--pool", default=None)
-    s.add_argument("--days", type=int, default=7, help="how many stored days (default 7)")
+    s.add_argument("--days", type=cli_args.at_least(1), default=7, help="how many stored days (default 7)")
     s.set_defaults(func=_cmd_show)
