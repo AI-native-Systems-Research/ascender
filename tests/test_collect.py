@@ -389,6 +389,31 @@ def test_inferred_values_and_changes(collected):
     assert "main-epp-v99" in kinds["undeclared_epp"]["message"]
 
 
+def test_an_epp_name_used_in_two_namespaces_is_checked_against_its_own(tmp_path):
+    """cluster.yaml may give two EPPs one name in two namespaces. Each EPP's
+    --pool-name is checked against the pool of its own namespace, and the
+    name in a third namespace is an EPP cluster.yaml does not declare."""
+    c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", {
+        "cluster_id": "acme",
+        "pools": [{"id": "alpha", "namespace": "alpha-serving", "inference_pool": "alpha-pool"},
+                  {"id": "beta", "namespace": "beta-serving", "inference_pool": "beta-pool"}],
+        "epps": [{"name": "router-epp", "pool": "alpha", "role": "active"},
+                 {"name": "router-epp", "pool": "beta", "role": "active"}]}))
+
+    def changes(namespace, pool_name):
+        deploy = {"items": [{"metadata": {"name": "router-epp"}, "spec": {"template": {
+            "spec": {"containers": [{"name": "epp", "args": ["--pool-name", pool_name]}]}}}}]}
+        return infer.changes(c, infer.epp_pool_names(deploy, c, namespace), namespace)
+
+    assert changes("alpha-serving", "alpha-pool") == []
+    assert changes("beta-serving", "beta-pool") == []
+    assert [(x["kind"], x["pool_id"]) for x in changes("alpha-serving", "other-pool")] == [
+        ("epp_pool_name_differs", "alpha")]
+    undeclared = changes("gamma-serving", "alpha-pool")
+    assert [x["kind"] for x in undeclared] == ["undeclared_epp"]
+    assert undeclared[0]["message"].endswith("is not in cluster.yaml for this namespace")
+
+
 def test_versions_hold_images_and_digests_and_say_what_is_missing(collected):
     snap, _, _ = collected
     v = json.loads((snap / "versions.json").read_text())
