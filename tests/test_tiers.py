@@ -247,6 +247,19 @@ def test_no_flow_control_uses_the_default_levels_and_only_unprotected(ws):
     assert [(f["kind"], f["tier"]) for f in p["findings"]] == [("unprotected", "60")]
 
 
+@pytest.mark.parametrize("config", ["off", "hold"])
+def test_a_pool_with_one_tier_is_never_unprotected(ws, config):
+    # Tier 60 alone, over its target while busy: with no other tier to be
+    # protected from, the flag would only repeat the SLO miss (issue #192).
+    write_day(ws, config=config, tiers=("60",), ttft={"60": (CALM_TTFT, (4.0, 8.0))})
+    objective(ws, target="< 4 s")
+    _doc, p = check(ws)
+    assert p["tiers"] == ["60"]
+    assert p["findings"] == [] and p["checks"]["targets"] == []
+    assert p["checks"]["why"] == ("one tier only: no tier pair, and no other tier to "
+                                  "protect it from")
+
+
 def test_mixed_bucket_edges_are_dropped_and_said(ws):
     write_day(ws, extra_pod_edges=(1.0, 2.0, 3.0, 4.0, 8.0, 16.0),
               ttft={"60": (CALM_TTFT, (1.0, 2.0)), "40": (CALM_TTFT, (4.0, 8.0))})

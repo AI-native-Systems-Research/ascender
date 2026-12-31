@@ -42,6 +42,9 @@ e. The squeeze test. The measure: prefill on a split pool, else ttft. For
    above the lowest:
        unprotected  H has a target and its share over it at the level is
                     over the allowed share (5% for a p95)
+   A pool with one tier that day is never `unprotected`: there is no other
+   tier to protect it from, so the flag would only repeat the SLO and busy
+   misses (owner, issue #192).
    Cause, from each tier's arrivals at the level against its calm arrivals:
        own burst    H rose 1.5x or more and the lower tiers did not
        lower tiers  a lower tier rose 1.5x or more
@@ -49,7 +52,8 @@ e. The squeeze test. The measure: prefill on a split pool, else ttft. For
                     prompt size per tier is given)
    With no holdback there are no ceilings: the default levels are used,
    priority is not enforced by a holdback, and only `unprotected` can fire
-   (on every tier with a target, at 0.75 and up).
+   (on every tier with a target, at 0.75 and up, when there are two tiers
+   or more).
 
 f. Moments: each run of steps at or above the lowest ceiling (0.75 with no
    holdback), runs less than 2 steps apart joined. Start, end, peak and its
@@ -1037,9 +1041,11 @@ def squeeze(d: Day, s: Mapping[str, Any], names: list[str], edges: list[float],
                                      "p95": pair["p95"], "requests": pair["requests"],
                                      "calm_p95": {t: (cm.get(t) or {}).get("p95") for t in (high, low)},
                                      "cause": cause, "cause_text": _cause_words(cause, high)})
-        # unprotected: over its own target while the pool is busy
+        # unprotected: over its own target while the pool is busy. Not with
+        # one tier: there is no other tier to protect it from.
         t = tg.get(measure)
-        judged_tiers = [x for x in tiers if lows_of.get(x)] if ceilings else list(tiers)
+        judged_tiers = ([] if len(tiers) < 2 else
+                        [x for x in tiers if lows_of.get(x)] if ceilings else list(tiers))
         for high in judged_tiers:
             if t is None:
                 continue
@@ -1076,7 +1082,8 @@ def squeeze(d: Day, s: Mapping[str, Any], names: list[str], edges: list[float],
                                  "p95": f.get("p95"), "requests": f.get("requests"),
                                  "cause": cause, "cause_text": _cause_words(cause, high)})
     if not checks["judged"] and not checks["pairs"] and not checks["targets"]:
-        checks["why"] = (f"no step at or above {lowest:g}" if not any(
+        checks["why"] = ("one tier only: no tier pair, and no other tier to protect it from"
+                         if len(tiers) < 2 else f"no step at or above {lowest:g}" if not any(
             idx_of[k] for k in range(len(names)) if (edges[k - 1] if k else 0) >= lowest - 1e-9)
             else "no tier pair and no tier target to judge")
     return findings, checks
