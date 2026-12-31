@@ -716,6 +716,38 @@ def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
     assert redact._args([script]) == [script]
 
 
+def test_inline_secret_in_nested_script_keeps_the_rest():
+    out = redact._args(["sh", "-c", "bash -c 'HF_TOKEN=avery-made-up-5 vllm serve m'"])
+    assert "avery-made-up-5" not in out[2]
+    assert "vllm serve m" in out[2]
+
+
+def test_inline_secret_redaction_is_idempotent():
+    obj = {"kind": "Pod", "spec": {"containers": [{
+        "args": ["env", "VLLM_API_KEY=avery-made-up-1", "vllm", "serve", "m"],
+        "command": ["sh", "-c", "bash -c 'HF_TOKEN=avery-made-up-2 vllm serve m'"],
+    }]}}
+    once = redact.redact_object(obj)
+    twice = redact.redact_object(once)
+    assert "avery-made-up-1" not in str(once)
+    assert "avery-made-up-2" not in str(once)
+    assert twice == once
+
+
+def test_quoted_single_word_secret_assignments_are_redacted():
+    for cmd in (
+        "exec env 'HF_TOKEN=avery-quoted-1' vllm serve m",
+        'exec env "HF_TOKEN=avery-quoted-2" vllm serve m',
+    ):
+        once = redact._args([cmd])[0]
+        assert "avery-quoted-" not in once
+        assert "vllm serve m" in once
+        assert redact._args([once]) == [once]
+
+    kept = "exec env 'CUDA_VISIBLE_DEVICES=0' vllm serve m"
+    assert redact._args([kept]) == [kept]
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [
@@ -866,3 +898,23 @@ def test_missing_build_info_says_why_never_empty(tmp_path, ws_cluster, text, why
     v = _collect_with(tmp_path, ws_cluster, replies)
     assert isinstance(v["epp_info"], str) and v["epp_info"].startswith("not collected")
     assert why in v["epp_info"]
+
+
+@pytest.mark.parametrize("field,values,secret", [
+    ("command", ["sh", "-c", "VLLM_API_KEY=avery-made-up-1 exec vllm serve m --port 1"], "avery-made-up-1"),
+    ("command", ["sh", "-c", "export HF_TOKEN=avery-made-up-2; vllm serve m"], "avery-made-up-2"),
+    ("command", ["sh", "-c", "exec env OPENAI_API_KEY=avery-made-up-3 vllm serve m"], "avery-made-up-3"),
+    ("args", ["env", "VLLM_API_KEY=avery-made-up-4", "vllm", "serve", "m"], "avery-made-up-4"),
+])
+def test_inline_shell_secret_assignments_are_withheld(field, values, secret):
+    pod = {"spec": {"containers": [{"name": "vllm", field: values}]}}
+    out = redact.scrub_all(redact.redact_object(pod, frozenset()))
+    rendered = json.dumps(out)
+    assert secret not in rendered
+    assert redact.WITHHELD in rendered
+
+
+def test_inline_shell_non_secret_assignment_is_kept():
+    pod = {"spec": {"containers": [{"name": "vllm", "command": ["sh", "-c", "CUDA_VISIBLE_DEVICES=0 vllm serve m"]}]}}
+    out = redact.scrub_all(redact.redact_object(pod, frozenset()))
+    assert out["spec"]["containers"][0]["command"][2] == "CUDA_VISIBLE_DEVICES=0 vllm serve m"
