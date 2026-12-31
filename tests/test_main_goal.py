@@ -23,7 +23,7 @@ DAY = "2026-11-14"
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.delenv(unattended.ENV, raising=False)
-    return fk.write_workspace(tmp_path / "ws")
+    return fk.write_workspace(tmp_path / "ws", waste="on")
 
 
 def _results(ws, day, pool="oak", **results):

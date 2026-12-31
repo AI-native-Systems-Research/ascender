@@ -272,7 +272,9 @@ def replay(workspace: Path, pool_id: str, *, scratch: Path, rules: Optional[Path
         facts.fitting_from_dict(over, pool_id, str(fitted))
     watch = list(only) or (replaced + added)
     state = scratch / "state" / pool_id / "rule_pack"
-    first = state_before(ws, days[0], pool_id)
+    # No stored day with saved replies: nothing to replay, an empty result
+    # (drafts.py and change.py report that as a gap).
+    first = state_before(ws, days[0], pool_id) if days else None
     if first is not None:
         # Writable, as reproduce copies it: a seed's own folder is read only.
         from ascender.snapshot import seeds
@@ -336,6 +338,8 @@ def summarize(by_day: Sequence[Mapping[str, Any]], watch: Sequence[str]) -> dict
 
 
 def lines(res: Mapping[str, Any]) -> list[str]:
+    if not res["days"]:
+        return [f"Replayed 0 days for pool {res['pool_id']}: no stored day has saved replies"]
     out = [f"Replayed {len(res['days'])} day(s) for pool {res['pool_id']}: "
            f"{res['days'][0]} .. {res['days'][-1]}"]
     if res["replaced"] or res["added"]:

@@ -493,7 +493,10 @@ def _stored_day(ws: Path, d: str, goal_id: str, pool_id: str, tier: str,
 def _counted_day(cache: Cache, d: str, pool_id: str, tier: str, m: Any,
                  lim: Mapping[str, Any], length: Any) -> tuple[Optional[dict[str, Any]], str]:
     """The tier's day counts read again from that day's snapshot."""
-    key = (d, pool_id, json.dumps(_basis(m, lim["threshold"]), sort_keys=True))
+    # A gap makes a whole window not read, so 1h and 30m windows of one day
+    # count different requests: the window length is part of the key.
+    key = (d, pool_id, json.dumps(_basis(m, lim["threshold"]), sort_keys=True),
+           wr.window_seconds(length))
     if key not in cache._counts:
         got = cache.day(d)
         if got is None:
@@ -590,10 +593,12 @@ def context(cache: Cache, day: str, view: Any, series: wr.Series, length: Any, i
         shape: Any = ("spans", tuple(spans))
     else:
         w = wr.window_seconds(length)
-        shape = None
+        # Goals of one pool may set different windows: a table of 1h windows
+        # is not one of 30m windows.
+        shape = ("length", w)
 
     def table(kind: str, metric: str, by: tuple[str, ...], keep: Any) -> wr.Table:
-        key = (day, view.pool.id, kind, metric, by) + ((shape,) if shape else ())
+        key = (day, view.pool.id, kind, metric, by, shape)
         if key not in cache._context:
             fn = wr.counter_table if kind == "counter" else wr.bucket_table
             if spans is not None:

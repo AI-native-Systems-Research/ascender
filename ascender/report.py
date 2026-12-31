@@ -211,7 +211,7 @@ OTHER_EVENTS = (
     ("fitted-adopted", "an onboarding or refit draft's pool entry put into rules/fitted.yaml, "
      "keeping the owner's own choices, with the file's sha256 before and after",
      "`ascender inbox answer` with `approve` on a refit item (chat, the page or the inbox), "
-     "or `ascender rules adopt --digest` for a pool's first fit (chat)"),
+     "or `ascender rules adopt approve` for a pool's first fit (chat)"),
     # First-time setup.
     ("cluster-yaml-created", "the owner's yes wrote the workspace's first cluster.yaml from "
      "a draft read off the cluster: who, their words and the file's sha256",
@@ -227,7 +227,7 @@ OTHER_EVENTS = (
      "host and the rules", "`ascender bootstrap guard --owner-set-up` (chat)"),
     ("bootstrap-baselines-written", "the owner's yes wrote each new pool's first baselines "
      "file, which says it has none yet: who, their words and the pools",
-     "`ascender bootstrap baselines --write` (chat)"),
+     "`ascender bootstrap baselines approve` (chat)"),
     ("snapshot-day-redone", "a day's snapshot folder was moved aside and the day recorded "
      "afresh", "issue #417 (ascender.snapshot.redo)"),
     ("recording-start-changed", "a person moved the recording start, and the verdict chain "
@@ -238,10 +238,18 @@ OTHER_EVENTS = (
      "detail: the note's ID and why", "`ascender bootstrap note close`"),
     ("bootstrap-cost-written", "the owner's yes put a pool's drafted cost model in use as "
      "cost-models/<pool>.yaml, with the values they gave: who, their words, the draft, the "
-     "values given and the ones still empty", "`ascender bootstrap cost --write` (chat)"),
+     "values given and the ones still empty", "`ascender bootstrap cost approve` (chat)"),
     ("objective-confirmed", "the owner's yes set objective.yaml's status to confirmed, after "
      "`ascender objective check` passed: who, their words, and the file's sha256 before and "
      "after", "`ascender objective confirm --digest` (chat)"),
+    ("objective-change-drafted", "a change to confirmed goals drafted beside objective.yaml "
+     "(the proposed file, its diff, the old and new side by side, each saved day's result)",
+     "`ascender objective change draft`"),
+    ("objective-changed", "the owner's yes changed confirmed goals in objective.yaml: who, "
+     "their words, and the file's sha256 before and after (the old file kept as a dated copy)",
+     "`ascender objective change approve` (chat)"),
+    ("objective-change-rejected", "the owner said no to a change of objective.yaml; no file "
+     "changed", "`ascender objective change reject` (chat)"),
     # Setup's fast path: two yeses instead of about ten (owner, 2026-12-15).
     ("fast-reads", "the owner's yes to the fast path's read-only reads, listed in full: "
      "the cluster, the workspace folder, the token file, the reads and how long the yes "
@@ -249,6 +257,10 @@ OTHER_EVENTS = (
     ("fast-approved", "the owner's yes to the fast path's whole bundle: the code, their "
      "words, and every part with its sha256, each written through today's writers",
      "`ascender bootstrap fast approve --digest` (chat)"),
+    ("pool-overlap-kept", "the owner's word, with their name, to keep InferencePools that "
+     "select the same servers as separate pools, for that exact set: the daily check then "
+     "writes no card for it", "`ascender bootstrap fast approve`, from the draft's "
+     "`--overlap SET=keep` (chat)"),
     # Findings that are stuck or wait for data (owner, 2026-12-04).
     ("step-stopped", "a finding's step was refused, or ran and changed nothing: the "
      "finding is held as stuck until something it depends on changes",

@@ -1293,6 +1293,10 @@ def _question(case: Mapping[str, Any], ws: Optional[Path] = None) -> str:
         peers = capacity.peer_group_words(ws, case)
         if peers:
             q += f" {peers}"
+        # Issue #493: a traffic change on the finding's days is a lead, by date.
+        traffic = capacity.traffic_words(ws, case)
+        if traffic:
+            q += f" {traffic}"
     return q
 
 

@@ -471,14 +471,23 @@ def test_approve_writes_cluster_yaml_with_the_owners_words(ws, tmp_path):
 @pytest.mark.parametrize("who,quote,why", [
     ("agent", "{code}", "not a person"),
     ("ascender", "{code}", "not a person"),
-    ("Pat", "yes", "short code"),
+    ("Pat", " ", "own words"),
 ])
-def test_approve_refuses_without_a_person_and_the_code(ws, tmp_path, who, quote, why):
+def test_approve_refuses_without_a_person_and_their_words(ws, tmp_path, who, quote, why):
     res, _ = _draft(ws, tmp_path, ["1"])
     with pytest.raises(cd.DiscoverError, match=why):
         cd.approve(ws, digest=res["code"], who=who, environ={},
                    quote=quote.format(code=res["code"]))
     assert not (ws / "cluster.yaml").exists()
+
+
+def test_a_plain_yes_writes_cluster_yaml_and_the_event_says_so(ws, tmp_path):
+    """Issue #418: --digest names the draft; the owner's words need not hold it."""
+    res, _ = _draft(ws, tmp_path, ["1"])
+    assert cd.approve(ws, digest=res["code"], who="Pat", environ={},
+                      quote="yes, write it")["state"] == "written"
+    [ev] = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == cd.CREATED]
+    assert ev["detail"]["reply_has_code"] is False
 
 
 def test_approve_is_refused_unattended(ws, tmp_path):
@@ -783,7 +792,7 @@ def test_ca_next_step_drafts_then_waits_for_one_go(ws, tmp_path):
     _cluster_yaml_with_context(ws)
     text = "\n".join(cd.ca_next_words(ws, tmp_path / "ca.pem"))
     assert text.startswith("Next, draft a cluster change")
-    assert "on the owner's go (their reply holds the code)" in text
+    assert "on the owner's go (the agent passes the code)" in text
     assert "ascender cluster change approve" in text
 
 

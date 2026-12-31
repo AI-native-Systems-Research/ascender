@@ -395,12 +395,33 @@ def _pool_item(t: Mapping[str, Any], day: str, cid: str) -> dict[str, Any]:
             + " makes it at once, with a dated copy of the old file." if edits else
             ("Ascender never edits cluster.yaml for this card." if t.get("provisional") else
              "Nothing in cluster.yaml can settle this, so Ascender never edits it for this card."))
+    if kind == "servers-undeclared-ns":
+        tail = ("Ascender never adds this pool by itself, also while your standing rule covers "
+                "cluster changes: it asks you first (issue #423). `declare` makes the edit at "
+                "once, with a dated copy of the old file; an answer a scheduled run reads waits "
+                "for a session with you. " + new_namespace_words(str(t.get("namespace") or "")))
+    elif kind == "possible-new-pool":
+        tail += (f" If namespace {t.get('namespace')} holds no pool yet, Ascender never adds it "
+                 "by itself: it asks you first (issue #423), and an answer a scheduled run "
+                 "reads waits for a session with you. "
+                 + new_namespace_words(str(t.get("namespace") or "")))
     return _item(kind="pool-change", key=[t["kind"], *t["key"]],
                  title=f"{kind.replace('-', ' ')}: {' '.join(str(x) for x in t['key'])} ({day})",
                  body=f"{t['message']}{first}{extra}\n\n{tail}",
                  choices=choices, cluster_id=cid, pool_id=t["pool_id"],
                  refs=[f"snapshots/{day}/verdict/summary.json", f"changes/{day}.json"],
                  value_hint=_value_hint(t, table))
+
+
+def new_namespace_words(ns: str) -> str:
+    """What a yes to a pool in a namespace no pool is in widens, for its
+    card (issue #423): the new daily reads, and the days it misses."""
+    from ascender import namespace_reads
+    from ascender.collect import kube
+    return (f"Watching namespace {ns} widens the daily reads (A6, A7). From the next run: "
+            f"{namespace_reads.PROM_READS}; and, when kubectl is set up, "
+            + namespace_reads.KUBE_READS.format(types=", ".join(kube.RESOURCE_TYPES))
+            + ". Days before your yes are not recorded for the pool.")
 
 
 def _overlap_item(t: Mapping[str, Any], day: str, cid: str, *,
@@ -468,9 +489,10 @@ def _overlap_cards(ws: Path, day: str, pnow: Mapping[str, Any], new: list[dict[s
     count). Returns the sets to raise a card for today: one with no card of
     an earlier day while an older card for one of its pods waits (cards
     were one per pod before issue #420)."""
+    kept = poolmod.kept_sets(ws)
     want = [t for t in (pnow.get("things") or {}).values()
-            if poolmod.by_lists(t) and not any(n.get("kind") == t["kind"]
-                                               and n.get("key") == t["key"] for n in new)]
+            if poolmod.by_lists(t) and not poolmod.kept(t, kept)
+            and not any(n.get("kind") == t["kind"] and n.get("key") == t["key"] for n in new)]
     if not want:
         return []
     cards = placed.pool_cards(ws)
@@ -502,6 +524,23 @@ def _overlap_cards(ws: Path, day: str, pnow: Mapping[str, Any], new: list[dict[s
                          refs=rec["refs"], created_by="ascender changes", at=at,
                          header=rec["header"], replace=True)
     return raise_now
+
+
+def _quiet_kept(ws: Path, new: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Servers a set of pools' endpoint lists all name, for a set the owner
+    said at setup to keep as separate pools (issue #421): quiet, so no card
+    asks again. The day's view still shows its one line."""
+    sets = poolmod.kept_sets(ws)
+    out = []
+    for t in new:
+        ev = poolmod.kept(t, sets)
+        if ev is not None:
+            d = ev.get("detail") or {}
+            t = dict(t, quiet=True, quiet_why=f"kept as separate pools on {d.get('who')}'s "
+                                              f"word ({str(ev.get('at'))[:10]}): "
+                                              f"\"{d.get('quote')}\"")
+        out.append(t)
+    return out
 
 
 def _clears(t: Mapping[str, Any]) -> Optional[str]:
@@ -754,6 +793,7 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
             facts.get("pools", prev["pools"]) if prev["pools"] else None, pnow,
             look_back=look_back)
         new += _overlap_cards(ws, day, pnow, new, cid, at)
+        new = _quiet_kept(ws, new)
     else:
         new, gone, unknown = [], [], []
     doc["config"], doc["versions"], doc["metrics"] = cdiff, vdiff, mdiff

@@ -82,8 +82,9 @@ STEPS: tuple[Step, ...] = (
          "every Ascender skill is linked from the clone into each skills folder this "
          "machine's agents read (~/.agents/skills always, ~/.claude/skills when ~/.claude "
          "is there)",
-         "`ascender skills link` (it shows the links and a short code), then the same with "
-         "--write, --digest, --who and --quote after your yes",
+         "`ascender skills link` (it shows the links and a short code), then `ascender "
+         "skills link approve` with the same options, --digest, --who and --quote after your "
+         "yes",
          needs=("install",)),
     Step("workspace", "B", "workspace", "you give the path, the agent makes the folder",
          "the private workspace folder exists",
@@ -127,13 +128,14 @@ STEPS: tuple[Step, ...] = (
     Step("fit", "E", "fit", "agent fits, you approve each pool",
          "each pool in cluster.yaml has its fit in rules/fitted.yaml",
          "`ascender rules onboard --pool P`, then `ascender rules adopt --pool P --draft "
-         "FOLDER` (it shows the change and a short code), then the same with --digest, "
-         "--who and --quote after your yes",
+         "FOLDER` (it shows the change and a short code), then `ascender rules adopt "
+         "approve` with the same options, --digest, --who and --quote after your yes",
          needs=("snapshot",)),
     Step("baselines", "E", "baselines", "agent writes, you approve",
          "each pool has its baselines file; a new pool's says it has none yet",
-         "`ascender bootstrap baselines` (it shows the files and a short code), then the "
-         "same with --write, --digest, --who and --quote after your yes",
+         "`ascender bootstrap baselines` (it shows the files and a short code), then "
+         "`ascender bootstrap baselines approve` with --digest, --who and --quote after "
+         "your yes",
          needs=("cluster-yaml",)),
     Step("goals", "E", "goals", "agent asks, you answer and approve",
          "objective.yaml has every pool's goals, passes `ascender objective check`, and "
@@ -145,8 +147,9 @@ STEPS: tuple[Step, ...] = (
     Step("cost", "E", "cost model", "agent drafts, you give the values and approve",
          "each pool has its cost model in cost-models/<pool>.yaml",
          "`ascender rules cost-draft --pool P`, then `ascender bootstrap cost --pool P --set "
-         "KEY=VALUE ...` with your values (it shows the file and a short code), then the "
-         "same with --write, --digest, --who and --quote after your yes",
+         "KEY=VALUE ...` with your values (it shows the file and a short code), then "
+         "`ascender bootstrap cost approve` with the same options, --digest, --who and "
+         "--quote after your yes",
          needs=("snapshot",)),
 )
 

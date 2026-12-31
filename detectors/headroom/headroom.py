@@ -2617,13 +2617,7 @@ def cmd_show(args: argparse.Namespace) -> int:
                 "no observation window with data exists yet. Run `run` first.")
         wid = row["window_id"]
 
-    path = state_names.run_file(state_dir, wid)
-    if not path.exists():
-        raise StateError(
-            f"no stored output for {wid} at {path}. The database may still "
-            f"hold the window; the JSON file is pruned after 400 windows."
-        )
-    doc = json.loads(path.read_text())
+    doc = json.loads(_stored_run_file(state_dir, wid).read_text())
     if args.report:
         print(report_mod.render(doc))
     else:
@@ -2631,11 +2625,22 @@ def cmd_show(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _stored_run_file(state_dir: Path, wid: str) -> Path:
+    """A stored window's output file, or StateError when it is not there."""
+    path = state_names.run_file(state_dir, wid)
+    if not path.exists():
+        raise StateError(
+            f"no stored output for {wid} at {path}. The database may still "
+            f"hold the window; the JSON file is pruned after 400 windows."
+        )
+    return path
+
+
 def cmd_diff(args: argparse.Namespace) -> int:
     """Compare two STORED windows. Pure local read; no Prometheus, no writes."""
     state_dir = Path(args.state or _default_state_dir())
-    a = json.loads(state_names.run_file(state_dir, args.window_a).read_text())
-    b = json.loads(state_names.run_file(state_dir, args.window_b).read_text())
+    a, b = (json.loads(_stored_run_file(state_dir, wid).read_text())
+            for wid in (args.window_a, args.window_b))
 
     for doc, name in ((a, args.window_a), (b, args.window_b)):
         if doc["window"]["coverage_state"] != "data":

@@ -730,13 +730,16 @@ def plan_use(workspace: Path, pool_id: str, seed_id: str) -> dict[str, Any]:
 
 def next_verdict_day(workspace: Path) -> Optional[str]:
     """The day the next verdict of record is for: the day after the newest
-    verdict; with none yet, the oldest recorded day. None: nothing recorded."""
+    verdict; with none yet, the oldest recorded day at or after the recording
+    start, as the verdict chain picks it. None: nothing recorded."""
     lines = vd.ledger(workspace)
     if lines:
         return (date.fromisoformat(lines[-1]["day"]) + timedelta(days=1)).isoformat()
+    from ascender.snapshot import daily      # daily imports this module
+    rstart = daily._recording_start(Path(workspace))
     snaps = Path(workspace) / "snapshots"
     days = sorted(p.name for p in snaps.iterdir() if p.is_dir()) if snaps.is_dir() else []
-    days = [d for d in days if _is_day(d)]
+    days = [d for d in days if _is_day(d) and (rstart is None or d >= rstart)]
     return days[0] if days else None
 
 

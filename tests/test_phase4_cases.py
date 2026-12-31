@@ -501,6 +501,28 @@ def test_another_namespaces_build_info_is_not_read_for_a_pool(world):
     assert versions.epp_build_of_day(w.ws, "2026-11-21", "p2")["info"] is None
 
 
+def test_a_router_whose_name_starts_with_another_routers_is_not_read_for_it(world):
+    # p1's router is p1-epp; p2's, in the same namespace, is p1-epp-canary.
+    # A p1-epp-canary pod starts with "p1-epp-" too, but it is p2's.
+    w = world
+    d = w.ws / "snapshots" / "2026-11-21"
+    (d / "replies").mkdir(parents=True)
+    (d / "snapshot.json").write_text(json.dumps({"pools": [
+        {"pool_id": "p1", "namespace": "ns1", "variables": {"epps": ["p1-epp"]}},
+        {"pool_id": "p2", "namespace": "ns1", "variables": {"epps": ["p1-epp-canary"]}}]}))
+    rows = [{"metric": {"namespace": "ns1", "pod": "p1-epp-abc-1", "commit": w.commit}},
+            {"metric": {"namespace": "ns1", "pod": "p1-epp-canary-abc-1",
+                        "commit": NEW_COMMIT}}]
+    query = 'max by (namespace, pod, commit, build_ref) (llm_d_epp_info{namespace="ns1"})'
+    (d / "replies" / "replies.jsonl").write_text(json.dumps(
+        {"ok": True, "body": {"data": {"result": rows}},
+         "question": {"label": "versions.epp_info", "pool": "p1", "query": query}}) + "\n")
+    p1 = versions.epp_build_of_day(w.ws, "2026-11-21", "p1")["info"]
+    assert p1["commits"] == [w.commit]
+    assert p1["other_pods"] == ["p1-epp-canary-abc-1"]
+    assert versions.epp_build_of_day(w.ws, "2026-11-21", "p2")["info"]["commits"] == [NEW_COMMIT]
+
+
 # --------------------------------------------------------------------------- #
 # Plan and plan review
 # --------------------------------------------------------------------------- #
@@ -640,6 +662,23 @@ def test_rework_edit_and_deny_are_each_an_event(world):
     counted = report.build(w.ws)["metrics"]["plans"]["counts"]
     assert counted == {"plan-approved": 0, "plan-edited": 1, "plan-reworked": 1,
                        "plan-denied": 1}
+
+
+@pytest.mark.parametrize("who,item,why", [
+    ("<your name>", None, "no `who:`"),           # the card's template, left as it is
+    ("agent", None, "not a person"),
+    ("Avery", "2026-12-01-plan-approval-00000000", "is for item"),
+])
+def test_a_no_to_a_go_card_needs_a_person_and_this_card(world, who, item, why):
+    w = world
+    res = planned(w)
+    w.answer(res["item_id"], item=item or res["item_id"], choice="deny", code="x", who=who)
+    out = apply_mod.apply(w.ws, tools=w.tools(), out=lambda s: None)
+    assert out["done"] == [] and why in out["left"][0]
+    c = _case(w)
+    assert (c["status"], c["stage"]) == ("open", "plan-review")
+    assert "plan-denied" not in _kinds(w)
+    assert json.loads((w.study() / "status.json").read_text())["state"] != "denied"
 
 
 def test_a_chat_plan_review_needs_who(world):

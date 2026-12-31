@@ -88,7 +88,7 @@ def _ids(cases_out: str) -> dict[str, str]:
 
 @pytest.fixture
 def ascender(tmp_path):
-    ws = fk.write_workspace(tmp_path / "ws")
+    ws = fk.write_workspace(tmp_path / "ws", waste="on")
     return Ascender(tmp_path, ws)
 
 
@@ -116,7 +116,7 @@ def test_two_saved_days_from_flags_to_findings_to_the_owners_close(ascender):
         oak,
         {"pool": "elm", "title": "Load spread unevenly across elm's servers",
          "cause_label": "load-spread", "goal": None,
-         "goal_why": "no goal of elm measures how load is spread",
+         "goal_why": "no goal of elm measures how load is spread", "no_goal": "monitoring-gap",
          "signals": elm_flags,
          "reason": "both warnings measure the same spread across pods", "unsure": None}]}
     chosen = ascender.tmp / "grouping.yaml"

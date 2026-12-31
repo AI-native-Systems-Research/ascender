@@ -58,13 +58,18 @@ def goals_for(pool: str) -> list[dict[str, Any]]:
     ]
 
 
-def write_workspace(ws: Path, *, objective: bool = True) -> Path:
+def write_workspace(ws: Path, *, objective: bool = True, waste: Optional[str] = None) -> Path:
+    """`waste`: each pool's waste state ("on", "off"), or None for no waste
+    key. With no key, a flag that links only to waste waits for the pool's
+    waste question (#494)."""
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "cluster.yaml").write_text(yaml.safe_dump(CLUSTER, sort_keys=False))
     if objective:
         doc = {"status": "draft", "source": "interview", "pools": {
             p: {"priorities": ["reliability", "latency", "cost", "throughput"],
-                "goals": goals_for(p), "constraints": [], "changes_allowed": ["config"]}
+                "goals": goals_for(p), "constraints": [], "changes_allowed": ["config"],
+                **({"waste": {"state": waste, "by": "Avery", "at": "2026-11-01"}}
+                   if waste else {})}
             for p in POOLS}}
         (ws / "objective.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
     return ws

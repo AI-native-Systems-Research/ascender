@@ -153,8 +153,10 @@ def collect(folder: Path, cluster: scope.Cluster, settings: kube.KubeSettings, *
                                     sort_keys=True)
 
     # inferred values, and the owner's changes to confirm
+    members_of: dict[str, list[str]] = {}
     for ns in settings.namespaces:
-        found = infer.membership(replies.get((ns, "pods")), cluster, ns)
+        found = _membership(replies, cluster, ns)
+        members_of.update({m["pool"]: m["value"] for m in found})
         found += infer.epp_pool_names(replies.get((ns, "deployments")), cluster, ns)
         out.inferred += found
         out.changes += infer.changes(cluster, found, ns)
@@ -173,7 +175,7 @@ def collect(folder: Path, cluster: scope.Cluster, settings: kube.KubeSettings, *
             out.not_collected.append(_nc("logs", "no pod list to choose from", pool.id))
             out.not_collected.append(_nc("versions", "no pod list to read images from", pool.id))
             continue
-        members = set(infer.pod_pools(pods_doc, cluster, ns).get(pool.id, []))
+        members = set(members_of.get(pool.id) or [])
         epps = list(active_epps.get(pool.id) or [e.name for e in cluster.active_epps(pool.id)])
         by_comp: dict[str, list[Mapping[str, Any]]] = {}
         pool_epps = [e.name for e in cluster.epps_for(pool.id)] + epps
@@ -237,6 +239,24 @@ def collect(folder: Path, cluster: scope.Cluster, settings: kube.KubeSettings, *
     if workspace is not None and json.dumps(cache, sort_keys=True) != cache_before:
         vllm_info.save(workspace, cache)
     return out
+
+
+def _membership(replies: Mapping[tuple[str, str], Any], cluster: scope.Cluster,
+                ns: str) -> list[dict[str, Any]]:
+    """infer.membership for one namespace. A pool that shares it and
+    declares no server_label gets the pods its own InferencePool selects
+    (infer.selected_pods), as the pool twin does: with no label to tell
+    them by, the saved InferencePool says which pods are the pool's."""
+    pods = replies.get((ns, "pods"))
+    found = infer.membership(pods, cluster, ns)
+    for m in found:
+        if m["value"]:
+            continue
+        names, words = infer.selected_pods(pods, cluster, cluster.pool(m["pool"]),
+                                           replies.get((ns, "inferencepools")))
+        if names:
+            m["value"], m["from"] = names, f"its own InferencePool's selector ({words})"
+    return found
 
 
 def _vllm_row(call: Callable[[list[str], str], Optional[kube.Result]],
