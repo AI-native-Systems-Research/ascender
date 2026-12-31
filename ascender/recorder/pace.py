@@ -173,9 +173,20 @@ def open_limit(n: Any) -> int:
 
 def workspace_parallel(workspace: Optional[Path]) -> int:
     """The workspace's most requests open at once: 1 with no cluster.yaml,
-    or one that cannot be read. Raises PaceError for a value out of range
-    (`ascender.cli.pause_refusal` stops the command before that)."""
+    or one that cannot be read. Raises PaceError for a value out of range.
+    `ascender.cli.pause_refusal` stops a command with `--pause` before that;
+    one without it (the tick, `record so-far`) checks for itself."""
     return max_parallel(workspace_prom(workspace))
+
+
+def parallel_refusal(workspace: Optional[Path]) -> Optional[str]:
+    """Why the workspace's `prometheus.max_parallel_requests` is refused, or
+    None."""
+    try:
+        workspace_parallel(workspace)
+    except PaceError as exc:
+        return str(exc)
+    return None
 
 
 def words(pause_s: float = DEFAULT_PAUSE_S, parallel: int = 1) -> str:

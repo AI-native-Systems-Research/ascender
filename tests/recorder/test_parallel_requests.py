@@ -457,6 +457,50 @@ def test_a_value_out_of_range_stops_a_command_before_it_does_anything(ws, capsys
     assert sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*")) == before
 
 
+def _out_of_range(ws, value="9"):
+    (ws / "cluster.yaml").write_text(_cluster("https://p.example.test",
+                                              f"  max_parallel_requests: {value}\n"))
+
+
+def _tree(ws):
+    return sorted((p.relative_to(ws).as_posix(), p.stat().st_mtime_ns) for p in ws.rglob("*"))
+
+
+@pytest.mark.parametrize("argv", [
+    ["tick"], ["tick", "--confirm"],
+    ["record", "so-far"],
+    ["record", "so-far", "--digest", "0" * 12, "--who", WHO, "--quote", "yes"]])
+@pytest.mark.parametrize("value", ["9", "0", "many"])
+def test_a_command_with_no_pause_flag_refuses_it_too(ws, capsys, argv, value):
+    # `cli.pause_refusal` looks only at commands with --pause; these have none.
+    _out_of_range(ws, value)
+    before = _tree(ws)
+    assert cli.main([*argv, "--workspace", str(ws)]) == 2
+    out = capsys.readouterr().out
+    assert "STOPPED: cluster.yaml's prometheus.max_parallel_requests is" in out
+    assert "whole number from 1 to 4" in out and "Traceback" not in out
+    assert _tree(ws) == before
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_the_daily_snapshot_refuses_it_when_called_in_process(ws, confirm):
+    from ascender.snapshot import daily
+    _out_of_range(ws)
+    said = []
+    assert daily.run(ws, confirm=confirm, no_kube=True, out=said.append,
+                     record_fn=lambda w: pytest.fail("nothing is recorded")) == 2
+    assert len(said) == 1 and said[0].startswith("STOPPED: cluster.yaml's prometheus.")
+
+
+def test_a_capture_called_in_process_refuses_it_before_it_moves_anything(ws):
+    from ascender.recorder import so_far
+    _out_of_range(ws)
+    before = _tree(ws)
+    with pytest.raises(so_far.SoFarError, match="max_parallel_requests is 9.*nothing was read"):
+        so_far.capture(ws, digest="0" * 12, who=WHO, quote="yes", client=object())
+    assert _tree(ws) == before
+
+
 def test_the_exports_preview_states_the_most_open_at_once(ws, capsys):
     assert cli.main(["record", "export", "--from", "2026-11-19", "--workspace", str(ws)]) == 2
     assert "one at a time, with a pause of 0.5 s between them" in capsys.readouterr().out
@@ -509,6 +553,30 @@ def test_fewer_at_once_does_not_widen(ws):
 def test_a_value_out_of_range_is_never_drafted(ws, value):
     with pytest.raises(cc.ClusterChangeError, match="--set-max-parallel"):
         cc.parse_ops(set_max_parallel=value)
+
+
+@pytest.mark.parametrize("value", ["0", "9", "2.5", "many", "true"])
+def test_a_whole_file_with_a_value_out_of_range_is_never_drafted(ws, tmp_path, value):
+    f = tmp_path / "p.yaml"
+    f.write_text(_cluster("https://p.example.test", f"  max_parallel_requests: {value}\n"))
+    with pytest.raises(cc.ClusterChangeError, match="not drafted.*max_parallel_requests"):
+        cc.draft(ws, why="w", by=WHO, file=f, ask=False, name="bad-file")
+    assert not cc.folder(ws, "bad-file").exists()
+
+
+def test_a_draft_with_a_value_out_of_range_is_never_written(ws, tmp_path, monkeypatch):
+    # A draft made before the value was checked: the write checks it again.
+    f = tmp_path / "p.yaml"
+    f.write_text(_cluster("https://p.example.test", "  max_parallel_requests: 9\n"))
+    with monkeypatch.context() as m:
+        m.setattr(cc, "_check_parallel", lambda doc, so: None)
+        res = cc.draft(ws, why="w", by=WHO, file=f, ask=False, name="old-draft")
+    before = (ws / "cluster.yaml").read_bytes()
+    with pytest.raises(cc.ClusterChangeError, match="nothing was written.*max_parallel_requests"):
+        cc.decide(ws, res["name"], "approve", digest=res["sha256"], who=WHO, source="chat",
+                  quote=f"go {res['code']}")
+    assert (ws / "cluster.yaml").read_bytes() == before
+    assert not list(ws.glob("cluster.yaml.bak-*"))
 
 
 def test_the_standing_rule_and_the_pick_up_never_change_it(ws, tmp_path):

@@ -186,14 +186,16 @@ def changes(cluster: scope.Cluster, inferred: Sequence[Mapping[str, Any]],
             namespace: str) -> list[dict[str, str]]:
     """What the owner should confirm, as {kind, pool_id, message}."""
     out = []
-    declared = {e.name: e for e in cluster.epps}
     for x in inferred:
         if x["what"] == "epp_pool_name":
-            e = declared.get(x["epp"])
+            # By name in this namespace: two namespaces may each declare an
+            # EPP of the same name (scope.cluster_from_dict).
+            e = cluster.epp(x["epp"], namespace)
             if e is None:
                 out.append({"kind": "undeclared_epp", "pool_id": "_cluster",
                             "message": f"EPP {x['epp']} in {namespace} serves pool name "
-                                       f"{x['value']!r} and is not in cluster.yaml"})
+                                       f"{x['value']!r} and is not in cluster.yaml for "
+                                       "this namespace"})
                 continue
             want = cluster.pool(e.pool).inference_pools
             if want and x["value"] not in want:

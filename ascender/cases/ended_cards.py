@@ -39,7 +39,7 @@ from ascender.cases import store
 #: each one's step refuses it.
 ENDS_WITH_FINDING = ("plan-approval", "draft-approval", "launch-approval", "issue-approval",
                      "rung3-approval", "rung3-results", "blind-spot", "try-again",
-                     "staleness", "handoff", "follow-up")
+                     "staleness", "handoff", "follow-up", "no-effect")
 
 _ANSWERING: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "ascender_answering_item", default=None)

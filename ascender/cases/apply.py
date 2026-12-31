@@ -73,6 +73,12 @@
                      grouped (ascender.cases.group.apply); watch-only: they
                      stop waiting and no finding opens; say (with note):
                      recorded, they wait for the next grouping (issue #501)
+    no-effect        goal (the goal in value): `ascender case goal`; close:
+                     `ascender case close` as nothing to do; add-goal:
+                     recorded, with the steps (ascender.cases.no_goal_answers, #494)
+    waste-goal       yes / no: an `ascender objective change` draft that
+                     sets the pool's waste key on / off; the owner still
+                     approves it with the short code (#494)
     other kinds      answered in chat with the command the item names
 
 It may run unattended: every action rests on an answer file the owner
@@ -108,7 +114,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from ascender import github, study_tools as tools_mod, inbox, ledger, unattended
-from ascender.cases import ended_cards, group, stages, store
+from ascender.cases import ended_cards, group, no_goal_answers, stages, store
 from ascender.cases import change_answers
 from ascender.seams import approvals as approvals_mod
 
@@ -145,6 +151,12 @@ def apply_one(ws: Path, item: Mapping[str, Any], *, tools: tools_mod.StudyTools,
         raise stages.StageError(CLUSTER_NEVER_UNATTENDED)
     if kind in inbox.GO_KINDS:
         fields = _raw_answer(ws, iid)
+        # The checks inbox.read_answer makes on every other answer: a no,
+        # rework or deny is acted on here, and nothing else checks who
+        # wrote it or which card it answers.
+        if fields.get("item") and fields["item"] != iid:
+            raise inbox.InboxError(f"the answer is for item {fields['item']!r}, not {iid!r}")
+        inbox.check_who(fields.get("who"))
         ans = {"item_id": iid, "kind": kind, "source": "inbox",
                "choice": (fields.get("choice") or "").strip().lower(),
                "who": (fields.get("who") or "").strip(), "note": fields.get("note"),
@@ -338,6 +350,11 @@ def _act(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any], *,
         try:
             return group.answer_unsure(ws, item, ans)
         except (group.GroupingError, store.CaseError) as exc:
+            raise stages.StageError(str(exc)) from None
+    if kind in no_goal_answers.KINDS:
+        try:
+            return no_goal_answers.answer(ws, item, ans, environ=environ)
+        except no_goal_answers.NoGoalError as exc:
             raise stages.StageError(str(exc)) from None
     if kind == "setup":
         return _setup_fixed(ws, item, ans, by=by, environ=environ)
@@ -590,7 +607,7 @@ GO_CHOICES = {"plan-approval": ("go", "rework", "deny"), "draft-approval": ("go"
 ANSWERABLE = tuple(GO_CHOICES) + ("code-review", "fact-approval", "rule-approval",
                                   "rule-promotion", "rule-change", "blind-spot", "try-again", "hand-score", "staleness",
                                   "handoff", "follow-up", "rung3-results", "setup",
-                                  "grouping-unsure") + change_answers.KINDS
+                                  "grouping-unsure") + change_answers.KINDS + no_goal_answers.KINDS
 MAX_TEXT = 2000
 
 

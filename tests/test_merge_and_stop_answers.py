@@ -23,7 +23,7 @@ WHO = "Avery"
 def ws(tmp_path, monkeypatch):
     for name in unattended.NAMES:
         monkeypatch.delenv(name, raising=False)
-    return fk.write_workspace(tmp_path / "ws")
+    return fk.write_workspace(tmp_path / "ws", waste="on")
 
 
 def _q(ws):
@@ -74,7 +74,7 @@ def _merge_card(ws):
                                  "pine": [("kv-utilization-cv", "warn")]})
     tick.run(ws, snapshots=[DAY], group_mode="agent", at=AT, out=lambda s: None)
     by_pool = {p["signal"]["pool_id"]: fp for fp, p in group.read_pending(ws).items()}
-    g = dict(title="Load spread", cause_label="load-spread", goal=None, goal_why="x",
+    g = dict(title="Load spread", cause_label="load-spread", goal=None, goal_why="x", no_goal="monitoring-gap",
              reason="spread")
     for pool in ("oak", "pine"):
         group.apply(ws, {"schema": "grouping/1", "grouped_by": "test agent",

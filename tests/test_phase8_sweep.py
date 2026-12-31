@@ -123,6 +123,29 @@ def test_anything_but_a_draft_is_reported_to_the_owner(ws, capsys):
     assert chk["detail"]["ok"] is False
 
 
+@pytest.mark.parametrize("what", ["file", "folder"])
+def test_a_link_the_agent_adds_is_reported_to_the_owner(ws, what):
+    # The rule pack reads rules/approved/ through a link, so a link there to
+    # a file under runs/ (not hashed: scratch) is an approved rule.
+    res = sweep.prepare(ws, POOL, by="sweep-agent", workers=1)
+    hidden = ws / res["run"] / "hidden"
+    hidden.mkdir()
+    (hidden / "x.yaml").write_text("[]\n")
+    approved = ws / "rules" / "approved"
+    if what == "file":
+        approved.mkdir()
+        (approved / "x.yaml").symlink_to(hidden / "x.yaml")
+        want = "rules/approved/x.yaml: added"
+    else:
+        approved.symlink_to(hidden, target_is_directory=True)
+        want = "rules/approved: added"
+    from detectors.core import facts
+    assert [p.name for p in facts.approved_rule_files(ws)] == ["x.yaml"]
+    doc = sweep.finish(ws, res["run"], by="sweep-agent")
+    assert not doc["ok"]
+    assert doc["not_allowed"] == [want]
+
+
 def test_a_sweep_with_no_quiet_day_says_so(ws, capsys):
     for d in (D2, D3):
         p8.write_verdicts(ws, d, POOL, [p8.verdict("preemptions", "crit", 9)])

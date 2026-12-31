@@ -60,3 +60,25 @@ def test_the_current_window_id_needs_a_length_and_says_so(live, tmp_path, capsys
     assert _main("--state", state, "--window-hours", "24", "show",
                  "--current-window-id") == 0
     assert capsys.readouterr().out.strip().startswith("W24-")
+
+
+def test_diff_with_a_window_not_stored_is_refused_in_one_line(live, tmp_path, capsys):
+    """A mistyped or pruned window ID is a state problem (exit 5, one
+    line), as for `show`, not a FileNotFoundError traceback."""
+    state = _one_day(tmp_path)
+    capsys.readouterr()
+    before = sorted(p for p in Path(state).rglob("*") if p.is_file())
+    for pair in ((WID, "W24-20261113"), ("W24-20261113", WID)):
+        assert _main("--state", state, "diff", *pair) == 5
+        err = capsys.readouterr().err
+        assert err.startswith("STATE ERROR: no stored output for W24-20261113")
+        assert "Traceback" not in err and len(err.strip().splitlines()) == 1
+    assert sorted(p for p in Path(state).rglob("*") if p.is_file()) == before
+
+
+def test_diff_of_two_stored_windows_still_runs(live, tmp_path, capsys):
+    state = _one_day(tmp_path)
+    capsys.readouterr()
+    assert _main("--state", state, "diff", WID, WID) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["window_a"] == out["window_b"] == WID and out["windows_between"] == 0

@@ -595,7 +595,14 @@ Whatever the standing rule says, these still wait for you:
   (a new pool or router, a new active EPP, a pool with no servers 3 days
   in a row) are put in by `ascender cluster pick-up` while the standing
   rule's `cluster-change` step is on (owner, 2026-12-03), with a dated copy
-  of the old file; they never wait on you. A pool is not retired while its
+  of the old file; they never wait on you. A pool in a namespace no pool
+  is in always waits on you, also under the rule: watching it widens the
+  daily reads (A6, A7). Its card names the new reads and says that days
+  before your yes are not recorded for the pool. With servers and traffic
+  there, the InferencePool's card is the one that asks; the servers card
+  is closed, naming it. `ascender cluster pick-up` refuses any draft that
+  adds such a namespace, also one made with `--file`, and an answer a
+  scheduled run reads waits for a session with you. A pool is not retired while its
   namespace has servers in no endpoint list, or servers it could not
   place. One it can't tell (servers two
   pools claim, say) stays in the inbox: your `declare`, `retire` or `fix`
@@ -956,6 +963,19 @@ longer asks about it:
   keeps the pools, the count and the pod names the card showed. Cards
   written one per pod before this are marked "replaced by" the card for
   their set of pools.
+- Setup asks about such a set before `cluster.yaml` is written (issue
+  #421). The cluster draft names each set of InferencePools in one read
+  namespace that match the same workloads, picked or not: how many
+  servers they share, all or part of each, and which was not picked. The
+  fast path shows no bundle code until the owner answers each set once
+  with `bootstrap fast draft --overlap SET=ANSWER`: `merge` (one pool
+  with both InferencePools and their routers; never the default),
+  `drop:NAME` (as `--drop` does; the dropped InferencePool may be asked
+  about later if it carries traffic) or `keep` (with the owner's own
+  `--who` and `--quote`). Yes 2 records a keep as a `pool-overlap-kept`
+  event for that exact set; the daily check then writes no card for it,
+  and the daily view still shows its one line. A different set of pools
+  still asks. Nothing extra is read for any of it.
 
 On a day scoped by label, the cards stay, but each offers only choices
 that can be acted on. A `fix` shows the form its value needs in the
@@ -1010,7 +1030,11 @@ Running it twice does nothing new. Other commands, all offline:
 seeds, below),
 `ascender snapshot check --day D` (fingerprints, and a rerun of the verdict
 on a scratch copy), `ascender snapshot labels --day D`, and
-`ascender objective questions|draft|check` (each pool's goals).
+`ascender objective questions|draft|check` (each pool's goals), and
+`ascender objective change draft|approve|reject|list|show`: a change to
+confirmed goals, drafted beside `objective.yaml` with the old and new side
+by side and each saved day's result under both, then the owner's yes with
+the short code (refused unattended; the old file is kept as a dated copy).
 
 A day whose own question list could not be built is recorded with another
 day's list. It stays due, and every later verdict waits on it. The preview,
@@ -1260,13 +1284,38 @@ offline:
 3. **Sorting.** A flag that belongs to a finding in progress is attached
    to it. One that belongs to a finding done as "nothing to do" or "can't
    tell" is a repeat; nothing reopens. The rest wait for grouping
-   (`signals/pending.json`).
+   (`signals/pending.json`), apart from a traffic shape change. A traffic
+   change is a cause, not a problem: alone it is a notice. It opens no
+   finding, and the pool's page says "Traffic changed on these days". A
+   finding with a problem (a flag linked to a goal, a main goal, or idle
+   servers) gets each shape change of its pool on its days, or the day
+   after, as a traffic lead in its question: settings tuned for the old
+   traffic may no longer fit, and the agent names the setting to sweep.
+   The change is looked up by date in `signals/<day>.json`, so one change
+   is a lead for every finding of its days. Growth (a request rate above
+   its normal) still waits for grouping and opens a finding with the
+   "load xk" lead; on a problem finding of the same days it is a "load xk"
+   lead too. A shape flag already on a finding stays there. Watch-only
+   shape flags are none of these.
 4. **The inbox** (`inbox/<item>.md`): a traffic stop, a merge offer, a
    question the loop is not sure of. An item about a finding names it in
    its first line. You answer on the page (`ascender ui`), in chat (the
    `ascender-guide` skill, which follows the `ascender-inbox` skill and runs
    `ascender inbox answer`), or in `inbox/answers/<item>.yaml` from your
    own editor. No code and no agent writes in that folder.
+
+   **When chat asks.** If you started the tick or a finding's work in
+   chat, or wrote in that session, the agent asks about the new items at
+   the end, after the report. `ascender inbox new --since TIME` (TIME:
+   when the run started) lists the items made since then that wait on
+   you, in groups of the same kind and choices, and writes nothing. A group is `ask-now`
+   (the agent asks up to 3 of these one at a time, then asks whether to go
+   on), `can-wait` (a go, a costly step or a long form: one line, it waits
+   in the inbox) or `tell-only` (one line, nothing to choose; an item whose
+   only choices are `wait` and `say` is always this). The card stays the
+   record, and your answer goes through `ascender inbox answer` as always.
+   Chat never asks while an Ascender command still runs, a helper never
+   asks, and an unattended session never asks (`may_ask: false`).
 5. **The daily view** (`views/<day>.md`): what waits on you at the top,
    then each pool side by side, grouped by namespace, with the traffic
    split between pools as context only. A day checked since issue 177
@@ -1291,6 +1340,24 @@ flags stop waiting in `signals/pending.json`, and a later sighting waits
 again. `say` needs a note; the flags keep waiting for the next grouping.
 A later grouping that places all the flags also closes the card.
 
+A group whose flags link no goal must say why, with one of two reasons
+in `no_goal`; "not linked to a goal yet" is refused. `monitoring-gap`
+(something can't be seen) ends as "fix the monitoring", naming the goals
+it hides (`hides`), and the simulator exit refuses it. `no-effect`
+(nothing you care about is touched) asks you one question (`no-effect`):
+`goal` names one of the pool's goals (`value:`), `add-goal` says to add one
+first, as an objective change, `close` closes the finding as
+nothing to do. A growth finding needs neither. A flag about waste only
+(an open headroom entry, or a rule that serves only cost) opens nothing in
+a pool whose waste is `off`. In a pool with no `waste` key it waits, and
+one question per pool (`waste-goal`) asks whether waste is a goal there.
+It is asked only once objective.yaml is confirmed, and not again while
+the change your answer drafted waits for your yes.
+`yes` or `no` drafts an objective change that sets the key (`ascender
+objective change list` shows it), so it changes `objective.yaml` only
+after your yes with its short code. The question closes itself once the
+pool has a key.
+
 Your choices on a finding are `ascender case merge|split|close|reopen` and
 `ascender ask`. Each names who, is an event in every finding it touches,
 and refuses when `ASCENDER_UNATTENDED` is set, as it is in a scheduled
@@ -1314,7 +1381,8 @@ NAME --reason WHY` (also in place of one already named), or hand it back
 with `--auto`; a traffic replay can then use the windows that goal
 missed. A goal named before goals lived on flags counts as chosen. A merge keeps the
 merged finding's answers to the pool twin's questions (model, chip) when
-both findings are of one pool. The host's own guards are in `references/host-setup.md`.
+both findings are of one pool, and closes the kept finding's own open
+question on the same thing. The host's own guards are in `references/host-setup.md`.
 
 Waste can be a goal of its own, set per pool in `objective.yaml` outside
 the `goals:` list: `waste: {state: "on", by: Avery, at: "2026-12-22",
@@ -1327,6 +1395,21 @@ and `true` mean the same. `servers` (`may-change`, the default, or
 you keep. A key that leaves them out means the defaults, and Ascender
 writes both whenever it writes the key. The goal ID `waste` is kept for
 it: `ascender objective check` refuses a goal in `goals:` with that ID.
+
+Each day, after the goal check, the tick writes `verdict/waste.json`
+(`ascender goals --day D` writes it too, and `--redo` checks it again).
+For a pool whose waste is `on` it lists each entry of the headroom tool
+that day with its figures, each in its own unit and never added into
+one number. The result is `measured`, never met or missed, since waste
+has no target. It is `not known` when the headroom tool wrote nothing
+for the pool that day. What the tool did not measure is listed too:
+entries it held back or skipped, with the reason, blind spots by name,
+and anything else with no saved reply. The page says "no waste found"
+only when there is nothing of that kind. Waste never goes into
+`goals.json`. A finding may have `waste` as its goal for such a pool: set
+it with `ascender case goal`. (A grouping's link to `waste` does not set
+the finding's goal yet.) It always comes last among the pool's goals, and
+the finding's page shows the waste measured, not "not checked".
 
 ## The scheduled run
 
@@ -1819,7 +1902,8 @@ node), it asks you one question in the inbox (`twin:model`, `twin:chip` or
 `twin:fabric`), and never guesses. The chip question also lists what the
 saved pod specs say about the GPU (the `nvidia.com/gpu.product` node
 selector and the catalog name it matches, the nodes, the image and the
-GPUs each server asks for), so you can confirm a name. Answer with a name
+GPUs each server asks for) and the GPU model the day's saved DCGM series
+name for those servers (`modelName`), so you can confirm a name. Answer with a name
 from BLIS's catalog (`ascender case supply ID --key twin:chip --value CHIP
 --who NAME`), then run it again. It reads saved data only and needs no go. Exit 0: built,
 and BLIS accepts it; 1: BLIS refuses it, or a question waits on you; 2: it

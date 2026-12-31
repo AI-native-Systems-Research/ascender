@@ -57,8 +57,9 @@ code (the draft sha256's first 12 characters). The owner answers it like a
 launch: `ascender inbox answer ITEM --choice go --who W --quote "<the
 owner's reply, with the code>"` in chat, one click on the page, or an
 answer file with `choice: go` and `code:`. Or in chat: `ascender cluster
-change approve NAME --digest D --who W --quote "..."`. What the owner wrote
-is recorded word for word in the event. A go on a card is never given by
+change approve NAME --digest D --who W --quote "..."`, where the agent
+passes the code with `--digest` and the owner's words need not hold it
+(issue #418). What the owner wrote is recorded word for word in the event. A go on a card is never given by
 the agent, the tick or Ascender, and is always refused in an unattended
 session (ASCENDER_UNATTENDED), even from an answer file: the item stays
 answered for an attended session. (A change the daily check detected is
@@ -88,7 +89,10 @@ changes picked up automatically"), `ascender cluster pick-up`
 (ascender/cluster_pickup.py) drafts each detected change it can tell with
 no card and writes it with `apply_under_rule`: the event's source is
 `standing-rule`, its who `ascender`, and it names the rule's on-event. It
-may run unattended.
+may run unattended. A pool in a namespace no pool is in is never put in
+this way: that widens the daily reads, so the owner is asked first
+(issue #423). `apply_under_rule` refuses any draft whose proposed file adds
+such a namespace, also one made with `--file`.
 
 **7. The standing rule's limits.** `--set-cost-limit` writes
 `guide.free_run_limit` (either part, or both; the parts given replace the
@@ -135,6 +139,7 @@ from typing import Any, Mapping, Optional, Sequence
 import yaml
 
 from ascender import inbox, ledger, unattended
+from ascender.namespace_reads import KUBE_READS, PROM_READS  # what a new namespace adds (A6, A7)
 from ascender.recorder import pace
 from detectors.core import files, scope
 
@@ -185,10 +190,6 @@ LOOP_PARTS = ("steps", "captures")
 OWNER_ONLY_KEYS = (("prometheus", "url"), (KUBE,), (GUIDE, NOTIFY_KEY), (GUIDE, HELPER_KEY),
                    (GUIDE, HELPER_FOLDER_KEY), ("prometheus", pace.MIN_PAUSE_KEY),
                    ("prometheus", pace.MAX_PARALLEL_KEY))
-#: What a new namespace adds to the daily run (A6, A7).
-PROM_READS = ("Prometheus: the daily snapshot records the namespace's metrics (the recording "
-              "list) and its EPP build info")
-KUBE_READS = ("kubectl (A7): read-only get of {types} in the namespace, and a few log tails")
 FILE_WORDS = "The proposed cluster.yaml is the whole file given with --file."
 
 
@@ -439,6 +440,15 @@ def max_parallel_value(text: Any) -> int:
         return pace.max_parallel_value(text)
     except pace.PaceError as exc:
         raise ClusterChangeError(str(exc)) from None
+
+
+def _check_parallel(doc: Mapping[str, Any], so: str) -> None:
+    """Refuse a proposed cluster.yaml whose prometheus.max_parallel_requests
+    is out of range: a whole file (`--file`) has no edit that checks it."""
+    try:
+        pace.max_parallel(doc.get("prometheus"))
+    except pace.PaceError as exc:
+        raise ClusterChangeError(f"the proposed cluster.yaml is refused, so {so}: {exc}") from None
 
 
 def _said_parallel(v: Any) -> str:
@@ -1328,7 +1338,14 @@ def load(ws: Path, name: str) -> dict[str, Any]:
     p = d / "change.json"
     if not d.is_dir() or d.is_symlink() or not p.is_file():
         raise ClusterChangeError(f"no cluster change draft {_rel(ws, d)}/change.json")
-    doc = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:    # not UTF-8 or not JSON: one line, no traceback
+        raise ClusterChangeError(f"{_rel(ws, p)} can't be read ({type(exc).__name__}); "
+                                 "draft the change again") from None
+    if not isinstance(doc, dict):
+        raise ClusterChangeError(f"{_rel(ws, p)} can't be read (not a JSON object); draft the "
+                                 "change again")
     if doc.get("schema") != SCHEMA:
         raise ClusterChangeError(f"{_rel(ws, p)}: schema must be {SCHEMA}")
     return dict(doc, folder=d, name=name,
@@ -1420,6 +1437,7 @@ def draft(ws: Path, *, why: str, by: str, ops: Sequence[Mapping[str, Any]] = (),
     except (yaml.YAMLError, scope.ScopeError) as exc:
         raise ClusterChangeError(f"the proposed cluster.yaml does not load, so it is not "
                                  f"drafted: {exc}") from None
+    _check_parallel(new_doc, "it is not drafted")
     new_bytes = new_text.encode("utf-8")
     if new_bytes == base:
         raise ClusterChangeError("no change: the proposed cluster.yaml is the file as it is")
@@ -1582,11 +1600,15 @@ def _person(who: Optional[str], what: str) -> str:
 def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: str,
            quote: Optional[str] = None, note: Optional[str] = None,
            item: Optional[str] = None,
-           environ: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
+           environ: Optional[Mapping[str, str]] = None,
+           code_in_words: bool = True) -> dict[str, Any]:
     """The owner's go (`approve`) or no (`reject`) on a draft, named by its
     sha256 (12+ characters). Every check runs before the first write. A go
     needs the owner's words (`quote`, word for word: what they typed in chat
-    or on the page, or their answer file), holding the short code. Refused
+    or on the page, or their answer file), holding the short code. With
+    `code_in_words` false (`ascender cluster change approve`, where the
+    agent passes the code with `--digest`), the words need not hold it
+    (issue #418); an inbox card's go still needs it. Refused
     unattended whatever the source, and for any source but chat, inbox and
     ui (the standing rule never gives it). Safe to run twice."""
     what = "changing cluster.yaml" if choice == "approve" else "rejecting a cluster change"
@@ -1606,8 +1628,17 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
     if last is not None:
         det = last.get("detail") or {}
         if len(want) >= CODE_LEN and str(det.get("sha256", "")).startswith(want):
-            return {"state": "already", "name": name, "event": last["event_id"],
-                    "was": last["kind"]}
+            if (last["kind"] == CHANGED) == (choice == "approve"):
+                return {"state": "already", "name": name, "event": last["event_id"],
+                        "was": last["kind"]}
+            # the other answer on the same draft: never "already", which reads as done
+            if last["kind"] == CHANGED:
+                raise ClusterChangeError(f"cluster change {name} was already approved "
+                                         f"({last['event_id']}) and cluster.yaml was changed; "
+                                         "to undo it, draft a new change")
+            raise ClusterChangeError(f"cluster change {name} was rejected ({last['event_id']}); "
+                                     "nothing was written. To make this change after all, draft "
+                                     "it again (the new draft gets a name of its own)")
         if last["kind"] == CHANGED:
             raise ClusterChangeError(f"cluster change {name} is already approved; draft a new "
                                      "change")
@@ -1630,13 +1661,15 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
         return {"state": "rejected", "name": name, "event": ev["event_id"]}
     quote = str(quote or "")
     if not quote.strip():
-        raise ClusterChangeError("a go needs the owner's own words (--quote), with the short "
-                                 "code")
-    if now[:CODE_LEN] not in quote:
+        raise ClusterChangeError("a go needs the owner's own words (--quote)"
+                                 + ("" if not code_in_words else ", with the short code"))
+    has_code = now[:CODE_LEN] in quote
+    if code_in_words and not has_code:
         raise ClusterChangeError(f"the owner's words do not hold this draft's short code "
                                  f"({now[:CODE_LEN]}); a go names it")
     res = _write(ws, dr, who=who, source=source, key=["approve", name, now],
-                 detail=dict(base, quote=quote, short_code=now[:CODE_LEN]))
+                 detail=dict(base, quote=quote, short_code=now[:CODE_LEN],
+                             reply_has_code=has_code))
     _close_item(ws, ref, now, item, f"approved ({res['event']})")
     return {"state": "approved", "name": name, "event": res["event"],
             "backup": res["backup"]}
@@ -1663,11 +1696,12 @@ def _write(ws: Path, dr: Mapping[str, Any], *, who: str, source: str, key: Any,
         raise ClusterChangeError(f"{ref}/cluster.yaml is not the file that was drafted; "
                                  "nothing was written. Draft again")
     try:
-        cid = scope.cluster_from_dict(yaml.safe_load(new_bytes.decode("utf-8")) or {},
-                                      source=str(cy)).cluster_id
+        new_doc = yaml.safe_load(new_bytes.decode("utf-8")) or {}
+        cid = scope.cluster_from_dict(new_doc, source=str(cy)).cluster_id
     except (yaml.YAMLError, scope.ScopeError) as exc:
         raise ClusterChangeError(f"the proposed cluster.yaml no longer loads ({exc}); nothing "
                                  "was written") from None
+    _check_parallel(new_doc, "nothing was written")
     day = (at or ledger.now_text())[:10]
     backup = ws / f"cluster.yaml.bak-{day}-{name}"
     if backup.exists() and backup.read_bytes() != data:
@@ -1733,13 +1767,43 @@ def owner_only_changes(ws: Path, dr: Mapping[str, Any]) -> list[str]:
     return [".".join(k) for k in OWNER_ONLY_KEYS if _at(old, k) != _at(new, k)]
 
 
+def _namespaces_of(text: str) -> set[str]:
+    return set(scope.cluster_from_dict(yaml.safe_load(text) or {}).namespaces())
+
+
+def new_namespaces(ws: Path, dr: Mapping[str, Any]) -> list[str]:
+    """The namespaces a pool is in in the draft's proposed file and no pool
+    is in in cluster.yaml, by what the files say, so a `--file` draft is
+    held too (issue #423). A file that does not load is left to `_write`,
+    which refuses it."""
+    try:
+        old = _namespaces_of((Path(ws) / "cluster.yaml").read_text(encoding="utf-8"))
+        new = _namespaces_of((Path(dr["folder"]) / "cluster.yaml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, scope.ScopeError):
+        return []
+    return sorted(new - old)
+
+
+def ops_add_namespace(ws: Path, ops: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The namespaces these edits would add a pool in while no pool is in
+    them now. Reads cluster.yaml only; [] when it does not load."""
+    try:
+        have = _namespaces_of((Path(ws) / "cluster.yaml").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, scope.ScopeError):
+        return []
+    return sorted({str(o.get("namespace")) for o in ops
+                   if o.get("op") == "add_pool" and o.get("namespace")} - have)
+
+
 def apply_under_rule(ws: Path, name: str, *, grant: Any, item: Optional[str] = None,
                      at: Optional[str] = None, extra: Optional[Mapping[str, Any]] = None
                      ) -> dict[str, Any]:
     """A detected change picked up by Ascender itself, under the owner's
     standing rule (its `cluster-change` step, owner 2026-12-03: "I want all
     detected cluster changes picked up automatically"). May run unattended:
-    the owner's on-event is the go. Refused unless the grant is ok."""
+    the owner's on-event is the go. Refused unless the grant is ok, and for
+    an owner-only edit or a pool in a namespace no pool is in (issue #423:
+    the owner asked to be asked first)."""
     if grant is None or not getattr(grant, "ok", False):
         raise ClusterChangeError("the standing rule does not cover cluster changes: "
                                  + str(getattr(grant, "why", "no grant")))
@@ -1755,6 +1819,11 @@ def apply_under_rule(ws: Path, name: str, *, grant: Any, item: Optional[str] = N
         raise ClusterChangeError(f"cluster change {name} changes {', '.join(touched)}: only "
                                  "the owner's go on its card puts that in, never the standing "
                                  "rule")
+    added = new_namespaces(ws, dr)
+    if added:
+        raise ClusterChangeError(f"cluster change {name} adds namespace {', '.join(added)}, "
+                                 "which no pool is in: that widens the daily reads (A6, A7), "
+                                 "so only the owner's yes puts it in, never the standing rule")
     last = _decided(ws, name)
     if last is not None and str((last.get("detail") or {}).get("sha256")) == dr["sha256"]:
         return {"state": "already", "name": name, "event": last["event_id"],
@@ -2165,9 +2234,13 @@ def _run(args: Any) -> int:
             print("cluster.yaml is not changed until the owner gives their go.")
             return 0
         res = decide(ws, args.name, args.action, digest=args.digest, who=args.who,
-                     source="chat", quote=getattr(args, "quote", None), note=args.note)
+                     source="chat", quote=getattr(args, "quote", None), note=args.note,
+                     code_in_words=False)
         print(f"cluster change {res['name']}: {res['state']} (event {res['event']})"
               + (f"; the old file is kept as {res['backup']}" if res.get("backup") else ""))
+        if res["state"] == "approved":
+            from ascender import owner_words
+            print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
         print(f"REFUSED: {exc}")
@@ -2258,8 +2331,8 @@ def add_parser(top: Any) -> None:
     c.add_argument("name")
     c.add_argument("--digest", required=True, help="the draft's sha256 (12+ characters)")
     c.add_argument("--who", required=True)
-    c.add_argument("--quote", required=True, help="the owner's reply, word for word, with the "
-                                                  "short code")
+    c.add_argument("--quote", required=True, help="the owner's reply, word for word (it need "
+                                                  "not hold the short code: --digest names it)")
     c.add_argument("--note", default=None)
     c = ws(csub.add_parser("reject", help="the owner's no on a draft (chat)"))
     c.add_argument("name")

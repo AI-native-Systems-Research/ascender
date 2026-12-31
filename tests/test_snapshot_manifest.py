@@ -78,6 +78,26 @@ def test_write_twice_leaves_the_file_alone(ws):
     assert (snap / "snapshot.json").read_bytes() == first
 
 
+def test_write_verdict_lists_the_file_and_leaves_an_unchanged_one_alone(ws):
+    snap = ws / "snapshots" / DAY
+    manifest.write(snap, manifest.build(snap, _cluster(ws), kind="daily", reasons={}))
+    path = snap / "verdict" / "check.json"
+    assert manifest.write_verdict(path, {"b": 1, "a": [2]}) == path
+    assert path.read_text(encoding="utf-8") == '{\n "a": [\n  2\n ],\n "b": 1\n}\n'
+    assert manifest.read(snap)["files"]["verdict/check.json"] == manifest.sha256(path)
+    assert manifest.verify(snap) == []
+    before = path.stat().st_mtime_ns
+    manifest.write_verdict(path, {"a": [2], "b": 1})
+    assert path.stat().st_mtime_ns == before
+
+
+def test_write_verdict_refuses_nan_and_writes_nothing(ws):
+    path = ws / "snapshots" / DAY / "verdict" / "check.json"
+    with pytest.raises(ValueError):
+        manifest.write_verdict(path, {"x": float("nan")})
+    assert not path.exists()
+
+
 def test_missing_parts_are_listed_with_their_reason_never_left_out(ws):
     snap = ws / "snapshots" / DAY
     doc = manifest.build(snap, _cluster(ws), kind="daily",

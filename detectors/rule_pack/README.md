@@ -269,7 +269,10 @@ holds cluster.yaml, read through `detectors/core/facts.py`:
   fix a pack rule. `lint` stays strict (exit 8). Errors that are not about
   one rule (a file that does not parse, a duplicate rule ID, a cycle in
   `requires`) still stop the run, and so does a pool whose every rule fails
-  the lint: it is left out of the day's list with that reason.
+  the lint: it is left out of the day's list with that reason. The owner
+  hears about it once per rule: the tick writes one `rule-lint` inbox item
+  that names the rule, the error and the pools, and closes it by itself on
+  the first later day a pool runs the rule (ascender/rule_lint.py).
 - State `off` or `blind`: verdict `skipped`, `skipped_reason: fitted_off` or
   `fitted_blind`, with the fitting's `why`. Nothing is asked.
 - A rule with no baseline entry has no baseline for the pool (shown as `—`).

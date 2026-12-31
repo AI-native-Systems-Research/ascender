@@ -80,7 +80,7 @@ def _group_apply(ws: Path, args) -> int:
                      ("repeats", "repeats of findings")):
         if res[k]:
             print(f"{words}: {', '.join(res[k])}")
-    for p in res["merge_offers"] + res["unsure"]:
+    for p in res["merge_offers"] + res["unsure"] + res["no_effect"]:
         print(f"inbox: {p}")
     left = group.read_pending(ws)
     print(f"{store.count_words(len(left), 'flag')} still "
