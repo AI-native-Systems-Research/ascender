@@ -33,10 +33,10 @@ The full suite (`.venv/bin/python -m pytest -q`) takes about half an
 hour. You don't need to run it. CI runs it on every pull request (the
 `tests` workflow in `.github/workflows/test.yml`).
 
-CI runs the suite under coverage with `scripts/coverage.sh`. The coverage
+CI runs the suite under coverage, split over four machines. The coverage
 floor is `fail_under` in `.coveragerc`. A pull request that drops coverage
-below it fails. `scripts/coverage.sh` uses the same `.venv` and takes
-pytest arguments, so you can run it yourself.
+below it fails. `scripts/coverage.sh` makes the same checks in one run. It
+uses the same `.venv` and takes pytest arguments, so you can run it yourself.
 
 A warning is a test failure (`filterwarnings = ["error"]` in
 `pyproject.toml`).

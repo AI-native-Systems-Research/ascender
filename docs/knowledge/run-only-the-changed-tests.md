@@ -11,10 +11,10 @@ Run only the test files for the code you changed, for example
 `.venv/bin/python -m pytest -q tests/test_<module>.py`.
 
 Why: the full suite takes about half an hour. CI runs all of it on every
-pull request, under coverage, with `scripts/coverage.sh`. That script checks
+pull request, under coverage, split over four machines. It then checks
 two floors set in `.coveragerc`: the total, and each file on its own. A pull
-request that drops below either one fails. You can run `scripts/coverage.sh`
-yourself (it takes pytest arguments), but you don't have to.
+request that drops below either one fails. You can run the same
+checks with `scripts/coverage.sh` yourself (it takes pytest arguments), but you don't have to.
 
 A warning counts as a test failure here (`filterwarnings = ["error"]` in
 `pyproject.toml`), so fix warnings rather than ignore them.
