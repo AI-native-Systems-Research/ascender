@@ -51,10 +51,10 @@ TABLE = {
     "only-you": {"blind-spot", "rung3-results", "traffic-stop", "epp-rollout",
                  "goal-not-known", "hand-score", "code-review"},
     "either-way": {"staleness", "try-again", "change-recheck", "follow-up", "draft-approval",
-                   "grouping-unsure", "which-case", "merge-offer", "due"},
+                   "grouping-unsure", "which-case", "merge-offer", "due", "no-effect"},
     "daily-checks": {"metric-change", "rule-change", "rule-promotion", "early-refit",
                      "objective-change", "pool-change", "rule-approval", "baselines-update",
-                     "checks-review", "rule-lint"},
+                     "checks-review", "rule-lint", "waste-goal"},
     "handoffs": {"handoff"},
 }
 

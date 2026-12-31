@@ -291,7 +291,11 @@ def work_out(case: Mapping[str, Any], ctx: Context) -> dict[str, Any]:
         return row(service[0], "not-missed")
     why = old.get("why") if not old.get("goal_id") and old.get("why") else \
         f"no flag links to a goal of pool {pool}"
-    return row(None, None, why=why)
+    out = row(None, None, why=why)
+    if not old.get("goal_id") and old.get("no_goal"):
+        # The grouping's reason for no goal, and its ending (no_goal, #494).
+        out.update(no_goal=old["no_goal"], hides=list(old.get("hides") or []))
+    return out
 
 
 STEP_WORDS = {"owner": "the owner chose it", "locked": "the approved plan was made for it",

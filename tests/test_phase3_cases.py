@@ -19,7 +19,7 @@ OWNER = dict(who="the owner", source="chat")
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.delenv(unattended.ENV, raising=False)
-    return fk.write_workspace(tmp_path / "ws")
+    return fk.write_workspace(tmp_path / "ws", waste="on")
 
 
 def _tick(ws, *days, mode="auto"):
@@ -115,7 +115,7 @@ def test_signals_wait_for_the_agent_and_a_group_becomes_one_case(ws):
     assert len(pending) == 2 and _q(ws).all() == []
     res = group.apply(ws, _grouping(ws, [{
         "pool": "oak", "title": "Load spread", "cause_label": "load-spread", "goal": None,
-        "goal_why": "no goal measures spread", "signals": sorted(pending),
+        "goal_why": "no goal measures spread", "no_goal": "monitoring-gap", "signals": sorted(pending),
         "reason": "both measure spread across pods (verdicts[id=...])"}]), at=AT)
     [c] = _q(ws).all()
     assert res["opened"] == [c["case_id"]] and len(c["signals"]) == 2
@@ -129,7 +129,7 @@ def test_signals_wait_for_the_agent_and_a_group_becomes_one_case(ws):
 def _group_kv(ws, pending):
     group.apply(ws, _grouping(ws, [{
         "pool": "oak", "title": "Load spread", "cause_label": "load-spread", "goal": None,
-        "goal_why": "no goal measures spread", "signals": sorted(pending),
+        "goal_why": "no goal measures spread", "no_goal": "monitoring-gap", "signals": sorted(pending),
         "reason": "it measures spread across pods (verdicts[id=...])"}]), at=AT)
     [c] = _q(ws).all()
     [s] = c["signals"]
@@ -165,7 +165,7 @@ def test_a_group_may_not_mix_pools(ws):
     _tick(ws, "2026-11-14", mode="agent")
     errs = group.validate(ws, _grouping(ws, [{
         "pool": "oak", "title": "t", "cause_label": "load-spread", "goal": None,
-        "goal_why": "x", "signals": sorted(group.read_pending(ws)), "reason": "r"}]))
+        "goal_why": "x", "no_goal": "monitoring-gap", "signals": sorted(group.read_pending(ws)), "reason": "r"}]))
     assert any("a group is one pool" in e for e in errs)
 
 
@@ -186,7 +186,7 @@ def test_same_cause_label_in_the_same_pool_attaches_to_the_open_case(ws):
     fk.write_day(ws, "2026-11-15", rules={"oak": [("queue-size-cv", "warn")]})
     _tick(ws, "2026-11-14", mode="agent")
     g = dict(pool="oak", title="Load spread", cause_label="load-spread", goal=None,
-             goal_why="x", reason="spread")
+             goal_why="x", no_goal="monitoring-gap", reason="spread")
     group.apply(ws, _grouping(ws, [dict(g, signals=list(group.read_pending(ws)))]), at=AT)
     _tick(ws, "2026-11-15", mode="agent")
     group.apply(ws, _grouping(ws, [dict(g, signals=list(group.read_pending(ws)))]), at=AT)
@@ -200,7 +200,7 @@ def test_same_cause_label_in_another_pool_is_never_attached_and_offers_a_merge(w
     _tick(ws, "2026-11-14", mode="agent")
     pend = group.read_pending(ws)
     by_pool = {p["signal"]["pool_id"]: fp for fp, p in pend.items()}
-    g = dict(title="Load spread", cause_label="load-spread", goal=None, goal_why="x",
+    g = dict(title="Load spread", cause_label="load-spread", goal=None, goal_why="x", no_goal="monitoring-gap",
              reason="spread")
     group.apply(ws, _grouping(ws, [dict(g, pool="oak", signals=[by_pool["oak"]])]), at=AT)
     res = group.apply(ws, _grouping(ws, [dict(g, pool="pine", signals=[by_pool["pine"]])]),
@@ -217,7 +217,7 @@ def test_an_unsure_group_waits_and_asks(ws):
     _tick(ws, "2026-11-14", mode="agent")
     pend = list(group.read_pending(ws))
     group.apply(ws, _grouping(ws, [{"pool": "oak", "title": "t", "cause_label": "load-spread",
-                                    "goal": None, "goal_why": "x", "signals": pend,
+                                    "goal": None, "goal_why": "x", "no_goal": "monitoring-gap", "signals": pend,
                                     "reason": "r", "unsure": "Is this the same as case X?"}]),
                 at=AT)
     assert _q(ws).all() == [] and list(group.read_pending(ws)) == pend
@@ -233,7 +233,7 @@ def _unsure_then_grouped(ws, monkeypatch=None):
     _tick(ws, "2026-11-14", mode="agent")
     pend = list(group.read_pending(ws))
     g = {"pool": "oak", "title": "t", "cause_label": "load-spread", "goal": None,
-         "goal_why": "x", "signals": pend, "reason": "r"}
+         "goal_why": "x", "no_goal": "monitoring-gap", "signals": pend, "reason": "r"}
     group.apply(ws, _grouping(ws, [dict(g, unsure="Is this the same as case X?")]), at=AT)
     [item] = inbox.items(ws)
     if monkeypatch:
@@ -272,7 +272,7 @@ def test_a_grouping_question_stays_while_its_flag_waits(ws):
     _tick(ws, "2026-11-14", mode="agent")
     pend = list(group.read_pending(ws))
     group.apply(ws, _grouping(ws, [{"pool": "oak", "title": "t", "cause_label": "load-spread",
-                                    "goal": None, "goal_why": "x", "signals": pend,
+                                    "goal": None, "goal_why": "x", "no_goal": "monitoring-gap", "signals": pend,
                                     "reason": "r", "unsure": "Same as X?"}]), at=AT)
     [item] = inbox.items(ws)
     assert group.close_settled_questions(ws, by="test") == []      # the flag still waits
@@ -296,7 +296,7 @@ def _two_flag_question(ws):
     pend = sorted(group.read_pending(ws))
     group.apply(ws, _grouping(ws, [{"pool": "oak", "title": "Load spread",
                                     "cause_label": "load-spread", "goal": None,
-                                    "goal_why": "x", "signals": pend, "reason": "r",
+                                    "goal_why": "x", "no_goal": "monitoring-gap", "signals": pend, "reason": "r",
                                     "unsure": "One problem or two?"}]), at=AT)
     [item] = inbox.items(ws)
     return item, pend
