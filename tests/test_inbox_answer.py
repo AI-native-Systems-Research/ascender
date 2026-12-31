@@ -207,6 +207,40 @@ def test_the_cli_shows_and_answers(ws, capsys):
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "handled"
 
 
+def _shown_digest(ws, iid, capsys) -> str:
+    import json
+    assert cli.main(["inbox", "show", iid, "--json", "--workspace", str(ws)]) == 0
+    return json.loads(capsys.readouterr().out)["digest"]
+
+
+def test_the_cli_answer_takes_the_digest_show_gave(ws, capsys):
+    iid = _blind_spot(ws)
+    seen = _shown_digest(ws, iid, capsys)
+    assert seen == data.item_digest(ws, iid)        # the same version code as the page's
+    assert cli.main(["inbox", "answer", iid, "--choice", "supply", "--value", "M70",
+                     "--who", WHO, "--seen", seen, "--workspace", str(ws)]) == 0
+    assert "done:" in capsys.readouterr().out
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "handled"
+
+
+def test_the_cli_refuses_an_item_rewritten_after_it_was_shown(ws, capsys):
+    # Issue #427: a card rewritten after `inbox show` is refused by `inbox
+    # answer --seen` with the old digest: no event, nothing handled.
+    iid = _blind_spot(ws)
+    seen = _shown_digest(ws, iid, capsys)
+    path = inbox.find_item(ws, iid)["path"]
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("\nA line added after the owner saw it.\n")
+    before = len(_events(ws, "inbox-answered"))
+    assert cli.main(["inbox", "answer", iid, "--choice", "supply", "--value", "M70",
+                     "--who", WHO, "--seen", seen, "--workspace", str(ws)]) != 0
+    assert "changed since it was shown" in capsys.readouterr().out
+    assert len(_events(ws, "inbox-answered")) == before
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
+    assert store.LocalWorkQueue(ws).get(OAK)["supplied_facts"] == []
+    assert _no_answer_files(ws)
+
+
 def test_the_cli_refuses_unattended(ws, capsys, monkeypatch):
     iid = _blind_spot(ws)
     monkeypatch.setenv("ASCENDER_UNATTENDED", "1")
