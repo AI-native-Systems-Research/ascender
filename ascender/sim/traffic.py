@@ -879,12 +879,12 @@ def capacity_question(case: Mapping[str, Any]) -> Optional[str]:
     """The capacity question (load xk, one server fewer or more) the
     finding's simulator round is for: the setting the simulator exit named
     (the finding's `escalation`), or None."""
-    from ascender.investigation import sim_check as SC
+    from ascender.sim import fields as FD
     esc = case.get("escalation")
     if not isinstance(esc, Mapping) or esc.get("to") != "simulator" or not esc.get("setting"):
         return None
     setting = str(esc["setting"])
-    return setting if SC.capacity(SC._split(setting)[0]) is not None else None
+    return setting if FD.capacity(FD._split(setting)[0]) is not None else None
 
 
 def _problem_settled(ws: Path, case: Mapping[str, Any], case_id: str, day: str,

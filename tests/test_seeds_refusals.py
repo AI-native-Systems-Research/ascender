@@ -397,3 +397,18 @@ def test_use_preview_warns_that_days_between_seed_and_next_verdict_become_gaps(w
     assert (f"The next verdict is {DAYS[0]}: the days after 2026-11-10 and before it become "
             "gap windows") in out[2], out
     assert vd.seed_info(ws) is None
+
+
+def test_next_verdict_day_skips_a_day_folder_before_the_recording_start(ws):
+    # A day folder older than recording.yaml's start is never judged: the
+    # chain starts at the recording start (#416), so a seed that ends before
+    # it may start the pool, and the preview names the right next verdict.
+    from datetime import datetime, timezone
+    from ascender.snapshot import daily
+    (ws / "recording.yaml").write_text(f"start: {DAYS[1]}\n")
+    days, _ = daily.verdict_plan(ws, lambda d: True,
+                                 datetime(2026, 11, 17, 12, tzinfo=timezone.utc))
+    assert days[0] == DAYS[1]
+    assert seeds.next_verdict_day(ws) == DAYS[1]
+    rec = seeds.make_seed(ws, "main", "empty", through=DAYS[0])
+    assert seeds.plan_use(ws, "main", rec["seed_id"])["through_day"] == DAYS[0]

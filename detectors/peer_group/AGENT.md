@@ -125,7 +125,9 @@ This is the part most likely to be reported wrongly. Read it twice.
   input (saturation, capacity waiting, preemptions) was missing. Say "we could not
   measure", never "low". UNKNOWN, HIGH and CRITICAL all block HEADROOM. A
   `headroom_blocked_*` entry in `classifier.overrides_applied` says why a finding
-  is WATCH instead of HEADROOM.
+  is WATCH instead of HEADROOM. A pod below its peers is never INCIDENT; if it
+  preempts or has more than 5 requests waiting for capacity, it is WATCH
+  (`headroom_blocked_pod_pressure`), not HEADROOM.
 - `traffic` is this pool's traffic check. `traffic.status` `adapted` or `mixed`
   means the run followed traffic to other EPPs than cluster.yaml names; say
   what `traffic.changes` says and pass on `traffic.to_confirm`. `traffic.epp_rules_stopped:

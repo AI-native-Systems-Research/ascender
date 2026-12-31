@@ -39,7 +39,7 @@ from ascender.cases import store
 #: each one's step refuses it.
 ENDS_WITH_FINDING = ("plan-approval", "draft-approval", "launch-approval", "issue-approval",
                      "rung3-approval", "rung3-results", "blind-spot", "try-again",
-                     "staleness", "handoff", "follow-up")
+                     "staleness", "handoff", "follow-up", "no-effect")
 
 _ANSWERING: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "ascender_answering_item", default=None)
@@ -54,6 +54,11 @@ def answering(iid: Optional[str]) -> Iterator[None]:
         yield
     finally:
         _ANSWERING.reset(token)
+
+
+def being_answered() -> Optional[str]:
+    """The item whose answer is being acted on now (`answering`), or None."""
+    return _ANSWERING.get()
 
 
 def _into(case: Mapping[str, Any]) -> Optional[str]:

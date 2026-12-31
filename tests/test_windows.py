@@ -284,6 +284,17 @@ def test_a_quantile_per_window_matches_the_goal_check():
     assert goals.increase is wr.increase and goals.Series is wr.Series
 
 
+def test_a_quantile_from_only_a_plus_inf_bucket_is_not_known_never_zero():
+    assert wr.quantile({INF: 20.0}, 0.95) is None
+    # series that share no finite edge add up to only a +Inf bucket
+    b, dropped = wr.add_buckets([{0.1: 5.0, 0.5: 9.0, INF: 10.0},
+                                 {0.2: 3.0, 1.0: 8.0, INF: 10.0}])
+    assert b == {INF: 20.0} and dropped == (0.1, 0.2, 0.5, 1.0)
+    assert wr.quantile(b, 0.95) is None
+    # past the highest finite edge the quantile is still that edge
+    assert wr.quantile({0.5: 0.0, INF: 10.0}, 0.95) == 0.5
+
+
 def test_a_count_counter_gives_the_requests_per_window(tmp_path):
     _write(tmp_path, f"{TTFT}_count", [({"priority": "1"}, _rising(T0, T0 + 2 * H, 3.0))])
     t = wr.counter_table(wr.Series(tmp_path), f"{TTFT}_count", DAY, "1h", by=["priority"])
@@ -404,6 +415,20 @@ def test_the_goal_check_reads_mixed_vllm_edges_per_server(tmp_path):
     v, facts = goals._compute(m, view, wr.Series(snap), DAY)
     assert facts["edges_dropped"] == [2.0]
     assert v == pytest.approx(1.0 + 3.0 * (0.95 * 2 - 1.2) / (2 - 1.2))
+
+
+def test_the_goal_check_reads_no_quantile_when_servers_share_no_finite_edge(tmp_path):
+    from types import SimpleNamespace
+    lab_a = {"pod": "v-0", "llm_d_ai_role": "decode"}
+    lab_b = {"pod": "v-1", "llm_d_ai_role": "decode"}
+    rows = (_hist(lab_a, {1.0: 10.0, INF: 10.0}, T0, T0 + H)
+            + _hist(lab_b, {2.0: 10.0, INF: 10.0}, T0, T0 + H))
+    _write(tmp_path, "vllm_x_seconds_bucket", rows)
+    view = SimpleNamespace(pool=SimpleNamespace(role_label="llm_d_ai_role", namespace="ns"),
+                           shared_namespace=False, server_label=None)
+    m = goals.Measure("histogram", "vllm_x_seconds", role="decode", quantile=0.95)
+    v, facts = goals._compute(m, view, wr.Series(tmp_path), DAY)
+    assert v is None and "only a +Inf bucket" in facts["why"]
 
 
 def test_a_sum_whose_members_are_deleted_reads_a_drop_as_no_increase(tmp_path):

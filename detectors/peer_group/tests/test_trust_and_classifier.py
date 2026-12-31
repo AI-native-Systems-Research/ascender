@@ -563,8 +563,30 @@ def test_low_side_outlier_is_never_an_incident():
 
 
 def test_low_side_cap_beats_the_preemption_override():
-    verdict, _ = _classify(band="LOW", low_side=True, pod_preemptions=300)
-    assert verdict == "HEADROOM"
+    """The cap keeps a low-side pod out of INCIDENT, but a pod that preempts
+    has no room to spare: WATCH, as with 1 to 100 preemptions, never HEADROOM."""
+    for preemptions in (4, 100, 101, 300):
+        verdict, overrides = _classify(band="LOW", low_side=True,
+                                       pod_preemptions=preemptions)
+        assert verdict == "WATCH", preemptions
+        assert "low_side_cannot_be_incident" in overrides
+
+
+def test_low_side_pod_under_its_own_pressure_is_never_headroom():
+    verdict, overrides = _classify(band="LOW", low_side=True,
+                                   pod_waiting_capacity=9)
+    assert verdict == "WATCH"
+    assert "pod_capacity_waiting_override" in overrides
+    assert "headroom_blocked_pod_pressure" in overrides
+    # MEDIUM is WATCH on its own; 300 preemptions must not lift it to HEADROOM.
+    verdict, _ = _classify(band="MEDIUM", low_side=True, pod_preemptions=300)
+    assert verdict == "WATCH"
+    verdict, _ = _classify(band="LOW", low_side=True,
+                           finding_type="absolute_floor_breach",
+                           pod_preemptions=300)
+    assert verdict == "WATCH"
+    # A quiet low-side pod is still headroom.
+    assert _classify(band="LOW", low_side=True)[0] == "HEADROOM"
 
 
 def test_deferred_never_pushes_toward_incident(config, metrics_doc, state):

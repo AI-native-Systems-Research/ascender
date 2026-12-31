@@ -51,9 +51,16 @@ def rename_in_workspace(ws: Path) -> list[str]:
     folder = Path(ws) / facts.COST_MODELS_DIR
     lines: list[str] = []
     for path in sorted(folder.glob("*.yaml")) if folder.is_dir() else []:
-        text = path.read_text(encoding="utf-8")
-        new_text, why_not = rename_in_text(text)
         rel = path.relative_to(ws).as_posix()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            # One cost model saved in another encoding, or a folder in a
+            # file's place, must not stop the tick for every pool.
+            lines.append(f"Cost model {rel}: left as it is, since it can't be read as "
+                         f"UTF-8 text ({type(exc).__name__}).")
+            continue
+        new_text, why_not = rename_in_text(text)
         if why_not:
             lines.append(f"Cost model {rel}: left as it is, since {why_not}.")
         elif new_text != text:

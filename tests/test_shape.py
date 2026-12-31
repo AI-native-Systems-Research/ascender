@@ -117,6 +117,14 @@ def test_a_tier_with_few_requests_has_no_size_and_a_size_past_the_last_edge_is_n
     assert "fewer than min_requests (1000)" in v["answer_tokens_p50"]["not_known"]["0"]
 
 
+def test_a_size_from_only_a_plus_inf_bucket_is_not_known(ws):
+    write_day(ws, DAYS[0], answer={"40": {INF: 1.0},
+                                   "0": {256.0: 0.5, 1024.0: 0.97, 8192.0: 1.0, INF: 1.0}})
+    v = _pine(shape.check_day(ws, DAYS[0]))["values"]
+    assert v["answer_tokens_p50"]["not_known"]["40"] == "the histogram has only a +Inf bucket"
+    assert "40" not in v["answer_tokens_p50"]["parts"] and "0" in v["answer_tokens_p50"]["parts"]
+
+
 def test_a_stopped_pool_has_no_numbers_and_says_why(ws):
     fk.write_day(ws, DAYS[0], drop=DROP, stopped=["pine"])
     v = _pine(shape.check_day(ws, DAYS[0]))["values"]
@@ -162,6 +170,19 @@ def test_a_share_band_is_in_points(ws):
         write_day(ws, d, tiers={"40": 0.5, "0": 0.5})
     r = _row(shape.check_day(ws, DAYS[8]), "tier_mix", "0")
     assert r["change"] == pytest.approx(0.5 - 1 / 3, abs=1e-5) and r["fires"]
+
+
+def test_a_mix_part_gone_today_counts_as_0_on_every_known_day_it_was_missing(ws):
+    # m-b is on five of the seven days before and gone today: its normal is
+    # the median over all seven days, two of them 0, not over its five days
+    _bands(ws, model_mix=0.15)
+    shares = [None, None, 0.05, 0.10, 0.30, 0.35, 0.40, None, None]
+    for d, x in zip(DAYS, shares):
+        write_day(ws, d, models={"m-a": 1.0 - x, "m-b": x} if x else None)
+    r = _row(shape.check_day(ws, DAYS[8]), "model_mix", "m-b")
+    assert r["value"] == 0.0 and r["normal_days"] == 7
+    assert r["normal"] == pytest.approx(0.10, abs=1e-5)
+    assert r["outside"] is False and not r["fires"]
 
 
 def test_a_new_tier_fires_on_its_second_day_with_no_band(ws):

@@ -206,12 +206,14 @@ def floor_due(ws: Path, case: Mapping[str, Any]) -> Optional[str]:
 
 
 def _same_place(cited: Any, ws: Path) -> bool:
-    """Is `cited` (the workspace a floor.json was made in) this workspace?"""
+    """Is `cited` (the workspace a floor.json was made in) this workspace?
+    A path the system can't use (one with a NUL character, from a damaged or
+    hand-edited file) is not this workspace either."""
     if not cited:
         return False
     try:
         return Path(str(cited)).resolve() == Path(ws).resolve()
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -934,18 +936,21 @@ def _way(look: Look, r: Optional[float]) -> tuple[str, str]:
 
 def goal_row(ctx: Context, day: str, gid: str
              ) -> tuple[Optional[Mapping[str, Any]], Path, Optional[str]]:
-    """(the goal's row in the day's verdict/goals.json, that file, why not)."""
-    from ascender import goals
+    """(the goal's row in the day's verdict/goals.json, that file, why not).
+    The goal `waste` is in verdict/waste.json (ascender/waste.py)."""
+    from ascender import goals, waste
     p = goals.path_for(ctx.ws, day)
     try:
         doc = goals.read(ctx.ws, day)
     except (OSError, ValueError) as exc:
         return None, p, f"goals.json can't be read: {exc}"
-    if doc is None:
-        return None, p, "the day has no goals.json"
-    for g in (((doc.get("pools") or {}).get(ctx.pool_id) or {}).get("goals") or []):
+    for g in ((((doc or {}).get("pools") or {}).get(ctx.pool_id) or {}).get("goals") or []):
         if isinstance(g, Mapping) and str(g.get("id")) == str(gid):
             return g, p, None
+    if str(gid) == waste.GOAL_ID:
+        return waste.row(ctx.ws, day, ctx.pool_id)
+    if doc is None:
+        return None, p, "the day has no goals.json"
     return None, p, f"goals.json has no row for goal {gid}"
 
 
@@ -961,7 +966,9 @@ def _slo_windows(ctx: Context, sec: Section) -> None:
         tiers = ((row.get("slo") or {}).get("tiers") or {}) if row else {}
         if not tiers:
             sec.unknown(f"the goal's windows on {day}",
-                        why or f"goals.json has no SLO windows for goal {gid}")
+                        why or (f"goal {gid} has no SLO windows: it has no target"
+                                if row and row.get("result") == "measured"
+                                else f"goals.json has no SLO windows for goal {gid}"))
             continue
         out = {}
         for tier, t in sorted(tiers.items()):
@@ -1136,10 +1143,11 @@ def check_spread(ctx: Context, look: Optional[Look]) -> Section:
 def _pool_pods(ctx: Context, look: Optional[Look], day: str, k: Any
                ) -> tuple[set[str], Optional[str]]:
     """(the pool's pods that day, why they are not known). With its
-    namespace alone: every pod in pods.json, and the servers in its own
-    series. Sharing it: only the servers in its own series (every role,
-    not only the look's), so when that series can't be read the pods are
-    not known, never "none"."""
+    namespace alone and no server_label: every pod in pods.json, and the
+    servers in its own series. Sharing it, or with a server_label (the
+    namespace may hold an InferencePool the owner did not pick): only the
+    servers in its own series (every role, not only the look's), so when
+    that series can't be read the pods are not known, never "none"."""
     pods: set[str] = set()
     why: Optional[str] = None
     if look is not None:
@@ -1149,7 +1157,7 @@ def _pool_pods(ctx: Context, look: Optional[Look], day: str, k: Any
             why = f"no server in the saved {look.metric} series"
     else:
         why = "no per-server series to tell the pool's servers apart"
-    if not ctx.cluster.shares_namespace(ctx.pool_id):
+    if not ctx.cluster.narrows_by_label(ctx.pool_id):
         return pods | set((k.pods or {}).keys()), None
     return pods, why
 
@@ -1264,7 +1272,7 @@ def check_change(ctx: Context, look: Optional[Look]) -> Section:
             if pwhy:
                 sec.unknown(f"pod events on {day}", f"the pool's servers that day are not "
                             f"known ({pwhy}), so only node events were read")
-            elif k.pods is None and not ctx.cluster.shares_namespace(ctx.pool_id):
+            elif k.pods is None and not ctx.cluster.narrows_by_label(ctx.pool_id):
                 sec.unknown(f"pod events on {day}", "no pods.json, so only the events of the "
                             "servers in the saved series were read")
             for ev in k.events:
@@ -1335,10 +1343,12 @@ def _series_changes(ctx: Context, sec: Section, look: Optional[Look], days: list
 
     A pod began on a day when the day before holds no series of it (with
     no day before, when its first reading is after 00:00). It ended when
-    its last reading is before 23:00 and the next day read holds none of
-    it, or when the day before held it and this day holds none. "The day
-    before" is the calendar day before, saved and read: an older saved
-    day can't tell on which day in between a pod began or ended."""
+    its last reading is before 23:00 and the next day holds none of it
+    (with no next day, on its last reading alone), or when the day before
+    held it and this day holds none. "The day before" and "the next day"
+    are the calendar day before and after, saved and read: an older or a
+    later saved day can't tell on which day in between a pod began or
+    ended."""
     d = sec.data
     d["series_changes"] = []
     d["series_read"] = {}
@@ -1370,7 +1380,8 @@ def _series_changes(ctx: Context, sec: Section, look: Optional[Look], days: list
                 continue
             prev = spans[i - 1] if i > 0 and days[i - 1] == _day_before(day) else None
             prev_day = days[i - 1] if prev is not None else None
-            last = i == len(days) - 1
+            # With the calendar day after not saved, judge as on the last day.
+            last = i == len(days) - 1 or days[i + 1] != _day_before(day, -1)
             nxt = None if last else spans[i + 1]
             began = [{"pod": p, "first_hour": _hhmm(a)} for p, (a, _b) in sorted(cur.items())
                      if (p not in prev if prev is not None else a > 0)]

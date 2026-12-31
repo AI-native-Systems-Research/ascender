@@ -1121,6 +1121,7 @@ atomic_write_bytes(path, data) -> Path
 atomic_write_text(path, text) -> Path        # UTF-8, no newline added
 atomic_write_json(path, doc, *, indent=2, sort_keys=False, ensure_ascii=False, allow_nan=False) -> Path
     # json.dumps(...) + "\n": the rule pack's write_json_atomic bytes, except NaN is refused
+with folder_locked(folder): ...             # exclusive flock on the folder; the same thread may re-enter
 ```
 
 Parent folders are created. The temp file is `.<name>.<random>.tmp` in the

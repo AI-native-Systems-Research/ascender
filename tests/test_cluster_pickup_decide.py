@@ -97,6 +97,12 @@ def _new_ns(ns="fresh-serving"):
     return {"kind": "servers-undeclared-ns", "key": [ns], "namespace": ns, "servers": 2}
 
 
+def _new_router(ip="main-prod-decode"):
+    """A second router of pool main: an edit pick-up makes by itself."""
+    return {"kind": "possible-new-pool", "key": ["main-serving", ip], "pool_id": "_cluster",
+            "namespace": "main-serving", "inference_pool": ip, "epps": ["main-epp-decode"]}
+
+
 # --------------------------------------------------------------------------- #
 # Which change an item is about
 # --------------------------------------------------------------------------- #
@@ -155,12 +161,14 @@ def test_kinds_it_cannot_tell_ask(ws, kind, words):
 # --------------------------------------------------------------------------- #
 
 
-def test_servers_in_a_new_namespace_make_a_pool_named_after_it(ws):
-    d = _decide(ws, _new_ns())
-    assert d["do"] == cp.EDIT
-    assert d["ops"] == [{"op": "add_pool", "pool": "fresh-serving",
-                         "namespace": "fresh-serving"}]
-    assert "widens the daily reads" in d["why"]
+@pytest.mark.parametrize("ns", ["fresh-serving", "other", "!!!"])
+def test_servers_in_a_new_namespace_always_ask(ws, ns):
+    """Issue #423: a pool in a namespace no pool is in widens the daily
+    reads, so pick-up never adds it, whatever ID it would get."""
+    d = _decide(ws, _new_ns(ns))
+    assert d["do"] == cp.ASK and "ops" not in d
+    assert f"namespace {ns}, which no pool is in" in d["why"]
+    assert "widens the daily reads" in d["why"] and "asks you first" in d["why"]
 
 
 def test_servers_in_a_namespace_declared_since_change_nothing(ws):
@@ -168,16 +176,20 @@ def test_servers_in_a_namespace_declared_since_change_nothing(ws):
     assert d["do"] == cp.NONE and "holds a declared pool now" in d["why"]
 
 
-def test_a_namespace_named_like_a_pool_elsewhere_asks(ws):
-    """Namespace `other` would make pool `other`, already declared in
-    other-serving: that is never overwritten."""
-    d = _decide(ws, _new_ns("other"))
-    assert d["do"] == cp.ASK and "pool named other is already declared" in d["why"]
+def test_an_inference_pool_in_a_new_namespace_asks(ws):
+    d = _decide(ws, {"kind": "possible-new-pool", "key": ["fresh-serving", "fresh-ip"],
+                     "namespace": "fresh-serving", "inference_pool": "fresh-ip",
+                     "epps": ["fresh-epp"]})
+    assert d["do"] == cp.ASK and "ops" not in d
+    assert "namespace fresh-serving, which no pool is in" in d["why"]
 
 
-def test_a_namespace_that_makes_no_pool_id_asks(ws):
-    d = _decide(ws, {"kind": "servers-undeclared-ns", "key": ["!!!"], "namespace": "!!!"})
-    assert d["do"] == cp.ASK and "does not make a pool ID" in d["why"]
+def test_a_new_router_in_a_namespace_already_watched_is_still_an_edit(ws):
+    iid = _item(ws, _new_router())
+    d = cp.decide(ws, inbox.find_item(ws, iid), _new_router(), _cluster(ws))
+    assert d["do"] == cp.EDIT
+    assert {"op": "add_inference_pool", "pool": "main",
+            "inference_pool": "main-prod-decode"} in d["ops"]
 
 
 def test_a_pool_with_no_servers_that_is_gone_changes_nothing(ws):
@@ -441,7 +453,7 @@ def _pick(ws, **kw):
 
 def test_an_edit_that_fails_leaves_the_item_open_for_the_owner(ws, monkeypatch):
     _rule_on(ws)
-    iid = _item(ws, _new_ns())
+    iid = _item(ws, _new_router())
 
     def refuse(*a, **kw):
         raise cc.ClusterChangeError("the file changed under us")
@@ -456,7 +468,7 @@ def test_an_edit_that_fails_leaves_the_item_open_for_the_owner(ws, monkeypatch):
 
 def test_an_edit_cluster_yaml_already_holds_is_handled_as_nothing_to_change(ws, monkeypatch):
     _rule_on(ws)
-    iid = _item(ws, _new_ns())
+    iid = _item(ws, _new_router())
 
     def no_change(*a, **kw):
         raise cc.ClusterChangeError("no change: cluster.yaml already says so")
@@ -576,7 +588,7 @@ def test_the_command_counts_what_it_did_and_what_waits(ws):
 
 def test_the_command_says_a_dry_run_wrote_nothing(ws):
     _rule_on(ws)
-    iid = _item(ws, _new_ns())
+    iid = _item(ws, _new_router())
     code, lines = _cmd(ws, dry_run=True, json=False)
     assert code == 0
     assert lines[-1] == "cluster pick-up: 1 picked up, 0 wait on you (dry run: nothing written)"
@@ -587,7 +599,7 @@ def test_the_command_says_a_dry_run_wrote_nothing(ws):
 
 def test_the_command_prints_only_json_with_json(ws):
     _rule_on(ws)
-    iid = _item(ws, _new_ns())
+    iid = _item(ws, _new_router())
     code, lines = _cmd(ws, dry_run=True, json=True)
     assert code == 0 and len(lines) == 1
     doc = json.loads(lines[0])

@@ -389,6 +389,31 @@ def test_inferred_values_and_changes(collected):
     assert "main-epp-v99" in kinds["undeclared_epp"]["message"]
 
 
+def test_an_epp_name_used_in_two_namespaces_is_checked_against_its_own(tmp_path):
+    """cluster.yaml may give two EPPs one name in two namespaces. Each EPP's
+    --pool-name is checked against the pool of its own namespace, and the
+    name in a third namespace is an EPP cluster.yaml does not declare."""
+    c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", {
+        "cluster_id": "acme",
+        "pools": [{"id": "alpha", "namespace": "alpha-serving", "inference_pool": "alpha-pool"},
+                  {"id": "beta", "namespace": "beta-serving", "inference_pool": "beta-pool"}],
+        "epps": [{"name": "router-epp", "pool": "alpha", "role": "active"},
+                 {"name": "router-epp", "pool": "beta", "role": "active"}]}))
+
+    def changes(namespace, pool_name):
+        deploy = {"items": [{"metadata": {"name": "router-epp"}, "spec": {"template": {
+            "spec": {"containers": [{"name": "epp", "args": ["--pool-name", pool_name]}]}}}}]}
+        return infer.changes(c, infer.epp_pool_names(deploy, c, namespace), namespace)
+
+    assert changes("alpha-serving", "alpha-pool") == []
+    assert changes("beta-serving", "beta-pool") == []
+    assert [(x["kind"], x["pool_id"]) for x in changes("alpha-serving", "other-pool")] == [
+        ("epp_pool_name_differs", "alpha")]
+    undeclared = changes("gamma-serving", "alpha-pool")
+    assert [x["kind"] for x in undeclared] == ["undeclared_epp"]
+    assert undeclared[0]["message"].endswith("is not in cluster.yaml for this namespace")
+
+
 def test_versions_hold_images_and_digests_and_say_what_is_missing(collected):
     snap, _, _ = collected
     v = json.loads((snap / "versions.json").read_text())
@@ -493,6 +518,101 @@ def test_a_secret_flag_in_a_nested_shell_wrapper_is_withheld(script, depth):
     assert redact.redact_object(once) == once
 
 
+@pytest.mark.parametrize("script", [
+    """sh -c 'exec vllm serve m --hf-token '"'"'avery-made-up-1'"'"' --port 1'""",
+    """sh -c 'exec vllm serve m --api-key '"'"'avery-made-up-1'"'"' --port 1'""",
+    """sh -c 'exec vllm serve m --hf-token '\\''avery-made-up-1'\\'' --port 1'""",
+    """sh -c 'exec vllm serve m --hf-token='"'"'avery-made-up-1'"'"' --port 1'""",
+])
+def test_a_secret_value_quoted_inside_single_quotes_is_withheld(script):
+    """A single quote inside single quotes, as `'"'"'` or `'\\''`: the
+    quoted parts joined are one word, so the value is still the flag's
+    (issue 399)."""
+    obj = {"kind": "Pod", "spec": {"containers": [
+        {"name": "vllm", "command": ["/bin/sh", "-c"], "args": [script]}]}}
+    once = redact.redact_object(obj)
+    text = once["spec"]["containers"][0]["args"][0]
+    assert "avery-made-up-1" not in text
+    words = shlex.split(text)
+    assert len(words) == len(shlex.split(script)) == 3
+    inner = _inner_script(words)
+    assert len(inner) == len(_inner_script(shlex.split(script)))
+    flag = next(w for w in inner if w.startswith(("--api-key", "--hf-token")))
+    assert flag.endswith("=" + redact.WITHHELD) or inner[inner.index(flag) + 1] == redact.WITHHELD
+    assert inner[-2:] == ["--port", "1"]
+    assert redact.redact_object(once) == once
+
+
+def _redacted(script: str) -> str:
+    obj = {"kind": "Pod", "spec": {"initContainers": [
+        {"name": "init", "command": ["/bin/sh", "-c"], "args": [script]}], "containers": []}}
+    once = redact.redact_object(obj)
+    assert redact.redact_object(once) == once
+    return once["spec"]["initContainers"][0]["args"][0]
+
+
+@pytest.mark.parametrize("script", [
+    "vllm serve m --hf-token '-x9-avery-made-up-1' --port 1",
+    'vllm serve m --hf-token "-x9-avery-made-up-1" --port 1',
+    "vllm serve m --hf-token '--avery-made-up-1' --port 1",
+    "vllm serve m --hf-token -/avery-made-up-1 --port 1",
+])
+def test_a_secret_value_that_starts_with_a_dash_is_withheld(script):
+    assert shlex.split(_redacted(script)) == [
+        "vllm", "serve", "m", "--hf-token", redact.WITHHELD, "--port", "1"]
+
+
+def test_a_quoted_script_that_starts_with_a_secret_flag_is_read_as_a_script():
+    out = _redacted("run sh -c '--hf-token avery-made-up-1 --hf-token'")
+    assert _inner_script(shlex.split(out)) == ["--hf-token", redact.WITHHELD, "--hf-token"]
+
+
+def test_a_flag_after_a_secret_flag_with_no_value_is_still_a_flag():
+    assert _redacted("vllm serve m --hf-token --port 1") == "vllm serve m --hf-token --port 1"
+    assert shlex.split(_redacted("vllm serve --hf-token --api-key=avery-made-up-1")) == [
+        "vllm", "serve", "--hf-token", f"--api-key={redact.WITHHELD}"]
+
+
+@pytest.mark.parametrize("script", [
+    "cd $(dirname $0) && exec vllm serve m --port 1",
+    "PORT=$(kubectl get svc x -o jsonpath={..port}) serve",
+    "until curl -sf http://$(cat /etc/podinfo/ip); do sleep 1; done",
+    'exec "$(which vllm)" serve "${NAME:-a b}" --port 1',
+])
+def test_a_command_substitution_with_a_space_is_kept_as_it_is(script):
+    """It reads as itself however often it is split, so reading it again
+    must stop."""
+    assert _redacted(script) == script
+
+
+@pytest.mark.parametrize("script", [
+    "PORT=$(ask --api-key avery-made-up-1) serve m",
+    'PORT="$(ask --api-key "avery-made-up-1 avery-made-up-2")" serve m',
+])
+def test_a_secret_flag_in_a_command_substitution_is_withheld(script):
+    out = _redacted(script)
+    assert "avery-made-up" not in out
+    assert shlex.split(out)[-2:] == ["serve", "m"]
+
+
+def test_a_quoted_word_beside_a_secret_keeps_the_script_s_words():
+    """`'"'"'m'"'"'` is one word of the inner script: the redacted script
+    splits into the same words, the value only withheld (issue 399)."""
+    script = """sh -c 'exec vllm serve '"'"'m'"'"' --hf-token avery-made-up-1'"""
+    text = redact._args([script])[0]
+    assert "avery-made-up-1" not in text
+    words = shlex.split(text)
+    assert len(words) == 3
+    assert _inner_script(words) == ["exec", "vllm", "serve", "m", "--hf-token", redact.WITHHELD]
+    assert redact._args([text]) == [text]
+
+
+def test_a_script_that_can_t_be_split_is_withheld_whole_when_it_names_a_secret():
+    assert redact._args(["sh -c 'vllm serve m --api-key avery-made-up-1"]) == [redact.WITHHELD]
+    kept = "echo 'not closed --port 1"
+    assert redact._args([kept]) == [kept]
+
+
 def test_a_quoted_value_with_no_secret_flag_is_kept_as_it_is():
     script = "sh -c 'exec vllm serve m --port 1 --tokenizer m' --name \"avery 1\""
     assert redact._args([script]) == [script]
@@ -532,6 +652,59 @@ def test_a_pool_alone_in_its_namespace_without_a_label_gets_every_pod(tmp_path):
     assert infer.pod_pools(_TWO_APPS, c, "shared-serving")["alpha"] == ["alpha-0", "beta-0"]
     assert infer.membership(_TWO_APPS, c, "shared-serving")[0]["from"] == \
         "namespace (one pool in it)"
+
+
+def test_a_shared_namespace_pool_without_a_label_takes_its_inference_pool_s_pods(tmp_path):
+    # Two pools in one namespace, no server_label: each one's own
+    # InferencePool says which pods are its. collect samples their logs,
+    # lists their images, and does not say "no pods found".
+    doc = {"cluster_id": "acme", "pools": [
+        {"id": "alpha", "namespace": NS, "inference_pool": "alpha-pool"},
+        {"id": "beta", "namespace": NS, "inference_pool": "beta-pool",
+         "expected_servers": 1}],
+        "epps": [{"name": "alpha-epp", "pool": "alpha", "role": "active"},
+                 {"name": "beta-epp", "pool": "beta", "role": "active"}]}
+    c = scope.load_cluster(fk.write_cluster(tmp_path / "c" / "cluster.yaml", doc))
+
+    def server(name, app):
+        p = pod(name)
+        p["metadata"]["labels"] = {"app": app}
+        return p
+    pods = {"kind": "List", "items": [
+        server("alpha-0", "alpha"), server("beta-0", "beta"),
+        pod("alpha-epp-abc", epp="alpha-epp", containers=("epp",)),
+        pod("beta-epp-abc", epp="beta-epp", containers=("epp",))]}
+    ips = {"kind": "List", "items": [
+        {"kind": "InferencePool", "metadata": {"name": f"{a}-pool"},
+         "spec": {"selector": {"matchLabels": {"app": a}}}} for a in ("alpha", "beta")]}
+    fake = FakeKubectl({**answers(), ("get", "pods"): pods, ("get", "inferencepools"): ips})
+    snap = tmp_path / "snap"
+    out = collect.collect(snap, c, SETTINGS, active_epps={}, runner=fake,
+                          environ=_kubeconfig(tmp_path), now=lambda: "2026-11-18T00:10:00Z")
+    logs = sorted((x[6], x[8]) for x in fake.calls if x[5] == "logs")
+    assert ("alpha-0", "vllm") in logs and ("beta-0", "vllm") in logs
+    got = {m["pool"]: m for m in out.inferred if m["what"] == "pool_pods"}
+    assert got["alpha"]["value"] == ["alpha-0"] and got["beta"]["value"] == ["beta-0"]
+    assert "InferencePool beta-pool: app=beta" in got["beta"]["from"]
+    assert not [x for x in out.changes if x["kind"] == "pool_has_no_pods"]
+    versions = json.loads((snap / "versions.json").read_text())
+    assert sorted(versions["pools"]["beta"]) == ["epp", "other"]
+
+
+def test_a_shared_namespace_pool_with_no_saved_inference_pool_still_has_no_pods(tmp_path):
+    # Without a saved InferencePool nothing says which pods are the
+    # pool's: none are taken, and the owner is still asked.
+    c = scope.load_cluster(fk.write_cluster(tmp_path / "c" / "cluster.yaml", {
+        "cluster_id": "acme", "pools": [
+            {"id": "alpha", "namespace": NS, "inference_pool": "alpha-pool"},
+            {"id": "beta", "namespace": NS, "inference_pool": "beta-pool",
+             "expected_servers": 1}]}))
+    out = collect.collect(tmp_path / "snap", c, SETTINGS, active_epps={},
+                          runner=FakeKubectl(answers()), environ=_kubeconfig(tmp_path),
+                          now=lambda: "2026-11-18T00:10:00Z")
+    got = {m["pool"]: m["value"] for m in out.inferred if m["what"] == "pool_pods"}
+    assert got == {"alpha": [], "beta": []}
+    assert [x["pool_id"] for x in out.changes if x["kind"] == "pool_has_no_pods"] == ["beta"]
 
 
 def test_the_kubernetes_block_never_reaches_the_snapshot_copy(tmp_path):

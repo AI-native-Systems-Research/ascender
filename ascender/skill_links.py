@@ -3,9 +3,9 @@ skill from this clone into the folders where the owner's agents read
 skills.
 
     ascender skills link [--dir FOLDER ...] [--workspace W] [--json]
-    ascender skills link [--dir FOLDER ...] --write --digest CODE --who NAME --quote "..."
+    ascender skills link approve [--dir FOLDER ...] --digest CODE --who NAME --quote "..."
     ascender skills unlink [--workspace W] [--json]
-    ascender skills unlink --write --digest CODE --who NAME --quote "..."
+    ascender skills unlink approve --digest CODE --who NAME --quote "..."
 
 **The skills** are the folders in `<repo>/skills/` that hold a SKILL.md.
 `<repo>` is the clone this code runs from.
@@ -49,16 +49,19 @@ links by hand there. The same goes for the stale-skills folder: when the
 way to it goes through a link, stale copies are not moved, and the owner
 moves them by hand.
 
-**The yes.** Without `--write` it writes nothing. It shows the plan and a
+**The yes.** Without `approve` it writes nothing. It shows the plan and a
 short code: the first 12 characters of a sha256 over the plan and what
 each folder holds now (not the time). The owner says yes with that code:
 
 - at their own terminal, it asks "Type the code to go on", only when its
   input is a terminal and there is something to do. The typed text is the
   owner's words; their name is `--who`, or else their login name;
-- in an agent session, on the owner's reply holding the code, the agent
-  runs the `--write --digest CODE --who NAME --quote "..."` form, as with
-  `ascender bootstrap guard`.
+- in an agent session, on the owner's yes, the agent runs `ascender skills
+  link approve --digest CODE --who NAME --quote "..."` (or `unlink
+  approve`). The owner's words need not hold the code (issue #418). The
+  yes has its own first words, so a rule in the agent tool can ask before
+  it runs and not on the plan; the old `--write` form writes nothing and
+  names the new one.
 
 If anything changed since the code was shown, the code no longer fits and
 nothing is written. With `--workspace W`, a `skills-linked` (or
@@ -711,6 +714,7 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *,
     p = plan(repo, home, dirs=dirs, workspace=workspace, environ=environ, mode=mode)
     if not p["todo"]:
         return {"state": "already", **p}
+    has_code = None
     if bundle is not None:
         from ascender.bootstrap import fastscope
         try:
@@ -727,7 +731,7 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *,
     else:
         again = f"Show the owner the plan as it is now (`ascender skills {mode}`)"
         try:
-            code = guard._code_ok(p["sha256"], digest, quote, again)
+            code, has_code = guard._code_ok(p["sha256"], digest, quote, again)
         except guard.GuardError as exc:
             raise SkillLinkError(str(exc)) from None
     stamp = _stamp(at)
@@ -789,6 +793,8 @@ def write(repo: Optional[Path] = None, home: Optional[Path] = None, *,
                   "folders": [fp["folder"] for fp in p["folders"]]}
         if bundle is not None:
             detail["source"] = f"fast path {str(bundle.get('code'))[:guard.CODE_LEN]}"
+        else:
+            detail["reply_has_code"] = has_code
         ev = ledger.make(LINKED if mode == "link" else UNLINKED, who=who, source="chat",
                          cluster_id=guard._cluster_id(ws), pool_id=ledger.CLUSTER,
                          at=at or ledger.now_text(), detail=detail)
@@ -864,9 +870,9 @@ def _yes_lines(p: Mapping[str, Any], dirs: Sequence[str], ws: Optional[Path]) ->
     extra = "".join(f" --dir {shlex.quote(d)}" for d in dirs)
     if ws is not None:
         extra += f" --workspace {shlex.quote(str(ws))}"
-    return ["In an agent session, show the owner this plan. On their reply holding the code, "
-            "run:",
-            f"  ascender skills {p['mode']}{extra} --write --digest {p['code']} "
+    return ["In an agent session, show the owner this plan. On their yes (their reply need "
+            "not hold the code), run:",
+            f"  ascender skills {p['mode']} approve{extra} --digest {p['code']} "
             "--who <owner-name> --quote \"<the owner's reply, word for word>\""]
 
 
@@ -918,16 +924,22 @@ def run_with(args: Any, *, repo: Optional[Path] = None, home: Optional[Path] = N
         if not event_ws.is_dir():
             print(f"STOPPED: workspace {event_ws} is not a folder")
             return 2
-    if args.write:
+    from ascender import owner_words
+    approve = owner_words.is_yes(args)
+    if args.write and not approve:
+        print(owner_words.old_form(f"ascender skills {mode}"))
+        return 2
+    if approve:
         if any(x is None for x in (args.digest, args.who, args.quote)):
             print("STOPPED: the owner's yes needs --digest (the short code), --who (their "
-                  "name) and --quote (their words, with the code)")
+                  "name) and --quote (their words; they need not hold the code)")
             return 2
     elif args.digest is not None or args.quote is not None:
-        print("STOPPED: --digest and --quote go with --write (the owner's yes)")
+        print(f"STOPPED: --digest and --quote go with `ascender skills {mode} approve` (the "
+              "owner's yes)")
         return 2
     try:
-        if args.write:
+        if approve:
             res = write(repo, home, digest=args.digest, who=args.who, quote=args.quote,
                         dirs=dirs, workspace=event_ws, event_workspace=event_ws,
                         environ=env, mode=mode)
@@ -936,6 +948,8 @@ def run_with(args: Any, *, repo: Optional[Path] = None, home: Optional[Path] = N
             else:
                 for line in _done_lines(res):
                     print(line)
+                if res["state"] == "written":
+                    print(owner_words.WARNING)
             return 0
         p = preview(repo, home, dirs=dirs, workspace=event_ws, environ=env, mode=mode)
         if args.json:
@@ -972,6 +986,7 @@ def run_with(args: Any, *, repo: Optional[Path] = None, home: Optional[Path] = N
 
 
 def add_parser(top: Any) -> None:
+    from ascender import owner_words
     p = top.add_parser("skills", help="link Ascender's skills from this clone into the "
                                       "folders your agents read skills from (attended only)")
     sub = p.add_subparsers(dest="skills_command", required=True)
@@ -980,6 +995,7 @@ def add_parser(top: Any) -> None:
                         ("unlink", "remove the links that point into this clone, on your "
                                    "yes with the short code")):
         c = sub.add_parser(name, help=words)
+        owner_words.add_approve(c)
         if name == "link":
             c.add_argument("--dir", action="append", metavar="FOLDER", default=None,
                            help="another agent's skills folder, checked first; remembered "
@@ -988,9 +1004,10 @@ def add_parser(top: Any) -> None:
                        help="the workspace folder: record the event there")
         c.add_argument("--json", action="store_true", help="the plan as JSON, for an agent")
         c.add_argument("--write", action="store_true",
-                       help="the owner's yes: do the plan")
+                       help=f"the old form of the yes: it writes nothing and names `ascender "
+                            f"skills {name} approve`")
         c.add_argument("--digest", default=None, help="the short code (12 characters)")
         c.add_argument("--who", default=None, help="the owner's name")
         c.add_argument("--quote", default=None,
-                       help="the owner's reply, word for word, with the short code")
+                       help="the owner's reply, word for word (it need not hold the short code)")
         c.set_defaults(func=run)

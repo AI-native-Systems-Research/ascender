@@ -1476,6 +1476,21 @@ def list_was_reused(snap: Path) -> bool:
     return any(e.get("what") == LIST_NOT_BUILT for e in _entries(snap))
 
 
+def list_not_built(snap: Path) -> Optional[str]:
+    """Why the day's own list was last not built (the error the newest run
+    saw), or None when the day's list is its own. A second failure writes
+    its error over the first (write_fallback_snapshot)."""
+    for e in _entries(snap):
+        if e.get("what") == LIST_NOT_BUILT:
+            try:
+                v = json.loads((Path(snap) / "variables.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                v = {}
+            why = v.get("list_not_built") if isinstance(v, dict) else None
+            return str(why or e.get("why") or "no reason saved")
+    return None
+
+
 def _set_list_note(snap: Path, note: Optional[dict[str, str]]) -> None:
     """Put (or, with None, take away) the reused-list entry in
     not_collected.json, keeping any other entries."""

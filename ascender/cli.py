@@ -77,12 +77,18 @@ def build_parser() -> argparse.ArgumentParser:
     # ascender.recorder.cli.add_parser.
     from ascender.recorder import cli as recorder_cli
     recorder_cli.add_parser(sub)
+    # recording.yaml's start, kept in step with the verdict chain (#416).
+    from ascender.recorder import start as recording_start
+    recording_start.add_parser(sub)
     # Phase 1 step 6: run each detector once per pool.
     from ascender import detect
     detect.add_parser(sub)
     # Phase 2: the snapshot-first daily run.
     from ascender.snapshot import daily as snapshot_daily
     snapshot_daily.add_parser(sub)
+    # `ascender snapshot --redo DAY`, kept out of daily.py: the tick imports that.
+    from ascender.snapshot import redo as snapshot_redo
+    snapshot_redo.add_option(sub)
     from ascender import objective
     objective.add_parser(sub)
     # Phase 3: the goal check, the tick, and cases.

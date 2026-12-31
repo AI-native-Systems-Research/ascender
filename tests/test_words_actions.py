@@ -39,7 +39,7 @@ AT = "2026-11-23T10:00:00Z"
 @pytest.fixture
 def ws(tmp_path, monkeypatch):
     monkeypatch.delenv(unattended.ENV, raising=False)
-    return fk.write_workspace(tmp_path / "ws")
+    return fk.write_workspace(tmp_path / "ws", waste="on")
 
 
 def _item_text(path) -> str:
@@ -79,7 +79,7 @@ def test_a_merge_offer_names_its_finding_and_says_finding(ws):
     from ascender import tick
     tick.run(ws, snapshots=["2026-11-14"], group_mode="agent", at=AT, out=lambda s: None)
     by_pool = {p["signal"]["pool_id"]: fp for fp, p in group.read_pending(ws).items()}
-    g = dict(title="Load spread", cause_label="load-spread", goal=None, goal_why="x",
+    g = dict(title="Load spread", cause_label="load-spread", goal=None, goal_why="x", no_goal="monitoring-gap",
              reason="both measure spread across pods")
     group.apply(ws, _grouping([dict(g, pool="oak", signals=[by_pool["oak"]])]), at=AT)
     group.apply(ws, _grouping([dict(g, pool="pine", signals=[by_pool["pine"]])]), at=AT)
@@ -121,12 +121,12 @@ def test_an_unsure_group_waits_and_asks_in_the_new_words(ws):
     tick.run(ws, snapshots=["2026-11-14"], group_mode="agent", at=AT, out=lambda s: None)
     pend = list(group.read_pending(ws))
     group.apply(ws, _grouping([{"pool": "oak", "title": "Spread", "cause_label": "load-spread",
-                                "goal": None, "goal_why": "x", "signals": pend,
+                                "goal": None, "goal_why": "x", "no_goal": "monitoring-gap", "signals": pend,
                                 "reason": "r", "unsure": "Is this the same as the other?"}]),
                 at=AT)
     it = _item(ws, "grouping-unsure")
     assert old_words(_item_text(it["path"])) == []
-    assert it["choices"] == ["one-case", "separate", "say"]   # the values keep their names
+    assert it["choices"] == ["one-case", "separate", "watch-only", "say"]   # the values keep their names
 
 
 def test_the_grouping_draft_and_its_errors_say_flag(ws):

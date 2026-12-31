@@ -162,13 +162,27 @@ def test_a_second_router_of_a_pool_is_added_to_it_unattended(ws):
     assert not [i for i in inbox.items(ws) if i["kind"] == cc.ITEM_KIND]   # no go card
 
 
-def test_an_inference_pool_in_a_new_namespace_is_a_new_pool(ws):
+def test_an_inference_pool_in_a_new_namespace_waits_on_the_owner(ws):
+    """Issue #423: a new namespace widens the daily reads, so the standing
+    rule never adds it; cluster.yaml stays the same, byte for byte."""
     _rule_on(ws)
-    _item(ws, _new_router(ip="batch-ip", ns="batch-serving", epps=("batch-epp",)))
-    _pick(ws)
-    c = _cluster(ws)
-    assert c.pool("batch-ip").namespace == "batch-serving"
-    assert c.epp("batch-epp", "batch-serving").pool == "batch-ip"
+    iid = _item(ws, _new_router(ip="batch-ip", ns="batch-serving", epps=("batch-epp",)))
+    doc = _pick(ws, environ=UNATTENDED)
+    assert [a["item"] for a in doc["asked"]] == [iid] and not doc["done"]
+    assert "batch-serving, which no pool is in" in doc["asked"][0]["why"]
+    assert (ws / "cluster.yaml").read_bytes() == CLUSTER.encode()
+    assert _state(ws, iid) == "open" and not _events(ws, cc.CHANGED)
+    assert not (ws / "cluster-changes").exists()
+
+
+def test_servers_in_a_new_namespace_wait_on_the_owner(ws):
+    _rule_on(ws)
+    iid = _item(ws, {"kind": "servers-undeclared-ns", "key": ["ns-two"],
+                     "pool_id": "_cluster", "namespace": "ns-two", "servers": 2})
+    doc = _pick(ws, environ=UNATTENDED)
+    assert [a["item"] for a in doc["asked"]] == [iid] and not doc["done"]
+    assert (ws / "cluster.yaml").read_bytes() == CLUSTER.encode()
+    assert _state(ws, iid) == "open" and not _events(ws, cc.CHANGED)
 
 
 def test_a_router_that_could_be_two_pools_asks(ws):
@@ -472,7 +486,8 @@ def test_a_router_back_with_traffic_is_not_retired(ws):
 
 
 # --------------------------------------------------------------------------- #
-# A new namespace with servers and traffic: one pool, in either order (#419)
+# A new namespace with servers and traffic: one card, and the owner's yes
+# adds one pool, in either order (#419, #423)
 # --------------------------------------------------------------------------- #
 
 
@@ -484,7 +499,7 @@ def _two_cards(ws):
 
 
 @pytest.mark.parametrize("servers_first", [True, False])
-def test_a_new_namespace_with_both_cards_adds_one_pool_in_either_order(
+def test_a_new_namespace_with_both_cards_asks_once_and_a_yes_adds_one_pool(
         ws, monkeypatch, servers_first):
     _rule_on(ws)
     servers, traffic = _two_cards(ws)
@@ -495,34 +510,48 @@ def test_a_new_namespace_with_both_cards_adds_one_pool_in_either_order(
         return sorted(walk(w), key=lambda it: it["item_id"] != first)
     monkeypatch.setattr(cp.inbox, "walk", ordered)
     doc = _pick(ws)
+    assert (ws / "cluster.yaml").read_bytes() == CLUSTER.encode()
+    assert [a["item"] for a in doc["asked"]] == [traffic]
+    assert _state(ws, traffic) == "open" and _state(ws, servers) == "handled"
+    open_cards = [it for it in inbox.walk(ws) if it["state"] == "open"]
+    assert [it["item_id"] for it in open_cards] == [traffic]
+    # The owner's yes on the one open card adds one pool.
+    cc.apply_pool_change(ws, inbox.find_item(ws, traffic),
+                         {"choice": "declare", "who": WHO, "value": None},
+                         source="chat", environ={})
     c = _cluster(ws)
     assert [p.id for p in c.pools_in_namespace("ns-two")] == ["pool-b"]
     assert c.pool("pool-b").inference_pools == ("pool-b",)
-    assert not doc["asked"] and _state(ws, servers) == _state(ws, traffic) == "handled"
-    assert len(_events(ws, cc.CHANGED)) == 1
+    [ev] = _events(ws, cc.CHANGED)
+    assert ev["who"] == WHO and ev["source"] == "chat"
+    after = (ws / "cluster.yaml").read_bytes()
+    _pick(ws)
+    assert (ws / "cluster.yaml").read_bytes() == after and len(_events(ws, cc.CHANGED)) == 1
 
 
-def test_a_dry_run_says_the_servers_card_needs_no_pool_of_its_own(ws):
+def test_a_dry_run_says_the_servers_card_needs_no_answer_of_its_own(ws):
     _rule_on(ws)
     servers, traffic = _two_cards(ws)
     doc = _pick(ws, dry_run=True)
     done = {d["item"]: d for d in doc["done"]}
-    assert done[traffic]["do"] == cp.EDIT
+    assert [a["item"] for a in doc["asked"]] == [traffic]
     assert done[servers]["do"] == cp.NONE and traffic in done[servers]["why"]
     assert (ws / "cluster.yaml").read_text() == CLUSTER
+    assert _state(ws, servers) == _state(ws, traffic) == "open"
 
 
-def test_the_servers_card_asks_while_its_namespaces_router_card_asks(ws):
-    """The traffic card cannot tell its pool: the servers card does not add a
-    bare pool beside it, and says which card to answer."""
+def test_the_servers_card_names_the_router_card_that_asks(ws):
+    """The traffic card asks: the servers card does not add a bare pool
+    beside it, and its handled result says which card to answer."""
     _rule_on(ws)
     servers = _item(ws, {"kind": "servers-undeclared-ns", "key": ["ns-two"],
                          "pool_id": "_cluster", "namespace": "ns-two", "servers": 2})
     traffic = _item(ws, dict(_new_router(ip="pool-b", ns="ns-two"),
                              provisional_for=["main", "other"]))
     doc = _pick(ws)
-    asked = {a["item"]: a["why"] for a in doc["asked"]}
-    assert set(asked) == {servers, traffic} and traffic in asked[servers]
+    assert [a["item"] for a in doc["asked"]] == [traffic]
+    (done,) = doc["done"]
+    assert done["item"] == servers and traffic in done["result"]
     assert (ws / "cluster.yaml").read_text() == CLUSTER
 
 

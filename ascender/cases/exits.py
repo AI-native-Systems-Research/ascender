@@ -906,6 +906,10 @@ def simulator_problems(ws: Path, case: Mapping[str, Any], lead: Any, *, tools: A
                 f"name it as untested (`ascender case untested {case['case_id']} --lead "
                 f"{lead}`)")
     fact = _measured(ws, _study(ws, case), measured, problems)
+    from ascender.cases import no_goal
+    gap = no_goal.simulator_problem(case)
+    if gap:
+        problems.append(gap)
     goal = _goal(case, problems, setting)
     return problems, {"setting": setting, "sim_check": _sim_text(sc), "measured": fact,
                       "goal": goal}

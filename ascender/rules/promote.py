@@ -18,7 +18,9 @@ writes a draft, in the workspace:
 
 promotion.yaml must name nothing of the watched cluster (its id,
 namespaces, pools, EPPs, InferencePools, server labels, models); that is
-checked when it is drafted and again when it is approved. It writes a
+checked when it is drafted and again when it is approved. A server label
+value that is a role word (decode, prefill) is refused only where a question
+writes it against a label other than $ROLE_LABEL (named_in_promotion). It writes a
 `rule-promotion-drafted` event and a `rule-promotion` inbox item naming the
 draft's sha256.
 
@@ -93,6 +95,31 @@ def named(text: str, names: Sequence[str]) -> list[str]:
         if re.search(rf"(?<![A-Za-z0-9_-]){re.escape(n)}(?![A-Za-z0-9_-])", text,
                      re.IGNORECASE):
             out.append(n)
+    return out
+
+
+def named_in_promotion(text: str, names: Sequence[str]) -> list[str]:
+    """The watched cluster's names a promotion draft carries (named).
+
+    A role word (run_rules.ROLE_WORDS, such as decode) that is also a server
+    label value is a name only where one of the rule's questions writes it
+    as a quoted value of a label other than $ROLE_LABEL. As the value of a
+    $ROLE_LABEL matcher it picks a role, and in words (title, notes,
+    measures) it is an ordinary word (issue #437). Every other name is
+    looked for in the whole text."""
+    from detectors.rule_pack import run_rules
+    roles = [n for n in names if n in run_rules.ROLE_WORDS]
+    out = named(text, [n for n in names if n not in run_rules.ROLE_WORDS])
+    if not roles:
+        return out
+    try:
+        rule = run_rules.build_rule_template((yaml.safe_load(text) or {})["rule"], "promotion")
+        questions = rule.all_queries_including_guards_and_corroborate()
+    except Exception:
+        # A draft the rule pack cannot read is checked whole, as before.
+        return named(text, names)
+    for q in questions:
+        out += [n for n in run_rules.cluster_names_in_question(q, roles) if n not in out]
     return out
 
 
@@ -278,7 +305,7 @@ def propose(ws: Path, rule_id: str, *, by: str, measures: str, serves: Sequence[
                       "rule pack and the library: a code change."}
     text = ("# A cluster rule proposed for the generic library. It names no cluster.\n"
             + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
-    names = named(text, watched_names(ws))
+    names = named_in_promotion(text, watched_names(ws))
     if names:
         raise PromoteError(f"{rule_id}: the rule or its entry names the watched cluster "
                            f"({', '.join(names)}); a generic rule names none")
@@ -384,7 +411,7 @@ def decide(ws: Path, rule_id: str, choice: str, *, digest: str, who: str, source
         raise PromoteError(f"{rule_id}'s promotion changed since it was asked (sha256 "
                            f"{now[:12]}..., the answer names {want or 'none'})")
     text = p.read_text(encoding="utf-8")
-    names = named(text, watched_names(ws))
+    names = named_in_promotion(text, watched_names(ws))
     if names:
         raise PromoteError(f"the promotion names the watched cluster ({', '.join(names)})")
     detail: dict[str, Any] = {"rule_id": rule_id, "draft": _rel(ws, p), "sha256": now,

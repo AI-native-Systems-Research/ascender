@@ -121,7 +121,8 @@ KINDS: dict[str, dict[str, Any]] = {
                "are one problem or several.",
         "affects": "Only how the warning signs are sorted into findings. Nothing else.",
         "choices": {"one-case": "They are one problem: put them together",
-                    "separate": "They are different problems: keep them apart"}},
+                    "separate": "They are different problems: keep them apart",
+                    "watch-only": "Neither: open no finding, just keep watching"}},
     "which-case": {
         "ask": "Ascender saw a warning sign on pool {pool}. Which finding does it belong to?",
         "affects": "Only how the warning signs are sorted into findings.",
@@ -252,6 +253,20 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"refit": "Yes, re-tune the checks: Ascender writes them into "
                              "rules/fitted.yaml, keeping the ones you changed",
                     "keep": "No, keep the checks as they are"}},
+    "no-effect": {
+        "ask": "A finding on pool {pool} links to none of your goals, so nothing you care "
+               "about seems touched. What is it about?",
+        "affects": "Only {finding}. Ascender does not test it until it has a goal.",
+        "choices": {"goal": "One of the pool's goals: name it",
+                    "add-goal": "A goal the pool does not have yet: add it first",
+                    "close": "Nothing: close the finding"}},
+    "waste-goal": {
+        "ask": "Some warning signs on pool {pool} are about waste (servers or work that are "
+               "not needed). Is waste a goal for this pool?",
+        "affects": "The pool's waste warning signs wait until you answer. Your answer is "
+                   "drafted as a goal change, which you approve with its short code.",
+        "choices": {"yes": "Yes: list the waste Ascender finds on this pool",
+                    "no": "No: waste warning signs on this pool open no finding"}},
     "checks-review": {
         "ask": "Six checks start only watching. Which of them should open findings? The item "
                "shows what each one found in the last week.",
@@ -259,6 +274,13 @@ KINDS: dict[str, dict[str, Any]] = {
         "choices": {"keep": "Leave each check as it is now",
                     "all-on": "Turn all six on",
                     "pick": "Turn on only the ones I list"}},
+    "rule-lint": {
+        "ask": "One of the daily checks (a rule) was left out, because its rule file fails "
+               "the lint. The item names the rule, the error and the pools. There is "
+               "nothing to decide.",
+        "affects": "That rule asks nothing on those pools. Their other rules still run. The "
+                   "item closes by itself once the rule lints clean.",
+        "choices": {"wait": "Nothing to choose: the item closes by itself"}},
     "baselines-update": {
         "ask": "A pool's baselines (what a typical day looks like) are still early. A new "
                "day of data gives a better guess. Use it?",
@@ -356,6 +378,8 @@ NEED_TAG = {
                             "follow-up", "code-review", "objective-change", "due",
                             "early-refit")},
     "checks-review": "Choose",
+    "no-effect": "Choose", "waste-goal": "Choose",
+    "rule-lint": "Check",
     **{k: "Tell" for k in ("blind-spot", "traffic-stop", "goal-not-known", "rung3-results",
                            "hand-score")},
     "handoff": "Pass on",
