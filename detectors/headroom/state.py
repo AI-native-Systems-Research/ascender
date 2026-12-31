@@ -286,6 +286,9 @@ class Ledger:
 
         The returned dict's `overwrote` flag is what drives supersede
         bookkeeping, so the decision lives here and not in two places.
+        `state` is the window's state after this run; `run_state` is this
+        run's own. They differ when an untrusted run comes again on a day
+        that already has good data: the day stays `data`, the run is not.
         """
         new_state = coverage_state(rec.data_trust, run_status)
         existing = self.conn.execute(
@@ -307,7 +310,8 @@ class Ledger:
                  run_id, rec.data_trust, _now()),
             )
             self.conn.commit()
-            return {"state": new_state, "previous_state": None,
+            return {"state": new_state, "run_state": new_state,
+                    "previous_state": None,
                     "overwrote": False, "first_run_in_window": True,
                     "run_count": 1}
 
@@ -335,6 +339,7 @@ class Ledger:
             )
         self.conn.commit()
         return {"state": new_state if overwrite else prev_state,
+                "run_state": new_state,
                 "previous_state": prev_state, "overwrote": overwrite,
                 "first_run_in_window": False, "run_count": run_count}
 
@@ -470,22 +475,28 @@ class Ledger:
         result: dict[str, Any] = {"superseded": False, "refused": False,
                                   "write_count": 1}
 
-        if existing is not None:
-            if not coverage["overwrote"] and coverage["previous_state"] == "data":
-                # A contaminated run tried to replace a good measurement.
-                # Refuse, loudly and in the event log.
-                self.add_event(
-                    entry.entry_id, run_id, rec, "overwrite_refused",
-                    detail=(
-                        f"a run with data_trust={rec.data_trust!r} tried to "
-                        f"replace the measurement already recorded for "
-                        f"{rec.window_id}. Refused: overwriting good data with "
-                        f"untrusted data would be strictly worse than no-op."
-                    ),
-                )
-                result["refused"] = True
-                return result
+        if not coverage["overwrote"] and coverage["previous_state"] == "data":
+            # A contaminated run on a day that already has good data. It may
+            # not replace a good measurement, and it may not add one either:
+            # a row stored here would count as that day's good data later.
+            # Refuse, loudly and in the event log.
+            if existing is not None:
+                detail = (
+                    f"a run with data_trust={rec.data_trust!r} tried to "
+                    f"replace the measurement already recorded for "
+                    f"{rec.window_id}. Refused: overwriting good data with "
+                    f"untrusted data would be strictly worse than no-op.")
+            else:
+                detail = (
+                    f"a run with data_trust={rec.data_trust!r} tried to add "
+                    f"a measurement to {rec.window_id}, which already has "
+                    f"good data. Refused: it would count as good data.")
+            self.add_event(entry.entry_id, run_id, rec, "overwrite_refused",
+                           detail=detail)
+            result["refused"] = True
+            return result
 
+        if existing is not None:
             old_run = self.conn.execute(
                 "SELECT * FROM run WHERE run_id = ?", (existing["run_id"],)
             ).fetchone()
@@ -714,10 +725,14 @@ class Ledger:
         judgement = ("sufficient_coverage" if cov["sufficient"]
                      else "insufficient_coverage")
         this_window_is_data = coverage["state"] == "data"
-        # Baseline and peak come from data windows only. A contaminated
-        # window is a gap: its low numbers from a broken scrape must not
-        # become the baseline the close-out threshold is measured against.
-        counts = has_value and this_window_is_data
+        # Baseline and peak come from data windows only, and only from a
+        # trusted run. A contaminated window is a gap: its low numbers from
+        # a broken scrape must not become the baseline the close-out
+        # threshold is measured against. The window's state alone does not
+        # say this run is trusted: an untrusted run on a day that already
+        # has good data leaves the day `data`.
+        run_is_data = coverage.get("run_state", coverage["state"]) == "data"
+        counts = has_value and this_window_is_data and run_is_data
 
         events: list[tuple[str, str, Optional[float], Optional[float]]] = []
 
@@ -826,8 +841,10 @@ class Ledger:
 
             if status == "closed":
                 # §8.7 reopen: above 50% of the ORIGINAL baseline for 2
-                # consecutive data windows.
-                if baseline is not None:
+                # consecutive data windows. Only a trusted run reopens, as
+                # its value becomes the new baseline; an untrusted run waits
+                # for the next trusted one.
+                if baseline is not None and counts:
                     reopen_threshold = baseline * REOPEN_RATIO
                     if (above_streak(recent_values, reopen_threshold)
                             >= REOPEN_CONSECUTIVE_WINDOWS

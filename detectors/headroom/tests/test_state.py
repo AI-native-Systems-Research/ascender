@@ -18,8 +18,9 @@ import sqlite3
 import pytest
 
 from .conftest import (
-    apply_run, close_entry, coverage_state_of, current_value, fetch,
-    open_entry, row_count, skip_window, state_of, widx_of,
+    FakeEntry, _rec, apply_run, close_entry, coverage_state_of,
+    current_value, fetch, open_entry, row_count, skip_window, state_of,
+    widx_of,
 )
 
 ENTRY = "HL-001-prefix-placement"
@@ -94,6 +95,70 @@ def test_a_contaminated_first_day_does_not_set_the_baseline(db):
     assert row["baseline_window"] == widx_of("W24-20261102")
 
     for window in ("W24-20261106", "W24-20261107", "W24-20261108"):
+        apply_run(db, window, 50.0, entry_id=ENTRY)
+    assert state_of(db, ENTRY) == "closed"
+
+
+def test_an_untrusted_run_does_not_reopen_an_entry_or_set_its_baseline(db):
+    """The decision to reopen reads stored trusted days, but the new
+    baseline was the current run's value. A good run that saved its
+    measurement and stopped before the lifecycle step, then an untrusted
+    run, reopened the entry with the untrusted run's low number as baseline.
+    """
+    days = [f"W24-202611{d:02d}" for d in range(1, 12)]
+    for window in days[:4]:
+        apply_run(db, window, 1000.0, entry_id=ENTRY)
+    for window in days[4:7]:
+        apply_run(db, window, 50.0, entry_id=ENTRY)
+    assert state_of(db, ENTRY) == "closed"
+    assert fetch(db, ENTRY)["baseline_value"] == 1000.0
+
+    apply_run(db, days[7], 1000.0, entry_id=ENTRY)
+    # A good run that stops before update_lifecycle.
+    rec = _rec(days[8])
+    run_id = db.start_run(rec)
+    db.backfill_gaps(rec.window_index, 24)
+    coverage = db.record_coverage(run_id, rec, "ok")
+    db.upsert_measurement(run_id, rec, FakeEntry(ENTRY, 1000.0), coverage)
+
+    apply_run(db, days[9], 3.0, entry_id=ENTRY,
+              stale_endpoints=9.0, data_trust="untrusted")
+    row = fetch(db, ENTRY)
+    assert row["status"] == "closed"
+    assert row["baseline_value"] == 1000.0
+
+    # The next trusted run reopens it, from its own value.
+    apply_run(db, days[10], 1000.0, entry_id=ENTRY)
+    row = fetch(db, ENTRY)
+    assert row["status"] == "open"
+    assert row["baseline_value"] == 1000.0
+    assert row["baseline_window"] == widx_of(days[10])
+
+
+def test_an_untrusted_rerun_of_a_good_day_does_not_start_a_new_entry(db):
+    """A day with good data keeps its state when an untrusted run comes
+    again, so the day's state does not say whether THIS run is trusted.
+    An entry the good run did not measure must not take its baseline, its
+    peak or a stored measurement from the untrusted run.
+    """
+    other = "HL-002-prefill-kv-imbalance"
+    apply_run(db, "W24-20261101", 7.0, entry_id=other)
+    out = apply_run(db, "W24-20261101", 4.0, entry_id=ENTRY,
+                    stale_endpoints=9.0, data_trust="untrusted")
+    assert out["coverage"]["state"] == "data"
+    assert out["measurement"]["refused"]
+    row = fetch(db, ENTRY)
+    assert row.get("baseline_value") is None
+    assert row.get("peak_value") is None
+    assert db.recent_data_windows(ENTRY, 24, 5) == []
+
+    days = [f"W24-202611{d:02d}" for d in range(2, 10)]
+    for window in days[:4]:
+        apply_run(db, window, 1000.0, entry_id=ENTRY)
+    row = fetch(db, ENTRY)
+    assert row["baseline_value"] == 1000.0
+    assert row["peak_value"] == 1000.0
+    for window in days[4:]:
         apply_run(db, window, 50.0, entry_id=ENTRY)
     assert state_of(db, ENTRY) == "closed"
 
