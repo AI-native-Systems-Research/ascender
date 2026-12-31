@@ -110,6 +110,12 @@ Ask these, one short question each. Offer the default where there is one.
      A missing `gpu_type` is fine: the cost draft reads it from the GPU
      metrics later. A missing EPP or no servers found is worth a look
      before saying yes.
+   - each set of InferencePools the notes say select the same servers.
+     Ask once per set, not once per workload: one pool (draft again with
+     the same `--id` for them), drop one (draft again without picking
+     it), or keep both. Keeping both means the same servers are checked
+     twice, and one problem may show up as two findings. After setup,
+     the daily overlap card asks about a kept set; its `wait` stops it.
    Show the file itself too. Do not change it by hand. If the owner wants a
    change, run the draft again with other picks, IDs or values.
 4. Ask the owner one clear yes or no question: "Write this cluster.yaml?"

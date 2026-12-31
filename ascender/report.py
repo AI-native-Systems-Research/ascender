@@ -257,6 +257,10 @@ OTHER_EVENTS = (
     ("fast-approved", "the owner's yes to the fast path's whole bundle: the code, their "
      "words, and every part with its sha256, each written through today's writers",
      "`ascender bootstrap fast approve --digest` (chat)"),
+    ("pool-overlap-kept", "the owner's word, with their name, to keep InferencePools that "
+     "select the same servers as separate pools, for that exact set: the daily check then "
+     "writes no card for it", "`ascender bootstrap fast approve`, from the draft's "
+     "`--overlap SET=keep` (chat)"),
     # Findings that are stuck or wait for data (owner, 2026-12-04).
     ("step-stopped", "a finding's step was refused, or ran and changed nothing: the "
      "finding is held as stuck until something it depends on changes",

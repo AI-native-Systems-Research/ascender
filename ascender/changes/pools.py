@@ -58,6 +58,12 @@ stem matches, no usable endpoint list, a provisional pool whose list
 names a server another pool's list names too, or a label-based day: it
 asks. A thing quiet on the last day and not quiet now counts as new.
 
+Servers in the endpoint lists of a set of pools the owner said at setup to
+keep apart (a `pool-overlap-kept` event, issue #421: the fast path's
+"keep both") are `quiet` too (`kept`): the daily view still shows the one
+line, but no card asks again. Only that exact set, by namespace and
+InferencePools: a different set still asks.
+
 A thing is a change signal on the first day it is seen, against the last
 day whose inputs were there. A day whose inputs are missing is "not known";
 a thing is never "gone" because a reply was missing.
@@ -110,6 +116,35 @@ def overlap_groups(rows: Any) -> list[dict[str, Any]]:
         groups.setdefault(k, set()).add(str(u["pod"]))
     return [{"namespace": ns, "pools": list(pools), "pods": sorted(pods), "servers": len(pods)}
             for (ns, pools), pods in sorted(groups.items())]
+
+
+#: The event the fast path's yes 2 writes for each set of InferencePools the
+#: owner said to keep as separate pools though they select the same servers.
+KEPT = "pool-overlap-kept"
+
+
+def kept_sets(ws: Path) -> dict[tuple[str, frozenset], dict[str, Any]]:
+    """(namespace, the InferencePools) -> the `pool-overlap-kept` event."""
+    from ascender import ledger
+    out: dict[tuple[str, frozenset], dict[str, Any]] = {}
+    for e in ledger.read(ledger.workspace_events(ws)):
+        d = e.get("detail") or {}
+        if e.get("kind") == KEPT and d.get("namespace") and d.get("inference_pools"):
+            out[(str(d["namespace"]), frozenset(str(x) for x in d["inference_pools"]))] = e
+    return out
+
+
+def kept(t: Mapping[str, Any], sets: Mapping[tuple[str, frozenset], Any]
+         ) -> Optional[Mapping[str, Any]]:
+    """The keep-both event for thing `t` (servers a set of pools' endpoint
+    lists all name), when its namespace and exact InferencePools are one the
+    owner kept; else None."""
+    if not sets or not by_lists(t):
+        return None
+    ips = {str(x) for v in (t.get("inference_pools") or {}).values() for x in v or []}
+    ips |= {str(p.get("inference_pool")) for p in t.get("provisional") or []
+            if isinstance(p, Mapping) and p.get("inference_pool")}
+    return sets.get((str(t.get("namespace") or ""), frozenset(ips))) if ips else None
 
 
 def overlap_message(ns: str, pools: Any, pods: Any) -> str:

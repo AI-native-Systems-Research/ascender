@@ -76,6 +76,12 @@ leaderworkersets and services. From them:
   `spare`. The EPP name is the pod's `app.kubernetes.io/name` label (what
   the Prometheus series carry), else the deployment's name.
 
+- overlaps: each set of InferencePools in one read namespace whose
+  selectors match the same workloads, picked or not (issue #421). The
+  notes say how many servers they share, all or part of each, and which
+  was not picked, and ask the owner once per set: one pool (the same
+  `--id`), drop one, or keep both. Nothing extra is read for it.
+
 What cannot be told is left out and said. The draft is
 `cluster-discover/draft/cluster.yaml`, checked with the loader every
 command uses, and `draft.json` (its sha256 and the plain words). Nothing
@@ -1048,6 +1054,56 @@ def neighbours(found: Mapping[str, Any], drafted: Sequence[Mapping[str, Any]],
     return others
 
 
+def overlaps(found: Mapping[str, Any], replies: Mapping[str, Mapping[str, Any]],
+             picks: Sequence[str]) -> list[dict[str, Any]]:
+    """The sets of InferencePools in one read namespace whose selectors match
+    the same workloads (issue #421), one per exact set, as the daily
+    overlap card groups them: a workload three of them match is in the set
+    of the three, not in that of two. Each: {set: "NS/A+NS/B", namespace,
+    inference_pools, servers (the shared ones), of (each one's own
+    servers), not_picked}. A set none of whose InferencePools is picked is
+    left out. Uses only what was read: no new kubectl read."""
+    picked = {str(p).strip() for p in picks}
+    out: list[dict[str, Any]] = []
+    for ns in sorted(replies):
+        ips = [p for p in found.get("pools") or [] if p.get("namespace") == ns]
+        if len(ips) < 2:
+            continue
+        own: dict[str, int] = {}
+        shared: dict[tuple[str, ...], int] = {}
+        for kind, w in _workloads(replies[ns]):
+            for tpl, n in _templates(w, kind):
+                hit = tuple(sorted(str(p["name"]) for p in ips
+                                   if _matches(_labels(tpl), p.get("selector") or {})))
+                for name in hit:
+                    own[name] = own.get(name, 0) + n
+                if len(hit) > 1:
+                    shared[hit] = shared.get(hit, 0) + n
+        for names, n in sorted(shared.items()):
+            refs = [f"{ns}/{x}" for x in names]
+            left = [x for x, r in zip(names, refs) if r not in picked]
+            if len(left) == len(names):
+                continue
+            out.append({"set": "+".join(refs), "namespace": ns, "inference_pools": list(names),
+                        "servers": n, "of": {x: own[x] for x in names}, "not_picked": left})
+    return out
+
+
+def overlap_words(s: Mapping[str, Any]) -> str:
+    """One set of `overlaps` in plain words: what they share, all or part of
+    each, and which was not picked."""
+    n = int(s["servers"])
+    names = list(s["inference_pools"])
+    each = [f"all of {x}'s {s['of'][x]}" if int(s["of"][x]) == n
+            else f"{n} of {x}'s {s['of'][x]}" for x in names]
+    text = (f"InferencePools {' and '.join(names)} in {s['namespace']} select the same "
+            f"servers: {n} server{'s' if n != 1 else ''} ({'; '.join(each)})")
+    left = list(s.get("not_picked") or [])
+    if left:
+        text += f"; {' and '.join(left)} {'was' if len(left) == 1 else 'were'} not picked"
+    return text + "."
+
+
 def build_pool(entry: Mapping[str, Any], replies: Mapping[str, Any],
                others_in_ns: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any],
                                                                      list[dict[str, Any]],
@@ -1281,6 +1337,18 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
         pools.append(p)
         epps.extend(e)
         notes.extend(n)
+    sets = overlaps(found, replies, [f"{ip['namespace']}/{ip['name']}" for e in chosen
+                                     for ip in e["inference_pools"]])
+    for s in sets:
+        refs = {f"{s['namespace']}/{x}" for x in s["inference_pools"]}
+        one = [e["id"] for e in chosen
+               if refs <= {f"{ip['namespace']}/{ip['name']}" for ip in e["inference_pools"]}]
+        s["one_pool"] = one[0] if one else None
+        notes.append(overlap_words(s) + (
+            f" They are drafted as one pool, {one[0]}." if one else
+            " Ask the owner once for this set: one pool (give them the same --id), drop one "
+            "(leave it unpicked), or keep both. Keeping both means the same servers are "
+            "checked twice, and one problem may show up as two findings."))
     notes.extend(f"not read: {g}" for g in gaps)
     day = (at or ledger.now_text())[:10]
     prom = {"url": url, "token_file": tf}
@@ -1299,11 +1367,11 @@ def draft(ws: Path, *, picks: Sequence[str], cluster_id: str, token_file: str, b
     files.atomic_write_text(d / "cluster.yaml", text)
     meta = {"schema": SCHEMA_DRAFT, "at": at or ledger.now_text(), "by": str(by).strip(),
             "sha256": sha, "cluster_id": cid, "picks": list(picks), "lines": lines,
-            "notes": notes, "found_at": found["at"]}
+            "notes": notes, "found_at": found["at"], "overlaps": sets}
     files.atomic_write_text(d / "draft.json", json.dumps(meta, indent=2, sort_keys=True) + "\n")
     exists = (ws / "cluster.yaml").exists()
     return {"folder": f"{ROOT}/{DRAFT}", "sha256": sha, "code": sha[:CODE_LEN], "lines": lines,
-            "notes": notes, "text": text, "cluster_yaml_exists": exists}
+            "notes": notes, "text": text, "cluster_yaml_exists": exists, "overlaps": sets}
 
 
 # --------------------------------------------------------------------------- #

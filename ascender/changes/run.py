@@ -489,9 +489,10 @@ def _overlap_cards(ws: Path, day: str, pnow: Mapping[str, Any], new: list[dict[s
     count). Returns the sets to raise a card for today: one with no card of
     an earlier day while an older card for one of its pods waits (cards
     were one per pod before issue #420)."""
+    kept = poolmod.kept_sets(ws)
     want = [t for t in (pnow.get("things") or {}).values()
-            if poolmod.by_lists(t) and not any(n.get("kind") == t["kind"]
-                                               and n.get("key") == t["key"] for n in new)]
+            if poolmod.by_lists(t) and not poolmod.kept(t, kept)
+            and not any(n.get("kind") == t["kind"] and n.get("key") == t["key"] for n in new)]
     if not want:
         return []
     cards = placed.pool_cards(ws)
@@ -523,6 +524,23 @@ def _overlap_cards(ws: Path, day: str, pnow: Mapping[str, Any], new: list[dict[s
                          refs=rec["refs"], created_by="ascender changes", at=at,
                          header=rec["header"], replace=True)
     return raise_now
+
+
+def _quiet_kept(ws: Path, new: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Servers a set of pools' endpoint lists all name, for a set the owner
+    said at setup to keep as separate pools (issue #421): quiet, so no card
+    asks again. The day's view still shows its one line."""
+    sets = poolmod.kept_sets(ws)
+    out = []
+    for t in new:
+        ev = poolmod.kept(t, sets)
+        if ev is not None:
+            d = ev.get("detail") or {}
+            t = dict(t, quiet=True, quiet_why=f"kept as separate pools on {d.get('who')}'s "
+                                              f"word ({str(ev.get('at'))[:10]}): "
+                                              f"\"{d.get('quote')}\"")
+        out.append(t)
+    return out
 
 
 def _clears(t: Mapping[str, Any]) -> Optional[str]:
@@ -775,6 +793,7 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
             facts.get("pools", prev["pools"]) if prev["pools"] else None, pnow,
             look_back=look_back)
         new += _overlap_cards(ws, day, pnow, new, cid, at)
+        new = _quiet_kept(ws, new)
     else:
         new, gone, unknown = [], [], []
     doc["config"], doc["versions"], doc["metrics"] = cdiff, vdiff, mdiff
