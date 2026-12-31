@@ -481,6 +481,58 @@ def test_the_owner_turns_slo_flags_on(ws):
     assert flag["watch_only"] and flag["watch_why"] == "noisy"
 
 
+def test_a_small_miss_stays_missed_but_opens_no_window_flag(ws):
+    # Hour 3: 9 failed of 3000, over 0.2% (6 allowed), so missed. Together the
+    # missed windows went over their limits by 3 requests: 2% of the day's
+    # budget (0.2% of about 72000 requests), under the 10% default (#192).
+    write_day(ws, errors40=lambda h: 9.0 if h == 3 else 3.0)
+    flags = _slo_flags(ws)
+    t = _slo(_check(ws), "errors")["tiers"]["40"]
+    assert t["result"] == "missed" and t["windows_missed"] == 1
+    ol = t["over_limits"]
+    assert ol["bad_over"] == pytest.approx(3.0, abs=0.01)
+    assert ol["share"] == pytest.approx(3.0 / ol["day_budget"], abs=1e-5)
+    assert ol["share"] < 0.1 and ol["needs"] == 0.1 and ol["opens_finding"] is False
+    assert flags == []
+
+
+@pytest.mark.parametrize("where", ["goal", "pool"])
+def test_window_overage_is_set_per_goal_or_per_pool(ws, where):
+    if where == "goal":
+        _objective(ws, [dict(GOALS[0], window_overage=0.01)])
+    else:
+        _objective(ws, [GOALS[0]], pool_slo={"window_overage": 0.01})
+    write_day(ws, errors40=lambda h: 9.0 if h == 3 else 3.0)
+    (flag,) = _slo_flags(ws)
+    assert flag["key"]["kind"] == "window"
+    assert "together 2% of the day's error budget over the limits" in flag["summary"]
+
+
+def test_a_big_miss_opens_a_window_flag(ws):
+    write_day(ws, errors40=lambda h: 60.0 if h == 3 else 3.0)
+    t = _slo(_check(ws), "errors")["tiers"]["40"]
+    assert t["over_limits"]["opens_finding"] is True
+    assert t["over_limits"]["bad_over"] == pytest.approx(54.0, abs=0.01)
+
+
+@pytest.mark.parametrize("value", [-0.1, "10%", True, float("nan")])
+def test_window_overage_must_be_a_number_0_or_more(value):
+    with pytest.raises(slo.SloError, match="window_overage"):
+        slo.settings(dict(GOALS[0], window_overage=value), {})
+
+
+def test_a_goals_file_from_before_over_limits_still_signals():
+    doc = {"pools": {"pine": {"goals": [{"id": "errors", "what": "w", "slo": {
+        "window": "1h", "tiers": {"40": {"result": "missed", "windows_missed": 1,
+                                         "windows": [{}] * 24, "target": "< 0.2 %",
+                                         "worst": {"start": "03:00", "share": 0.003,
+                                                   "requests": 3000, "burn": 1.5}}}}}]}}}
+    from pathlib import Path
+    out = signals.slo_signals(doc, ws=Path("/w"), path=Path("/w/g.json"), snap_id=DAY,
+                              cluster_id="madeup", pool_id="pine", watch={})
+    assert [s["key"]["kind"] for s in out] == ["window"]
+
+
 def test_an_unknown_source_cannot_be_turned_on(ws):
     write_day(ws)
     (ws / "rules").mkdir(exist_ok=True)

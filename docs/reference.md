@@ -1150,7 +1150,14 @@ offline:
    and over a rolling 7 days. A goal on EPP metrics is judged per tier
    (the `priority` label). An hour with too few requests is not known,
    never met. Settings per goal, or per pool under `slo:`: `window`,
-   `budget_days`, `min_requests`, and `tiers` (a target per tier). A goal
+   `budget_days`, `min_requests`, `window_overage`, and `tiers` (a target
+   per tier). A missed hour is always kept as missed, but the missed hours
+   open a finding only when, together, they went over their limits by at
+   least `window_overage` (default 0.1, so 10%) of the day's error budget:
+   the failed or slow requests over each missed hour's limit, added up,
+   divided by the requests allowed over the target in all the hours read
+   that day. One hour just over its target on a healthy day then opens
+   nothing. The rolling 7-day budget is judged as before. A goal
    may also name an EPP histogram, such as
    `llm_d_epp_request_ttft_seconds{streaming="true"} p95` (judge time to
    first token on streaming requests only: for the others it is the whole
@@ -1269,8 +1276,9 @@ offline:
 2. **Flags** (`signals/<day>.json`): every rule that warns, every odd
    server the peer group finds, every headroom entry and every missed goal,
    each with a fingerprint that names no pod, so one cause stays one flag.
-   The SLO check adds a flag per goal and tier with a missed hour, and per
-   goal and tier over its budget; the shape check, one per number that
+   The SLO check adds a flag per goal and tier whose missed hours went over
+   by `window_overage` of the day's budget, and per goal and tier over its
+   budget; the shape check, one per number that
    fires; the tier check, one per tier squeezed or unprotected; the router
    check, one per kind of rough takeover or day check (no router or pod
    name in it); the stall check, one per kind (stall or restart) and role,

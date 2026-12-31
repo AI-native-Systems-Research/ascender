@@ -39,6 +39,10 @@ Settings, per goal in objective.yaml, with pool-wide defaults under the
 pool's `slo:` (see `settings`):
 
     window        1h     the length of each window (divides the day)
+    window_overage 0.1   how far the day's missed windows must go over their
+                         limits, together, before they open a finding: as a
+                         share of the day's error budget (see below). 0:
+                         every missed window opens one
     budget_days   7      the rolling period of the error budget, in days
     min_requests  to fit a window with fewer requests is "not known". Not
                          set: enough that 5 bad requests are needed to miss
@@ -48,6 +52,19 @@ pool's `slo:` (see `settings`):
                          named takes the goal's own target
 
 Targets are the owner's. Nothing here derives one from past data.
+
+Over the limits (`over_limits`, per tier). A missed window is always kept
+as missed, but missed windows open a finding only when, together, they
+went over their limits by at least `window_overage` of the day's error
+budget:
+
+    sum over the missed windows of (bad - allowed share x requests)
+    / (allowed share x the requests of every window read that day)
+
+With hourly windows and several goals per tier, a healthy pool misses one
+window near its target on many days by chance; this keeps that out of the
+findings (owner, issue #192). The rolling-period budget is not changed by
+it.
 
 On every missed window, the context from the same window: the pool's
 request rate and tier mix, the average prompt and answer size (the tier's,
@@ -74,9 +91,10 @@ TIER_LABEL = "priority"
 ALL = "all"
 DEFAULT_WINDOW = "1h"
 DEFAULT_BUDGET_DAYS = 7
+DEFAULT_WINDOW_OVERAGE = 0.1
 #: Not set by the owner: min_requests is what makes this many bad requests a miss.
 BAD_FOR_A_MISS = 5
-SETTINGS = ("window", "budget_days", "min_requests", "tiers")
+SETTINGS = ("window", "budget_days", "min_requests", "tiers", "window_overage")
 TIERED = ("epp_ratio", "epp_histogram")
 _ROUND = 6
 
@@ -102,10 +120,12 @@ def settings(goal: Mapping[str, Any], pool_doc: Mapping[str, Any]) -> dict[str, 
     defaults. Raises SloError when one is not right."""
     pool = pool_doc.get("slo") or {}
     if not isinstance(pool, Mapping):
-        raise SloError("the pool's slo: must be a mapping (window, budget_days, min_requests)")
+        raise SloError("the pool's slo: must be a mapping (window, budget_days, min_requests, "
+                       "window_overage)")
     out: dict[str, Any] = {"window": DEFAULT_WINDOW, "budget_days": DEFAULT_BUDGET_DAYS,
-                           "min_requests": None, "tiers": {}}
-    for k in ("window", "budget_days", "min_requests"):
+                           "min_requests": None, "tiers": {},
+                           "window_overage": DEFAULT_WINDOW_OVERAGE}
+    for k in ("window", "budget_days", "min_requests", "window_overage"):
         if k in pool:
             out[k] = pool[k]
     for k in SETTINGS:
@@ -121,6 +141,11 @@ def settings(goal: Mapping[str, Any], pool_doc: Mapping[str, Any]) -> dict[str, 
     mr = out["min_requests"]
     if mr is not None and (not isinstance(mr, int) or isinstance(mr, bool) or mr < 1):
         raise SloError(f"min_requests {mr!r} must be a whole number, 1 or more")
+    wo = out["window_overage"]
+    if not isinstance(wo, (int, float)) or isinstance(wo, bool) or not math.isfinite(wo) \
+            or wo < 0:
+        raise SloError(f"window_overage {wo!r} must be a number, 0 or more (0.1 is 10% of the "
+                       "day's error budget)")
     tiers = out["tiers"] or {}
     if not isinstance(tiers, Mapping):
         raise SloError("tiers must map a priority value to a target, like {'40': '< 4 s'}")
@@ -384,7 +409,7 @@ def judge(ws: Path, day: str, goal: Mapping[str, Any], pool_doc: Mapping[str, An
         tiers_out[tier] = _judge_tier(
             got[tier], spans, target=target, allowed=lim["allowed"],
             min_requests=s["min_requests"] or math.ceil(BAD_FOR_A_MISS / lim["allowed"] - 1e-9),
-            basis=_basis(m, lim["threshold"]))
+            basis=_basis(m, lim["threshold"]), window_overage=float(s["window_overage"]))
         t = tiers_out[tier]
         t["period"] = _period(cache, day, s["budget_days"], goal, view.pool.id, tier, m,
                               lim, t["day"], s["window"], t["min_requests"])
@@ -405,7 +430,8 @@ def judge(ws: Path, day: str, goal: Mapping[str, Any], pool_doc: Mapping[str, An
 
 
 def _judge_tier(cs: list[Count], spans: list[tuple[float, float]], *, target: str,
-                allowed: float, min_requests: int, basis: Mapping[str, Any]) -> dict[str, Any]:
+                allowed: float, min_requests: int, basis: Mapping[str, Any],
+                window_overage: float = DEFAULT_WINDOW_OVERAGE) -> dict[str, Any]:
     rows = []
     few = unread = 0
     for (start, _end), c in zip(spans, cs):
@@ -442,6 +468,13 @@ def _judge_tier(cs: list[Count], spans: list[tuple[float, float]], *, target: st
         worst = max(missed, key=lambda w: (w["burn"], w["start"]))
         out["worst"] = {k: worst[k] for k in ("start", "burn", "share", "requests")}
         out["result"] = "missed"
+        over = sum(w["bad"] - allowed * w["requests"] for w in missed)
+        budget = allowed * req
+        share = over / budget if budget else None
+        out["over_limits"] = {
+            "bad_over": _r(over), "day_budget": _r(budget), "share": _r(share),
+            "needs": _r(window_overage),
+            "opens_finding": share is not None and share >= window_overage - 1e-12}
     elif out["windows_met"]:
         out["result"] = "met"
     else:
