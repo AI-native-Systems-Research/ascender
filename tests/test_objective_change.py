@@ -399,3 +399,48 @@ def test_a_no_after_a_yes_on_the_same_draft_is_stopped_not_already(ws, tmp_path,
     rc, out = _cli(capsys, ws, "reject", res["name"], "--digest", code, "--who", WHO)
     assert rc == 1 and "STOPPED:" in out and "already approved" in out, out
     assert (ws / objective.FILE).read_bytes() == after and not _events(ws, oc.REJECTED)
+
+
+def test_a_pool_that_joined_later_gets_its_goals_and_the_other_pools_keep_theirs(ws, tmp_path,
+                                                                                 capsys):
+    """#423: a pool added to cluster.yaml after setup (as an applied add_pool
+    edit writes it) has no goals in the confirmed objective.yaml. `objective
+    change` adds its goals on the owner's yes; the other pools' goals and
+    settings stay the same, byte for byte once read."""
+    cp = ws / "cluster.yaml"
+    cluster_doc = yaml.safe_load(cp.read_text())
+    cluster_doc["pools"].append({"id": "birch", "namespace": "birch-serving",
+                                 "inference_pool": "birch-pool"})
+    cp.write_text(yaml.safe_dump(cluster_doc, sort_keys=False))
+    old = yaml.safe_load((ws / objective.FILE).read_text())
+    assert "birch" not in old["pools"]
+    rc, out = cli.main(["objective", "check", "--workspace", str(ws)]), capsys.readouterr().out
+    assert rc != 0 and "pool 'birch' has no goals yet" in out, out
+
+    def add_birch(doc):
+        doc["pools"]["birch"] = {"priorities": ["reliability", "latency", "cost", "throughput"],
+                                 "goals": [{"id": "errors", "what": "Under 1% of requests fail.",
+                                            "metric": "llm_d_epp_request_error_total / "
+                                                      "llm_d_epp_request_total",
+                                            "target": "< 1 %", "priority": 1}],
+                                 "constraints": [], "changes_allowed": ["config"]}
+    rc, out = _cli(capsys, ws, "draft", "--file", str(_proposed(ws, tmp_path, add_birch)),
+                   "--why", "birch joined after setup", "--by", "agent", "--name", "birch-goals")
+    assert rc == 0, out
+    assert "pool birch:" in out and "goal errors added: Under 1% of requests fail." in out
+    assert "pool oak:" not in out and "pool elm:" not in out and "pool pine:" not in out
+    dr = oc.load(ws, "birch-goals")
+    assert dr["pools"] == ["birch"]
+    code = dr["sha256"][:oc.CODE_LEN]
+    rc, out = _cli(capsys, ws, "approve", "birch-goals", "--digest", code, "--who", WHO,
+                   "--quote", f"yes {code}, add birch")
+    assert rc == 0 and "approved" in out, out
+    new = yaml.safe_load((ws / objective.FILE).read_text())
+    assert new["status"] == "confirmed"
+    assert new["pools"]["birch"]["goals"][0]["target"] == "< 1 %"
+    for pid in ("oak", "elm", "pine"):
+        assert new["pools"][pid] == old["pools"][pid]
+    [ev] = _events(ws, oc.CHANGED)
+    assert ev["detail"]["pools"] == ["birch"]
+    rc, out = cli.main(["objective", "check", "--workspace", str(ws)]), capsys.readouterr().out
+    assert rc == 0, out
