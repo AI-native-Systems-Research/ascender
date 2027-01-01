@@ -1184,6 +1184,8 @@ offline:
    each tier's p95 at each level with its own calm level. A higher tier
    that slowed more than the tier below it is "squeezed"; one over its own
    target at a busy level is "unprotected"; each says whose traffic rose.
+   A pool with one tier is never "unprotected": there is no other tier to
+   protect it from, so the flag would only repeat the SLO and busy misses.
    Settings in `tiers.yaml`; targets only from `objective.yaml` (a goal may
    say `side: prefill` to judge the prefill EPP's time on a split pool).
    For the evidence line it also saves a `trace`: each tier's requests and
