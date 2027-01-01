@@ -2226,7 +2226,9 @@ a role with room at its busiest time (below). When the pool's waste goal
 keeps servers spare (`keep_spare`), the lead keeps them: with 1 kept it is
 "two servers fewer", so a run that holds means one server can go and one
 stays spare. There is no lead when the role has no server more than it
-keeps. The finding's question names
+keeps. When the waste goal says `servers: fixed`, the number of servers may
+not change: there is no "one server fewer" lead at all, and the question
+says why. The finding's question names
 these leads; they are leads only, and a flag never starts a run: a twin run
 still needs its plan and its go. A peer-group flag is not a
 "one server fewer" lead, whether the server is above or below its peers:

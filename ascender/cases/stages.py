@@ -1294,6 +1294,10 @@ def _question(case: Mapping[str, Any], ws: Optional[Path] = None) -> str:
         no_room = capacity.room_words(found)
         if no_room:
             q += f" {no_room}"
+        # Issue #491: `servers: fixed` leaves out "one server fewer".
+        fixed = capacity.fixed_words(ws, found)
+        if fixed:
+            q += f" {fixed}"
         # Issue #403: a peer-group flag points to the router and compare
         # checks, never to "one server fewer". Suggestions only.
         peers = capacity.peer_group_words(ws, case)
