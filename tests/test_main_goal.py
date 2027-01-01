@@ -63,6 +63,7 @@ def _events(ws, cid):
 
 QUEUE = dict(rule="queue-size-cv")     # serves latency and cost
 KV = dict(rule="kv-utilization-cv")    # serves cost only
+LAT = dict(rule="e2e-latency-under-10s-fraction")  # serves latency only
 
 
 # --------------------------------------------------------------------------- #
@@ -112,10 +113,12 @@ def test_flags_link_goals_from_their_key_and_their_rule(ws):
     links = {s["fingerprint"]: [(x["goal_id"], x["from"]) for x in s["goals"]]
              for s in c["signals"]}
     assert links["sig-goal"] == [("errors", "key")]
-    # latency means every latency goal of the pool; cost is the waste goal
-    # (phase 3), never one waste limit, so it links nothing yet.
-    assert links["sig-queue"] == [("ttft-p95", "rule"), ("tpot-p50", "rule")]
-    assert links["sig-kv"] == [] and links["sig-shape"] == []
+    # latency means every latency goal of the pool; cost is the pool's waste
+    # goal (its waste key is on), never one waste limit.
+    assert links["sig-queue"] == [("ttft-p95", "rule"), ("tpot-p50", "rule"),
+                                  ("waste", "rule")]
+    assert links["sig-kv"] == [("waste", "rule")] and links["sig-shape"] == []
+    assert "prefill-waste" not in {g for ls in links.values() for g, _f in ls}
     why = next(x["why"] for s in c["signals"] for x in s["goals"]
                if s["fingerprint"] == "sig-queue")
     assert why == "from the rule queue-size-cv, which serves latency"
@@ -123,20 +126,20 @@ def test_flags_link_goals_from_their_key_and_their_rule(ws):
 
 def test_a_goal_no_flag_links_is_never_the_main_goal(ws):
     _results(ws, DAY, errors="missed", **{"ttft-p95": "met"})
-    cid = _case(ws, "oak-a", _flag("sig-queue", "rule_pack", **QUEUE))
+    cid = _case(ws, "oak-a", _flag("sig-lat", "rule_pack", **LAT))
     c = _get(ws, cid)
     main_goal.refresh(c, main_goal.Context(ws), what="test")
     # errors was missed that day, but no flag of the finding links it.
     assert c["goal"]["goal_id"] == "ttft-p95" and c["goal"]["step"] == "not-missed"
     assert "errors" not in c["goal"]["linked"]
-    bare = _get(ws, _case(ws, "oak-b", _flag("sig-kv", "rule_pack", **KV)))
+    bare = _get(ws, _case(ws, "oak-b", _flag("sig-shape", "shape", dimension="d", part="p")))
     main_goal.refresh(bare, main_goal.Context(ws), what="test")
     assert bare["goal"]["goal_id"] is None and bare["goal"]["why"] == "not linked yet"
 
 
 def test_the_main_goal_order_missed_then_waste_then_the_rest(ws):
     _results(ws, DAY, **{"ttft-p95": "met", "tpot-p50": "missed"})
-    flags = [_flag("sig-queue", "rule_pack", **QUEUE),
+    flags = [_flag("sig-lat", "rule_pack", **LAT),
              _flag("sig-waste", "goal", goal="prefill-waste")]
     c = _get(ws, _case(ws, "oak-a", *flags))
     ctx = main_goal.Context(ws)
@@ -147,7 +150,12 @@ def test_the_main_goal_order_missed_then_waste_then_the_rest(ws):
     _results(ws, DAY, **{"ttft-p95": "met", "tpot-p50": "met"})
     main_goal.refresh(c, main_goal.Context(ws), what="test")
     assert (c["goal"]["goal_id"], c["goal"]["step"]) == ("prefill-waste", "waste")
-    only = _get(ws, _case(ws, "oak-b", _flag("sig-queue", "rule_pack", **QUEUE)))
+    # The pool's waste goal comes before a waste limit in step 4.
+    both = _get(ws, _case(ws, "oak-c", _flag("sig-kv", "rule_pack", **KV),
+                          _flag("sig-waste", "goal", goal="prefill-waste")))
+    main_goal.refresh(both, main_goal.Context(ws), what="test")
+    assert (both["goal"]["goal_id"], both["goal"]["step"]) == ("waste", "waste")
+    only = _get(ws, _case(ws, "oak-b", _flag("sig-lat", "rule_pack", **LAT)))
     (ws / "snapshots" / DAY / "verdict" / "goals.json").unlink()
     main_goal.refresh(only, main_goal.Context(ws), what="test")
     # No result: not missed, and the words say it is not known.
@@ -203,7 +211,7 @@ def test_a_goal_named_before_goals_lived_on_flags_stays_as_if_chosen(ws):
 
 
 def test_a_change_of_main_goal_writes_one_event_and_no_change_writes_none(ws):
-    cid = _case(ws, "oak-a", _flag("sig-queue", "rule_pack", **QUEUE))
+    cid = _case(ws, "oak-a", _flag("sig-lat", "rule_pack", **LAT))
     lines = main_goal.refresh_open(ws, at=AT)
     assert lines == [f"{cid}: main goal none -> ttft-p95: a linked goal, not missed (its "
                      "result is not known)"]
@@ -216,7 +224,7 @@ def test_a_change_of_main_goal_writes_one_event_and_no_change_writes_none(ws):
     assert len([e for e in _events(ws, cid) if e["kind"] == main_goal.CHANGED]) == 1
     _results(ws, "2026-11-15", **{"tpot-p50": "missed"})
     c = _get(ws, cid)
-    store.add_signal(c, _flag("sig-queue", "rule_pack", day="2026-11-15", **QUEUE))
+    store.add_signal(c, _flag("sig-lat", "rule_pack", day="2026-11-15", **LAT))
     store.LocalWorkQueue(ws).save(c)
     main_goal.refresh_open(ws, at="2026-11-24T10:00:00Z")
     changes = [e["detail"] for e in _events(ws, cid) if e["kind"] == main_goal.CHANGED]
@@ -232,7 +240,7 @@ def _lock(ws, cid, goal_id):
 
 
 def test_a_new_flag_does_not_move_a_locked_goal(ws):
-    cid = _case(ws, "oak-a", _flag("sig-queue", "rule_pack", **QUEUE))
+    cid = _case(ws, "oak-a", _flag("sig-lat", "rule_pack", **LAT))
     main_goal.refresh_open(ws, at=AT)
     _lock(ws, cid, "ttft-p95")
     _results(ws, "2026-11-15", errors="missed")
@@ -272,7 +280,7 @@ def test_a_merge_and_a_split_keep_the_agents_links(ws):
     link = main_goal.agent_link("tpot-p50", who="test agent", why="decode stalls", at=AT)
     peer = dict(_flag("sig-peer", "peer_group", finding="f", metric="m", group="g"),
                 goals=[link])
-    a = _case(ws, "oak-a", _flag("sig-kv", "rule_pack", **KV))
+    a = _case(ws, "oak-a", _flag("sig-shape", "shape", dimension="d", part="p"))
     b = _case(ws, "oak-b", peer)
     assert _get(ws, b)["signals"][0]["goals"] == [link]
     edit.merge(ws, a, b, reason="one cause", at=AT, **OWNER)
@@ -315,10 +323,15 @@ def test_the_grouping_keeps_the_agents_goal_on_the_flags(ws):
         "signals": sorted(pending), "reason": "uneven KV use slows decode"}]}, at=AT)
     [cid] = res["opened"]
     c = _get(ws, cid)
-    assert c["signals"][0]["goals"][0]["from"] == "agent"
-    assert c["signals"][0]["goals"][0]["who"] == "test agent"
-    assert c["goal"]["goal_id"] == "tpot-p50"
-    assert _events(ws, cid)[0]["detail"]["goal"] == "tpot-p50"
+    # kv-utilization-cv serves cost: the rule links waste, and the agent's
+    # goal is kept beside it.
+    assert [(x["goal_id"], x["from"]) for x in c["signals"][0]["goals"]] == [
+        ("waste", "rule"), ("tpot-p50", "agent")]
+    assert c["signals"][0]["goals"][1]["who"] == "test agent"
+    # tpot-p50 is not known to be missed, so step 4 (waste) comes first.
+    assert (c["goal"]["goal_id"], c["goal"]["step"]) == ("waste", "waste")
+    assert "tpot-p50" in c["goal"]["linked"]
+    assert _events(ws, cid)[0]["detail"]["goal"] == "waste"
 
 
 # --------------------------------------------------------------------------- #
@@ -371,10 +384,86 @@ def test_a_plan_drafted_for_another_goal_is_refused_and_drafted_again(world):
 
 def test_the_page_says_why_each_goal_is_there(ws):
     from ascender import guide
-    cid = _case(ws, "oak-a", _flag("sig-queue", "rule_pack", **QUEUE))
+    cid = _case(ws, "oak-a", _flag("sig-lat", "rule_pack", **LAT))
     main_goal.refresh_open(ws, at=AT)
     [f] = [x for x in guide.build_map(ws)["findings"] if x["case_id"] == cid]
     text = f["found"]["text"]
     assert "Main goal: a linked goal, not missed (its result is not known)." in text
-    assert ("Goals its flags link: tpot-p50 (from the rule queue-size-cv, which serves "
-            "latency); ttft-p95 (from the rule queue-size-cv, which serves latency).") in text
+    assert ("Goals its flags link: tpot-p50 (from the rule e2e-latency-under-10s-fraction, "
+            "which serves latency); ttft-p95 (from the rule e2e-latency-under-10s-fraction, "
+            "which serves latency).") in text
+
+
+# --------------------------------------------------------------------------- #
+# The waste goal (#491)
+# --------------------------------------------------------------------------- #
+
+
+def _waste_day(ws, day, pool="oak", result="measured"):
+    """A made-up verdict/waste.json with one pool's row."""
+    p = ws / "snapshots" / day / "verdict" / "waste.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"schema": "waste/1", "snapshot_id": day, "pools": {pool: {
+        "waste": "on", "id": "waste", "result": result, "value_text": "HL-1 2 servers"}}}))
+
+
+def _set_waste(ws, waste):
+    doc = yaml.safe_load((ws / "objective.yaml").read_text())
+    if waste is None:
+        doc["pools"]["oak"].pop("waste", None)
+    else:
+        doc["pools"]["oak"]["waste"] = waste
+    (ws / "objective.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def test_a_finding_on_cost_and_latency_aims_at_waste_unless_latency_is_missed(ws):
+    _waste_day(ws, DAY)
+    _results(ws, DAY, **{"ttft-p95": "met", "tpot-p50": "met"})
+    c = _get(ws, _case(ws, "oak-a", _flag("sig-queue", "rule_pack", **QUEUE)))
+    main_goal.refresh(c, main_goal.Context(ws), what="test")
+    g = c["goal"]
+    # Always the lowest priority: one more than the pool's lowest goal.
+    prios = store.goal_priorities(ws)["oak"]
+    assert (g["goal_id"], g["step"], g["result"], g["priority"]) == (
+        "waste", "waste", "measured", prios["waste"])
+    assert g["priority"] > max(p for k, p in prios.items() if k != "waste")
+    assert g["linked"]["waste"] == ["from the rule queue-size-cv, which serves cost"]
+    assert main_goal.words(g) == "the pool's waste goal, linked (no linked goal was missed)"
+    _results(ws, DAY, **{"ttft-p95": "missed", "tpot-p50": "met"})
+    main_goal.refresh(c, main_goal.Context(ws), what="test")
+    assert (c["goal"]["goal_id"], c["goal"]["step"]) == ("ttft-p95", "missed")
+
+
+def test_a_cache_rule_links_waste_never_a_limit(ws):
+    c = _get(ws, _case(ws, "oak-a", _flag("sig-kv", "rule_pack", **KV)))
+    main_goal.refresh(c, main_goal.Context(ws), what="test")
+    assert [x["goal_id"] for x in c["signals"][0]["goals"]] == ["waste"]
+    # No verdict/waste.json that day: never met or missed, and not "not checked".
+    assert (c["goal"]["goal_id"], c["goal"]["result"]) == ("waste", "not known")
+
+
+@pytest.mark.parametrize("state", ["on", True])
+def test_turning_waste_on_links_an_open_finding(ws, state):
+    _set_waste(ws, None)
+    cid = _case(ws, "oak-a", _flag("sig-kv", "rule_pack", **KV))
+    assert main_goal.refresh_open(ws, at=AT) == []
+    c = _get(ws, cid)
+    assert c["signals"][0]["goals"] == [] and c["goal"]["goal_id"] is None
+    _set_waste(ws, {"state": state, "by": "Avery", "at": "2026-11-20"})
+    [line] = main_goal.refresh_open(ws, at=AT)
+    assert line.startswith(f"{cid}: main goal none -> waste")
+    assert _get(ws, cid)["goal"]["goal_id"] == "waste"
+
+
+def test_waste_off_links_no_waste_goal(ws):
+    _set_waste(ws, {"state": "off", "by": "Avery", "at": "2026-11-20"})
+    c = _get(ws, _case(ws, "oak-a", _flag("sig-queue", "rule_pack", **QUEUE)))
+    main_goal.refresh(c, main_goal.Context(ws), what="test")
+    assert "waste" not in c["goal"]["linked"] and c["goal"]["goal_id"] == "ttft-p95"
+    # An agent's link to waste, left from when it was on, is not picked.
+    link = main_goal.agent_link("waste", who="test agent", why="w", at=AT)
+    peer = dict(_flag("sig-peer", "peer_group", finding="f", metric="m", group="g"),
+                goals=[link])
+    only = _get(ws, _case(ws, "oak-b", peer))
+    main_goal.refresh(only, main_goal.Context(ws), what="test")
+    assert only["goal"]["goal_id"] is None

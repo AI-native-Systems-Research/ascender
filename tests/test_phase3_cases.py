@@ -441,9 +441,10 @@ def test_close_and_reopen_record_who_and_why(ws):
     assert ev[-1]["source"] == "inbox" and ev[-1]["detail"]["was_closed"]["as"] == "cant-tell"
 
 
-def test_the_owner_links_a_finding_with_no_goal_to_a_goal_of_its_pool(ws):
+def test_the_owner_links_a_finding_to_another_goal_of_its_pool(ws):
     a, _ = _two_cases(ws)
-    assert _q(ws).get(a)["goal"]["goal_id"] is None
+    # kv-utilization-cv serves cost only: its flag links the pool's waste goal.
+    assert _q(ws).get(a)["goal"]["goal_id"] == "waste"
     edit.name_goal(ws, a, "ttft-p95", reason="its pool missed TTFT that day", at=AT, **OWNER)
     c = _q(ws).get(a)
     assert (c["goal"]["goal_id"], c["goal"]["priority"], c["goal"]["why"]) == ("ttft-p95", 2,
