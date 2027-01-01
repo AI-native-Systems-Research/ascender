@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterable, Optional
 
 import yaml
 
+from ascender import progress
 from ascender.collect import collect as coll, kube, redact
 from ascender.snapshot import manifest, not_collected as nc, seeds, verdict as vd, wrap
 from detectors.core import scope, timing
@@ -293,84 +294,92 @@ def run(ws: Path, *, confirm: bool, no_kube: bool = False, pause_s: float = 0.5,
         out("Re-run with --confirm to do it.")
         return 2
 
-    bad = 0
-    parts: dict[str, float] = {} if timings is None else timings
-    if due:
-        began, exported = _clock(), parts.get("export", 0.0)
-        rc = (record_fn or (lambda w: rdaily.run_daily(w, pause_s=pause_s, out=out,
-                                                       timings=parts)))(ws)
-        # The recorder adds its export time itself; the rest of the call is
-        # the recording (the questions, the lists and the retention probe).
-        took = _clock() - began - (parts.get("export", 0.0) - exported)
-        parts["recording"] = round(parts.get("recording", 0.0) + max(0.0, took), 3)
-        bad += 1 if rc else 0
-    else:
-        out("Record: nothing due.")
+    # Progress lines on stderr while the run is on (#424). Inside the tick,
+    # the tick's run already prints them.
+    with progress.running():
+        bad = 0
+        parts: dict[str, float] = {} if timings is None else timings
+        if due:
+            began, exported = _clock(), parts.get("export", 0.0)
+            rc = (record_fn or (lambda w: rdaily.run_daily(w, pause_s=pause_s, out=out,
+                                                           timings=parts)))(ws)
+            # The recorder adds its export time itself; the rest of the call is
+            # the recording (the questions, the lists and the retention probe).
+            took = _clock() - began - (parts.get("export", 0.0) - exported)
+            parts["recording"] = round(parts.get("recording", 0.0) + max(0.0, took), 3)
+            bad += 1 if rc else 0
+        else:
+            out("Record: nothing due.")
 
-    if settings is not None:
-        # kubectl does not need the day's Prometheus recording: the cluster's
-        # present is read now or lost, so it runs even when recording failed.
-        (ws / "snapshots" / newest).mkdir(parents=True, exist_ok=True)
-        began = _clock()
-        out(f"Cluster config for {newest}: collecting with kubectl (get and logs only).")
-        res = coll.collect(ws / "snapshots" / newest, cluster, settings,
-                           active_epps=_active_epps(ws, cluster, newest),
-                           reviewed=reviewed, workspace=ws,
-                           runner=kube_runner, environ=environ, say=out)
-        out(f"  {len(res.calls)} kubectl calls; {len(res.not_collected)} parts not "
-            "collected.")
-        if res.login_expired:
-            out("  The kubectl login looks expired. Log in again; today's config is lost "
-                "once the day is more than a day old (A8).")
-            bad += 1
-        elif res.setup_error:
-            out(f"  Not run: {res.setup_error}")
-            bad += 1
-        for c in res.changes:
-            out(f"  To confirm ({c['pool_id']}): {c['message']}")
-        _add_time(parts, "cluster config", began)
-    elif kube_why:
-        out(f"Cluster config for {newest}: not collected ({kube_why}).")
-
-    watched = _watched(ws, cluster)
-    days, wait = verdict_plan(ws, lambda s: _complete(ws, s, watched), now, due=due,
-                              watched=watched)
-    touched = set(due)
-    if (ws / "snapshots" / newest).is_dir():
-        touched.add(newest)
-    began = _clock()
-    for d in days:
-        try:
-            line = vd.run_verdict(ws, d, run_detect=run_detect, say=out)
-        except vd.VerdictError as exc:
-            out(f"Verdict {d}: STOPPED: {exc}")
-            bad += 1
-            break
-        problems = vd.bad_outcomes(line)
-        out(f"Verdict {d}: " + ("every detector gave its output from the snapshot."
-                                if not problems else "; ".join(problems)))
-        for words in vd.asked_nothing_lines(line):
-            out(f"  {words}.")
-        bad += 1 if problems else 0
-        touched.add(d)
-    if days:
-        _add_time(parts, "verdict runs", began)
-    if wait:
-        out(f"Verdicts waiting: {wait}.")
-        bad += 1
-
-    began = _clock()
-    _ask_versions_once(ws, newest, out)
-    for d in sorted(touched):
-        if (ws / "snapshots" / d).is_dir():
-            build_record(ws, cluster, d, now, kube_why if d == newest else None)
-            hits = (manifest.read(ws / "snapshots" / d) or {}).get("token_scan", {}).get("hits")
-            if hits:
-                out(f"TOKEN FOUND in snapshot {d}: {[h['file'] for h in hits]}. Do not share "
-                    "it; remove the token and tell the owner.")
+        if settings is not None:
+            # kubectl does not need the day's Prometheus recording: the cluster's
+            # present is read now or lost, so it runs even when recording failed.
+            (ws / "snapshots" / newest).mkdir(parents=True, exist_ok=True)
+            progress.set_day(None)
+            progress.step(f"cluster config for {newest}")
+            began = _clock()
+            out(f"Cluster config for {newest}: collecting with kubectl (get and logs only).")
+            res = coll.collect(ws / "snapshots" / newest, cluster, settings,
+                               active_epps=_active_epps(ws, cluster, newest),
+                               reviewed=reviewed, workspace=ws,
+                               runner=kube_runner, environ=environ, say=out)
+            out(f"  {len(res.calls)} kubectl calls; {len(res.not_collected)} parts not "
+                "collected.")
+            if res.login_expired:
+                out("  The kubectl login looks expired. Log in again; today's config is lost "
+                    "once the day is more than a day old (A8).")
                 bad += 1
-    _add_time(parts, "the record", began)
-    return 1 if bad else 0
+            elif res.setup_error:
+                out(f"  Not run: {res.setup_error}")
+                bad += 1
+            for c in res.changes:
+                out(f"  To confirm ({c['pool_id']}): {c['message']}")
+            _add_time(parts, "cluster config", began)
+        elif kube_why:
+            out(f"Cluster config for {newest}: not collected ({kube_why}).")
+
+        watched = _watched(ws, cluster)
+        days, wait = verdict_plan(ws, lambda s: _complete(ws, s, watched), now, due=due,
+                                  watched=watched)
+        touched = set(due)
+        if (ws / "snapshots" / newest).is_dir():
+            touched.add(newest)
+        began = _clock()
+        progress.set_day(None)
+        for d in days:
+            progress.step(f"verdict run for {d}")
+            try:
+                line = vd.run_verdict(ws, d, run_detect=run_detect, say=out)
+            except vd.VerdictError as exc:
+                out(f"Verdict {d}: STOPPED: {exc}")
+                bad += 1
+                break
+            problems = vd.bad_outcomes(line)
+            out(f"Verdict {d}: " + ("every detector gave its output from the snapshot."
+                                    if not problems else "; ".join(problems)))
+            for words in vd.asked_nothing_lines(line):
+                out(f"  {words}.")
+            bad += 1 if problems else 0
+            touched.add(d)
+        if days:
+            _add_time(parts, "verdict runs", began)
+        if wait:
+            out(f"Verdicts waiting: {wait}.")
+            bad += 1
+
+        progress.step("the record")
+        began = _clock()
+        _ask_versions_once(ws, newest, out)
+        for d in sorted(touched):
+            if (ws / "snapshots" / d).is_dir():
+                build_record(ws, cluster, d, now, kube_why if d == newest else None)
+                hits = (manifest.read(ws / "snapshots" / d) or {}).get("token_scan", {}).get("hits")
+                if hits:
+                    out(f"TOKEN FOUND in snapshot {d}: {[h['file'] for h in hits]}. Do not share "
+                        "it; remove the token and tell the owner.")
+                    bad += 1
+        _add_time(parts, "the record", began)
+        return 1 if bad else 0
 
 
 def _complete(ws: Path, day: str, watched: Optional[list[str]]) -> bool:

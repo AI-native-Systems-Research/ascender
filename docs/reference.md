@@ -765,6 +765,19 @@ what it would do. With it, in order:
 4. It writes `snapshot.json` (every part, every file's fingerprint, a token
    scan) and `not_collected.json` (every missing part, and why).
 
+**Progress lines.** A long run says how it is going on stderr, so you can
+tell a working run from a stuck one. `ascender snapshot --confirm`,
+`ascender tick --confirm` and the read of today's data so far print lines
+that start with `progress:`, such as
+`progress: day 2 of 5, recording 2026-11-14, 30 of 100 requests, about 8 min left`.
+One comes before each step that may be slow (a day's questions, its raw
+data, the kubectl reads, each verdict run, each check of the tick), and at
+least one every 30 seconds while the run is on. The count grows as the run
+goes: the raw data export knows its requests only once it has the series
+counts, so the time left is for the requests planned so far. With too
+little to go on, the line says the time left is not known. The lines hold
+no token, URL or query. A preview prints none.
+
 **A tool that asked nothing.** When a tool has nothing to ask for a pool
 (every rule off for it, or a provisional pool headroom skips), it says why,
 and the day's list keeps that in `asked_nothing.json`. The day's verdict
