@@ -748,6 +748,33 @@ def test_quoted_single_word_secret_assignments_are_redacted():
     assert redact._args([kept]) == [kept]
 
 
+@pytest.mark.parametrize("values,secret", [
+    (["sh", "-c", "env 'MY_KEY=avery-first avery-second' vllm serve m"], "avery-second"),
+    (["env", "MY_KEY=avery-first avery-second", "vllm", "serve", "m"], "avery-second"),
+    (["sh", "-c", "HF_TOKEN=`echo avery-made-up-6` vllm serve m"], "avery-made-up-6"),
+    (["sh", "-c", 'HF_TOKEN="`echo avery-made-up-7`" vllm serve m'], "avery-made-up-7"),
+    (["sh", "-c", "HF_TOKEN+=avery-made-up-8 vllm serve m"], "avery-made-up-8"),
+])
+def test_rare_inline_secret_forms_are_withheld_whole(values, secret):
+    pod = {"spec": {"containers": [{"name": "vllm", "command": values}]}}
+    once = redact.scrub_all(redact.redact_object(pod, frozenset()))
+    rendered = json.dumps(once)
+    assert secret not in rendered
+    assert "avery-first" not in rendered
+    assert redact.WITHHELD in rendered
+    assert "vllm" in rendered
+    assert redact.scrub_all(redact.redact_object(once, frozenset())) == once
+
+
+def test_a_quoted_assignment_after_dash_c_is_still_a_script():
+    out = redact._args(["bash", "-c", "HF_TOKEN=avery-made-up-9 vllm serve m"])
+    assert "avery-made-up-9" not in out[2]
+    assert out[2].endswith(" vllm serve m")
+    out = redact._args(["sh", "-c", "bash -lc 'HF_TOKEN=avery-made-up-9 vllm serve m'"])
+    assert "avery-made-up-9" not in out[2]
+    assert "vllm serve m" in out[2]
+
+
 def test_membership_in_a_shared_namespace_uses_the_server_label(tmp_path):
     c = scope.load_cluster(fk.write_cluster(tmp_path / "cluster.yaml", fk.MULTI))
     pods = {"items": [
