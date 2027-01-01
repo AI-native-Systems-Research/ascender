@@ -8,6 +8,7 @@ only that server, through its own handle (ui_fakes.Running), never anything
 by name."""
 from __future__ import annotations
 
+import threading
 
 import pytest
 
@@ -91,6 +92,103 @@ def test_an_answer_is_given_once(ws):
     apply_mod.answer(ws, iid, choice="unknown", who=WHO, source="chat", environ={})
     with pytest.raises(stages.StageError, match="already handled"):
         apply_mod.answer(ws, iid, choice="unknown", who=WHO, source="chat", environ={})
+
+
+def _held_first_call(calls, result):
+    """A stand-in for acting on an answer: records each call; the first one
+    waits until the test lets it go, so a second answer can race it."""
+    entered, release = threading.Event(), threading.Event()
+
+    def fake(*args, **kwargs):
+        calls.append(args[1]["item_id"])
+        if len(calls) == 1:
+            entered.set()
+            assert release.wait(10)
+        return result
+    return fake, entered, release
+
+
+def test_two_answers_at_once_to_one_item_act_on_it_once(ws, monkeypatch):
+    # Issue #427: checking an item, acting on it and marking it handled are
+    # one step under the inbox lock, so a second answer (another process,
+    # or the page and chat at once) waits and then finds it handled.
+    iid = _blind_spot(ws)
+    calls: list = []
+    fake, entered, release = _held_first_call(calls, "acted")
+    monkeypatch.setattr(apply_mod, "act", fake)
+    errors: list = []
+
+    def answer():
+        try:
+            apply_mod.answer(ws, iid, choice="unknown", who=WHO, source="chat", environ={})
+        except stages.StageError as exc:
+            errors.append(str(exc))
+    first = threading.Thread(target=answer)
+    first.start()
+    try:
+        assert entered.wait(10)
+        second = threading.Thread(target=answer)
+        second.start()
+        second.join(0.5)
+        assert second.is_alive()       # it waits on the lock, it does not act
+        assert calls == [iid]
+    finally:
+        release.set()
+    first.join(10)
+    second.join(10)
+    assert calls == [iid]
+    assert len(errors) == 1 and "already handled" in errors[0]
+    assert len(_events(ws, "inbox-answered")) == 1
+
+
+def test_two_inbox_applies_at_once_act_on_an_answer_once(ws, monkeypatch):
+    iid = _blind_spot(ws)
+    inbox.answers_dir(ws).mkdir(parents=True)
+    inbox.answer_path(ws, iid).write_text("choice: unknown\nwho: the owner\n")
+    calls: list = []
+    fake, entered, release = _held_first_call(calls, "acted")
+    monkeypatch.setattr(apply_mod, "apply_one", lambda ws_, it, **kw: fake(ws_, it))
+    results: list = []
+    runs = [threading.Thread(target=lambda: results.append(
+        apply_mod.apply(ws, tools=object(), appr=object(), out=lambda _l: None)))
+        for _ in range(2)]
+    runs[0].start()
+    try:
+        assert entered.wait(10)
+        runs[1].start()
+        runs[1].join(0.5)
+        assert calls == [iid]
+    finally:
+        release.set()
+    for t in runs:
+        t.join(10)
+    assert calls == [iid]
+    assert sorted(len(r["done"]) for r in results) == [0, 1]
+    assert inbox.handled(ws)[iid]["result"] == "acted"
+
+
+def test_marking_an_item_handled_waits_for_the_inbox_lock(ws):
+    iid = _blind_spot(ws)
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with inbox.locked(ws):
+            held.set()
+            assert release.wait(10)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(10)
+        marker = threading.Thread(target=lambda: inbox.mark_handled(
+            ws, iid, by="test", result="closed", answer_digest=None))
+        marker.start()
+        marker.join(0.5)
+        assert marker.is_alive() and iid not in inbox.handled(ws)
+    finally:
+        release.set()
+    holder.join(10)
+    marker.join(10)
+    assert inbox.handled(ws)[iid]["result"] == "closed"
 
 
 def test_an_item_with_an_answer_file_is_left_to_inbox_apply(ws):
