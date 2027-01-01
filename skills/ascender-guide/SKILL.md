@@ -178,7 +178,8 @@ go" section:
    cluster, say so: the repo may be public.
 
 A plan's go also takes `rework` or `deny`; an answer's, a filing's or a
-test cluster's go also takes `no`. A "no" needs no code and no quote. A
+test cluster's go also takes `no`. A "no" needs no code, but pass the
+owner's reply as the quote all the same: the record keeps it. A
 run's go has only `go`: to say no, leave it waiting, change the plan, or
 end the finding as not worth it.
 

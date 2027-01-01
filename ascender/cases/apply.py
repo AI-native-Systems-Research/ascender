@@ -635,7 +635,9 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
 
     A go (`choice: go` on a go item) needs `quote`: what the owner typed,
     with the item's short code in it (groundwork checks it, and a go is used
-    once). Refused when the unattended flag is set, before anything is read.
+    once). Any other answer may give `quote` too, and its event keeps the
+    owner's words (issue #427). Refused when the unattended flag is set,
+    before anything is read.
 
     `seen` is the item's digest as `ascender inbox show --json` gave it: an
     item whose file changed since then is refused, before anything is done
@@ -689,7 +691,7 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
                                     f"({code}); a go names it")
         if value is not None:
             raise stages.StageError("a go holds no value")
-    else:
+    elif quote is not None and not str(quote).strip():
         quote = None
     # The answer as answer-file lines (`item:` and `code:` too for a go),
     # read back by the one strict reader: the same rules as a file answer.
@@ -722,8 +724,8 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
         pool_id=str(item.get("pool_id") or ledger.CLUSTER),
         case_id=item.get("case_id"), key=["inbox-answered", iid, digest],
         detail={"item_id": iid, "kind": kind, "choice": choice, "note": note,
-                "value": value, "quote_digest": quote_digest, "answer_digest": digest,
-                "answer": text.decode("utf-8"),
+                "value": value, "quote": quote, "quote_digest": quote_digest,
+                "answer_digest": digest, "answer": text.decode("utf-8"),
                 "result": result, "by": by})])
     if iid not in inbox.handled(ws):
         inbox.mark_handled(ws, iid, by=by, result=result, answer_digest=digest)
