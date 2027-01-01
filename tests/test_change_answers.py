@@ -486,6 +486,52 @@ def test_a_declare_on_a_new_namespace_is_left_for_a_session_unattended(ws):
     assert not _events(ws, "cluster-yaml-changed")
 
 
+def test_not_watched_on_a_new_namespace_is_remembered_when_its_servers_come_back(ws):
+    """After `not-watched`, a day with no servers and then a day with
+    servers makes no new card and no edit, also under the standing rule
+    (issue #423)."""
+    from ascender import cluster_pickup, standing_rule
+    from test_phase5_changes import D3, _server_reply
+    D4 = "2026-11-24"
+    standing_rule.turn_on(ws, who=WHO, environ={})
+    iid = _new_ns_card(ws)
+    _answer(ws, iid, choice="not-watched", who=WHO)
+    _apply(ws)
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "handled"
+    before = (ws / "cluster.yaml").read_bytes()
+    for d, n in ((D3, 0), (D4, 2)):
+        f5.write_snapshot(ws, d, checks=f5.cluster_checks())
+        _server_reply(ws / "snapshots" / d, {("idle-serving", "idle"): n})
+    _run(ws)
+    cluster_pickup.pick_up(ws, out=lambda s: None)
+    d4 = json.loads(run.path_for(ws, D4).read_text())
+    [t] = [t for t in d4["pools"]["new"] if t["kind"] == "servers-undeclared-ns"]
+    assert t["quiet"] is True and f"left out on {WHO}'s word" in t["quiet_why"]
+    assert not [r for r in d4["inbox"] if r["key"][0] == "servers-undeclared-ns"]
+    assert [i["item_id"] for i in _items(ws, "pool-change")] == [iid]
+    assert (ws / "cluster.yaml").read_bytes() == before
+    # D2's own card is kept on a second run: only an earlier day's answer counts
+    _run(ws)
+    d2 = json.loads(run.path_for(ws, D2).read_text())
+    assert [r["item_id"] for r in d2["inbox"]] == [iid]
+
+
+def test_servers_in_a_new_namespace_come_back_after_a_say_ask_again(ws):
+    """Only `not-watched` is remembered: after `say`, the namespace's
+    servers coming back make a new card."""
+    from test_phase5_changes import D3, _server_reply
+    D4 = "2026-11-24"
+    iid = _new_ns_card(ws)
+    _answer(ws, iid, choice="say", who=WHO, note="ask me next week")
+    _apply(ws)
+    for d, n in ((D3, 0), (D4, 2)):
+        f5.write_snapshot(ws, d, checks=f5.cluster_checks())
+        _server_reply(ws / "snapshots" / d, {("idle-serving", "idle"): n})
+    _run(ws)
+    d4 = json.loads(run.path_for(ws, D4).read_text())
+    assert [r["key"][0] for r in d4["inbox"]] == ["servers-undeclared-ns"]
+
+
 def test_a_declare_on_a_new_namespace_in_a_session_adds_the_pool(ws):
     iid = _new_ns_card(ws)
     before = (ws / "cluster.yaml").read_text()
