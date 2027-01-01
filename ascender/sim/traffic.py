@@ -131,6 +131,12 @@ day can't be read, it says why. `ascender sim traffic` builds the same
 window for a capacity question with no problem window of its own (above),
 and traffic.json then says `day_peak: true`.
 
+**The goals the pool missed that day** (missed_that_day; #406, phase 4:
+#492). The service goals of the pool that the day's goal check
+(`verdict/goals.json`) found missed. A waste limit (a headroom goal) is not
+a service goal. A run's answer lists them, so that "a server can go" is
+never read without them (skills/investigation/references/leads.md).
+
 Reads saved data only (the day's series, goals.json, floor.json and the
 saved pods.json). Runs nothing. Needs no go.
 """
@@ -382,6 +388,45 @@ def goal_windows(ws: Path, case: Mapping[str, Any], day: str, pool_id: str
             "file": f"snapshots/{day}/verdict/goals.json",
             "field": f"pools.{pool_id}.goals[id={gid}].slo.tiers",
             "windows": [[_at(day, s), _at(day, s) + length] for s in starts]}
+
+
+def missed_that_day(ws: Path, day: str, pool_id: str) -> dict[str, Any]:
+    """The pool's service goals missed on `day` (module doc): {"day",
+    "file", "goals": [{id, what}]}, with "why" and no "goals" when the
+    day's goal check can't be read or has no result for the pool."""
+    from ascender import goals
+    out: dict[str, Any] = {"day": day, "file": f"snapshots/{day}/verdict/goals.json"}
+    try:
+        doc = goals.read(ws, day)
+    except (OSError, ValueError) as exc:
+        return dict(out, why=f"the day's goal check can't be read: {exc}")
+    pool = ((doc or {}).get("pools") or {}).get(pool_id) if isinstance(doc, Mapping) else None
+    if not isinstance(pool, Mapping):
+        return dict(out, why=("the day has no goal check" if doc is None
+                              else f"the day's goal check has no result for pool {pool_id}"))
+    out["goals"] = [{"id": g.get("id"), "what": g.get("what")}
+                    for g in pool.get("goals") or []
+                    if isinstance(g, Mapping) and g.get("result") == "missed"
+                    and g.get("measure") != "headroom"]
+    return out
+
+
+def missed_words(missed: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """One line for a run's answer: the service goals the pool missed that
+    day, none, or why that is not known. None for a run prepared before
+    runs carried it."""
+    if not missed:
+        return None
+    day = missed.get("day")
+    if "goals" not in missed:
+        return (f"whether the pool missed a service goal on {day} is not known: "
+                f"{missed.get('why')}")
+    if not missed["goals"]:
+        return f"the pool missed no service goal on {day} ({missed.get('file')})"
+    return (f"the pool missed {len(missed['goals'])} service goal(s) on {day} "
+            f"({missed.get('file')}): "
+            + "; ".join(f"goal {g.get('id')}" + (f" ({g['what']})" if g.get("what") else "")
+                        for g in missed["goals"]))
 
 
 def onset_hours(ws: Path, case_id: str, day: str) -> Optional[dict[str, Any]]:

@@ -19,6 +19,8 @@ it writes, in the run's output folder (run.json `out`, a fresh folder):
 
   compare.json  every goal of the pool before and after, and the difference,
                 each with its range over the seeds (ascender/sim/compare.py)
+                and, from run.json, the service goals the pool missed
+                that day (`missed_that_day`, traffic.missed_that_day)
   check.json    a copy of the check the run stands on
   error.json    instead of compare.json, when the run could not finish: why
 
@@ -187,6 +189,8 @@ def _head(spec: Mapping[str, Any], runs: Mapping[str, list], reqs: int,
                            "are not warm-up); a request counts in the window it arrived "
                            "in"},
             **({"busiest": spec["busiest"]} if spec.get("busiest") else {}),
+            **({"missed_that_day": spec["missed_that_day"]}
+               if spec.get("missed_that_day") else {}),
             "runs": {name: [r.summary() for r in rs] for name, rs in runs.items()},
             "speed": {"requests": reqs, "seconds": round(secs, 3),
                       "requests_per_second": round(reqs / secs, 3) if secs > 0 else None},

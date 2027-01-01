@@ -657,6 +657,30 @@ def test_the_run_compares_every_goal_and_collect_cites_its_files(w):
     assert norm.outcome == "other" and norm.claims
 
 
+def test_a_run_s_answer_lists_the_service_goals_the_pool_missed_that_day(w):
+    """#492: the answer names the goals the pool missed on the day tested,
+    so "a server can go" is never read without them."""
+    from ascender import goals as G
+    G.path_for(w.ws, DAY).write_text(json.dumps({"snapshot_id": DAY, "pools": {"pool-a": {
+        "goals": [{"id": "ttft-p90", "what": "TTFT p90", "result": "missed",
+                   "measure": "histogram"},
+                  {"id": "hit-rate", "what": "cache hits", "result": "met",
+                   "measure": "epp_ratio"}]}}}))
+    ctx = _ctx(w)
+    ad, prep, record = _prepare(w, ctx)
+    assert json.loads(prep.files[RUN.RUN_FILE])["missed_that_day"]["goals"] == [
+        {"id": "ttft-p90", "what": "TTFT p90"}]
+    doc = RUN.run(ctx.prep_dir)
+    assert doc["missed_that_day"]["goals"][0]["id"] == "ttft-p90"
+    inv = {"inv_id": "inv-made-up-1", "exit_code": 0, "cancel_requested_at": None}
+    col = ad.collect(inv, record, ctx)
+    line = f"the pool missed 1 service goal(s) on {DAY}"
+    assert [n for n in col["notes"] if n.startswith(line) and "goal ttft-p90" in n]
+    assert col["missed_that_day"] == doc["missed_that_day"]
+    from ascender.investigation.runtime import results
+    assert [n for n in results.normalize(ad, col, record).notes if n.startswith(line)]
+
+
 def test_a_run_never_writes_into_an_old_output_folder(w):
     ctx = _ctx(w)
     _ad, prep, _rec = _prepare(w, ctx)

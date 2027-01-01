@@ -915,3 +915,56 @@ def test_the_vllm_size_histograms_are_recorded_for_every_pool():
     got = rawdata.check_metrics()
     assert got["vllm:request_prompt_tokens_bucket"] == "namespace"
     assert got["vllm:request_generation_tokens_bucket"] == "namespace"
+
+
+# --------------------------------------------------------------------------- #
+# The goals the pool missed that day (#492)
+# --------------------------------------------------------------------------- #
+
+def _goals_json(tmp_path, day, pools):
+    p = tmp_path / "snapshots" / day / "verdict" / "goals.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"snapshot_id": day, "pools": pools}))
+    return p
+
+
+def test_missed_that_day_lists_the_pool_s_missed_service_goals_only(tmp_path):
+    _goals_json(tmp_path, "2026-11-14", {
+        "pool-a": {"goals": [
+            {"id": "ttft-p90", "what": "TTFT p90", "result": "missed", "measure": "histogram"},
+            {"id": "errors", "what": "error share", "result": "met", "measure": "epp_ratio"},
+            {"id": "spare", "what": "room kept", "result": "missed", "measure": "headroom"},
+            {"id": "hits", "result": "not known"}]},
+        "pool-b": {"goals": [{"id": "other", "result": "missed", "measure": "histogram"}]}})
+    m = TR.missed_that_day(tmp_path, "2026-11-14", "pool-a")
+    assert m == {"day": "2026-11-14", "file": "snapshots/2026-11-14/verdict/goals.json",
+                 "goals": [{"id": "ttft-p90", "what": "TTFT p90"}]}
+    assert TR.missed_words(m) == ("the pool missed 1 service goal(s) on 2026-11-14 "
+                                  "(snapshots/2026-11-14/verdict/goals.json): "
+                                  "goal ttft-p90 (TTFT p90)")
+
+
+def test_missed_that_day_says_none_when_every_goal_is_met(tmp_path):
+    _goals_json(tmp_path, "2026-11-14", {"pool-a": {"goals": [
+        {"id": "ttft-p90", "result": "met", "measure": "histogram"}]}})
+    m = TR.missed_that_day(tmp_path, "2026-11-14", "pool-a")
+    assert m["goals"] == []
+    assert TR.missed_words(m).startswith("the pool missed no service goal on 2026-11-14")
+
+
+@pytest.mark.parametrize("body, why", [
+    (None, "the day has no goal check"),
+    ("{not json", "the day's goal check can't be read"),
+    (json.dumps({"pools": {"pool-b": {}}}), "has no result for pool pool-a")])
+def test_missed_that_day_says_why_it_is_not_known(tmp_path, body, why):
+    if body is not None:
+        p = _goals_json(tmp_path, "2026-11-14", {})
+        p.write_text(body)
+    m = TR.missed_that_day(tmp_path, "2026-11-14", "pool-a")
+    assert "goals" not in m and why in m["why"]
+    assert TR.missed_words(m).startswith(
+        "whether the pool missed a service goal on 2026-11-14 is not known: ")
+
+
+def test_a_run_prepared_before_it_was_carried_adds_no_line():
+    assert TR.missed_words(None) is None

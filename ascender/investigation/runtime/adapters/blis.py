@@ -625,6 +625,7 @@ class BlisAdapter(Adapter):
                                     for k in ("level", "level_measure", "shape",
                                               "shape_measure")}},
                "goals": specs, "warnings": warnings,
+               "missed_that_day": TR.missed_that_day(ws, day, str(case["pool_id"])),
                "known_gaps": gaps,
                "after_check": checks,
                "cost_estimate": est,
@@ -1083,6 +1084,11 @@ class BlisAdapter(Adapter):
         else:
             notes.append("the finding's study was not found, so compare.json and check.json "
                          "were not copied; cite them from the run's output folder")
+        from ascender.sim import traffic as TR
+        missed = TR.missed_words(doc.get("missed_that_day"))
+        if missed:
+            notes.append(missed)
+        base["missed_that_day"] = doc.get("missed_that_day")
         if doc.get("load"):
             return self._collect_load(base, doc, check, rel_cmp or str(o / CP.FILE),
                                       rel_check or str(o / RUN.CHECK_COPY), rel_cmp,
