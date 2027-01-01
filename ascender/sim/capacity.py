@@ -38,6 +38,9 @@ spare (objective.yaml `keep_spare`, #492) gets a lead that keeps them: with
 1 kept, "two decode servers fewer", so a run that holds says one server can
 go and one still stays spare. No lead removes a server kept spare, and
 there is none when the role has no server more than it keeps (spare_kept).
+A pool whose waste goal says `servers: fixed` (#491) gets no "one server
+fewer" lead at all: its number of servers may not change (servers_fixed),
+and the finding's question says so (fixed_words).
 An idle flag alone is no such lead: uneven
 load is not spare room, and the role may need every server at its peak.
 When the check answers `no room` or `can't tell`, the finding's question
@@ -581,6 +584,41 @@ def room_words(found: Optional[Mapping[str, Any]]) -> str:
 _UNSET: Any = object()
 
 
+def _pool_waste(ws: Path, pool_id: str) -> Optional[dict[str, Any]]:
+    """The pool's waste key as waste_key.waste reads it, or None when it
+    has none, or objective.yaml can't be read (`objective check` names it)."""
+    from ascender import objective, waste_key
+    try:
+        doc = objective.load(Path(ws))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    return waste_key.waste(pools.get(pool_id) if isinstance(pools, Mapping) else None)
+
+
+def servers_fixed(ws: Path, pool_id: str) -> bool:
+    """Whether the pool's waste goal says its number of servers may not
+    change (objective.yaml `servers: fixed`, #491). False when the pool has
+    no waste key, or one that can't be read."""
+    from ascender import waste_key
+    return (_pool_waste(ws, pool_id) or {}).get("servers") == waste_key.WASTE_SERVERS[1]
+
+
+def fixed_words(ws: Path, found: Optional[Mapping[str, Any]]) -> str:
+    """For the finding's question: why a role with room is no "one server
+    fewer" lead when the pool's servers are fixed, or ""."""
+    from ascender import room
+    if not found or not any(a.get("answer") == room.ROOM
+                            for a in (found.get("roles") or {}).values()):
+        return ""
+    pool_id = str(found.get("pool") or "")
+    if not servers_fixed(ws, pool_id):
+        return ""
+    return (f"The room check on {found.get('day')} finds room, but pool {pool_id}'s waste goal "
+            "says `servers: fixed` (objective.yaml): its number of servers may not change, so "
+            "there is no \"one server fewer\" lead.")
+
+
 def spare_kept(ws: Path, pool_id: str, role: str) -> int:
     """How many servers of `role` the pool's waste goal keeps spare
     (objective.yaml `keep_spare`): a number for every role, or one per role
@@ -588,13 +626,8 @@ def spare_kept(ws: Path, pool_id: str, role: str) -> int:
     read (`objective check` names it). In a pool with no prefill/decode
     split (room.ALL), a count per role is added up: more is kept rather
     than less."""
-    from ascender import objective, room, waste_key
-    try:
-        doc = objective.load(Path(ws))
-    except (OSError, ValueError, yaml.YAMLError):
-        return 0
-    pools = doc.get("pools") if isinstance(doc, Mapping) else None
-    w = waste_key.waste(pools.get(pool_id) if isinstance(pools, Mapping) else None)
+    from ascender import room
+    w = _pool_waste(ws, pool_id)
     spare = (w or {}).get("keep_spare", 0)
     if isinstance(spare, Mapping):
         return sum(spare.values()) if role == room.ALL else int(spare.get(role, 0))
@@ -623,8 +656,9 @@ def leads_for(ws: Path, case: Mapping[str, Any], *, found: Any = _UNSET
             grew.append(f"the workload shape flag {c['title']} (on {', '.join(c['days'])})")
     if found is _UNSET:
         found = room_for(ws, case)
+    fixed = bool(found) and servers_fixed(ws, str(found.get("pool") or ""))
     for role, a in sorted(((found or {}).get("roles") or {}).items()):
-        if a.get("answer") != room.ROOM:
+        if fixed or a.get("answer") != room.ROOM:
             continue
         spare = spare_kept(ws, str(found.get("pool") or ""), role)
         servers = a.get("servers")

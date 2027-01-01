@@ -424,3 +424,28 @@ def test_a_day_not_stored_or_a_pool_not_declared_is_refused_or_cant_tell(ws, cap
     assert "could not run" in CAP.room_for(ws, _case())["why"]
     with pytest.raises(room.RoomError, match="not YAML"):
         room.load_config(ws)
+
+
+def test_servers_fixed_offers_no_server_fewer_and_says_why(ws):
+    """`servers: fixed` (#491): the number of servers may not change, so a
+    role with room is no "one server fewer" lead, and the question says so."""
+    write_day(ws, kv={**{p: 0.4 for p in pods("prefill", 3)},
+                      **{p: 0.7 for p in pods("decode", 3)}})
+    (ws / "objective.yaml").write_text(yaml.safe_dump({"pools": {tf.POOL: {
+        "waste": {"state": "on", "servers": "fixed"}}}}), encoding="utf-8")
+    assert CAP.leads_for(ws, _case()) == []
+    q = stages._question(_case(), ws)
+    assert "server fewer\" (" not in q
+    assert "says `servers: fixed`" in q and "no \"one server fewer\" lead" in q
+    (ws / "objective.yaml").write_text(yaml.safe_dump({"pools": {tf.POOL: {
+        "waste": {"state": "on", "servers": "may-change"}}}}), encoding="utf-8")
+    assert [x["setting"] for x in CAP.leads_for(ws, _case())] == ["one prefill server fewer"]
+    assert "servers: fixed" not in stages._question(_case(), ws)
+
+
+def test_servers_fixed_is_read_for_the_finding_s_own_pool(ws):
+    write_day(ws, roles=((room.ALL, 3),))
+    (ws / "objective.yaml").write_text(yaml.safe_dump({"pools": {tf.POOL: {
+        "waste": {"state": "on", "servers": "fixed"}}}}), encoding="utf-8")
+    assert CAP.servers_fixed(ws, tf.POOL) and not CAP.servers_fixed(ws, "nope")
+    assert CAP.leads_for(ws, _case()) == []
