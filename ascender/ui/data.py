@@ -1788,12 +1788,14 @@ def config_view(workspace: Path, environ: Optional[Mapping[str, str]] = None
     from ascender.ui import hand_files
     hand = hand_files.view(ws, pools)
     problems += [f"{x['file']}: {x['problem']}" for x in hand if x["problem"]]
+    # Read the drafts before "problems" is copied, so a drafts read problem shows.
+    drafts = config_drafts(ws, problems)
     return {"cluster": cluster, "fitted": _fitted_config(ws, pools, problems),
             "approved": _approved_config(ws, problems),
             "baselines": _baselines_config(ws, pools, problems),
             "env": _env_rows(environ), "problems": list(dict.fromkeys(problems)),
             "cluster_sha": cluster_sha(ws), "fitted_sha": fitted_sha(ws),
-            "drafts": config_drafts(ws, problems), "level_keys": list(facts.LEVEL_KEYS),
+            "drafts": drafts, "level_keys": list(facts.LEVEL_KEYS),
             "epp_modes": list(scope.EPP_MODES),
             "flag_levels": list(facts.FLAG_LEVELS), "hand_files": hand}
 

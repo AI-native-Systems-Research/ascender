@@ -159,7 +159,10 @@ def test_drafts_that_cant_be_listed_are_named_and_none_are_shown(ws, monkeypatch
     assert problems == ["the cluster.yaml drafts can't be read: the drafts folder is gone",
                         "the rule change drafts can't be read: the drafts folder is gone"]
     assert data.config_drafts(ws) == []          # no problems list: nothing to name them in
-    assert data.config_view(ws, {})["drafts"] == []
+    view = data.config_view(ws, {})
+    assert view["drafts"] == []
+    assert "the cluster.yaml drafts can't be read: the drafts folder is gone" in view["problems"]
+    assert "the rule change drafts can't be read: the drafts folder is gone" in view["problems"]
 
 
 def test_drafts_that_are_not_drafts_or_cant_be_loaded_are_left_out(ws, monkeypatch):
