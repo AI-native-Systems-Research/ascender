@@ -553,15 +553,22 @@ def apply(ws: Path, *, by: str = "ascender inbox apply",
         if it["state"] != "answered":
             continue
         iid = str(it["item_id"])
-        try:
-            what = apply_one(ws, it, tools=tools, appr=appr, by=by, environ=environ)
-        except (stages.StageError, approvals_mod.ApprovalError, inbox.InboxError,
-                tools_mod.ToolError, store.CaseError, unattended.Refused,
-                github.GitHubError, github.NotAllowed) as exc:
-            left.append(f"{iid}: {exc}")
-            out(f"left as it is: {iid} ({it.get('kind')}): {exc}")
-            continue
-        inbox.mark_handled(ws, iid, by=by, result=what, answer_digest=_answer_digest(ws, iid))
+        # Checked again, acted on and marked handled under the inbox lock,
+        # so a chat answer or a second apply at the same time acts on it
+        # once (issue #427).
+        with inbox.locked(ws):
+            if inbox.status(ws, it) != "answered":
+                continue
+            try:
+                what = apply_one(ws, it, tools=tools, appr=appr, by=by, environ=environ)
+            except (stages.StageError, approvals_mod.ApprovalError, inbox.InboxError,
+                    tools_mod.ToolError, store.CaseError, unattended.Refused,
+                    github.GitHubError, github.NotAllowed) as exc:
+                left.append(f"{iid}: {exc}")
+                out(f"left as it is: {iid} ({it.get('kind')}): {exc}")
+                continue
+            inbox.mark_handled(ws, iid, by=by, result=what,
+                               answer_digest=_answer_digest(ws, iid))
         done.append(f"{iid}: {what}")
         out(f"done: {iid} ({it.get('kind')}): {what}")
     # Questions that wait on nobody now (answered in chat, a fetch the
@@ -641,7 +648,9 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
 
     `seen` is the item's digest as `ascender inbox show --json` gave it: an
     item whose file changed since then is refused, before anything is done
-    (issue #427)."""
+    (issue #427). From reading the item to marking it handled, the inbox
+    lock is held (inbox.locked): a second answer to the same item waits,
+    then finds it handled and is refused."""
     ws = Path(ws)
     if source not in ledger.LIVE_SOURCES:
         raise stages.StageError(f"a live answer comes from {ledger.LIVE_SOURCES}, not "
@@ -657,80 +666,83 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
             raise stages.StageError(f"the {name} is over {MAX_TEXT} characters")
     note = (str(note).strip() or None) if note is not None else None
     value = (str(value).strip() or None) if value is not None else None
-    item = inbox.find_item(ws, iid)
-    if seen is not None and str(seen).strip() != inbox.item_digest(item):
-        raise stages.StageError(f"item {iid} changed since it was shown; show it again "
-                                "(`ascender inbox show`) and ask the owner again")
-    kind = item.get("kind")
-    state = inbox.status(ws, item)
-    if state == "handled":
-        h = inbox.handled(ws).get(iid) or {}
-        raise stages.StageError(f"item {iid} was already handled ({h.get('by')} at "
-                                f"{h.get('at')}: {h.get('result')})")
-    if state == "answered":
-        raise stages.StageError(f"item {iid} already has an answer file; run `ascender inbox "
-                                "apply` to act on it (or delete the file to answer here)")
-    if kind not in ANSWERABLE:
-        raise stages.StageError(f"a {kind} item is answered with the command it names, not "
-                                "here")
-    choice = str(choice or "").strip()
-    if kind in GO_CHOICES:
-        choice = choice.lower()
-    allowed = choices_for(item)
-    if choice not in allowed:
-        raise stages.StageError(f"choice {choice!r} is not one of {allowed}")
-    is_go = kind in GO_CHOICES and choice == "go"
-    code = str(item.get("short_code") or "")
-    if is_go:
-        if not str(quote or "").strip():
-            raise stages.StageError("a go needs what the owner typed, with the short code")
-        if not code:
-            raise stages.StageError(f"item {iid} has no short code, so no go can name it")
-        if code not in str(quote):
-            raise stages.StageError(f"what was typed does not hold this item's short code "
-                                    f"({code}); a go names it")
-        if value is not None:
-            raise stages.StageError("a go holds no value")
-    elif quote is not None and not str(quote).strip():
-        quote = None
-    # The answer as answer-file lines (`item:` and `code:` too for a go),
-    # read back by the one strict reader: the same rules as a file answer.
-    lines = {"item": iid, "choice": choice, "code": code if is_go else None, "who": who,
-             "note": note, "value": value}
-    try:
-        text = inbox.render_answer(lines)
-        fields = inbox.parse_answer(text)
+    # The item is checked, acted on and marked handled under the inbox lock,
+    # so two processes answering it at once act on it once (issue #427).
+    with inbox.locked(ws):
+        item = inbox.find_item(ws, iid)
+        if seen is not None and str(seen).strip() != inbox.item_digest(item):
+            raise stages.StageError(f"item {iid} changed since it was shown; show it again "
+                                    "(`ascender inbox show`) and ask the owner again")
+        kind = item.get("kind")
+        state = inbox.status(ws, item)
+        if state == "handled":
+            h = inbox.handled(ws).get(iid) or {}
+            raise stages.StageError(f"item {iid} was already handled ({h.get('by')} at "
+                                    f"{h.get('at')}: {h.get('result')})")
+        if state == "answered":
+            raise stages.StageError(f"item {iid} already has an answer file; run `ascender inbox "
+                                    "apply` to act on it (or delete the file to answer here)")
+        if kind not in ANSWERABLE:
+            raise stages.StageError(f"a {kind} item is answered with the command it names, not "
+                                    "here")
+        choice = str(choice or "").strip()
+        if kind in GO_CHOICES:
+            choice = choice.lower()
+        allowed = choices_for(item)
+        if choice not in allowed:
+            raise stages.StageError(f"choice {choice!r} is not one of {allowed}")
+        is_go = kind in GO_CHOICES and choice == "go"
+        code = str(item.get("short_code") or "")
         if is_go:
-            inbox.check_answer(fields, iid=iid, code=code)
-        else:
-            inbox.check_who(fields.get("who"))
-    except inbox.InboxError as exc:
-        raise stages.StageError(f"the answer is refused: {exc}") from None
-    quote_digest = ("sha256:" + hashlib.sha256(str(quote).encode("utf-8")).hexdigest()
-                    if quote is not None else None)
-    rec = {"item_id": iid, "kind": kind, "choice": choice, "who": who, "source": source,
-           "note": note, "value": value, "quote_digest": quote_digest}
-    digest = "sha256:" + hashlib.sha256(json.dumps(rec, sort_keys=True).encode("utf-8")
-                                        ).hexdigest()
-    ans = dict(rec, case_id=item.get("case_id"), quote=quote, answer_digest=digest,
-               fields=fields)
-    tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
-    appr = appr or approvals_mod.local(ws, tools, environ)
-    by = by or f"ascender inbox answer ({source})"
-    result = act(ws, item, ans, tools=tools, appr=appr, by=by, environ=environ)
-    ledger.append(ledger.workspace_events(ws), [ledger.make(
-        "inbox-answered", who=who, source=source,
-        cluster_id=str(item.get("cluster_id") or ledger.CLUSTER),
-        pool_id=str(item.get("pool_id") or ledger.CLUSTER),
-        case_id=item.get("case_id"), key=["inbox-answered", iid, digest],
-        detail={"item_id": iid, "kind": kind, "choice": choice, "note": note,
-                "value": value, "quote": quote, "quote_digest": quote_digest,
-                "answer_digest": digest, "answer": text.decode("utf-8"),
-                "result": result, "by": by})])
-    if iid not in inbox.handled(ws):
-        inbox.mark_handled(ws, iid, by=by, result=result, answer_digest=digest)
-    return {"item_id": iid, "kind": kind, "choice": choice, "who": who, "source": source,
-            "result": result, "answer_digest": digest}
+            if not str(quote or "").strip():
+                raise stages.StageError("a go needs what the owner typed, with the short code")
+            if not code:
+                raise stages.StageError(f"item {iid} has no short code, so no go can name it")
+            if code not in str(quote):
+                raise stages.StageError(f"what was typed does not hold this item's short code "
+                                        f"({code}); a go names it")
+            if value is not None:
+                raise stages.StageError("a go holds no value")
+        elif quote is not None and not str(quote).strip():
+            quote = None
+        # The answer as answer-file lines (`item:` and `code:` too for a go),
+        # read back by the one strict reader: the same rules as a file answer.
+        lines = {"item": iid, "choice": choice, "code": code if is_go else None, "who": who,
+                 "note": note, "value": value}
+        try:
+            text = inbox.render_answer(lines)
+            fields = inbox.parse_answer(text)
+            if is_go:
+                inbox.check_answer(fields, iid=iid, code=code)
+            else:
+                inbox.check_who(fields.get("who"))
+        except inbox.InboxError as exc:
+            raise stages.StageError(f"the answer is refused: {exc}") from None
+        quote_digest = ("sha256:" + hashlib.sha256(str(quote).encode("utf-8")).hexdigest()
+                        if quote is not None else None)
+        rec = {"item_id": iid, "kind": kind, "choice": choice, "who": who, "source": source,
+               "note": note, "value": value, "quote_digest": quote_digest}
+        digest = "sha256:" + hashlib.sha256(json.dumps(rec, sort_keys=True).encode("utf-8")
+                                            ).hexdigest()
+        ans = dict(rec, case_id=item.get("case_id"), quote=quote, answer_digest=digest,
+                   fields=fields)
+        tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
+        appr = appr or approvals_mod.local(ws, tools, environ)
+        by = by or f"ascender inbox answer ({source})"
+        result = act(ws, item, ans, tools=tools, appr=appr, by=by, environ=environ)
+        ledger.append(ledger.workspace_events(ws), [ledger.make(
+            "inbox-answered", who=who, source=source,
+            cluster_id=str(item.get("cluster_id") or ledger.CLUSTER),
+            pool_id=str(item.get("pool_id") or ledger.CLUSTER),
+            case_id=item.get("case_id"), key=["inbox-answered", iid, digest],
+            detail={"item_id": iid, "kind": kind, "choice": choice, "note": note,
+                    "value": value, "quote": quote, "quote_digest": quote_digest,
+                    "answer_digest": digest, "answer": text.decode("utf-8"),
+                    "result": result, "by": by})])
+        if iid not in inbox.handled(ws):
+            inbox.mark_handled(ws, iid, by=by, result=result, answer_digest=digest)
+        return {"item_id": iid, "kind": kind, "choice": choice, "who": who, "source": source,
+                "result": result, "answer_digest": digest}
 
 
 # --------------------------------------------------------------------------- #

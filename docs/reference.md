@@ -346,6 +346,12 @@ no code, and the `inbox-answered` event keeps your words.
 passes it back. If the card changed since then, the answer is refused and
 nothing is done: the agent shows the card again and asks again.
 
+A card is acted on once, even when two answers to it come at the same
+time (chat and the page, or two `ascender inbox apply` runs). Checking
+the card, acting on it and marking it handled happen under one lock on
+the `inbox/` folder. The second answer waits, then finds the card handled
+and is refused.
+
 The `ascender-inbox` and `ascender-case` skills are the steps the guide
 follows. You can still use them by themselves.
 

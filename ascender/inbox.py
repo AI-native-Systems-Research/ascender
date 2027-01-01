@@ -45,20 +45,23 @@ already written stays readable). `who:` must name a person (not empty, not
 An item is `open` until its answer file exists, `answered` once it does,
 and `handled` once Ascender has acted on the answer: `inbox/handled.json`
 records when, by which command, and what came of it. Acting twice on one
-answer is refused.
+answer is refused. Checking an item, acting on it and marking it handled
+happen under one lock on the inbox folder (`locked`), so two processes
+answering the same item act on it once (issue #427).
 
 Writing is safe to run twice: an item's ID comes from its day, its kind and
 what it is about, and an item that exists is left as it is.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
 import stat
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Optional, Sequence
 
 from ascender import ledger
 from detectors.core import files
@@ -509,23 +512,38 @@ def handled(workspace: Path) -> dict[str, dict[str, Any]]:
     return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
 
 
+@contextlib.contextmanager
+def locked(workspace: Path) -> Iterator[None]:
+    """An exclusive lock on the inbox folder (issue #427): held while an
+    answer is checked, acted on and its item marked handled (cases/apply's
+    `answer` and `apply`, so chat and the page too), and by every
+    `mark_handled`, so two processes answering the same item act on it
+    once and no handled row is lost. It is a flock on the folder, as
+    cases/store.locked, because each write swaps handled.json itself. The
+    same thread may take it again inside; other threads and processes wait.
+    Take it before the cases/ or rules/ lock, never inside one."""
+    with files.folder_locked(inbox_dir(workspace)):
+        yield
+
+
 def mark_handled(workspace: Path, iid: str, *, by: str, result: str,
                  answer_digest: Optional[str], at: Optional[str] = None) -> bool:
     """Record that an answer was acted on. False (and nothing written) when
     the same answer was already handled; a different answer to a handled
-    item is refused."""
-    rows = handled(workspace)
-    old = rows.get(iid)
-    if old is not None:
-        if old.get("answer_digest") == answer_digest:
-            return False
-        raise InboxError(f"item {iid} was already acted on (by {old.get('by')} at "
-                         f"{old.get('at')}); a changed answer is not acted on again")
-    rows[iid] = {"at": at or ledger.now_text(), "by": by, "result": result,
-                 "answer_digest": answer_digest}
-    files.atomic_write_text(_safe_target(workspace, inbox_dir(workspace) / HANDLED),
-                            json.dumps(rows, indent=1, sort_keys=True) + "\n")
-    return True
+    item is refused. handled.json is read and written back under `locked`."""
+    with locked(workspace):
+        rows = handled(workspace)
+        old = rows.get(iid)
+        if old is not None:
+            if old.get("answer_digest") == answer_digest:
+                return False
+            raise InboxError(f"item {iid} was already acted on (by {old.get('by')} at "
+                             f"{old.get('at')}); a changed answer is not acted on again")
+        rows[iid] = {"at": at or ledger.now_text(), "by": by, "result": result,
+                     "answer_digest": answer_digest}
+        files.atomic_write_text(_safe_target(workspace, inbox_dir(workspace) / HANDLED),
+                                json.dumps(rows, indent=1, sort_keys=True) + "\n")
+        return True
 
 
 def status(workspace: Path, item: Mapping[str, Any]) -> str:
