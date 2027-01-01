@@ -96,6 +96,11 @@ NEW_SOURCES = {k: f"{what} is off, so its flags are only for watching. To turn i
                                ("tiers", "the tier check"), ("stalls", "the stall check"),
                                ("routers", "the router check"),
                                ("busy", "the busy-period check"))}
+#: The new checks setup leaves watch-only on a new workspace (owner,
+#: 2026-12-31, issue #192): tiers until a pool with one tier raises no
+#: `unprotected` flag, and busy until its overlap with the SLO check's window
+#: misses is known. Setup turns the others on (ascender.bootstrap.files).
+SETUP_OFF = ("tiers", "busy")
 TOOLS = ("rule_pack", "peer_group", "headroom")
 
 

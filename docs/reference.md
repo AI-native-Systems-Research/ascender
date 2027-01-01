@@ -1289,9 +1289,12 @@ offline:
    flags. These are only for watching (they open no finding) until you
    turn them on: `turned_on: [slo, shape, tiers, routers, stalls, busy]`
    in `rules/watch-only.yaml`. To turn one off again, take it out of
-   `turned_on`. Setup's files step writes that line, and `shape.yaml`
-   with default bands, on your yes (`--checks-off` leaves the checks only
-   watching). Once a week of days with flags is stored, the tick asks once
+   `turned_on`. Setup's files step writes that line without `tiers` and
+   `busy`, and `shape.yaml` with default bands, on your yes
+   (`--checks-off` leaves all six only watching). The tier and busy-period
+   checks only watch for now: a pool with one tier can still be flagged
+   `unprotected`, and a busy-time miss of an hour or more is also an SLO
+   window miss. Add one to `turned_on` to turn it on. Once a week of days with flags is stored, the tick asks once
    (a `checks-review` inbox item) which checks open findings: it lists
    what each found, and for a pool with no shape band, what the default
    bands would have fired. Answer `keep`, `all-on`, or `pick` with

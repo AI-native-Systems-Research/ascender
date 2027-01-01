@@ -3,13 +3,15 @@
 
 Six checks start watch-only (signals.NEW_SOURCES): their flags are saved,
 but they open no finding until the owner names them under `turned_on:` in
-rules/watch-only.yaml. Setup turns all six on for a new workspace
-(ascender.bootstrap.files). Either way the owner is asked once, with what
-each check found, and picks which stay on:
+rules/watch-only.yaml. Setup turns four of them on for a new workspace
+and leaves tiers and busy only watching (signals.SETUP_OFF). Either way
+the owner is asked once, with what each check found, and picks which stay
+on:
 
 - **A new workspace (point 5).** Setup turned the checks on. Once a week of
   days is stored, this is the look-back: what each check found in the
-  first week. The owner keeps them, or turns some off.
+  first week. The owner keeps them, turns some off, or turns tiers and
+  busy on.
 - **A workspace set up before (point 6).** Some checks are still off. At
   the next tick with a week of days stored, the same item lists what each
   one would have opened, from the watch-only flags already saved in
@@ -206,8 +208,13 @@ def body(on: set[str], rows: Mapping[str, Mapping[str, Any]], days: Sequence[str
          trial: Optional[Mapping[str, Any]], set_up: bool) -> str:
     off = [c for c in CHECKS if c not in on]
     if set_up and not off:
-        head = ("Setup turned these six checks on, so each opens findings. A week of days "
-                "is stored now: here is what each found. Keep them, or turn some off.")
+        head = ("All six checks are on, so each opens findings. A week of days is stored "
+                "now: here is what each found. Keep them, or turn some off.")
+    elif set_up and set(off) == set(signals.SETUP_OFF):
+        head = (f"Setup turned {', '.join(c for c in CHECKS if c in on)} on, so each opens "
+                f"findings, and left {' and '.join(off)} only watching. A week of days is "
+                "stored now: here is what each found. Keep them, turn some off, or turn "
+                f"{' and '.join(off)} on.")
     elif not off:
         head = "All six checks are on. A week of days is stored now: here is what each found."
     else:

@@ -55,8 +55,8 @@ pairs in one namespace that serve the same model as one pool behind two
 routers), the guard and the skill links, recording.yaml (14 finished days
 back, or the first finished day on a new cluster), repos.yaml with no
 clones yet, collect.yaml with no env values, shape.yaml with the default
-bands and rules/watch-only.yaml turning the six new checks on (issue
-#192), each pool's fit on today's
+bands and rules/watch-only.yaml turning four of the six new checks on
+(issue #192; tiers and busy only watch), each pool's fit on today's
 data so far, "none yet" baselines, the starter goals with their targets
 unchanged (live data only picks the TTFT metric and flags a goal the pool
 already misses today), and each pool's cost model with every owner value
@@ -1295,10 +1295,11 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
     from ascender.bootstrap import files as bfiles
     drafted = [n for p in bundle["parts"] if p["name"] == "files" for n in p.get("files") or []]
     if bfiles.WATCH_ONLY in drafted:
-        out.append("  - the six new checks (SLO, traffic shape, tiers, stalls, routers, busy "
-                   "periods) open findings from day one (rules/watch-only.yaml); take one "
-                   "out of turned_on there to turn it off. After a week, one inbox item "
-                   "shows what each found and asks which to keep on")
+        out.append("  - four new checks (SLO, traffic shape, stalls, routers) open findings "
+                   "from day one (rules/watch-only.yaml); take one out of turned_on there "
+                   "to turn it off. The tier and busy-period checks only watch for now. "
+                   "After a week, one inbox item shows what each found and asks which to "
+                   "keep on")
     if bfiles.SHAPE in drafted:
         out.append("  - shape.yaml with the cautious default bands for every pool (2x for "
                    "the peak rate and the p95 sizes, 15 points for the tier and model mix)")
