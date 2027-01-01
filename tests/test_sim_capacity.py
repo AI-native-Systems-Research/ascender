@@ -352,6 +352,27 @@ def test_one_server_fewer_or_more_steps_the_instance_flag(tmp_path, monkeypatch)
         CH.apply(files, {"setting": "one decode server fewer"}, facts=_facts(), record=_w8(w))
 
 
+def test_a_server_step_may_move_more_than_one_server(tmp_path, monkeypatch):
+    """Two fewer is what a pool that keeps one spare tests (#492)."""
+    from ascender.sim import fields as FD
+    assert FD.capacity("two decode servers fewer") == {"kind": "server-step", "step": -2,
+                                                       "role": "decode"}
+    assert FD.capacity("2 servers more") == {"kind": "server-step", "step": 2, "role": None}
+    assert FD.capacity("one server fewer") == {"kind": "server-step", "step": -1, "role": None}
+    assert FD.capacity("zero servers fewer") is None
+    assert FD.step_words(-2, "decode") == "two decode servers fewer"
+    assert FD.step_words(-1, None) == "one server fewer"
+    assert FD.step_words(12, None) == "12 servers more"
+    w = World(tmp_path, monkeypatch)
+    files = _files(w.twin)
+    three = dict(files, **{T.FLAGS: json.dumps({"--num-instances": 3})})
+    out, what = CH.apply(three, {"setting": "two servers fewer"}, facts=_facts(), record=_w8(w))
+    assert json.loads(out[T.FLAGS])["--num-instances"] == 1
+    assert what["what"] == "two servers fewer: --num-instances 3 to 1"
+    with pytest.raises(CH.ChangeError, match="two fewer leave none"):
+        CH.apply(files, {"setting": "two servers fewer"}, facts=_facts(), record=_w8(w))
+
+
 PD_SCENARIO = """\
 kind: Scenario
 cluster: {nodes: 2}

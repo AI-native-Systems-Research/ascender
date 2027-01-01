@@ -313,6 +313,51 @@ def test_a_pool_with_no_split_leads_to_one_server_fewer(ws):
     assert [x["setting"] for x in CAP.leads_for(ws, _case())] == ["one server fewer"]
 
 
+def _keep_spare(ws, spare):
+    (ws / "objective.yaml").write_text(yaml.safe_dump({"pools": {tf.POOL: {
+        "waste": {"state": "on", "keep_spare": spare}}}}), encoding="utf-8")
+
+
+def test_a_pool_that_keeps_one_spare_gets_two_fewer_never_one(ws):
+    """With 1 kept spare, "one fewer" would take the spare; the lead tests
+    two fewer, so a run that holds leaves one spare (#492)."""
+    write_day(ws, kv={**{p: 0.4 for p in pods("prefill", 3)},
+                      **{p: 0.7 for p in pods("decode", 3)}})
+    _keep_spare(ws, {"prefill": 1})
+    leads = CAP.leads_for(ws, _case())
+    assert [x["setting"] for x in leads] == ["two prefill servers fewer"]
+    assert "one server is not needed then and 1 still stays spare" in leads[0]["shows"]
+    assert "keeps 1 prefill server spare (keep_spare)" in leads[0]["saw"]
+    from ascender.investigation import sim_check as SC
+    assert SC.capacity(leads[0]["setting"]) == {"kind": "server-step", "step": -2,
+                                                "role": "prefill"}
+    _keep_spare(ws, 1)                  # one number for every role
+    assert [x["setting"] for x in CAP.leads_for(ws, _case())] == ["two prefill servers fewer"]
+    _keep_spare(ws, {"decode": 2})      # another role's spare
+    assert [x["setting"] for x in CAP.leads_for(ws, _case())] == ["one prefill server fewer"]
+
+
+def test_no_lead_when_every_server_it_could_take_is_kept_spare(ws):
+    write_day(ws, kv={**{p: 0.4 for p in pods("prefill", 3)},
+                      **{p: 0.7 for p in pods("decode", 3)}})
+    _keep_spare(ws, {"prefill": 2})     # 3 servers, 2 kept: none can go
+    assert CAP.leads_for(ws, _case()) == []
+
+
+def test_a_pool_with_no_split_keeps_every_role_s_spare(ws):
+    write_day(ws, roles=((room.ALL, 4),))
+    _keep_spare(ws, {"prefill": 1, "decode": 1})
+    assert [x["setting"] for x in CAP.leads_for(ws, _case())] == ["three servers fewer"]
+
+
+def test_a_waste_key_that_cant_be_read_keeps_one_server_fewer(ws):
+    write_day(ws, roles=((room.ALL, 3),))
+    _keep_spare(ws, -1)                 # `objective check` names it
+    assert [x["setting"] for x in CAP.leads_for(ws, _case())] == ["one server fewer"]
+    (ws / "objective.yaml").write_text("pools: [", encoding="utf-8")
+    assert [x["setting"] for x in CAP.leads_for(ws, _case())] == ["one server fewer"]
+
+
 def test_a_finding_with_no_idle_flag_gets_no_room_check(ws):
     write_day(ws)
     assert CAP.room_for(ws, {"pool_id": tf.POOL, "signals": []}) is None
