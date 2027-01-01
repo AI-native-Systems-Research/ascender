@@ -408,9 +408,11 @@ def goal_priorities(workspace: Path) -> dict[str, dict[str, int]]:
         return {}
     try:
         text = p.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        doc = yaml.safe_load(text) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return {}
-    doc = yaml.safe_load(text) or {}
+    if not isinstance(doc, Mapping):
+        return {}
     out: dict[str, dict[str, int]] = {}
     for pid, g in (doc.get("pools") or {}).items():
         prios = {str(x.get("id")): int(x.get("priority") or 0)

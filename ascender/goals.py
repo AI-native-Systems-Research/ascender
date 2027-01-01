@@ -101,6 +101,11 @@ class GoalError(RuntimeError):
     pass
 
 
+class ObjectiveError(ValueError):
+    """objective.yaml is not valid YAML, or is not a mapping. A ValueError,
+    so each check the tick runs stops in one line that names the file."""
+
+
 @dataclass(frozen=True)
 class Measure:
     kind: str                    # "epp_ratio" | "histogram" | "epp_histogram" | "headroom"
@@ -640,8 +645,15 @@ def objective_doc(workspace: Path) -> tuple[Optional[dict[str, Any]], Optional[s
     p = Path(workspace) / "objective.yaml"
     if not p.is_file():
         return None, None
-    return (yaml.safe_load(p.read_text(encoding="utf-8")) or {},
-            hashlib.sha256(p.read_bytes()).hexdigest())
+    try:
+        doc = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line = f" (line {mark.line + 1})" if getattr(mark, "line", None) is not None else ""
+        raise ObjectiveError(f"objective.yaml is not valid YAML{line}") from None
+    if not isinstance(doc, dict):
+        raise ObjectiveError(f"objective.yaml must be a mapping, not a {type(doc).__name__}")
+    return doc, hashlib.sha256(p.read_bytes()).hexdigest()
 
 
 def _day_row(g: Mapping[str, Any], view: PoolView, series: Series, day: str
@@ -869,6 +881,8 @@ def check_day(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster]
     cluster = cluster or scope.load_cluster(ws / "cluster.yaml")
     try:
         objective, digest = objective_doc(ws)
+    except ObjectiveError as exc:
+        raise GoalError(str(exc)) from exc
     except (OSError, UnicodeDecodeError) as exc:
         raise GoalError(f"objective.yaml can't be read: {exc}") from exc
     doc: dict[str, Any] = {"schema": SCHEMA, "snapshot_id": snap_id,
