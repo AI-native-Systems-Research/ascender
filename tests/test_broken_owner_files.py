@@ -1,8 +1,9 @@
 """A broken owner file must not stop a whole command (issue #577).
 
 The owner edits these files by hand. One that is not UTF-8 text (a comment
-saved in another code page) or a folder in the file's place must give, at
-worst, one line about that file: the tick, `bootstrap status` and
+saved in another code page), a folder in the file's place, YAML that is a
+list and not a mapping, or YAML that does not parse (issue #656) must give,
+at worst, one line about that file: the tick, `bootstrap status` and
 `bootstrap report` still end without a traceback.
 
 Each case here passes. A case that does not pass yet is left out, and comes
@@ -34,7 +35,8 @@ OWNER_FILES = [
     "baselines/oak/rule-pack.yaml",
     "cost-models/oak.yaml",
 ]
-KINDS = ["not-utf8", "folder"]
+READ_KINDS = ["not-utf8", "folder"]      # the file can't be read at all
+KINDS = READ_KINDS + ["not-a-mapping", "not-yaml"]
 
 CASES = [(f, k) for f in OWNER_FILES for k in KINDS]
 
@@ -55,6 +57,10 @@ def _break(ws, rel: str, kind: str) -> None:
         p.unlink()
     if kind == "not-utf8":
         p.write_bytes(b"# caf\xe9, saved in another code page\nschema_version: 1\n")
+    elif kind == "not-a-mapping":
+        p.write_text("- just\n- a list\n", encoding="utf-8")
+    elif kind == "not-yaml":
+        p.write_text("schema_version: 1\npools: [oak\n", encoding="utf-8")
     else:
         p.mkdir()
 
@@ -83,7 +89,7 @@ def test_bootstrap_report_goes_on(ws, tmp_path, rel, kind):
     assert setup_report.words(setup_report.build(ws, environ=_env(tmp_path)))
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", READ_KINDS)
 def test_a_cost_model_that_cant_be_read_is_named_and_left_as_it_is(ws, kind):
     _break(ws, "cost-models/oak.yaml", kind)
     out: list[str] = []
@@ -94,7 +100,7 @@ def test_a_cost_model_that_cant_be_read_is_named_and_left_as_it_is(ws, kind):
     assert p.is_dir() if kind == "folder" else p.read_bytes().startswith(b"# caf\xe9")
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", READ_KINDS)
 def test_a_cluster_yaml_that_cant_be_read_stops_the_tick_in_one_line(ws, kind):
     _break(ws, "cluster.yaml", kind)
     out: list[str] = []
@@ -123,3 +129,32 @@ def test_a_watch_only_file_that_is_not_utf8_leaves_the_day_to_tick_once_it_is_fi
     (ws / "rules" / "watch-only.yaml").unlink()
     tick.run(ws, snapshots=[DAY], confirm=True, out=[].append)
     assert DAY in tick.ticked(ws)
+
+
+@pytest.mark.parametrize("kind, why", [("not-a-mapping", "must be a mapping, not a list"),
+                                       ("not-yaml", "is not valid YAML (line 3)")])
+def test_an_objective_yaml_that_is_not_a_mapping_stops_each_check_in_one_line(ws, kind, why):
+    _break(ws, "objective.yaml", kind)
+    out: list[str] = []
+    tick.run(ws, snapshots=[DAY], confirm=True, out=out.append)
+    assert f"  goal check: STOPPED: objective.yaml {why}" in out
+    assert f"  tier check: STOPPED: objective.yaml {why}" in out
+    assert any(line.startswith("Tick took ") for line in out)
+
+
+@pytest.mark.parametrize("kind, why", [("not-a-mapping", "must be a mapping, not a list"),
+                                       ("not-yaml", "is not valid YAML (line 3)")])
+def test_a_watch_only_file_that_is_not_a_mapping_leaves_the_day_to_tick(ws, kind, why):
+    _break(ws, "rules/watch-only.yaml", kind)
+    out: list[str] = []
+    tick.run(ws, snapshots=[DAY], confirm=True, out=out.append)
+    assert [line for line in out if line.startswith("  flags: STOPPED: ")
+            and f"watch-only.yaml {why}" in line]
+    assert DAY not in tick.ticked(ws)
+
+
+@pytest.mark.parametrize("kind", ["not-a-mapping", "not-yaml"])
+def test_goal_priorities_reads_none_from_an_objective_yaml_that_is_not_a_mapping(ws, kind):
+    from ascender.cases import store
+    _break(ws, "objective.yaml", kind)
+    assert store.goal_priorities(ws) == {}

@@ -205,12 +205,24 @@ def _watch_only_text(p: Path) -> str:
         raise SignalError(f"{p} can't be read: {exc}") from exc
 
 
+def _watch_only_doc(p: Path) -> Mapping[str, Any]:
+    try:
+        doc = yaml.safe_load(_watch_only_text(p)) or {}
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        line = f" (line {mark.line + 1})" if getattr(mark, "line", None) is not None else ""
+        raise SignalError(f"{p} is not valid YAML{line}") from None
+    if not isinstance(doc, Mapping):
+        raise SignalError(f"{p} must be a mapping, not a {type(doc).__name__}")
+    return doc
+
+
 def load_watch_only(workspace: Path) -> dict[str, list[dict[str, Any]]]:
     """pool -> [{source, id, why}]. No file: nothing is watch-only."""
     p = Path(workspace) / WATCH_ONLY
     if not p.is_file():
         return {}
-    doc = yaml.safe_load(_watch_only_text(p)) or {}
+    doc = _watch_only_doc(p)
     pools = doc.get("pools") or {}
     if not isinstance(pools, Mapping):
         raise SignalError(f"{p}: pools must be a mapping of pool id to a list")
@@ -232,7 +244,7 @@ def load_turned_on(workspace: Path) -> set[str]:
     p = Path(workspace) / WATCH_ONLY
     if not p.is_file():
         return set()
-    doc = yaml.safe_load(_watch_only_text(p)) or {}
+    doc = _watch_only_doc(p)
     on = doc.get("turned_on") or []
     if not isinstance(on, list) or any(x not in NEW_SOURCES for x in on):
         raise SignalError(f"{p}: turned_on must be a list of {sorted(NEW_SOURCES)}")
