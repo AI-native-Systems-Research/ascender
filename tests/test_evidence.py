@@ -234,6 +234,14 @@ def _write_shape(ws, day, pool, values, dims=None, bands=None):
         "compare": {"dimensions": dims or {}}}}}), encoding="utf-8")
 
 
+def test_shape_caption_says_when_the_day_before_was_outside_the_other_way():
+    row = {"value": 17.0, "outside": True, "outside_day_before": True,
+           "direction": "up", "direction_day_before": "down", "fires": False}
+    text = ev._shape_caption(row, "per_s", {"low": 9.6, "high": 15.0}, 12.0,
+                             "request_rate_peak")
+    assert "the day before outside the other way" in text and "outside too" not in text
+
+
 def test_shape_runs_across_8_days_and_a_missing_day_is_a_gap(tmp_path):
     ws = tmp_path / "ws"
     days = _days()

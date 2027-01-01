@@ -652,7 +652,10 @@ def _shape_caption(row: Mapping[str, Any], unit: str, band: Optional[Mapping[str
         return head + "; no band set"
     where = "outside" if row.get("outside") else "inside"
     before = row.get("outside_day_before")
-    bw = ("; the day before outside too" if before is True else
+    turned = before is True and row.get("direction_day_before") not in (
+        None, row.get("direction"))
+    bw = ("; the day before outside the other way" if turned else
+          "; the day before outside too" if before is True else
           "; the day before inside" if before is False else
           "; the day before could not be judged")
     return f"{head}, {where} its band ({fmt(band['low'], unit)} to {fmt(band['high'], unit)}){bw}"

@@ -1161,8 +1161,11 @@ offline:
    compares each pool's traffic with the median of the 7 days before:
    request rate (mean, busiest hour), prompt and answer size per tier, the
    tier, model and API-type mix, and the cached share of prompt tokens. A
-   number fires when it is outside its band 2 days in a row; a tier or
-   model newly over 1% of requests fires too. Bands are yours to set, in
+   number fires when it is outside its band 2 days in a row, the same way
+   both days (a drop then a rise, such as a quiet Sunday then a busy
+   Monday, fires nothing); a tier or model newly over 1% of requests fires
+   too. When the days before are not read, a change can become the new
+   normal before the check can judge it. Bands are yours to set, in
    `shape.yaml` (see `ascender/shape.py`); a number with no band fires
    nothing. Bands under `defaults:` apply to every pool; a pool's own
    `bands:` replace them for that pool. `ascender shape check --day D`

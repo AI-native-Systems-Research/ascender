@@ -152,6 +152,31 @@ def test_a_change_fires_only_on_the_second_day_in_a_row(ws):
     assert [f["dimension"] for f in shape.fires(two)] == ["request_rate_peak"]
 
 
+def test_a_drop_then_a_rise_fires_nothing(ws):
+    # A quiet day, then a busy one: outside both days, but not the same way,
+    # so not a lasting change (issue #192).
+    _bands(ws, request_rate_peak=1.5)
+    for d in DAYS[:7]:
+        write_day(ws, d)
+    write_day(ws, DAYS[7], rate=1200.0)
+    write_day(ws, DAYS[8], busy=2.0)
+    doc = shape.check_day(ws, DAYS[8])
+    r = _row(doc, "request_rate_peak", "all")
+    assert r["fires"] is False and shape.fires(doc) == []
+    assert r["outside"] is True and r["outside_day_before"] is True
+    assert r["direction"] == "up" and r["direction_day_before"] == "down"
+
+
+def test_a_drop_two_days_in_a_row_fires(ws):
+    _bands(ws, request_rate_peak=1.5)
+    for d in DAYS[:7]:
+        write_day(ws, d)
+    write_day(ws, DAYS[7], rate=1200.0)
+    write_day(ws, DAYS[8], rate=1200.0)
+    r = _row(shape.check_day(ws, DAYS[8]), "request_rate_peak", "all")
+    assert r["direction"] == r["direction_day_before"] == "down" and r["fires"] is True
+
+
 def test_a_number_with_no_band_is_compared_and_fires_nothing(ws):
     for d in DAYS[:9]:
         write_day(ws, d, busy=1.0 if d < DAYS[7] else 5.0)

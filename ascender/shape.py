@@ -37,8 +37,12 @@ day (no requests).
 A number is outside its band when, for a ratio band r, it is over r times
 normal or under normal / r; for a share band d (the mixes and the cached
 share), when it is more than d away from normal. It fires when it is outside
-on the day and on the day before (2 days in a row; the day before is judged
-against its own 7 days). A day before that cannot be judged fires nothing.
+on the day and on the day before, the same way both days: over normal both
+days, or under it both days (2 days in a row; the day before is judged
+against its own 7 days). A drop then a rise, such as a quiet Sunday then a
+busy Monday, fires nothing (owner, issue #192). A day before that cannot be
+judged fires nothing. When the days before are not read, a change can become
+the new normal before the check can judge it.
 
 A tier or model is new when its share is over `new_share` (default 1%) while
 its normal is not: `new_tier`, `new_model`. Also 2 days in a row.
@@ -387,8 +391,9 @@ def _parts_on(vals: Mapping[str, Any], dim: str) -> Optional[dict[str, float]]:
 
 
 def _judge(day: str, pool_id: str, days: Days, settings: Mapping[str, Any]
-           ) -> tuple[dict[str, Any], dict[tuple[str, str], Optional[bool]]]:
-    """(compare doc, {(dimension, part): outside or None})."""
+           ) -> tuple[dict[str, Any], dict[tuple[str, str], Any]]:
+    """(compare doc, {(dimension, part): "up" or "down" when outside, False when
+    inside, None when not judged})."""
     vals, why, _src = days.get(day, pool_id)
     before = _days_before(day, NORMAL_DAYS)
     known_before, missing = [], []
@@ -459,13 +464,15 @@ def _judge(day: str, pool_id: str, days: Days, settings: Mapping[str, Any]
                 row["band"] = band
             row["outside"] = o
             rows[part] = row
-            outside[(dim, part)] = o
+            # outside: which way ("up" over normal, "down" under it)
+            outside[(dim, part)] = ("up" if value > normal else "down") if o else o
         out["dimensions"][dim] = {"parts": rows, "normal_days": known_days}
     return out, outside
 
 
 def compare(day: str, pool_id: str, days: Days, settings: Mapping[str, Any]) -> dict[str, Any]:
-    """The day against its normal, and what fires (outside today and the day before)."""
+    """The day against its normal, and what fires (outside today and the day
+    before, the same way both days)."""
     doc, today = _judge(day, pool_id, days, settings)
     prev = _days_before(day, 1)[0]
     _pdoc, yesterday = _judge(prev, pool_id, days, settings)
@@ -473,9 +480,13 @@ def compare(day: str, pool_id: str, days: Days, settings: Mapping[str, Any]) -> 
         for part, row in (d.get("parts") or {}).items():
             if "outside" not in row:
                 continue
-            y = yesterday.get((dim, part))
-            row["outside_day_before"] = y
-            row["fires"] = bool(row["outside"]) and y is True
+            t, y = today.get((dim, part)), yesterday.get((dim, part))
+            row["outside_day_before"] = bool(y) if y is not None else None
+            if t:
+                row["direction"] = t
+            if y:
+                row["direction_day_before"] = y
+            row["fires"] = bool(t) and y == t
     return doc
 
 
