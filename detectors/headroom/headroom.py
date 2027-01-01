@@ -58,7 +58,7 @@ from detectors.headroom.config import (
     setting_problems, setting_problems_text,
 )
 from detectors.headroom.errors import (
-    ConfigError, LedgerError, PreflightError, PrometheusUnreachable,
+    ConfigError, LedgerError, NoValue, PreflightError, PrometheusUnreachable,
     QueryError, ReplayMismatch, ScopeUnavailable, StateError, StatusError,
     ValidationError, ValueNotGiven,
 )
@@ -1479,7 +1479,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             try:
                 produced.append(build(ctx))
             except (ScopeUnavailable, promql.ReplyNotRecordedError,
-                    ValueNotGiven) as exc:
+                    ValueNotGiven, NoValue) as exc:
                 # Skipped, not measured: no row is written for it, so its
                 # history neither ages nor closes. Never a zero.
                 skipped.append(_skipped_entry(entry_id, exc))
@@ -1977,6 +1977,9 @@ def _skipped_entry(entry_id: str, exc: Exception) -> dict:
     elif isinstance(exc, ValueNotGiven):
         kind = "value_not_given"
         reason = exc.reason
+    elif isinstance(exc, NoValue):
+        kind = "no_value"
+        reason = str(exc)
     else:
         kind = ("epp_rules_stopped" if isinstance(exc, EppRulesStopped)
                 else "scope_unavailable")
@@ -2164,7 +2167,8 @@ def _write_json(args: argparse.Namespace, state_dir: Path, doc: dict,
         # §13.3: ONE file per window. A re-run in the same window overwrites
         # it, which matches last-write-wins in the database.
         path = state_dir / state_names.RUNS / state_names.run_file_name(wid)
-    core_files.atomic_write_text(path, json.dumps(doc, indent=2, default=str))
+    # allow_nan=False, like core_files.atomic_write_json: a bare NaN is not JSON.
+    core_files.atomic_write_text(path, json.dumps(doc, indent=2, default=str, allow_nan=False))
     if args.out:
         # A rerun of the day replaces the day's output. Written before the
         # rename, that output has the old name; it is replaced the same way,
@@ -2450,14 +2454,14 @@ def _status_prom_probe() -> dict[str, Any]:
             params={"query": promql.render("max(timestamp(up{$NAMESPACE_SELECTOR}))")},
             timeout=5)
         rows = resp.json().get("data", {}).get("result", [])
-        if not rows:
+        newest = core_replies.series_value(rows[0]) if rows else None
+        if newest is None:
             out["newest_sample_age_s"] = None
             out["fresh"] = None
             out["freshness_note"] = (
                 "no `up` series for the namespace — age unknown, not assumed "
                 "fresh")
         else:
-            newest = float(rows[0]["value"][1])
             age = max(0.0, _utcnow().timestamp() - newest)
             out["newest_sample_age_s"] = age
             out["fresh"] = age < 300

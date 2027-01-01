@@ -35,6 +35,7 @@ from typing import Any, Callable, Optional, Union
 from ascender.recorder import pace, record, summed
 from ascender.recorder.model import Question, Reply, to_json
 from detectors.core import files
+from detectors.core import replies as core_replies
 from detectors.core import cli_args
 
 # One metric per source, picked because each has one series per server or
@@ -124,8 +125,9 @@ def series_counts(body: Any) -> dict[str, int]:
     out: dict[str, int] = {}
     for s in ((body or {}).get("data") or {}).get("result") or []:
         name = (s.get("metric") or {}).get("metric")
-        if name:
-            out[name] = out.get(name, 0) + int(float(s["value"][1]))
+        n = core_replies.series_value(s) if name else None
+        if n is not None:
+            out[name] = out.get(name, 0) + int(n)
     return out
 
 

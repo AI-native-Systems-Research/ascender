@@ -316,6 +316,9 @@ short:
   level: HL-002 is not skipped but suppressed, its saturation unknown.
   Say what is missing and who gives it; it is setup, not a cluster
   finding.
+- **An entry skipped with kind `no_value`.** Prometheus had no number for
+  something the entry needs, often because the pool counted no prompts
+  that day. Say the entry was not measured; never call it zero.
 - **`kv_block_*_seconds` histograms missing from decode.**
   `--kv-cache-metrics-sample 0.01` is prefill-only by design.
 - **`llm_d_epp_flow_control_stale_endpoints` non-zero.** This means

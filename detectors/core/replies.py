@@ -28,6 +28,7 @@ Neither client can reach a network: there is no HTTP code in this module.
 from __future__ import annotations
 
 import json
+import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -147,6 +148,28 @@ class Reply:
         return list(res) if isinstance(res, list) else []
 
 
+def sample_value(raw: Any) -> Optional[float]:
+    """The number in one Prometheus sample value (the "1.5" of
+    `"value": [ts, "1.5"]`). None when it is not a finite number: a NaN (0/0)
+    or an infinity is missing, never a number. Every reader of a reply's
+    sample value goes through here (tests/test_reply_values.py)."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def series_value(item: Any) -> Optional[float]:
+    """sample_value of one series of an instant vector (`item["value"][1]`).
+    None when the series has no value."""
+    try:
+        raw = item["value"][1]
+    except (KeyError, IndexError, TypeError):
+        return None
+    return sample_value(raw)
+
+
 def vector_rows(reply_or_body: Any) -> Optional[list[tuple[dict[str, str], Optional[float]]]]:
     """(labels, value) for each series of an instant vector. None when the
     reply is not ok or not a vector (missing is never []). A value that is
@@ -165,12 +188,7 @@ def vector_rows(reply_or_body: Any) -> Optional[list[tuple[dict[str, str], Optio
     out: list[tuple[dict[str, str], Optional[float]]] = []
     for item in data["result"]:
         labels = dict((item or {}).get("metric") or {})
-        try:
-            value: Optional[float] = float(item["value"][1])
-        except (KeyError, IndexError, TypeError, ValueError):
-            value = None
-        if value is not None and (value != value or value in (float("inf"), float("-inf"))):
-            value = None
+        value = series_value(item)
         out.append(({str(k): str(v) for k, v in labels.items()}, value))
     return out
 

@@ -288,6 +288,10 @@ one (issue #19). What is left out (`empty_value_effect` in config.py):
   `skipped` with kind `value_not_given` and its reason. An empty HL-002
   gate level leaves its gate unknown, so HL-002 is suppressed. The cost
   draft gives each standard value.
+- A number an entry must have that Prometheus answers with nothing or NaN
+  (HL-004's average prompt length on a day that counted no prompts): that
+  entry is skipped, with kind `no_value` and the question. The other
+  entries go on. A query that fails (an HTTP error) still stops the run.
 - A pinned value not given, or given with no usable `verified_on` date
   (YYYY-MM-DD): listed in
   `pinned_constants` with `given` or `dated` false, warned about
