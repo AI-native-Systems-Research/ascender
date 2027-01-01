@@ -96,6 +96,7 @@ class FakeProm:
             def do_GET(self):
                 parts = urlsplit(self.path)
                 args = {k: v[0] for k, v in parse_qs(parts.query).items()}
+                self._path, self._closed = parts.path, False
                 with fake.lock:
                     fake.open += 1
                     fake.most_open = max(fake.most_open, fake.open)
@@ -112,12 +113,21 @@ class FakeProm:
                     else:
                         self._send(200, _count_body())
                 finally:
+                    self._close()
+
+            def _close(self):
+                # Close before the reply goes out: once the client has the
+                # reply it may send its next request at once, and that one
+                # must not find this one still counted open.
+                if not self._closed:
+                    self._closed = True
                     with fake.lock:
                         fake.open -= 1
-                        fake.events.append(("end", parts.path))
+                        fake.events.append(("end", self._path))
 
             def _send(self, status, body):
                 data = json.dumps(body).encode()
+                self._close()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
