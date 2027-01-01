@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
 
+from ascender import progress
 from ascender.recorder import pace, record, summed
 from ascender.recorder.model import Question, Reply, to_json
 from detectors.core import files
@@ -938,6 +939,7 @@ def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, st
     where = f" {unit.namespace} (pool {', '.join(unit.pools)})" if several else ""
     out(f"Exporting {day}{where}: {len(plan)} chunks, {len(todo)} to fetch, "
         f"{skipped} already saved.")
+    progress.expect(len(todo))
     with log_path.open("a", encoding="utf-8") as log:
         def take(q: Question, r: Any) -> Optional[Exception]:
             """Save one reply and log it. Returns the stop a slow-down rule
@@ -963,6 +965,7 @@ def _export_unit(unit: Unit, day: date, folder: Path, log_path: Path, client, st
                 # Not an error to count: the pieces are asked next instead.
                 stats["split"] = stats.get("split", 0) + 1
                 todo[:0] = pieces
+                progress.expect(len(pieces))
                 out(f"  {q.label}: the server said too large; asking again as "
                     f"{len(pieces)} shorter pieces.")
             elif not r.ok:

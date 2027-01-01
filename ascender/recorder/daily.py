@@ -28,6 +28,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from ascender import progress
 from ascender.recorder import lists, pace, rawdata, record, traffic_carry
 from ascender.recorder.model import CLUSTER, Question
 from ascender.recorder.prom import SafetyError, buildinfo_question
@@ -109,7 +110,9 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
         return 0
     out(f"Days due: {', '.join(d.isoformat() for d in due)}")
     bad = 0
-    for d in due:  # oldest first
+    for n, d in enumerate(due, 1):  # oldest first
+        progress.set_day(n, len(due))
+        progress.step(f"recording {d}")
         try:
             # The list follows the EPPs the day's traffic names (C2/C4), so
             # the shared traffic questions are asked first.
@@ -139,6 +142,7 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
             # in the manifest too; they are reasons of their own, not items.
             failed = [x for x in m.not_collected if x["what"] not in ("retention probe",)
                       and not lists.is_recorder_note(str(x["what"]))]
+            progress.step(f"raw data for {d}")
             began = _clock()
             try:
                 rc = rawdata.export_days(workspace, [d], pause_s=pause_s, out=out)
@@ -163,6 +167,7 @@ def run_daily(workspace: Path, *, detectors: Path = DETECTORS, pause_s: float = 
             _note_missed(workspace, d, str(exc))
             out(f"STOPPED on {d}: {exc}")
             return 1
+    progress.step("retention probe")
     try:
         # With the server-label check, so this run's probe.json keeps it (and
         # does not wipe out the one `ascender record probe` saved today).

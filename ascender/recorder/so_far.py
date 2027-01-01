@@ -80,7 +80,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from ascender import ledger, unattended
+from ascender import ledger, progress, unattended
 from ascender.recorder import lists, pace, rawdata, record
 from ascender.recorder.model import Question
 from ascender.recorder.prom import SafetyError
@@ -595,7 +595,15 @@ class _Counting:
         return getattr(self.inner, name)
 
 
-def capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str = "",
+def capture(ws: Path, **kwargs: Any) -> dict[str, Any]:
+    """Record today so far into the scratch workspace, on the owner's yes
+    (the arguments are `_capture`'s). Progress lines go to stderr while it
+    reads (#424)."""
+    with progress.running():
+        return _capture(ws, **kwargs)
+
+
+def _capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str = "",
             client: Any = None, now: Optional[datetime] = None,
             environ: Optional[Mapping[str, str]] = None,
             build: Optional[Callable[[date, Path], list[Question]]] = None,
@@ -644,10 +652,12 @@ def capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
         client = _Counting(client or record.client_from_workspace(sw))
         try:
             with lists.moment_override(day, moment):
+                progress.step(f"today so far ({day}): questions")
                 record.ask_traffic_first(day, sw, client=client, pause_s=pause_s, out=out)
                 qs = build(d, sw) if build is not None else None
                 lists.write_snapshot(d, sw, DETECTORS, questions=qs)
                 m = record.record_day(day, sw, client=client, pause_s=pause_s, out=out)
+                progress.step(f"today so far ({day}): raw data")
                 rawdata.export_day(sw, d, client=client, pause_s=pause_s, out=out,
                                    parallel=parallel)
         finally:
@@ -658,6 +668,7 @@ def capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
                  for pid in cluster.pool_ids()}
         verdict: Optional[str] = None
         if run_verdict:
+            progress.step(f"today so far ({day}): verdict run")
             verdict = _verdict(sw, day, out, run_detect)
         info = {"schema": SCHEMA, "day": day, "moment": moment, "from": p["from"],
                 "hours": hours, "pools": p["pools"], "who": who, "code": p["code"],

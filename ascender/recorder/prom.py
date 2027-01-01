@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import urlsplit
 
+from ascender import progress
 from ascender.recorder.model import Question, Reply
 from detectors.core import safety
 
@@ -223,14 +224,17 @@ class PromClient:
         headers = {"Accept": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        return self._session.get(
-            url,
-            params=dict(params),
-            headers=headers,
-            timeout=self._timeout,
-            verify=self._verify,
-            allow_redirects=False,
-        )
+        try:
+            return self._session.get(
+                url,
+                params=dict(params),
+                headers=headers,
+                timeout=self._timeout,
+                verify=self._verify,
+                allow_redirects=False,
+            )
+        finally:
+            progress.request_done()     # the run's progress lines (#424)
 
     def ask(self, q: Question) -> Reply:
         """Ask one question once. Never raises for a failed request."""

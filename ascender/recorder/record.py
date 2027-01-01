@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 from ascender.recorder.model import (
     CLUSTER, Manifest, Question, Reply, question_from_dict, to_json,
 )
+from ascender import progress
 from ascender.recorder import pace, prom
 from ascender.recorder.prom import PromClient, PromSettings, buildinfo_question
 from detectors.core import files
@@ -262,6 +263,7 @@ def ask_all(client: PromClient, questions: list[Question], replies_dir: Path, *,
 
     todo = [q for q in questions if not (q.key() in existing and existing[q.key()].ok)]
     stats = {"asked": 0, "ok": 0, "failed": 0, "skipped": len(questions) - len(todo)}
+    progress.expect(len(todo))
     try:
         for i, q in enumerate(todo):
             if i:

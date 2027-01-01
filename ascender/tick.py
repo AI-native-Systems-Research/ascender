@@ -88,6 +88,7 @@ its code cannot reach them. It reads `ASCENDER_UNATTENDED` only to say so.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import time
@@ -103,6 +104,7 @@ from ascender import tiers as tiersmod
 from ascender import routers as routersmod
 from ascender import waste as wastemod
 from ascender import goals as goalmod, inbox, ledger, notices, signals as sigmod, unattended, view
+from ascender import progress
 from ascender.cases import followup, group, measured, numbers
 from ascender.rules import costkey
 from ascender.sim import prediction as predmod
@@ -392,6 +394,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         return res
     timer = _Timer()
     bdoc = None
+    progress.step(f"busy periods for {snap_id}")
     try:
         bdoc, _ran = busymod.run(ws, snap_id, cluster=cluster)
         for line in busymod.lines(bdoc):
@@ -405,6 +408,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
     except (busymod.BusyError, OSError, ValueError) as exc:
         out(f"  busy rules: not checked ({exc})")
     timer.lap("busy periods")
+    progress.step(f"goal and waste checks for {snap_id}")
     try:
         gdoc, ran = goalmod.run(ws, snap_id, cluster=cluster)
         for line in goalmod.lines(gdoc):
@@ -420,6 +424,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["problems"].append(f"waste check: {exc}")
         out(f"  waste check: STOPPED: {exc}")
     timer.lap("goal check")         # the waste check is timed with it
+    progress.step(f"shape check for {snap_id}")
     try:
         hdoc, _ran = shapemod.run(ws, snap_id, cluster=cluster)
         for line in shapemod.lines(hdoc):
@@ -428,6 +433,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["problems"].append(f"shape check: {exc}")
         out(f"  shape check: STOPPED: {exc}")
     timer.lap("shape check")
+    progress.step(f"tier check for {snap_id}")
     try:
         tdoc, _ran = tiersmod.run(ws, snap_id, cluster=cluster)
         for line in tiersmod.lines(tdoc):
@@ -436,6 +442,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["problems"].append(f"tier check: {exc}")
         out(f"  tier check: STOPPED: {exc}")
     timer.lap("tier check")
+    progress.step(f"router check for {snap_id}")
     try:
         rdoc, _ran = routersmod.run(ws, snap_id, cluster=cluster)
         for line in routersmod.lines(rdoc):
@@ -444,6 +451,7 @@ def process_day(ws: Path, snap_id: str, *, cluster: scope.Cluster, group_mode: s
         res["problems"].append(f"router check: {exc}")
         out(f"  router check: STOPPED: {exc}")
     timer.lap("router check")
+    progress.step(f"stall check for {snap_id}")
     try:
         sdoc_, _ran = stallsmod.run(ws, snap_id, cluster=cluster)
         for line in stallsmod.lines(sdoc_):
@@ -575,8 +583,11 @@ def run(ws: Path, *, snapshots: Optional[list[str]] = None, confirm: bool = Fals
     tick:" (findings guide design, owner 2026-11-25, "Telling you")."""
     ws = Path(ws).expanduser().resolve()
     first = _notice(ws, out)
-    rc = _run(ws, snapshots=snapshots, confirm=confirm, no_kube=no_kube,
-              group_mode=group_mode, at=at, snapshot_run=snapshot_run, out=out)
+    # Progress lines on stderr while a run that does the work is on (#424);
+    # a preview prints none.
+    with (progress.running() if confirm or snapshots else contextlib.nullcontext()):
+        rc = _run(ws, snapshots=snapshots, confirm=confirm, no_kube=no_kube,
+                  group_mode=group_mode, at=at, snapshot_run=snapshot_run, out=out)
     if notices.lines(notices.waiting(ws)) != first[0]:
         out("After this tick:")
         _notice(ws, out, shown=first)
@@ -639,7 +650,8 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
     if days:
         run_timings["days_in_run"] = len(days)
     loop_start = _clock()
-    for d in days:
+    for n, d in enumerate(days, 1):
+        progress.set_day(n, len(days))
         res = process_day(ws, d, cluster=cluster, group_mode=group_mode, at=at, out=out,
                           run_timings=run_timings)
         bad += 1 if res["problems"] else 0
