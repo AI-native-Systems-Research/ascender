@@ -485,11 +485,21 @@ def busy_rule_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: 
     return out
 
 
+def _over_words(t: Mapping[str, Any]) -> str:
+    share = (t.get("over_limits") or {}).get("share")
+    if not isinstance(share, (int, float)):
+        return ""
+    return f"; together {share:.0%} of the day's error budget over the limits"
+
+
 def slo_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
                 cluster_id: str, pool_id: str, watch: Mapping[str, Any],
                 turned_on: Iterable[str] = ()) -> list[dict[str, Any]]:
     """One signal per goal tier with a missed window (kind window) and per
-    goal tier over its error budget (kind budget)."""
+    goal tier over its error budget (kind budget). Missed windows signal
+    only when, together, they went over their limits by the goal's
+    `window_overage` of the day's error budget (ascender/slo.py
+    `over_limits`; a goals.json from before it has none, and signals)."""
     out = []
     new_why = None if "slo" in set(turned_on) else NEW_SOURCES["slo"]
     for g in ((doc.get("pools") or {}).get(pool_id) or {}).get("goals") or []:
@@ -498,7 +508,8 @@ def slo_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
             name = "the pool" if tier == "all" else f"tier {tier}"
             at = f"pools.{pool_id}.goals[id={g['id']}].slo.tiers.{tier}"
             found = []
-            if t.get("result") == "missed":
+            if t.get("result") == "missed" and \
+                    (t.get("over_limits") or {}).get("opens_finding", True):
                 w = t.get("worst") or {}
                 found.append(("window", t.get("windows_missed"),
                               f"{t.get('windows_missed')} of {len(t.get('windows') or [])} "
@@ -506,7 +517,7 @@ def slo_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str,
                               f"{w.get('start')} UTC: {(w.get('share') or 0):.2%} of "
                               f"{(w.get('requests') or 0):g} requests over target "
                               f"{t.get('target')}, "
-                              f"burn {(w.get('burn') or 0):.2f})"))
+                              f"burn {(w.get('burn') or 0):.2f})" + _over_words(t)))
             p = t.get("period") or {}
             if p.get("result") == "over":
                 found.append(("budget", p.get("budget_used"),

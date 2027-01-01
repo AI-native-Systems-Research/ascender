@@ -45,7 +45,8 @@ The file (one goal set per declared pool, C1 and C3):
           servers: may-change            # the default; or: fixed
           keep_spare: 0                  # the default; or per role: {prefill: 1}
 
-Each goal may also set its own `window`, `budget_days`, `min_requests` and,
+Each goal may also set its own `window`, `budget_days`, `min_requests`,
+`window_overage` and,
 for a goal on EPP metrics, `tiers` (priority value -> target), and for a goal
 on an EPP histogram, `side: prefill` (read the prefill-side EPPs). See
 `ascender/slo.py`.
@@ -538,7 +539,7 @@ _TOP_SHOWN = ("status", "drafted_at", "source", "pools")
 _POOL_SHOWN = ("priorities", "goals", "constraints", "changes_allowed", "notes", "slo",
                WASTE)
 _GOAL_SHOWN = ("id", "priority", "what", "metric", "target", "window", "budget_days",
-               "min_requests", "side", "tiers")
+               "min_requests", "window_overage", "side", "tiers")
 
 
 def _value(v: Any) -> str:
@@ -556,6 +557,9 @@ def _settings_words(s: Mapping[str, Any]) -> list[str]:
         out.append(f"error budget over {_value(s['budget_days'])} days")
     if "min_requests" in s:
         out.append(f"at least {_value(s['min_requests'])} requests a window")
+    if "window_overage" in s:
+        out.append(f"missed windows open a finding when over by "
+                   f"{_value(s['window_overage'])} of the day's error budget")
     return out
 
 
@@ -595,7 +599,7 @@ def goal_lines(doc: Mapping[str, Any]) -> list[str]:
         slo_ = g.get("slo")
         if isinstance(slo_, Mapping) and slo_:
             words = _settings_words(slo_) + _others(slo_, ("window", "budget_days",
-                                                           "min_requests"))
+                                                           "min_requests", "window_overage"))
             out.append(f"  for every goal unless it says its own: {'; '.join(words)}")
         for goal in sorted(goals_, key=lambda x: x.get("priority", 0)):
             words = _settings_words(goal)
