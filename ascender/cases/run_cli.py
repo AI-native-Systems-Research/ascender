@@ -886,8 +886,8 @@ def add_top(top: "argparse._SubParsersAction") -> None:
     an.add_argument("--note", default=None)
     an.add_argument("--value", default=None, help="a value the choice needs (a fact, a day, "
                     "a results folder)")
-    an.add_argument("--quote", default=None, help="a go: the owner's reply, verbatim, with "
-                    "the item's short code")
+    an.add_argument("--quote", default=None, help="the owner's reply, verbatim (a go: with "
+                    "the item's short code); the event keeps it")
     an.add_argument("--seen", default=None, metavar="DIGEST",
                     help="the item's digest from `inbox show --json`: refused when the item "
                          "changed since")

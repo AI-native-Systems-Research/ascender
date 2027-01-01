@@ -338,6 +338,9 @@ you. The agent passes your exact words with `--quote` and your name with
 ascender inbox answer ITEM --choice go --who NAME --seen DIGEST --quote "go 0123456789ab"
 ```
 
+Any other answer in chat passes your words with `--quote` too. It needs
+no code, and the `inbox-answered` event keeps your words.
+
 `--seen` ties the answer to the version of the card you saw.
 `ascender inbox show ITEM --json` gives the card's `digest`, and the agent
 passes it back. If the card changed since then, the answer is refused and

@@ -82,11 +82,13 @@ the owner asks to be walked through their findings.
 
    ```
    ascender inbox answer <item-id> --choice <choice> --who "<owner's name>" \
-       --seen "<digest>" [--value "<value>"] [--note "<note>"]
+       --seen "<digest>" --quote "<the owner's reply, verbatim>" \
+       [--value "<value>"] [--note "<note>"]
    ```
 
    Always pass `--seen` with the `digest` from step 1. It refuses the answer
-   when the item changed after the owner saw it.
+   when the item changed after the owner saw it. Always pass `--quote` with
+   the owner's reply, word for word: the record keeps it.
 7. Pass on what it printed (`done: ...` or `STOPPED: ...`). If it stopped,
    explain the reason in plain words and ask what to do. Don't retry with a
    different choice on your own. If it stopped because the item changed,
@@ -110,7 +112,8 @@ what proves the owner saw this exact card.
        --seen "<digest>" --quote "<the owner's reply, verbatim>"
    ```
 
-5. A "no" (or "rework" / "deny" for a plan) needs no code and no `--quote`.
+5. A "no" (or "rework" / "deny" for a plan) needs no code. Still pass their
+   reply, word for word, as `--quote`.
 
 A `cluster-change` card asks to change `cluster.yaml` as drafted
 (`ascender cluster change`; owner, 2026-12-02: "the agent should be able

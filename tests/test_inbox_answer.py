@@ -161,6 +161,35 @@ def test_a_live_answer_is_kept_as_answer_file_lines_the_strict_reader_reads(ws):
     assert _no_answer_files(ws)
 
 
+def test_a_chat_answer_that_is_not_a_go_keeps_the_owners_words(ws):
+    # Issue #427: the event keeps what the owner typed for every chat answer,
+    # not only for a go.
+    iid = _blind_spot(ws)
+    words = "don't know, leave it as unknown"
+    apply_mod.answer(ws, iid, choice="unknown", who=WHO, source="chat", quote=words,
+                     environ={})
+    d = _events(ws, "inbox-answered")[-1]["detail"]
+    assert d["quote"] == words
+    assert d["quote_digest"].startswith("sha256:")
+
+
+def test_a_go_is_still_refused_when_the_words_lack_the_short_code(ws):
+    iid = _go_item(ws)
+    with pytest.raises(stages.StageError, match="short code"):
+        apply_mod.answer(ws, iid, choice="go", who=WHO, source="chat", quote="yes, go",
+                         environ={})
+    assert not _events(ws, "inbox-answered")
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
+
+
+def test_a_blank_quote_on_an_answer_that_is_not_a_go_is_kept_as_none(ws):
+    iid = _blind_spot(ws)
+    apply_mod.answer(ws, iid, choice="unknown", who=WHO, source="chat", quote="  ",
+                     environ={})
+    d = _events(ws, "inbox-answered")[-1]["detail"]
+    assert (d["quote"], d["quote_digest"]) == (None, None)
+
+
 @pytest.mark.parametrize("kw, words", [
     ({"note": "two\nlines"}, "one line"),
     ({"note": "a \u2028 break"}, "one line"),
