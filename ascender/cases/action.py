@@ -226,7 +226,8 @@ def render_handoff(ws: Path, case: Mapping[str, Any]) -> str:
         lines.append(f"- How to see it again: {ans['repro']}")
     lines += ["", "## Predicted gain", "", str(v.get("predicted_gain") or "not given"), ""]
     if gc:
-        lines += [f"The follow-up checks goal `{gc['goal']}` of pool `{case['pool_id']}`: "
+        lines += [f"The follow-up checks goal `{followup.gain_label(gc)}` of pool "
+                  f"`{case['pool_id']}`: "
                   f"predicted change {gc['change']}; it counts as held at "
                   f"{gc['holds_if']} or better.", ""]
     else:

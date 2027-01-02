@@ -22,6 +22,20 @@ The gain held when the value moved the predicted way by at least
 `holds_if`. Without `gain_check`, or without stored values on both sides,
 the gain is "not known" (never "held").
 
+**A waste entry.** When the pool's waste is on, `gain_check` may name the
+goal `waste` and one of its entries (#491):
+
+    gain_check:
+      goal: waste
+      entry: HL-002           # the headroom entry the change lowers
+      unit: effective_pods    # needed only when the entry has more than one figure
+      change: "-50%"          # lower is better, so the change is negative
+
+Its values are read from `verdict/waste.json`: the entry's figure on each
+day the result is `measured`. A day the entry was not measured (held back,
+not seen, skipped, not listed), or whose data the tool did not trust, has
+no value. The pool's service goals are still checked as side effects.
+
 **Side effects.** Every other goal of the case's pool, and every goal of
 each pool the verdict named as sharing nodes (`shares_with`), is compared
 the same way. A goal is worse when it went from met to missed, or moved
@@ -54,7 +68,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from ascender import goals as goalmod, inbox, ledger
+from ascender import goals as goalmod, inbox, ledger, waste as wastemod
 from ascender.cases import ended_cards, store
 
 BEFORE_DAYS = 7
@@ -130,12 +144,20 @@ def check_fields(gc: Any) -> list[str]:
     if not isinstance(gc, Mapping):
         return ["gain_check: a mapping with goal and change"]
     errs = []
-    if not str(gc.get("goal") or "").strip():
+    goal = str(gc.get("goal") or "").strip()
+    if not goal:
         errs.append("gain_check.goal: the goal it moves")
+    if goal == wastemod.GOAL_ID:
+        if not str(gc.get("entry") or "").strip():
+            errs.append("gain_check.entry: the waste entry it lowers, like HL-002")
+    elif gc.get("entry") is not None or gc.get("unit") is not None:
+        errs.append("gain_check.entry and unit: only for the goal waste")
     try:
         kind, v = parse_change(gc.get("change"))
     except FollowUpError as exc:
         return errs + [f"gain_check.{exc}"]
+    if goal == wastemod.GOAL_ID and v > 0:
+        errs.append("gain_check.change: lower waste is better, so the change is negative")
     if gc.get("holds_if") is not None:
         try:
             k2, h = parse_change(gc["holds_if"])
@@ -156,7 +178,17 @@ def gain_check_of(case: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     else:
         h = v * HOLD_SHARE
         holds = (f"{h * 100:+g}%" if kind == "rel" else f"{h:+g}")
-    return {"goal": str(gc["goal"]), "change": str(gc["change"]).strip(), "holds_if": holds}
+    out = {"goal": str(gc["goal"]), "change": str(gc["change"]).strip(), "holds_if": holds}
+    if out["goal"] == wastemod.GOAL_ID:
+        out["entry"] = str(gc["entry"]).strip()
+        if gc.get("unit") is not None:
+            out["unit"] = str(gc["unit"]).strip()
+    return out
+
+
+def gain_label(gc: Mapping[str, Any]) -> str:
+    """How a gain_check's goal is named: `ttft-p95`, or `waste HL-002`."""
+    return f"{gc['goal']} {gc['entry']}" if gc.get("entry") else str(gc["goal"])
 
 
 # --------------------------------------------------------------------------- #
@@ -239,6 +271,42 @@ def _window(ws: Path, days: list[str], pool_id: str, goal_id: str,
             "missed_days": results.count("missed")}
 
 
+def _waste_figures(ws: Path, day: str, pool_id: str, entry: str
+                   ) -> Optional[dict[str, float]]:
+    """The waste entry's figures that day ({unit: value}), or None when the
+    day has none: no measured waste, data the tool did not trust, or the
+    entry not measured."""
+    try:
+        doc = wastemod.read(ws, day)
+    except (OSError, ValueError):
+        return None
+    row = ((doc or {}).get("pools") or {}).get(pool_id)
+    if not isinstance(row, Mapping) or row.get("result") != wastemod.MEASURED \
+            or row.get("data_trust"):
+        return None
+    e = next((e for e in row.get("entries") or [] if e.get("entry_id") == entry), None)
+    figs = {str(u): float(f["value"]) for u, f in ((e or {}).get("figures") or {}).items()
+            if isinstance(f, Mapping) and isinstance(f.get("value"), (int, float))}
+    return figs or None
+
+
+def _waste_window(ws: Path, days: list[str], pool_id: str, entry: str,
+                  unit: Optional[str] = None) -> dict[str, Any]:
+    """The waste entry's figures over `days`, in one unit: `unit`, or else
+    the newest day's, when the entry has one figure that day. The same shape
+    as `_window`; waste is never met or missed, so it has no target."""
+    found = [(d, f) for d in days
+             if (f := _waste_figures(ws, d, pool_id, entry)) is not None]
+    if unit is None and found and len(found[-1][1]) == 1:
+        unit = next(iter(found[-1][1]))
+    vals = [f[unit] for _d, f in found if unit in f]
+    kept = [d for d, f in found if unit in f]
+    return {"days": kept, "missing": [d for d in days if d not in kept],
+            "median": statistics.median(vals) if vals else None, "target": None,
+            "unit": unit, "met_days": 0, "missed_days": 0,
+            "units_seen": sorted({u for _d, f in found for u in f})}
+
+
 def _lower_is_better(target: Any) -> Optional[bool]:
     try:
         op, _t, _u = goalmod.parse_target(target)
@@ -255,19 +323,37 @@ def _meets(value: float, target: Any) -> Optional[bool]:
     return goalmod._meets(value, op, t)
 
 
-def compare(ws: Path, pool_id: str, goal_id: str, shipped: str, due: str) -> dict[str, Any]:
+def compare(ws: Path, pool_id: str, goal_id: str, shipped: str, due: str,
+            entry: Optional[str] = None, unit: Optional[str] = None) -> dict[str, Any]:
+    """The goal's median before and after the change. For the goal `waste`,
+    `entry` names the waste entry (and `unit` its figure, when it has more
+    than one), read from verdict/waste.json."""
     s, e = date.fromisoformat(shipped), date.fromisoformat(due)
+    after_days = _days(s + timedelta(days=1), e)
+    before_days = _days(s - timedelta(days=BEFORE_DAYS), s - timedelta(days=1))
     # The days before are read in the unit of the days after, so the two
     # medians and the target are in one unit.
-    after = _window(ws, _days(s + timedelta(days=1), e), pool_id, goal_id)
-    before = _window(ws, _days(s - timedelta(days=BEFORE_DAYS), s - timedelta(days=1)),
-                     pool_id, goal_id, unit=after["unit"])
+    if goal_id == wastemod.GOAL_ID and entry:
+        after = _waste_window(ws, after_days, pool_id, entry, unit)
+        before = _waste_window(ws, before_days, pool_id, entry, after["unit"])
+        name = f"waste entry {entry}" + (f" ({after['unit']})" if after["unit"] else "")
+    else:
+        after = _window(ws, after_days, pool_id, goal_id)
+        before = _window(ws, before_days, pool_id, goal_id, unit=after["unit"])
+        name = goal_id
     out = {"pool_id": pool_id, "goal": goal_id, "before": before, "after": after,
            "target": after["target"] or before["target"]}
+    if entry is not None:
+        out["entry"] = entry
     if before["median"] is None or after["median"] is None:
         side = "before" if before["median"] is None else "after"
-        out.update(change=None, rel_change=None,
-                   why=f"no stored value of {goal_id} on pool {pool_id} {side} the change")
+        why = f"no stored value of {name} on pool {pool_id} {side} the change"
+        units = after.get("units_seen")
+        if goal_id == wastemod.GOAL_ID and after["unit"] is None and units \
+                and len(units) > 1:
+            why += (f": the entry has more than one figure ({', '.join(units)}), so "
+                    "gain_check.unit must name one")
+        out.update(change=None, rel_change=None, why=why)
         return out
     b, a = before["median"], after["median"]
     out["change"] = a - b
@@ -285,7 +371,7 @@ def gain_result(cmp: Mapping[str, Any], gc: Mapping[str, Any]) -> tuple[Optional
         return None, "the value before the change was zero, so a share of it can't tell"
     shown = f"{got * 100:+.1f}%" if kind == "rel" else f"{got:+.4g}"
     ok = got <= need if need < 0 else got >= need
-    return ok, (f"{gc['goal']} moved {shown} (predicted {gc['change']}, held at "
+    return ok, (f"{gain_label(gc)} moved {shown} (predicted {gc['change']}, held at "
                 f"{gc['holds_if']} or better)")
 
 
@@ -341,7 +427,8 @@ def measure(ws: Path, case: Mapping[str, Any], shipped: str, due: str) -> dict[s
         out["gain"] = {"held": None, "why": "the plan gives no gain_check, so the gain is not "
                                             "measured by itself"}
     else:
-        cmp = compare(ws, case["pool_id"], gc["goal"], shipped, due)
+        cmp = compare(ws, case["pool_id"], gc["goal"], shipped, due,
+                      entry=gc.get("entry"), unit=gc.get("unit"))
         held, why = gain_result(cmp, gc)
         out["gain"] = {"held": held, "why": why, "measure": cmp}
     pools = [case["pool_id"]] + [str(p) for p in case.get("also_pools") or []]
@@ -507,7 +594,8 @@ def check(ws: Path, case_id: str, *, day: str, at: Optional[str] = None,
     g = m["gain"].get("measure") or {}
     # Missing is never zero: no stored value on either side leaves it None.
     own = None if g.get("change") is None else {
-        "goal": g["goal"], "held": m["gain"]["held"], "change": g["change"],
+        "goal": g["goal"], **({"entry": g["entry"]} if g.get("entry") else {}),
+        "held": m["gain"]["held"], "change": g["change"],
         "rel_change": g["rel_change"], "before": g["before"]["median"],
         "after": g["after"]["median"], "up_to": due}
     # The prediction check's record (ascender/sim/prediction.py) stays: it
