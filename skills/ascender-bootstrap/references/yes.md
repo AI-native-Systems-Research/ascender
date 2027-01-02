@@ -10,12 +10,12 @@ yes in their own words.
 `skills link` and `skills unlink`, `bootstrap guard` (the write and
 `--owner-set-up`), `cluster discover approve`, `cluster change approve`,
 `bootstrap files approve`, `rules adopt`, `bootstrap baselines`,
-`rules baselines-adopt`, `objective confirm`, `bootstrap cost`, and the
+`rules baselines-adopt`, `objective confirm`, `bootstrap cost`,
+`record so-far` (today's data so far, `references/so-far.md`), and the
 fast path's `fast start` and `fast approve`.
 
 These keep the code in the owner's reply, as before:
 
-- `record so-far` (today's data so far, `references/so-far.md`).
 - The standing rule (`references/standing-rule.md`). It gives you new
   powers.
 - Every go card in the inbox, `cluster-change` cards too, and every
