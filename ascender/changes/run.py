@@ -292,7 +292,8 @@ _POOL_CHOICES = {
         ("declare", "watch it: add its pool to cluster.yaml. Give `value:` a new ID to name "
                     "the pool; with no value it is named after the namespace (this widens the "
                     "daily reads, so it is your go, A6)"),
-        ("not-watched", "leave it out; it is asked about again only if it goes and comes back")],
+        ("not-watched", "leave it out; it is not asked about again, also when its servers go "
+                        "and come back")],
     "pool-no-servers": [("retire", "the pool is gone: retire it (and its EPPs) in "
                                    "cluster.yaml"),
                         ("fix", "its servers carry another label: give "
@@ -539,6 +540,39 @@ def _quiet_kept(ws: Path, new: list[dict[str, Any]]) -> list[dict[str, Any]]:
             t = dict(t, quiet=True, quiet_why=f"kept as separate pools on {d.get('who')}'s "
                                               f"word ({str(ev.get('at'))[:10]}): "
                                               f"\"{d.get('quote')}\"")
+        out.append(t)
+    return out
+
+
+def _quiet_not_watched(ws: Path, day: str, new: list[dict[str, Any]]
+                       ) -> list[dict[str, Any]]:
+    """Servers in a namespace no pool is in, for a namespace the owner
+    answered `not-watched` on an earlier day's card (issue #423): quiet, so
+    no new card asks again when its servers go and come back. The day's
+    view still shows its line, and `ascender cluster change draft` still
+    adds the pool if the owner changes their mind."""
+    if not any(t.get("kind") == "servers-undeclared-ns" for t in new):
+        return new
+    said = {str((e.get("detail") or {}).get("item_id")): e
+            for e in ledger.read(ledger.workspace_events(ws))
+            if e.get("kind") == "change-answered"
+            and (e.get("detail") or {}).get("kind") == "pool-change"
+            and (e.get("detail") or {}).get("choice") == "not-watched"}
+    if not said:
+        return new
+    left_out: dict[tuple[str, ...], Mapping[str, Any]] = {}
+    for it, t in placed.pool_cards(ws):
+        ev = said.get(str(it.get("item_id")))
+        if ev is not None and t.get("kind") == "servers-undeclared-ns" \
+                and str(it.get("day")) < day:
+            left_out.setdefault(tuple(str(x) for x in t.get("key") or []), ev)
+    out = []
+    for t in new:
+        ev = left_out.get(tuple(str(x) for x in t.get("key") or [])) \
+            if t.get("kind") == "servers-undeclared-ns" else None
+        if ev is not None:
+            t = dict(t, quiet=True, quiet_why=f"left out on {ev.get('who')}'s word "
+                                              f"({str(ev.get('at'))[:10]}): not-watched")
         out.append(t)
     return out
 
@@ -794,6 +828,7 @@ def process_day(ws: Path, day: str, *, cluster: scope.Cluster, days: list[str],
             look_back=look_back)
         new += _overlap_cards(ws, day, pnow, new, cid, at)
         new = _quiet_kept(ws, new)
+        new = _quiet_not_watched(ws, day, new)
     else:
         new, gone, unknown = [], [], []
     doc["config"], doc["versions"], doc["metrics"] = cdiff, vdiff, mdiff
