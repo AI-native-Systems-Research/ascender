@@ -11,7 +11,7 @@ One run does this, in order:
      endpoint lists, one in a namespace that holds a declared pool is
      watched as a provisional pool (step 3 below); any other is reported,
      never watched: watching a new namespace widens the daily reads, so it
-     needs your go (A6).
+     needs your go (A6, A7).
    - Which servers belong to which pool (core.traffic.infer_servers, C2). A
      server in no pool or in two is reported. An inferred label is marked
      "inferred, not confirmed".

@@ -253,7 +253,7 @@ _POOL_CHOICES = {
         ("declare", "watch it: add it to cluster.yaml. Give `value:` a declared pool's ID to add "
                     "the InferencePool to that pool, or a new ID to name a new pool; with no "
                     "value it is named after the InferencePool (a new namespace widens the "
-                    "daily reads, so it is your go, A6)"),
+                    "daily reads, so it is your go, A6, A7)"),
         ("not-watched", "leave it out; it is not asked about again unless it changes")],
     "unmapped-epp": [("fix", "say which pool it serves in cluster.yaml"),
                      ("not-watched", "leave it out")],
@@ -291,7 +291,7 @@ _POOL_CHOICES = {
     "servers-undeclared-ns": [
         ("declare", "watch it: add its pool to cluster.yaml. Give `value:` a new ID to name "
                     "the pool; with no value it is named after the namespace (this widens the "
-                    "daily reads, so it is your go, A6)"),
+                    "daily reads, so it is your go, A6, A7)"),
         ("not-watched", "leave it out; it is not asked about again, also when its servers go "
                         "and come back")],
     "pool-no-servers": [("retire", "the pool is gone: retire it (and its EPPs) in "

@@ -216,6 +216,7 @@ STILL_ASKS = (
     "any launch that is not a simulator run",
     "a rung 3 hand-off (and it needs someone present)",
     "filing an issue on GitHub",
+    "a pool in a namespace no pool is in: watching it widens the daily reads (A6, A7)",
     "promoting a rule to the shared library",
     "a fact drafted by the sweep or by hand",
     "ending a finding a change paused as resolved, or starting it again on new evidence",
