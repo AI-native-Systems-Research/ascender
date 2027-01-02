@@ -17,7 +17,8 @@ flag is about waste, or when every flag is traffic growth: a growth
 finding goes on with its "load xk" lead.
 
 **Waste flags.** A flag is about waste when it is an open headroom entry,
-or a rule's flag whose rule serves `cost`. It links only to waste when no
+a role's room flag (room at its busiest time, ascender/room.py), or a
+rule's flag whose rule serves `cost`. It links only to waste when no
 service goal of the pool comes from it too. In a pool whose waste is not
 on:
 
@@ -101,10 +102,11 @@ def _source(sig: Mapping[str, Any]) -> Optional[str]:
 
 
 def about_waste(sig: Mapping[str, Any], serves: Mapping[str, tuple[str, ...]]) -> bool:
-    """An open headroom entry, or a rule's flag whose rule serves cost."""
+    """An open headroom entry, a role's room flag, or a rule's flag whose
+    rule serves cost."""
     key = sig.get("key") or {}
     source = _source(sig)
-    if source == "headroom":
+    if source in ("headroom", "room"):
         return sig.get("level") == "open"
     if source in ("rule_pack", "busy") and key.get("rule") is not None \
             and key.get("goal") is None:

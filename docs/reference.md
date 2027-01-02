@@ -1398,7 +1398,8 @@ it hides (`hides`), and the simulator exit refuses it. `no-effect`
 `goal` names one of the pool's goals (`value:`), `add-goal` says to add one
 first, as an objective change, `close` closes the finding as
 nothing to do. A growth finding needs neither. A flag about waste only
-(an open headroom entry, or a rule that serves only cost) opens nothing in
+(an open headroom entry, a role with room at its busiest time, or a rule
+that serves only cost) opens nothing in
 a pool whose waste is `off`. In a pool with no `waste` key it waits, and
 one question per pool (`waste-goal`) asks whether waste is a goal there.
 It is asked only once objective.yaml is confirmed, and not again while
@@ -2273,6 +2274,15 @@ finding's question names the lead when the check, on the newest stored day
 of the finding's idle-server flags, says `room`, and says why not when no
 role has room. It is a filter for what is worth testing; the twin run
 still decides whether the goals hold with one server fewer.
+
+Each day, a role with `room` also raises a flag (source `room`, one per
+role, in `signals/<day>.json`); `no room` and `can't tell` raise none. The
+flag is about waste, so the pool's waste key decides whether it opens a
+finding, as for an open headroom entry. It is an idle-server flag, so its
+finding gets the "one server fewer" lead. It only watches when the pool's
+waste goal says `servers: fixed`, or keeps spare every server the role
+could lose (`keep_spare`). To keep one role's flag only watching, list it
+in `rules/watch-only.yaml` (`source: room`, `id: decode`).
 
 **Checking the prediction after a real change.** At the verdict, a
 finding with a finished `blis` run keeps its prediction (`prediction` in
