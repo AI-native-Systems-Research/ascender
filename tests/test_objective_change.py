@@ -399,3 +399,36 @@ def test_a_no_after_a_yes_on_the_same_draft_is_stopped_not_already(ws, tmp_path,
     rc, out = _cli(capsys, ws, "reject", res["name"], "--digest", code, "--who", WHO)
     assert rc == 1 and "STOPPED:" in out and "already approved" in out, out
     assert (ws / objective.FILE).read_bytes() == after and not _events(ws, oc.REJECTED)
+
+
+def test_a_pool_that_joins_later_gets_its_goals_and_the_others_keep_theirs(ws, tmp_path):
+    # #423: pine (its own namespace) joins after the goals were confirmed
+    # for oak and elm. Adding pine's goals changes nothing for oak or elm.
+    p = ws / objective.FILE
+    doc = yaml.safe_load(p.read_text())
+    pine = doc["pools"].pop("pine")
+    p.write_text(yaml.safe_dump(doc, sort_keys=False))
+    before = yaml.safe_load(p.read_text())["pools"]
+    q = _oak_case(ws)
+    main_goal.refresh_open(ws, at=AT)
+    assert q.get("oak-a")["goal"]["goal_id"] == "ttft-p95"
+
+    def add_pine(d):
+        d["pools"]["pine"] = pine
+    res = _draft(ws, tmp_path, add_pine)
+    text = "\n".join(res["lines"])
+    assert "pool pine:" in text and "goal errors added: Under 0.2% of requests fail." in text
+    assert "2026-11-14: now (no such goal); new met (0.050%)" in text
+    assert "pool oak:" not in text and "pool elm:" not in text
+    [drafted] = _events(ws, oc.DRAFTED)
+    assert drafted["detail"]["pools"] == ["pine"]
+
+    out = oc.decide(ws, res["name"], "approve", digest=res["code"], who=WHO,
+                    quote=f"yes {res['code']}", at="2026-11-24T10:00:00Z")
+    assert out["state"] == "approved" and out["goals_moved"] == []
+    after = yaml.safe_load(p.read_text())["pools"]
+    assert after["pine"] == pine
+    assert {k: after[k] for k in ("oak", "elm")} == before
+    assert objective.checked(yaml.safe_load(p.read_text()),
+                             oc.scope.load_cluster(ws / "cluster.yaml")) == []
+    assert q.get("oak-a")["goal"]["goal_id"] == "ttft-p95"
