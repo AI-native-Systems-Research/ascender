@@ -765,6 +765,13 @@ def test_a_draft_with_every_part_and_the_bundle(owner):
     assert re.search(r"pool app: on today's data so far, errors is [0-9.]+%[^,]*, "
                      r"so this goal would be missed", got["out"]), got["out"]
     assert mine[2]["target"] == "< 0.5 %"
+    # Waste is on for every pool, at the lowest priority, and the summary
+    # says so, so the owner can drop it (#491).
+    for pid in ("app", "solo"):
+        assert goals["pools"][pid]["waste"] == {"state": "on", "servers": "may-change",
+                                                "keep_spare": 0}
+    assert "waste" not in [g["id"] for g in mine]
+    assert "Waste is a goal for app, solo: the lowest priority" in got["out"], got["out"]
 
     # The summary says what was left at a default.
     for words in ("no clones in repos.yaml", "cost values empty", "The guard",
@@ -968,6 +975,27 @@ def test_the_answers_file_holds_goal_overrides(owner):
     assert "starting points, not targets from your data" in got["out"]
 
 
+def test_dropping_waste_leaves_the_pool_with_no_waste_key(owner):
+    o = owner
+    _yes1(o)
+    o.make_token()
+    first = _draft(o)
+    answers = fast.stage(o.ws) / "answers.yaml"
+    doc = yaml.safe_load(answers.read_text())
+    doc["goals"] = {"app": {"drop": ["waste"]}}
+    answers.write_text(yaml.safe_dump(doc))
+    got = _draft(o)
+    goals = yaml.safe_load((fast.stage(o.ws) / "objective.yaml").read_text())
+    # Nobody turned waste off by name, so the key is left out, not "off".
+    assert "waste" not in goals["pools"]["app"]
+    assert [g["id"] for g in goals["pools"]["app"]["goals"]] == ["ttft-p95", "tpot-p95",
+                                                                 "errors"]
+    assert goals["pools"]["solo"]["waste"]["state"] == "on"
+    assert "pool app: waste is left out, as you said" in got["out"], got["out"]
+    assert "Waste is a goal for solo:" in got["out"]
+    assert got["code"] != first["code"]
+
+
 # --------------------------------------------------------------------------- #
 # Yes 2
 # --------------------------------------------------------------------------- #
@@ -1035,6 +1063,12 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     assert (o.ws / "rules" / "fitted.yaml").is_file()
     assert (o.ws / "objective.yaml").is_file() and \
         yaml.safe_load((o.ws / "objective.yaml").read_text())["status"] == "confirmed"
+    # Waste is a goal of each pool once confirmed, after every service goal.
+    from ascender.cases import store
+    ranked = store.goal_priorities(o.ws)
+    assert sorted(ranked) == ["app", "solo"]
+    for pid, ranks in ranked.items():
+        assert max(ranks, key=ranks.get) == "waste", (pid, ranks)
     for pid in ("app", "solo"):
         assert (o.ws / "baselines" / pid / "rule-pack.yaml").is_file()
         assert (o.ws / "cost-models" / f"{pid}.yaml").is_file()

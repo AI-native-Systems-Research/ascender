@@ -115,7 +115,8 @@ role, or any split of servers, that came from a name.
    Read the summary to the owner: the pools (any prefill/decode pair
    joined as one pool), the fit (which rules are on, off or blind, and any
    metric stuck at zero), the goals (and any goal the pool already misses
-   today — the target does not move), what was left at a default, the
+   today — the target does not move; waste is on as the lowest goal, and
+   the owner may drop it), what was left at a default, the
    guard and the skill links.
 6. **Tweak, in plain words.** The owner may change anything before saying
    yes. Redraft with the matching option and show the new code:
@@ -124,6 +125,7 @@ role, or any split of servers, that came from a name.
    | --- | --- |
    | "Make the TTFT goal 3 s" / "drop the errors goal" | edit `bootstrap/fast/stage/answers.yaml` (`goals:` under the pool: `targets:`/`drop:`/`add:`), then draft again |
    | "Latency matters most, then cost" | same, `priorities:` in the answers file |
+   | "Don't track waste for pool P" | same, `waste` in `drop:` under the pool |
    | "GPUs cost $2.50 an hour" | `--set cost.usd_per_gpu_hour=2.5 --pool <P>` |
    | "Turn off rule X for pool P" | `--rule-off P:X` (level changes wait for the ascender-rule-change skill) |
    | "Don't watch pool P" | `--drop P` |
