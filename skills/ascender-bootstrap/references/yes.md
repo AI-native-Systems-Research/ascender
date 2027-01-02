@@ -13,7 +13,7 @@ yes in their own words.
 `rules baselines-adopt`, `objective confirm`, `bootstrap cost`,
 `record so-far` (today's data so far, `references/so-far.md`), the
 fast path's `fast start` and `fast approve`, and a go on a `cluster-change`
-card with `ascender inbox answer --digest` (`ascender-inbox`).
+card with `ascender inbox answer` and `--digest` (`ascender-inbox`).
 
 These keep the code in the owner's reply, as before:
 
