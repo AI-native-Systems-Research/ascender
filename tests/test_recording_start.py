@@ -236,6 +236,11 @@ def test_the_write_keeps_the_other_keys_backs_up_and_logs_an_event(env):
     assert len(ev) == 1 and ev[0]["who"] == "Avery" and ev[0]["event_id"] == res["event"]
     assert start.KIND in report.EVENT_KINDS
     assert ev[0]["detail"]["old"] == DAYS[2] and ev[0]["detail"]["new"] == DAYS[0]
+    from ascender import owner_files                                     # issue #426
+    assert ev[0]["detail"][owner_files.KEY] == [{
+        "file": "recording.yaml",
+        "sha256_before": owner_files.sha(RECORDING.format(start=DAYS[2]).encode()),
+        "sha256_after": owner_files.sha(RECORDING.format(start=DAYS[0]).encode())}]
 
 
 def test_nothing_to_change_writes_nothing(env):

@@ -71,6 +71,10 @@ def test_the_owner_adopts_a_draft_with_its_short_code(ws):
     [ev] = _events(ws)
     assert ev["who"] == WHO and ev["source"] == "chat" and ev["detail"]["short_code"] == pv["code"]
     assert ev["detail"]["reply_has_code"] is True
+    from ascender import owner_files                                     # issue #426
+    assert ev["detail"][owner_files.KEY] == [{
+        "file": "baselines/maple/rule-pack.yaml", "sha256_before": owner_files.sha(before),
+        "sha256_after": owner_files.sha(facts.baselines_path(ws, "maple").read_bytes())}]
     assert bu.preview(ws, pool="maple")["changed"] is False                # twice: nothing new
 
 

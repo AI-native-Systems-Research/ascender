@@ -23,16 +23,19 @@ Its parts, in this order:
     needs you       steps waiting on the owner, and each inbox card not
                     handled yet, by its ID and state (never its text)
     not the normal path
-                    the agent's closed notes, and days that were missed
-                    and recorded later
+                    the agent's closed notes, days that were missed and
+                    recorded later, and each owner's file edited by hand
+                    (ascender/owner_files.py)
     still in force  the agent's open notes, and each rule that is off or
                     blind, with its reason
     set up          each step that is done
     to watch        days still incomplete, days recorded but never judged,
                     verdicts with no day folder, cost values left empty,
-                    and a CA bundle set in the environment that cluster.yaml
-                    does not name
-    can't know      what the records cannot show
+                    a CA bundle set in the environment that cluster.yaml
+                    does not name, and owner's files no event says Ascender
+                    wrote
+    can't know      what the records cannot show, and each owner's file
+                    whose last write logged no hash
 
 A note is the agent's own word, never checked: the report shows each as
 "the agent said". `note add` writes one `bootstrap-note-added` event in the
@@ -79,7 +82,6 @@ CA_VARS = ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 CANT_KNOW = (
     "anything done outside Ascender's commands that the agent did not write down "
     "as a note",
-    "whether a file was edited by hand: the hand-edit check is not built yet",
     "what was said in chat, and what changed in the cluster since it was last read",
 )
 
@@ -315,15 +317,33 @@ def _status(ws: Path, environ: Mapping[str, str], today: Optional[date],
                     lambda: status.status(ws, environ=environ, today=today, repo=repo), None)
 
 
+def _hand_edits(ws: Path, events: list[dict[str, Any]],
+                unread: list[str]) -> list[dict[str, Any]]:
+    from ascender import owner_files
+    return _guarded("the hand-edit check", unread,
+                    lambda: owner_files.check(ws, events), [])
+
+
+def _when(w: Optional[Mapping[str, Any]]) -> str:
+    return f"{w.get('kind')} at {w.get('at')}" if w else "?"
+
+
+def _edit_text(name: str, e: Mapping[str, Any]) -> str:
+    tail = f" and before {_when(e['before'])}" if e["before"] else " (it is still so now)"
+    return f"{name} was edited by hand after {_when(e['after'])}{tail}"
+
+
 def off_path(ws: Path, *, today: Optional[date] = None) -> int:
     """How many things the records show off the normal path: the agent's
-    notes, open or closed, and days missed and recorded later. These are the
-    report's "not the normal path" part and its open notes. It is the count
-    `bootstrap status` gives in one line; it does not call status, and it
-    reads local files only."""
+    notes, open or closed, days missed and recorded later, and hand edits
+    of the owner's files. These are the report's "not the normal path" part
+    and its open notes. It is the count `bootstrap status` gives in one
+    line; it does not call status, and it reads local files only."""
     unread: list[str] = []
     day = today or datetime.now(timezone.utc).date()
-    return len(notes(read_events(ws, unread))) + len(_days(ws, day, unread)["missed_then_done"])
+    events = read_events(ws, unread)
+    return (len(notes(events)) + len(_days(ws, day, unread)["missed_then_done"])
+            + sum(len(f["edits"]) for f in _hand_edits(ws, events, unread)))
 
 
 def again(ws: Path) -> str:
@@ -388,7 +408,19 @@ def build(ws: Path, *, environ: Optional[Mapping[str, str]] = None,
         parts["watch"].append(_item(f"{var} is set in this environment, but cluster.yaml "
                                     "names no prometheus.ca_bundle: the scheduled run, "
                                     "which may not have it set, may fail to reach Prometheus"))
-    parts["cant_know"] = [_item(t) for t in CANT_KNOW]
+    from ascender import owner_files
+    checked = _hand_edits(ws, events, unread)
+    for f in checked:
+        for e in f["edits"]:
+            parts["not_normal"].append(_item(_edit_text(f["file"], e)))
+    loose = [f["file"] for f in checked if f["state"] == owner_files.NOT_ASCENDER]
+    if loose:
+        parts["watch"].append(_item("not written by Ascender's commands (no event names them): "
+                                    + ", ".join(loose)))
+    parts["cant_know"] = [_item(t) for t in CANT_KNOW] + [
+        _item(f"whether {f['file']} was edited by hand: its last write "
+              f"({_when(f['last'])}) was logged before writes logged hashes")
+        for f in checked if f["state"] == owner_files.CANT_TELL]
     return {"schema": SCHEMA, "workspace": str(ws), "made_at": ledger.now_text()
             if now is None else moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "again": again(ws),

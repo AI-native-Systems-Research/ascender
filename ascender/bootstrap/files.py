@@ -89,7 +89,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import yaml
 
-from ascender import ledger, unattended
+from ascender import ledger, owner_files, unattended
 from detectors.core import files as fileio
 from detectors.core import scope
 from detectors.core import cli_args
@@ -766,6 +766,8 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
     detail = {"draft": f"{ROOT}/{DRAFT}", "sha256": sha, "short_code": code,
               "quote": str(quote), "by": meta.get("by"), "written": written,
               "left_alone": left, "files": {n: meta["files"][n] for n in written},
+              owner_files.KEY: [owner_files.stamp(ws, ws / n, None, datas[n])
+                                for n in written],
               "lines": meta.get("lines") or [],
               "notes": meta.get("notes") or []}
     if bundle is not None:

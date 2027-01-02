@@ -71,10 +71,12 @@ from typing import Any, Mapping, Optional
 import yaml
 
 from detectors.core import files, scope, timing
+from ascender import owner_files
 
 FILE = "objective.yaml"
 STATUSES = ("draft", "confirmed")
 CONFIRMED = "objective-confirmed"     # the event kind
+DRAFTED = "objective-drafted"         # `ascender objective draft` wrote the draft
 CODE_LEN = 12
 #: Every top-level `status:` line, and the one `confirm` changes.
 _STATUS_KEY = re.compile(r"^status[ \t]*:", re.M)
@@ -451,11 +453,15 @@ def fill(pools: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
 
 
 def draft(workspace: Path, answers: Mapping[str, Any], *, now: Optional[str] = None,
-          said: Optional[list[str]] = None, source: str = "interview") -> Path:
+          said: Optional[list[str]] = None, source: str = "interview",
+          log: bool = False) -> Path:
     """Write objective.yaml as a draft, with what the owner left out filled
     in (`fill`; its lines go in `said`, when given). Refuses bad answers and
     a confirmed file. `source` names where the answers came from (the
-    interview, or the fast path's starter goals)."""
+    interview, or the fast path's starter goals). With `log`, one
+    `objective-drafted` event records the file's sha256 before and after
+    (`ascender objective draft`; the fast path drafts into its own folder
+    and logs nothing here)."""
     workspace = Path(workspace)
     cluster = scope.load_cluster(workspace / "cluster.yaml")
     old = load(workspace)
@@ -470,7 +476,15 @@ def draft(workspace: Path, answers: Mapping[str, Any], *, now: Optional[str] = N
     text = ("# Each pool's goals. Drafted from the owner's interview answers.\n"
             "# status stays `draft` until the owner's yes (`ascender objective confirm`).\n"
             + yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+    before = owner_files.read(workspace / FILE)
     path = files.atomic_write_text(workspace / FILE, text)
+    if log:
+        from ascender import ledger
+        ledger.append(ledger.workspace_events(workspace), [ledger.make(
+            DRAFTED, who="agent", source="agent", cluster_id=cluster.cluster_id,
+            pool_id=ledger.CLUSTER, at=doc["drafted_at"],
+            detail={"file": FILE, "source": str(source), "pools": sorted(pools),
+                    owner_files.KEY: [owner_files.stamp(workspace, path, before)]})])
     if said is not None:
         said += filled
     return path
@@ -671,7 +685,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
     except cluster_change.ClusterChangeError as exc:
         raise ObjectiveError(str(exc)) from None
     workspace = Path(workspace)
-    if draft_text is not None and not (workspace / FILE).exists():
+    before = owner_files.read(workspace / FILE)
+    if draft_text is not None and before is None:
         files.atomic_write_text(workspace / FILE, str(draft_text))
     r = _ready(workspace)
     if r["status"] == "confirmed":
@@ -695,7 +710,8 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
     detail = {"file": FILE, "sha256": sha, "confirmed_sha256": after,
               "short_code": code, "quote": str(quote),
               "pools": sorted(r["doc"].get("pools") or {}),
-              "lines": r["lines"]}
+              "lines": r["lines"],
+              owner_files.KEY: [owner_files.stamp(workspace, workspace / FILE, before)]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
     else:
@@ -734,7 +750,7 @@ def _cmd_draft(args: argparse.Namespace) -> int:
     answers = yaml.safe_load(Path(args.answers).read_text(encoding="utf-8")) or {}
     said: list[str] = []
     try:
-        path = draft(ws, answers, said=said)
+        path = draft(ws, answers, said=said, log=True)
     except ObjectiveError as exc:
         print(f"STOPPED: {exc}")
         return 1

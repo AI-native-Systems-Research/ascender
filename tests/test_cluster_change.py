@@ -347,6 +347,9 @@ def test_a_valid_go_writes_the_file_keeps_the_old_copy_and_logs_the_event(ws):
     assert ev["who"] == WHO and ev["source"] == "chat" and ev["detail"]["quote"] == quote
     assert ev["detail"]["cluster_before_sha256"] == cc._sha(CLUSTER.encode())
     assert ev["detail"]["cluster_sha256"] == cc._sha(new.encode())
+    assert ev["detail"]["owner_files"] == [{"file": "cluster.yaml",    # issue #426
+                                            "sha256_before": cc._sha(CLUSTER.encode()),
+                                            "sha256_after": cc._sha(new.encode())}]
     assert ev["detail"]["sha256"] == res["sha256"] and ev["at"]
     assert inbox.status(ws, inbox.find_item(ws, res["item"])) == "handled"
     # Safe twice: the same go again changes nothing more.

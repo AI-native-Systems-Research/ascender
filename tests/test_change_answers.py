@@ -93,6 +93,23 @@ def test_confirm_epp_from_the_inbox_confirms_the_items_epp_and_marks_it_handled(
     assert len(_events(ws, "epp-confirmed")) == 1
 
 
+def test_confirm_epp_logs_cluster_yaml_hashes_and_is_not_a_hand_edit(ws):
+    """Issue #426: `pool confirm-epp` logs cluster.yaml's sha256 before and
+    after, so the hand-edit check does not take its write for a hand edit."""
+    from ascender import owner_files
+    from ascender.changes import rollout
+    _rollouts(ws)
+    before = (ws / "cluster.yaml").read_bytes()
+    rollout.confirm_epp(ws, pool_id="pine", epp="pine-epp-v9", since=D2, who=WHO, at=AT)
+    [ev] = _events(ws, "epp-confirmed")
+    assert ev["detail"][owner_files.KEY] == [{
+        "file": "cluster.yaml", "sha256_before": owner_files.sha(before),
+        "sha256_after": owner_files.sha((ws / "cluster.yaml").read_bytes())}]
+    [got] = [f for f in owner_files.check(ws, ledger.read(ledger.workspace_events(ws)))
+             if f["file"] == "cluster.yaml"]
+    assert got["state"] == owner_files.SAME and got["edits"] == []
+
+
 def test_a_split_day_needs_the_epp_in_value_then_confirms_it(ws):
     iid = _rollouts(ws)["oak"]
     _answer(ws, iid, choice="confirm-epp", who=WHO)

@@ -36,6 +36,12 @@ path" and "Still in force". A line that starts "the agent said" is a note:
 it was not checked. When the report names a file under "Could not read",
 say so.
 
+The report also checks the owner's files (`cluster.yaml`, `objective.yaml`,
+`rules/fitted.yaml` and the rest) against the hashes Ascender's commands
+log when they write one. A file changed since Ascender last wrote it is
+under "Not the normal path" as edited by hand. A file no event names is
+under "To watch". Tell the owner about each one; do not change the file.
+
 `ascender bootstrap status` adds one line when the records show something
 off the normal path, with the count and this command.
 

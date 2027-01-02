@@ -142,6 +142,9 @@ def test_approve_keeps_a_dated_copy_writes_one_event_and_twice_does_nothing(ws, 
     assert ev["detail"]["quote"] == f"yes {code}, loosen it"
     assert ev["detail"]["base_sha256"] == oc._sha(old)
     assert ev["detail"]["new_sha256"] == oc._sha(proposed)
+    assert ev["detail"]["owner_files"] == [{"file": objective.FILE,       # issue #426
+                                            "sha256_before": oc._sha(old),
+                                            "sha256_after": oc._sha(proposed)}]
     rc, out = _cli(capsys, ws, *args)
     assert rc == 0 and "already" in out
     assert len(_events(ws, oc.CHANGED)) == 1

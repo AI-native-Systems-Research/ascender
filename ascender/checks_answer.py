@@ -99,15 +99,20 @@ def set_on(ws: Path, on: Sequence[str], *, who: str, source: str,
         if not b.exists():
             files.atomic_write_bytes(b, data)
         backup = b.relative_to(ws).as_posix()
+    from ascender import owner_files
+    stamps = []
     if before != after:
         files.atomic_write_text(p, text)
+        stamps.append(owner_files.stamp(ws, p, data if had else None))
     if shape_text is not None:
         files.atomic_write_text(sp, shape_text)
+        stamps.append(owner_files.stamp(ws, sp, None))
     cid = scope.load_cluster(ws / "cluster.yaml").cluster_id
     detail = {"before": before, "after": after, "turned_on": [c for c in after
                                                               if c not in before],
               "turned_off": [c for c in before if c not in after], "item": item,
-              "backup": backup, "shape_written": shape_text is not None}
+              "backup": backup, "shape_written": shape_text is not None,
+              owner_files.KEY: stamps}
     ev = ledger.make(CHANGED, who=who, source=source, cluster_id=cid, pool_id=ledger.CLUSTER,
                      at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])

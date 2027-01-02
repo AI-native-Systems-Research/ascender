@@ -9,6 +9,9 @@ once, with its value, comments and layout kept (owner's answer, 2026-12-04).
 Only the key's own line changes. A file is left as it is, and said so, when
 Ascender cannot tell which line to change: two old-form keys, both the old
 and the new key, or YAML that does not read back the same after the change.
+Given the cluster's ID (the tick gives it), each rename writes one
+`cost-price-key-changed` event with the file's sha256 before and after, so the
+hand-edit check (ascender/owner_files.py) does not take it for a hand edit.
 """
 from __future__ import annotations
 
@@ -45,9 +48,14 @@ def rename_in_text(text: str) -> tuple[str, Optional[str]]:
     return new_text, None
 
 
-def rename_in_workspace(ws: Path) -> list[str]:
+RENAMED = "cost-price-key-changed"
+
+
+def rename_in_workspace(ws: Path, cluster_id: Optional[str] = None) -> list[str]:
     """Rename the key in every cost-models/*.yaml. One line per file renamed
-    or left as it is; none when nothing was to do."""
+    or left as it is; none when nothing was to do. With `cluster_id`, one
+    event per file renamed."""
+    from ascender import ledger, owner_files
     folder = Path(ws) / facts.COST_MODELS_DIR
     lines: list[str] = []
     for path in sorted(folder.glob("*.yaml")) if folder.is_dir() else []:
@@ -64,7 +72,14 @@ def rename_in_workspace(ws: Path) -> list[str]:
         if why_not:
             lines.append(f"Cost model {rel}: left as it is, since {why_not}.")
         elif new_text != text:
+            before = path.read_bytes()
             files.atomic_write_text(path, new_text)
+            if cluster_id is not None:
+                stamp = owner_files.stamp(ws, path, before)
+                ledger.append(ledger.workspace_events(ws), [ledger.make(
+                    RENAMED, who="tick", source="tick", cluster_id=cluster_id,
+                    pool_id=path.stem, key=[rel, stamp["sha256_before"]],
+                    detail={"file": rel, "key": PRICE_KEY, owner_files.KEY: [stamp]})])
             lines.append(f"Cost model {rel}: the GPU-hour price key is now {PRICE_KEY} "
                          "(the value is kept).")
     return lines

@@ -61,7 +61,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import yaml
 
-from ascender import ledger, unattended
+from ascender import ledger, owner_files, unattended
 from ascender.bootstrap import files as bfiles
 from detectors.core import facts, scope
 from detectors.headroom import config as hconfig
@@ -298,7 +298,9 @@ def write(ws: Path, pool_id: str, sets: Sequence[str] = (), *, digest: Optional[
     at = at or ledger.now_text()
     detail = {"sha256": p["sha256"], "short_code": p["code"],
               "quote": str(quote), "file": p["file"], "draft": p["draft"],
-              "set": p["set"], "still_empty": p["empty"]}
+              "set": p["set"], "still_empty": p["empty"],
+              owner_files.KEY: [owner_files.stamp(ws, ws / p["file"], None,
+                                                  p["text"].encode("utf-8"))]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
     else:

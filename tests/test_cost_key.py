@@ -107,3 +107,15 @@ def test_the_tick_renames_the_key_in_the_workspace_once(w):
     out = []
     tick.run(w.root, confirm=True, snapshot_run=snap, out=out.append)
     assert not [line for line in out if "cost-models/oak.yaml" in line]
+    # One event for the file renamed, with its hashes, so the hand-edit
+    # check does not take the tick's write for a hand edit (issue #426).
+    from ascender import ledger, owner_files, report
+    evs = [e for e in ledger.read(ledger.workspace_events(w.root))
+           if e["kind"] == costkey.RENAMED]
+    assert costkey.RENAMED in report.EVENT_KINDS
+    assert len(evs) == 1 and evs[0]["source"] == "tick" and evs[0]["pool_id"] == "oak"
+    assert evs[0]["detail"][owner_files.KEY] == [{
+        "file": "cost-models/oak.yaml", "sha256_before": owner_files.sha(OLD.encode()),
+        "sha256_after": owner_files.sha((folder / "oak.yaml").read_bytes())}]
+    [got] = [f for f in owner_files.check(w.root, evs) if f["file"] == "cost-models/oak.yaml"]
+    assert got["state"] == owner_files.SAME

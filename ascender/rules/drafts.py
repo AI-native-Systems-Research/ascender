@@ -709,7 +709,9 @@ def _approve(ws: Path, dr: Mapping[str, Any], *, who: str, source: str, head: st
             new = merge_fit_text(text, add)
             for pid in dr["pools"]:
                 facts.fitting_from_dict(yaml.safe_load(new), pid, "rules/fitted.yaml")
-        before = hashlib.sha256(fpath.read_bytes()).hexdigest()
+        from ascender import owner_files
+        before_bytes = fpath.read_bytes()
+        before = hashlib.sha256(before_bytes).hexdigest()
         if write_rules:
             target.parent.mkdir(parents=True, exist_ok=True)
             files.atomic_write_text(target, head + yaml.safe_dump(dr["rules"], sort_keys=False))
@@ -724,6 +726,7 @@ def _approve(ws: Path, dr: Mapping[str, Any], *, who: str, source: str, head: st
                     "approved_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
                     "fitted_before_sha256": before,
                     "fitted_sha256": hashlib.sha256(fpath.read_bytes()).hexdigest(),
+                    owner_files.KEY: [owner_files.stamp(ws, fpath, before_bytes)],
                     "item": item, "note": note, **dict(extra or {})})
         ledger.append(ledger.workspace_events(ws), [ev])
         return ev

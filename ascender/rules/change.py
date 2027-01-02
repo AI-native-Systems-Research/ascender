@@ -95,7 +95,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 import yaml
 
-from ascender import inbox, ledger
+from ascender import inbox, ledger, owner_files
 from ascender.rules import discover, drafts, replay as rp
 from detectors.core import facts, files, scope
 
@@ -880,6 +880,7 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str, source: s
                          pool_id=dr["pool"], key=["approve", name, now],
                          detail=dict(base, fitted_before_sha256=before,
                                      fitted_sha256=_sha_bytes(fpath.read_bytes()),
+                                     owner_files=[owner_files.stamp(ws, fpath, data)],
                                      recorded_late=False))
         ledger.append(ledger.workspace_events(ws), [ev])
     _close_item(ws, ref, now, item, f"approved ({ev['event_id']})")
@@ -1006,7 +1007,9 @@ def record(ws: Path, *, pool: str, rule: str, why: str, who: str, before_file: P
                 "sha256": None, "item": None,
                 "before_file": _shown(ws, bpath),
                 "before_file_sha256": _sha_bytes(bdata),
-                "fitted_now_sha256": _sha_bytes(fdata)})
+                "fitted_now_sha256": _sha_bytes(fdata),
+                # Nothing is written: the file as it is, so later writes chain on.
+                owner_files.KEY: [owner_files.stamp(ws, fpath, fdata, fdata)]})
     old_ids = {e["event_id"] for e in _events(ws)}
     state = "already" if ev["event_id"] in old_ids else "recorded"
     ledger.append(ledger.workspace_events(ws), [ev])
