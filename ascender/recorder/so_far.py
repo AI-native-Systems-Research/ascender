@@ -64,8 +64,9 @@ and you see what the rules say about today so far.
 not cover, so it needs the owner's yes. The first form changes nothing: it
 names the host, the day and the pools, and gives a short code (the first 12
 characters of a sha256 over the cluster, the host, the day and the pools).
-The second form records, with the owner's name and their words, which must
-hold the code. Refused unattended. One `so-far-captured` event says who,
+The second form records, with the owner's name and their words. The agent
+passes the code with `--digest`; the owner's words need not hold it (issue
+#418, `ascender/owner_words.py`). Refused unattended. One `so-far-captured` event says who,
 their words, the moment, the hours of data and how many requests were sent.
 """
 from __future__ import annotations
@@ -630,15 +631,15 @@ def _capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: st
     fastscope.gate_read(ws, "reading today's data so far",
                    host=p["host"], namespaces=[pool.namespace for pool in cluster.pools],
                    covered_by=covered_by, now=now, environ=environ)
+    has_code = None
     if covered_by is None:
+        from ascender import owner_words
         want = str(digest or "").strip().lower()
         if len(want) < CODE_LEN or not p["sha256"].startswith(want):
             raise SoFarError(f"the short code for this capture is {p['code']}, the answer names "
                              f"{want or 'none'}; nothing was read. Show the owner what it reads "
                              "first (`ascender record so-far` without --digest)")
-        if p["code"] not in str(quote or ""):
-            raise SoFarError(f"the owner's words do not hold the short code ({p['code']}); a "
-                             "yes names it")
+        has_code = owner_words.check(p["code"], quote, SoFarError)
     else:
         quote = f"covered by the fast-path read yes ({covered_by.get('detail', {}).get('short_code')})"
     sw = prepare(ws)
@@ -682,14 +683,16 @@ def _capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: st
     # back. The event goes first, so the owner's yes is kept even if removing
     # a big last capture is cut short.
     got = dict(info, snapshot=str(snap))
+    detail = {"day": day, "moment": moment, "from": p["from"], "hours": hours,
+              "short_code": p["code"], "sha256": p["sha256"], "quote": str(quote),
+              "requests": client.asked,
+              "host": p["host"], "snapshot": snap.relative_to(ws).as_posix()}
+    if covered_by is None:
+        detail["reply_has_code"] = has_code
     try:
         ledger.append(ledger.workspace_events(ws), [ledger.make(
             CAPTURED, who=who, source="chat", cluster_id=cluster.cluster_id,
-            pool_id="_cluster",
-            detail={"day": day, "moment": moment, "from": p["from"], "hours": hours,
-                    "short_code": p["code"], "sha256": p["sha256"], "quote": str(quote),
-                    "requests": client.asked,
-                    "host": p["host"], "snapshot": snap.relative_to(ws).as_posix()})])
+            pool_id="_cluster", detail=detail)])
     except (OSError, ValueError) as exc:
         got["not_logged"] = _why(exc)
     _drop_last(sw, out)
@@ -762,13 +765,14 @@ def _cmd(args: argparse.Namespace) -> int:
                 for line in stops:
                     print(f"  - {line}")
             print(f"short code: {p['code']}")
-            print(f"nothing is read until the owner says yes with the code {p['code']}; then:")
+            print(f"nothing is read until the owner says yes (the agent passes {p['code']} "
+                  "with --digest; their reply need not hold it). Then:")
             print(f"  ascender record so-far --digest {p['code']} --who <name> "
                   "--quote \"<their words>\"")
             return 0
         if args.who is None or args.quote is None:
-            print("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                  "with the code)")
+            print("STOPPED: the owner's yes needs --who (their name) and --quote (their words; "
+                  "they need not hold the code)")
             return 2
         got = capture(ws, digest=args.digest, who=args.who, quote=args.quote)
     except (SoFarError, FastError, unattended.Refused, scope.ScopeError, OSError, SafetyError,
@@ -778,6 +782,8 @@ def _cmd(args: argparse.Namespace) -> int:
             print(f"  {_kept(ws)}")
         return 2
     print(f"recorded today so far ({got['moment']}) into {got['snapshot']}")
+    from ascender import owner_words
+    print(owner_words.WARNING)
     if got.get("not_logged"):
         print(f"  but the {CAPTURED} event (who said go, and their words) could not be "
               f"written to the workspace's events: {got['not_logged']}")
@@ -811,6 +817,6 @@ def register(sub: "argparse._SubParsersAction") -> None:
     q.add_argument("--workspace", default=None)
     q.add_argument("--digest", default=None, help="the short code (12 characters)")
     q.add_argument("--who", default=None, help="the owner's name")
-    q.add_argument("--quote", default=None, help="the owner's reply, word for word, with the "
-                                                 "short code")
+    q.add_argument("--quote", default=None, help="the owner's reply, word for word (it need "
+                                                 "not hold the short code)")
     q.set_defaults(func=_cmd)
