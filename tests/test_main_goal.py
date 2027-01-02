@@ -442,6 +442,33 @@ def test_a_cache_rule_links_waste_never_a_limit(ws):
     assert (c["goal"]["goal_id"], c["goal"]["result"]) == ("waste", "not known")
 
 
+ROOM = dict(role="decode", pool="oak", cluster="madeup")   # a role with room (#492)
+
+
+def test_a_room_flag_links_the_waste_goal(ws):
+    flag = dict(_flag("sig-room", "room", **ROOM), level="open")
+    c = _get(ws, _case(ws, "oak-a", flag))
+    main_goal.refresh(c, main_goal.Context(ws), what="test")
+    assert c["signals"][0]["goals"] == [
+        {"goal_id": "waste", "from": "key",
+         "why": "the flag is about a server to spare, which is waste"}]
+    assert (c["goal"]["goal_id"], c["goal"]["step"]) == ("waste", "waste")
+    # A missed service goal linked by another flag still comes first.
+    both = _get(ws, _case(ws, "oak-b", dict(flag, fingerprint="sig-room-b"),
+                          _flag("sig-queue", "rule_pack", **QUEUE)))
+    _results(ws, DAY, **{"ttft-p95": "missed"})
+    main_goal.refresh(both, main_goal.Context(ws), what="test")
+    assert (both["goal"]["goal_id"], both["goal"]["step"]) == ("ttft-p95", "missed")
+
+
+@pytest.mark.parametrize("waste", [None, {"state": "off", "by": "Avery", "at": "2026-11-20"}])
+def test_a_room_flag_links_nothing_unless_waste_is_on(ws, waste):
+    _set_waste(ws, waste)
+    c = _get(ws, _case(ws, "oak-a", dict(_flag("sig-room", "room", **ROOM), level="open")))
+    main_goal.refresh(c, main_goal.Context(ws), what="test")
+    assert c["signals"][0]["goals"] == [] and c["goal"]["goal_id"] is None
+
+
 @pytest.mark.parametrize("state", ["on", True])
 def test_turning_waste_on_links_an_open_finding(ws, state):
     _set_waste(ws, None)

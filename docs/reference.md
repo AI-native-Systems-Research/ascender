@@ -1418,7 +1418,8 @@ Goals live on a finding's flags. A goal or SLO flag links the goal in its
 key; a rule's flag links each goal of the pool whose kind the rule serves
 (`serves` in `rules/generic/library.yaml`). A rule that serves `cost` links
 the pool's waste goal (`waste`) when its `waste` key is `on`, never a waste
-limit. The agent may link others when grouping. A goal's kind comes from
+limit. So does a room flag (a role with room at its busiest time). The agent
+may link others when grouping. A goal's kind comes from
 its metric: a time histogram is latency, an EPP error ratio is reliability,
 a headroom figure is a waste limit. `ascender objective check` names each
 goal with no kind: only the agent links it. The finding's main goal is
@@ -2279,7 +2280,9 @@ Each day, a role with `room` also raises a flag (source `room`, one per
 role, in `signals/<day>.json`); `no room` and `can't tell` raise none. The
 flag is about waste, so the pool's waste key decides whether it opens a
 finding, as for an open headroom entry. It is an idle-server flag, so its
-finding gets the "one server fewer" lead. It only watches when the pool's
+finding gets the "one server fewer" lead. When the pool's waste key is
+`on`, the flag links the waste goal, so that is the finding's main goal
+unless a linked service goal was missed. It only watches when the pool's
 waste goal says `servers: fixed`, or keeps spare every server the role
 could lose (`keep_spare`). To keep one role's flag only watching, list it
 in `rules/watch-only.yaml` (`source: room`, `id: decode`).

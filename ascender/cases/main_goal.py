@@ -11,6 +11,10 @@
                                    pool's waste goal `waste` when its waste
                                    key is "on" (#491), never one waste
                                    limit; and `telemetry` is a monitoring gap
+    room                           the pool's waste goal `waste` when its
+                                   waste key is "on" (from: key): a role
+                                   with room at its busiest time has a
+                                   server to spare (#492)
     anything else                  only the agent, when grouping (from:
                                    agent, with who and why)
 
@@ -173,9 +177,14 @@ def worked_out_links(sig: Mapping[str, Any], pool_goals: Mapping[str, Mapping[st
                      waste_on: bool = False) -> list[dict[str, Any]]:
     """The links a flag gets from its key or its rule, from objective.yaml now.
     `waste_on`: the pool's waste key is "on", so a rule that serves cost
-    links the waste goal too (never a waste limit)."""
+    links the waste goal too (never a waste limit), and so does a room flag."""
     key = sig.get("key") or {}
     source = sig.get("source") or key.get("source")
+    if source == "room":
+        if not waste_on:
+            return []
+        return [{"goal_id": WASTE, "from": FROM_KEY,
+                 "why": "the flag is about a server to spare, which is waste"}]
     gid = key.get("goal")
     if gid is not None and (source in GOAL_KEYED or source == "busy"):
         gid = str(gid)
