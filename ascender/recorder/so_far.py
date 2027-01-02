@@ -1,7 +1,7 @@
 """`ascender record so-far`: today's data so far, for a fresh cluster.
 
     ascender record so-far [--workspace W]
-    ascender record so-far [--workspace W] --digest CODE --who NAME --quote "..."
+    ascender record so-far approve [--workspace W] --digest CODE --who NAME --quote "..."
 
 The daily run records only finished UTC days, so on a fresh cluster nothing
 can be fitted or learned until the day after setup. The owner (2026-12-09)
@@ -66,7 +66,9 @@ names the host, the day and the pools, and gives a short code (the first 12
 characters of a sha256 over the cluster, the host, the day and the pools).
 The second form records, with the owner's name and their words. The agent
 passes the code with `--digest`; the owner's words need not hold it (issue
-#418, `ascender/owner_words.py`). Refused unattended. One `so-far-captured` event says who,
+#418, `ascender/owner_words.py`). The yes has its own first words,
+`record so-far approve`, so a rule in the agent tool can ask before it
+runs; the old form, `--digest` without `approve`, reads nothing. Refused unattended. One `so-far-captured` event says who,
 their words, the moment, the hours of data and how many requests were sent.
 """
 from __future__ import annotations
@@ -638,7 +640,7 @@ def _capture(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: st
         if len(want) < CODE_LEN or not p["sha256"].startswith(want):
             raise SoFarError(f"the short code for this capture is {p['code']}, the answer names "
                              f"{want or 'none'}; nothing was read. Show the owner what it reads "
-                             "first (`ascender record so-far` without --digest)")
+                             "first (`ascender record so-far`, without approve)")
         has_code = owner_words.check(p["code"], quote, SoFarError)
     else:
         quote = f"covered by the fast-path read yes ({covered_by.get('detail', {}).get('short_code')})"
@@ -746,10 +748,16 @@ def _cmd(args: argparse.Namespace) -> int:
     if why:
         print(f"STOPPED: {why}")
         return 2
+    from ascender import owner_words
+    approve = owner_words.is_yes(args)
+    if not approve and args.digest is not None:
+        print(owner_words.old_form("ascender record so-far"))
+        return 2
     try:
-        if args.digest is None:
+        if not approve:
             if args.who or args.quote:
-                print("STOPPED: --who and --quote go with --digest (the owner's yes)")
+                print("STOPPED: --who and --quote go with `ascender record so-far approve` "
+                      "(the owner's yes)")
                 return 2
             p = plan(ws)
             print(f"would read today's data so far from {p['host']}: the last 24 hours up to "
@@ -767,22 +775,21 @@ def _cmd(args: argparse.Namespace) -> int:
             print(f"short code: {p['code']}")
             print(f"nothing is read until the owner says yes (the agent passes {p['code']} "
                   "with --digest; their reply need not hold it). Then:")
-            print(f"  ascender record so-far --digest {p['code']} --who <name> "
+            print(f"  ascender record so-far approve --digest {p['code']} --who <name> "
                   "--quote \"<their words>\"")
             return 0
-        if args.who is None or args.quote is None:
-            print("STOPPED: the owner's yes needs --who (their name) and --quote (their words; "
-                  "they need not hold the code)")
+        if args.digest is None or args.who is None or args.quote is None:
+            print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
+                  "and --quote (their words; they need not hold the code)")
             return 2
         got = capture(ws, digest=args.digest, who=args.who, quote=args.quote)
     except (SoFarError, FastError, unattended.Refused, scope.ScopeError, OSError, SafetyError,
             rawdata.StopExport) as exc:
         print(f"STOPPED: {exc}")
-        if args.digest is not None:
+        if approve:
             print(f"  {_kept(ws)}")
         return 2
     print(f"recorded today so far ({got['moment']}) into {got['snapshot']}")
-    from ascender import owner_words
     print(owner_words.WARNING)
     if got.get("not_logged"):
         print(f"  but the {CAPTURED} event (who said go, and their words) could not be "
@@ -812,10 +819,12 @@ def _kept(ws: Path) -> str:
 
 
 def register(sub: "argparse._SubParsersAction") -> None:
+    from ascender import owner_words
     q = sub.add_parser("so-far", help="record today's data so far (a fresh cluster), apart "
                                       "from the days of record, on the owner's yes")
+    owner_words.add_approve(q)
     q.add_argument("--workspace", default=None)
-    q.add_argument("--digest", default=None, help="the short code (12 characters)")
+    q.add_argument("--digest", default=None, help="the short code (12 characters), with approve")
     q.add_argument("--who", default=None, help="the owner's name")
     q.add_argument("--quote", default=None, help="the owner's reply, word for word (it need "
                                                  "not hold the short code)")

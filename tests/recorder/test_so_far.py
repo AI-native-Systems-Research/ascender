@@ -145,10 +145,50 @@ def test_the_command_takes_a_plain_yes_and_warns(ws, monkeypatch, capsys):
     seen = {}
     monkeypatch.setattr(so_far, "capture", lambda w, **kw: seen.update(kw) or got)
     code = so_far.plan(ws)["code"]
-    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote="yes please")
+    args = argparse.Namespace(workspace=str(ws), yes_word="approve", digest=code, who=WHO,
+                              quote="yes please")
     assert so_far._cmd(args) == 0
     assert seen["quote"] == "yes please"
     assert owner_words.WARNING in capsys.readouterr().out
+
+
+def test_the_yes_has_its_own_first_words(ws, monkeypatch, capsys):
+    """#418 phase 2: the yes is `record so-far approve`, so a rule in the
+    agent tool that asks on those words never asks on the preview."""
+    from ascender import cli
+    got = _go(ws)
+    seen = {}
+    monkeypatch.setattr(so_far, "capture", lambda w, **kw: seen.update(kw) or got)
+    capsys.readouterr()
+    assert cli.main(["record", "so-far", "--workspace", str(ws)]) == 0
+    preview = capsys.readouterr().out
+    code = so_far.plan(ws)["code"]
+    assert f"ascender record so-far approve --digest {code} --who <name>" in preview
+    assert cli.main(["record", "so-far", "approve", "--workspace", str(ws), "--digest", code,
+                     "--who", WHO, "--quote", "yes please"]) == 0
+    assert seen["digest"] == code and seen["quote"] == "yes please"
+    assert "recorded today so far" in capsys.readouterr().out
+
+
+def test_the_old_form_of_the_yes_reads_nothing(ws, monkeypatch, capsys):
+    from ascender import cli
+    monkeypatch.setattr(so_far, "capture", lambda w, **kw: pytest.fail("it read"))
+    code = so_far.plan(ws)["code"]
+    assert cli.main(["record", "so-far", "--workspace", str(ws), "--digest", code,
+                     "--who", WHO, "--quote", "yes"]) == 2
+    said = capsys.readouterr().out
+    assert said.strip() == owner_words.old_form("ascender record so-far")
+    assert not (ws / "so-far").exists()
+
+
+def test_the_words_of_a_yes_go_with_approve(ws, monkeypatch, capsys):
+    from ascender import cli
+    monkeypatch.setattr(so_far, "capture", lambda w, **kw: pytest.fail("it read"))
+    assert cli.main(["record", "so-far", "--workspace", str(ws), "--who", WHO]) == 2
+    assert "go with `ascender record so-far approve`" in capsys.readouterr().out
+    assert cli.main(["record", "so-far", "approve", "--workspace", str(ws), "--who", WHO,
+                     "--quote", "yes"]) == 2
+    assert "needs --digest (the short code)" in capsys.readouterr().out
 
 
 def test_a_yes_that_holds_the_code_still_works(ws):
@@ -716,7 +756,8 @@ def test_the_stop_says_the_last_capture_is_kept(ws, monkeypatch, capsys):
     monkeypatch.setattr(record, "client_from_workspace",
                         lambda sw: _Failing(OSError(111, "Connection refused")))
     code = so_far.plan(ws)["code"]
-    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    args = argparse.Namespace(workspace=str(ws), yes_word="approve", digest=code, who=WHO,
+                              quote=f"yes {code}")
     assert so_far._cmd(args) == 2
     said = capsys.readouterr().out
     assert "STOPPED: [Errno 111] Connection refused" in said
@@ -729,7 +770,8 @@ def test_the_stop_says_when_there_was_no_earlier_capture(ws, monkeypatch, capsys
     monkeypatch.setattr(record, "client_from_workspace",
                         lambda sw: _Failing(OSError(111, "Connection refused")))
     code = so_far.plan(ws)["code"]
-    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    args = argparse.Namespace(workspace=str(ws), yes_word="approve", digest=code, who=WHO,
+                              quote=f"yes {code}")
     assert so_far._cmd(args) == 2
     assert "there was no earlier capture" in capsys.readouterr().out
 
@@ -842,7 +884,8 @@ def test_a_capture_whose_event_cannot_be_written_is_still_a_capture(ws, monkeypa
     assert _what_is_left(ws) == (["2026-12-09"], False)       # the last one is gone
     monkeypatch.setattr(so_far, "capture", lambda ws, **kw: got)
     code = so_far.plan(ws)["code"]
-    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    args = argparse.Namespace(workspace=str(ws), yes_word="approve", digest=code, who=WHO,
+                              quote=f"yes {code}")
     assert so_far._cmd(args) == 0
     said = capsys.readouterr().out
     assert "STOPPED" not in said and "event (who said go" in said
@@ -853,7 +896,8 @@ def _stop_via_cli(ws, monkeypatch, capsys, exc=None):
     monkeypatch.setattr(record, "client_from_workspace",
                         lambda sw: _Failing(exc or OSError(111, "Connection refused")))
     code = so_far.plan(ws)["code"]
-    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote=f"yes {code}")
+    args = argparse.Namespace(workspace=str(ws), yes_word="approve", digest=code, who=WHO,
+                              quote=f"yes {code}")
     assert so_far._cmd(args) == 2
     return capsys.readouterr().out
 

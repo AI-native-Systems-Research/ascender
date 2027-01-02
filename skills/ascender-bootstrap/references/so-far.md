@@ -16,8 +16,10 @@ If they choose today's data:
    It names the host, the window (the last 24 hours up to now) and the
    pools, and gives a short code. Tell the owner.
 2. With the owner's yes:
-   `ascender record so-far --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   `ascender record so-far approve --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
    You pass the code with `--digest`; the owner's reply need not hold it.
+   Put `approve` first, so your agent tool can ask the owner before it
+   runs. Without `approve`, `--digest` reads nothing.
    It is kept apart from the days of record (`so-far/ws/`), and says how
    many hours of data each pool has. If it stops part way (Prometheus
    cannot be reached, say), the last capture is kept, and the `STOPPED`
