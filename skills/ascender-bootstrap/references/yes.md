@@ -50,6 +50,10 @@ and can ask the owner before it runs. The old form, `--write` (or
 `--digest` on the preview), writes nothing: it stops and names the new
 command.
 
+`record so-far` works the same way: its yes is
+`ascender record so-far approve --digest <code> ...`. Without `approve`,
+`--digest` reads nothing.
+
 ## The warning
 
 After each of these yeses, the command prints:
