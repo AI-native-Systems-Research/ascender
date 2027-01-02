@@ -21,6 +21,13 @@ A signal is one thing worth a look. It is built from one day's outputs:
                 windows in verdict/busy.json), and each rule warn or crit in
                 a busy window while ok on the day, or crit while the day was
                 softened to warn (verdict/busy-rules.json)
+    room        each role with room at its busiest time: it could lose one
+                server there (ascender/room.py, from the day's stored series;
+                `no room` and `can't tell` raise nothing). It is about waste
+                (ascender/cases/no_goal.py), so the pool's waste key decides
+                whether it opens a finding. It only watches when the waste
+                goal says `servers: fixed`, or keeps spare every server the
+                role could lose (`keep_spare`)
 
 The fingerprint says "we have seen this before". It is built from what the
 finding is about, never from a pod name, so one cause stays one signal
@@ -43,6 +50,8 @@ across rollouts:
                 pod name: those are in the evidence)
     busy        goal ID, or rule ID + component, + set (pressure or peak)
                 + pool + cluster (the set's kind, never its times)
+    room        role (prefill, decode, or all) + pool + cluster (no pod, no
+                time)
 
 A renamed rule keeps its fingerprint: its old IDs (`old_ids` in the rule
 file) map to the current one. The level (warn or crit, watch or headroom)
@@ -87,7 +96,7 @@ WATCH_ONLY = Path("rules") / "watch-only.yaml"
 RULES_DIR = Path(__file__).resolve().parents[1] / "detectors" / "rule_pack" / "rules"
 RULE_LEVELS = ("warn", "crit", "absent")
 SOURCES = ("rule_pack", "peer_group", "headroom", "goal", "slo", "shape", "tiers",
-           "routers", "stalls", "busy")
+           "routers", "stalls", "busy", "room")
 #: Watch-only until the owner names them under `turned_on` in watch-only.yaml;
 #: taking one out of `turned_on` makes it watch-only again.
 NEW_SOURCES = {k: f"{what} is off, so its flags are only for watching. To turn it on, add "
@@ -658,6 +667,81 @@ def router_signals(doc: Mapping[str, Any], *, ws: Path, path: Path, snap_id: str
     return out
 
 
+#: Why a role's room flag only watches, from the pool's waste goal.
+ROOM_FIXED_WHY = ("the pool's waste goal says `servers: fixed` (objective.yaml): its number "
+                  "of servers may not change, so room at the busiest time is only watched")
+ROOM_SPARE_WHY = ("the pool's waste goal keeps spare (keep_spare in objective.yaml) every "
+                  "server the role could lose, so room at the busiest time is only watched")
+
+
+def _pool_wastes(ws: Path) -> dict[str, Optional[dict[str, Any]]]:
+    """pool -> its waste key (waste_key.waste), from objective.yaml. {} when
+    the file is missing or can't be read (`objective check` names it)."""
+    from ascender import waste_key
+    path = Path(ws) / "objective.yaml"
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else None
+    except (OSError, ValueError, yaml.YAMLError):
+        return {}
+    pools = doc.get("pools") if isinstance(doc, Mapping) else None
+    return {str(pid): waste_key.waste(p)
+            for pid, p in (pools.items() if isinstance(pools, Mapping) else ())}
+
+
+def _room_watch_why(waste: Optional[Mapping[str, Any]], role: str, servers: Any
+                    ) -> Optional[str]:
+    """Why a role with room only watches, from the pool's waste key, or None.
+    Like the "one server fewer" lead (ascender/sim/capacity.py leads_for)."""
+    from ascender import room, waste_key
+    if not waste:
+        return None
+    if waste.get("servers") == waste_key.WASTE_SERVERS[1]:
+        return ROOM_FIXED_WHY
+    spare = waste.get("keep_spare") or 0
+    if isinstance(spare, Mapping):
+        spare = sum(spare.values()) if role == room.ALL else int(spare.get(role, 0))
+    if spare and isinstance(servers, int) and spare + 1 >= servers:
+        return ROOM_SPARE_WHY
+    return None
+
+
+def room_signals(doc: Mapping[str, Any], *, snap_id: str, cluster_id: str, pool_id: str,
+                 watch: Mapping[str, Any], waste: Optional[Mapping[str, Any]] = None
+                 ) -> list[dict[str, Any]]:
+    """One signal per role of the pool with room at its busiest time, from
+    the room check's answer for the day (room.find_day). `no room` and
+    `can't tell` raise none. `waste`: the pool's waste key, or None."""
+    from ascender import room
+    p = (doc.get("pools") or {}).get(pool_id) or {}
+    files = list(p.get("files") or [])
+    out = []
+    for role, a in sorted((p.get("roles") or {}).items()):
+        if a.get("answer") != room.ROOM:
+            continue
+        who = "All servers" if role == room.ALL else f"{role.capitalize()} servers"
+        key = {"source": "room", "role": role, "pool": pool_id, "cluster": cluster_id}
+        out.append(_signal(
+            key=key, what=f"room {role}",
+            title=f"{who} have room for one fewer at their busiest time",
+            level="open", snap_id=snap_id,
+            evidence=[{"file": f, "at": f"room {pool_id} {role}"} for f in files],
+            watch_why=(_watch_reason(watch, pool_id, "room", role)
+                       or _room_watch_why(waste, role, a.get("servers"))),
+            role=role, value=a.get("servers"), window=a.get("window"),
+            numbers=a.get("numbers"), summary=room.role_words(role, a)))
+    return out
+
+
+def _room_day(ws: Path, snap_id: str, cluster: scope.Cluster
+              ) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """(the room check for the day, or None, and why it could not run)."""
+    from ascender import room
+    try:
+        return room.find_day(ws, snap_id, cluster=cluster), None
+    except (OSError, ValueError, KeyError) as exc:   # RoomError, ScopeError are ValueErrors
+        return None, f"the room check could not run: {exc}"
+
+
 # --------------------------------------------------------------------------- #
 # One day
 # --------------------------------------------------------------------------- #
@@ -691,6 +775,8 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
     routers_doc = _load(routers_path)
     busy_rules_path = ws / "snapshots" / snap_id / "verdict" / "busy-rules.json"
     busy_rules_doc = _load(busy_rules_path)
+    room_doc, room_why = _room_day(ws, snap_id, cluster)
+    wastes = _pool_wastes(ws)
     signals: list[dict[str, Any]] = []
     for pid in cluster.pool_ids():
         paths = verdict_inputs(ws, snap_id, pid)
@@ -776,6 +862,15 @@ def build(workspace: Path, snap_id: str, *, cluster: Optional[scope.Cluster] = N
             signals += busy_rule_signals(busy_rules_doc, ws=ws, path=busy_rules_path,
                                          snap_id=snap_id, cluster_id=cluster.cluster_id,
                                          pool_id=pid, watch=watch, turned_on=turned_on)
+        if room_doc is None:
+            pinfo["inputs"]["room"] = {"check": "ascender room", "why": room_why}
+        else:
+            rp = (room_doc.get("pools") or {}).get(pid) or {}
+            pinfo["inputs"]["room"] = {"check": "ascender room", "files": rp.get("files") or []}
+            if rp.get("why"):
+                pinfo["inputs"]["room"]["why"] = rp["why"]
+            signals += room_signals(room_doc, snap_id=snap_id, cluster_id=cluster.cluster_id,
+                                    pool_id=pid, watch=watch, waste=wastes.get(pid))
         if p.get("traffic_provisional"):
             # The pool ran on routers whose InferencePool could not be placed
             # (core.traffic, rule d): nothing it found that day opens a case.

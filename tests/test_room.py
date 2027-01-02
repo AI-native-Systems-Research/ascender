@@ -449,3 +449,99 @@ def test_servers_fixed_is_read_for_the_finding_s_own_pool(ws):
         "waste": {"state": "on", "servers": "fixed"}}}}), encoding="utf-8")
     assert CAP.servers_fixed(ws, tf.POOL) and not CAP.servers_fixed(ws, "nope")
     assert CAP.leads_for(ws, _case()) == []
+
+
+# --------------------------------------------------------------------------- #
+# The room flag (#492): a role with room raises a flag about waste
+# --------------------------------------------------------------------------- #
+
+
+def _room_flags(ws):
+    from ascender import signals
+    doc = signals.build(ws, DAY)
+    return doc, [s for s in doc["signals"] if s["source"] == "room"]
+
+
+def test_a_role_with_room_raises_a_flag_and_no_room_raises_none(ws):
+    from ascender import signals
+    write_day(ws, kv={**{p: 0.4 for p in pods("prefill", 3)},
+                      **{p: 0.7 for p in pods("decode", 3)}})
+    doc, flags = _room_flags(ws)
+    (s,) = flags                           # decode: 0.7 on 3 is 1.05 on 2, no room
+    assert s["key"] == {"source": "room", "role": "prefill", "pool": tf.POOL,
+                        "cluster": s["cluster_id"]}
+    assert s["fingerprint"] == signals.fingerprint(s["key"])
+    assert s["level"] == "open" and not s["watch_only"]
+    assert s["title"] == "Prefill servers have room for one fewer at their busiest time"
+    assert s["value"] == 3 and s["window"]["start_text"] == f"{DAY} 10:00"
+    assert "prefill servers (3): room" in s["summary"]
+    assert {e["file"] for e in s["evidence"]} >= {
+        f"snapshots/{DAY}/series/vllm_kv_cache_usage_perc", f"snapshots/{DAY}/verdict/goals.json"}
+    assert doc["pools"][tf.POOL]["inputs"]["room"]["check"] == "ascender room"
+
+
+def test_can_t_tell_raises_no_flag(ws):
+    write_day(ws, skip=(room.KV,))
+    assert {a["answer"] for a in roles_of(ws).values()} == {room.CANT_TELL}
+    assert _room_flags(ws)[1] == []
+
+
+def test_a_pool_with_no_split_raises_one_flag_for_all_servers(ws):
+    write_day(ws, roles=((room.ALL, 3),))
+    (s,) = _room_flags(ws)[1]
+    assert s["key"]["role"] == room.ALL
+    assert s["title"] == "All servers have room for one fewer at their busiest time"
+
+
+def test_the_room_flag_is_about_waste_and_an_idle_server_flag(ws):
+    """It links to waste: the pool's waste key decides whether it opens a
+    finding (no_goal), and its finding gets the "one server fewer" lead."""
+    from ascender.cases import no_goal
+    write_day(ws, kv={**{p: 0.4 for p in pods("prefill", 3)},
+                      **{p: 0.7 for p in pods("decode", 3)}})
+    (s,) = _room_flags(ws)[1]
+    assert no_goal.about_waste(s, {}) is True
+    assert no_goal.monitoring_gap(s, {}) is False
+    case = {"case_id": "F-0001", "title": "Made-up", "pool_id": tf.POOL, "signals": [
+        dict(s, first_seen=DAY, last_seen=DAY, days=[DAY])]}
+    assert CAP.has_problem(case)
+    assert [x["setting"] for x in CAP.leads_for(ws, case)] == ["one prefill server fewer"]
+    assert CAP.room_for(ws, case)["titles"] == [f"the room flag {s['title']}"]
+
+
+def test_servers_fixed_or_every_server_kept_spare_only_watches(ws):
+    from ascender import signals
+    write_day(ws, roles=(("prefill", 3), ("decode", 3)))
+
+    def waste(**w):
+        (ws / "objective.yaml").write_text(yaml.safe_dump({"pools": {tf.POOL: {
+            "waste": {"state": "on", **w}}}}), encoding="utf-8")
+        return {s["key"]["role"]: s for s in _room_flags(ws)[1]}
+
+    got = waste(servers="fixed")
+    assert sorted(got) == ["decode", "prefill"]
+    assert all(s["watch_only"] and s["watch_why"] == signals.ROOM_FIXED_WHY
+               for s in got.values())
+    got = waste(keep_spare={"decode": 2})      # 2 kept of 3: none can go
+    assert got["decode"]["watch_why"] == signals.ROOM_SPARE_WHY
+    assert not got["prefill"]["watch_only"]
+    got = waste(keep_spare=1)                  # 1 kept of 3: one can still go
+    assert not any(s["watch_only"] for s in got.values())
+
+
+def test_the_owner_can_make_one_role_s_room_flag_watch_only(ws):
+    write_day(ws, roles=(("prefill", 3), ("decode", 3)))
+    (ws / "rules").mkdir(parents=True, exist_ok=True)
+    (ws / "rules" / "watch-only.yaml").write_text(yaml.safe_dump({"pools": {tf.POOL: [
+        {"source": "room", "id": "decode", "why": "Avery keeps decode as it is"}]}}))
+    got = {s["key"]["role"]: s for s in _room_flags(ws)[1]}
+    assert got["decode"]["watch_why"] == "Avery keeps decode as it is"
+    assert not got["prefill"]["watch_only"]
+
+
+def test_a_room_check_that_can_t_run_leaves_the_other_flags(ws):
+    write_day(ws)
+    (ws / "windows.yaml").write_text("room: [unclosed\n")
+    doc, flags = _room_flags(ws)
+    assert flags == []
+    assert "the room check could not run" in doc["pools"][tf.POOL]["inputs"]["room"]["why"]

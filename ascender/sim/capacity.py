@@ -457,7 +457,7 @@ def has_problem(case: Mapping[str, Any]) -> bool:
         src = sig.get("source") or key.get("source")
         if any(isinstance(x, Mapping) and x.get("goal_id") for x in sig.get("goals") or []):
             return True
-        if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
+        if _is_idle(sig):
             return True
     return False
 
@@ -517,6 +517,14 @@ def traffic_words(ws: Path, case: Mapping[str, Any]) -> str:
             "put it on the leads list (kind traffic) and name the setting to sweep.")
 
 
+def _is_idle(sig: Mapping[str, Any]) -> bool:
+    """An idle-server flag: a headroom entry for idle servers, or a role's
+    room flag (ascender/signals.py room_signals)."""
+    key = sig.get("key") or {}
+    src = sig.get("source") or key.get("source")
+    return (src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM) or src == "room"
+
+
 def _idle(case: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     """(the titles of the finding's idle-server flags, the days they were
     seen, sorted)."""
@@ -524,8 +532,8 @@ def _idle(case: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     for sig in case.get("signals") or []:
         key = sig.get("key") or {}
         src = sig.get("source") or key.get("source")
-        if src == "headroom" and str(key.get("entry")) in IDLE_HEADROOM:
-            titles.append(f"the headroom flag "
+        if _is_idle(sig):
+            titles.append(f"the {src} flag "
                           f"{sig.get('title') or sig.get('what') or key.get('entry')}")
             days.update(str(d) for d in sig.get("days") or [] if d)
             if sig.get("last_seen"):
