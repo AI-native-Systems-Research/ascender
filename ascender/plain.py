@@ -68,7 +68,7 @@ KINDS: dict[str, dict[str, Any]] = {
         "ask": "Change Ascender's settings file (cluster.yaml) as drafted? The card shows "
                "the edit, why, and what it widens.",
         "affects": "What Ascender watches and reads each day. Your cluster is not changed. A "
-                   "new namespace means new daily reads, so it is your call (A6).",
+                   "new namespace means new daily reads, so it is your call (A6, A7).",
         "choices": {"go": "Yes, make the change (the old file is kept as a dated copy)",
                     "no": "No, keep cluster.yaml as it is"}},
     "launch-approval": {

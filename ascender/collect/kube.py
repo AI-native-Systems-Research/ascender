@@ -18,7 +18,8 @@ capped at HEAD_LIMIT_BYTES (owner's go, Nov 30, widening A7).
 - TYPE is one of RESOURCE_TYPES. Secrets are never on it, and are refused
   by name in every spelling.
 - NS is a namespace of a declared pool (cluster.yaml). Adding one needs the
-  owner's go, since it widens A7. No --all-namespaces, no -A.
+  owner's go, also under the standing rule, since it widens the daily reads
+  (A6, A7). No --all-namespaces, no -A.
 - CTX is the one context cluster.yaml names. Before the first call its
   server is read from the kubeconfig file (no program is started for that)
   and must match cluster.yaml's `kubernetes.server`.

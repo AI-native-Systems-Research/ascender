@@ -623,7 +623,7 @@ Whatever the standing rule says, these still wait for you:
   there, on the page or in chat, makes the edit at once. An agent drafts
   any other change with `ascender cluster change draft`: a proposed file
   beside yours, a plain diff, what it widens (a new namespace means new
-  daily reads, A6) and a go card with a short code; it changes only with
+  daily reads, A6, A7) and a go card with a short code; it changes only with
   your go on that card. Besides the pool and EPP edits, it takes
   `--set-prometheus-url URL`, `--set-kube-context NAME` and
   `--set-kube-server URL` (the `kubernetes:` block needs both), and
