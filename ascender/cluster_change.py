@@ -138,7 +138,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import yaml
 
-from ascender import inbox, ledger, unattended
+from ascender import inbox, ledger, owner_files, unattended
 from ascender.namespace_reads import KUBE_READS, PROM_READS  # what a new namespace adds (A6, A7)
 from ascender.recorder import pace
 from detectors.core import files, scope
@@ -1717,6 +1717,7 @@ def _write(ws: Path, dr: Mapping[str, Any], *, who: str, source: str, key: Any,
                      at=at, detail=dict(base, **dict(detail),
                                         cluster_before_sha256=_sha(data),
                                         cluster_sha256=_sha(cy.read_bytes()),
+                                        owner_files=[owner_files.stamp(ws, cy, data)],
                                         backup=_rel(ws, backup),
                                         lines=list(dr["explain"].get("lines") or [])))
     ledger.append(ledger.workspace_events(ws), [ev])

@@ -58,7 +58,7 @@ from typing import Any, Mapping, Optional
 
 import yaml
 
-from ascender import ledger, objective, unattended
+from ascender import ledger, objective, owner_files, unattended
 from detectors.core import files, scope
 
 SCHEMA = "objective-change/1"
@@ -542,11 +542,13 @@ def decide(ws: Path, name: str, choice: str, *, digest: str, who: str,
         backup = ws / f"{objective.FILE}.bak-{at[:10]}-{name}-{_sha(data)[:8]}"
     if not backup.exists():
         files.atomic_write_text(backup, data.decode("utf-8"))
+    before = owner_files.read(p)
     files.atomic_write_text(p, new_bytes.decode("utf-8"))
     ev = ledger.make(CHANGED, who=who, source="chat", cluster_id=cluster.cluster_id,
                      pool_id=ledger.CLUSTER, key=["approve", name, now], at=at,
                      detail=dict(base, quote=quote, short_code=code, backup=_rel(ws, backup),
-                                 lines=list(dr.get("lines") or [])))
+                                 lines=list(dr.get("lines") or []),
+                                 owner_files=[owner_files.stamp(ws, p, before)]))
     ledger.append(ledger.workspace_events(ws), [ev])
     from ascender.cases import main_goal
     moved = main_goal.refresh_open(ws, at=at, pools=dr.get("pools") or [],

@@ -194,6 +194,13 @@ def test_all_on_turns_six_on_keeping_pool_entries(ws):
             if e["kind"] == checks_answer.CHANGED]
     assert ev["who"] == WHO and ev["source"] == "chat"
     assert ev["detail"]["turned_on"] == list(cr.CHECKS) and ev["detail"]["item"] == iid
+    from ascender import owner_files                                     # issue #426
+    assert ev["detail"][owner_files.KEY] == [
+        {"file": "rules/watch-only.yaml", "sha256_before": owner_files.sha(
+            backups[0].read_bytes()),
+         "sha256_after": owner_files.sha((ws / "rules" / "watch-only.yaml").read_bytes())},
+        {"file": "shape.yaml", "sha256_before": None,
+         "sha256_after": owner_files.sha((ws / "shape.yaml").read_bytes())}]
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "handled"
 
 

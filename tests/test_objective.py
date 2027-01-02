@@ -133,6 +133,28 @@ def _events(ws):
             if e["kind"] == objective.CONFIRMED]
 
 
+def test_objective_draft_logs_the_files_hashes_and_the_library_call_logs_nothing(
+        ws, tmp_path, capsys):
+    """Issue #426: `ascender objective draft` writes one objective-drafted
+    event with objective.yaml's sha256 before and after. The fast path
+    calls draft() on its own folder, so the call alone logs nothing."""
+    answers = tmp_path / "answers.yaml"
+    answers.write_text(yaml.safe_dump({"pools": {p: goals(p) for p in ALL}}))
+    rc = cli.main(["objective", "draft", "--workspace", str(ws), "--answers", str(answers)])
+    assert rc == 0, capsys.readouterr().out
+    [ev] = ledger.read(ledger.workspace_events(ws))
+    assert ev["kind"] == objective.DRAFTED and objective.DRAFTED in report.EVENT_KINDS
+    assert ev["who"] == "agent" and ev["source"] == "agent"
+    assert ev["detail"]["pools"] == sorted(ALL)
+    assert ev["detail"]["owner_files"] == [{
+        "file": objective.FILE, "sha256_before": None,
+        "sha256_after": objective._sha((ws / objective.FILE).read_bytes())}]
+    other = tmp_path / "other"
+    fk.write_cluster(other / "cluster.yaml", fk.MULTI)
+    objective.draft(other, {"pools": {p: goals(p) for p in ALL}})
+    assert not ledger.workspace_events(other).exists()
+
+
 def _cli(capsys, ws, *more):
     rc = cli.main(["objective", "confirm", "--workspace", str(ws), *more])
     return rc, capsys.readouterr().out
@@ -173,6 +195,9 @@ def test_confirm_reads_the_goals_back_then_confirms_on_the_yes(drafted, capsys):
     assert ev["detail"]["short_code"] == code and code in ev["detail"]["quote"]
     assert ev["detail"]["sha256"].startswith(code)
     assert ev["detail"]["pools"] == sorted(ALL)
+    assert ev["detail"]["owner_files"] == [{                             # issue #426
+        "file": objective.FILE, "sha256_before": objective._sha(before.encode()),
+        "sha256_after": objective._sha(after.encode())}]
     assert objective.CONFIRMED in report.EVENT_KINDS
     assert cli.main(["objective", "check", "--workspace", str(drafted)]) == 0
     assert "is fine (confirmed)" in capsys.readouterr().out

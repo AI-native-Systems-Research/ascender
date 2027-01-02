@@ -394,11 +394,16 @@ def apply(ws: Path, new: date, *, who: str, restart: bool = False,
         _start_text(ws)
     if p["restart"]:
         p["set_aside"] = set_aside(ws, p, who=who, at=at).relative_to(ws).as_posix()
+    from ascender import owner_files
+    stamps = []
     if p["changed"]:
+        before = owner_files.read(ws / "recording.yaml")
         p["backup"] = write_start(ws, p["new"], at)
+        stamps = [owner_files.stamp(ws, ws / "recording.yaml", before)]
     detail = {k: p[k] for k in ("old", "new", "due_now", "not_due", "stuck", "restart",
                                 "days", "pools", "ticked", "findings", "set_aside",
                                 "backup")}
+    detail[owner_files.KEY] = stamps
     ev = ledger.make(KIND, who=who, source="chat", cluster_id=cid, pool_id=ledger.CLUSTER,
                      at=at, detail=detail)
     ledger.append(ledger.workspace_events(ws), [ev])

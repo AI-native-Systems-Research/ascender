@@ -34,7 +34,7 @@ from typing import Any, Mapping, Optional
 
 import yaml
 
-from ascender import ledger, unattended
+from ascender import ledger, owner_files, unattended
 from ascender.bootstrap import files as bfiles
 from detectors.core import facts, scope
 
@@ -143,7 +143,10 @@ def write(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str =
     detail = {"sha256": p["sha256"], "short_code": p["code"],
               "quote": str(quote), "written": written, "left_alone": left,
               "files": {pid: str(facts.baselines_path(ws, pid).relative_to(ws))
-                        for pid in written}}
+                        for pid in written},
+              owner_files.KEY: [owner_files.stamp(ws, facts.baselines_path(ws, pid), None,
+                                                  p["todo"][pid].encode("utf-8"))
+                                for pid in written]}
     if bundle is not None:
         detail["source"] = f"fast path {str(bundle.get('code'))[:CODE_LEN]}"
         detail["bundle_sha256"] = next(

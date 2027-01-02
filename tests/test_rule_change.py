@@ -266,6 +266,9 @@ def test_the_write_changes_that_one_entry_only_and_is_logged(ws, capsys):
     assert ev["source"] == "chat" and ev["who"] == "Avery" and ev["pool_id"] == POOL
     assert det["fitted_before_sha256"] == hashlib.sha256(before).hexdigest()
     assert det["fitted_sha256"] == hashlib.sha256(fp.read_bytes()).hexdigest()
+    assert det["owner_files"] == [{"file": "rules/fitted.yaml",          # issue #426
+                                   "sha256_before": hashlib.sha256(before).hexdigest(),
+                                   "sha256_after": det["fitted_sha256"]}]
     assert det["from"] == yaml.safe_load(FITTED)["pools"][POOL]["rules"][RULE]
     assert det["to"] == res["to"] and det["sha256"] == res["sha256"]
     assert det["draft"] == res["folder"] and det["recorded_late"] is False
@@ -496,6 +499,10 @@ def test_record_writes_one_event_changes_no_file_and_is_safe_twice(ws, capsys):
     assert det["before_file"] == "rules/fitted.yaml.bak-made-up"
     assert det["before_file_sha256"] == hashlib.sha256(backup.read_bytes()).hexdigest()
     assert det["fitted_now_sha256"] == hashlib.sha256(fp.read_bytes()).hexdigest()
+    # Nothing is written: the file as it is, so the next write chains on (#426).
+    assert det["owner_files"] == [{"file": "rules/fitted.yaml",
+                                   "sha256_before": det["fitted_now_sha256"],
+                                   "sha256_after": det["fitted_now_sha256"]}]
     after = p8.tree(ws)
     assert {k for k in after if before.get(k) != after[k]} == {"events.jsonl"}
     assert cli.main(args) == 0

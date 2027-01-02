@@ -42,7 +42,7 @@ from typing import Any, Mapping, Optional
 
 import yaml
 
-from ascender import ledger, unattended
+from ascender import ledger, owner_files, unattended
 from detectors.core import files, scope
 
 MIXED_FILE = "mixed-days.json"
@@ -256,8 +256,11 @@ def confirm_epp(workspace: Path, *, pool_id: str, epp: str, since: str, who: str
            + f" {epp} as pool {pool_id}'s active EPP from this day"
            + (f" (was {', '.join(was_active)})" if was_active else "")
            + "; the day's data may mix the old EPP and the new one")
+    stamps = []
     if what:
+        before = cy.read_bytes()
         files.atomic_write_text(cy, new_text)
+        stamps = [owner_files.stamp(ws, cy, before)]
     marked = False if together else _mark_mixed(
         ws, pool_id=pool_id, day=since, epp=epp, why=why, who=who, source=source, at=at,
         cluster_id=cluster.cluster_id)
@@ -268,7 +271,7 @@ def confirm_epp(workspace: Path, *, pool_id: str, epp: str, since: str, who: str
             detail={"epp": epp, "since": since, "was_active": was_active, "old_role": old_role,
                     "cluster_yaml": what, "marked_mixed": None if together else since,
                     "seen_that_day": seen, "epp_mode": pool.epp_mode,
-                    "match": dict(match) if match else None,
+                    "match": dict(match) if match else None, owner_files.KEY: stamps,
                     **({"standing_rule": rule} if rule else {})})])
     return {"changed": what, "marked_mixed": marked, "seen": seen, "was_active": was_active,
             "epp_mode": pool.epp_mode}

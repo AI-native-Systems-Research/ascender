@@ -124,6 +124,7 @@ def test_a_draft_rule_is_replayed_on_every_day_approved_and_fires_on_the_next_ti
     # A draft is not in use.
     assert facts.approved_rules_dir(ws) is None
     assert RULE_ID not in yaml.safe_load(fpath.read_text())["pools"][POOL]["rules"]
+    fit_before = fpath.read_bytes()
     # Safe twice: the replay is reused, one event, one item.
     again = drafts.propose(ws, NAME, by="agent-x")
     assert again["item"] == res["item"] and len(_events(ws, "rule-drafted")) == 1
@@ -147,6 +148,10 @@ def test_a_draft_rule_is_replayed_on_every_day_approved_and_fires_on_the_next_ti
     assert RULE_ID not in fit["pools"]["beta"]["rules"]
     [ok] = _events(ws, "rule-approved")
     assert ok["source"] == "inbox" and ok["who"] == "Avery" and ok["detail"]["item"] == res["item"]
+    from ascender import owner_files                                     # issue #426
+    assert ok["detail"][owner_files.KEY] == [{
+        "file": "rules/fitted.yaml", "sha256_before": owner_files.sha(fit_before),
+        "sha256_after": owner_files.sha(fpath.read_bytes())}]
     # Twice: nothing new.
     assert apply_mod.apply(ws, tools=None, out=lambda s: None) == {"done": [], "left": []}
     assert drafts.decide(ws, NAME, "approve", digest=res["sha256"][:12], who="Avery",

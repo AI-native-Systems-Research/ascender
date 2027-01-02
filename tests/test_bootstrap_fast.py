@@ -1095,6 +1095,31 @@ def test_yes2_writes_every_file_with_the_right_events_and_runs_the_rules(owner):
     assert rc == 0
 
 
+def test_yes2_logs_each_owners_file_so_none_reads_as_a_hand_edit(owner):
+    """Issue #426: each writer yes 2 runs logs the sha256 before and after of
+    the owner's files it writes, so the hand-edit check finds every one of
+    them as the last write left it."""
+    from ascender import owner_files
+    o = owner
+    _yes1(o)
+    o.make_token()
+    code = _draft(o)["code"]
+    rc, out = o.run(*_approve_argv(o, code), "--pause", "0")
+    assert rc == 0, out
+    evs = ledger.read(ledger.workspace_events(o.ws))
+    for kind in ("cluster-yaml-created", "bootstrap-files-written", "fitted-adopted",
+                 "bootstrap-baselines-written", "objective-confirmed",
+                 "bootstrap-cost-written"):
+        for e in [e for e in evs if e["kind"] == kind]:
+            assert e["detail"][owner_files.KEY], kind
+    got = {f["file"]: f["state"] for f in owner_files.check(o.ws, evs)}
+    for name in ("cluster.yaml", "recording.yaml", "repos.yaml", "collect.yaml",
+                 "objective.yaml", "rules/fitted.yaml", "baselines/app/rule-pack.yaml",
+                 "cost-models/solo.yaml"):
+        assert got.get(name) == owner_files.SAME, (name, got)
+    assert set(got.values()) == {owner_files.SAME}, got
+
+
 def test_a_relative_workspace_goes_through_both_yeses(owner):
     """Issue #163: a relative --workspace stopped the draft at the fit part,
     as the fit folder comes back absolute and a relative path cannot hold it."""

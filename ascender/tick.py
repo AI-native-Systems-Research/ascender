@@ -639,7 +639,7 @@ def _run(ws: Path, *, snapshots: Optional[list[str]], confirm: bool, no_kube: bo
         out(f"Snapshot step {timing_line(step)}.")
         bad += 1 if rc else 0
         days = days_to_tick(ws)
-    for line in costkey.rename_in_workspace(ws):
+    for line in costkey.rename_in_workspace(ws, cluster.cluster_id):
         out(line)
     # Findings opened before short IDs and measured titles (issue #148): each
     # gets its number and its measured part once. Only those fields change.

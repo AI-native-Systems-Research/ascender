@@ -275,12 +275,15 @@ def adopt(ws: Path, *, pool: str, who: str, source: str, draft: Optional[str] = 
         backup = fp.with_name(f"rule-pack.yaml.bak-{day}-{_sha(data)[:8]}")
     if had and not backup.exists():
         files.atomic_write_text(backup, data.decode("utf-8"))
+    from ascender import owner_files
+    before = owner_files.read(fp)
     files.atomic_write_text(fp, out)
     detail: dict[str, Any] = {
         "draft": _rel(ws, dp), "item": item, "changed": sorted(set(p["take"]) - set(p["add"])),
         "added": p["add"], "kept": p["kept"], "wrote": p["take"],
         "baselines_before_sha256": _sha(data) if had else None,
         "baselines_sha256": _sha(out.encode("utf-8")),
+        owner_files.KEY: [owner_files.stamp(ws, fp, before)],
         "backup": _rel(ws, backup) if had else None}
     if digest is not None:
         detail.update(short_code=sha[:CODE_LEN], sha256=sha, quote=str(quote),

@@ -374,3 +374,61 @@ def test_status_exit_code_is_the_same_with_a_note(setup, monkeypatch):
     assert code2 == code
     assert "1 thing is off the normal path in the records; to see them: " \
         "ascender bootstrap report --workspace " in out2
+
+
+# --------------------------------------------------------------------------- #
+# The hand-edit check (ascender/owner_files.py)
+# --------------------------------------------------------------------------- #
+
+
+def _logged_write(ws: Path, name: str, text: str, kind: str, *, hashed: bool = True,
+                  at: str = "2026-10-01T00:00:00Z") -> None:
+    """Write an owner's file as an Ascender command does, with its event."""
+    from ascender import owner_files
+    p = ws / name
+    before = owner_files.read(p)
+    p.write_text(text)
+    detail = {owner_files.KEY: [owner_files.stamp(ws, p, before)]} if hashed else {}
+    ledger.append(ledger.workspace_events(ws), [ledger.make(
+        kind, who="Avery", source="chat", cluster_id="made-up", pool_id=ledger.CLUSTER,
+        at=at, detail=detail)])
+
+
+def test_a_file_no_event_names_is_to_watch_in_one_line(setup):
+    [line] = [t for t in texts(build(setup), "watch") if "not written by Ascender" in t]
+    assert "cluster.yaml" in line and "cost-models/maple.yaml" in line
+    assert "baselines/oak/rule-pack.yaml" in line
+    assert not [t for t in texts(build(setup), "not_normal") if "by hand" in t]
+
+
+def test_a_hand_edit_is_off_the_normal_path_and_counted_in_status(setup):
+    text = (setup.ws / "cluster.yaml").read_text()
+    _logged_write(setup.ws, "cluster.yaml", text + "# by Ascender\n", "cluster-yaml-changed")
+    assert setup.status(today=TODAY)["off_path"] is None
+    (setup.ws / "cluster.yaml").write_text(text + "# by hand\n")
+    doc = build(setup)
+    assert texts(doc, "not_normal") == [
+        "cluster.yaml was edited by hand after cluster-yaml-changed at 2026-10-01T00:00:00Z "
+        "(it is still so now)"]
+    watch = [t for t in texts(doc, "watch") if "not written by Ascender" in t]
+    assert watch and "cluster.yaml," not in watch[0] and "recording.yaml" in watch[0]
+    assert setup.status(today=TODAY)["off_path"]["count"] == 1
+
+
+def test_an_edit_between_two_writes_names_both(setup):
+    _logged_write(setup.ws, "recording.yaml", f"start: {DAYS[0]}\n", "bootstrap-files-written")
+    (setup.ws / "recording.yaml").write_text(f"start: {DAYS[0]}\n# by hand\n")
+    _logged_write(setup.ws, "recording.yaml", f"start: {DAYS[1]}\n", "recording-start-changed",
+                  at="2026-10-02T00:00:00Z")
+    assert texts(build(setup), "not_normal") == [
+        "recording.yaml was edited by hand after bootstrap-files-written at "
+        "2026-10-01T00:00:00Z and before recording-start-changed at 2026-10-02T00:00:00Z"]
+
+
+def test_a_write_logged_with_no_hash_is_what_the_report_cant_know(setup):
+    _logged_write(setup.ws, "objective.yaml", "status: confirmed\npools: {}\n",
+                  "objective-confirmed", hashed=False)
+    doc = build(setup)
+    assert "whether objective.yaml was edited by hand: its last write (objective-confirmed at " \
+        "2026-10-01T00:00:00Z) was logged before writes logged hashes" in texts(doc, "cant_know")
+    assert not texts(doc, "not_normal")

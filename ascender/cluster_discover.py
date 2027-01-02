@@ -1686,8 +1686,11 @@ def approve(ws: Path, *, digest: Optional[str] = None, who: str = "", quote: str
                                       source=str(target)).cluster_id
     except (yaml.YAMLError, scope.ScopeError) as exc:
         raise DiscoverError(f"the draft no longer loads ({exc}); nothing was written") from None
+    from ascender import owner_files
+    before = owner_files.read(target)
     files.atomic_write_text(target, data.decode("utf-8"))
     detail = {"draft": f"{ROOT}/{DRAFT}", "sha256": sha, "quote": str(quote),
+              owner_files.KEY: [owner_files.stamp(ws, target, before)],
               "short_code": sha[:CODE_LEN], "by": meta.get("by"),
               "lines": meta.get("lines") or [], "notes": meta.get("notes") or []}
     if bundle is not None:

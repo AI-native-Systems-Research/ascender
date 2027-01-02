@@ -239,6 +239,12 @@ OTHER_EVENTS = (
     ("bootstrap-cost-written", "the owner's yes put a pool's drafted cost model in use as "
      "cost-models/<pool>.yaml, with the values they gave: who, their words, the draft, the "
      "values given and the ones still empty", "`ascender bootstrap cost approve` (chat)"),
+    ("objective-drafted", "the agent wrote objective.yaml as a draft from the owner's "
+     "interview answers; detail: the pools, and the file's sha256 before and after",
+     "`ascender objective draft`"),
+    ("cost-price-key-changed", "the tick gave one cost model's GPU-hour price key its new "
+     "name, with its value kept; detail: the file, and its sha256 before and after",
+     "`ascender tick` (ascender.rules.costkey)"),
     ("objective-confirmed", "the owner's yes set objective.yaml's status to confirmed, after "
      "`ascender objective check` passed: who, their words, and the file's sha256 before and "
      "after", "`ascender objective confirm --digest` (chat)"),
