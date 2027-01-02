@@ -280,6 +280,17 @@ def test_a_go_is_still_refused_when_the_words_lack_the_short_code(ws):
     assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
 
 
+def test_the_digest_does_not_stand_in_for_the_code_on_any_other_go(ws):
+    """Issue #418: only a cluster-change go takes the code from --digest.
+    Every other go still needs it in the owner's words."""
+    iid = _go_item(ws, code="abc123def456")
+    with pytest.raises(stages.StageError, match="short code"):
+        apply_mod.answer(ws, iid, choice="go", who=WHO, source="chat", quote="yes, go",
+                         digest="abc123def456", environ={})
+    assert not _events(ws, "inbox-answered")
+    assert inbox.status(ws, inbox.find_item(ws, iid)) == "open"
+
+
 def test_a_blank_quote_on_an_answer_that_is_not_a_go_is_kept_as_none(ws):
     iid = _blind_spot(ws)
     apply_mod.answer(ws, iid, choice="unknown", who=WHO, source="chat", quote="  ",

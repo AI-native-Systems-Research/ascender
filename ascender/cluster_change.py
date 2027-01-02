@@ -53,13 +53,13 @@ as holding several pools: its vLLM questions are scoped by the namespace
 alone, and its GPU (DCGM) questions are asked again).
 
 **3. The owner's go.** An inbox go card (`cluster-change`) with a short
-code (the draft sha256's first 12 characters). The owner answers it like a
-launch: `ascender inbox answer ITEM --choice go --who W --quote "<the
-owner's reply, with the code>"` in chat, one click on the page, or an
-answer file with `choice: go` and `code:`. Or in chat: `ascender cluster
-change approve NAME --digest D --who W --quote "..."`, where the agent
-passes the code with `--digest` and the owner's words need not hold it
-(issue #418). What the owner wrote is recorded word for word in the event. A go on a card is never given by
+code (the draft sha256's first 12 characters). In chat the owner says yes
+in their own words, and the agent passes the code itself with `--digest`:
+`ascender inbox answer ITEM --choice go --digest D --who W --quote "<the
+owner's reply>"`, or `ascender cluster change approve NAME --digest D --who
+W --quote "..."`. The owner's words need not hold the code (issue #418). A
+go in chat without `--digest` still needs it in the words. Or one click on
+the page, or an answer file with `choice: go` and `code:`. What the owner wrote is recorded word for word in the event. A go on a card is never given by
 the agent, the tick or Ascender, and is always refused in an unattended
 session (ASCENDER_UNATTENDED), even from an answer file: the item stays
 answered for an attended session. (A change the daily check detected is
@@ -1544,8 +1544,9 @@ def card_text(ws: Path, dr: Mapping[str, Any]) -> str:
               "With your go, Ascender keeps a dated copy of the old file "
               f"(`cluster.yaml.bak-<day>-{dr['name']}`), writes the new one and records your "
               "words. If cluster.yaml changes before that, the go is refused: draft again.", "",
-              "In chat: reply with the short code, and the agent runs "
-              f"`ascender inbox answer <this item> --choice go --who <you> --quote \"<your reply>\"` "
+              "In chat: say yes in your own words, and the agent runs "
+              f"`ascender inbox answer <this item> --choice go --digest {code} --who <you> "
+              "--quote \"<your reply>\"` "
               f"(or `ascender cluster change approve {dr['name']} --digest {code} --who <you> "
               "--quote \"<your reply>\"`). To say no: `--choice no`, or "
               f"`ascender cluster change reject {dr['name']} --digest {code} --who <you>`.", ""]
@@ -1859,11 +1860,26 @@ def _item_draft(ws: Path, item: Mapping[str, Any]) -> tuple[str, str]:
     return name, m.group(1)
 
 
+def check_digest(ws: Path, item: Mapping[str, Any], digest: Any) -> None:
+    """Refused unless `digest` (the short code, or more of the draft's
+    sha256) names the draft this card asks about (`--digest` on `ascender
+    inbox answer`, issue #418)."""
+    _, sha = _item_draft(ws, item)
+    want = str(digest or "").strip().lower()
+    if len(want) < CODE_LEN or not sha.startswith(want):
+        raise ClusterChangeError(f"--digest ({want or 'none'}) does not name this card's draft "
+                                 f"(its short code is {sha[:CODE_LEN]}); show the card again "
+                                 "and ask the owner again")
+
+
 def answer(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any],
            environ: Optional[Mapping[str, str]] = None) -> str:
     """Act on the owner's answer to a cluster-change card: from an answer
     file (source inbox: `choice: go` with the card's `code:`; the file's
-    text is the owner's words) or live (chat, the page: `quote`)."""
+    text is the owner's words) or live (chat, the page: `quote`). A live go
+    with `by_digest` (`ascender inbox answer --digest`, already checked
+    against this card by `check_digest`) needs the owner's words but not the
+    code in them (issue #418)."""
     unattended.refuse_if_set("changing cluster.yaml", environ)
     name, digest = _item_draft(ws, item)
     src = str(ans.get("source") or "inbox")
@@ -1882,10 +1898,13 @@ def answer(ws: Path, item: Mapping[str, Any], ans: Mapping[str, Any],
         except inbox.InboxError as exc:
             raise ClusterChangeError(f"the answer is refused: {exc}") from None
         quote = str(ans.get("text") or "") or inbox.render_answer(fields).decode("utf-8")
+        by_digest = False
     else:
         quote = str(ans.get("quote") or "")
+        by_digest = bool(ans.get("by_digest"))
     res = decide(ws, name, "approve", digest=digest, who=str(ans.get("who") or ""),
-                 source=src, quote=quote, note=ans.get("note"), item=iid, environ=environ)
+                 source=src, quote=quote, note=ans.get("note"), item=iid, environ=environ,
+                 code_in_words=not by_digest)
     return (f"cluster change {name}: {res['state']}"
             + (f"; cluster.yaml written, the old file kept as {res['backup']}"
                if res.get("backup") else ""))

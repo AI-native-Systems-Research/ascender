@@ -150,7 +150,7 @@
           <p>These record <strong>your</strong> choice. Each needs <code>--who</code>, and each refuses in a scheduled session.</p>
           <table>
             <tr><th>Command</th><th>Your choice</th></tr>
-            <tr><td><code>ascender inbox answer ITEM --choice C --who NAME</code></td><td>Answer one item in chat. A go also needs <code>--quote</code>: your reply, word for word, with the item's short code.</td></tr>
+            <tr><td><code>ascender inbox answer ITEM --choice C --who NAME</code></td><td>Answer one item in chat. A go also needs <code>--quote</code>: your reply, word for word, with the item's short code. On a <code>cluster-change</code> card the agent passes the code with <code>--digest</code> instead.</td></tr>
             <tr><td><code>ascender ask "QUESTION" --who NAME</code></td><td>Open a finding from your own question.</td></tr>
             <tr><td><code>ascender case merge|split|close|reopen</code></td><td>Fix how flags were grouped, or end a finding.</td></tr>
             <tr><td><code>ascender case close ID --as nothing-to-do --reason R --who NAME --end-items</code></td><td>"Not worth it": end a finding as nothing to do, and mark what it waited on as not needed.</td></tr>

@@ -200,14 +200,96 @@ def test_the_chat_command_takes_a_plain_yes_and_warns(ws, capsys):
     assert ev["detail"]["reply_has_code"] is False and ev["detail"]["quote"] == "yes, do it"
 
 
-def test_an_inbox_card_go_still_needs_the_code(ws):
-    """Issue #418 keeps the code on `inbox answer` until it takes --digest."""
+def test_an_inbox_card_go_without_the_digest_still_needs_the_code(ws):
+    """Without --digest, the owner's words must hold the card's code (the page
+    fills it in; issue #418)."""
     res = _decode_draft(ws)
     with pytest.raises((cc.ClusterChangeError, apply_mod.stages.StageError),
                        match="short code"):
         apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat",
                          quote="yes, do it", tools=object(), appr=object(), environ={})
     assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
+
+
+def test_an_inbox_card_go_takes_a_plain_yes_with_the_digest(ws):
+    """Issue #418: on a cluster-change card, `inbox answer --digest` takes the
+    code from the agent; the owner's words need not hold it."""
+    res = _decode_draft(ws)
+    out = apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat",
+                           quote="yes, change it", digest=res["code"], tools=object(),
+                           appr=object(), environ={})
+    assert "approved" in out["result"]
+    assert "main-prod-decode" in (ws / "cluster.yaml").read_text()
+    [ev] = _events(ws, cc.CHANGED)
+    assert ev["detail"]["reply_has_code"] is False
+    assert ev["detail"]["quote"] == "yes, change it"
+    assert inbox.status(ws, inbox.find_item(ws, res["item"])) == "handled"
+
+
+def test_an_inbox_card_go_with_the_digest_and_the_code_in_the_reply(ws):
+    res = _decode_draft(ws)
+    apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat",
+                     quote=f"yes {res['code']}", digest=res["sha256"][:16], tools=object(),
+                     appr=object(), environ={})
+    [ev] = _events(ws, cc.CHANGED)
+    assert ev["detail"]["reply_has_code"] is True
+
+
+@pytest.mark.parametrize("digest", ["", "0123456789ab", "short"])
+def test_an_inbox_card_go_is_refused_with_a_wrong_digest(ws, digest):
+    res = _decode_draft(ws)
+    with pytest.raises(apply_mod.stages.StageError, match="does not name this card"):
+        apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat",
+                         quote=f"yes {res['code']}", digest=digest, tools=object(),
+                         appr=object(), environ={})
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
+    assert inbox.status(ws, inbox.find_item(ws, res["item"])) == "open"
+
+
+def test_an_inbox_card_go_with_the_digest_needs_the_owners_words(ws):
+    res = _decode_draft(ws)
+    with pytest.raises(apply_mod.stages.StageError, match="what the owner typed"):
+        apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat", quote="  ",
+                         digest=res["code"], tools=object(), appr=object(), environ={})
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
+
+
+def test_an_inbox_card_go_with_a_stale_digest_is_refused(ws):
+    """A redraft closes the card; its code no longer fits anything."""
+    first = _decode_draft(ws)
+    ops = cc.parse_ops(add_inference_pool=["main=main-prod-decode"])
+    cc.draft(ws, why="only the InferencePool", by="agent", ops=ops, name="main-decode")
+    with pytest.raises(apply_mod.stages.StageError):
+        apply_mod.answer(ws, first["item"], choice="go", who=WHO, source="chat",
+                         quote="yes", digest=first["code"], tools=object(), appr=object(),
+                         environ={})
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
+
+
+def test_an_inbox_card_go_with_the_digest_is_refused_unattended(ws):
+    res = _decode_draft(ws)
+    with pytest.raises(unattended.Refused):
+        apply_mod.answer(ws, res["item"], choice="go", who=WHO, source="chat", quote="yes",
+                         digest=res["code"], tools=object(), appr=object(),
+                         environ={unattended.ENV: "1"})
+    assert (ws / "cluster.yaml").read_text() == CLUSTER and not _events(ws, cc.CHANGED)
+
+
+def test_the_inbox_answer_command_takes_the_digest_and_warns(ws, capsys):
+    from ascender import cli, owner_words
+    res = _decode_draft(ws)
+    assert cli.main(["inbox", "answer", res["item"], "--workspace", str(ws), "--choice", "go",
+                     "--digest", res["code"], "--who", WHO, "--quote", "yes, change it"]) == 0
+    out = capsys.readouterr().out
+    assert "approved" in out and owner_words.WARNING in out
+    assert "main-prod-decode" in (ws / "cluster.yaml").read_text()
+
+
+def test_the_card_tells_the_agent_to_pass_the_digest(ws):
+    res = _decode_draft(ws)
+    text = cc.card_text(ws, cc.load(ws, "main-decode"))
+    assert f"--choice go --digest {res['code']}" in text
+    assert "reply with the short code" not in text
 
 
 def test_applying_is_refused_with_a_wrong_code(ws):
