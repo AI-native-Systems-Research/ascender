@@ -109,11 +109,12 @@ owner 2026-11-25, "Words"); the commands, flags and JSON keep their names.
     ascender inbox new --since TIME [--json]       items made at or after TIME that wait on
                      you, in groups, each ask-now, can-wait or tell-only; writes nothing
     ascender inbox answer ITEM --choice C --who W [--note N] [--value V] [--quote Q]
-                     [--seen DIGEST]
+                     [--seen DIGEST] [--digest CODE]
                      the owner's answer, given in chat; a go needs --quote: the owner's
-                     reply, verbatim, with the item's short code. --seen: refused when
-                     the item changed since `inbox show` gave that digest. Writes no
-                     answer file
+                     reply, verbatim, with the item's short code. On a cluster-change
+                     card, --digest gives the code instead and the reply need not hold
+                     it. --seen: refused when the item changed since `inbox show` gave
+                     that digest. Writes no answer file
     ascender approvals [--json] [--start-approved] every go and launch, in every case (an
                      approval under the standing rule names the event that turned it on)
     ascender memory facts [--repo R] [--tag T]     approved knowledge facts that hold here
@@ -602,7 +603,8 @@ def _inbox_new(ws, a):
 def _inbox_answer(ws, a):
     try:
         res = apply_mod.answer(ws, a.item_id, choice=a.choice, who=a.who, source="chat",
-                               note=a.note, value=a.value, quote=a.quote, seen=a.seen)
+                               note=a.note, value=a.value, quote=a.quote, seen=a.seen,
+                               digest=a.digest)
     except (stages.StageError, approvals_mod.ApprovalError, tools_mod.ToolError,
             inbox.InboxError, store.CaseError, unattended.Refused):
         raise
@@ -610,6 +612,9 @@ def _inbox_answer(ws, a):
         print(f"STOPPED: {exc}")
         return 1
     print(f"done: {res['item_id']} ({res['kind']}): {res['result']}")
+    if res["kind"] == "cluster-change" and res["choice"] == "go":
+        from ascender import owner_words
+        print(owner_words.WARNING)
 
 
 def _inbox_apply(ws, a):
@@ -891,6 +896,10 @@ def add_top(top: "argparse._SubParsersAction") -> None:
     an.add_argument("--seen", default=None, metavar="DIGEST",
                     help="the item's digest from `inbox show --json`: refused when the item "
                          "changed since")
+    an.add_argument("--digest", default=None, metavar="CODE",
+                    help="a go on a cluster-change card: the card's short code, passed by "
+                         "the agent; the owner's reply need not hold it. Every other go "
+                         "still needs the code in --quote")
     an.set_defaults(func=lambda a: _run(_inbox_answer, a))
 
     p = top.add_parser("approvals", help="every go and launch, in every finding")

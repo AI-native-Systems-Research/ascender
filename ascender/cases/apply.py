@@ -46,7 +46,8 @@
                       (ascender.rules.change)
     cluster-change    go: cluster.yaml is changed as drafted (the go is
                       checked: the card's short code, the owner's name, and
-                      the file unchanged since the draft); no: rejected.
+                      the file unchanged since the draft; in chat the code
+                      may come with --digest, issue #418); no: rejected.
                       Never unattended, even from an answer file: the item
                       stays answered for an attended session
                       (ascender.cluster_change, owner 2026-12-02)
@@ -634,7 +635,8 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
            tools: Optional[tools_mod.StudyTools] = None,
            appr: Optional[approvals_mod.LocalApprovals] = None,
            environ: Optional[Mapping[str, str]] = None,
-           seen: Optional[str] = None) -> dict[str, Any]:
+           seen: Optional[str] = None,
+           digest: Optional[str] = None) -> dict[str, Any]:
     """The owner answers one open item now, in chat or on the case page,
     instead of writing its answer file. The same checks and the same code as
     `ascender inbox apply` (act), then an `inbox-answered` event and the
@@ -645,6 +647,12 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
     once). Any other answer may give `quote` too, and its event keeps the
     owner's words (issue #427). Refused when the unattended flag is set,
     before anything is read.
+
+    On a `cluster-change` card, the agent may pass the short code itself
+    with `digest` (issue #418): it must name the card's draft, and the
+    owner's words (`quote`) must not be empty but need not hold the code.
+    On every other go card the words still need the code, and `digest`
+    changes nothing.
 
     `seen` is the item's digest as `ascender inbox show --json` gave it: an
     item whose file changed since then is refused, before anything is done
@@ -693,12 +701,20 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
             raise stages.StageError(f"choice {choice!r} is not one of {allowed}")
         is_go = kind in GO_CHOICES and choice == "go"
         code = str(item.get("short_code") or "")
+        by_digest = is_go and kind == "cluster-change" and digest is not None
         if is_go:
             if not str(quote or "").strip():
-                raise stages.StageError("a go needs what the owner typed, with the short code")
+                raise stages.StageError("a go needs what the owner typed"
+                                        + ("" if by_digest else ", with the short code"))
             if not code:
                 raise stages.StageError(f"item {iid} has no short code, so no go can name it")
-            if code not in str(quote):
+            if by_digest:
+                from ascender import cluster_change
+                try:
+                    cluster_change.check_digest(ws, item, digest)
+                except cluster_change.ClusterChangeError as exc:
+                    raise stages.StageError(str(exc)) from None
+            elif code not in str(quote):
                 raise stages.StageError(f"what was typed does not hold this item's short code "
                                         f"({code}); a go names it")
             if value is not None:
@@ -722,10 +738,10 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
                         if quote is not None else None)
         rec = {"item_id": iid, "kind": kind, "choice": choice, "who": who, "source": source,
                "note": note, "value": value, "quote_digest": quote_digest}
-        digest = "sha256:" + hashlib.sha256(json.dumps(rec, sort_keys=True).encode("utf-8")
-                                            ).hexdigest()
-        ans = dict(rec, case_id=item.get("case_id"), quote=quote, answer_digest=digest,
-                   fields=fields)
+        ans_digest = "sha256:" + hashlib.sha256(json.dumps(rec, sort_keys=True).encode("utf-8")
+                                                ).hexdigest()
+        ans = dict(rec, case_id=item.get("case_id"), quote=quote, answer_digest=ans_digest,
+                   fields=fields, by_digest=by_digest)
         tools = tools or tools_mod.StudyTools(workspace=ws, environ=environ)
         appr = appr or approvals_mod.local(ws, tools, environ)
         by = by or f"ascender inbox answer ({source})"
@@ -734,15 +750,15 @@ def answer(ws: Path, iid: str, *, choice: str, who: str, source: str,
             "inbox-answered", who=who, source=source,
             cluster_id=str(item.get("cluster_id") or ledger.CLUSTER),
             pool_id=str(item.get("pool_id") or ledger.CLUSTER),
-            case_id=item.get("case_id"), key=["inbox-answered", iid, digest],
+            case_id=item.get("case_id"), key=["inbox-answered", iid, ans_digest],
             detail={"item_id": iid, "kind": kind, "choice": choice, "note": note,
                     "value": value, "quote": quote, "quote_digest": quote_digest,
-                    "answer_digest": digest, "answer": text.decode("utf-8"),
+                    "answer_digest": ans_digest, "answer": text.decode("utf-8"),
                     "result": result, "by": by})])
         if iid not in inbox.handled(ws):
-            inbox.mark_handled(ws, iid, by=by, result=result, answer_digest=digest)
+            inbox.mark_handled(ws, iid, by=by, result=result, answer_digest=ans_digest)
         return {"item_id": iid, "kind": kind, "choice": choice, "who": who, "source": source,
-                "result": result, "answer_digest": digest}
+                "result": result, "answer_digest": ans_digest}
 
 
 # --------------------------------------------------------------------------- #

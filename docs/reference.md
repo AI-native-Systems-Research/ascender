@@ -338,6 +338,15 @@ you. The agent passes your exact words with `--quote` and your name with
 ascender inbox answer ITEM --choice go --who NAME --seen DIGEST --quote "go 0123456789ab"
 ```
 
+A go on a `cluster-change` card is the one exception (issue #418): you
+say yes in your own words, and the agent passes the card's short code
+itself with `--digest`. Ascender checks it against the card, so the go
+still fits only that draft:
+
+```
+ascender inbox answer ITEM --choice go --digest 0123456789ab --who NAME --seen DIGEST --quote "yes, change it"
+```
+
 Any other answer in chat passes your words with `--quote` too. It needs
 no code, and the `inbox-answered` event keeps your words.
 

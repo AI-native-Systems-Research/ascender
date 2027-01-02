@@ -94,7 +94,7 @@ the owner asks to be walked through their findings.
    different choice on your own. If it stopped because the item changed,
    show the item again from step 1 and ask again.
 
-## A go (launch, plan, draft answer, issue, rung 3, a cluster.yaml change)
+## A go (launch, plan, draft answer, issue, rung 3)
 
 A go needs the owner's own reply with the item's short code in it. This is
 what proves the owner saw this exact card.
@@ -123,6 +123,28 @@ owner's call under A6) and the new reads it names. With the go, Ascender
 keeps a dated copy of the old file, writes the drafted one and records the
 owner's words. It is refused when `cluster.yaml` changed since the draft:
 then the draft is made again, and a new card comes.
+
+A `cluster-change` go does not need the code in the owner's reply (issue
+#418). You pass the card's short code yourself, with `--digest`, and
+Ascender checks it:
+
+1. Show the card, and ask one clear yes or no question that names it,
+   such as "Change cluster.yaml as this card drafts?"
+2. Wait for the owner's own reply. Only a clear yes to that question is a
+   go. Silence, a question or a vague reply is not: ask again.
+3. Record it with their reply, word for word, as `--quote`:
+
+   ```
+   ascender inbox answer <item-id> --choice go --digest "<short code>" \
+       --who "<owner's name>" --seen "<digest>" --quote "<the owner's reply, verbatim>"
+   ```
+
+4. It prints a line that says Ascender can't tell whether your agent tool
+   asked the owner before the command ran. Show it to the owner the first
+   time in a session.
+
+`--digest` changes nothing on any other card: their go still needs the
+code in the owner's reply.
 
 Ascender then checks the code, uses the go once, and acts on it (for a
 launch it also starts the run). Filing an issue runs GitHub's CLI.
