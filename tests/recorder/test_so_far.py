@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from ascender import ledger, unattended
+from ascender import ledger, owner_words, unattended
 from ascender.recorder import lists, rawdata, record, so_far
 from ascender.recorder.model import Reply
 from ascender.recorder.prom import SafetyError
@@ -117,7 +117,7 @@ def test_a_new_capture_replaces_the_old_one(ws):
 
 @pytest.mark.parametrize("digest,quote,match", [
     ("000000000000", "yes 000000000000", "short code"),
-    (None, "yes", "do not hold")])
+    (None, "  ", "own words")])
 def test_without_the_owners_yes_nothing_is_read(ws, digest, quote, match):
     code = so_far.plan(ws, now=NOW)["code"]
     prom = _Prom()
@@ -125,6 +125,36 @@ def test_without_the_owners_yes_nothing_is_read(ws, digest, quote, match):
         so_far.capture(ws, digest=digest or code, who=WHO, quote=quote, client=prom, now=NOW,
                        build=lambda d, sw: [], out=lambda s: None)
     assert prom.asked == [] and not (ws / "so-far").exists()
+
+
+def test_a_plain_yes_without_the_code_is_enough(ws):
+    """#418: the agent passes the code with --digest; the owner's words need
+    not hold it. The event says which kind of yes it was."""
+    code = so_far.plan(ws, now=NOW)["code"]
+    so_far.capture(ws, digest=code, who=WHO, quote="yes, go ahead and read today",
+                   client=_Prom(), now=NOW, build=lambda d, sw: [], pause_s=0,
+                   out=lambda s: None)
+    [ev] = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == so_far.CAPTURED]
+    assert ev["detail"]["quote"] == "yes, go ahead and read today"
+    assert ev["detail"]["reply_has_code"] is False
+
+
+def test_the_command_takes_a_plain_yes_and_warns(ws, monkeypatch, capsys):
+    import argparse
+    got = _go(ws)
+    seen = {}
+    monkeypatch.setattr(so_far, "capture", lambda w, **kw: seen.update(kw) or got)
+    code = so_far.plan(ws)["code"]
+    args = argparse.Namespace(workspace=str(ws), digest=code, who=WHO, quote="yes please")
+    assert so_far._cmd(args) == 0
+    assert seen["quote"] == "yes please"
+    assert owner_words.WARNING in capsys.readouterr().out
+
+
+def test_a_yes_that_holds_the_code_still_works(ws):
+    _go(ws)
+    [ev] = [e for e in ledger.read(ledger.workspace_events(ws)) if e["kind"] == so_far.CAPTURED]
+    assert ev["detail"]["reply_has_code"] is True
 
 
 def test_refused_unattended(ws):

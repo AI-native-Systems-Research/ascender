@@ -1099,7 +1099,7 @@ start sooner (owner, 2026-12-09):
 
 ```
 ascender record so-far                      # what it reads, and a short code
-ascender record so-far --digest CODE --who NAME --quote "yes CODE"
+ascender record so-far --digest CODE --who NAME --quote "yes"
 ascender rules onboard --pool P --so-far    # fit from it
 ascender rules cost-draft --pool P --so-far
 ascender rules baselines --pool P --so-far  # once the rules ran on a capture

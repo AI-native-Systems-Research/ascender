@@ -17,6 +17,7 @@ If they choose today's data:
    pools, and gives a short code. Tell the owner.
 2. With the owner's yes:
    `ascender record so-far --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   You pass the code with `--digest`; the owner's reply need not hold it.
    It is kept apart from the days of record (`so-far/ws/`), and says how
    many hours of data each pool has. If it stops part way (Prometheus
    cannot be reached, say), the last capture is kept, and the `STOPPED`

@@ -13,8 +13,8 @@ The event records which kind of yes it was (`reply_has_code`), and the
 command prints `WARNING` after the yes: Ascender can't tell whether the
 agent tool asked the owner before the command ran.
 
-Launch gos, the standing rule and answer files written by hand keep the
-code. They do not call this module.
+`ascender record so-far` calls `check` too. Launch gos, the standing rule
+and answer files written by hand keep the code. They do not call this module.
 
 **The yes has its own first words** (part 2c). A preview and its yes used
 to share them, with the yes marked by a flag (`--write` or `--digest`). A
