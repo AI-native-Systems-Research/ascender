@@ -63,6 +63,9 @@ section `## Case ledger` holds one YAML block, read here:
       algorithm: {name: <sim2real name>, image: <the shipped EPP image>}
     gain_check:             # optional: how the follow-up measures the gain
       {goal: <goal id>, change: "-10%", holds_if: "-5%"}
+                            # or, for the pool's waste (ascender.cases.followup):
+                            # {goal: waste, entry: HL-002, change: "-50%"}
+                            # (unit: when the entry has more than one figure)
     methods: [<method>, ...]  # optional: the methods the plan's go covers
                             # (the template's, or saved-data; LOOP_STEP_METHODS)
     loop_limits:            # optional: the cheap loop's limits for this round
