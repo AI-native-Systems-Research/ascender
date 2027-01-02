@@ -59,8 +59,9 @@ bands and rules/watch-only.yaml turning four of the six new checks on
 (issue #192; tiers and busy only watch), each pool's fit on today's
 data so far, "none yet" baselines, the starter goals with their targets
 unchanged (live data only picks the TTFT metric and flags a goal the pool
-already misses today), and each pool's cost model with every owner value
-empty (headroom in tokens only).
+already misses today), waste on as each pool's lowest goal (#491; a pool
+whose goals drop `waste` gets no waste key), and each pool's cost model
+with every owner value empty (headroom in tokens only).
 
 **Pools that select the same servers** (issue #421). When two or more
 InferencePools in one read namespace match the same workloads, picked or
@@ -1041,6 +1042,9 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     goal_notes: list[str] = []
     goal_docs: dict[str, Any] = {}
     missed: dict[str, list[dict[str, Any]]] = {}
+    # Waste is on by default, at the lowest priority (#491); a pool whose
+    # goals drop `waste` gets no key, so nobody has decided for it yet.
+    waste_left: list[str] = []
     overrides = dict(answers.get("goals") or {})
     for p in cluster.pools:
         goals_, notes = _starter_goals_for(p, ttft_seen.get(p.namespace))
@@ -1050,6 +1054,10 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
             goal_docs[p.id] = {"priorities": list(over["priorities"]), "goals": goals_}
         else:
             goal_docs[p.id] = {"goals": goals_}
+        if objective.WASTE in (over.get("drop") or []):
+            waste_left.append(p.id)
+        else:
+            goal_docs[p.id]["waste"] = objective.waste_key(objective.WASTE_ON)
         goal_notes += [f"pool {p.id}: {n}" for n in notes]
         rows = _goal_rows(p, cluster, series, capture_day, goals_)
         missed[p.id] = [r for r in rows if r.get("result") == "missed"]
@@ -1129,7 +1137,8 @@ def draft(ws: Path, *, by: str, picks: Sequence[str] = (), pick_all: bool = Fals
     fileio.atomic_write_text(bundle_path(ws), json.dumps(bundle, indent=2, sort_keys=True)
                              + "\n")
     summary = _summary(ws, bundle, disc, fdraft, frecording, fitted, cost_plans, missed,
-                       goal_notes, no_data, hours, start, answers, said)
+                       goal_notes, no_data, hours, start, answers, said,
+                       waste_left=waste_left)
     return {"state": "drafted", "code": code, "bundle": bundle, "summary": summary,
             "parts": part_names(bundle), "joined": disc["joined"], "no_data": no_data}
 
@@ -1221,7 +1230,8 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
              cost_plans: Mapping[str, Mapping[str, Any]],
              missed: Mapping[str, list[Mapping[str, Any]]], goal_notes: Sequence[str],
              no_data: Sequence[str], hours: Mapping[str, Any], start: Optional[str],
-             answers: Mapping[str, Any], said: Sequence[str]) -> list[str]:
+             answers: Mapping[str, Any], said: Sequence[str],
+             waste_left: Sequence[str] = ()) -> list[str]:
     """The plain-words summary the owner says yes 2 to."""
     cluster = disc["cluster"]
     out: list[str] = []
@@ -1278,6 +1288,15 @@ def _summary(ws: Path, bundle: Mapping[str, Any], disc: Mapping[str, Any],
     if "goals" in left:
         out.append("  The goals are left to the interview: after yes 2, the skill asks about "
                    "them as today.")
+    else:
+        waste_on = [p.id for p in cluster.pools if p.id not in waste_left]
+        if waste_on:
+            out.append("  Waste is a goal for " + ", ".join(waste_on) + ": the lowest "
+                       "priority, with no number. Ascender lists the waste it finds; the number "
+                       "of servers may change and no spare is kept. Say so to drop it.")
+        for pid in waste_left:
+            out.append(f"  pool {pid}: waste is left out, as you said; turn it on later with "
+                       "`ascender objective change`")
     out.append("")
     out.append("Left at a default:")
     if not answers.get("clones"):
