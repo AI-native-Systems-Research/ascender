@@ -558,7 +558,8 @@ def _link_agent_goal(case: dict[str, Any], fps: Iterable[str], g: Mapping[str, A
         if s["fingerprint"] not in want:
             continue
         pool = str(s.get("pool_id") or case["pool_id"])
-        own = main_goal.worked_out_links(s, ctx.goals.get(pool) or {}, ctx.serves)
+        own = main_goal.worked_out_links(s, ctx.goals.get(pool) or {}, ctx.serves,
+                                         waste_on=pool in ctx.waste_on)
         if link["goal_id"] not in {x["goal_id"] for x in own}:
             main_goal.add_agent_link(s, link)
 
