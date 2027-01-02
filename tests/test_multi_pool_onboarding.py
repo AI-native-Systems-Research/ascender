@@ -7,6 +7,7 @@ data never holds back a watched pool's verdict.
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 
 import pytest
@@ -149,6 +150,64 @@ def test_a_day_complete_for_the_watched_pool_does_not_wait_for_the_new_one(tmp_p
     assert sdaily._watched(w, cluster) == ["alpha"]
     helpers.write_test_facts(w, ["alpha", "beta"])
     assert sdaily._watched(w, cluster) is None          # every pool watched: as before
+
+
+# --------------------------------------------------------------------------- #
+# The watched pools' verdicts and flags are the same with a pool onboarding (#423)
+# --------------------------------------------------------------------------- #
+
+
+def _one_day(root, monkeypatch, programs, doc):
+    """One day judged in a workspace of its own: alpha and beta watched, and
+    alpha with one rule that warns. What the detectors, the flags and the
+    daily view say, with the workspace's own path taken out."""
+    ws = (root / "ws").resolve()
+    ws.mkdir(parents=True)
+    plan = root / "plan.json"
+    monkeypatch.setenv("FAKE_DETECTOR_PLAN", str(plan))
+    cluster_path = fk.write_cluster(ws / "cluster.yaml", doc, facts=False)
+    cluster = scope.load_cluster(cluster_path)
+    helpers.write_test_facts(ws, ["alpha", "beta"])
+    snap = fk.write_snapshot(ws / "snapshots" / "2026-11-17", cluster_id=cluster.cluster_id,
+                             moment=fk.MOMENT, bodies=fk.multi_bodies())
+    fk.write_plan(plan, cluster_id=cluster.cluster_id, calls=root / "calls.jsonl",
+                  traffic_blocks=fk.blocks_for(cluster, fk.multi_bodies(), None))
+    summary, _ = detect.run_detect(workspace=ws, cluster_path=cluster_path, snapshot=snap,
+                                   programs=programs)
+    (snap / "verdict").mkdir()
+    (snap / "verdict" / "summary.json").write_text(json.dumps(summary))
+    warns = snap / "verdict" / "alpha" / "rule_pack" / "verdicts.json"
+    warns.parent.mkdir(parents=True)
+    warns.write_text(json.dumps({"verdicts": [
+        {"id": "kv-utilization-cv", "verdict": "warn", "explain": "over its level", "tags": []}]}))
+    flags = signals.build(ws, "2026-11-17", cluster=cluster)
+    text = view.build(ws, "2026-11-17", cluster=cluster)
+    out = {}
+    for pid in ("alpha", "beta"):
+        part = text[text.index(f"### Pool `{pid}`"):]
+        part = re.split(r"\n(?=#)", part)[0]          # up to the next heading
+        out[pid] = json.loads(json.dumps({
+            "detectors": summary["pools"][pid],
+            "pool": flags["pools"][pid],
+            "flags": [s for s in flags["signals"] if s["pool_id"] == pid],
+            "view": part,
+        }).replace(str(ws), "<ws>"))
+    return out
+
+
+def test_the_watched_pools_are_judged_the_same_with_a_pool_onboarding(tmp_path, monkeypatch):
+    programs = fk.write_programs(tmp_path / "programs")
+    # gamma joined later, in a namespace of its own, and has no fit yet
+    joined = _one_day(tmp_path / "with-gamma", monkeypatch, programs, fk.MULTI)
+    before = dict(fk.MULTI,
+                  pools=[p for p in fk.MULTI["pools"] if p["id"] != "gamma"],
+                  epps=[e for e in fk.MULTI["epps"] if e["pool"] != "gamma"])
+    alone = _one_day(tmp_path / "without-gamma", monkeypatch, programs, before)
+    assert [s["what"] for s in joined["alpha"]["flags"]] == ["kv-utilization-cv"]
+    assert set(joined["beta"]["detectors"]["detectors"]) == set(fk.TOOLS)
+    assert "- Flags:" in joined["alpha"]["view"] and "gamma" not in joined["alpha"]["view"]
+    for pid in ("alpha", "beta"):
+        assert joined[pid] == alone[pid], pid
 
 
 # --------------------------------------------------------------------------- #
