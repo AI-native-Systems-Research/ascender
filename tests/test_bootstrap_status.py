@@ -962,7 +962,8 @@ def test_draft_goals_wait_for_objective_confirm_and_are_done_after_it(setup, mon
     assert _next(out) == ("goals", "waiting on you")
     assert "not confirmed" in out["next"]["why"]
     how = out["next"]["how"]
-    assert "`ascender objective confirm`" in how and "--digest CODE --who NAME" in how
+    assert "`ascender objective confirm`" in how
+    assert "`ascender objective confirm approve --digest CODE --who NAME" in how
     code = objective.confirm_preview(setup.ws)["code"]
     objective.confirm(setup.ws, digest=code, who="Robin", quote=f"yes {code}", environ={})
     out = setup.status()

@@ -567,7 +567,7 @@ def test_the_bootstrap_skill_names_the_commands_of_each_step():
     for start in ("ascender bootstrap guard", "ascender bootstrap files approve",
                   "ascender bootstrap baselines approve", "ascender bootstrap cost approve",
                   "ascender rules adopt approve",
-                  "ascender objective confirm",
+                  "ascender objective confirm approve",
                   "ascender cluster change approve",
                   "ascender skills link approve",
                   "ascender skills link approve --dir <folder>"):
@@ -578,7 +578,8 @@ def test_the_bootstrap_skill_names_the_commands_of_each_step():
     # Issue #418 part 2c: these yeses have their own first words, `approve`
     # right after the command, so no yes looks like its preview.
     for cmd in ("ascender bootstrap baselines", "ascender bootstrap cost",
-                "ascender rules adopt", "ascender skills link"):
+                "ascender rules adopt", "ascender skills link",
+                "ascender objective confirm"):
         for s in spans:
             if s.startswith(cmd + " ") and ("--digest" in s or "--write" in s):
                 assert s.startswith(cmd + " approve "), s

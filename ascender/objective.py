@@ -4,7 +4,7 @@
     ascender objective draft --answers F  write objective.yaml from the answers, as a draft
     ascender objective check            check objective.yaml against cluster.yaml
     ascender objective confirm          the goals and their short code, for the owner's yes
-    ascender objective confirm --digest CODE --who NAME --quote "..."   (the owner's yes)
+    ascender objective confirm approve --digest CODE --who NAME --quote "..."   (the owner's yes)
     ascender objective change draft|approve|reject|list|show
                                         change confirmed goals (ascender/objective_change.py)
 
@@ -16,10 +16,12 @@ in what the owner may leave out: the priorities they did not name go after
 the ones they did, in `PRIORITIES` order, and `changes_allowed` is
 `[config, code]` unless they say otherwise (it is not asked). The file is
 written as `status: draft`. Only the owner's yes makes it `confirmed`: `confirm`
-without --digest reads the goals back and gives a short code (the first 12
-characters of the file's sha256); with the code, the owner's name and their
-words (they need not hold the code, issue #418), it sets `status: confirmed` and writes an
-`objective-confirmed` event. It runs only when `check` passes, is refused
+reads the goals back and gives a short code (the first 12 characters of the
+file's sha256); `confirm approve`, with the code, the owner's name and their
+words (they need not hold the code, issue #418), sets `status: confirmed` and
+writes an `objective-confirmed` event. The yes has its own first words, so an
+agent tool's ask rule matches it and never the preview; the old form
+(`confirm --digest ...`) writes nothing and names `confirm approve`. It runs only when `check` passes, is refused
 unattended, changes only the status line (comments stay), and does nothing
 the second time. `draft` refuses to overwrite a confirmed file: a confirmed
 file is changed with `ascender objective change`, or by hand.
@@ -686,7 +688,7 @@ def confirm(workspace: Path, *, digest: Optional[str] = None, who: str = "", quo
         if len(want) < CODE_LEN or not sha.startswith(want):
             raise ObjectiveError(f"{FILE}'s short code is {code}, the answer names {want or 'none'}; "
                                  "nothing was written. Show the owner the goals as they are now "
-                                 "(`ascender objective confirm` without --digest)")
+                                 "(`ascender objective confirm`, the preview)")
         from ascender import owner_words
         has_code = owner_words.check(code, quote, ObjectiveError)
     new = confirmed_text(r["text"], r["doc"])
@@ -788,14 +790,20 @@ def _cmd_check(args: argparse.Namespace) -> int:
 
 
 def _cmd_confirm(args: argparse.Namespace) -> int:
-    from ascender import ledger, unattended
+    from ascender import ledger, owner_words, unattended
     ws = _ws(args)
     if ws is None:
         return 2
+    approve = owner_words.is_yes(args)
+    if args.digest is not None and not approve:
+        # The old form of the yes (issue #418 part 2c): it writes nothing.
+        print(owner_words.old_form("ascender objective confirm"))
+        return 2
     try:
-        if args.digest is None:
-            if args.who or args.quote:
-                print("STOPPED: --who and --quote go with --digest (the owner's yes)")
+        if not approve:
+            if args.who is not None or args.quote is not None:
+                print("STOPPED: --digest, --who and --quote go with `ascender objective "
+                      "confirm approve` (the owner's yes)")
                 return 2
             res = confirm_preview(ws)
             if res["status"] == "confirmed":
@@ -807,19 +815,18 @@ def _cmd_confirm(args: argparse.Namespace) -> int:
             print(f"short code: {res['code']}")
             print(f"nothing changes until the owner says yes (the agent "
                   f"passes {res['code']} with --digest; their reply need not hold it). Then:")
-            print(f"  ascender objective confirm --digest {res['code']} --who <name> "
+            print(f"  ascender objective confirm approve --digest {res['code']} --who <name> "
                   "--quote \"<their words>\"")
             return 0
-        if args.who is None or args.quote is None:
-            print("STOPPED: the owner's yes needs --who (their name) and --quote (their words, "
-                  "they need not hold the code)")
+        if args.digest is None or args.who is None or args.quote is None:
+            print("STOPPED: the owner's yes needs --digest (the short code), --who (their name) "
+                  "and --quote (their words; they need not hold the code)")
             return 2
         res = confirm(ws, digest=args.digest, who=args.who, quote=args.quote)
         if res["state"] == "already":
             print(f"{FILE} is already confirmed; nothing to do.")
         else:
             print(f"{FILE} is confirmed (event {res['event']}).")
-            from ascender import owner_words
             print(owner_words.WARNING)
         return 0
     except unattended.Refused as exc:
@@ -837,13 +844,15 @@ def add_parser(top: "argparse._SubParsersAction") -> None:
                                  ("draft", _cmd_draft, "write objective.yaml from answers"),
                                  ("check", _cmd_check, "check objective.yaml"),
                                  ("confirm", _cmd_confirm,
-                                  "the owner's yes: set objective.yaml to confirmed (without "
-                                  "--digest: the goals and their short code)")):
+                                  "the goals and their short code; `confirm approve` is "
+                                  "the owner's yes, which sets objective.yaml to confirmed")):
         s = sub.add_parser(name, help=helptext)
         s.add_argument("--workspace", default=None)
         if name == "draft":
             s.add_argument("--answers", required=True, help="a YAML file with the answers")
         if name == "confirm":
+            from ascender import owner_words
+            owner_words.add_approve(s)
             s.add_argument("--digest", default=None, help="the short code (12 characters)")
             s.add_argument("--who", default=None, help="the owner's name")
             s.add_argument("--quote", default=None, help="the owner's reply, word for word "

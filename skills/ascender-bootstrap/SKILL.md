@@ -425,7 +425,7 @@ cluster, while the files step waits for the first finished day).
 6. `ascender objective confirm --workspace <folder>` reads every pool's
    goals back, with a short code. Read them to the owner.
 7. With the owner's yes:
-   `ascender objective confirm --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
+   `ascender objective confirm approve --workspace <folder> --digest <code> --who <owner-name> --quote "<the owner's reply, word for word>"`
 
 `objective check` needs every pool's goals, and the short code covers the
 whole file. So the owner confirms each pool's goals as you read them back

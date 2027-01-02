@@ -145,7 +145,7 @@ def _code(out):
 
 
 def _yes(capsys, ws, code, quote=None, who=WHO):
-    return _cli(capsys, ws, "--digest", code, "--who", who,
+    return _cli(capsys, ws, "approve", "--digest", code, "--who", who,
                 "--quote", quote if quote is not None else f"yes, {code}, these are my goals")
 
 
@@ -235,6 +235,28 @@ def test_a_plain_yes_confirms_and_the_event_says_so(drafted, capsys):
     assert ev["detail"]["reply_has_code"] is False
 
 
+def test_the_old_yes_form_writes_nothing_and_names_the_new_one(drafted, capsys):
+    """Issue #418 part 2c: the yes has its own first words, so an ask rule
+    in the agent tool can match it and never the preview."""
+    rc, out = _cli(capsys, drafted)
+    code = _code(out)
+    assert f"ascender objective confirm approve --digest {code} --who <name>" in out
+    before = (drafted / objective.FILE).read_bytes()
+    rc, out = _cli(capsys, drafted, "--digest", code, "--who", WHO, "--quote", "yes")
+    assert rc == 2 and "nothing was written" in out
+    assert "`ascender objective confirm approve ...`" in out
+    assert (drafted / objective.FILE).read_bytes() == before and _events(drafted) == []
+    # --who or --quote on the preview is refused too, and names the yes.
+    rc, out = _cli(capsys, drafted, "--who", WHO)
+    assert rc == 2 and "go with `ascender objective confirm approve`" in out
+    # `approve` without the code is not a yes.
+    rc, out = _cli(capsys, drafted, "approve", "--who", WHO, "--quote", "yes")
+    assert rc == 2 and "needs --digest" in out
+    assert (drafted / objective.FILE).read_bytes() == before and _events(drafted) == []
+    rc, out = _yes(capsys, drafted, code, quote="yes")
+    assert rc == 0 and "is confirmed" in out
+
+
 @pytest.mark.parametrize("change", ["wrong-code", "short-code", "no-words", "agent",
                                     "no-who"])
 def test_a_yes_without_the_right_code_or_a_person_is_refused(drafted, capsys, change):
@@ -253,7 +275,7 @@ def test_a_yes_without_the_right_code_or_a_person_is_refused(drafted, capsys, ch
         rc, out = _yes(capsys, drafted, code, who="agent")
         assert rc == 1 and "not a person" in out
     else:
-        rc, out = _cli(capsys, drafted, "--digest", code, "--quote", f"yes {code}")
+        rc, out = _cli(capsys, drafted, "approve", "--digest", code, "--quote", f"yes {code}")
         assert rc == 2 and "--who" in out
     assert (drafted / objective.FILE).read_bytes() == before and _events(drafted) == []
 

@@ -42,8 +42,8 @@ yes it was (`reply_has_code`).
 ## The yes has its own command
 
 For `skills link`, `skills unlink`, `rules adopt`, `rules baselines-adopt`,
-`bootstrap baselines` and `bootstrap cost`, the yes is the preview's
-command with `approve` right after it, such as
+`bootstrap baselines`, `bootstrap cost` and `objective confirm`, the yes is
+the preview's command with `approve` right after it, such as
 `ascender bootstrap cost approve --pool P ...`. Put `approve` first, before
 any option, so your agent tool sees the yes in the command's first words
 and can ask the owner before it runs. The old form, `--write` (or

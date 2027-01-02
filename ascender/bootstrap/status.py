@@ -1078,8 +1078,8 @@ def check_goals(ctx: Context) -> Check:
         return Check(False, "the goals pass the check and wait for your yes (status is "
                             f"{doc.get('status')}, not confirmed)", owner=True, notes=notes,
                      how="`ascender objective confirm` reads the goals back and gives their "
-                         "short code; the same with `--digest CODE --who NAME --quote "
-                         "\"...\"` confirms them after your yes")
+                         "short code; `ascender objective confirm approve --digest CODE --who "
+                         "NAME --quote \"...\"` confirms them after your yes")
     return Check(True, f"objective.yaml is confirmed for every pool "
                        f"({', '.join(_setup_ids(ctx))})", notes=notes)
 

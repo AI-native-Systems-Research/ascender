@@ -241,7 +241,7 @@ OTHER_EVENTS = (
      "values given and the ones still empty", "`ascender bootstrap cost approve` (chat)"),
     ("objective-confirmed", "the owner's yes set objective.yaml's status to confirmed, after "
      "`ascender objective check` passed: who, their words, and the file's sha256 before and "
-     "after", "`ascender objective confirm --digest` (chat)"),
+     "after", "`ascender objective confirm approve` (chat)"),
     ("objective-change-drafted", "a change to confirmed goals drafted beside objective.yaml "
      "(the proposed file, its diff, the old and new side by side, each saved day's result)",
      "`ascender objective change draft`"),

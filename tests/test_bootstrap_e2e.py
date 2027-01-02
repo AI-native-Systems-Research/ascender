@@ -605,9 +605,9 @@ def test_setup_from_an_empty_folder_to_step_e_done(owner, tmp_path):
     assert o.next_is("goals", bstatus.WAITING)["why"].startswith("the goals pass the check")
     rc, out = o.run("objective", "confirm")
     assert rc == 0, out
-    ok = yes(o, ["objective", "confirm"], code_in(out))
+    ok = yes(o, ["objective", "confirm", "approve"], code_in(out))
     assert yaml.safe_load((ws / "objective.yaml").read_text())["status"] == "draft"
-    rc, out = o.run("objective", "confirm", *ok)
+    rc, out = o.run("objective", "confirm", "approve", *ok)
     assert rc == 0 and "is confirmed" in out, out
 
     # ---- cost: drafted by the agent, the owner's values, on their yes ------- #
